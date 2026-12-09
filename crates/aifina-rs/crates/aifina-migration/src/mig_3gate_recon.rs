@@ -11,6 +11,7 @@
 //!   match General Ledger closing balances to the exact single kopeck.
 
 mod balances;
+pub(crate) use balances::compare_open_items;
 pub use balances::verify_gate2_osv_parity;
 pub use balances::verify_gate3_open_items_60_62;
 mod arrow_evidence;
@@ -151,7 +152,11 @@ pub struct ThreeGateReconReport {
 
 fn is_account_000_family(account: &str) -> bool {
     let trimmed = account.trim();
-    trimmed == "000" || trimmed.starts_with("000.")
+    // The off-balance bridge and preserved donor 000 can legitimately carry a balance.
+    !matches!(
+        trimmed,
+        aifina_ledger::domain::coa::BRIDGE_ACCOUNT_CODE | "000.LEGACY_1C"
+    ) && (trimmed == "000" || trimmed.starts_with("000."))
 }
 
 fn is_account_000_unmapped(account: &str) -> bool {
@@ -335,43 +340,4 @@ pub fn run_3gate_reconciliation(
 
 fn is_settlement_60_62(account: &str) -> bool {
     account == "60" || account.starts_with("60.") || account == "62" || account.starts_with("62.")
-}
-
-fn aggregate_osv_rows(
-    rows: &[OsvBalanceRow],
-) -> Result<BTreeMap<AccountSubcontoKey, OsvBalanceRow>, OlapError> {
-    let mut map: BTreeMap<AccountSubcontoKey, OsvBalanceRow> = BTreeMap::new();
-    for row in rows {
-        let key = (row.account.clone(), row.subconto.clone());
-        let entry = map.entry(key).or_insert_with(|| OsvBalanceRow {
-            account: row.account.clone(),
-            subconto: row.subconto.clone(),
-            ..OsvBalanceRow::default()
-        });
-        entry.opening_debit_minor = entry
-            .opening_debit_minor
-            .checked_add(row.opening_debit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV opening_debit overflow".to_owned()))?;
-        entry.opening_credit_minor = entry
-            .opening_credit_minor
-            .checked_add(row.opening_credit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV opening_credit overflow".to_owned()))?;
-        entry.turnover_debit_minor = entry
-            .turnover_debit_minor
-            .checked_add(row.turnover_debit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV turnover_debit overflow".to_owned()))?;
-        entry.turnover_credit_minor = entry
-            .turnover_credit_minor
-            .checked_add(row.turnover_credit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV turnover_credit overflow".to_owned()))?;
-        entry.closing_debit_minor = entry
-            .closing_debit_minor
-            .checked_add(row.closing_debit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV closing_debit overflow".to_owned()))?;
-        entry.closing_credit_minor = entry
-            .closing_credit_minor
-            .checked_add(row.closing_credit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("OSV closing_credit overflow".to_owned()))?;
-    }
-    Ok(map)
 }

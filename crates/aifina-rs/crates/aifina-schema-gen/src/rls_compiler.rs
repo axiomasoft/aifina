@@ -97,6 +97,7 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
             allow_del,
             t.rls.allow_in_sandbox
         );
+        crate::migration_tables::append_tenant_policy(t, &mut policy);
         if t.rls.allow_in_sandbox
             && t.columns.iter().any(|c| c.name == "is_sandbox")
             && (t.name.starts_with("cst_") || t.name.starts_with("studio_"))

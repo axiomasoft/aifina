@@ -81,6 +81,7 @@ pub fn is_metadata_table(name: &str) -> bool {
     )
 }
 pub mod fx_revaluation_tables;
+pub mod migration_tables;
 pub mod month_close_tables;
 pub mod payroll_tables;
 pub mod settlement_tables;

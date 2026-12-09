@@ -456,6 +456,7 @@ name = "aifina-migration"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-ledger",
  "aifina-olap",
  "aifina-org",
  "aifina-ports",

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::source_adapter::{StagedAmounts, invalid};
 use super::{DonorTopology, MigrationSourceAdapter, NormalizedImport, PiiArchiveRoute};
-use crate::OsvBalanceRow;
+use crate::{OsvBalanceRow, posting::seven_subledgers_seeder::Subledger};
 
 const SCHEMA: &str = include_str!(
     "../../../../../../plan/examples/onec-extractor/extraction-manifest.v1.schema.json"
@@ -114,21 +114,6 @@ fn control_row(value: &Value) -> Result<(OsvBalanceRow, bool), XmlXsdError> {
     ))
 }
 
-fn supports_account(role: &str, account: &str) -> bool {
-    let major = account.split('.').next().unwrap_or(account);
-    match role {
-        "SUBLEDGER_01_AR_AP_OPEN_ITEMS" => matches!(major, "60" | "62"),
-        "SUBLEDGER_02_VAT_ADVANCE_76AB_76VA" => {
-            matches!(account, "76.АВ" | "76.ВА" | "76.AB" | "76.VA")
-        }
-        "SUBLEDGER_03_INVENTORY_FIFO_LOTS" => matches!(major, "10" | "41" | "43" | "45"),
-        "SUBLEDGER_05_FA_AND_FSBU25_LEASES" => matches!(major, "01" | "02" | "03"),
-        "SUBLEDGER_06_HR_AVG_12M_AND_96" => matches!(major, "70" | "96"),
-        "SUBLEDGER_07_TAX_YTD_ENS_EQUITY" => matches!(major, "68" | "69" | "84"),
-        _ => false,
-    }
-}
-
 impl MigrationSourceAdapter for AfmigAdapter<'_> {
     fn normalize(&self, org: &PrefixedUlid) -> Result<NormalizedImport, XmlXsdError> {
         let policy = AfmigUnpackPolicy::default();
@@ -183,17 +168,10 @@ impl MigrationSourceAdapter for AfmigAdapter<'_> {
             }
         }
         if out.topology == DonorTopology::AccountingSingle {
-            for required in [
-                "COA_CUSTOM",
-                "CONTROL_OSV",
-                "SUBLEDGER_01_AR_AP_OPEN_ITEMS",
-                "SUBLEDGER_02_VAT_ADVANCE_76AB_76VA",
-                "SUBLEDGER_03_INVENTORY_FIFO_LOTS",
-                "SUBLEDGER_04_USN_KUDIR_PAID_LOTS",
-                "SUBLEDGER_05_FA_AND_FSBU25_LEASES",
-                "SUBLEDGER_06_HR_AVG_12M_AND_96",
-                "SUBLEDGER_07_TAX_YTD_ENS_EQUITY",
-            ] {
+            for required in ["COA_CUSTOM", "CONTROL_OSV"]
+                .into_iter()
+                .chain(Subledger::ALL.map(Subledger::role))
+            {
                 if !counts.contains_key(required) {
                     return Err(invalid("missing accounting donor role"));
                 }
@@ -274,7 +252,9 @@ impl MigrationSourceAdapter for AfmigAdapter<'_> {
         for (role, _) in counts.iter().filter(|(_, n)| **n == 0) {
             if out.osv.iter().any(|r| {
                 (r.closing_debit_minor != 0 || r.closing_credit_minor != 0)
-                    && supports_account(role, &r.account)
+                    && Subledger::ALL
+                        .iter()
+                        .any(|k| k.role() == *role && k.controls(&r.account))
             }) {
                 return Err(invalid("MIG_SUBLEDGER_MISSING"));
             }

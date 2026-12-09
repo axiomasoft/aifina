@@ -1,172 +1,146 @@
 use super::*;
 
-/// Gate 2: compares 1C control OSV against AiFina General Ledger per `(account, subconto)`
-/// across all 6 monetary balance/turnover fields to the exact single kopeck (`0` tolerance).
-pub fn verify_gate2_osv_parity(
-    control_1c_osv: &[OsvBalanceRow],
-    aifina_gl_osv: &[OsvBalanceRow],
-) -> Result<Gate2Result, OlapError> {
-    let map_1c = aggregate_osv_rows(control_1c_osv)?;
-    let map_gl = aggregate_osv_rows(aifina_gl_osv)?;
+type Totals<const N: usize> = BTreeMap<AccountSubcontoKey, [i128; N]>;
 
-    let mut all_keys: BTreeSet<&AccountSubcontoKey> = BTreeSet::new();
-    all_keys.extend(map_1c.keys());
-    all_keys.extend(map_gl.keys());
+/// Even summing usize::MAX signed i64 rows fits in i128 on supported platforms.
+fn accumulate<const N: usize>(
+    totals: &mut Totals<N>,
+    account: &str,
+    subconto: &str,
+    measures: [i64; N],
+) {
+    let entry = totals
+        .entry((account.to_owned(), subconto.to_owned()))
+        .or_insert([0; N]);
+    for (total, amount) in entry.iter_mut().zip(measures) {
+        *total += i128::from(amount);
+    }
+}
 
+fn compare<const N: usize>(
+    gate: u8,
+    labels: [&str; N],
+    expected: Totals<N>,
+    actual: Totals<N>,
+) -> Result<(usize, Vec<ReconDiscrepancy>), OlapError> {
+    let keys: BTreeSet<_> = expected.keys().chain(actual.keys()).collect();
     let mut discrepancies = Vec::new();
-    let zero = OsvBalanceRow::default();
-
-    for key in &all_keys {
-        let exp = map_1c.get(*key).unwrap_or(&zero);
-        let act = map_gl.get(*key).unwrap_or(&zero);
-        let fields = [
-            (
-                "opening_debit_minor",
-                exp.opening_debit_minor,
-                act.opening_debit_minor,
-            ),
-            (
-                "opening_credit_minor",
-                exp.opening_credit_minor,
-                act.opening_credit_minor,
-            ),
-            (
-                "turnover_debit_minor",
-                exp.turnover_debit_minor,
-                act.turnover_debit_minor,
-            ),
-            (
-                "turnover_credit_minor",
-                exp.turnover_credit_minor,
-                act.turnover_credit_minor,
-            ),
-            (
-                "closing_debit_minor",
-                exp.closing_debit_minor,
-                act.closing_debit_minor,
-            ),
-            (
-                "closing_credit_minor",
-                exp.closing_credit_minor,
-                act.closing_credit_minor,
-            ),
-        ];
-        for (field, expected_minor, actual_minor) in fields {
-            if expected_minor != actual_minor {
-                let diff_minor = actual_minor.checked_sub(expected_minor).ok_or_else(|| {
-                    OlapError::NumericOverflow(format!(
-                        "Gate 2 diff overflow for {} / {}",
-                        key.0, key.1
-                    ))
-                })?;
+    for key in &keys {
+        let exp = expected.get(*key).copied().unwrap_or([0; N]);
+        let act = actual.get(*key).copied().unwrap_or([0; N]);
+        for ((e, a), field) in exp.into_iter().zip(act).zip(labels) {
+            if e != a {
+                // Keep the existing public discrepancy DTO. Never truncate an unrepresentable result.
+                let narrow = |n| {
+                    i64::try_from(n).map_err(|_| {
+                        OlapError::NumericOverflow(format!(
+                            "Gate {gate} {field} outside discrepancy range"
+                        ))
+                    })
+                };
+                let expected_minor = narrow(e)?;
+                let actual_minor = narrow(a)?;
                 discrepancies.push(ReconDiscrepancy {
-                    gate: 2,
+                    gate,
                     account: key.0.clone(),
                     subconto: key.1.clone(),
                     field: field.to_owned(),
                     expected_minor,
                     actual_minor,
-                    diff_minor,
+                    diff_minor: narrow(a - e)?,
                 });
             }
         }
     }
+    Ok((keys.len(), discrepancies))
+}
 
+/// Compare all six OSV measures per account and subconto at zero tolerance.
+pub fn verify_gate2_osv_parity(
+    control_1c_osv: &[OsvBalanceRow],
+    aifina_gl_osv: &[OsvBalanceRow],
+) -> Result<Gate2Result, OlapError> {
+    let totals = |rows: &[OsvBalanceRow]| {
+        let mut totals = Totals::new();
+        for r in rows {
+            accumulate(
+                &mut totals,
+                &r.account,
+                &r.subconto,
+                [
+                    r.opening_debit_minor,
+                    r.opening_credit_minor,
+                    r.turnover_debit_minor,
+                    r.turnover_credit_minor,
+                    r.closing_debit_minor,
+                    r.closing_credit_minor,
+                ],
+            );
+        }
+        totals
+    };
+    let (keys_checked, discrepancies) = compare(
+        2,
+        [
+            "opening_debit_minor",
+            "opening_credit_minor",
+            "turnover_debit_minor",
+            "turnover_credit_minor",
+            "closing_debit_minor",
+            "closing_credit_minor",
+        ],
+        totals(control_1c_osv),
+        totals(aifina_gl_osv),
+    )?;
     Ok(Gate2Result {
         passed: discrepancies.is_empty(),
-        keys_checked: all_keys.len(),
+        keys_checked,
         discrepancies,
     })
 }
 
-/// Gate 3: verifies open settlement items (`60*`/`62*` unconditionally) AND every subledger lot
-/// account supplied in `open_items` (such as inventory lots `41.01`, `45.01`, `10.*`, advance VAT
-/// `76.АВ`, fixed assets `01.*`/`02.*`, reserves `96.*`) match AiFina General Ledger closing
-/// balances per `(account, subconto)` to the exact single kopeck.
+/// Verify Gl closing balances for settlements and every other account represented by an open item.
 pub fn verify_gate3_open_items_60_62(
     aifina_gl_osv: &[OsvBalanceRow],
     open_items: &[OpenItemRow],
 ) -> Result<Gate3Result, OlapError> {
-    let mut reconciled_accounts: BTreeSet<String> = BTreeSet::new();
-    for item in open_items {
-        reconciled_accounts.insert(item.account.clone());
-    }
-    for row in aifina_gl_osv {
-        if is_settlement_60_62(&row.account) {
-            reconciled_accounts.insert(row.account.clone());
-        }
-    }
+    let accounts: BTreeSet<_> = open_items.iter().map(|r| r.account.as_str()).collect();
+    compare_open_items(
+        aifina_gl_osv
+            .iter()
+            .filter(|r| is_settlement_60_62(&r.account) || accounts.contains(r.account.as_str())),
+        open_items,
+    )
+}
 
-    let mut gl_totals: BTreeMap<AccountSubcontoKey, (i64, i64)> = BTreeMap::new();
-    for row in aifina_gl_osv {
-        if !reconciled_accounts.contains(&row.account) {
-            continue;
-        }
-        let key = (row.account.clone(), row.subconto.clone());
-        let entry = gl_totals.entry(key).or_insert((0, 0));
-        entry.0 = entry
-            .0
-            .checked_add(row.closing_debit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("Gate 3 GL debit overflow".to_owned()))?;
-        entry.1 = entry
-            .1
-            .checked_add(row.closing_credit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("Gate 3 GL credit overflow".to_owned()))?;
+/// Verify every supplied control key, even accounts with no seed rows.
+pub(crate) fn compare_open_items<'a>(
+    control: impl Iterator<Item = &'a OsvBalanceRow>,
+    items: &[OpenItemRow],
+) -> Result<Gate3Result, OlapError> {
+    let mut gl = Totals::new();
+    for r in control {
+        accumulate(
+            &mut gl,
+            &r.account,
+            &r.subconto,
+            [r.closing_debit_minor, r.closing_credit_minor],
+        );
     }
-
-    let mut open_totals: BTreeMap<AccountSubcontoKey, (i64, i64)> = BTreeMap::new();
-    for item in open_items {
-        let key = (item.account.clone(), item.subconto.clone());
-        let entry = open_totals.entry(key).or_insert((0, 0));
-        entry.0 = entry
-            .0
-            .checked_add(item.open_debit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("Gate 3 open debit overflow".to_owned()))?;
-        entry.1 = entry
-            .1
-            .checked_add(item.open_credit_minor)
-            .ok_or_else(|| OlapError::NumericOverflow("Gate 3 open credit overflow".to_owned()))?;
+    let mut open = Totals::new();
+    for r in items {
+        accumulate(
+            &mut open,
+            &r.account,
+            &r.subconto,
+            [r.open_debit_minor, r.open_credit_minor],
+        );
     }
-
-    let mut all_keys: BTreeSet<&AccountSubcontoKey> = BTreeSet::new();
-    all_keys.extend(gl_totals.keys());
-    all_keys.extend(open_totals.keys());
-
-    let mut discrepancies = Vec::new();
-    for key in &all_keys {
-        let (gl_dr, gl_cr) = gl_totals.get(*key).copied().unwrap_or((0, 0));
-        let (open_dr, open_cr) = open_totals.get(*key).copied().unwrap_or((0, 0));
-        if gl_dr != open_dr {
-            discrepancies.push(ReconDiscrepancy {
-                gate: 3,
-                account: key.0.clone(),
-                subconto: key.1.clone(),
-                field: "open_debit_minor".to_owned(),
-                expected_minor: gl_dr,
-                actual_minor: open_dr,
-                diff_minor: open_dr.checked_sub(gl_dr).ok_or_else(|| {
-                    OlapError::NumericOverflow("Gate 3 debit diff overflow".to_owned())
-                })?,
-            });
-        }
-        if gl_cr != open_cr {
-            discrepancies.push(ReconDiscrepancy {
-                gate: 3,
-                account: key.0.clone(),
-                subconto: key.1.clone(),
-                field: "open_credit_minor".to_owned(),
-                expected_minor: gl_cr,
-                actual_minor: open_cr,
-                diff_minor: open_cr.checked_sub(gl_cr).ok_or_else(|| {
-                    OlapError::NumericOverflow("Gate 3 credit diff overflow".to_owned())
-                })?,
-            });
-        }
-    }
-
+    let (keys_checked, discrepancies) =
+        compare(3, ["open_debit_minor", "open_credit_minor"], gl, open)?;
     Ok(Gate3Result {
         passed: discrepancies.is_empty(),
-        keys_checked: all_keys.len(),
+        keys_checked,
         discrepancies,
     })
 }
