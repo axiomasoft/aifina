@@ -134,6 +134,7 @@ skip = [
     { crate = "getrandom:<0.4", reason = "0.2.17 via rand_core, ring; 0.3.4 via rand_core" },
     { crate = "gimli:<0.34", reason = "0.33.0 via cranelift-codegen, wasmtime-environ, wasmtime-internal-cranelift" },
     { crate = "hashbrown:<0.17", reason = "0.15.5 via petgraph; 0.16.1 via gimli, hashlink, sqlx-core" },
+    { crate = "hashlink:<0.12", reason = "0.11.1 via sqlx-core; rusqlite cache uses 0.12" },
     { crate = "hayro-ccitt:<0.4", reason = "0.3.0 via hayro-syntax" },
     { crate = "heck:<0.5", reason = "0.4.1 via sea-query-derive" },
     { crate = "hkdf:<0.13", reason = "0.12.4 via aifina-org, aifina-store-sqlite" },
