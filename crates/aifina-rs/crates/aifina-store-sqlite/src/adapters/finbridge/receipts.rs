@@ -1,6 +1,7 @@
 use super::*;
 use aifina_bridges::finbridge::{AppliedReceipt, ValidatedFact, VatRule};
 use aifina_core::canonicalize_jcs_string;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -17,6 +18,20 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         fact: &ValidatedFact,
         receipt: &AppliedReceipt,
         group: &str,
+        received_ms: i64,
+    ) -> Result<()> {
+        self.insert_receipt_with_groups(stream, fact, receipt, group, &[], received_ms)
+            .await
+    }
+
+    /// Store the primary and any further journal results from this fact's posting transaction.
+    pub(super) async fn insert_receipt_with_groups(
+        &mut self,
+        stream: &str,
+        fact: &ValidatedFact,
+        receipt: &AppliedReceipt,
+        primary: &str,
+        additional: &[SealedGroup],
         received_ms: i64,
     ) -> Result<()> {
         let f = fact.details();
@@ -41,7 +56,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 header.schema.into(),
                 raw.into(),
                 f.money.currency.as_str().into(),
-                group.into(),
+                primary.into(),
                 received_ms.into(),
                 canonicalize_jcs_string(&receipt.vat_rule.pinned)
                     .map_err(invalid)?
@@ -55,8 +70,52 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 f.seller_ref.as_str().into(),
             ],
         )
-        .await
+        .await?;
+        self.register_group(fact, primary).await?;
+        for posting in additional {
+            self.bind_posting_group(fact, posting).await?;
+        }
+        Ok(())
     }
+
+    /// The posting adapter supplies the group from its local journal result in this UoW.
+    pub(super) async fn bind_posting_group(
+        &mut self,
+        fact: &ValidatedFact,
+        posting: &SealedGroup,
+    ) -> Result<()> {
+        self.register_group(fact, posting.id.as_str()).await
+    }
+
+    async fn register_group(&mut self, fact: &ValidatedFact, group: &str) -> Result<()> {
+        if fact.org_id() != &self.scope.org_id {
+            return Err(invalid("posting group owner outside transaction scope"));
+        }
+        let reference = fact.details().source_fact_ref.as_str();
+        self.db.lock(self.scope.org_id.as_str(), group).await?;
+        let row = self
+            .rows(
+                include_str!("../../../sql/finbridge/sealed_group_owner.sql"),
+                [
+                    reference.into(),
+                    group.into(),
+                    fact.economic_content_sha256().into(),
+                ],
+            )
+            .await?
+            .pop()
+            .ok_or_else(|| invalid("missing scoped receipt or sealed group"))?;
+        match row.get("source_fact_ref") {
+            Some(owner) if owner == reference => Ok(()),
+            Some(_) => Err(invalid("posting group already belongs to another fact")),
+            None => self.write(
+                "INSERT INTO finbridge_fact_posting_group (tenant_id, org_id, id, source_fact_ref, posting_group_id)
+                 VALUES ($1, $2, $3, $4, $5)",
+                [id()?.into(), reference.into(), group.into()],
+            ).await,
+        }
+    }
+
     /// Historical rule and advance-specific accepted hints, independent of remaining lots.
     pub async fn receipt(&mut self, reference: &str) -> Result<Option<AppliedReceipt>> {
         let rows = self

@@ -1,15 +1,13 @@
 use super::*;
-use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use aifina_bridges::finbridge::{
     AppliedReceipt, BalanceCheckpoint, Reconciliation, ScheduleReduction, VatRule,
 };
 use aifina_core::*;
-use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
 use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 use rusqlite::params;
-use zeroize::Zeroizing;
 pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 mod fixtures;
+mod lineage;
 mod recovery;
 use fixtures::*;
 
@@ -17,15 +15,7 @@ use fixtures::*;
 async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances() -> TestResult {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("books.db");
-    let open = || {
-        SqliteLifecycleHost::open(
-            &path,
-            &Zeroizing::new([61; 32]),
-            SyncProfile::Normal,
-            DeviceProfile::Desktop,
-            0,
-        )
-    };
+    let open = || open_books(&path);
     let host = open()?;
     let owner = ctx();
     let other = TenantCtx {
@@ -37,13 +27,7 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     let cursor = fact.details().cursor_seq;
     let start = BusinessDate::parse("2026-04-01")?;
     let end = BusinessDate::parse("2026-05-31")?;
-    let rule = PinnedTaxRate {
-        rule_version_id: PrefixedUlid::generate("tax")?,
-        rate: RationalRate::new(1, 4)?,
-        rounding: RoundingMode::HalfEven,
-        pack_sha256: "a".repeat(64),
-        rule_snapshot_hash: "b".repeat(64),
-    };
+    let rule = pinned_rate()?;
     let advances = &fact.details().settled_advance_refs;
     let hints = BTreeMap::from([
         (
@@ -187,7 +171,15 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     store
         .record_recognition(reference, start, "NU", &recognition_group, money(1))
         .await?;
-    reject_line_claims(&mut store, cursor, &[(reference, &recognition_line, None)]).await?;
+    reject_line_claims(
+        &mut store,
+        cursor,
+        &[
+            (reference, &recognition_line, None),
+            (payment_ref, &recognition_line, None),
+        ],
+    )
+    .await?;
     store
         .record_recognition(reference, start, "MGMT", &recognition_group, money(1))
         .await?;
@@ -217,6 +209,9 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
         ],
     )
     .await?;
+    let secondary_fx =
+        lineage::secondary_origin(&mut store, conn, &owner, &fact, (&party, &contract), start)
+            .await?;
     store.record_line(reference, &line, None, cursor, 1).await?;
     store
         .record_line(reference, &recognition_line, None, cursor, 3)
@@ -419,6 +414,13 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     assert!(later.iter().any(|r| r["posting_group_id"] == fx_group
         && r["line_id"] == fx_line
         && r["fx_revaluation_id"] == linked_fx));
+    assert!(
+        store
+            .provenance(reference, latest, 4)
+            .await?
+            .iter()
+            .any(|r| r.get("fx_revaluation_id") == Some(&secondary_fx))
+    );
     let open = store.open_at(&stream, latest, 2).await?;
     assert_eq!(open.len(), 1);
     assert_eq!(open[0]["economic_content_sha256"], conflict);

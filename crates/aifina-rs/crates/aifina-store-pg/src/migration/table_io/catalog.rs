@@ -193,6 +193,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "finbridge_quarantine",
     "finbridge_delivery",
     "finbridge_inbox_fact",
+    "finbridge_fact_posting_group",
     "finbridge_balance",
     "finbridge_deferred_rev_schedule",
     "finbridge_installment",

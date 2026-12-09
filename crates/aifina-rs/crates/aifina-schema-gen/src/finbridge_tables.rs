@@ -318,6 +318,7 @@ pub(crate) fn append_history_guards(t: &TableSpec, out: &mut String, pg: bool) {
             "finbridge_economic_identity" => {
                 "source_fact_ref=NEW.source_fact_ref AND economic_content_sha256=NEW.economic_content_sha256"
             }
+            "finbridge_fact_posting_group" => "posting_group_id=NEW.posting_group_id",
             "finbridge_delivery" => {
                 "tenant_id=NEW.tenant_id AND stream_id=NEW.stream_id AND cursor_seq=NEW.cursor_seq"
             }

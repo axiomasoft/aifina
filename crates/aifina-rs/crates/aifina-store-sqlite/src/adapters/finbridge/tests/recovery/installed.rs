@@ -4,21 +4,26 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 
 pub(super) fn deployed_ddl() -> TestResult<String> {
+    baseline(
+        include_bytes!("../../../../../sql/finbridge/tests/installed_quarantine.zip"),
+        "cf5e1d0753820479e846dec44956ccfaddbe006edcc211ec33621300e5d56566",
+    )
+}
+
+pub(super) fn baseline(bytes: &[u8], sha256: &str) -> TestResult<String> {
     let mut ddl = String::new();
-    zip::ZipArchive::new(Cursor::new(include_bytes!(
-        "../../../../../sql/finbridge/tests/installed_quarantine.zip"
-    )))?
-    .by_name("baseline.sql")?
-    .read_to_string(&mut ddl)?;
-    assert_eq!(
-        hex::encode(Sha256::digest(&ddl)),
-        "cf5e1d0753820479e846dec44956ccfaddbe006edcc211ec33621300e5d56566"
-    );
+    zip::ZipArchive::new(Cursor::new(bytes))?
+        .by_name("baseline.sql")?
+        .read_to_string(&mut ddl)?;
+    assert_eq!(hex::encode(Sha256::digest(&ddl)), sha256);
     Ok(ddl)
 }
 
 // Compare every stored column with its original SQLite type, including original IDs and NULLs.
-pub(super) fn data(db: &Connection) -> TestResult<Vec<Vec<Vec<Value>>>> {
+pub(super) fn data(
+    db: &Connection,
+    additional_tables: &[&str],
+) -> TestResult<Vec<Vec<Vec<Value>>>> {
     let mut tables = Vec::new();
     for table in [
         "finbridge_stream",
@@ -31,8 +36,12 @@ pub(super) fn data(db: &Connection) -> TestResult<Vec<Vec<Vec<Value>>>> {
         "fin_posting_group",
         "fin_journal_line",
         "fin_entry_seal",
+        "fin_journal_corr_pair",
         "sys_migration_cdc_log",
-    ] {
+    ]
+    .into_iter()
+    .chain(additional_tables.iter().copied())
+    {
         let mut stmt = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1,2"))?;
         let width = stmt.column_count();
         tables.push(
@@ -48,14 +57,14 @@ pub(super) fn data(db: &Connection) -> TestResult<Vec<Vec<Vec<Value>>>> {
 }
 
 // SQLite renumbers composite FK constraints when a new one is appended. Compare their columns.
-pub(super) fn foreign_keys(db: &Connection) -> rusqlite::Result<Vec<String>> {
+pub(super) fn foreign_keys(db: &Connection, exclude: &str) -> rusqlite::Result<Vec<String>> {
     db.prepare(
         "SELECT t.name || ':' || fk.[table] || ':' || fk.seq || ':' || fk.[from] || ':' || fk.[to]
         FROM sqlite_schema t, pragma_foreign_key_list(t.name) fk
-        WHERE t.type='table' AND t.name LIKE 'finbridge_%' AND t.name<>'finbridge_economic_identity'
-            AND fk.[table]<>'finbridge_economic_identity' ORDER BY 1",
+        WHERE t.type='table' AND t.name LIKE 'finbridge_%' AND t.name NOT IN (?1,'finbridge_fact_posting_group')
+            AND fk.[table]<>?1 ORDER BY 1",
     )?
-    .query_map([], |r| r.get(0))?
+    .query_map([exclude], |r| r.get(0))?
     .collect()
 }
 
@@ -64,45 +73,33 @@ pub(super) async fn seed(tx: &LocalImmediateTx, owner: &TenantCtx) -> TestResult
     let org = owner.org_id.as_str();
     let tenant = owner.tenant_id.as_str();
     db.execute_batch(&cash_and_receivable_accounts(org, "RUB"))?;
-    let (_, group, line) = sealed_posting(db, owner)?;
+    let (entry, group, line) = sealed_posting(db, owner)?;
     let mut store = storage(tx, owner).await?;
     let stream = store.subscription(&binding()).await?;
-    let (fact, sig, envelope) = signed_fact(owner, 2)?;
-    let cursor = fact.details().cursor_seq;
+    let fact = seed_receipt(tx, owner, &stream, 2, &group).await?;
     let reference = &fact.details().source_fact_ref;
-    let proof = canonicalize_jcs_string(sig)?;
-    store
-        .record_delivery(
-            &stream,
-            &Delivery {
-                cursor,
-                reference: Some(reference),
-                envelope,
-                proof: &proof,
-                outcome: "POSTED",
-                quarantine: None,
-            },
-        )
-        .await?;
-    let receipt = AppliedReceipt {
-        economic_digest: fact.economic_content_sha256().into(),
-        vat_rule: VatRule {
-            pinned: PinnedTaxRate {
-                rule_version_id: PrefixedUlid::generate("tax")?,
-                rate: RationalRate::new(1, 4)?,
-                rounding: RoundingMode::HalfEven,
-                pack_sha256: "a".repeat(64),
-                rule_snapshot_hash: "b".repeat(64),
-            },
-            hint_codes: vec!["original".into()],
-        },
-        advance_vat_hints: BTreeMap::new(),
-    };
-    store
-        .insert_receipt(&stream, &fact, &receipt, &group, 100)
-        .await?;
-    store.record_line(reference, &line, None, cursor, 1).await?;
+    let cursor = fact.details().cursor_seq;
+    db.execute(
+        "INSERT INTO finbridge_posting_provenance (tenant_id,org_id,id,source_fact_ref,
+        cursor_seq,effect_version,posting_group_id,entry_id,line_id)
+        VALUES (?1,?2,?3,?4,?5,1,?6,?7,?8)",
+        params![
+            tenant,
+            org,
+            id()?,
+            reference,
+            cursor,
+            group,
+            entry.as_str(),
+            line
+        ],
+    )?;
     // Exercise the deployed shape directly, including a delivery that c1 linked to an already closed ID.
+    let has_identities: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='finbridge_economic_identity')",
+        [],
+        |r| r.get(0),
+    )?;
     for (n, status, opaque) in [
         (1, "OPEN", false),
         (2, "REPLAYED_RESOLVED", false),
@@ -113,6 +110,10 @@ pub(super) async fn seed(tx: &LocalImmediateTx, owner: &TenantCtx) -> TestResult
         let r = (!opaque).then_some(reference);
         let hash = (!opaque).then(|| format!("sha256:{n:064}"));
         let raw = opaque.then(|| hex::encode(Sha256::digest("{}")));
+        if has_identities && let Some(hash) = &hash {
+            db.execute("INSERT INTO finbridge_economic_identity(id,tenant_id,org_id,source_fact_ref,economic_content_sha256)
+                VALUES(?1,?2,?3,?4,?5)",params![id()?,tenant,org,reference,hash])?;
+        }
         db.execute("INSERT INTO finbridge_quarantine(id,org_id,tenant_id,stream_id,cursor_seq,
             source_fact_ref,economic_content_sha256,raw_bytes_sha256,raw_envelope_jcs,signature_evidence_jcs,
             quarantine_reason_code,currency,ar_delta_minor,cash_delta_minor,delta_basis_jcs,opened_at_utc_ms,
@@ -143,4 +144,54 @@ pub(super) async fn seed(tx: &LocalImmediateTx, owner: &TenantCtx) -> TestResult
         )
         .await?;
     Ok(())
+}
+
+pub(super) async fn seed_receipt(
+    tx: &LocalImmediateTx,
+    owner: &TenantCtx,
+    stream: &str,
+    index: usize,
+    group: &str,
+) -> TestResult<aifina_bridges::finbridge::ValidatedFact> {
+    let db = tx.conn()?;
+    let tenant = owner.tenant_id.as_str();
+    let org = owner.org_id.as_str();
+    let mut store = storage(tx, owner).await?;
+    let (fact, sig, envelope) = signed_fact(owner, index)?;
+    let cursor = fact.details().cursor_seq;
+    let reference = &fact.details().source_fact_ref;
+    let proof = canonicalize_jcs_string(sig)?;
+    store
+        .record_delivery(
+            stream,
+            &Delivery {
+                cursor,
+                reference: Some(reference),
+                envelope,
+                proof: &proof,
+                outcome: "POSTED",
+                quarantine: None,
+            },
+        )
+        .await?;
+    let rule = pinned_rate()?;
+    db.execute("INSERT INTO finbridge_inbox_fact (tenant_id,org_id,id,stream_id,cursor_seq,
+        source_fact_ref,economic_content_sha256,spec_revision,fact_kind,schema_version,payload_jcs,
+        currency,posting_group_id,processing_state,received_at_utc_ms,vat_rule_jcs,hint_codes_jcs,advance_vat_hints_jcs)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,json_extract(?9,'$.factType'),json_extract(?9,'$.schema'),?9,
+                'RUB',?10,'POSTED_GL',100,?11,?12,'[]')",
+        params![tenant,org,id()?,stream,cursor,reference,fact.economic_content_sha256(),
+                fact.details().spec_revision,envelope,group,canonicalize_jcs_string(&rule)?,r#"["original"]"#])?;
+    Ok(fact)
+}
+
+// Admission and CDC triggers are emitted in table order by the production build.
+pub(super) fn predecessor_cdc(cdc: &str) -> String {
+    let start = cdc
+        .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_fact_posting_group_write_admission_ins")
+        .unwrap();
+    let end = cdc
+        .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_balance_write_admission_ins")
+        .unwrap();
+    format!("{}{}", &cdc[..start], &cdc[end..])
 }

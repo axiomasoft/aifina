@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn tables() -> Vec<TableSpec> {
     vec![
+        fact_posting_group(),
         balance(),
         deferred_rev_schedule(),
         installment(),
@@ -16,7 +17,7 @@ pub(super) fn constraints(name: &str, out: &mut String) {
         ", FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)";
     match name {
         "finbridge_balance" | "finbridge_deferred_rev_schedule" => out.push_str(", FOREIGN KEY (tenant_id,org_id,source_fact_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency)"),
-        "finbridge_posting_provenance" => out.push_str(", FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref)"),
+        "finbridge_fact_posting_group" | "finbridge_posting_provenance" => out.push_str(", FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref)"),
         _ => {}
     }
     if name == "finbridge_acc62_recon" {
@@ -62,12 +63,25 @@ pub(super) fn constraints(name: &str, out: &mut String) {
             out.push_str(", FOREIGN KEY (tenant_id,org_id,source_fact_ref,recognition_date) REFERENCES finbridge_installment(tenant_id,org_id,source_fact_ref,recognition_date)");
             out.push_str(GROUP);
         }
+        "finbridge_fact_posting_group" => out.push_str(GROUP),
         "finbridge_posting_provenance" => {
             out.push_str(GROUP);
             out.push_str(", FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)");
         }
         _ => {}
     }
+}
+
+fn fact_posting_group() -> TableSpec {
+    scoped(
+        "finbridge_fact_posting_group",
+        vec![source(), req("posting_group_id", Id)],
+        Worm,
+        vec![uq(
+            "uq_finbridge_group_owner",
+            vec!["org_id", "posting_group_id"],
+        )],
+    )
 }
 
 fn balance() -> TableSpec {

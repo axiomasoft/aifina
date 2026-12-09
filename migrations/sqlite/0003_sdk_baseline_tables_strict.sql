@@ -5189,6 +5189,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_fact_currency ON finbridge_inbox_
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_inbox_fact_upd BEFORE UPDATE ON finbridge_inbox_fact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_inbox_fact_del BEFORE DELETE ON finbridge_inbox_fact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: finbridge_fact_posting_group
+CREATE TABLE IF NOT EXISTS finbridge_fact_posting_group (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    posting_group_id TEXT NOT NULL COLLATE BINARY CHECK (length(posting_group_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_group_owner ON finbridge_fact_posting_group (org_id, posting_group_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_fact_posting_group_upd BEFORE UPDATE ON finbridge_fact_posting_group BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_fact_posting_group_del BEFORE DELETE ON finbridge_fact_posting_group BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_finbridge_fact_posting_group_no_replace BEFORE INSERT ON finbridge_fact_posting_group WHEN EXISTS (SELECT 1 FROM finbridge_fact_posting_group WHERE org_id=NEW.org_id AND (id=NEW.id OR (posting_group_id=NEW.posting_group_id))) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: finbridge_balance
 CREATE TABLE IF NOT EXISTS finbridge_balance (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),

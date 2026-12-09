@@ -25,6 +25,19 @@ pub(crate) fn install(conn: &Connection) -> Result<(), SqliteOpenError> {
             conn.execute_batch(&sql).map_err(backend)?;
         }
     }
+    // Use the immutable receipt ID for its backfilled primary. Any other owner
+    // of this journal group hits the unique constraint and aborts the upgrade.
+    let missing = include_str!("../../../sql/finbridge/missing_primary_groups.sql");
+    conn.execute(
+        &format!("INSERT INTO finbridge_fact_posting_group (id,tenant_id,org_id,source_fact_ref,posting_group_id) {missing}"),
+        [],
+    ).map_err(backend)?;
+    let incomplete: bool = conn
+        .query_row(&format!("SELECT EXISTS ({missing})"), [], |r| r.get(0))
+        .map_err(backend)?;
+    if incomplete {
+        return Err(backend("incomplete FinBridge primary group backfill"));
+    }
     let fenced = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
         [], |row| row.get::<_, bool>(0),

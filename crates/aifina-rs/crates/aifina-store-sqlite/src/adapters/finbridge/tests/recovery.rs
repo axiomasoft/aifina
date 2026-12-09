@@ -4,7 +4,10 @@ use crate::migration_cdc::{seed_sqlite_org_authority_and_epoch, verify_sqlite_fo
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
+use zeroize::Zeroizing;
+
 mod installed;
+mod posting_groups;
 const REF: &str = "fact-for-replay";
 const FIRST: &str = r#"{"vatHint":"first"}"#;
 const SECOND: &str = r#"{"vatHint":"second"}"#;
@@ -81,15 +84,7 @@ async fn deployed_receipts_deliveries_and_openings_survive_two_upgrades() -> Tes
 async fn exercise(upgrade: bool) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("quarantine.db");
-    let open = || {
-        SqliteLifecycleHost::open(
-            &path,
-            &Zeroizing::new([61; 32]),
-            SyncProfile::Normal,
-            DeviceProfile::Desktop,
-            0,
-        )
-    };
+    let open = || open_books(&path);
     let owner = ctx();
     let other = TenantCtx {
         tenant_id: owner.tenant_id.clone(),
@@ -105,6 +100,7 @@ async fn exercise(upgrade: bool) -> TestResult {
     let installed = if upgrade {
         let db = Connection::open_in_memory()?;
         db.execute_batch(&installed::deployed_ddl()?)?;
+        let cdc = installed::predecessor_cdc(cdc);
         // c1 had the same fenced columns on every existing table.
         let start = cdc
             .find(
@@ -144,7 +140,10 @@ async fn exercise(upgrade: bool) -> TestResult {
         if upgrade {
             installed::seed(&tx, &owner).await?;
         }
-        let snapshot = (installed::data(db)?, installed::foreign_keys(db)?);
+        let snapshot = (
+            installed::data(db, &[])?,
+            installed::foreign_keys(db, "finbridge_economic_identity")?,
+        );
         tx.commit()?;
         snapshot
     };
@@ -154,8 +153,11 @@ async fn exercise(upgrade: bool) -> TestResult {
         let db = tx.conn()?;
         crate::adapters::apply_data_plane_migrations(db)?;
         assert_eq!(objects(db)?, expected);
-        assert_eq!(installed::data(db)?, snapshot);
-        assert_eq!(installed::foreign_keys(db)?, original_fks);
+        assert_eq!(installed::data(db, &[])?, snapshot);
+        assert_eq!(
+            installed::foreign_keys(db, "finbridge_economic_identity")?,
+            original_fks
+        );
         assert_eq!(db.query_row("SELECT count(*) FROM pragma_foreign_key_list('finbridge_quarantine') WHERE [table]='finbridge_economic_identity'", [], |r|r.get::<_,i64>(0))?, 4);
         verify_sqlite_foreign_keys(db)?;
         let identities: i64 = db.query_row(

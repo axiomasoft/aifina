@@ -1,8 +1,11 @@
 use super::{BTreeMap, FinBridgeStore, StreamBinding, TaxStorePort, TestResult};
+use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
 use aifina_core::*;
+use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
 use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 use rusqlite::{Connection, params};
+use zeroize::Zeroizing;
 pub(super) fn ctx() -> TenantCtx {
     TenantCtx {
         org_id: OrgId::generate(),
@@ -130,4 +133,38 @@ pub(super) fn revaluation(
         params![fx.as_str(),org,RECEIVABLE_VERSION,item.as_str(),fx_entry.as_str(),"a".repeat(64)],
     )?;
     Ok(fx.to_string())
+}
+
+pub(super) fn open_books(path: &std::path::Path) -> TestResult<SqliteLifecycleHost> {
+    Ok(SqliteLifecycleHost::open(
+        path,
+        &Zeroizing::new([61; 32]),
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+        0,
+    )?)
+}
+
+pub(super) fn pinned_rate() -> TestResult<PinnedTaxRate> {
+    Ok(PinnedTaxRate {
+        rule_version_id: PrefixedUlid::generate("tax")?,
+        rate: RationalRate::new(1, 4)?,
+        rounding: RoundingMode::HalfEven,
+        pack_sha256: "a".repeat(64),
+        rule_snapshot_hash: "b".repeat(64),
+    })
+}
+
+// JournalFixture persists the same SealedGroup snapshot returned by PostingPipeline.
+pub(super) fn posting_result(
+    db: &Connection,
+    owner: &TenantCtx,
+    group: &str,
+) -> TestResult<aifina_ledger::domain::journal::sealed::SealedGroup> {
+    let payload: String = db.query_row(
+        "SELECT payload FROM fin_posting_group WHERE org_id=?1 AND id=?2",
+        params![owner.org_id.as_str(), group],
+        |r| r.get(0),
+    )?;
+    Ok(serde_json::from_str(&payload)?)
 }

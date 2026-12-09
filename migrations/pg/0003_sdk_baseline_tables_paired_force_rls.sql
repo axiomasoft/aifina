@@ -6433,6 +6433,26 @@ CREATE TRIGGER trg_worm_finbridge_inbox_fact_stmt BEFORE UPDATE OR DELETE ON pub
 DROP TRIGGER IF EXISTS trg_worm_finbridge_inbox_fact_trunc ON public.finbridge_inbox_fact;
 CREATE TRIGGER trg_worm_finbridge_inbox_fact_trunc BEFORE TRUNCATE ON public.finbridge_inbox_fact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.finbridge_fact_posting_group
+CREATE TABLE IF NOT EXISTS public.finbridge_fact_posting_group (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    posting_group_id TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_group_owner ON public.finbridge_fact_posting_group (org_id, posting_group_id);
+CALL axioma.install_paired_force_rls('public', 'finbridge_fact_posting_group', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_fact_posting_group;
+CREATE POLICY imp_tenant_scope ON public.finbridge_fact_posting_group AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group BEFORE UPDATE OR DELETE ON public.finbridge_fact_posting_group FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group_stmt ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group_stmt BEFORE UPDATE OR DELETE ON public.finbridge_fact_posting_group FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group_trunc ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group_trunc BEFORE TRUNCATE ON public.finbridge_fact_posting_group FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.finbridge_balance
 CREATE TABLE IF NOT EXISTS public.finbridge_balance (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
