@@ -203,6 +203,10 @@ jobs:
         run: crates/aifina-rs/target/debug/aifina-ci ddl-parity --check-idempotent
       - name: Transaction pooler lint (T13)
         run: crates/aifina-rs/target/debug/aifina-ci pooler-tx-lint
+      # Layering, platform independence, manifest inheritance, lint tables, dev-only
+      # testkit and #[path] escapes; known cases in tools/ci/workspace-boundaries.allow.
+      - name: Workspace boundaries (R1..R8)
+        run: crates/aifina-rs/target/debug/aifina-ci workspace-boundaries
       - name: JSON Schema Draft 2020-12 gate
         run: crates/aifina-rs/target/debug/aifina-ci json-schema-gate
       - name: RFC 8785 JCS vectors

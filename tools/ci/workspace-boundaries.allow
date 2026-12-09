@@ -1,0 +1,49 @@
+# Known workspace boundary violations for `aifina-ci workspace-boundaries` (R1..R8).
+#
+# Shrink-only: the gate fails on any violation missing here and on any line here that no
+# longer occurs. When you remove an edge, delete its line in the same commit. Never add a
+# line to make a new violation pass; fix the code or change the rule in review.
+# Rules and the reasoning behind each group are in QUALITY-PROPOSALS.md (proposals 10-16).
+
+# R1: adapters and the API wire the RU pack and the payroll configuration directly instead
+# of loading them through the composition layer (aifina-server).
+R1 aifina-api -> aifina-config-payroll
+R1 aifina-api -> aifina-pack-ru-bank
+R1 aifina-api -> aifina-pack-ru-connector
+R1 aifina-client-bridge -> aifina-config-payroll
+R1 aifina-client-bridge -> aifina-pack-ru-bank
+R1 aifina-client-bridge -> aifina-pack-ru-connector
+R1 aifina-store-pg -> aifina-pack-ru-bank
+R1 aifina-store-pg -> aifina-pack-ru-connector
+R1 aifina-store-sqlite -> aifina-pack-ru-bank
+R1 aifina-store-sqlite -> aifina-pack-ru-connector
+R1 aifina-testkit -> aifina-pack-ru-connector
+# R1: the PG adapter reuses SQLite adapter code; the shared part belongs below both.
+R1 aifina-store-pg -> aifina-store-sqlite
+# R1 + R2: Studio reaches up into treasury.
+R1 aifina-studio -> aifina-treasury
+R2 aifina-studio -> aifina-treasury
+
+# R2: platform sandboxes know accounting crates.
+R2 aifina-parser-sandbox -> aifina-migration
+R2 aifina-parser-sandbox -> aifina-tax
+R2 aifina-wasm-host -> aifina-tax
+
+# R8: test support shared across crates through #[path] instead of aifina-testkit.
+R8 crates/aifina-rs/crates/aifina-api/tests/coa_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/journal_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/metadata_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/month_close_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/period_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/settlement_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/tax_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/tax_pg_restart.rs #[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
+R8 crates/aifina-rs/crates/aifina-api/tests/vat_pg_restart.rs #[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
+R8 crates/aifina-rs/crates/aifina-client-bridge/tests/tax_sqlite_restart.rs #[path = "../../aifina-testkit/tests/support/tax_guards.rs"]
+R8 crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/metadata/posting_hooks/tests.rs #[path = "../../../../../aifina-wasm-host/tests/support/posting_guest.rs"]
+# R8: production code that compiles another crate's test helpers.
+R8 crates/aifina-rs/crates/aifina-client-bridge/src/core/migration_ingest.rs #[path = "../../../aifina-migration/tests/common/extractor_archive.rs"]
+R8 crates/aifina-rs/crates/aifina-client-bridge/src/core/treasury_smoke.rs #[path = "../../../aifina-wasm-host/tests/support/posting_guest.rs"]
+# R8: the AE guest compiles RU guest modules; shared no_std helpers belong in one crate.
+R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/json.rs"]
+R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/math.rs"]
