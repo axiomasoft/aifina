@@ -4815,10 +4815,20 @@ CREATE TABLE IF NOT EXISTS agt_session (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    is_tainted INTEGER NOT NULL DEFAULT 0 CHECK (is_tainted IN (0, 1)),
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id)
 ) STRICT;
+CREATE TRIGGER IF NOT EXISTS agt_session_taint BEFORE UPDATE ON agt_session
+WHEN (OLD.is_tainted AND NOT NEW.is_tainted) OR NEW.id <> OLD.id OR NEW.org_id <> OLD.org_id OR NEW.actor_id <> OLD.actor_id
+BEGIN SELECT RAISE(ABORT, 'ERR_SESSION_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS agt_session_delete BEFORE DELETE ON agt_session
+BEGIN SELECT RAISE(ABORT, 'ERR_SESSION_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS agt_session_no_replace BEFORE INSERT ON agt_session
+WHEN EXISTS (SELECT 1 FROM agt_session WHERE org_id = NEW.org_id AND id = NEW.id
+AND ((is_tainted AND NOT NEW.is_tainted) OR actor_id <> NEW.actor_id))
+BEGIN SELECT RAISE(ABORT, 'ERR_SESSION_IMMUTABLE'); END;
 
 -- Table: agt_run
 CREATE TABLE IF NOT EXISTS agt_run (
@@ -4831,21 +4841,47 @@ CREATE TABLE IF NOT EXISTS agt_run (
     FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
 ) STRICT;
 
+-- Table: agt_confirmation_tokens
+CREATE TABLE IF NOT EXISTS agt_confirmation_tokens (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    plan_id TEXT NOT NULL COLLATE BINARY CHECK (length(plan_id) BETWEEN 30 AND 31),
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4294967295),
+    initiator_actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(initiator_actor_id) BETWEEN 30 AND 31),
+    plan_sha256 BLOB NOT NULL CHECK (length(plan_sha256) = 32),
+    token_digest BLOB NOT NULL CHECK (length(token_digest) = 32),
+    expires_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'pending' CHECK (status IN ('pending', 'committed', 'rejected', 'superseded', 'expired')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_digest ON agt_confirmation_tokens (org_id, token_digest);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_revision ON agt_confirmation_tokens (org_id, plan_id, revision);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_run ON agt_confirmation_tokens (org_id, run_id, id);
+
 -- Table: agt_events
 CREATE TABLE IF NOT EXISTS agt_events (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
     tool_name TEXT NOT NULL COLLATE BINARY,
+    confirmation_id TEXT COLLATE BINARY CHECK ((confirmation_id IS NULL OR (length(confirmation_id) BETWEEN 30 AND 31))),
+    hitl_decision TEXT COLLATE BINARY CHECK (hitl_decision IN ('approve', 'reject', 'edit_and_commit')),
     created_at_ms INTEGER NOT NULL,
     arguments TEXT NOT NULL CHECK (json_valid(arguments) = 1 AND octet_length(arguments) <= 262144),
     result TEXT CHECK ((result IS NULL OR (json_valid(result) = 1)) AND octet_length(result) <= 1048576),
     metadata TEXT NOT NULL CHECK (json_valid(metadata) = 1 AND octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152),
     PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id),
+    FOREIGN KEY (org_id, run_id, confirmation_id) REFERENCES agt_confirmation_tokens (org_id, run_id, id),
+    CHECK ((confirmation_id IS NULL) = (hitl_decision IS NULL))
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_events_upd BEFORE UPDATE ON agt_events BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_events_del BEFORE DELETE ON agt_events BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS agt_events_no_replace BEFORE INSERT ON agt_events
+WHEN EXISTS (SELECT 1 FROM agt_events WHERE org_id = NEW.org_id AND id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
