@@ -105,6 +105,17 @@ impl Repository<'_> {
                 .as_of(self.ctx, &id, slice)
                 .await?
                 .unwrap_or(Value::Null)),
+            MetadataQuery::Studio(module, report) => {
+                let mut tx = crate::adapters::tax::transaction::Transaction(self.conn);
+                super::studio_revision::view(
+                    &mut tx,
+                    self.ctx,
+                    self.sandbox,
+                    &module,
+                    report.as_deref(),
+                )
+                .await
+            }
             MetadataQuery::Custom(id) => {
                 let row = self
                     .conn

@@ -11,6 +11,8 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 
 /// Data shared across fenced retries of the same admitted command.
 pub(super) struct TxCommand {
+    pub studio_head:
+        Arc<std::sync::Mutex<Option<aifina_studio::application::overlay_sandbox::ActiveRevision>>>,
     pub bfo: Option<Arc<aifina_pack_ru_connector::bfo::Prepared>>,
     pub ctx: TenantCtx,
     pub key: String,
@@ -52,6 +54,22 @@ impl TxCommand {
             None => None,
         };
         let conn = tx.conn();
+        use aifina_studio::application::overlay_sandbox::{PUBLISH, ROLLBACK};
+        if matches!(key.as_str(), PUBLISH | ROLLBACK) {
+            let head = metadata::studio_revision::change(
+                conn,
+                ctx,
+                key,
+                payload,
+                current_pg_sandbox_mode(),
+            )
+            .await
+            .map_err(PgStoreError::Metadata)?;
+            let receipt = aifina_core::canonicalize_jcs_string(&head)
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+            *self.studio_head.lock().unwrap_or_else(|e| e.into_inner()) = Some(head);
+            return Ok(MutationReceipt::Domain(receipt));
+        }
         if let Some(result) = journal::dispatch(conn, ctx, key, payload, idempotency, *now_ms)
             .await
             .map_err(PgStoreError::Metadata)?

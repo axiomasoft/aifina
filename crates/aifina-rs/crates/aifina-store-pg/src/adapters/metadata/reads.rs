@@ -74,6 +74,17 @@ impl Repository<'_> {
                 .as_of(self.ctx, &id, slice)
                 .await?
                 .unwrap_or(Value::Null)),
+            MetadataQuery::Studio(module, report) => {
+                let mut tx = crate::adapters::tax::transaction::Transaction(self.conn);
+                aifina_store_sqlite::adapters::metadata::studio_revision::view(
+                    &mut tx,
+                    self.ctx,
+                    self.sandbox,
+                    &module,
+                    report.as_deref(),
+                )
+                .await
+            }
             MetadataQuery::Custom(id) => {
                 let row = sqlx::query_as::<_, (String,)>(include_str!(
                     "../../../sql/queries/metadata/read_custom.sql"

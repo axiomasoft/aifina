@@ -149,6 +149,11 @@ pub(super) async fn execute_barriers_2_to_9(
                 );
             }
         };
+        if let Err(problem) =
+            crate::routes::studio::admit(&state, &tenant_ctx, &key, &parsed_body, now_secs)
+        {
+            return jcs_problem_response(&problem);
+        }
         if key == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT {
             return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }

@@ -57,6 +57,8 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         "org.direction.tree" => Some("org.profile.read"),
         "doc.header" => Some("doc.primary.read"),
         "party.version.as_of" => Some("org.party.read"),
+        "studio.schema.active" => Some("studio.package.read"),
+        "studio.report" => Some("ledger.entry.read"),
         "studio.record" => Some("studio.package.edit_sandbox"),
         "info.as_of" | "accum.balance_as_of" => Some("doc.primary.read"),
         _ => None,

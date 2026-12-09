@@ -107,6 +107,17 @@ pub(super) async fn handle_issue_ws_ticket(
         partner_mandate,
     ) {
         Ok((ticket, expires_at)) => {
+            if state
+                .authz
+                .evaluate_and_record_trace(ctx, "studio.package.read", &Default::default(), now)
+                .is_ok_and(|(_, denial)| denial.is_none())
+            {
+                state.ws_hub.bind_studio(
+                    &ticket,
+                    ctx.tenant_id.to_string(),
+                    state.is_session_sandbox(&ctx.session_id),
+                );
+            }
             let env = SuccessEnvelope {
                 data: WsTicketResponseDto {
                     ticket,

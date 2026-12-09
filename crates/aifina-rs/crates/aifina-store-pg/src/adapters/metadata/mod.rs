@@ -67,6 +67,15 @@ pub async fn dispatch(
         now,
         sandbox,
     };
+    let ns = aifina_store_sqlite::adapters::metadata::studio_revision::namespaces(
+        &mut crate::adapters::tax::transaction::Transaction(repo.conn),
+        ctx,
+        sandbox,
+        key,
+        v,
+    )
+    .await?;
+    let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
     let node = "MAIN".to_string();
     let config = DocumentConfig::new(9000, &node)?;
     let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
@@ -84,7 +93,7 @@ pub async fn dispatch(
         || aifina_studio::adapters::dispatch(
             &mut repo,
             aifina_studio::application::StudioConfig {
-                allowed_entity_namespaces: &["custom", "cst"],
+                allowed_entity_namespaces: &allowed,
             },
             key,
             v,
@@ -112,7 +121,10 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
         | "party.create"
         | "party.archive"
         | "party.version.supersede" => Some("org.party.upsert"),
-        "studio.record.create" | "studio.link.create" => Some(if sandbox {
+        "studio.schema.publish"
+        | "studio.schema.rollback"
+        | "studio.record.create"
+        | "studio.link.create" => Some(if sandbox {
             "studio.package.edit_sandbox"
         } else {
             "studio.package.publish_prod"
@@ -127,3 +139,5 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
             .or_else(|| crate::adapters::ru_regimes::command_ability(key)),
     }
 }
+pub mod studio_index;
+pub(crate) mod studio_revision;

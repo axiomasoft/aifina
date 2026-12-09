@@ -239,3 +239,10 @@ fn check_references(ast: &Value, lock: &ReferenceLock) -> Result<(), ProblemDeta
     }
     Ok(())
 }
+
+impl AxiomaIrBundle {
+    /// Recheck live peer references before reactivating a historical revision.
+    pub fn validate_references(&self, lock: &ReferenceLock) -> Result<(), ProblemDetails> {
+        check_references(&self.ast, lock)
+    }
+}

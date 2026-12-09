@@ -43,6 +43,13 @@ struct CustomFilters {
     id: CustomRecordId,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StudioFilters {
+    module_key: String,
+    report_key: Option<String>,
+}
+
 /// Read explicitly registered with the metadata store.
 #[derive(Clone)]
 pub enum MetadataQuery {
@@ -56,6 +63,8 @@ pub enum MetadataQuery {
     Information(PrefixedUlid, TemporalSlice),
     /// Closing balance as of a business date.
     Balance(Resource, BusinessDate, PrefixedUlid, CurrencyCode),
+    /// Published module head or a named report from that revision.
+    Studio(String, Option<String>),
     /// One extension record.
     Custom(CustomRecordId),
     /// Universal journal entry, signed turnover or reconciliation metric.
@@ -106,6 +115,16 @@ pub fn query(key: &str, filters_json: &str) -> Result<Option<MetadataQuery>, Pro
         "accum.balance_as_of" => {
             let f: BalanceFilters = parse(filters_json, key)?;
             MetadataQuery::Balance(f.resource, f.date, f.direction_id, f.currency)
+        }
+        "studio.schema.active" | "studio.report" => {
+            let f: StudioFilters = parse(filters_json, key)?;
+            if (key == "studio.report") != f.report_key.is_some() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    "expected a named report",
+                ));
+            }
+            MetadataQuery::Studio(f.module_key, f.report_key)
         }
         "studio.record" => {
             let f: CustomFilters = parse(filters_json, key)?;

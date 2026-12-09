@@ -86,7 +86,7 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
             .rls
             .sensitive_column
             .map_or_else(|| "NULL".to_owned(), |c| format!("'{c}'"));
-        format!(
+        let mut policy = format!(
             "CALL axioma.install_paired_force_rls('{}', '{}', '{}', {}, {}, {}, {}, {});\n",
             t.schema,
             t.name,
@@ -96,7 +96,14 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
             worm,
             allow_del,
             t.rls.allow_in_sandbox
-        )
+        );
+        if t.rls.allow_in_sandbox
+            && t.columns.iter().any(|c| c.name == "is_sandbox")
+            && (t.name.starts_with("cst_") || t.name.starts_with("studio_"))
+        {
+            policy.push_str(&format!("DROP POLICY IF EXISTS studio_branch ON {s}.{n};\nCREATE POLICY studio_branch ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));\n",s=t.schema,n=t.name));
+        }
+        policy
     } else {
         format!(
             "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\

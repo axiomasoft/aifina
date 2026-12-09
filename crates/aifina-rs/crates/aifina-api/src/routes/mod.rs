@@ -23,4 +23,5 @@ pub(crate) mod treasury;
 pub(crate) mod ukep;
 
 pub(crate) mod reports;
+pub(crate) mod studio;
 pub(crate) mod ui_schema;

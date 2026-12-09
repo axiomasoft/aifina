@@ -129,7 +129,18 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
         &["module_key"],
         mutable,
     );
-    specs.extend([entity, field, lines, edges, movement, revision, head]);
+    let jobs = scoped(
+        "studio_index_job",
+        vec![
+            col("entity_key", Text),
+            col("field_key", Text),
+            col("build_state", Text)
+                .with_check("build_state IN ('QUEUED_CONCURRENTLY','ACTIVE_READY')"),
+        ],
+        &["entity_key", "field_key"],
+        mutable,
+    );
+    specs.extend([entity, field, lines, edges, movement, revision, head, jobs]);
 }
 
 pub(super) fn foreign_keys(table: &str) -> &'static str {

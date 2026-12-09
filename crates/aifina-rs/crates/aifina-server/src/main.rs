@@ -7,6 +7,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+#[path = "workers/studio_index_worker.rs"]
+mod studio_index_worker;
 use aifina_api::workers::credit_lease_recovery::{
     DEFAULT_CREDIT_LEASE_SWEEP_INTERVAL, spawn_credit_lease_recovery_worker,
 };
@@ -166,6 +168,11 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         scheduler_stop,
         DEFAULT_SCHEDULER_SWEEP_INTERVAL,
     );
+    let index_handle = studio_index_worker::spawn(
+        Arc::clone(&state),
+        default_pod_id.clone(),
+        shutdown.http_shutdown_token(),
+    );
     let rollup_handle = aifina_api::workers::rollup_worker::spawn(
         Arc::clone(&state),
         default_pod_id,
@@ -197,6 +204,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = scheduler_handle.await;
                 let _ = credit_worker_handle.await;
                 let _ = rollup_handle.await;
+                let _ = index_handle.await;
             },
             move || {
                 wasm_for_close.release_idle_pool_memory();

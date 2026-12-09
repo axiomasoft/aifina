@@ -59,6 +59,15 @@ pub fn dispatch(
             now,
             sandbox,
         };
+        let ns = studio_revision::namespaces(
+            &mut crate::adapters::tax::transaction::Transaction(repo.conn),
+            ctx,
+            sandbox,
+            key,
+            v,
+        )
+        .await?;
+        let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
         let node = if aifina_ledger::adapters::ability(key).is_some() {
             repo.writer_node()?
         } else {
@@ -92,7 +101,7 @@ pub fn dispatch(
             || aifina_studio::adapters::dispatch(
                 &mut repo,
                 aifina_studio::application::StudioConfig {
-                    allowed_entity_namespaces: &["custom", "cst"],
+                    allowed_entity_namespaces: &allowed,
                 },
                 key,
                 v,
@@ -125,7 +134,8 @@ pub fn dispatch(
                         ctx.correlation_id.as_str(),
                         now,
                         idempotency,
-                        key,
+                        aifina_studio::application::overlay_sandbox::effect_topic(key, sandbox)
+                            .as_ref(),
                         aggregate,
                         aifina_core::canonicalize_jcs_string(v).map_err(invalid)?
                     ],
@@ -137,3 +147,5 @@ pub fn dispatch(
     .now_or_never()
     .ok_or_else(|| invalid("SQLite operation unexpectedly yielded"))?
 }
+pub mod studio_index;
+pub mod studio_revision;

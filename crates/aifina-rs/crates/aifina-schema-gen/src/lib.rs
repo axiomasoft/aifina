@@ -76,6 +76,7 @@ pub fn is_metadata_table(name: &str) -> bool {
             | "cst_ref_edges"
             | "cst_reg_movements"
             | "studio_schema_revision"
+            | "studio_index_job"
             | "studio_schema_head"
     )
 }

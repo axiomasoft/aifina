@@ -101,6 +101,7 @@ pub(super) async fn drive_ws_session(
     let (mut sink, mut stream) = socket.split();
     // Subscribe to live event channel BEFORE any backlog read (deduped via `ev.seq <= last_sent_seq`).
     let mut event_rx = hub.event_tx.subscribe();
+    let mut studio = aifina_studio::application::overlay_sandbox::schema_reloaded();
     let shutdown = hub.shutdown_token.clone();
 
     let allowed_org_prefix = format!("org.{}.", rec.org_id);
@@ -129,6 +130,14 @@ pub(super) async fn drive_ws_session(
             _ = wait_until_session_revoked(&rctx, &rec, &mut epoch_rev_rx, &mut partner_rev_rx) => {
                 send_close_frame(&mut sink, WS_CLOSE_STAFF_EPOCH_REVOKED, "staff_epoch revoked").await;
                 break 'session;
+            }
+            reload=studio.recv(), if rec.studio_scope.is_some()=>{
+                let message=match reload{
+                    Ok((tenant,org,sandbox,module)) if org==my_org_id && rec.studio_scope.as_ref().is_some_and(|(t,b)|t==&tenant && *b==sandbox) => serde_json::json!({"type":"SchemaReloaded","moduleKey":module}),
+                    Err(broadcast::error::RecvError::Lagged(_))=>serde_json::json!({"type":"resync_required"}),
+                    _=>continue,
+                };
+                if let Ok(text)=canonicalize_jcs_string(&message) && matches!(send_text_checking_revocation(&mut sink,&rctx,&rec,&mut epoch_rev_rx,&mut partner_rev_rx,&shutdown,None,text).await,WsSendOutcome::Closed){break 'session;}
             }
             ev_res = event_rx.recv() => {
                 if is_session_revoked_live(&rctx, &rec).await {

@@ -48,3 +48,16 @@ pub(super) fn replay(
         idempotency_replayed: true,
     }))
 }
+
+pub(super) fn validate_key(key: &str) -> Result<(), ProblemDetails> {
+    let idem_len = key.len();
+    if !(16..=128).contains(&idem_len) || !key.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        return Err(ProblemDetails::from_code(
+            "aifina.idempotency.invalid_key",
+            "Idempotency-Key must be 16..=128 printable ASCII characters",
+        )
+        .with_status(400));
+    }
+
+    Ok(())
+}

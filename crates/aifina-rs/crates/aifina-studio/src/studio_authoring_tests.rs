@@ -277,3 +277,34 @@ fn ir_bundle_key_ledger_and_cel_gate_test() -> TestResult {
     assert!(parse(&edited).is_err());
     Ok(())
 }
+
+#[test]
+fn studio_publish_report_aggregates_each_branch_and_masks_sensitive_field() -> TestResult {
+    use crate::application::custom_report_compiler::CustomReport;
+    let schema: Value = serde_json::from_str(IR_SCHEMA)?;
+    let mut ast = schema["examples"][0].clone();
+    ast["pages"][0]["visibleRules"] = json!({"available":"doc.fuel_cost_minor > 0"});
+    ast["documents"][0]["headerFields"][1]["isSensitive"] = true.into();
+    let bundle = parse(&ast)?;
+    for sensitive in [false, true] {
+        let mut report = CustomReport::compile(&bundle, "fleet_fuel_burn_report", sensitive)?;
+        report.accumulate(
+            "",
+            r#"{"fuel_cost_minor":{"minor":"125","currency":"USD"}}"#,
+        )?;
+        for qty in ["100000000000", "250000000000"] {
+            report.accumulate("routes", &json!({"distance_km_scaled11":qty}).to_string())?;
+        }
+        let totals = report.result()?;
+        assert_eq!(totals["distance_km_scaled11"], "350000000000");
+        assert_eq!(
+            totals["fuel_cost_minor"],
+            if sensitive {
+                json!({"minor":"125","currency":"USD"})
+            } else {
+                Value::Null
+            }
+        );
+    }
+    Ok(())
+}

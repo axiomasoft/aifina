@@ -55,6 +55,7 @@ pub const WS_CLOSE_GOING_AWAY: u16 = 1001;
 /// Bound ticket metadata stored for single-use redemption.
 #[derive(Debug, Clone)]
 pub struct WsTicketRecord {
+    studio_scope: Option<(String, bool)>,
     /// Owning organization ID (`org_...`).
     pub org_id: OrgId,
     /// Authenticated actor ID (`usr_...`).
@@ -201,6 +202,7 @@ impl WsIntentHub {
         guard.insert(
             token.clone(),
             WsTicketRecord {
+                studio_scope: None,
                 org_id,
                 actor_id,
                 session_id,
@@ -210,6 +212,14 @@ impl WsIntentHub {
             },
         );
         Ok((token, expires_at))
+    }
+
+    pub(crate) fn bind_studio(&self, ticket: &str, tenant: String, sandbox: bool) {
+        if let Ok(mut tickets) = self.tickets.lock()
+            && let Some(record) = tickets.get_mut(ticket)
+        {
+            record.studio_scope = Some((tenant, sandbox));
+        }
     }
 
     /// Atomically redeems a single-use ticket (fails on reuse or expiry).

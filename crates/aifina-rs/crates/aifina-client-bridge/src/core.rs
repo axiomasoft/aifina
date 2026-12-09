@@ -262,3 +262,6 @@ impl LocalCoreEngine {
         .map_err(problem_from_core)
     }
 }
+
+#[cfg(test)]
+mod studio_publish;

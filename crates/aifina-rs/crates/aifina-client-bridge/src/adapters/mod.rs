@@ -275,7 +275,9 @@ impl SemanticQuery for NativeSemanticQuery {
             let filters_json = aifina_core::canonicalize_jcs_string(&q.filters).map_err(|e| {
                 ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
             })?;
-            let view = aifina_ledger::adapters::queries::query(&q.view_key, &filters_json)?
+            let (view_key, sandbox) =
+                aifina_studio::application::overlay_sandbox::local_operation(&q.view_key);
+            let view = aifina_ledger::adapters::queries::query(view_key, &filters_json)?
                 .ok_or_else(|| {
                     ProblemDetails::from_code(
                         "aifina.metadata.unknown_operation",
@@ -288,7 +290,7 @@ impl SemanticQuery for NativeSemanticQuery {
                 .with_reader(move |conn| {
                     let tx = conn.unchecked_transaction().map_err(map_err)?;
                     let page = aifina_store_sqlite::adapters::metadata::query_metadata(
-                        &tx, &ctx, false, view,
+                        &tx, &ctx, sandbox, view,
                     );
                     tx.commit().map_err(map_err)?;
                     Ok(page)
@@ -351,6 +353,13 @@ pub(crate) fn start_rollups(
             }
             if let Err(error) =
                 aifina_store_sqlite::adapters::journal::analytics::compact(&tx, &org)
+                    .and_then(|_| {
+                        aifina_store_sqlite::adapters::metadata::studio_index::build(
+                            tx.conn()?,
+                            org.as_str(),
+                        )
+                        .map_err(|e| SqliteOpenError::Backend(e.to_string()))
+                    })
                     .and_then(|_| tx.commit())
             {
                 tracing::warn!(%error,"standalone rollup compaction failed");

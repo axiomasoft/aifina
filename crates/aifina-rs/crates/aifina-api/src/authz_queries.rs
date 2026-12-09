@@ -149,7 +149,9 @@ impl SemanticQuery for AuthzSemanticQuery {
                 }
             }
 
-            if aifina_store_pg::adapters::reports::registered(&query.view_key) {
+            if query.view_key == "studio.report"
+                || aifina_store_pg::adapters::reports::registered(&query.view_key)
+            {
                 let scoped = report_context(&self.authz, ctx, now_secs)?;
                 return self.inner.execute(&scoped, query).await;
             } else if let Some(key) = crate::adapters::metadata::query_ability(&query.view_key) {

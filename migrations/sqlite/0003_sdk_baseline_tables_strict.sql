@@ -1888,6 +1888,7 @@ CREATE TABLE IF NOT EXISTS cst_record (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (org_id, id)
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cst_record_scope_id_uq ON cst_record (org_id, is_sandbox, id);
 
 -- Table: cst_module_link
 CREATE TABLE IF NOT EXISTS cst_module_link (
@@ -4542,6 +4543,108 @@ CREATE TABLE IF NOT EXISTS rpt_turnover_bucket (
 CREATE INDEX IF NOT EXISTS rpt_turnover_period_idx ON rpt_turnover_bucket (org_id, book_code, currency, period_id, stripe);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_turnover_bucket_upd BEFORE UPDATE ON rpt_turnover_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_turnover_bucket_del BEFORE DELETE ON rpt_turnover_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cst_entity_def
+CREATE TABLE IF NOT EXISTS cst_entity_def (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    entity_key TEXT NOT NULL COLLATE BINARY,
+    definition_json TEXT NOT NULL CHECK (json_valid(definition_json) = 1),
+    PRIMARY KEY (org_id, is_sandbox, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cst_entity_key_uq ON cst_entity_def (org_id, is_sandbox, entity_key);
+
+-- Table: cst_field_def
+CREATE TABLE IF NOT EXISTS cst_field_def (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    entity_id TEXT NOT NULL COLLATE BINARY CHECK (length(entity_id) BETWEEN 30 AND 31),
+    field_key TEXT NOT NULL COLLATE BINARY,
+    definition_json TEXT NOT NULL CHECK (json_valid(definition_json) = 1),
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,entity_id) REFERENCES cst_entity_def(org_id,is_sandbox,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cst_field_key_uq ON cst_field_def (org_id, is_sandbox, entity_id, field_key);
+
+-- Table: cst_lines
+CREATE TABLE IF NOT EXISTS cst_lines (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    record_id TEXT NOT NULL COLLATE BINARY CHECK (length(record_id) BETWEEN 30 AND 31),
+    collection_key TEXT NOT NULL COLLATE BINARY,
+    line_no INTEGER NOT NULL CHECK (line_no > 0),
+    data_json TEXT NOT NULL CHECK (json_valid(data_json) = 1),
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,record_id) REFERENCES cst_record(org_id,is_sandbox,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cst_line_position_uq ON cst_lines (org_id, is_sandbox, record_id, collection_key, line_no);
+
+-- Table: cst_ref_edges
+CREATE TABLE IF NOT EXISTS cst_ref_edges (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    field_key TEXT NOT NULL COLLATE BINARY,
+    target_entity TEXT NOT NULL COLLATE BINARY,
+    target_id TEXT NOT NULL COLLATE BINARY CHECK (length(target_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, is_sandbox, source_id, field_key, target_entity, target_id),
+    FOREIGN KEY (org_id,is_sandbox,source_id) REFERENCES cst_record(org_id,is_sandbox,id)
+) STRICT;
+
+-- Table: cst_reg_movements
+CREATE TABLE IF NOT EXISTS cst_reg_movements (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    record_id TEXT NOT NULL COLLATE BINARY CHECK (length(record_id) BETWEEN 30 AND 31),
+    register_key TEXT NOT NULL COLLATE BINARY,
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    dimensions_json TEXT NOT NULL CHECK (json_valid(dimensions_json) = 1),
+    resources_json TEXT NOT NULL CHECK (json_valid(resources_json) = 1),
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,record_id) REFERENCES cst_record(org_id,is_sandbox,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cst_reg_movements_upd BEFORE UPDATE ON cst_reg_movements BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cst_reg_movements_del BEFORE DELETE ON cst_reg_movements BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: studio_schema_revision
+CREATE TABLE IF NOT EXISTS studio_schema_revision (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    module_key TEXT NOT NULL COLLATE BINARY,
+    revision_id TEXT NOT NULL COLLATE BINARY CHECK (length(revision_id) BETWEEN 30 AND 31),
+    parent_revision_id TEXT COLLATE BINARY CHECK ((parent_revision_id IS NULL OR (length(parent_revision_id) BETWEEN 30 AND 31))),
+    bundle_ast_sha256 TEXT NOT NULL COLLATE BINARY,
+    bundle_jcs TEXT NOT NULL CHECK (json_valid(bundle_jcs) = 1),
+    PRIMARY KEY (org_id, is_sandbox, module_key, revision_id),
+    FOREIGN KEY (org_id,is_sandbox,module_key,parent_revision_id) REFERENCES studio_schema_revision(org_id,is_sandbox,module_key,revision_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_studio_schema_revision_upd BEFORE UPDATE ON studio_schema_revision BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_studio_schema_revision_del BEFORE DELETE ON studio_schema_revision BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: studio_schema_head
+CREATE TABLE IF NOT EXISTS studio_schema_head (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    module_key TEXT NOT NULL COLLATE BINARY,
+    revision_id TEXT NOT NULL COLLATE BINARY CHECK (length(revision_id) BETWEEN 30 AND 31),
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    PRIMARY KEY (org_id, is_sandbox, module_key),
+    FOREIGN KEY (org_id,is_sandbox,module_key,revision_id) REFERENCES studio_schema_revision(org_id,is_sandbox,module_key,revision_id)
+) STRICT;
+
+-- Table: studio_index_job
+CREATE TABLE IF NOT EXISTS studio_index_job (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    entity_key TEXT NOT NULL COLLATE BINARY,
+    field_key TEXT NOT NULL COLLATE BINARY,
+    build_state TEXT NOT NULL COLLATE BINARY CHECK (build_state IN ('QUEUED_CONCURRENTLY','ACTIVE_READY')),
+    PRIMARY KEY (org_id, is_sandbox, entity_key, field_key)
+) STRICT;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

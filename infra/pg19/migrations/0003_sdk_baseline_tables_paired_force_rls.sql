@@ -2418,7 +2418,10 @@ CREATE TABLE IF NOT EXISTS public.cst_record (
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (org_id, id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS cst_record_scope_id_uq ON public.cst_record (org_id, is_sandbox, id);
 CALL axioma.install_paired_force_rls('public', 'cst_record', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_record;
+CREATE POLICY studio_branch ON public.cst_record AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 DROP TRIGGER IF EXISTS trg_worm_cst_record_trunc ON public.cst_record;
 CREATE TRIGGER trg_worm_cst_record_trunc BEFORE TRUNCATE ON public.cst_record FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
@@ -2438,6 +2441,8 @@ CREATE TABLE IF NOT EXISTS public.cst_module_link (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cst_module_link_source_uq ON public.cst_module_link (org_id, is_sandbox, source_entity, source_id, link_name);
 CALL axioma.install_paired_force_rls('public', 'cst_module_link', 'org_id', NULL, NULL, true, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_module_link;
+CREATE POLICY studio_branch ON public.cst_module_link AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 DROP TRIGGER IF EXISTS trg_worm_cst_module_link ON public.cst_module_link;
 CREATE TRIGGER trg_worm_cst_module_link BEFORE UPDATE OR DELETE ON public.cst_module_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_cst_module_link_stmt ON public.cst_module_link;
@@ -5596,6 +5601,152 @@ DROP TRIGGER IF EXISTS trg_worm_rpt_turnover_bucket_stmt ON public.rpt_turnover_
 CREATE TRIGGER trg_worm_rpt_turnover_bucket_stmt BEFORE UPDATE OR DELETE ON public.rpt_turnover_bucket FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_rpt_turnover_bucket_trunc ON public.rpt_turnover_bucket;
 CREATE TRIGGER trg_worm_rpt_turnover_bucket_trunc BEFORE TRUNCATE ON public.rpt_turnover_bucket FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_entity_def
+CREATE TABLE IF NOT EXISTS public.cst_entity_def (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entity_key TEXT COLLATE "C" NOT NULL,
+    definition_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, is_sandbox, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cst_entity_key_uq ON public.cst_entity_def (org_id, is_sandbox, entity_key);
+CALL axioma.install_paired_force_rls('public', 'cst_entity_def', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_entity_def;
+CREATE POLICY studio_branch ON public.cst_entity_def AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_cst_entity_def_trunc ON public.cst_entity_def;
+CREATE TRIGGER trg_worm_cst_entity_def_trunc BEFORE TRUNCATE ON public.cst_entity_def FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_field_def
+CREATE TABLE IF NOT EXISTS public.cst_field_def (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entity_id TEXT COLLATE "C" NOT NULL CHECK (entity_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    field_key TEXT COLLATE "C" NOT NULL,
+    definition_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,entity_id) REFERENCES cst_entity_def(org_id,is_sandbox,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cst_field_key_uq ON public.cst_field_def (org_id, is_sandbox, entity_id, field_key);
+CALL axioma.install_paired_force_rls('public', 'cst_field_def', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_field_def;
+CREATE POLICY studio_branch ON public.cst_field_def AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_cst_field_def_trunc ON public.cst_field_def;
+CREATE TRIGGER trg_worm_cst_field_def_trunc BEFORE TRUNCATE ON public.cst_field_def FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_lines
+CREATE TABLE IF NOT EXISTS public.cst_lines (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    record_id TEXT COLLATE "C" NOT NULL CHECK (record_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    collection_key TEXT COLLATE "C" NOT NULL,
+    line_no BIGINT NOT NULL CHECK (line_no > 0),
+    data_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,record_id) REFERENCES cst_record(org_id,is_sandbox,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cst_line_position_uq ON public.cst_lines (org_id, is_sandbox, record_id, collection_key, line_no);
+CALL axioma.install_paired_force_rls('public', 'cst_lines', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_lines;
+CREATE POLICY studio_branch ON public.cst_lines AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_cst_lines_trunc ON public.cst_lines;
+CREATE TRIGGER trg_worm_cst_lines_trunc BEFORE TRUNCATE ON public.cst_lines FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_ref_edges
+CREATE TABLE IF NOT EXISTS public.cst_ref_edges (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    field_key TEXT COLLATE "C" NOT NULL,
+    target_entity TEXT COLLATE "C" NOT NULL,
+    target_id TEXT COLLATE "C" NOT NULL CHECK (target_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, is_sandbox, source_id, field_key, target_entity, target_id),
+    FOREIGN KEY (org_id,is_sandbox,source_id) REFERENCES cst_record(org_id,is_sandbox,id)
+);
+CALL axioma.install_paired_force_rls('public', 'cst_ref_edges', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_ref_edges;
+CREATE POLICY studio_branch ON public.cst_ref_edges AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_cst_ref_edges_trunc ON public.cst_ref_edges;
+CREATE TRIGGER trg_worm_cst_ref_edges_trunc BEFORE TRUNCATE ON public.cst_ref_edges FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cst_reg_movements
+CREATE TABLE IF NOT EXISTS public.cst_reg_movements (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    record_id TEXT COLLATE "C" NOT NULL CHECK (record_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    register_key TEXT COLLATE "C" NOT NULL,
+    economic_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(economic_date)),
+    dimensions_json JSONB NOT NULL,
+    resources_json JSONB NOT NULL,
+    PRIMARY KEY (org_id, is_sandbox, id),
+    FOREIGN KEY (org_id,is_sandbox,record_id) REFERENCES cst_record(org_id,is_sandbox,id)
+);
+CALL axioma.install_paired_force_rls('public', 'cst_reg_movements', 'org_id', NULL, NULL, true, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.cst_reg_movements;
+CREATE POLICY studio_branch ON public.cst_reg_movements AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_cst_reg_movements ON public.cst_reg_movements;
+CREATE TRIGGER trg_worm_cst_reg_movements BEFORE UPDATE OR DELETE ON public.cst_reg_movements FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cst_reg_movements_stmt ON public.cst_reg_movements;
+CREATE TRIGGER trg_worm_cst_reg_movements_stmt BEFORE UPDATE OR DELETE ON public.cst_reg_movements FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cst_reg_movements_trunc ON public.cst_reg_movements;
+CREATE TRIGGER trg_worm_cst_reg_movements_trunc BEFORE TRUNCATE ON public.cst_reg_movements FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.studio_schema_revision
+CREATE TABLE IF NOT EXISTS public.studio_schema_revision (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    module_key TEXT COLLATE "C" NOT NULL,
+    revision_id TEXT COLLATE "C" NOT NULL CHECK (revision_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_revision_id TEXT COLLATE "C" CHECK ((parent_revision_id IS NULL OR (parent_revision_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    bundle_ast_sha256 TEXT COLLATE "C" NOT NULL,
+    bundle_jcs TEXT COLLATE "C" NOT NULL CHECK ((bundle_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, is_sandbox, module_key, revision_id),
+    FOREIGN KEY (org_id,is_sandbox,module_key,parent_revision_id) REFERENCES studio_schema_revision(org_id,is_sandbox,module_key,revision_id)
+);
+CALL axioma.install_paired_force_rls('public', 'studio_schema_revision', 'org_id', NULL, NULL, true, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.studio_schema_revision;
+CREATE POLICY studio_branch ON public.studio_schema_revision AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_studio_schema_revision ON public.studio_schema_revision;
+CREATE TRIGGER trg_worm_studio_schema_revision BEFORE UPDATE OR DELETE ON public.studio_schema_revision FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_studio_schema_revision_stmt ON public.studio_schema_revision;
+CREATE TRIGGER trg_worm_studio_schema_revision_stmt BEFORE UPDATE OR DELETE ON public.studio_schema_revision FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_studio_schema_revision_trunc ON public.studio_schema_revision;
+CREATE TRIGGER trg_worm_studio_schema_revision_trunc BEFORE TRUNCATE ON public.studio_schema_revision FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.studio_schema_head
+CREATE TABLE IF NOT EXISTS public.studio_schema_head (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    module_key TEXT COLLATE "C" NOT NULL,
+    revision_id TEXT COLLATE "C" NOT NULL CHECK (revision_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    generation BIGINT NOT NULL CHECK (generation > 0),
+    PRIMARY KEY (org_id, is_sandbox, module_key),
+    FOREIGN KEY (org_id,is_sandbox,module_key,revision_id) REFERENCES studio_schema_revision(org_id,is_sandbox,module_key,revision_id)
+);
+CALL axioma.install_paired_force_rls('public', 'studio_schema_head', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.studio_schema_head;
+CREATE POLICY studio_branch ON public.studio_schema_head AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_studio_schema_head_trunc ON public.studio_schema_head;
+CREATE TRIGGER trg_worm_studio_schema_head_trunc BEFORE TRUNCATE ON public.studio_schema_head FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.studio_index_job
+CREATE TABLE IF NOT EXISTS public.studio_index_job (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    entity_key TEXT COLLATE "C" NOT NULL,
+    field_key TEXT COLLATE "C" NOT NULL,
+    build_state TEXT COLLATE "C" NOT NULL CHECK (build_state IN ('QUEUED_CONCURRENTLY','ACTIVE_READY')),
+    PRIMARY KEY (org_id, is_sandbox, entity_key, field_key)
+);
+CALL axioma.install_paired_force_rls('public', 'studio_index_job', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.studio_index_job;
+CREATE POLICY studio_branch ON public.studio_index_job AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_studio_index_job_trunc ON public.studio_index_job;
+CREATE TRIGGER trg_worm_studio_index_job_trunc BEFORE TRUNCATE ON public.studio_index_job FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

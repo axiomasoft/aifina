@@ -12,7 +12,7 @@ pub struct StudioConfig<'a> {
 }
 impl StudioConfig<'_> {
     fn allows(&self, key: &str) -> bool {
-        key.split_once('.').is_some_and(|(ns, name)| {
+        key.rsplit_once('.').is_some_and(|(ns, name)| {
             self.allowed_entity_namespaces.contains(&ns)
                 && !name.is_empty()
                 && name
@@ -61,4 +61,6 @@ fn invalid() -> ProblemDetails {
     )
 }
 pub mod bundle_service;
+pub mod custom_report_compiler;
+pub mod overlay_sandbox;
 pub mod publish_gatekeeper;

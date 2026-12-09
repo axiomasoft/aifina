@@ -37,6 +37,20 @@ impl CommandBus for PgCommandBus {
             {
                 aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
             }
+            if matches!(
+                cmd.command_key.as_str(),
+                "studio.schema.publish" | "studio.schema.rollback"
+            ) {
+                let sandbox = current_pg_sandbox_mode();
+                aifina_store_sqlite::adapters::metadata::studio_revision::authorize_write(
+                    ctx, sandbox, false,
+                )?;
+                aifina_studio::application::overlay_sandbox::RevisionCommand::parse(
+                    &cmd.command_key,
+                    &cmd.payload,
+                    sandbox,
+                )?;
+            }
             // Non-disableable Art. 86 NK RF (`SOD-08` cross-INN batch signing ban +
             // `ClientDirectEgressPolicy` + live `cp_partner_client_grant` MChD 003 check)
             // enforced directly at the CommandBus boundary regardless of caller transport!
@@ -127,7 +141,11 @@ impl CommandBus for PgCommandBus {
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),
                 org_id: ctx.org_id.clone(),
-                topic: cmd.command_key.clone(),
+                topic: aifina_studio::application::overlay_sandbox::effect_topic(
+                    &cmd.command_key,
+                    current_pg_sandbox_mode(),
+                )
+                .into_owned(),
                 payload_jcs: safe_event_jcs.clone(),
                 occurred_at_utc_ms: now_ms,
             };
@@ -138,7 +156,9 @@ impl CommandBus for PgCommandBus {
                 crate::adapters::metadata::command_ability(&command_key, current_pg_sandbox_mode())
                     .is_some();
 
+            let studio_head = Arc::new(std::sync::Mutex::new(None));
             let write = Arc::new(TxCommand {
+                studio_head: studio_head.clone(),
                 bfo,
                 ctx: ctx.clone(),
                 key: command_key.clone(),
@@ -205,6 +225,9 @@ impl CommandBus for PgCommandBus {
                     .await;
                 let (receipt_id_str, post_lsn, cached_response_jcs) =
                     self.command_outcome(tx2_res, &org_id, now_secs).await?;
+                if let Some(head) = studio_head.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    aifina_studio::application::overlay_sandbox::committed(ctx, head);
+                }
                 bridge.record_committed(cached_response_jcs.clone(), post_lsn.clone());
                 crate::adapters::tax::check_response(&cmd.command_key, &cached_response_jcs)?;
                 let receipt_id =
@@ -324,6 +347,9 @@ impl CommandBus for PgCommandBus {
             let (receipt_id_str, status_code, stored_jcs, replayed) = tx_outcome;
             crate::adapters::tax::check_response(&cmd.command_key, &stored_jcs)?;
             if !replayed {
+                if let Some(head) = studio_head.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    aifina_studio::application::overlay_sandbox::committed(ctx, head);
+                }
                 self.router
                     .persist_cmd_receipt_wal_lsn_best_effort(ctx, &cmd.idempotency_key, &post_lsn)
                     .await;

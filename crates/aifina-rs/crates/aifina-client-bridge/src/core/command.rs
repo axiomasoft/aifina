@@ -31,22 +31,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 anchor.assert_write_allowed()?;
             }
 
-            let idem_len = cmd.idempotency_key.len();
-            if !(16..=128).contains(&idem_len)
-                || !cmd
-                    .idempotency_key
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() || b == b' ')
-            {
-                return Err(ProblemDetails::from_code(
-                    "aifina.idempotency.invalid_key",
-                    "Idempotency-Key must be 16..=128 printable ASCII characters",
-                )
-                .with_status(400));
-            }
-
-            // 3. Extract optional `expected_version` cleanly (never conflating with user payload)
-            //    and canonicalize the pure user payload via RFC 8785 JCS + strict zero-float scan.
+            super::receipts::validate_key(&cmd.idempotency_key)?;
             let (expected_version_opt, user_payload): (Option<u64>, &serde_json::Value) =
                 if let Some(obj) = cmd.payload.as_object()
                     && obj.get("__aifina_cmd_envelope_v1") == Some(&serde_json::Value::Bool(true))
@@ -86,6 +71,10 @@ impl CommandBus for SqliteLocalCommandBus {
                 user_payload,
                 jiff::Timestamp::now().as_second(),
             )?;
+            use aifina_store_sqlite::adapters::metadata::studio_revision as studio;
+            let (studio_key, sandbox) =
+                aifina_studio::application::overlay_sandbox::local_operation(&cmd.command_key);
+            let revision = studio::admit_local(ctx, studio_key, user_payload, sandbox)?;
             let expected_version_i64: Option<i64> = match expected_version_opt {
                 None => None,
                 Some(v) => {
@@ -164,6 +153,7 @@ impl CommandBus for SqliteLocalCommandBus {
             let (tx, admitted_lic_epoch) = self
                 .admit(tx, ctx, &cmd.command_key, user_payload, now_ms / 1000)
                 .await?;
+            let mut studio_head = None;
             let mut tax_result = None;
             let mut aggregate_id = user_payload
                 .get("docId")
@@ -175,7 +165,12 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let (new_effect_seq, doc_numbers) = {
                 let conn = tx.conn().map_err(write_problem)?;
-                if let Some(result) = aifina_store_sqlite::adapters::journal::dispatch(
+                if revision {
+                    let head = studio::local_change(conn, ctx, studio_key, user_payload, sandbox)?;
+                    aggregate_id = head.revision_id.to_string();
+                    tax_result = Some(canonicalize_jcs_string(&head).map_err(write_problem)?);
+                    studio_head = Some(head);
+                } else if let Some(result) = aifina_store_sqlite::adapters::journal::dispatch(
                     conn,
                     ctx,
                     &cmd.command_key,
@@ -330,11 +325,11 @@ impl CommandBus for SqliteLocalCommandBus {
                     aifina_store_sqlite::adapters::metadata::dispatch(
                         conn,
                         ctx,
-                        &cmd.command_key,
+                        studio_key,
                         user_payload,
                         &cmd.idempotency_key,
                         now_ms,
-                        false,
+                        sandbox,
                     )?;
                 }
                 conn.execute(
@@ -423,6 +418,9 @@ impl CommandBus for SqliteLocalCommandBus {
                 .with_status(500));
             }
 
+            if let Some(head) = studio_head {
+                aifina_studio::application::overlay_sandbox::committed(ctx, head);
+            }
             Ok(PortsCommandReceipt {
                 cmd_receipt_id: ctx.correlation_id.clone(),
                 status_code: 200,
