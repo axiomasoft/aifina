@@ -298,13 +298,14 @@ pub async fn nine_barrier_pipeline(
         );
 
     let deadline = Duration::from_millis(state.config.request_deadline_ms);
-    let fut = execute_barriers_2_to_9(
+    // Boxed so the barrier future lives on the heap rather than in this frame.
+    let fut = Box::pin(execute_barriers_2_to_9(
         Arc::clone(&state),
         req,
         next,
         correlation_id.clone(),
         traceparent.clone(),
-    );
+    ));
 
     let mut resp = match tokio::time::timeout(deadline, fut).await {
         Ok(r) => r,

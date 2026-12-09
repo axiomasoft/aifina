@@ -429,7 +429,9 @@ pub(super) async fn execute_barriers_2_to_9(
         partner_binding: None,
         partner_context,
     };
-    let dispatch = aifina_store_pg::with_pg_sandbox_mode(
+    // Boxed: the command future is large, and this function would otherwise hold it in both
+    // match arms below, which overflowed 2 MiB stacks in debug builds.
+    let dispatch = Box::pin(aifina_store_pg::with_pg_sandbox_mode(
         sandbox,
         authorized::dispatch(
             state,
@@ -440,7 +442,7 @@ pub(super) async fn execute_barriers_2_to_9(
             preserved_fenced_claim,
             now_secs,
         ),
-    );
+    ));
     match bank_notice {
         Some(v) => v.run(dispatch).await,
         None => dispatch.await,
