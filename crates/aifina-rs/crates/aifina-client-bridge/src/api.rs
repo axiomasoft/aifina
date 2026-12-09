@@ -251,7 +251,8 @@ pub enum KeystoreUnlockKind {
 }
 
 /// Explicit unlock credential selecting one of the 3 independent keystore slots (0 `freezed`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// `Debug` is implemented by hand (api/conversions.rs) so unlock secrets never reach logs.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[frb(non_opaque)]
 pub struct KeystoreUnlockCredential {
     /// Selected keystore slot.
