@@ -64,7 +64,7 @@ pub(super) fn constraints(name: &str, out: &mut String) {
         }
         "finbridge_posting_provenance" => {
             out.push_str(GROUP);
-            out.push_str(", FOREIGN KEY (org_id,entry_id) REFERENCES fin_journal_entry(org_id,id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)");
+            out.push_str(", FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)");
         }
         _ => {}
     }

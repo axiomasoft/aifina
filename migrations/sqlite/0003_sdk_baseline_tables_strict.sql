@@ -5086,7 +5086,7 @@ CREATE TABLE IF NOT EXISTS finbridge_stream (
     processed_cursor INTEGER NOT NULL CHECK (processed_cursor >= 0),
     pending_ack_cursor INTEGER NOT NULL CHECK (pending_ack_cursor BETWEEN confirmed_ack_cursor AND processed_cursor),
     confirmed_ack_cursor INTEGER NOT NULL CHECK (confirmed_ack_cursor >= 0),
-    ack_receipt_jcs TEXT CHECK ((ack_receipt_jcs IS NULL OR (json_valid(ack_receipt_jcs) = 1)) AND confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL),
+    ack_receipt_jcs TEXT CHECK ((ack_receipt_jcs IS NULL OR (json_valid(ack_receipt_jcs) = 1)) AND (confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL)),
     effect_version INTEGER NOT NULL CHECK (effect_version >= 0),
     PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
 ) STRICT;
@@ -5258,7 +5258,7 @@ CREATE TABLE IF NOT EXISTS finbridge_posting_provenance (
     line_id TEXT NOT NULL COLLATE BINARY CHECK (length(line_id) BETWEEN 30 AND 31),
     open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
     fx_revaluation_id TEXT COLLATE BINARY CHECK ((fx_revaluation_id IS NULL OR (length(fx_revaluation_id) BETWEEN 30 AND 31))),
-    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id) REFERENCES fin_journal_entry(org_id,id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_posted_line ON finbridge_posting_provenance (org_id, line_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_posting_provenance_upd BEFORE UPDATE ON finbridge_posting_provenance BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;

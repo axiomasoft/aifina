@@ -5,9 +5,7 @@ use aifina_bridges::finbridge::{
 };
 use aifina_core::*;
 use aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate;
-use aifina_testkit::journal_fixture::{
-    CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
-};
+use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 use rusqlite::params;
 use zeroize::Zeroizing;
 pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -83,20 +81,7 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     conn.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES (?1,?2,0,'org','Buyer','buyer','{}',1,0,'/')",params![owner.org_id.as_str(),party.as_str()])?;
     conn.execute("INSERT INTO cat_contract(org_id,id,created_at,party_id,contract_number,contract_date,currency,is_active) VALUES (?1,?2,0,?3,'1','2026-04-01','RUB',1)",params![owner.org_id.as_str(),contract.as_str(),party.as_str()])?;
     conn.execute_batch(&cash_and_receivable_accounts(owner.org_id.as_str(), "RUB"))?;
-    let entry = JournalEntryId::generate();
-    conn.execute_batch(
-        &JournalFixture::new(
-            owner.org_id.as_str(),
-            owner.actor_id.as_str(),
-            entry.as_str(),
-            "2026-04-01",
-            CASH_VERSION,
-            RECEIVABLE_VERSION,
-        )
-        .sql()?
-        .complete(),
-    )?;
-    let (group,line):(String,String)=conn.query_row("SELECT e.posting_group_id,l.id FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id WHERE e.org_id=?1 AND l.line_no=1",[owner.org_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (entry, group, line) = sealed_posting(conn, &owner)?;
     let mut store = storage(&tx, &owner).await?;
     let stream = store.subscription(&binding()).await?;
     let first = Delivery {
@@ -114,9 +99,11 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     let (payment, payment_sig, payment_raw) = signed_fact(&owner, 0)?;
     let payment_ref = &payment.details().source_fact_ref;
     let (credit, credit_sig, credit_raw) = signed_fact(&owner, 3)?;
-    for (f, header, body) in [
-        (&payment, payment_sig, payment_raw),
-        (&credit, credit_sig, credit_raw),
+    let (payment_entry, payment_group, _) = sealed_posting(conn, &owner)?;
+    let (_, credit_group, _) = sealed_posting(conn, &owner)?;
+    for (f, header, body, posted_group) in [
+        (&payment, payment_sig, payment_raw, payment_group),
+        (&credit, credit_sig, credit_raw, credit_group),
     ] {
         let delivery = Delivery {
             cursor: f.details().cursor_seq,
@@ -132,7 +119,7 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
             vat_rule: receipt.vat_rule.clone(),
         };
         store
-            .insert_receipt(&stream, f, &related, &group, 10)
+            .insert_receipt(&stream, f, &related, &posted_group, 10)
             .await?;
     }
     store.record_line(reference, &line, None, cursor, 1).await?;
@@ -197,6 +184,38 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
             .await
             .is_err()
     );
+    let (_, recognition_group, recognition_line) = sealed_posting(conn, &owner)?;
+    assert!(
+        store
+            .record_line(reference, &recognition_line, None, cursor, 3)
+            .await
+            .is_err()
+    );
+    store
+        .record_recognition(reference, start, "MGMT", &recognition_group, money(1))
+        .await?;
+    assert!(
+        store
+            .record_line(payment_ref, &recognition_line, None, cursor, 3)
+            .await
+            .is_err()
+    );
+    store
+        .record_line(reference, &recognition_line, None, cursor, 3)
+        .await?;
+
+    let (fx_entry, fx_group, fx_line) = sealed_posting(conn, &owner)?;
+    let unrelated_fx = revaluation(conn, &owner, &party, &contract, &payment_entry, &fx_entry)?;
+    assert!(
+        store
+            .record_line(reference, &fx_line, Some(&unrelated_fx), cursor, 3)
+            .await
+            .is_err()
+    );
+    let linked_fx = revaluation(conn, &owner, &party, &contract, &entry, &fx_entry)?;
+    store
+        .record_line(reference, &fx_line, Some(&linked_fx), cursor, 3)
+        .await?;
     let duplicate = Delivery {
         cursor: cursor + 2,
         envelope: r#"{"revision":2}"#,
@@ -259,6 +278,12 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     store
         .set_progress(&stream, &initial, latest, latest, 2)
         .await?;
+    assert!(store.confirm_ack(&stream, cursor, "{").await.is_err());
+    let after_rejection = store.progress(&stream).await?.unwrap();
+    assert_eq!(
+        (after_rejection.confirmed, after_rejection.ack_receipt),
+        (0, None)
+    );
     store.confirm_ack(&stream, cursor, "[1]").await?;
     let checkpoint = BalanceCheckpoint {
         scope: store.scope.clone(),
@@ -380,6 +405,12 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
         store.delivery(&stream, latest).await?.unwrap()["raw_envelope_jcs"],
         r#"{"minor":"5","hint":"alias"}"#
     );
+    let later = store.provenance(reference, latest, 3).await?;
+    assert_eq!(later.len(), 3);
+    assert!(later.iter().any(|r| r["posting_group_id"] == recognition_group && r["line_id"] == recognition_line));
+    assert!(later.iter().any(|r| r["posting_group_id"] == fx_group
+        && r["line_id"] == fx_line
+        && r["fx_revaluation_id"] == linked_fx));
     let open = store.open_at(&stream, latest, 2).await?;
     assert_eq!(open.len(), 1);
     assert_eq!(open[0]["economic_content_sha256"], conflict);

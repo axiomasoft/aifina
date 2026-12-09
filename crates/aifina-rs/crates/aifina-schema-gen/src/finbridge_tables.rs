@@ -80,7 +80,7 @@ fn subscription() -> TableSpec {
                 .with_check("pending_ack_cursor BETWEEN confirmed_ack_cursor AND processed_cursor"),
             req("confirmed_ack_cursor", Int).with_check("confirmed_ack_cursor >= 0"),
             opt("ack_receipt_jcs", Jcs)
-                .with_check("confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL"),
+                .with_check("(confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL)"),
             version(),
         ],
         MUTABLE,

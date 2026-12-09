@@ -6302,7 +6302,7 @@ CREATE TABLE IF NOT EXISTS public.finbridge_stream (
     processed_cursor BIGINT NOT NULL CHECK (processed_cursor >= 0),
     pending_ack_cursor BIGINT NOT NULL CHECK (pending_ack_cursor BETWEEN confirmed_ack_cursor AND processed_cursor),
     confirmed_ack_cursor BIGINT NOT NULL CHECK (confirmed_ack_cursor >= 0),
-    ack_receipt_jcs TEXT COLLATE "C" CHECK ((ack_receipt_jcs IS NULL OR ((ack_receipt_jcs::jsonb IS NOT NULL))) AND confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL),
+    ack_receipt_jcs TEXT COLLATE "C" CHECK ((ack_receipt_jcs IS NULL OR ((ack_receipt_jcs::jsonb IS NOT NULL))) AND (confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL)),
     effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
     PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
 );
@@ -6527,7 +6527,7 @@ CREATE TABLE IF NOT EXISTS public.finbridge_posting_provenance (
     line_id TEXT COLLATE "C" NOT NULL CHECK (line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     fx_revaluation_id TEXT COLLATE "C" CHECK ((fx_revaluation_id IS NULL OR (fx_revaluation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id) REFERENCES fin_journal_entry(org_id,id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_posted_line ON public.finbridge_posting_provenance (org_id, line_id);
 CALL axioma.install_paired_force_rls('public', 'finbridge_posting_provenance', 'org_id', NULL, NULL, true, false, false);

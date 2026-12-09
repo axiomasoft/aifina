@@ -1,6 +1,7 @@
 use super::{BTreeMap, StreamBinding, TestResult};
 use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
 use aifina_core::*;
+use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
 use rusqlite::{Connection, params};
 pub(super) fn ctx() -> TenantCtx {
     TenantCtx {
@@ -57,4 +58,62 @@ pub(super) fn binding() -> StreamBinding<'static> {
         seller: "seller_example_ooo",
         subscriber: "registered-subscriber",
     }
+}
+
+pub(super) fn sealed_posting(
+    conn: &Connection,
+    owner: &TenantCtx,
+) -> TestResult<(JournalEntryId, String, String)> {
+    let entry = JournalEntryId::generate();
+    conn.execute_batch(
+        &JournalFixture::new(
+            owner.org_id.as_str(),
+            owner.actor_id.as_str(),
+            entry.as_str(),
+            "2026-04-01",
+            CASH_VERSION,
+            RECEIVABLE_VERSION,
+        )
+        .sql()?
+        .complete(),
+    )?;
+    let (group, line) = conn.query_row(
+        "SELECT e.posting_group_id, l.id FROM fin_journal_entry e
+         JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+         WHERE e.org_id=?1 AND e.id=?2 AND l.line_no=1",
+        params![owner.org_id.as_str(), entry.as_str()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((entry, group, line))
+}
+
+pub(super) fn revaluation(
+    conn: &Connection,
+    owner: &TenantCtx,
+    party: &PartyId,
+    contract: &PrefixedUlid,
+    origin: &JournalEntryId,
+    fx_entry: &JournalEntryId,
+) -> TestResult<String> {
+    let org = owner.org_id.as_str();
+    let item = PrefixedUlid::generate("itm")?;
+    conn.execute(
+        "INSERT INTO fin_open_item(id,org_id,book_code,item_kind,party_id,contract_id,source_document_id,
+         source_entry_id,economic_date,currency,fx_settlement_mode,orig_amount_minor,open_amount_minor,
+         orig_bu_base_minor,open_bu_base_minor,orig_nu_base_minor,open_nu_base_minor,status,created_at,updated_at)
+         VALUES (?1,?2,'MGMT','AR_INVOICE',?3,?4,?5,?6,'2026-04-01','EUR','MONETARY_SPOT',1,1,1,1,1,1,'OPEN',0,0)",
+        params![item.as_str(),org,party.as_str(),contract.as_str(),DocumentId::generate().as_str(),origin.as_str()],
+    )?;
+    let fx = PrefixedUlid::generate("fxr")?;
+    conn.execute(
+        "INSERT INTO fin_fx_revaluation(id,org_id,book_code,reval_trigger,eval_date,source_id,account_version_id,
+         open_item_id,rate_ref,rate_date,currency,functional_currency,foreign_amount_minor,prev_rate_nano,
+         new_rate_nano,unit_scale,prev_bu_base_minor,new_bu_base_minor,delta_bu_minor,prev_nu_base_minor,
+         new_nu_base_minor,delta_nu_base_minor,settled_nu_hist_minor,delta_nu_realized_minor,bu_entry_id,
+         pack_sha256,rule_snapshot_hash,created_at_ms)
+         VALUES (?1,?2,'MGMT','MONTH_END_STAGE2','2026-04-01',?1,?3,?4,'spot','2026-04-01','EUR','RUB',1,
+         1000000000,2000000000,1,1,2,1,1,1,0,0,0,?5,?6,?6,1)",
+        params![fx.as_str(),org,RECEIVABLE_VERSION,item.as_str(),fx_entry.as_str(),"a".repeat(64)],
+    )?;
+    Ok(fx.to_string())
 }
