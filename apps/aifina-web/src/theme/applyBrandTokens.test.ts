@@ -182,4 +182,27 @@ describe('applyBrandTokens', () => {
     expect(vars['--af-color-accounting-red-storno']).toBe(IMMUTABLE_RED_STORNO_OKLCH);
     expect(vars['--af-color-status-danger']).toBe(IMMUTABLE_STATUS_DANGER_OKLCH);
   });
+
+  it('falls back to defaults for colour values that are not a plain numeric oklch()', () => {
+    const doc = (css: string): string =>
+      JSON.stringify({
+        ax: { color: { brand: { light: { accent: { $value: { css } } } } } },
+      });
+    const apply = (css: string): string =>
+      applyBrandTokens({
+        dtcgBrandTokensJcs: doc(css),
+        activePartnerFirmId: 'prt_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+        activeOrgId: 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W1',
+        mode: 'light',
+      }).accent;
+    expect(apply('oklch(0.4500 0.1400 58.00 / 80%)')).toBe('oklch(0.4500 0.1400 58.00 / 80%)');
+    for (const bad of [
+      'oklch(0 0 0), url(https://evil.example/p)',
+      'oklch(0 0 0) ; background:red',
+      'oklch(var(--x) 0 0)',
+      'oklch(0 0 0)url(x)',
+    ]) {
+      expect(apply(bad), bad).toBe(DEFAULT_BRAND_ACCENT_LIGHT);
+    }
+  });
 });
