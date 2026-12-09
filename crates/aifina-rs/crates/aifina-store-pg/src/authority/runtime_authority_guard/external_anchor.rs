@@ -152,8 +152,10 @@ impl ExternalAuthorityAnchor for OnPremSealAnchorAdapter {
                 .assert_active_and_consistent()
                 .map_err(|e| PgStoreError::AuthorityFenced(e.to_string()))?;
             let s = guard.seal();
+            // A negative claimed epoch never matches; `as u64` would wrap it.
             if s.active_lineage_id != claims.lineage_id
-                || s.expected_writer_epoch != (claims.expected_writer_epoch as u64)
+                || !u64::try_from(claims.expected_writer_epoch)
+                    .is_ok_and(|epoch| epoch == s.expected_writer_epoch)
             {
                 return Err(PgStoreError::WriterSuperseded(format!(
                     "WRITER_SUPERSEDED_BY_RECOVERY: token=({}, {}) != seal=({}, {})",
@@ -176,8 +178,10 @@ impl ExternalAuthorityAnchor for OnPremSealAnchorAdapter {
         Box::pin(async move {
             let mut guard = self.inner.lock().await;
             let s = guard.seal().clone();
+            // A negative claimed epoch never matches; `as u64` would wrap it.
             if s.active_lineage_id != claims.lineage_id
-                || s.expected_writer_epoch != (claims.expected_writer_epoch as u64)
+                || !u64::try_from(claims.expected_writer_epoch)
+                    .is_ok_and(|epoch| epoch == s.expected_writer_epoch)
             {
                 return Err(PgStoreError::WriterSuperseded(
                     "WRITER_SUPERSEDED_BY_RECOVERY".to_owned(),
