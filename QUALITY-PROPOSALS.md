@@ -86,7 +86,7 @@
 
 ## 11. Хранилища, API и testkit зависят от страновых пакетов
 
-`aifina-store-sqlite` и `aifina-store-pg` (слой 1) зависят от `aifina-pack-ru-bank` и `aifina-pack-ru-connector` (слой 8): 17 и 19 файлов `src`, в основном `adapters/ru_*`. `aifina-api` (26 файлов) и `aifina-client-bridge` (13 файлов) тоже напрямую подключают RU-пакеты. `aifina-testkit` держит `aifina-pack-ru-connector` в обычных зависимостях (`vat_scenario/fixtures.rs`), поэтому любой крейт с testkit тянет весь RU-пакет. Второй страновой пакет (`ae`, `kz`) по этой схеме потребует правок в хранилищах и API.
+В `tools/ci/workspace-boundaries.allow` к этому пункту относятся 11 исключений R1. Оба хранилища, API и клиентский мост напрямую подключают `aifina-pack-ru-bank` и `aifina-pack-ru-connector`. API и мост также зависят от `aifina-config-payroll`. У `aifina-testkit` обычная зависимость от `aifina-pack-ru-connector` для `vat_scenario/fixtures.rs`, поэтому её получают все потребители testkit. Подключение второго странового пакета по этой схеме потребует правок в хранилищах и API.
 
 Цель: хранилища и API не знают о странах. Пакет регистрирует свои таблицы, адаптеры и маршруты через SPI, а композицию делают `aifina-server` и `aifina-client-bridge` (уровень 8).
 
@@ -99,7 +99,7 @@
 
 ## 12. `aifina-store-pg` зависит от `aifina-store-sqlite`
 
-20 файлов `src` в `aifina-store-pg` используют `aifina_store_sqlite`: `adapters::metadata::{pre_enrich, query_metadata, studio_revision::authorize_write}` и `migration_cdc`. Облачный PG-сервер поэтому собирает SQLite3MC, keyring для пяти ОС и весь крейт локального хранилища. Логика метаданных не зависит от СУБД, но лежит в SQLite-крейте.
+Ещё одно исключение R1 разрешает зависимость `aifina-store-pg → aifina-store-sqlite`. Облачный PG-сервер собирает SQLite3MC и крейт локального хранилища для маршрутизации на SQLite-поды, миграции и повторного использования части правил метаданных.
 
 Цель: общая логика хранилищ лежит в нейтральном месте, а `store-pg` зависит от SQLite только для миграции.
 
@@ -237,3 +237,15 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 ## 27. Набор инструментов Rust
 
 В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy.
+
+## 28. `aifina-client-bridge` зависит от HTTP-сервера `aifina-api`
+
+Встроенный MCP-транспорт нативного клиента (`mcp_loopback.rs`) использует из `aifina-api` типы `McpServices`, `AuthzSemanticQuery` и `AuthzRuntime`. Он также создаёт `assistant_provider::AssistantHost` и вызывает `assistant_provider::recover`. Обработчик команд моста обращается к `copilots::legal_registry`. Через обычную зависимость от API в сборку моста попадают axum и tower. Правило R1 пропускает эту связь, поскольку у обоих крейтов нет ранга.
+
+Предлагается выделить общее ядро MCP в `aifina-mcp`. HTTP-обработчики, которые используют `ApiState` и `wire::jcs_*_response`, останутся в API. Для общих проверок доступа потребуется отделить код авторизации от `partner_runtime` и `adapters::metadata`. Чтобы убрать обычную зависимость моста от API, нужно также решить, где оба хоста будут получать провайдер ассистента и обработчик юридического реестра. Тест `legal_evidence_smoke` сможет подключать `ApiState`, `BearerSession` и `build_router` через dev-зависимость. После согласования границ владельцем и переноса кода R1 сможет запрещать обычную зависимость моста от API.
+
+## 29. Цикл dev-зависимостей `aifina-testkit` ↔ `aifina-store-pg`
+
+Для интеграционных тестов `aifina-store-pg` подключает `aifina-testkit` с флагом `pg`. Этот флаг включает обратную зависимость от `aifina-store-pg`, откуда `metadata_database` берёт DDL и функцию миграции (коммит `159c017`). Cargo допускает цикл через dev-зависимость. При запуске `cargo test --lib` тестируемый крейт и библиотека, доступная через testkit, собираются отдельно. Юнит-тесты store-pg используют из testkit сценарии без типов store-pg.
+
+Предлагается перенести `apply_dp_ddl` и `seed_pg_org_and_accounts` в модуль `aifina-store-pg` за флагом `test-support`. Интеграционным тестам API и store-pg нужен доступ к этому модулю. После переноса можно удалить флаг `pg` и его зависимости `aifina-store-pg` и `sqlx` из testkit.

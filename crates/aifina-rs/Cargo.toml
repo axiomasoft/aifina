@@ -153,12 +153,8 @@ tokio              = { version = "1.43", features = ["full"] }
 tokio-util         = { version = "0.7", features = ["rt", "io"] }
 jiff               = "0.2"
 axum               = { version = "0.8.9", features = ["multipart", "ws", "macros"] }
-axum-range         = "1.0.0"
 tower              = "0.5"
-tower-http         = { version = "0.6", features = ["trace", "limit", "request-id", "catch-panic"] }
 utoipa             = { version = "6.0", features = ["axum_extras", "jiff_0_2"] }
-utoipa-axum        = "0.3.0"
-utoipa-scalar      = { version = "0.3", features = ["axum"] }
 rmcp               = { version = "=3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"] }
 arc-swap           = "1.7"
 base64             = "0.23"
@@ -179,7 +175,6 @@ rlibc              = "1"
 typst              = "=0.15.1"
 typst-layout       = "=0.15.1"
 typst-pdf          = "=0.15.1"
-comemo             = "0.4"
 lopdf              = { version = "0.48", default-features = false }
 rust_xlsxwriter    = { version = "=0.105.0", default-features = false, features = ["constant_memory", "zmij"] }
 qrcode             = { version = "0.14", default-features = false, features = ["svg"] }
@@ -259,7 +254,6 @@ flutter_rust_bridge          = { version = "=2.13.0", default-features = false, 
 tough                        = "0.24.0"
 semver                       = "1.0"
 url                          = "2.5"
-log                          = "0.4"
 keyring-core                 = "1.1"
 
 # 9. Test-only helpers shared by several crates
