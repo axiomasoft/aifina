@@ -68,7 +68,10 @@ pub(super) fn verify_published_component(bytes: &[u8]) -> Result<(), Box<dyn Err
     let actual = hex::encode(Sha256::digest(bytes));
     if actual != expected {
         return Err(format!(
-            "published component digest mismatch: expected {expected}, found {actual}"
+            "published component digest mismatch: the signed RU manifest pins {expected} but the \
+             built component is {actual}; the publisher key holder must re-sign the manifest pin \
+             (wasm_module_sha256) for the `ru-wasm-component` CI artifact (QUALITY-PROPOSALS.md, \
+             proposal 21)"
         )
         .into());
     }
