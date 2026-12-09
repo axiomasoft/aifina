@@ -21,7 +21,11 @@ impl RustAstVisitor<'_> {
             Expr::Lit(el) => {
                 let line = el.lit.span().start().line;
                 match &el.lit {
-                    Lit::Float(lf) if !self.in_test_item && !self.ctx.is_bindgen => {
+                    Lit::Float(lf)
+                        if !self.in_test_item
+                            && !self.ctx.is_bindgen
+                            && !self.ctx.is_colour_math =>
+                    {
                         self.push(
                             line,
                             "L01",
@@ -99,7 +103,10 @@ impl RustAstVisitor<'_> {
                 }
             }
             Expr::Cast(cast)
-                if !self.in_test_item && !self.ctx.is_bindgen && !self.ctx.is_xlsx_adapter =>
+                if !self.in_test_item
+                    && !self.ctx.is_bindgen
+                    && !self.ctx.is_xlsx_adapter
+                    && !self.ctx.is_colour_math =>
             {
                 let ty_s = type_to_string(&cast.ty);
                 if ty_s == "f32" || ty_s == "f64" {
