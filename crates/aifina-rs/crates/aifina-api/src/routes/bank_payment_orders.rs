@@ -72,7 +72,7 @@ pub(crate) async fn bind_saved(
     };
     let page = state.semantic_query.execute(ctx, q).await?;
     let order: aifina_ports::ValidatedPaymentOrder58n =
-        serde_json::from_value(page.data["form"].clone()).map_err(|_| forbidden())?;
+        serde::Deserialize::deserialize(&page.data["form"]).map_err(|_| forbidden())?;
     if order.order_id.as_str() != id {
         return Err(forbidden());
     }
@@ -83,16 +83,30 @@ pub(crate) async fn bind_saved(
     {
         return Err(forbidden());
     }
-    for (key, value) in [
-        ("orderId", json!(id)),
-        ("amount", json!(order.amount)),
-        ("bankAccount", json!(order.payee_account20)),
-    ] {
-        if fields
-            .insert(key.into(), value.clone())
-            .is_some_and(|existing| existing != value)
-        {
-            return Err(forbidden());
+    bind_fields(
+        fields,
+        [
+            ("orderId", json!(id)),
+            ("amount", json!(order.amount)),
+            ("bankAccount", json!(order.payee_account20)),
+        ],
+        forbidden,
+    )
+}
+
+pub(super) fn bind_fields<const N: usize>(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    bindings: [(&str, serde_json::Value); N],
+    mismatch: impl Fn() -> aifina_core::ProblemDetails,
+) -> Result<(), aifina_core::ProblemDetails> {
+    use serde_json::map::Entry;
+    for (key, value) in bindings {
+        match fields.entry(key) {
+            Entry::Occupied(entry) if entry.get() != &value => return Err(mismatch()),
+            Entry::Occupied(_) => (),
+            Entry::Vacant(entry) => {
+                entry.insert(value);
+            }
         }
     }
     Ok(())

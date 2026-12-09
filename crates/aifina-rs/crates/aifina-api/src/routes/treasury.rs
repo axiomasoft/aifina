@@ -58,7 +58,7 @@ pub(crate) async fn bind(
         .ok_or_else(invalid)?
         .parse()
         .map_err(|_| invalid())?;
-    let page = state
+    let mut page = state
         .semantic_query
         .execute(
             ctx,
@@ -74,20 +74,17 @@ pub(crate) async fn bind(
         *body = json!({});
     }
     let fields = body.as_object_mut().ok_or_else(invalid)?;
-    for (name, value) in [
-        ("id", json!(id)),
-        ("resourceId", json!(id)),
-        ("amount", page.data["amount"].clone()),
-        ("bankAccount", page.data["bankAccount"].clone()),
-    ] {
-        if fields
-            .insert(name.into(), value.clone())
-            .is_some_and(|v| v != value)
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(())
+    let mut take = |key: &str| page.data.get_mut(key).map(Value::take).unwrap_or_default();
+    super::bank_payment_orders::bind_fields(
+        fields,
+        [
+            ("id", json!(id)),
+            ("resourceId", json!(id)),
+            ("amount", take("amount")),
+            ("bankAccount", take("bankAccount")),
+        ],
+        invalid,
+    )
 }
 pub(crate) async fn command(
     s: Arc<ApiState>,
