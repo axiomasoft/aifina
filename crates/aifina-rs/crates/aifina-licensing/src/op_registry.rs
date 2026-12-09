@@ -119,6 +119,7 @@ pub fn classify_command_operation(command_key: &str) -> OperationLicenseClass {
         | "ledger.month_close.run"
         | "ledger.period.soft_close"
         | "ledger.period.hard_seal"
+        | "tax.compile_return"
         | "tax.bfo.generate"
         | "tax.bfo.seal_year"
         | "doc.primary.ukd_correction" => {

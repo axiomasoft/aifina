@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assistant_admission;
+pub mod assistant_window;
 pub mod axlic_issuer;
 pub mod clock_guard;
 pub mod credit_lease;
@@ -53,3 +55,6 @@ pub use three_plane_evaluator::{
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-licensing";
+
+#[cfg(test)]
+mod assistant_metering;
