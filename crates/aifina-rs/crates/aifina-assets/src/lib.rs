@@ -1,12 +1,15 @@
 //! Asset commissioning, temporal estimates and depreciation calculations.
 #![forbid(unsafe_code)]
 
+pub mod bfo_balancer;
 pub mod capex_and_commissioning;
 pub mod commands;
 pub mod depreciation_engine;
 pub mod lease;
 pub mod model;
 pub mod temporal_revision;
+
+pub use bfo_balancer::{BalanceLine, BalancedStatement, MaturitySplit};
 
 #[cfg(test)]
 mod asset_core_smoke {
