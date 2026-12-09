@@ -100,8 +100,23 @@ pub enum UlidError {
 }
 
 fn is_valid_prefix(prefix: &str) -> bool {
+    is_valid_prefix_const(prefix)
+}
+
+/// Compile-time capable prefix check, used to reject bad typed-ID prefixes at build time.
+const fn is_valid_prefix_const(prefix: &str) -> bool {
     let bytes = prefix.as_bytes();
-    (3..=4).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_lowercase)
+    if bytes.len() < 3 || bytes.len() > 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_lowercase() {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn is_valid_ulid_body(body: &str) -> bool {
@@ -131,7 +146,8 @@ fn encode_ulid_body(timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> String {
         let idx = ((r80 >> shift) & 0x1F) as usize;
         *slot = CROCKFORD[idx];
     }
-    String::from_utf8(out.to_vec()).unwrap_or_else(|_| "00000000000000000000000000".to_owned())
+    // Every byte comes from the ASCII `CROCKFORD` alphabet.
+    out.iter().map(|&b| char::from(b)).collect()
 }
 
 /// Monotonically sortable prefixed ULID (`org_01J...`, `doc_01J...`, `cmd_01J...`).
@@ -173,6 +189,13 @@ impl PrefixedUlid {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
+        Ok(Self::generate_valid(prefix))
+    }
+
+    /// Generation for a prefix the caller has already validated (typed IDs check theirs at
+    /// compile time), so no error path or placeholder ID is needed.
+    fn generate_valid(prefix: &str) -> Self {
+        debug_assert!(is_valid_prefix(prefix));
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -183,8 +206,12 @@ impl PrefixedUlid {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .advance(now_ms);
 
-        let body = encode_ulid_body(ts_ms, rand_hi, rand_lo);
-        Ok(Self(format!("{prefix}_{body}")))
+        Self::from_valid_parts(prefix, ts_ms, rand_hi, rand_lo)
+    }
+
+    fn from_valid_parts(prefix: &str, timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
+        let body = encode_ulid_body(timestamp_ms, rand_hi, rand_lo);
+        Self(format!("{prefix}_{body}"))
     }
 
     /// Constructs a deterministic prefixed ULID from explicit timestamp and entropy (for tests/VOPR).
@@ -197,8 +224,12 @@ impl PrefixedUlid {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
-        let body = encode_ulid_body(timestamp_ms, rand_hi, rand_lo);
-        Ok(Self(format!("{prefix}_{body}")))
+        Ok(Self::from_valid_parts(
+            prefix,
+            timestamp_ms,
+            rand_hi,
+            rand_lo,
+        ))
     }
 
     /// Returns the prefix before `_` (e.g. `"org"`).
@@ -253,6 +284,9 @@ macro_rules! define_typed_id {
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(PrefixedUlid);
 
+        // A malformed literal prefix fails the build instead of yielding placeholder IDs.
+        const _: () = assert!(is_valid_prefix_const($prefix), "invalid typed ID prefix");
+
         impl $name {
             /// Canonical prefix for this identifier type.
             pub const PREFIX: &'static str = $prefix;
@@ -265,25 +299,18 @@ macro_rules! define_typed_id {
             /// Generates a new monotonic identifier with this type's prefix.
             #[must_use]
             pub fn generate() -> Self {
-                match PrefixedUlid::generate(Self::PREFIX) {
-                    Ok(id) => Self(id),
-                    Err(_) => Self(PrefixedUlid(format!(
-                        "{}_00000000000000000000000000",
-                        Self::PREFIX
-                    ))),
-                }
+                Self(PrefixedUlid::generate_valid(Self::PREFIX))
             }
 
             /// Constructs a deterministic identifier from explicit parts.
             #[must_use]
             pub fn from_parts(timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
-                match PrefixedUlid::from_parts(Self::PREFIX, timestamp_ms, rand_hi, rand_lo) {
-                    Ok(id) => Self(id),
-                    Err(_) => Self(PrefixedUlid(format!(
-                        "{}_00000000000000000000000000",
-                        Self::PREFIX
-                    ))),
-                }
+                Self(PrefixedUlid::from_valid_parts(
+                    Self::PREFIX,
+                    timestamp_ms,
+                    rand_hi,
+                    rand_lo,
+                ))
             }
 
             /// Returns the underlying [`PrefixedUlid`].
@@ -449,5 +476,17 @@ mod tests {
             "entropy must come from the OS CSPRNG"
         );
         assert!(a.1 <= 0x7FFF && b.1 <= 0x7FFF);
+    }
+
+    #[test]
+    fn typed_ids_always_carry_their_prefix_and_never_a_placeholder_body() {
+        let id = OrgId::generate();
+        assert!(id.as_str().starts_with("org_"));
+        assert_ne!(id.as_prefixed().ulid_body(), "00000000000000000000000000");
+        assert_eq!(OrgId::parse(id.as_str()).as_ref(), Ok(&id));
+        let det = OrgId::from_parts(1_700_000_000_000, 0, 7);
+        assert_eq!(OrgId::parse(det.as_str()).as_ref(), Ok(&det));
+        assert!(PrefixedUlid::generate("Org").is_err());
+        assert!(PrefixedUlid::generate("toolong").is_err());
     }
 }

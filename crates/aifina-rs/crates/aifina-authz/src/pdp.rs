@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ActorKind, OrgId, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ActorKind, DecisionRefId, OrgId, ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{AbilityBitMask, SensitivityLevel, WriteTier, lookup_ability};
@@ -80,10 +80,7 @@ impl PdpDecision {
         snapshot: &SubjectSnapshot,
         ability_key: &str,
     ) -> CanonicalDecisionTrace {
-        let decision_ref = PrefixedUlid::generate("dec").map_or_else(
-            |_| "dec_01J00000000000000000000000".to_owned(),
-            |u| u.to_string(),
-        );
+        let decision_ref = DecisionRefId::generate().to_string();
         CanonicalDecisionTrace {
             decision_ref,
             org_id: snapshot.org_id.to_string(),
