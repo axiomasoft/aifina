@@ -119,8 +119,7 @@ impl StatementDedupEngine {
             let fp = econ_fp_sha256(scope, raw)?;
             let seq = counts.entry(fp.clone()).or_default();
             let slot = format!("{fp}:{seq}");
-            let mut entry = raw.clone();
-            entry.occurrence_seq = *seq;
+            let occurrence_seq = *seq;
             *seq += 1;
             let stable = provider(raw).and_then(|k| by_provider.get(k)).copied();
             let rail = raw
@@ -173,14 +172,18 @@ impl StatementDedupEngine {
                     row.econ_fp_sha256 = fp;
                     prior.booking_date = raw.booking_date;
                     prior.counterparty_inn.clone_from(&raw.counterparty_inn);
-                    prior.occurrence_seq = entry.occurrence_seq;
+                    prior.occurrence_seq = occurrence_seq;
                 }
                 if provider(prior).is_none() && !raw.external_entry_id.is_empty() {
                     prior.external_entry_id.clone_from(&raw.external_entry_id);
                     prior.provider_tx_id_mutable = raw.provider_tx_id_mutable;
                 }
-                prior.rrn = raw.rrn.clone().or_else(|| prior.rrn.clone());
-                prior.sbp_trx_id = raw.sbp_trx_id.clone().or_else(|| prior.sbp_trx_id.clone());
+                if raw.rrn.is_some() {
+                    prior.rrn.clone_from(&raw.rrn);
+                }
+                if raw.sbp_trx_id.is_some() {
+                    prior.sbp_trx_id.clone_from(&raw.sbp_trx_id);
+                }
                 prior.settled_rail = raw.settled_rail.or(prior.settled_rail);
                 if !raw.purpose.is_empty() {
                     prior.purpose.clone_from(&raw.purpose);
@@ -205,7 +208,10 @@ impl StatementDedupEngine {
                     scope: scope.clone(),
                     id,
                     journal_entry_id: None,
-                    entry,
+                    entry: RawBankStatementEntry {
+                        occurrence_seq,
+                        ..raw.clone()
+                    },
                     econ_fp_sha256: fp,
                     dedup_slot_key: slot,
                     expired: false,

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::bdds_guard::invalid;
 use aifina_core::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, WireMoney};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Pure read model. Each trajectory follows the same quantile across its inflows.
 pub struct CashGapForecastEngine;
@@ -49,13 +49,6 @@ impl CashGapForecastEngine {
             &inputs.calendar,
             &inputs.acquiring,
         )?);
-        let mut movements = BTreeMap::<_, [i128; 3]>::new();
-        for flow in &flows {
-            let amounts = movements.entry(flow.day).or_default();
-            for (sum, n) in amounts.iter_mut().zip(flow.contribution.minor()) {
-                *sum += n;
-            }
-        }
         trace.extend(flows);
         trace.sort_by(|a, b| (a.day, &a.source_id, a.reason).cmp(&(b.day, &b.source_id, b.reason)));
 
@@ -64,11 +57,18 @@ impl CashGapForecastEngine {
         let mut gaps = [None; 3];
         let mut daily = Vec::with_capacity(query.horizon_days.into());
         let mut median_gap = None;
+        // Opening-day evidence is already reflected in closes.
+        let mut movements = trace[trace.partition_point(|entry| entry.day < first)..]
+            .iter()
+            .peekable();
         for offset in 1..=i32::from(query.horizon_days) {
             let day = query.as_of_day.checked_add_days(offset).map_err(invalid)?;
-            let deltas = movements.get(&day).copied().unwrap_or_default();
-            for (i, delta) in deltas.into_iter().enumerate() {
-                closes[i] += delta;
+            while let Some(flow) = movements.next_if(|entry| entry.day == day) {
+                for (balance, amount) in closes.iter_mut().zip(flow.contribution.minor()) {
+                    *balance += amount;
+                }
+            }
+            for i in 0..closes.len() {
                 minima[i] = minima[i].min(closes[i]);
                 if closes[i] < 0 {
                     gaps[i].get_or_insert(day);

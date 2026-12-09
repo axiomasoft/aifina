@@ -22,7 +22,7 @@ pub(super) fn scope_args(ctx: &TenantCtx) -> Vec<Param> {
         Param::Bool(ctx.read_sensitive),
     ]
 }
-pub(super) const BALANCES:&str="SELECT l.id,v.direction_id,v.article_id,v.period_month,l.policy,l.currency_code,
+pub(super) const BALANCES:&str="SELECT l.org_id,l.id,v.direction_id,v.article_id,v.period_month,l.policy,l.currency_code,
     CAST(l.limit_minor AS TEXT) AS ceiling,CAST(l.reserved_minor AS TEXT) AS reserved,CAST(l.consumed_minor AS TEXT) AS consumed
     FROM trs_bdds_limit l JOIN visible v ON v.org_id=l.org_id AND v.id=l.id";
 pub(super) async fn locked(
@@ -33,9 +33,8 @@ pub(super) async fn locked(
     db.lock_budget(ctx.org_id.as_str(), id).await?;
     let mut args = scope_args(ctx);
     args.push(id.into());
-    db.rows(&format!("{VISIBLE} {BALANCES} WHERE l.id=$4"), args)
+    optional_row(db, &format!("{VISIBLE} {BALANCES} WHERE l.id=$4"), args)
         .await?
-        .pop()
         .ok_or_else(inaccessible)
 }
 pub(super) fn guard(ctx: &TenantCtx, row: &Row) -> Result<BddsBudgetGuard, ProblemDetails> {
