@@ -4,9 +4,15 @@ use super::*;
 // External Retention Keyring Port Adapter (152-FZ Crypto-Shredding Outside DB & Backups)
 // ============================================================================
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+enum KeyringVersion {
+    #[serde(rename = "aifina.retention-keyring.v1")]
+    V1,
+}
+
+#[derive(Serialize, Deserialize)]
 struct RetentionKeyringDocument {
-    format_version: String,
+    format_version: KeyringVersion,
     buckets: BTreeMap<String, String>,
     #[serde(default)]
     subject_slots: BTreeMap<String, String>,
@@ -139,7 +145,7 @@ impl FileExternalRetentionKeyring {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(RetentionKeyringDocument {
-                    format_version: "aifina.retention-keyring.v1".to_owned(),
+                    format_version: KeyringVersion::V1,
                     buckets: BTreeMap::new(),
                     subject_slots: BTreeMap::new(),
                     revoked_slots: BTreeSet::new(),
@@ -361,6 +367,22 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_keyring_version_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retention.keyring");
+        let ring =
+            FileExternalRetentionKeyring::open_outside_db_dir(path.clone(), &dir.path().join("db"))
+                .unwrap();
+        let bytes = br#"{"format_version":"aifina.retention-keyring.v2","buckets":{}}"#;
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            ring.get_or_create_bucket_key("2026Q4"),
+            Err(RetentionKeyringError::CorruptedPayload)
+        ));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 
     #[test]
     fn independent_keyrings_preserve_concurrent_bucket_updates() {
