@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod authority_files;
+mod bfo;
 mod command;
 mod initialize;
 mod licensing;
@@ -29,6 +30,8 @@ mod ukep;
 mod journal_host;
 #[cfg(test)]
 mod asset_smoke;
+#[cfg(test)]
+mod bfo_smoke;
 #[cfg(test)]
 mod lease_smoke;
 #[cfg(test)]

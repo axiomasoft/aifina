@@ -100,7 +100,6 @@ pub struct PushPaymentDraftDto {
     /// Non-empty human step-up confirmation proof token.
     pub human_proof_token: String,
 }
-
 /// Liveness probe (`GET /healthz`).
 #[utoipa::path(
     get,
@@ -110,7 +109,6 @@ pub struct PushPaymentDraftDto {
 )]
 #[allow(dead_code)]
 fn openapi_healthz() {}
-
 /// Readiness probe (`GET /readyz`).
 #[utoipa::path(
     get,
@@ -268,6 +266,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_connections::connections,
         crate::routes::bank_connections::qr,
         crate::routes::bank_connections::webhook,
+        crate::routes::tax_returns::generate_bfo,
+        crate::routes::tax_returns::seal_bfo,
         crate::routes::tax_returns::generate,
         crate::routes::tax_returns::submit,
         crate::routes::tax_returns::demands,

@@ -144,6 +144,9 @@ impl CommandBus for SqliteLocalCommandBus {
             } else {
                 prepared_payload
             };
+            let bfo = self
+                .prepare_bfo(ctx, &cmd.command_key, &payload_jcs)
+                .await?;
             let dispatch_payload = prepared_payload.as_ref().unwrap_or(user_payload);
 
             // 4. Execute inside a serialized `BEGIN IMMEDIATE` SQLite transaction.
@@ -239,30 +242,21 @@ impl CommandBus for SqliteLocalCommandBus {
                 } else if aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
                     .is_some()
                 {
-                    let result = aifina_store_sqlite::adapters::tax::command(
-                        conn,
-                        ctx,
-                        &cmd.command_key,
-                        if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
-                            dispatch_payload
-                        } else {
-                            user_payload
-                        },
-                        &cmd.idempotency_key,
-                        now_ms,
-                    )?;
-                    let value: serde_json::Value = serde_json::from_str(&result).map_err(|e| {
-                        ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string())
+                    let result = aifina_pack_ru_connector::bfo::with_local_artifacts(bfo, || {
+                        aifina_store_sqlite::adapters::tax::command(
+                            conn,
+                            ctx,
+                            &cmd.command_key,
+                            if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
+                                dispatch_payload
+                            } else {
+                                user_payload
+                            },
+                            &cmd.idempotency_key,
+                            now_ms,
+                        )
                     })?;
-                    aggregate_id = value["aggregateId"]
-                        .as_str()
-                        .ok_or_else(|| {
-                            ProblemDetails::from_code(
-                                "aifina.tax.invalid_receipt",
-                                "no aggregate ID",
-                            )
-                        })?
-                        .to_owned();
+                    aggregate_id = super::bfo::aggregate_id(&result)?;
                     if cmd.command_key == aifina_pack_ru_connector::archive::SEAL {
                         aifina_store_sqlite::adapters::archive::retain_files(
                             conn,

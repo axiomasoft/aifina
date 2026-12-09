@@ -52,6 +52,7 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+encoding_rs.workspace = true
 tempfile = "3"
 aifina-testkit.workspace = true
 

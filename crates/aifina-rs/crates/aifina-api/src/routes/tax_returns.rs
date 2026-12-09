@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .route("/api/v1/tax/bfo/generate", post(generate_bfo))
+        .route("/api/v1/tax/bfo/{snapshotId}/seal-year", post(seal_bfo))
         .route("/api/v1/tax/vat/books", get(books))
         .route("/api/v1/tax/usn/kudir", get(kudir))
         .route("/api/v1/tax/returns/generate", post(generate))
@@ -168,4 +170,67 @@ pub(crate) async fn kudir(
     Query(q): Query<std::collections::BTreeMap<String, String>>,
 ) -> Response {
     execute_query_view(s, c, "tax.usn.kudir", json!(q)).await
+}
+
+#[utoipa::path(post,path="/api/v1/tax/bfo/generate",tag="tax",request_body=Object,responses((status=201,description="Validated annual statement and custody receipts"),(status=403,description="Incomplete statutory scope")))]
+pub(crate) async fn generate_bfo(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_pack_ru_connector::bfo::GENERATE,
+        StatusCode::CREATED,
+        |_| json!({}),
+    )
+    .await
+}
+#[utoipa::path(post,path="/api/v1/tax/bfo/{snapshotId}/seal-year",tag="tax",params(("snapshotId"=String,Path)),request_body=Object,responses((status=200,description="Approved statutory year sealed"),(status=409,description="Annual period conflict")))]
+pub(crate) async fn seal_bfo(
+    State(s): State<Arc<ApiState>>,
+    Extension(mut c): Extension<PipelineRequestContext>,
+    Path(id): Path<TaxId>,
+) -> Response {
+    if let Err(e) = bind(&mut c, "snapshotId", id) {
+        return jcs_problem_response(&e);
+    }
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_pack_ru_connector::bfo::SEAL,
+        StatusCode::OK,
+        |_| json!({}),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ApiConfig, ApiState, build_router};
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    #[tokio::test]
+    async fn bfo_routes_require_authentication() {
+        let api = build_router(std::sync::Arc::new(ApiState::new(
+            ApiConfig::default(),
+            Default::default(),
+        )));
+        let spec = crate::openapi::build_canonical_openapi_document();
+        for path in [
+            "/api/v1/tax/bfo/generate",
+            "/api/v1/tax/bfo/{snapshotId}/seal-year",
+        ] {
+            assert!(spec["paths"][path]["post"].is_object());
+            let req = Request::post(
+                path.replace("{snapshotId}", aifina_core::TaxId::generate().as_str()),
+            )
+            .body(Body::empty())
+            .expect("request");
+            assert_eq!(
+                api.clone().oneshot(req).await.expect("response").status(),
+                401
+            );
+        }
+    }
 }

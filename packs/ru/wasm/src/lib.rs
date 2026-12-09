@@ -23,6 +23,7 @@ pub mod ausn {
     /// Monthly AUSN settlement, bank markup validation, and SFR `69.11` accrual.
     pub mod monthly_settlement;
 }
+pub mod bfo_fsbu4;
 /// Statutory declaration compilers for compact and streaming filings.
 pub mod declarations;
 pub use declarations::compile_return_xml;

@@ -11,6 +11,7 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 
 /// Data shared across fenced retries of the same admitted command.
 pub(super) struct TxCommand {
+    pub bfo: Option<Arc<aifina_pack_ru_connector::bfo::Prepared>>,
     pub ctx: TenantCtx,
     pub key: String,
     pub payload: Value,
@@ -69,15 +70,18 @@ impl TxCommand {
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = month_close::dispatch_or_payroll(
-            self.payroll.as_deref(),
-            conn,
-            ctx,
-            key,
-            payload,
-            idempotency,
-            *now_ms,
-            epoch,
+        if let Some(result) = aifina_pack_ru_connector::bfo::with_artifacts(
+            self.bfo.clone(),
+            month_close::dispatch_or_payroll(
+                self.payroll.as_deref(),
+                conn,
+                ctx,
+                key,
+                payload,
+                idempotency,
+                *now_ms,
+                epoch,
+            ),
         )
         .await
         .map_err(PgStoreError::Metadata)?

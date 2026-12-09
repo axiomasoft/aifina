@@ -120,3 +120,5 @@ pub use xlsx_writer::{
     MAX_SAFE_EXCEL_MINOR, XlsxCell, assert_disk_backed_tmpdir, format_minor_kopecks,
     sanitize_formula_text, write_xlsx_constant_memory,
 };
+
+pub mod bfo_fsbu4_print_pdf417;

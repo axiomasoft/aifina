@@ -255,3 +255,5 @@ pub mod ukep;
 
 /// Asset lifecycle commands and temporal projections for both SQL backends.
 pub mod assets_repo;
+
+pub mod bfo;

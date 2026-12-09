@@ -101,6 +101,28 @@ impl CommandBus for PgCommandBus {
             } else {
                 dispatch_payload
             };
+            let bfo = if cmd.command_key == aifina_pack_ru_connector::bfo::GENERATE {
+                if current_pg_sandbox_mode() {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.authz.access_denied",
+                        "annual statements require a live organization",
+                    )
+                    .with_status(403));
+                }
+                let read = super::PgSemanticQuery::new(self.router.clone());
+                let custody =
+                    crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
+                Some(Arc::new(
+                    crate::with_pg_custody_context(
+                        ctx.clone(),
+                        self.pre_admitted_shared,
+                        aifina_pack_ru_connector::bfo::prepare(&read, &custody, ctx, &payload_jcs),
+                    )
+                    .await?,
+                ))
+            } else {
+                None
+            };
             let event_id = CommandReceiptId::generate();
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),
@@ -117,6 +139,7 @@ impl CommandBus for PgCommandBus {
                     .is_some();
 
             let write = Arc::new(TxCommand {
+                bfo,
                 ctx: ctx.clone(),
                 key: command_key.clone(),
                 idempotency: idemp_key.clone(),
