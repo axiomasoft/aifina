@@ -74,11 +74,10 @@ fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
 }
 
 fn jcs_serialization_error_response(err_detail: &str) -> Response<Body> {
-    let problem = ProblemDetails::from_code(
-        "aifina.infra.upstream_unavailable",
-        format!("JCS response serialization failed: {err_detail}"),
-    )
-    .with_status(500);
+    tracing::error!(detail = %err_detail, "JCS response serialization failed");
+    let problem =
+        ProblemDetails::from_code("aifina.infra.upstream_unavailable", INTERNAL_ERROR_DETAIL)
+            .with_status(500);
     let bytes =
         canonicalize_jcs_bytes(&problem).unwrap_or_else(|_| STATIC_JCS_PROBLEM_500.to_vec());
     build_static_500_problem_response(bytes)
@@ -112,6 +111,23 @@ pub fn jcs_json_response<T: Serialize>(
         .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
 }
 
+/// Detail sent to clients for every HTTP 500.
+const INTERNAL_ERROR_DETAIL: &str = "Internal server error";
+
+/// A 500 detail carries driver and SQL messages, file paths and row values from the store
+/// adapters. Keep it in the server log, keyed by code and correlation id, not in the response.
+fn redact_internal_detail(problem: &ProblemDetails) -> ProblemDetails {
+    tracing::error!(
+        code = %problem.code,
+        correlation_id = ?problem.correlation_id,
+        detail = %problem.detail,
+        "internal error returned to client"
+    );
+    let mut redacted = problem.clone();
+    redacted.detail = INTERNAL_ERROR_DETAIL.to_owned();
+    redacted
+}
+
 /// Serializes a [`ProblemDetails`] strictly via RFC 8785 JCS as `application/problem+json; charset=utf-8`.
 #[must_use]
 pub fn jcs_problem_response(problem: &ProblemDetails) -> Response<Body> {
@@ -126,6 +142,13 @@ pub fn jcs_problem_response_with_headers(
     allow_header: Option<&str>,
 ) -> Response<Body> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let redacted;
+    let problem = if status == StatusCode::INTERNAL_SERVER_ERROR {
+        redacted = redact_internal_detail(problem);
+        &redacted
+    } else {
+        problem
+    };
     let bytes = match canonicalize_jcs_bytes(problem) {
         Ok(b) => b,
         Err(err) => return jcs_serialization_error_response(&err.to_string()),
@@ -194,4 +217,45 @@ pub fn check_boundary_free_query(raw_query: Option<&str>) -> Result<(), ProblemD
 #[must_use]
 pub fn next_correlation_id() -> CommandReceiptId {
     CommandReceiptId::generate()
+}
+
+#[cfg(test)]
+mod problem_response_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    async fn body_json(response: Response<Body>) -> Result<Value, Box<dyn std::error::Error>> {
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    #[tokio::test]
+    async fn internal_error_detail_stays_on_the_server() -> Result<(), Box<dyn std::error::Error>> {
+        let leaked =
+            "error returned from database: invalid input syntax for type bigint: \"7701234567\"";
+        let response = jcs_problem_response(
+            &ProblemDetails::from_code("aifina.ledger.storage_error", leaked).with_status(500),
+        );
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body_json(response).await?;
+        assert_eq!(body["detail"], INTERNAL_ERROR_DETAIL);
+        assert_eq!(body["code"], "aifina.ledger.storage_error");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_error_detail_is_preserved() -> Result<(), Box<dyn std::error::Error>> {
+        let response = jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "amount must be a string",
+            )
+            .with_status(422),
+        );
+        assert_eq!(
+            body_json(response).await?["detail"],
+            "amount must be a string"
+        );
+        Ok(())
+    }
 }
