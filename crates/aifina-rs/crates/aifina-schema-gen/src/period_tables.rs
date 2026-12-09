@@ -102,38 +102,47 @@ pub fn new_tables() -> Vec<TableSpec> {
                 col("created_at_ms", Int),
             ],
         ),
-        table(
-            "fin_vat_register_entry",
-            vec![
-                col("org_id", Id),
-                col("id", Id),
-                col("source_document_id", Id),
-                opt("original_entry_id", Id),
-                opt("source_entry_id", Id),
-                col("adjustment_kind", Text).with_check(
-                    "adjustment_kind IN ('primary','agreed_change_ukd','error_correction_isf')",
-                ),
-                col("entry_role", Text).with_check(
-                    "entry_role IN ('primary','agreed_change','cancellation','replacement')",
-                ),
-                col("party_role", Text).with_check("party_role IN ('seller','buyer')"),
-                col("vat_period", Text),
-                col("vat_sheet_kind", Text)
-                    .with_check("vat_sheet_kind IN ('main','additional_sheet')"),
-                col("currency", Text).with_check("length(currency)=3"),
-                col("vat_amount_minor", Minor),
-                opt("tax_point_date_override", Date),
-                col("applied_rate_num", Int).with_check("applied_rate_num>=0"),
-                col("applied_rate_den", Int).with_check("applied_rate_den>0"),
-                col("applied_rule_version_id", Id),
-                opt("buyer_consent_id", Id),
-                opt("cancels_register_entry_id", Id),
-                opt("snapshot_filing_unit_id", Id),
-                col("pack_sha256", Text).with_check("length(pack_sha256)=64"),
-                col("rule_snapshot_hash", Text).with_check("length(rule_snapshot_hash)=64"),
-                col("created_at_ms", Int),
-            ],
-        ),
+        TableSpec {
+            // Keyset order of `fin.vat_register` for one quarter, without a sort.
+            indexes: vec![IndexSpec {
+                name: "fin_vat_register_period_idx",
+                columns: vec!["org_id", "vat_period", "created_at_ms", "id"],
+                unique: false,
+                where_clause: None,
+            }],
+            ..table(
+                "fin_vat_register_entry",
+                vec![
+                    col("org_id", Id),
+                    col("id", Id),
+                    col("source_document_id", Id),
+                    opt("original_entry_id", Id),
+                    opt("source_entry_id", Id),
+                    col("adjustment_kind", Text).with_check(
+                        "adjustment_kind IN ('primary','agreed_change_ukd','error_correction_isf')",
+                    ),
+                    col("entry_role", Text).with_check(
+                        "entry_role IN ('primary','agreed_change','cancellation','replacement')",
+                    ),
+                    col("party_role", Text).with_check("party_role IN ('seller','buyer')"),
+                    col("vat_period", Text),
+                    col("vat_sheet_kind", Text)
+                        .with_check("vat_sheet_kind IN ('main','additional_sheet')"),
+                    col("currency", Text).with_check("length(currency)=3"),
+                    col("vat_amount_minor", Minor),
+                    opt("tax_point_date_override", Date),
+                    col("applied_rate_num", Int).with_check("applied_rate_num>=0"),
+                    col("applied_rate_den", Int).with_check("applied_rate_den>0"),
+                    col("applied_rule_version_id", Id),
+                    opt("buyer_consent_id", Id),
+                    opt("cancels_register_entry_id", Id),
+                    opt("snapshot_filing_unit_id", Id),
+                    col("pack_sha256", Text).with_check("length(pack_sha256)=64"),
+                    col("rule_snapshot_hash", Text).with_check("length(rule_snapshot_hash)=64"),
+                    col("created_at_ms", Int),
+                ],
+            )
+        },
         table(
             "fin_lot_lineage_edge",
             vec![

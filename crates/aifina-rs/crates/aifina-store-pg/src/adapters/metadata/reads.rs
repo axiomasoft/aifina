@@ -2,7 +2,7 @@ use super::{Repository, db, invalid};
 use aifina_core::ProblemDetails;
 use aifina_core::{BusinessDate, CurrencyCode, Money, TenantCtx};
 use aifina_ledger::{
-    adapters::queries::MetadataQuery,
+    adapters::{journal_queries::JournalQuery, queries::MetadataQuery},
     domain::registers::{Checkpoint, balance_as_of},
 };
 use aifina_ports::{QueryPage, ports::temporal::TemporalRepository};
@@ -14,8 +14,12 @@ pub async fn query_metadata(
     sandbox: bool,
     query: MetadataQuery,
 ) -> Result<QueryPage, ProblemDetails> {
-    // Settlement lists are keyset-paginated, so they return the cursor along with the rows.
+    // Settlement lists and the VAT register are keyset-paginated, so they return the cursor along
+    // with the rows.
     let query = match query {
+        MetadataQuery::Journal(JournalQuery::VatRegister(f)) => {
+            return crate::adapters::periods::reads::read_vat_register(conn, ctx, &f).await;
+        }
         MetadataQuery::Settlement(q) => {
             let page = crate::adapters::settlement::query(conn, ctx, q).await?;
             return Ok(QueryPage {

@@ -1,4 +1,5 @@
 //! Typed semantic selectors for sealed journal and period routing facts.
+use super::settlement_queries::{CreatedCursor, PageSize};
 use crate::domain::journal::invalid;
 use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails};
 use serde::Deserialize;
@@ -13,12 +14,7 @@ pub enum JournalQuery {
     /// Persisted prior-year amendment deltas and snapshot links for a document.
     AmendedDeltas(DocumentId),
     /// Persisted VAT register rows filtered by document and/or quarter.
-    VatRegister {
-        /// Optional source document filter.
-        document_id: Option<DocumentId>,
-        /// Optional VAT quarter filter (`YYYY-Q1..Q4`).
-        vat_period: Option<String>,
-    },
+    VatRegister(VatRegisterFilter),
     /// Persisted lot lineage edges for one stock lot.
     LotLineage(PrefixedUlid),
     /// Sealed group containing an entry.
@@ -27,6 +23,50 @@ pub enum JournalQuery {
     Turnover(CurrencyCode, &'static str),
     /// Certified pre-tax profit reconciliation.
     Profit(CurrencyCode),
+}
+
+/// Filter of `fin.vat_register`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VatRegisterFilter {
+    /// Optional source document filter.
+    #[serde(default)]
+    pub document_id: Option<DocumentId>,
+    /// Optional VAT quarter filter (`YYYY-Q1..Q4`).
+    #[serde(default)]
+    pub vat_period: Option<String>,
+    /// Page size; absent returns every row (keyset paging is opt-in).
+    #[serde(default)]
+    pub page_size: Option<PageSize>,
+    /// `nextCursor` of the previous page.
+    #[serde(default)]
+    pub cursor: Option<CreatedCursor>,
+}
+
+impl VatRegisterFilter {
+    /// Chooses the query variant for the supplied filters.
+    #[must_use]
+    pub const fn access(&self) -> VatRegisterAccess {
+        if self.document_id.is_some() {
+            VatRegisterAccess::ByDocument
+        } else if self.vat_period.is_some() {
+            VatRegisterAccess::ByPeriod
+        } else {
+            VatRegisterAccess::Scan
+        }
+    }
+}
+
+/// Index path of a `fin.vat_register` read. The most selective supplied filter drives an indexed
+/// equality; the other filter stays a residual check on the narrowed rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VatRegisterAccess {
+    /// Rows of one source document (unique key led by `org_id, source_document_id`).
+    ByDocument,
+    /// Rows of one VAT quarter in creation order (`fin_vat_register_period_idx`).
+    ByPeriod,
+    /// Every register row of the organization.
+    Scan,
 }
 
 /// Parse a registered selector.
@@ -77,17 +117,9 @@ pub fn query(key: &str, raw: &str) -> Result<Option<JournalQuery>, ProblemDetail
             return Ok(Some(JournalQuery::AmendedDeltas(target.source_document_id)));
         }
         "fin.vat_register" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Target {
-                document_id: Option<DocumentId>,
-                vat_period: Option<String>,
-            }
-            let target: Target = serde_json::from_str(raw).map_err(invalid)?;
-            return Ok(Some(JournalQuery::VatRegister {
-                document_id: target.document_id,
-                vat_period: target.vat_period,
-            }));
+            return Ok(Some(JournalQuery::VatRegister(
+                serde_json::from_str(raw).map_err(invalid)?,
+            )));
         }
         "fin.lot_lineage" => {
             #[derive(Deserialize)]
@@ -122,4 +154,29 @@ pub fn query(key: &str, raw: &str) -> Result<Option<JournalQuery>, ProblemDetail
     } else {
         JournalQuery::Turnover(c, grain)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_most_selective_vat_register_filter_drives_the_query() -> Result<(), ProblemDetails> {
+        let access = |json: &str| match query("fin.vat_register", json)? {
+            Some(JournalQuery::VatRegister(f)) => Ok(f.access()),
+            _ => Err(invalid("vat register filter")),
+        };
+        assert_eq!(
+            access(r#"{"documentId":"doc_01J0000000000000000000000A","vatPeriod":"2026-Q1"}"#)?,
+            VatRegisterAccess::ByDocument
+        );
+        assert_eq!(
+            access(r#"{"vatPeriod":"2026-Q1","pageSize":50}"#)?,
+            VatRegisterAccess::ByPeriod
+        );
+        assert_eq!(access("{}")?, VatRegisterAccess::Scan);
+        assert!(access(r#"{"pageSize":0}"#).is_err());
+        assert!(access(r#"{"cursor":"nope"}"#).is_err());
+        Ok(())
+    }
 }

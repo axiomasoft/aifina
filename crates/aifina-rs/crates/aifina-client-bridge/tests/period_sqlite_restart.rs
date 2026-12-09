@@ -77,6 +77,39 @@ async fn book_epoch_survives_native_restart() -> Result<(), String> {
     Ok(())
 }
 
+/// `fin.vat_register#page` walks the register by keyset cursor and meets every row once, in the
+/// order of the unpaged read.
+async fn verify_vat_register_paging(
+    read: impl AsyncFn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
+) -> Result<(), String> {
+    let ids = |rows: &serde_json::Value| -> Result<Vec<String>, String> {
+        rows.as_array()
+            .ok_or("rows must be an array")?
+            .iter()
+            .map(|r| Ok(r["id"].as_str().ok_or("id")?.to_owned()))
+            .collect()
+    };
+    let all = ids(&read("fin.vat_register", serde_json::json!({})).await?)?;
+    if all.len() < 2 {
+        return Err("scenario must leave more than one VAT register row".to_owned());
+    }
+    let mut walked = Vec::new();
+    let mut filters = serde_json::json!({"pageSize": 1});
+    for _ in 0..=all.len() {
+        let page = read("fin.vat_register#page", filters.clone()).await?;
+        walked.extend(ids(&page["data"])?);
+        match page["nextCursor"].as_str() {
+            Some(cursor) => filters["cursor"] = cursor.into(),
+            None => break,
+        }
+    }
+    if walked == all {
+        Ok(())
+    } else {
+        Err(format!("cursor walk {walked:?} differs from {all:?}"))
+    }
+}
+
 #[tokio::test]
 async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Result<(), String> {
     let (root, dir, seal, org, init) = initialize().await?;
@@ -128,6 +161,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Resul
             callbacks!(query, reopened),
         )
         .await?;
+    verify_vat_register_paging(callbacks!(query, reopened)).await?;
 
     shutdown_graceful(&reopened, 5000)
         .await
