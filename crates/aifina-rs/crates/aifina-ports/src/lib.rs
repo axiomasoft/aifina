@@ -37,6 +37,7 @@ pub mod ocr;
 pub mod os_secret_store;
 pub mod render;
 pub mod retention_keyring;
+pub mod scenario;
 pub mod tabular;
 pub mod tax_submission;
 pub mod xsd;

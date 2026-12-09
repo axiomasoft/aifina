@@ -14,7 +14,7 @@ pub fn tables() -> Vec<TableSpec> {
     let mutable = MutableTenant {
         allow_delete: false,
     };
-    vec![
+    let mut specs = vec![
         tbl("agt_session", vec![
             req("actor_id", PrefixedUlid),
             req("is_tainted", BoolFlag).with_default("FALSE", "0"),
@@ -53,7 +53,9 @@ pub fn tables() -> Vec<TableSpec> {
             req("metadata", SignedJcsText)
                 .with_check("octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152"),
         ], AppendOnlyWorm, vec![]),
-    ]
+    ];
+    specs.extend(crate::scenario_tables::tables());
+    specs
 }
 
 pub(crate) fn foreign_keys(table: &str) -> &'static str {
@@ -66,7 +68,7 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
         "agt_events" => {
             ",\n    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id),\n    FOREIGN KEY (org_id, run_id, confirmation_id) REFERENCES agt_confirmation_tokens (org_id, run_id, id),\n    CHECK ((confirmation_id IS NULL) = (hitl_decision IS NULL))"
         }
-        _ => "",
+        _ => crate::scenario_tables::foreign_keys(table),
     }
 }
 
@@ -90,6 +92,10 @@ BEGIN SELECT RAISE(ABORT, 'ERR_SESSION_IMMUTABLE'); END;\n",
         // SQLite REPLACE can remove a conflicting event without firing DELETE triggers.
         ("agt_events", false) => "CREATE TRIGGER IF NOT EXISTS agt_events_no_replace BEFORE INSERT ON agt_events
 WHEN EXISTS (SELECT 1 FROM agt_events WHERE org_id = NEW.org_id AND id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;\n",
+        ("agt_idempotency_records", false) => "CREATE TRIGGER IF NOT EXISTS agt_idempotency_no_replace BEFORE INSERT ON agt_idempotency_records
+WHEN EXISTS (SELECT 1 FROM agt_idempotency_records WHERE org_id = NEW.org_id
+AND (id = NEW.id OR receipt_id = NEW.receipt_id OR idempotency_key = NEW.idempotency_key))
 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;\n",
         _ => "",
     }
@@ -148,7 +154,7 @@ fn hitl_agent_tables_dual_db_ddl_compile() {
         let pg = DualDbDdlCompiler::compile_pg19(&spec).expect("PG19 agent schema");
         let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec).expect("STRICT agent schema");
         assert!(sqlite.contains(") STRICT;"));
-        let worm = spec.name == "agt_events";
+        let worm = spec.mutability == AppendOnlyWorm;
         assert!(pg.contains(&format!(
             "CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, {worm}, false, false)",
             spec.name
