@@ -249,3 +249,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P8.3a — `crates/aifina-rs/crates/aifina-schema-gen/src/scenario_tables.rs:1`. Verify upgrades, cross-tenant FK/RLS enforcement, concurrent receipt insertion and restart/replay against both stores when the transactional adapters land.
 - [PASS-2] P8.3a — `crates/aifina-rs/crates/aifina-api/src/copilots/sagas/accounting_saga_orchestrator.rs:1`. Exercise crash recovery around the pivot, partial compensation, grant revocation and day-end digest projection through the production CQRS adapters.
+- **[PASS-2] P8.3a (Scenario Runner Sagas & Tier-3 Bank Autopilot Core):** Defer PG19/SQLite3MC populated schema upgrades, live axioma_app RLS/FK enforcement, concurrent receipt replay, and CQRS saga crash-recovery around pivot to PASS-2.
