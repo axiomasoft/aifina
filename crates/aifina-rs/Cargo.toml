@@ -151,7 +151,7 @@ utoipa-axum        = "0.3.0"
 utoipa-scalar      = { version = "0.3", features = ["axum"] }
 rmcp               = { version = "=3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"] }
 arc-swap           = "1.7"
-base64             = "0.22"
+base64             = "0.23"
 bytes              = "1"
 http-body-util     = "0.1"
 futures-util       = "0.3"
@@ -159,7 +159,7 @@ futures-util       = "0.3"
 # 2. Deterministic WASI 0.2 Plugin & Country Pack Sandbox (`aifina-wasm-host`)
 wasmtime           = { version = "=51.0.1", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
 wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
-wasmparser         = "0.228"
+wasmparser         = "0.263"
 wit-bindgen        = { version = "0.57.1", default-features = false, features = ["macros", "realloc"] }
 
 # 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
@@ -219,12 +219,12 @@ tracing                  = "0.1"
 tracing-subscriber       = { version = "0.3", features = ["env-filter", "json"] }
 
 # 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
-nix                          = { version = "0.29", features = ["process", "signal", "fs"] }
+nix                          = { version = "0.32", features = ["process", "signal", "fs"] }
 seccompiler                  = "0.5"
 libc                         = "0.2"
 rand_chacha                  = "0.9"
-getrandom                    = "0.3"
-windows-sys                  = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+getrandom                    = "0.4"
+windows-sys                  = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
 apple-native-keyring-store   = { version = "1.0.3", features = ["protected", "keychain"] }
 security-framework           = "3.7.0"
 oo7                          = { version = "0.7.0", default-features = false, features = ["tokio", "native_crypto"] }
