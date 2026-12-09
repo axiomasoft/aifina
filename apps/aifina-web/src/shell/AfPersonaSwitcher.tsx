@@ -1,4 +1,5 @@
 import { useState, type JSX } from 'react';
+import { fetchWithTimeout } from '../transport/http';
 
 export type UiDensity = 'comfortable' | 'compact';
 
@@ -54,7 +55,7 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
       if (props.authHeader !== undefined && props.authHeader.length > 0) {
         headers['Authorization'] = props.authHeader;
       }
-      const res = await fetch(`${base}/api/v1/personas/activate`, {
+      const res = await fetchWithTimeout(`${base}/api/v1/personas/activate`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ targetPersona }),
