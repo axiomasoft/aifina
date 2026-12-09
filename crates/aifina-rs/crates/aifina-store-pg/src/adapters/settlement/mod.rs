@@ -31,6 +31,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         || detail.contains("fin_fx_reval_spot_source_uq")
         || detail.contains("fin_fx_reval_reversal_uq")
         || detail.contains("sync_outbox_kudir_source_uq")
+        || detail.contains("excl_fin_contract_fx_rule_active_slice")
     {
         ("aifina.ledger.fx_conflict", 409)
     } else if detail.contains("ERR_SETTLEMENT_BATCH_SEALED") {
@@ -54,7 +55,8 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         ("aifina.ledger.storno_overflow", 409)
     } else if detail.contains("ERR_STORNO_ANALYTIC_MISMATCH") {
         ("aifina.ledger.storno_analytic_mismatch", 422)
-    } else if detail.contains("lock timeout") {
+    } else if detail.contains("lock timeout") || detail.contains("deadlock detected") {
+        // Both are retryable lock conflicts; PG already rolled the transaction back.
         ("aifina.ledger.lock_timeout", 409)
     } else if detail.contains("fin_settlement_batch_reversal_uq") {
         ("aifina.ledger.batch_already_unallocated", 409)
@@ -87,5 +89,33 @@ pub async fn dispatch(
             .await
     } else {
         settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::db_err;
+
+    #[test]
+    fn lock_conflicts_and_concurrent_rule_overlap_are_409_not_500() {
+        for (detail, code) in [
+            (
+                "error returned from database: deadlock detected",
+                "aifina.ledger.lock_timeout",
+            ),
+            (
+                "canceling statement due to lock timeout",
+                "aifina.ledger.lock_timeout",
+            ),
+            (
+                "conflicting key value violates exclusion constraint \"excl_fin_contract_fx_rule_active_slice\"",
+                "aifina.ledger.fx_conflict",
+            ),
+        ] {
+            let problem = db_err(detail);
+            assert_eq!(problem.status, 409, "{detail}");
+            assert_eq!(problem.code, code, "{detail}");
+        }
+        assert_eq!(db_err("connection reset").status, 500);
     }
 }

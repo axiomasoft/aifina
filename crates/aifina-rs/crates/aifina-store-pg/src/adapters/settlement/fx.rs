@@ -156,6 +156,11 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             self.ctx.org_id.as_str(),
             rule.id.clone().unwrap_or(gen_fx_id("fxr")?),
         );
+        // Serialize read-modify-write of one contract's active rule set: without it two saves
+        // both read the same active rows, and the loser dies on the exclusion constraint
+        // instead of superseding the winner's rule.
+        acquire_contract_advisory_locks(self.conn, &[format!("fxrule:{org}:{}", rule.contract_id)])
+            .await?;
         let raw_active: Vec<(String, i64)> = sqlx::query_as(
             "SELECT jsonb_build_object('id',id,'contractId',contract_id,'clauseMode',fx_clause_mode,\
                'rateDateShiftDays',rate_date_shift_days,'spreadBps',spread_bps,\
