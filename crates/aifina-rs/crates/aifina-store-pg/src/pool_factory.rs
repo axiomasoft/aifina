@@ -235,8 +235,14 @@ impl PgStoreError {
             | Self::LicenseProblem(p)
             | Self::LicenseTamperDetected { problem: p, .. } => p.clone(),
             Self::Backend(msg) => {
-                ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
-                    .with_status(503)
+                // Driver text can name hosts, roles, tables and constraints: keep it in the
+                // server log and give the client a fixed message.
+                tracing::error!(detail = %msg, "PostgreSQL backend error");
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "storage backend unavailable",
+                )
+                .with_status(503)
             }
         }
     }
@@ -342,5 +348,23 @@ impl DataPlanePoolFactory {
         })
         .await?;
         Ok(WorkerPool { pool })
+    }
+}
+
+#[cfg(test)]
+mod problem_details_tests {
+    use super::PgStoreError;
+
+    #[test]
+    fn backend_errors_do_not_leak_driver_text_to_clients() {
+        let problem = PgStoreError::Backend(
+            "password authentication failed for user \"aifina_runtime\" at db.internal:5432"
+                .to_owned(),
+        )
+        .to_problem_details();
+        assert_eq!(problem.status, 503);
+        assert_eq!(problem.code, "aifina.infra.upstream_unavailable");
+        assert!(!problem.detail.contains("aifina_runtime"));
+        assert!(!problem.detail.contains("db.internal"));
     }
 }
