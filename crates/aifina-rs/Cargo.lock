@@ -658,6 +658,7 @@ dependencies = [
  "hex",
  "lopdf",
  "qrcode",
+ "rust_decimal",
  "rust_xlsxwriter",
  "rustix",
  "rxing",
@@ -6115,6 +6116,7 @@ version = "0.105.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
 dependencies = [
+ "rust_decimal",
  "tempfile",
  "zip",
  "zmij",

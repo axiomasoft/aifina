@@ -10,7 +10,8 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 
 #[test]
-fn analytics_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn std::error::Error>> {
+fn analytics_smoke_report_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn std::error::Error>>
+{
     let conn = Connection::open_in_memory()?;
     conn.execute_batch(include_str!(
         "../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
@@ -91,6 +92,39 @@ fn analytics_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn std::error::E
         query(&conn, &restricted, &sealed)?.data["rows"],
         json!([{"scope":"__SEALED__","grpMask":3,"turnoverDr":money,"turnoverCr":money}])
     );
+    let report = |ctx: &TenantCtx, key: &str, filters: serde_json::Value| {
+        super::analytics::LedgerRead::compile(
+            ctx,
+            QueryRequest {
+                view_key: key.into(),
+                filters,
+                cursor: None,
+                limit: 20,
+            },
+        )?
+        .execute(&conn, ctx)
+    };
+    let mut filters = json!({"period":{"start":"2026-03-01","end":"2026-03-31"},"bookCode":"MGMT","currency":"EUR"});
+    let osv = report(&ctx, "reports.osv", filters.clone())?;
+    filters["accountId"] = osv.data["rows"][0]["accountId"].clone();
+    filters["token"] = osv.data["rows"][0]["debitToken"].clone();
+    let drill = |ctx, filters| report(ctx, "reports.drilldown", filters);
+    assert_eq!(
+        drill(&restricted, filters.clone())
+            .expect_err("hidden corresponding leg")
+            .status,
+        403
+    );
+    let mut foreign = ctx.clone();
+    foreign.org_id = OrgId::generate();
+    assert_eq!(
+        drill(&foreign, filters.clone())
+            .expect_err("foreign token")
+            .status,
+        403
+    );
+    filters["token"] = format!("{}x", filters["token"].as_str().ok_or("token")?).into();
+    assert_eq!(drill(&ctx, filters).expect_err("forged token").status, 403);
     post(&ctx, 150)?;
     assert_eq!(query(&conn, &restricted, &sealed)?.data["rows"], json!([]));
     conn.execute_batch("CREATE TRIGGER reject_read_audit BEFORE INSERT ON authz_read_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;")?;

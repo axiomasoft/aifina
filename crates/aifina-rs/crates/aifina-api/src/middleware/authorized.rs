@@ -36,7 +36,23 @@ pub(super) async fn dispatch(
         };
 
         let command_key = format!("{} {}", method.as_str(), route_template);
-        let route_params = extract_route_params(&route_template, path);
+        let mut route_params = extract_route_params(&route_template, path);
+        if is_export_route(path) && ctx.parsed_body.get("viewKey").is_some() {
+            let scoped =
+                match crate::authz_queries::report_context(&state.authz, tenant_ctx, now_secs) {
+                    Ok(scoped) => scoped,
+                    Err(e) => return jcs_problem_response(&e),
+                };
+            // Bind immutable financial artifacts to the same verified disclosure scope on replay.
+            route_params.extend([
+                ("actor".into(), tenant_ctx.actor_id.to_string()),
+                ("role".into(), tenant_ctx.active_role_id.clone()),
+                ("policy".into(), tenant_ctx.policy_epoch.to_string()),
+                ("directions".into(), scoped.visible_direction_ids),
+                ("sensitive".into(), scoped.read_sensitive.to_string()),
+                ("staff".into(), tenant_ctx.staff_epoch.to_string()),
+            ]);
+        }
         let query_map = canonicalize_query_map(request.uri().query());
         let tuple = RequestTupleFingerprint {
             b: &ctx.parsed_body,

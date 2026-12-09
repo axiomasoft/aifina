@@ -70,7 +70,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn analytics_smoke_http_dispatch_and_canonical_money()
+    async fn analytics_smoke_report_smoke_http_dispatch_and_canonical_money()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("ledger.sqlite");
@@ -162,6 +162,45 @@ mod tests {
         assert_eq!(
             v["data"]["rows"][3]["turnoverDr"],
             json!({"minor":"51","currency":"EUR"})
+        );
+        let mut report = body.clone();
+        report["viewKey"] = "reports.osv".into();
+        let http = |path: &str,
+                    body: &Value,
+                    range: bool|
+         -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            let mut r = Request::post(path)
+                .header("Authorization", "Bearer reader")
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", "report-export-001");
+            if range {
+                r = r.header("Range", "bytes=0-15");
+            }
+            Ok(r.body(Body::from(canonicalize_jcs_bytes(body)?))?)
+        };
+        let res = app
+            .clone()
+            .oneshot(http("/api/v1/reports/query", &report, false)?)
+            .await?;
+        let status = res.status();
+        let page: Value = serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["data"]["rows"][0]["turnoverDr"]["minor"], "51");
+        report["filters"]["pinnedWatermark"] = page["data"]["pinnedWatermark"].clone();
+        let url = "/api/v1/reports/export/xlsx";
+        let res = app.clone().oneshot(http(url, &report, false)?).await?;
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["X-Pinned-Watermark"], "1");
+        let sum = res.headers()["X-Artifact-Sha256"].clone();
+        let full = res.into_body().collect().await?.to_bytes();
+        assert!(full.starts_with(b"PK"));
+        let res = app.clone().oneshot(http(url, &report, true)?).await?;
+        assert_eq!(res.status(), 206);
+        assert_eq!(res.headers()["X-Artifact-Sha256"], sum);
+        assert_eq!(res.headers()["X-Idempotency-Replayed"], "true");
+        assert_eq!(
+            res.into_body().collect().await?.to_bytes().as_ref(),
+            &full[..16]
         );
         let legacy = Request::get(
             "/api/v1/metadata/views/fin.trial_balance?filters=%7B%22currency%22%3A%22EUR%22%7D",

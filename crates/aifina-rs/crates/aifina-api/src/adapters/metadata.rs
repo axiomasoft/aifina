@@ -39,6 +39,9 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
     {
         return Some(a);
     }
+    if aifina_store_pg::adapters::reports::registered(key) {
+        return Some("ledger.entry.read");
+    }
     match key {
         aifina_store_pg::adapters::journal::analytics::VIEW
         | "fin.period_lock"

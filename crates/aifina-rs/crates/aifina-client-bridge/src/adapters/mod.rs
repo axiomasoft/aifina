@@ -159,6 +159,40 @@ pub(crate) async fn pre_tx_prepare_payroll(
     }
 }
 
+pub(crate) fn native_request(
+    view_key: String,
+    raw: &str,
+    report: bool,
+) -> Result<QueryRequest, serde_json::Error> {
+    if !report {
+        let limit = if view_key == aifina_store_sqlite::adapters::journal::analytics::VIEW {
+            5000
+        } else {
+            1
+        };
+        return Ok(QueryRequest {
+            view_key,
+            filters: serde_json::from_str(raw)?,
+            cursor: None,
+            limit,
+        });
+    }
+    #[derive(serde::Deserialize)]
+    struct Page {
+        limit: Option<u32>,
+        cursor: Option<String>,
+        #[serde(flatten)]
+        filters: serde_json::Map<String, Value>,
+    }
+    let page: Page = serde_json::from_str(raw)?;
+    Ok(QueryRequest {
+        view_key,
+        filters: Value::Object(page.filters),
+        limit: page.limit.unwrap_or(5000),
+        cursor: page.cursor,
+    })
+}
+
 pub(crate) struct NativeSemanticQuery(pub(crate) Arc<SqliteLifecycleHost>);
 
 impl SemanticQuery for NativeSemanticQuery {
@@ -168,7 +202,9 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
-            if q.view_key == aifina_store_sqlite::adapters::journal::analytics::VIEW {
+            if q.view_key == aifina_store_sqlite::adapters::journal::analytics::VIEW
+                || aifina_store_sqlite::adapters::reports::registered(&q.view_key)
+            {
                 return aifina_store_sqlite::adapters::journal::analytics::read(&self.0, ctx, q)
                     .await;
             }

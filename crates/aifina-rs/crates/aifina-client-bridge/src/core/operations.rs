@@ -92,18 +92,18 @@ impl LocalCoreEngine {
         };
         scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
-        let analytics = key == aifina_store_sqlite::adapters::journal::analytics::VIEW;
-        let query = aifina_ports::QueryRequest {
-            view_key: key,
-            filters: serde_json::from_str(filters).map_err(|e| invalid(e.to_string()))?,
-            cursor: None,
-            limit: if analytics { 5000 } else { 1 },
-        };
+        let report = aifina_store_sqlite::adapters::reports::registered(&key);
+        let query = crate::adapters::native_request(key, filters, report)
+            .map_err(|e| invalid(e.to_string()))?;
         let page = crate::adapters::NativeSemanticQuery(self.host.clone())
             .execute(&ctx, query)
             .await
             .map_err(problem_from_core)?;
-        canonicalize_jcs_string(&page.data).map_err(|e| invalid(e.to_string()))
+        let mut data = page.data;
+        if report {
+            data["nextCursor"] = page.next_cursor.into();
+        }
+        canonicalize_jcs_string(&data).map_err(|e| invalid(e.to_string()))
     }
 
     pub(crate) async fn dispatch_command(

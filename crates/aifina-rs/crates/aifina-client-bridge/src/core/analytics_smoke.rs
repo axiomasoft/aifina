@@ -12,7 +12,8 @@ use aifina_testkit::{
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn analytics_smoke_native_post_and_compact() -> Result<(), Box<dyn std::error::Error>> {
+async fn analytics_smoke_report_smoke_native_post_and_compact()
+-> Result<(), Box<dyn std::error::Error>> {
     let (_root, _db, _seal, org, init) = initialize().await?;
     let host = &init.core.engine.host;
     let tx = host.begin_immediate_write().await?;
@@ -95,5 +96,55 @@ async fn analytics_smoke_native_post_and_compact() -> Result<(), Box<dyn std::er
     assert_eq!(publish().await?, 2);
     assert_eq!(publish().await?, 0);
     verify(150).await?;
+    let read = async |key: &str, f: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_str(
+            &query_metadata(&init.core, key.into(), canonicalize_jcs_string(f)?).await?,
+        )?)
+    };
+    let mut f = json!({"bookCode":"MGMT","period":{"start":"2026-03-01","end":"2026-03-31"},"currency":"EUR"});
+    let osv = read("reports.osv", &f).await?;
+    let cash = &osv["rows"][0];
+    assert_eq!(cash["turnoverDr"]["minor"], "150");
+    let chess = read("reports.chess", &f).await?;
+    assert_eq!(chess["rows"][0]["amount"], cash["turnoverDr"]);
+    let mut classified = f.clone();
+    classified["roles"] =
+        json!({"acc_01J00000000000000000000051":"cash","acc_01J00000000000000000000062":"revenue"});
+    for (view, field) in [
+        ("reports.pnl", "netIncome"),
+        ("reports.cashflow", "indirect"),
+        ("reports.balance", "equity"),
+    ] {
+        assert_eq!(
+            read(view, &classified).await?["rows"][0][field],
+            cash["turnoverDr"]
+        );
+    }
+    f["accountId"] = cash["accountId"].clone();
+    f["token"] = cash["debitToken"].clone();
+    let detail = read("reports.drilldown", &f).await?;
+    assert_eq!(
+        detail["rows"]
+            .as_array()
+            .ok_or("missing drilldown")?
+            .iter()
+            .map(|r| r["amount"]["minor"]
+                .as_str()
+                .ok_or("amount")?
+                .parse::<i64>()
+                .map_err(|_| "invalid amount"))
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .sum::<i64>(),
+        150
+    );
+    f["limit"] = 1.into();
+    let first = read("reports.card", &f).await?;
+    f["cursor"] = first["nextCursor"].clone();
+    post(300, "outside-page").await?;
+    let next = read("reports.card", &f).await?;
+    assert_eq!(next["rows"][0]["amount"]["minor"], "25");
+    assert_eq!(next["pinnedWatermark"], first["pinnedWatermark"]);
+    assert!(next["nextCursor"].is_null());
     Ok(())
 }

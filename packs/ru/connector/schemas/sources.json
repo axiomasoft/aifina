@@ -1,4 +1,8 @@
 {
+  "ON_AKTSVEROTP_1_972_01_05_01_01.xsd": {
+    "source": "https://www.nalog.ru/html/sites/www.new.nalog.ru/xsd/xsd_405_130522.zip",
+    "sha256": "e1074a17668fa5e75d13503b6e8b2c73a5df733523c4810e524be21a003bb78f"
+  },
   "ON_CHETOP_1_998_01_05_01_04.xsd": {
     "source": "https://developer.kontur.ru/doc/diadoc-api/xsd/ON_CHETOP_1_998_01_05_01_04.xsd",
     "sha256": "ae56e25ae5744a7a1231cc174eab76a688fa6a4715d168ea61c5755fd46a2ee4"

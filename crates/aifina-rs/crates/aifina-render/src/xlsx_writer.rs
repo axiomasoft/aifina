@@ -90,6 +90,25 @@ pub fn write_xlsx_constant_memory(
     rows: &[Vec<XlsxCell>],
     temp_dir: Option<&Path>,
 ) -> Result<Vec<u8>, RenderError> {
+    let mut bytes = Vec::new();
+    write_xlsx_rows(
+        sheet_name,
+        headers,
+        rows.iter().cloned(),
+        temp_dir,
+        &mut bytes,
+    )?;
+    Ok(bytes)
+}
+
+/// Write rows incrementally to a file or another sequential sink.
+pub fn write_xlsx_rows(
+    sheet_name: &str,
+    headers: &[String],
+    rows: impl IntoIterator<Item = Vec<XlsxCell>>,
+    temp_dir: Option<&Path>,
+    sink: impl std::io::Write + Send,
+) -> Result<(), RenderError> {
     let mut wb = Workbook::new();
     if let Some(dir) = temp_dir {
         assert_disk_backed_tmpdir(dir)?;
@@ -102,6 +121,8 @@ pub fn write_xlsx_constant_memory(
     ws.set_name(sheet_name)
         .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))?;
 
+    ws.set_freeze_panes(1, 0)
+        .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))?;
     let bold = Format::new().set_bold();
     let money_fmt = Format::new().set_num_format("#,##0.00");
 
@@ -112,7 +133,7 @@ pub fn write_xlsx_constant_memory(
             .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))?;
     }
 
-    for (row_offset, row) in rows.iter().enumerate() {
+    for (row_offset, row) in rows.into_iter().enumerate() {
         let excel_row = u32::try_from(row_offset + 1)
             .map_err(|_| RenderError::XlsxLimitExceeded("row count exceeds u32".to_owned()))?;
         for (col_idx, cell) in row.iter().enumerate() {
@@ -131,19 +152,18 @@ pub fn write_xlsx_constant_memory(
                             "minor value {minor} exceeds Excel 10^15-1 safe mantissa ceiling"
                         )));
                     }
-                    let exact_str = format_minor_kopecks(*minor);
-                    let num: f64 = exact_str.parse().map_err(|_| {
-                        RenderError::XlsxLimitExceeded(format!(
-                            "failed decimal conversion for {exact_str}"
-                        ))
-                    })?;
-                    ws.write_number_with_format(excel_row, col, num, &money_fmt)
-                        .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))?;
+                    ws.write_with_format(
+                        excel_row,
+                        col,
+                        rust_decimal::Decimal::new(*minor, 2),
+                        &money_fmt,
+                    )
+                    .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))?;
                 }
             }
         }
     }
 
-    wb.save_to_buffer()
+    wb.save_to_writer(sink)
         .map_err(|e| RenderError::XlsxStreamIoFailed(e.to_string()))
 }

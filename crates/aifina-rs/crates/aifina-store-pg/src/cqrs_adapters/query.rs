@@ -41,7 +41,9 @@ impl SemanticQuery for PgSemanticQuery {
         query: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
-            if query.view_key == crate::adapters::journal::analytics::VIEW {
+            if query.view_key == crate::adapters::journal::analytics::VIEW
+                || crate::adapters::reports::registered(&query.view_key)
+            {
                 return crate::adapters::journal::analytics::execute(
                     &self.router,
                     ctx,

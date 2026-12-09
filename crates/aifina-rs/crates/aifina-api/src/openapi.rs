@@ -177,20 +177,6 @@ fn openapi_post_manual_memo() {}
 )]
 #[allow(dead_code)]
 fn openapi_red_storno() {}
-/// Stream `.xlsx` export artifact (`POST /api/v1/reports/export/xlsx`, `streaming_artifact`).
-#[utoipa::path(
-    post,
-    path = "/api/v1/reports/export/xlsx",
-    tag = "reports",
-    request_body = ExportXlsxRequestDto,
-    responses(
-        (status = 200, description = "Full XLSX artifact stream"),
-        (status = 206, description = "Partial content range replay from custody CAS")
-    )
-)]
-#[allow(dead_code)]
-fn openapi_export_xlsx() {}
-
 /// Stateless Streamable HTTP MCP endpoint (`POST /mcp/v1`).
 #[utoipa::path(
     post,
@@ -266,6 +252,9 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_connections::qr,
         crate::routes::bank_connections::webhook,
         crate::routes::analytics::query,
+        crate::routes::reports::query,
+        crate::routes::reports::pdf,
+        crate::routes::reports::reconciliation,
         crate::routes::tax_returns::generate_bfo,
         crate::routes::tax_returns::seal_bfo,
         crate::routes::tax_returns::generate,
@@ -278,7 +267,7 @@ fn openapi_finbridge_wakeup() {}
         openapi_red_storno,
         crate::router::payments::handle_push_payment_draft,
         crate::routes::bank_payment_orders::push_unsigned,
-        openapi_export_xlsx,
+        crate::routes::reports::xlsx,
         openapi_mcp_v1,
         openapi_finbridge_wakeup
     ),
@@ -412,7 +401,7 @@ pub fn build_canonical_openapi_document() -> Value {
                 if let Some(item_obj) = item.as_object_mut() {
                     for method in ["post", "put", "patch", "delete"] {
                         if let Some(op) = item_obj.get_mut(method).and_then(Value::as_object_mut) {
-                            let mode = if path == "/api/v1/reports/export/xlsx" {
+                            let mode = if path.starts_with("/api/v1/reports/export/") {
                                 "streaming_artifact"
                             } else if path.starts_with("/api/v1/seams/") {
                                 "wire_event"

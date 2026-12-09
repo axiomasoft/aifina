@@ -257,3 +257,7 @@ pub mod ukep;
 pub mod assets_repo;
 
 pub mod bfo;
+/// Statutory settlement report formats.
+pub mod reports {
+    pub mod reconciliation_act_501;
+}

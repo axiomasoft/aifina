@@ -20,8 +20,8 @@ use endpoints::{
     handle_org_switch, handle_post_manual_memo, handle_readyz, handle_red_storno,
     handle_ws_intents,
 };
-use export::handle_export_xlsx;
-pub(crate) use export::serve_artifact;
+
+pub(crate) use export::{serve_artifact, serve_pinned_artifact};
 use payments::{
     handle_batch_sign_payments, handle_finbridge_wakeup, handle_flexcrm_deal_invoices,
     handle_submit_statutory_report,
@@ -254,7 +254,19 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             "/api/v1/statutory/reports/submit",
             post(handle_submit_statutory_report),
         )
-        .route("/api/v1/reports/export/xlsx", post(handle_export_xlsx))
+        .route(
+            "/api/v1/reports/export/reconciliation",
+            post(crate::routes::reports::reconciliation),
+        )
+        .route("/api/v1/reports/query", post(crate::routes::reports::query))
+        .route(
+            "/api/v1/reports/export/pdf",
+            post(crate::routes::reports::pdf),
+        )
+        .route(
+            "/api/v1/reports/export/xlsx",
+            post(crate::routes::reports::xlsx),
+        )
         .route(
             "/api/v1/seams/finbridge/wakeup",
             post(handle_finbridge_wakeup),

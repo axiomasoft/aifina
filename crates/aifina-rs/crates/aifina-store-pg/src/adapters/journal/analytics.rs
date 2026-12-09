@@ -1,10 +1,11 @@
 //! PostgreSQL report planning and execution on a routed TenantTx.
 use crate::{PgStoreError, PlacementRouter, TenantPrologueCtx, TenantTx, begin_write_tx};
 pub use aifina_analytics::turnover::VIEW;
-use aifina_analytics::turnover::{COST, Group, Turnover, cost_error};
+use aifina_analytics::turnover::{COST, Group, cost_error};
 use aifina_authz::{ReadAuditEntry, SensitivityLevel};
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{QueryPage, QueryRequest};
+use aifina_store_sqlite::adapters::journal::analytics::LedgerRead;
 use serde_json::Value;
 use sqlx::{Arguments, AssertSqlSafe, Row, postgres::PgArguments};
 
@@ -36,8 +37,14 @@ fn scan_rows(node: &Value) -> Result<u64, ProblemDetails> {
 async fn read(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
-    p: &Turnover,
+    plan: &LedgerRead,
 ) -> Result<QueryPage, ProblemDetails> {
+    let p = match plan {
+        LedgerRead::Report(report) => {
+            return crate::adapters::reports::query(tx, ctx, report).await;
+        }
+        LedgerRead::Turnover(p) => p,
+    };
     let org = ctx.org_id.as_str();
     let latest = sqlx::query_scalar(
         "SELECT coalesce(max(committed_seq),0) FROM fin_journal_sequence WHERE org_id=$1",
@@ -100,7 +107,9 @@ pub(crate) async fn execute(
     q: QueryRequest,
     timeout: u32,
 ) -> Result<QueryPage, ProblemDetails> {
-    let p = Turnover::compile(&q)?;
+    let lsn = q.filters["minWalLsn"].as_str().map(str::to_owned);
+    let view = q.view_key.clone();
+    let p = LedgerRead::compile(ctx, q)?;
     let route = router
         .resolve(ctx.org_id.as_str())
         .await
@@ -117,7 +126,7 @@ pub(crate) async fn execute(
                     ctx.org_id.as_str(),
                     route.placement_epoch,
                 )?;
-                aifina_store_sqlite::adapters::journal::analytics::query(conn, &ctx, &p)
+                p.execute(conn, &ctx)
             };
             if ctx.read_sensitive {
                 let mut writer = open_sqlite_migrator(&path, key.as_ref())
@@ -157,7 +166,7 @@ pub(crate) async fn execute(
             actor_kind: ctx.actor_kind,
             initiator_user_id: None,
             resource_type: "analytics".into(),
-            resource_id: VIEW.into(),
+            resource_id: view,
             sensitivity: SensitivityLevel::SensitiveArticle,
             occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
             channel: "semantic_query".into(),
@@ -182,7 +191,7 @@ pub(crate) async fn execute(
             ctx,
             &ctx.visible_direction_ids,
             ctx.read_sensitive,
-            q.filters["minWalLsn"].as_str(),
+            lsn.as_deref(),
             timeout,
             move |tx| {
                 Box::pin(async move { read(tx, &actor, &p).await.map_err(PgStoreError::Metadata) })

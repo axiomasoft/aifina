@@ -72,6 +72,40 @@ fn max_sensitivity(a: SensitivityLevel, b: SensitivityLevel) -> SensitivityLevel
     }
 }
 
+/// Re-evaluate the active report grant and intersect live and session disclosure scopes.
+pub(crate) fn report_context(
+    authz: &AuthzRuntime,
+    ctx: &TenantCtx,
+    now: i64,
+) -> Result<TenantCtx, ProblemDetails> {
+    let (_, denial) =
+        authz.evaluate_and_record_trace(ctx, "ledger.entry.read", &AbacContext::default(), now)?;
+    if let Some(problem) = denial {
+        return Err(problem);
+    }
+    authz.with_lock(|st| {
+        let snap = compile_snapshot_locked(st, ctx, now)?;
+        let mut verified = ctx.clone();
+        verified.read_sensitive &= snap.read_sensitive;
+        if !snap.direction_scope.iter().any(|d| d == "*") {
+            verified.visible_direction_ids = snap
+                .direction_scope
+                .iter()
+                .filter(|d| {
+                    ctx.visible_direction_ids == "*"
+                        || ctx
+                            .visible_direction_ids
+                            .split(',')
+                            .any(|allowed| allowed == d.as_str())
+                })
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+        }
+        Ok(verified)
+    })
+}
+
 impl SemanticQuery for AuthzSemanticQuery {
     fn execute<'a>(
         &'a self,
@@ -115,7 +149,10 @@ impl SemanticQuery for AuthzSemanticQuery {
                 }
             }
 
-            if let Some(key) = crate::adapters::metadata::query_ability(&query.view_key) {
+            if aifina_store_pg::adapters::reports::registered(&query.view_key) {
+                let scoped = report_context(&self.authz, ctx, now_secs)?;
+                return self.inner.execute(&scoped, query).await;
+            } else if let Some(key) = crate::adapters::metadata::query_ability(&query.view_key) {
                 self.authz.with_lock(|st| {
                     let snap = compile_snapshot_locked(st, ctx, now_secs)?;
                     if aifina_authz::lookup_ability(key)

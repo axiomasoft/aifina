@@ -33,4 +33,6 @@ pub fn apply_data_plane_migrations(
 }
 
 pub mod archive;
+/// Scoped statutory and management report projections.
+pub mod reports;
 pub(crate) mod ukep_mchd;

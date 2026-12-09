@@ -17,4 +17,6 @@ pub mod settlement;
 pub mod tax;
 mod temporal;
 
+/// Report plans evaluated on routed tenant transactions.
+pub mod reports;
 pub(crate) mod ukep_mchd;

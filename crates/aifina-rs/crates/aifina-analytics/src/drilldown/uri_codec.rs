@@ -63,6 +63,11 @@ pub struct DrilldownToken {
 }
 
 impl DrilldownToken {
+    /// Committed prefix authenticated by the signature.
+    pub fn pinned_watermark(&self) -> u64 {
+        self.horizon
+    }
+
     /// Issue only from contributing detail within the selected snapshot.
     /// Each visibility flag is supplied by the authorized query adapter.
     pub fn issue(

@@ -17,7 +17,8 @@ typst = { workspace = true }
 typst-layout = { workspace = true }
 typst-pdf = { workspace = true }
 comemo = { workspace = true }
-rust_xlsxwriter = { workspace = true }
+rust_xlsxwriter = { workspace = true, features = ["rust_decimal"] }
+rust_decimal.workspace = true
 qrcode = { workspace = true }
 rxing = { workspace = true }
 blake3 = { workspace = true }

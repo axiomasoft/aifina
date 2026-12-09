@@ -10,31 +10,9 @@ use crate::wire::jcs_problem_response;
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use aifina_store_pg::with_pg_custody_context;
 use axum::body::Body;
-use axum::extract::{Extension, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use axum::http::{HeaderMap, Response, StatusCode};
-use serde_json::Value;
 use std::sync::Arc;
-
-pub(super) async fn handle_export_xlsx(
-    State(state): State<Arc<ApiState>>,
-    headers: HeaderMap,
-    Extension(pctx): Extension<PipelineRequestContext>,
-) -> Response<Body> {
-    let title = pctx
-        .parsed_body
-        .get("sheetTitle")
-        .and_then(Value::as_str)
-        .unwrap_or("Report");
-    let artifact_bytes = format!(
-        "AIFINA_XLSX_ARTIFACT_V1:{}:{title}:0123456789ABCDEF",
-        pctx.tenant_ctx.org_id
-    )
-    .into_bytes();
-    let content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
-    serve_artifact(state, headers, pctx, artifact_bytes, content_type).await
-}
 
 pub(crate) async fn serve_artifact(
     state: Arc<ApiState>,
@@ -42,6 +20,17 @@ pub(crate) async fn serve_artifact(
     pctx: PipelineRequestContext,
     artifact_bytes: Vec<u8>,
     content_type: &'static str,
+) -> Response<Body> {
+    let pin = format!("wm_{}", pctx.tenant_ctx.policy_epoch);
+    serve_pinned_artifact(state, headers, pctx, artifact_bytes, content_type, pin).await
+}
+pub(crate) async fn serve_pinned_artifact(
+    state: Arc<ApiState>,
+    headers: HeaderMap,
+    pctx: PipelineRequestContext,
+    artifact_bytes: Vec<u8>,
+    content_type: &'static str,
+    pinned_watermark: String,
 ) -> Response<Body> {
     let Some(claim) = pctx.idempotency_claim.clone() else {
         return jcs_problem_response(&ProblemDetails::from_code(
@@ -114,7 +103,7 @@ pub(crate) async fn serve_artifact(
         sha256: put.sha256_hex,
         content_length: put.size_bytes,
         content_type: content_type.to_owned(),
-        pinned_watermark: format!("wm_{}", pctx.tenant_ctx.policy_epoch),
+        pinned_watermark,
     };
 
     let mut export_wal_lsn: Option<String> = None;

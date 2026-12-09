@@ -14,6 +14,7 @@ pub mod pdfa_compiler;
 pub mod port_adapter;
 pub mod primary_forms_pdfa;
 pub mod signature_guard;
+pub mod skd_pivot_xlsx;
 pub mod statutory_pdf417;
 pub mod typst_world;
 pub mod xlsx_writer;

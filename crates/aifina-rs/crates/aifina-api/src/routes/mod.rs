@@ -21,3 +21,5 @@ pub(crate) mod tax_returns;
 mod tks_worker;
 pub(crate) mod treasury;
 pub(crate) mod ukep;
+
+pub(crate) mod reports;
