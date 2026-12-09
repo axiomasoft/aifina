@@ -167,7 +167,7 @@ typst              = "=0.15.1"
 typst-layout       = "=0.15.1"
 typst-pdf          = "=0.15.1"
 comemo             = "0.4"
-lopdf              = "0.35"
+lopdf              = { version = "0.48", default-features = false }
 rust_xlsxwriter    = { version = "=0.105.0", default-features = false, features = ["constant_memory", "zmij"] }
 qrcode             = { version = "0.14", default-features = false, features = ["svg"] }
 rxing              = { version = "0.9", default-features = false, features = ["encoders", "pdf417", "encoding_rs"] }
