@@ -325,17 +325,13 @@ impl PiiVaultRuntime {
 
     /// Switches the runtime store to a static PostgreSQL 19 `FORCE RLS` store (`aifina_runtime`).
     pub fn configure_pg_store(&self, pg: Arc<PgPiiVaultStore>) {
-        if let Ok(mut g) = self.store.lock() {
-            *g = ServerPiiVaultStore::Pg(pg);
-        }
+        *lock_ignoring_poison(&self.store) = ServerPiiVaultStore::Pg(pg);
     }
 
     /// Switches the runtime store to a dynamically routed PostgreSQL 19 `FORCE RLS` store backed
     /// by [`PlacementRouter`] (`Blocker 1` production PG persistence across restarts).
     pub fn configure_pg_routed(&self, router: Arc<PlacementRouter>) {
-        if let Ok(mut g) = self.store.lock() {
-            *g = ServerPiiVaultStore::PgRouted(router);
-        }
+        *lock_ignoring_poison(&self.store) = ServerPiiVaultStore::PgRouted(router);
     }
 
     /// Returns `true` iff this runtime is backed by PostgreSQL (static or routed).
@@ -364,19 +360,26 @@ impl PiiVaultRuntime {
 
     /// Replaces the external retention keyring adapter (e.g., `FileExternalRetentionKeyring` or KMS).
     pub fn set_keyring(&self, keyring: Arc<dyn ExternalRetentionKeyringPort>) {
-        if let Ok(mut g) = self.keyring.lock() {
-            *g = keyring;
-        }
+        *lock_ignoring_poison(&self.keyring) = keyring;
     }
 
     /// Returns the active external retention keyring port.
     #[must_use]
     pub fn keyring(&self) -> Arc<dyn ExternalRetentionKeyringPort> {
-        self.keyring
-            .lock()
-            .map(|g| Arc::clone(&g))
-            .unwrap_or_else(|_| Arc::new(InMemoryExternalRetentionKeyring::new()))
+        Arc::clone(&lock_ignoring_poison(&self.keyring))
     }
+}
+
+/// Locks `mutex` even when a panicking thread poisoned it.
+///
+/// The guarded values here are whole `Arc`/enum handles that are only ever replaced, never
+/// updated in place, so a poisoned lock cannot hide a half-written state. Skipping the update
+/// or substituting a fresh in-memory keyring instead would silently put new PII data keys into
+/// a keyring that is lost on restart.
+fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn persist_mandates_atomic_jcs(
@@ -413,4 +416,35 @@ fn persist_mandates_atomic_jcs(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poison<T: Send>(mutex: &Mutex<T>) {
+        std::thread::scope(|scope| {
+            let joined = scope
+                .spawn(|| {
+                    let _guard = mutex.lock();
+                    std::panic::resume_unwind(Box::new("poison the lock"));
+                })
+                .join();
+            assert!(joined.is_err());
+        });
+        assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn keyring_survives_a_poisoned_lock_without_falling_back_to_memory() {
+        let runtime = PiiVaultRuntime::new_standalone_sqlite();
+        poison(&runtime.keyring);
+        let replacement: Arc<dyn ExternalRetentionKeyringPort> =
+            Arc::new(InMemoryExternalRetentionKeyring::new());
+        runtime.set_keyring(Arc::clone(&replacement));
+        assert!(
+            Arc::ptr_eq(&runtime.keyring(), &replacement),
+            "set_keyring must take effect and keyring() must return it after a poisoned lock"
+        );
+    }
 }
