@@ -1,7 +1,7 @@
 //! Removes blue stamp ink from an RGB raster using exact HSV threshold comparisons.
 
 /// Whiten saturated blue ink. Compare the rational hue and saturation before rounding.
-pub fn hsv_stamp_filter(pixels: &mut [[u8; 3]]) {
+pub(crate) fn hsv_stamp_filter(pixels: &mut [[u8; 3]]) {
     for pixel in pixels {
         let [r, g, b] = pixel.map(i32::from);
         // Every hue in [195, 265] has blue as the largest channel.

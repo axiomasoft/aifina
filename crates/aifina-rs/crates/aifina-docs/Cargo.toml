@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 aifina-authz.workspace = true
-aifina-render.workspace = true
 blake3.workspace = true
 aifina-tax.workspace = true
 aifina-core.workspace = true

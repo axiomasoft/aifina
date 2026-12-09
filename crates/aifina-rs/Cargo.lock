@@ -337,7 +337,6 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
- "aifina-render",
  "aifina-tax",
  "blake3",
  "serde",

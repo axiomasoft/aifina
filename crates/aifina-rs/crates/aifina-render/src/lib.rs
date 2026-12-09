@@ -9,7 +9,6 @@
 
 pub mod art93_scan_normalizer;
 pub mod barcodes;
-pub mod hsv_stamp_filter;
 pub mod pdfa_compiler;
 pub mod port_adapter;
 pub mod primary_forms_pdfa;
