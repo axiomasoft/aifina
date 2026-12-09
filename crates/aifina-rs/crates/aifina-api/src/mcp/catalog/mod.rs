@@ -2,6 +2,7 @@
 mod arguments;
 mod domain_128_tools;
 mod federation_6_tools;
+mod scenario_schema;
 pub use arguments::{ArgumentKind, ToolArgument};
 use std::{collections::BTreeMap, sync::LazyLock};
 

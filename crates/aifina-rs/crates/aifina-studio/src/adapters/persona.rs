@@ -55,6 +55,30 @@ pub async fn resolve(
         )
         .with_status(403)
     };
+    use crate::personas::copilot_schemas;
+    let copilot = match key {
+        "analytics.month_close_copilot" => Some((
+            "ledger.entry.read",
+            copilot_schemas::month_close_copilot as fn(_) -> _,
+            3,
+        )),
+        "analytics.cfo_whatif" => Some((
+            "report.mgmt.read",
+            copilot_schemas::cfo_whatif as fn(_) -> _,
+            4,
+        )),
+        _ => None,
+    };
+    if let Some((ability, build, revision)) = copilot {
+        if !permits(ability) {
+            return Err(denied());
+        }
+        let bytes: Vec<u8> = build(aifina_core::CustomRecordId::from_parts(1, 0, revision))?;
+        let schema: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string())
+        })?;
+        return Ok(PersonaPage(schema));
+    }
     let local = ctx.active_role_id == "standalone_owner";
     let screen = if matches!(key, "studio.palette" | "studio.journal") {
         "studio.chief_workbench"

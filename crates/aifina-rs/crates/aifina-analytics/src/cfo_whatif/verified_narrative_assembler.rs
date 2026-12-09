@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use aifina_analytics::drilldown::uri_codec::{DrilldownScope, DrilldownToken};
+use crate::drilldown::uri_codec::{DrilldownScope, DrilldownToken};
 use aifina_core::{ProblemDetails, WireMoney};
 
 /// A computed value that can be referenced by narrative text.

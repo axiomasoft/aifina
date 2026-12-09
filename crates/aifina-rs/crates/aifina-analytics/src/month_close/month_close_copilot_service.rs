@@ -12,7 +12,7 @@ use aifina_ledger::domain::month_close::{
 };
 
 /// All controls refer to the same organization, posting period, book and currency.
-#[cfg_attr(test, derive(Default))]
+#[derive(Default)]
 pub struct MonthCloseSnapshot {
     /// Object-level facts used by the posting engine.
     pub precheck: PrecheckFacts,
@@ -49,10 +49,15 @@ impl MonthCloseSnapshot {
             finding.rule_code = code.into();
             true
         });
-        for (code, failed, message) in self.ledger.checks(&pack.policy).into_iter().chain(
-            self.statements
-                .checks(period.ends_with("-12"), &pack.policy),
-        ) {
+        for (code, failed, message) in
+            super::mc_predicates_01_to_15_gl_ar_ap::checks(&self.ledger, &pack.policy)
+                .into_iter()
+                .chain(super::mc_predicates_27_to_36_fsbu_pbu18_flux::checks(
+                    &self.statements,
+                    period.ends_with("-12"),
+                    &pack.policy,
+                ))
+        {
             if failed {
                 let severity = if code == "MC-36" {
                     PrecheckSeverity::Warning

@@ -39,6 +39,9 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
     {
         return Some(a);
     }
+    if let Some(ability) = aifina_store_sqlite::adapters::reports::copilot::ability(key) {
+        return Some(ability);
+    }
     if aifina_store_pg::adapters::reports::registered(key) {
         return Some("ledger.entry.read");
     }
@@ -120,10 +123,14 @@ async fn read(
         .execute(
             &ctx.tenant_ctx,
             QueryRequest {
+                limit: if aifina_store_sqlite::adapters::reports::copilot::ability(&key).is_some() {
+                    5000
+                } else {
+                    1
+                },
                 view_key: key,
                 filters,
                 cursor: None,
-                limit: 1,
             },
         )
         .await

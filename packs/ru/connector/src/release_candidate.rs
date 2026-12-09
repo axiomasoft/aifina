@@ -41,13 +41,20 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let mut manifest: Value = serde_json::from_str(BUNDLED_MANIFEST_JCS).map_err(bad_pack)?;
     let published: Manifest = serde_json::from_slice(&archive.manifest).map_err(bad_pack)?;
     let rules = classified_rules()?;
-    let entry = manifest["files"]
+    let inventory = manifest["files"]
         .as_array_mut()
-        .and_then(|files| files.iter_mut().find(|f| f["path"] == RULES_PATH))
+        .ok_or_else(|| bad_pack("missing file inventory"))?;
+    let entry = inventory
+        .iter_mut()
+        .find(|f| f["path"] == RULES_PATH)
         .ok_or_else(|| bad_pack("rules absent from release inventory"))?;
     entry["sha256"] = json!(hex::encode(Sha256::digest(&rules)));
     entry["size_bytes"] = json!(rules.len());
     archive.files.insert(RULES_PATH.to_owned(), rules);
+    let path = "rules/month_close_mc16_mc26_cel.json";
+    let controls = include_bytes!("../../atcp/rules/month_close_mc16_mc26_cel.json");
+    inventory.push(json!({"path":path,"size_bytes":controls.len(),"sha256":hex::encode(Sha256::digest(controls))}));
+    archive.files.insert(path.into(), controls.to_vec());
     manifest["version"] = json!(version);
     manifest["wasm_module_sha256"] = json!(hex::encode(Sha256::digest(&component)));
     archive.manifest = canonicalize_jcs_bytes(&manifest).map_err(bad_pack)?;

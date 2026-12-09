@@ -1,4 +1,5 @@
 //! Bound report inputs and portable sealed journal projections shared by both stores.
+pub mod copilot;
 mod management;
 mod statement;
 
@@ -19,23 +20,25 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Report families accepted at both semantic boundaries.
 pub fn registered(key: &str) -> bool {
-    matches!(
-        key,
-        "reports.osv"
-            | "reports.account_osv"
-            | "reports.card"
-            | "reports.chess"
-            | "reports.analysis"
-            | "reports.ledger"
-            | "reports.pnl"
-            | "reports.bridge"
-            | "reports.balance"
-            | "reports.cashflow"
-            | "reports.plan_fact"
-            | "reports.unit_economics"
-            | "reports.reconciliation"
-            | "reports.drilldown"
-    )
+    key == "analytics.month_close_findings"
+        || copilot::ability(key).is_some()
+        || matches!(
+            key,
+            "reports.osv"
+                | "reports.account_osv"
+                | "reports.card"
+                | "reports.chess"
+                | "reports.analysis"
+                | "reports.ledger"
+                | "reports.pnl"
+                | "reports.bridge"
+                | "reports.balance"
+                | "reports.cashflow"
+                | "reports.plan_fact"
+                | "reports.unit_economics"
+                | "reports.reconciliation"
+                | "reports.drilldown"
+        )
 }
 fn invalid(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.analytics.invalid_report", e.to_string()).with_status(422)
@@ -54,6 +57,9 @@ fn backend(e: impl ToString) -> ProblemDetails {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Filters {
+    #[serde(default)]
+    postings: Vec<copilot::Posting>,
+    scenario: Option<copilot::Scenario>,
     book_code: BookScope,
     currency: CurrencyCode,
     period: DateRange,
@@ -100,6 +106,23 @@ impl Report {
         let f: Filters = serde_json::from_value(q.filters.clone()).map_err(invalid)?;
         if !registered(&q.view_key) || f.book_code == BookScope::Shared {
             return Err(invalid("unknown report or book"));
+        }
+        if copilot::ability(&q.view_key).is_some() {
+            let close = q.view_key == copilot::CLOSE;
+            if f.book_code
+                != (if close {
+                    BookScope::Rsbu
+                } else {
+                    BookScope::Mgmt
+                })
+                || f.layer.as_deref().is_some_and(|s| s != "BU")
+                || close == f.scenario.is_some()
+                || !close && !f.postings.is_empty()
+            {
+                return Err(invalid("invalid book, layer or scenario for copilot view"));
+            }
+        } else if f.scenario.is_some() || !f.postings.is_empty() {
+            return Err(invalid("scenario inputs require a copilot view"));
         }
         let token = if q.view_key == "reports.drilldown" {
             let scope = scope(ctx, &f, f.account_id.as_ref().ok_or_else(denied)?, f.period);
@@ -221,7 +244,7 @@ fn scope(ctx: &TenantCtx, f: &Filters, account: &AccountId, period: DateRange) -
 /// Projection order matches StoredLine. Both dialects support SQL/JSON arrays.
 pub const LINES:&str="SELECT CAST(json_array(e.sequence,e.occurred_on,l.id,v.account_id,v.account_kind,l.side,
  l.party_id,l.contract_id,l.base_amount_minor,l.nu_amount_minor,l.amount_minor,l.currency,
- e.id,e.document_id,e.book_code,e.posting_group_id,e.recon_bridge_code,l.tax_diff_code) AS TEXT)
+ e.id,e.document_id,e.book_code,e.posting_group_id,e.recon_bridge_code,l.tax_diff_code,e.close_run_id) AS TEXT)
  FROM fin_journal_entry e JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
  JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
  JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id
@@ -256,8 +279,11 @@ struct StoredLine {
     group: PrefixedUlid,
     bridge: aifina_ledger::domain::journal::ReconBridgeCode,
     difference: Option<String>,
+    #[serde(default)]
+    close_run: Option<String>,
 }
 struct Origin {
+    close: bool,
     entry: PrefixedUlid,
     doc: Option<PrefixedUlid>,
     group: PrefixedUlid,
@@ -288,6 +314,7 @@ pub fn evaluate(
         origins.insert(
             l.id.clone(),
             Origin {
+                close: l.close_run.is_some(),
                 entry: l.entry,
                 doc: l.doc,
                 group: l.group,
@@ -368,6 +395,24 @@ pub(crate) fn query(
         )
         .map_err(backend)?,
     )?;
+    let requested = p.projection_accounts();
+    if !requested.is_empty() {
+        let encoded = aifina_core::canonicalize_jcs_string(&requested).map_err(|e| {
+            ProblemDetails::from_code("aifina.analytics.invalid_report", e.to_string())
+        })?;
+        let sql = format!(
+            "SELECT COUNT(*) FROM ({}) AS eligible WHERE id IN (SELECT value FROM json_each($5))",
+            copilot::ACCOUNTS
+        );
+        let found = conn
+            .query_row(
+                &sql,
+                params![org, p.book(), p.currency(), p.end(), encoded],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(backend)?;
+        copilot::check_accounts(p, found)?;
+    }
     let mut lines = Vec::new();
     let mut pairs = Vec::new();
     for book in p.books() {

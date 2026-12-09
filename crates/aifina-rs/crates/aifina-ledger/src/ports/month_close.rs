@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+pub mod controls;
 mod inputs;
 
 use crate::domain::month_close::wire_i64::{amount_omitted, present_amount};
@@ -61,6 +62,9 @@ pub trait PayrollCloseInputPort {
     deserialize = "Amount: Deserialize<'de>, OptionalAmount: Deserialize<'de> + Default"
 ))]
 pub struct MonthCloseStageData<Amount = i64, OptionalAmount = i64> {
+    /// Supplementary signed-pack control inputs for the reporting copilot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copilot: Option<controls::CopilotSchedule>,
     /// Stage 0 precheck facts.
     #[serde(default)]
     pub precheck: PrecheckFacts<Amount, OptionalAmount>,

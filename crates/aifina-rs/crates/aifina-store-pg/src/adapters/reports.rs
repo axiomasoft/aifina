@@ -24,6 +24,29 @@ pub(crate) async fn query(
         .await
         .map_err(backend)?,
     )?;
+    let requested = p.projection_accounts();
+    if !requested.is_empty() {
+        use aifina_store_sqlite::adapters::reports::copilot;
+        let sql = AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM ({}) AS eligible WHERE id = ANY($5::text[])",
+            copilot::ACCOUNTS
+        ));
+        let found: i64 = sqlx::query_scalar(sql)
+            .bind(org)
+            .bind(p.book())
+            .bind(p.currency())
+            .bind(p.end())
+            .bind(
+                requested
+                    .into_iter()
+                    .map(|account| account.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .fetch_one(tx.conn())
+            .await
+            .map_err(backend)?;
+        copilot::check_accounts(p, found)?;
+    }
     let mut lines = Vec::new();
     let mut pairs = Vec::new();
     for book in p.books() {

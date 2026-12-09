@@ -33,6 +33,24 @@
     "sales_book_difference",
     "unapplied_deduction_due"
   ],
+  "monetary_facts": [
+    "advance_deduction_due",
+    "advance_tax_booked",
+    "advance_tax_deducted",
+    "advance_tax_due",
+    "agent_tax_due",
+    "agent_tax_withheld",
+    "allocation_difference",
+    "director_base_minor",
+    "income_excluding_tax",
+    "income_minor",
+    "income_register_net",
+    "ineligible_lot_expenses",
+    "prohibited_input_credit",
+    "purchase_book_difference",
+    "sales_book_difference",
+    "unapplied_deduction_due"
+  ],
   "rules": {
     "MC-16": "advance_tax_booked == advance_tax_due",
     "MC-17": "missing_shipment_refs == 0 && (advance_tax_deducted == advance_deduction_due || has_unapplied_receivable == 1 && advance_tax_deducted + unapplied_deduction_due == advance_deduction_due)",

@@ -19,14 +19,26 @@ pub(crate) async fn query(
     q: MonthCloseQuery,
 ) -> Result<Value, ProblemDetails> {
     let org = ctx.org_id.as_str();
+    let copilot = matches!(q, MonthCloseQuery::Copilot { .. });
+    if copilot && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive) {
+        return Err(aifina_store_sqlite::adapters::reports::partial_error());
+    }
     let cur = load_org_currency(conn, org).await?;
     match q {
         MonthCloseQuery::Preflight {
             book_code,
             posting_period,
+        }
+        | MonthCloseQuery::Copilot {
+            book_code,
+            posting_period,
         } => {
             let end = period_end_date(&posting_period)?;
-            let pol = resolve_policy_from_pack(conn, org, book_code, end).await?;
+            let policy = if copilot {
+                None
+            } else {
+                Some(resolve_policy_from_pack(conn, org, book_code, end).await?)
+            };
             let inp_key = format!(
                 "ledger.month_close_inputs.{}.{posting_period}",
                 book_code.as_str()
@@ -61,6 +73,18 @@ pub(crate) async fn query(
                 cur,
             )
             .await?;
+            let Some(pol) = policy else {
+                use aifina_store_sqlite::adapters::month_close::copilot;
+                let digest = copilot::schedule(&sd)?.pack_sha256.as_str();
+                let bytes: Option<Vec<u8>> = sqlx::query_scalar(copilot::PACK_SQL)
+                    .bind(org)
+                    .bind(ctx.tenant_id.as_str())
+                    .bind(digest)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(db_err)?;
+                return copilot::findings(&posting_period, cur, sd, live, bytes.as_deref());
+            };
             let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,
                 end,

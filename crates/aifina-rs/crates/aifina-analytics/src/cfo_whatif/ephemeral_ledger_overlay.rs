@@ -1,6 +1,6 @@
 //! Copy-on-write preview of double-entry postings.
 
-use crate::copilots::month_close::osv_before_after_simulator::{
+use crate::month_close::osv_before_after_simulator::{
     BalanceChange, TrialBalance, TrialBalanceRow,
 };
 
