@@ -253,3 +253,5 @@
 ### Assistant metering deployment qualification (PASS-2)
 
 Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with concurrent sweepers and populated upgrades. Qualify the signed air-gap release targets on supported hardware with the packaged inference service and its real models. The FAST_CORE gate uses the SQLite command bus, receipt fixtures, a local Unix peer and a locked 4 KiB shard.
+
+- [PASS-2] P9.1c1 — `aifina-store-pg/src/adapters/finbridge/migration.rs`. Qualify the populated PG19 upgrade and restart with real eight-GUC application-role isolation, FK enforcement and concurrent writers.

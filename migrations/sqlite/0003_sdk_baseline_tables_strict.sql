@@ -5073,6 +5073,225 @@ CREATE INDEX IF NOT EXISTS ix_diligence_latest ON pty_due_diligence_check (org_i
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pty_due_diligence_check_upd BEFORE UPDATE ON pty_due_diligence_check BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pty_due_diligence_check_del BEFORE DELETE ON pty_due_diligence_check BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: finbridge_stream
+CREATE TABLE IF NOT EXISTS finbridge_stream (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    tenant_ref TEXT NOT NULL COLLATE BINARY,
+    installation_ref TEXT NOT NULL COLLATE BINARY,
+    environment TEXT NOT NULL COLLATE BINARY,
+    seller_ref TEXT NOT NULL COLLATE BINARY,
+    subscriber_ref TEXT NOT NULL COLLATE BINARY,
+    processed_cursor INTEGER NOT NULL CHECK (processed_cursor >= 0),
+    pending_ack_cursor INTEGER NOT NULL CHECK (pending_ack_cursor BETWEEN confirmed_ack_cursor AND processed_cursor),
+    confirmed_ack_cursor INTEGER NOT NULL CHECK (confirmed_ack_cursor >= 0),
+    ack_receipt_jcs TEXT CHECK ((ack_receipt_jcs IS NULL OR (json_valid(ack_receipt_jcs) = 1)) AND confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL),
+    effect_version INTEGER NOT NULL CHECK (effect_version >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_stream_owner ON finbridge_stream (tenant_id, org_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_subscription ON finbridge_stream (tenant_id, org_id, tenant_ref, installation_ref, environment, seller_ref, subscriber_ref);
+
+-- Table: finbridge_quarantine
+CREATE TABLE IF NOT EXISTS finbridge_quarantine (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    stream_id TEXT NOT NULL COLLATE BINARY CHECK (length(stream_id) BETWEEN 30 AND 31),
+    cursor_seq INTEGER NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT COLLATE BINARY,
+    economic_content_sha256 TEXT COLLATE BINARY CHECK (economic_content_sha256 IS NULL OR (length(economic_content_sha256)=71 AND substr(economic_content_sha256,1,7)='sha256:' AND source_fact_ref IS NOT NULL)),
+    raw_bytes_sha256 TEXT COLLATE BINARY CHECK ((raw_bytes_sha256 IS NULL) <> (economic_content_sha256 IS NULL) AND (raw_bytes_sha256 IS NULL OR length(raw_bytes_sha256)=64)),
+    raw_envelope_jcs TEXT NOT NULL CHECK (json_valid(raw_envelope_jcs) = 1),
+    signature_evidence_jcs TEXT NOT NULL CHECK (json_valid(signature_evidence_jcs) = 1),
+    quarantine_reason_code TEXT NOT NULL COLLATE BINARY CHECK (quarantine_reason_code IN ('UNKNOWN_SCHEMA_VERSION','MISSING_ORIGINAL_FACT_REF','DIGEST_MISMATCH','UNMAPPED_ORG','PAYLOAD_CONFLICT_SAME_FACT_REF','VAT_HINT_MISMATCH')),
+    currency TEXT COLLATE BINARY,
+    ar_delta_minor INTEGER,
+    cash_delta_minor INTEGER,
+    delta_basis_jcs TEXT CHECK ((delta_basis_jcs IS NULL OR (json_valid(delta_basis_jcs) = 1))),
+    opened_at_utc_ms INTEGER NOT NULL,
+    effect_version INTEGER NOT NULL CHECK (effect_version >= 0),
+    resolved_at_utc_ms INTEGER,
+    resolved_version INTEGER,
+    resolved_cursor INTEGER,
+    status TEXT NOT NULL COLLATE BINARY CHECK ((status='OPEN' AND resolved_at_utc_ms IS NULL AND resolved_version IS NULL AND resolved_cursor IS NULL) OR (status='REPLAYED_RESOLVED' AND resolved_at_utc_ms IS NOT NULL AND resolved_version IS NOT NULL AND resolved_version > effect_version AND resolved_cursor IS NOT NULL AND resolved_cursor >= cursor_seq)),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_economic ON finbridge_quarantine (org_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_stream_id ON finbridge_quarantine (tenant_id, org_id, stream_id, id);
+CREATE INDEX IF NOT EXISTS idx_finbridge_quarantine_open ON finbridge_quarantine (tenant_id, org_id, stream_id, cursor_seq) WHERE (status = 'OPEN');
+
+-- Table: finbridge_delivery
+CREATE TABLE IF NOT EXISTS finbridge_delivery (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    stream_id TEXT NOT NULL COLLATE BINARY CHECK (length(stream_id) BETWEEN 30 AND 31),
+    cursor_seq INTEGER NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT COLLATE BINARY,
+    raw_envelope_jcs TEXT NOT NULL CHECK (json_valid(raw_envelope_jcs) = 1),
+    signature_evidence_jcs TEXT NOT NULL CHECK (json_valid(signature_evidence_jcs) = 1),
+    quarantine_id TEXT COLLATE BINARY CHECK ((quarantine_id IS NULL OR (length(quarantine_id) BETWEEN 30 AND 31))),
+    outcome TEXT NOT NULL COLLATE BINARY CHECK (outcome IN ('POSTED','DUPLICATE','QUARANTINED') AND (outcome='QUARANTINED')=(quarantine_id IS NOT NULL) AND (source_fact_ref IS NOT NULL OR outcome='QUARANTINED')),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,quarantine_id) REFERENCES finbridge_quarantine(tenant_id,org_id,stream_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_cursor ON finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_ref ON finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq, source_fact_ref);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_delivery_upd BEFORE UPDATE ON finbridge_delivery BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_delivery_del BEFORE DELETE ON finbridge_delivery BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: finbridge_inbox_fact
+CREATE TABLE IF NOT EXISTS finbridge_inbox_fact (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    stream_id TEXT NOT NULL COLLATE BINARY CHECK (length(stream_id) BETWEEN 30 AND 31),
+    cursor_seq INTEGER NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    economic_content_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(economic_content_sha256) = 71 AND substr(economic_content_sha256,1,7) = 'sha256:'),
+    spec_revision TEXT NOT NULL COLLATE BINARY CHECK (spec_revision IN ('2026-10','2026-12','2027-01')),
+    fact_kind TEXT NOT NULL COLLATE BINARY CHECK (fact_kind IN ('payment.captured','refund.succeeded','invoice.issued','credit_note.issued','write_off.recorded','allocation.applied','allocation.reversed','exposure.over_refund','exposure.over_capture','exposure.discrepancy')),
+    schema_version TEXT NOT NULL COLLATE BINARY,
+    payload_jcs TEXT NOT NULL CHECK (json_valid(payload_jcs) = 1),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    posting_group_id TEXT COLLATE BINARY CHECK ((posting_group_id IS NULL OR (length(posting_group_id) BETWEEN 30 AND 31))),
+    processing_state TEXT NOT NULL COLLATE BINARY CHECK (processing_state IN ('RECEIVED','POSTED_GL','QUARANTINED') AND (processing_state <> 'POSTED_GL' OR posting_group_id IS NOT NULL)),
+    received_at_utc_ms INTEGER NOT NULL,
+    vat_rule_jcs TEXT NOT NULL CHECK (json_valid(vat_rule_jcs) = 1),
+    hint_codes_jcs TEXT NOT NULL CHECK (json_valid(hint_codes_jcs) = 1),
+    advance_vat_hints_jcs TEXT NOT NULL CHECK (json_valid(advance_vat_hints_jcs) = 1),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) REFERENCES finbridge_delivery(tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_fact_ref ON finbridge_inbox_fact (org_id, source_fact_ref);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_scoped_ref ON finbridge_inbox_fact (tenant_id, org_id, source_fact_ref);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_fact_currency ON finbridge_inbox_fact (tenant_id, org_id, source_fact_ref, currency);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_inbox_fact_upd BEFORE UPDATE ON finbridge_inbox_fact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_inbox_fact_del BEFORE DELETE ON finbridge_inbox_fact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: finbridge_balance
+CREATE TABLE IF NOT EXISTS finbridge_balance (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    balance_kind TEXT NOT NULL COLLATE BINARY CHECK (balance_kind IN ('INVOICE','LOT','ALLOCATION')),
+    basis_ref TEXT NOT NULL COLLATE BINARY,
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 0 AND 999999999999999),
+    vat_minor INTEGER NOT NULL CHECK (vat_minor BETWEEN 0 AND gross_minor),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency), FOREIGN KEY (tenant_id,org_id,basis_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_balance ON finbridge_balance (tenant_id, org_id, source_fact_ref, balance_kind);
+
+-- Table: finbridge_deferred_rev_schedule
+CREATE TABLE IF NOT EXISTS finbridge_deferred_rev_schedule (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    buyer_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_party_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    service_start_date TEXT NOT NULL COLLATE BINARY CHECK (length(service_start_date) = 10 AND date(service_start_date, '+0 days') IS service_start_date),
+    service_end_date TEXT NOT NULL COLLATE BINARY CHECK (length(service_end_date) = 10 AND date(service_end_date, '+0 days') IS service_end_date AND service_start_date <= service_end_date),
+    total_net_minor INTEGER NOT NULL,
+    recognized_net_minor INTEGER NOT NULL CHECK (recognized_net_minor BETWEEN 0 AND total_net_minor),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('ACTIVE','COMPLETED','CANCELLED_STORNO')),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency), FOREIGN KEY (org_id,buyer_party_id) REFERENCES party_party(org_id,id), FOREIGN KEY (org_id,contract_id) REFERENCES cat_contract(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_schedule ON finbridge_deferred_rev_schedule (tenant_id, org_id, source_fact_ref);
+
+-- Table: finbridge_installment
+CREATE TABLE IF NOT EXISTS finbridge_installment (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    recognition_date TEXT NOT NULL COLLATE BINARY CHECK (length(recognition_date) = 10 AND date(recognition_date, '+0 days') IS recognition_date),
+    pending_minor INTEGER NOT NULL CHECK (pending_minor >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_deferred_rev_schedule(tenant_id,org_id,source_fact_ref)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_installment ON finbridge_installment (tenant_id, org_id, source_fact_ref, recognition_date);
+
+-- Table: finbridge_schedule_adjustment
+CREATE TABLE IF NOT EXISTS finbridge_schedule_adjustment (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    recognition_date TEXT NOT NULL COLLATE BINARY CHECK (length(recognition_date) = 10 AND date(recognition_date, '+0 days') IS recognition_date),
+    adjustment_ref TEXT NOT NULL COLLATE BINARY,
+    reduction_minor INTEGER NOT NULL CHECK (reduction_minor >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,recognition_date) REFERENCES finbridge_installment(tenant_id,org_id,source_fact_ref,recognition_date), FOREIGN KEY (tenant_id,org_id,adjustment_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_schedule_adjustment ON finbridge_schedule_adjustment (tenant_id, org_id, source_fact_ref, adjustment_ref, recognition_date);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_schedule_adjustment_upd BEFORE UPDATE ON finbridge_schedule_adjustment BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_schedule_adjustment_del BEFORE DELETE ON finbridge_schedule_adjustment BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: finbridge_recognition
+CREATE TABLE IF NOT EXISTS finbridge_recognition (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    recognition_date TEXT NOT NULL COLLATE BINARY CHECK (length(recognition_date) = 10 AND date(recognition_date, '+0 days') IS recognition_date),
+    book_code TEXT NOT NULL COLLATE BINARY CHECK (book_code IN ('RSBU','NU','MGMT')),
+    recognized_minor INTEGER NOT NULL,
+    posting_group_id TEXT NOT NULL COLLATE BINARY CHECK (length(posting_group_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,recognition_date) REFERENCES finbridge_installment(tenant_id,org_id,source_fact_ref,recognition_date), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_recognition ON finbridge_recognition (tenant_id, org_id, source_fact_ref, recognition_date, book_code);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_recognition_upd BEFORE UPDATE ON finbridge_recognition BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_recognition_del BEFORE DELETE ON finbridge_recognition BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: finbridge_posting_provenance
+CREATE TABLE IF NOT EXISTS finbridge_posting_provenance (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    source_fact_ref TEXT NOT NULL COLLATE BINARY,
+    cursor_seq INTEGER NOT NULL CHECK (cursor_seq >= 0),
+    effect_version INTEGER NOT NULL CHECK (effect_version >= 0),
+    posting_group_id TEXT NOT NULL COLLATE BINARY CHECK (length(posting_group_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    line_id TEXT NOT NULL COLLATE BINARY CHECK (length(line_id) BETWEEN 30 AND 31),
+    open_item_id TEXT COLLATE BINARY CHECK ((open_item_id IS NULL OR (length(open_item_id) BETWEEN 30 AND 31))),
+    fx_revaluation_id TEXT COLLATE BINARY CHECK ((fx_revaluation_id IS NULL OR (length(fx_revaluation_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id) REFERENCES fin_journal_entry(org_id,id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_posted_line ON finbridge_posting_provenance (org_id, line_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_posting_provenance_upd BEFORE UPDATE ON finbridge_posting_provenance BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_posting_provenance_del BEFORE DELETE ON finbridge_posting_provenance BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: finbridge_acc62_recon
+CREATE TABLE IF NOT EXISTS finbridge_acc62_recon (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND substr(id,1,4) = 'ext_'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    stream_id TEXT NOT NULL COLLATE BINARY CHECK (length(stream_id) BETWEEN 30 AND 31),
+    cursor_seq INTEGER NOT NULL CHECK (cursor_seq >= 0),
+    effect_version INTEGER NOT NULL CHECK (effect_version >= 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    signed_checkpoint_jcs TEXT NOT NULL CHECK (json_valid(signed_checkpoint_jcs) = 1),
+    billium_exposure_minor INTEGER NOT NULL,
+    billium_open_ar_minor INTEGER NOT NULL,
+    gl_saldo_dt_6201_minor INTEGER NOT NULL,
+    gl_net_fx_reval_6201_minor INTEGER NOT NULL,
+    quarantine_ar_delta_minor INTEGER NOT NULL,
+    delta_6201_minor INTEGER NOT NULL,
+    billium_unapplied_cash_minor INTEGER NOT NULL,
+    gl_saldo_kt_6202_minor INTEGER NOT NULL,
+    quarantine_cash_delta_minor INTEGER NOT NULL,
+    delta_6202_minor INTEGER NOT NULL,
+    is_zero_delta_verified INTEGER NOT NULL CHECK (is_zero_delta_verified IN (0, 1) AND is_zero_delta_verified = (delta_6201_minor = 0 AND delta_6202_minor = 0)),
+    checked_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CHECK ((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_open_ar_minor / 1000000) - (gl_saldo_dt_6201_minor / 1000000) + (gl_net_fx_reval_6201_minor / 1000000) - (quarantine_ar_delta_minor / 1000000) - (delta_6201_minor / 1000000)) = -((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) / 1000000)), CHECK ((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_unapplied_cash_minor / 1000000) - (gl_saldo_kt_6202_minor / 1000000) - (quarantine_cash_delta_minor / 1000000) - (delta_6202_minor / 1000000)) = -((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) / 1000000))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_checkpoint ON finbridge_acc62_recon (tenant_id, org_id, stream_id, currency, cursor_seq, effect_version);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_acc62_recon_upd BEFORE UPDATE ON finbridge_acc62_recon BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_acc62_recon_del BEFORE DELETE ON finbridge_acc62_recon BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

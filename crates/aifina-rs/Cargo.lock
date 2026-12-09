@@ -773,6 +773,7 @@ dependencies = [
  "aifina-analytics",
  "aifina-api",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -825,6 +826,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-analytics",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
