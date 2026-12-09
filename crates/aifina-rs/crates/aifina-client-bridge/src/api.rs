@@ -251,7 +251,8 @@ pub enum KeystoreUnlockKind {
 }
 
 /// Explicit unlock credential selecting one of the 3 independent keystore slots (0 `freezed`).
-// `Debug` is implemented by hand (api/conversions.rs) so unlock secrets never reach logs.
+// Generated IntoDart and SseEncode move the owned strings out of this DTO, which precludes
+// implementing Drop here. Debug redacts them, and the unlock path uses Zeroizing when consuming them.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[frb(non_opaque)]
 pub struct KeystoreUnlockCredential {

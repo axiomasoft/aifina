@@ -129,11 +129,11 @@ mod credential_debug_tests {
             Some("correct horse battery staple".to_owned()),
             false,
         );
-        let printed = format!("{credential:?}");
-        assert!(
-            !printed.contains("abandon") && !printed.contains("horse"),
-            "{printed}"
-        );
-        assert!(printed.contains("<redacted>"), "{printed}");
+        let master =
+            KeystoreUnlockCredential::master_password("master-password-sentinel".to_owned(), true);
+        let printed = format!("{credential:?} {master:?}");
+        assert!(!printed.contains("master-password-sentinel"));
+        assert!(!printed.contains("abandon") && !printed.contains("horse"));
+        assert!(printed.contains("<redacted>"));
     }
 }
