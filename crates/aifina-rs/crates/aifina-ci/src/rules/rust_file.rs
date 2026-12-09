@@ -15,7 +15,7 @@ pub(super) struct RustFileContext {
     is_strict_domain: bool,
     is_tax_or_country_banned: bool,
     is_api_or_bridge: bool,
-    is_store_crate: bool,
+    allows_sql_client: bool,
     is_analytics_crate: bool,
     is_wasm_host: bool,
     is_studio: bool,
@@ -32,12 +32,7 @@ impl RustFileContext {
         // powers, which have no exact integer form. The file must keep floats out of its
         // public contract; that rework is tracked in QUALITY-PROPOSALS.md.
         let is_colour_math = lower.ends_with("aifina-partners/src/oklch_brand_compiler.rs");
-        // aifina-testkit is the shared fixture crate: its setup SQL and refused-statement probes
-        // are test code that other crates import instead of compiling it through `#[path]`.
-        let is_test_file = !is_canary
-            && (lower.contains("/tests/")
-                || lower.ends_with("_test.rs")
-                || lower.contains("aifina-testkit/src/"));
+        let is_test_file = !is_canary && (lower.contains("/tests/") || lower.ends_with("_test.rs"));
         let is_domain_core = CORE_DOMAIN_CRATES.iter().any(|c| lower.contains(c))
             || lower.starts_with("packs/")
             || lower.starts_with("configs/");
@@ -75,7 +70,9 @@ impl RustFileContext {
             is_strict_domain,
             is_tax_or_country_banned,
             is_api_or_bridge,
-            is_store_crate,
+            // Shared PG bootstrap fixture initializes the same schemas as store tests.
+            allows_sql_client: is_store_crate
+                || rel == "crates/aifina-rs/crates/aifina-testkit/src/metadata_database.rs",
             is_analytics_crate,
             is_wasm_host,
             is_studio,

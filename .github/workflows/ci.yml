@@ -5,10 +5,12 @@
 # The commands are the ones tools/bin/aifina-gate.sh runs, split into separate jobs.
 name: ci
 
-# Manual runs only while the pipeline is being stabilised; push (main, improve/**) and
-# pull_request triggers come back once it is green. The `changes` path filter below
-# already handles pull requests for that moment.
+# Always create the required check. The changes job scopes pull requests by path.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -69,6 +71,12 @@ jobs:
               - ".github/**"
             flutter:
               - "apps/aifina-client/**"
+              - "crates/**"
+              - "configs/**"
+              - "packs/**"
+              - "migrations/**"
+              - ".cargo/**"
+              - ".github/actions/setup-rust/**"
               - "analysis_options.yaml"
               - ".github/workflows/ci.yml"
             web:
@@ -76,6 +84,7 @@ jobs:
               - ".github/workflows/ci.yml"
             pg:
               - "infra/pg19/**"
+              - "migrations/pg/**"
               - ".github/scripts/pg19-migrations-smoke.sh"
               - ".github/workflows/ci.yml"
 
@@ -173,6 +182,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check that existing workspace exceptions only shrink
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: .github/scripts/check-boundary-exceptions.sh "$BASE"
       - uses: $/.github/actions/setup-rust
         with:
           cache-key: gates
@@ -189,8 +204,9 @@ jobs:
           if-no-files-found: error
       - name: Gate scripts parse
         run: |
-          bash -n tools/bin/aifina-gate.sh tools/bin/card-gate.sh tools/build-cache-lock.sh
-          bash -n .github/scripts/*.sh
+          for script in tools/bin/*.sh tools/build-cache-lock.sh .github/scripts/*.sh; do
+            bash -n "$script"
+          done
       - name: Test shards cover every workspace member
         run: .github/scripts/rust-test-shard.sh --check "$MANIFEST"
       - name: Canary gate (exit 11 on a silent rule)
@@ -328,6 +344,7 @@ jobs:
       # --no-fail-fast runs every test binary of the shard, so one failure does not hide
       # the rest.
       - name: cargo test
+        id: tests
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -336,6 +353,7 @@ jobs:
           read -r -a packages <<< "$(.github/scripts/rust-test-shard.sh "$SHARD")"
           cargo test --manifest-path "$MANIFEST" --locked --no-fail-fast "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/cargo-test-$SHARD.log"
       - name: Keep the test log for the zero-skip check
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-test-${{ matrix.shard }}
@@ -364,7 +382,8 @@ jobs:
           ARTIFACTS: ${{ runner.temp }}/artifacts
         run: |
           chmod +x "$ARTIFACTS/aifina-ci/aifina-ci"
-          for log in "$ARTIFACTS"/cargo-test-*/cargo-test-*.log; do
+          for shard in domain storage api packs; do
+            log="$ARTIFACTS/cargo-test-$shard/cargo-test-$shard.log"
             echo "zero-skip: ${log##*/}"
             "$ARTIFACTS/aifina-ci/aifina-ci" zero-skip --cargo-report "$log"
           done
@@ -387,7 +406,7 @@ jobs:
 
   flutter-test:
     name: test (flutter)
-    needs: [changes, flutter-lint, rust-fmt]
+    needs: [changes, flutter-lint]
     if: needs.changes.outputs.flutter == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -468,14 +487,17 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require every job to pass or be skipped by scope
+      - name: Verify the result of every in-scope job
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          JOBS: ${{ toJSON(needs) }}
         run: |
-          echo "job results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::a required job finished with '$result'"; exit 1 ;;
-            esac
-          done
+          jq -e '
+            . as $jobs | .changes.outputs as $scope |
+            def passed($names; $enabled):
+              all($names[]; $jobs[.].result == (if $enabled then "success" else "skipped" end));
+            passed(["changes", "workflow-lint"]; true) and
+            passed(["rust-fmt", "clippy", "deny", "repo-gates", "rust-test", "zero-skip"]; $scope.rust == "true") and
+            passed(["flutter-lint", "flutter-test"]; $scope.flutter == "true") and
+            passed(["web-lint", "web-test"]; $scope.web == "true") and
+            passed(["pg-migrations"]; $scope.pg == "true")
+          ' <<< "$JOBS"

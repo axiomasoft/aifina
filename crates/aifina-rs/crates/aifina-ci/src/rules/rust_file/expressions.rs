@@ -44,7 +44,12 @@ impl RustAstVisitor<'_> {
                                 "AUTOINCREMENT forbidden in SQL; use PrefixedUlid",
                             );
                         }
-                        if !self.in_test_item && self.patterns.sql_temporal_dml.is_match(&s) {
+                        // This fixture enumerates statements that both stores must reject.
+                        if !self.in_test_item
+                            && self.rel
+                                != "crates/aifina-rs/crates/aifina-testkit/src/tax_guards.rs"
+                            && self.patterns.sql_temporal_dml.is_match(&s)
+                        {
                             self.push(
                                 line,
                                 "L04",
@@ -147,7 +152,7 @@ impl RustAstVisitor<'_> {
                 }
 
                 if !self.in_test_item
-                    && !self.ctx.is_store_crate
+                    && !self.ctx.allows_sql_client
                     && (callee.starts_with("sqlx::") || callee.starts_with("rusqlite::"))
                 {
                     self.push(
@@ -364,7 +369,7 @@ impl RustAstVisitor<'_> {
                     self.fn_has_spotlighting_or_bounds = true;
                 }
                 if !self.in_test_item
-                    && !self.ctx.is_store_crate
+                    && !self.ctx.allows_sql_client
                     && (p.starts_with("sqlx::") || p.starts_with("rusqlite::"))
                 {
                     self.push(
