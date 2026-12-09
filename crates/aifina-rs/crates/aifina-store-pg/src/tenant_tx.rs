@@ -212,10 +212,29 @@ impl<'a> TenantTx<'a> {
     }
 }
 
+/// Value of the transaction-local `axioma.authz_valid_until` GUC (Unix epoch ms) for a prologue.
+///
+/// Writes may not commit later than one OLTP timeout after they began, and never later than an
+/// explicit authorization deadline scoped by the caller. Reads set no deadline (empty value).
+fn authz_valid_until_setting(
+    is_write: bool,
+    now_ms: i64,
+    timeout_ms: u32,
+    explicit_until_ms: Option<i64>,
+) -> String {
+    if !is_write {
+        return String::new();
+    }
+    let default_until = now_ms.saturating_add(i64::from(timeout_ms));
+    explicit_until_ms
+        .map_or(default_until, |explicit| explicit.min(default_until))
+        .to_string()
+}
+
 /// Applies the atomic 1-RTT 8-GUC prologue (`is_local = true`), local OLTP `statement_timeout`
 /// (`<= 15_000 ms`), and conditional shared `org:` transaction lock (`$9::boolean`) on an
 /// already-started transaction.
-async fn apply_1rtt_8guc_prologue(
+pub(crate) async fn apply_1rtt_8guc_prologue(
     conn: &mut PgConnection,
     prologue: &TenantTxPrologue,
     take_shared_org_lock: bool,
@@ -226,15 +245,12 @@ async fn apply_1rtt_8guc_prologue(
     let sandbox_str = if ctx.sandbox { "true" } else { "false" };
     let epoch_str = ctx.placement_epoch.to_string();
     let timeout_str = format!("{timeout_ms}ms");
-    let authz_valid_until_str = if prologue.is_write {
-        let now_ms = jiff::Timestamp::now().as_millisecond();
-        let default_until = now_ms.saturating_add(i64::from(timeout_ms));
-        let effective = current_authz_valid_until_ms()
-            .map_or(default_until, |explicit| explicit.min(default_until));
-        effective.to_string()
-    } else {
-        String::new()
-    };
+    let authz_valid_until_str = authz_valid_until_setting(
+        prologue.is_write,
+        jiff::Timestamp::now().as_millisecond(),
+        timeout_ms,
+        current_authz_valid_until_ms(),
+    );
 
     // Single 1-RTT parameterized SELECT strictly as the first statement after BEGIN:
     //   $1..$8 = 8 canonical axioma.* local GUCs
@@ -406,4 +422,42 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         }
     }
     PgStoreError::Backend(err.to_string())
+}
+
+#[cfg(test)]
+mod authz_deadline_tests {
+    use super::authz_valid_until_setting;
+
+    #[test]
+    fn writes_expire_one_timeout_after_start() {
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, None),
+            "16000"
+        );
+    }
+
+    #[test]
+    fn explicit_deadline_can_only_tighten() {
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, Some(5_000)),
+            "5000"
+        );
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, Some(99_000)),
+            "16000"
+        );
+    }
+
+    #[test]
+    fn reads_set_no_deadline() {
+        assert_eq!(authz_valid_until_setting(false, 1_000, 15_000, Some(5)), "");
+    }
+
+    #[test]
+    fn deadline_saturates_instead_of_overflowing() {
+        assert_eq!(
+            authz_valid_until_setting(true, i64::MAX, 15_000, None),
+            i64::MAX.to_string()
+        );
+    }
 }
