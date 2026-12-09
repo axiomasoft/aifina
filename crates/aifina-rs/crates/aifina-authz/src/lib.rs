@@ -30,6 +30,7 @@ pub mod sensitive_fls;
 mod snapshot_cache;
 pub mod sod_approvals;
 mod sod_rules;
+pub mod xpia;
 
 pub use ability_catalog::{
     ABILITY_CATALOG, AI_FORBIDDEN_BITMASK, AI_FORBIDDEN_KEYS, AbilityBitMask, AbilitySpec,
