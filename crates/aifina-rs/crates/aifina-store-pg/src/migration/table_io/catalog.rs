@@ -8,6 +8,7 @@ use aifina_schema_gen::{LogicalType, MutabilityPolicy, baseline_table_specs};
 /// Canonical topological order for migrating 100% of tenant tables (`fin_journal_entry` +
 /// `fin_journal_line` precede `fin_entry_seal` so SQLite's `BEFORE INSERT` balance/seal trigger
 /// succeeds alongside PG's `DEFERRABLE INITIALLY DEFERRED` FK).
+/// Global catalogs belong to the destination and are never copied with an organization.
 pub const MIGRATION_TABLE_DAG: &[&str] = &[
     // Core & AuthZ (`core_organization` FIRST so portable org settings & period_locked_until migrate and verify)
     "core_organization",
@@ -263,6 +264,7 @@ pub(crate) struct MigrationTableMeta {
     pub bucket_col: String,
     pub columns: Vec<ColMeta>,
     pub append_only_do_nothing: bool,
+    pub upserts: super::upsert::Statements,
 }
 
 fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
@@ -306,15 +308,12 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 })
                 .collect();
 
-            let (pk_cols, conflict_cols) = if spec.name == "cmd_receipt" {
-                (
-                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
-                    vec!["org_id".to_owned(), "idempotency_key".to_owned()],
-                )
+            let keys = if spec.name == "cmd_receipt" {
+                &["org_id", "idempotency_key"][..]
             } else {
-                let pks: Vec<String> = spec.primary_key.iter().map(|s| (*s).to_owned()).collect();
-                (pks.clone(), pks)
+                &spec.primary_key
             };
+            let pk_cols: Vec<String> = keys.iter().map(|&name| name.to_owned()).collect();
 
             let bucket_col = match spec.name {
                 "fin_entry_seal"
@@ -329,7 +328,12 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 "inv_availability_slot" | "accum_generic_month_bucket" => "warehouse_id",
                 "fin_storno_ceiling" => "orig_line_id",
                 "fin_settlement_account_role" => "role_code",
-                _ => "id",
+                "tax_entry_tag" => "ledger_entry_id",
+                "fin_dimension_set_entry" => "dimension_set_id",
+                "cst_ref_edges" => "source_id",
+                "studio_schema_revision" => "revision_id",
+                _ if spec.columns.iter().any(|c| c.name == "id") => "id",
+                _ => spec.rls.org_column,
             }
             .to_owned();
 
@@ -343,11 +347,12 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 MigrationTableMeta {
                     name: spec.name.to_owned(),
                     org_col: spec.rls.org_column.to_owned(),
+                    conflict_cols: pk_cols.clone(),
                     pk_cols,
-                    conflict_cols,
                     bucket_col,
                     columns,
                     append_only_do_nothing,
+                    upserts: Default::default(),
                 },
             );
         }
@@ -356,6 +361,10 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
         }
         map
     })
+}
+
+pub(crate) fn bucket_column(name: &str) -> Option<&'static str> {
+    catalog_map().get(name).map(|meta| meta.bucket_col.as_str())
 }
 
 pub(crate) fn table_meta(table_name: &str) -> Result<&'static MigrationTableMeta, PgStoreError> {

@@ -4,9 +4,10 @@
 
 mod catalog;
 mod operational_tables;
+mod upsert;
 
 pub use catalog::MIGRATION_TABLE_DAG;
-pub(crate) use catalog::{ColBindType, table_meta};
+pub(crate) use catalog::{ColBindType, bucket_column, table_meta};
 
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
@@ -211,64 +212,7 @@ pub async fn upsert_pg_row(
     row: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let mut col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
-    let mut placeholders: Vec<String> = meta
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let p = i + 1;
-            match c.ty {
-                ColBindType::Numeric => format!("${p}::TEXT::NUMERIC"),
-                ColBindType::Json => format!("${p}::TEXT::JSONB"),
-                ColBindType::Bytea | ColBindType::ByteaAsSqliteText => format!("${p}::BYTEA"),
-                ColBindType::Timestamptz => format!("${p}::TIMESTAMPTZ"),
-                ColBindType::Xid8 => format!("${p}::TEXT::xid8"),
-                ColBindType::Text | ColBindType::BigInt | ColBindType::Bool => format!("${p}"),
-            }
-        })
-        .collect();
-    // For brand-new `core_organization` rows on a target pod, seed fail-closed fenced defaults
-    // (`placement_epoch = 1`, `write_fence_state = 'DRAINING_FREEZE'`); on conflict, NEVER
-    // overwrite target's pod-local `placement_epoch` or `write_fence_state`.
-    if meta.name == "core_organization" {
-        col_names.push("placement_epoch");
-        col_names.push("write_fence_state");
-        placeholders.push("1".to_owned());
-        placeholders.push("'DRAINING_FREEZE'".to_owned());
-    }
-
-    let conflict_csv = meta.conflict_cols.join(", ");
-    let on_conflict_clause = if meta.append_only_do_nothing {
-        format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
-    } else {
-        let updates: Vec<String> = meta
-            .columns
-            .iter()
-            .filter(|c| {
-                !meta.conflict_cols.contains(&c.name) && c.name != "org_id" && c.name != "id"
-            })
-            .map(|c| format!("{n} = EXCLUDED.{n}", n = c.name))
-            .collect();
-        if updates.is_empty() {
-            format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
-        } else {
-            format!(
-                "ON CONFLICT ({conflict_csv}) DO UPDATE SET {}",
-                updates.join(", ")
-            )
-        }
-    };
-
-    let sql = format!(
-        "INSERT INTO public.{} ({}) VALUES ({}) {}",
-        meta.name,
-        col_names.join(", "),
-        placeholders.join(", "),
-        on_conflict_clause
-    );
-
-    let mut q = sqlx::query(AssertSqlSafe(sql));
+    let mut q = sqlx::query(AssertSqlSafe(meta.pg_upsert()));
     for col in &meta.columns {
         match col.ty {
             ColBindType::Bytea | ColBindType::ByteaAsSqliteText => {
@@ -390,7 +334,7 @@ mod tests {
 
     #[test]
     fn migration_dag_covers_every_baseline_tenant_and_shared_table() {
-        let dag_set: BTreeSet<&str> = MIGRATION_TABLE_DAG.iter().copied().collect();
+        let mut dag_set: BTreeSet<&str> = MIGRATION_TABLE_DAG.iter().copied().collect();
         assert_eq!(
             dag_set.len(),
             MIGRATION_TABLE_DAG.len(),
@@ -399,11 +343,19 @@ mod tests {
         for spec in baseline_table_specs() {
             if spec.rls.tenant_scoped || spec.rls.shared_nullable_org {
                 assert!(
-                    dag_set.contains(spec.name),
+                    dag_set.remove(spec.name),
                     "baseline table `{}` missing from MIGRATION_TABLE_DAG",
                     spec.name
                 );
-                assert!(table_meta(spec.name).is_ok());
+                let meta = table_meta(spec.name).expect("catalog metadata");
+                assert!(
+                    spec.columns.iter().any(|col| col.name == meta.bucket_col),
+                    "{} has no bucket column {}",
+                    spec.name,
+                    meta.bucket_col
+                );
+            } else {
+                assert!(!dag_set.contains(spec.name), "global catalog {}", spec.name);
             }
         }
         for op_tbl in [
@@ -412,8 +364,12 @@ mod tests {
             "sys_external_effect_intent",
             "custody_blob",
         ] {
-            assert!(dag_set.contains(op_tbl), "missing `{op_tbl}`");
+            assert!(dag_set.remove(op_tbl), "missing `{op_tbl}`");
             assert!(table_meta(op_tbl).is_ok());
         }
+        assert!(
+            dag_set.is_empty(),
+            "unexpected migration tables: {dag_set:?}"
+        );
     }
 }

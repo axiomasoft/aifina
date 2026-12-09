@@ -11,7 +11,7 @@ use crate::pool_factory::PgStoreError;
 /// Canonicalizes a row via RFC 8785 JCS (`serde_json_canonicalizer =0.4.1`) and hashes with `BLAKE3`.
 ///
 /// Rejects ANY raw `Value::Number` fail-closed: all `i64` fields must be stringified before hashing
-/// so IEEE-754 `f64` formatting never corrupts `|v| > 2^53 - 1`.
+/// to preserve precision for integers outside the IEEE-754 safe range.
 pub fn hash_canonical_row_blake3(
     table_name: &str,
     row_with_stringified_i64: &Value,
@@ -60,35 +60,27 @@ pub fn ulid_bucket_key(prefixed_ulid: &str) -> &str {
     let suffix = prefixed_ulid
         .split_once('_')
         .map_or(prefixed_ulid, |(_, u)| u);
-    let end = suffix.len().min(6);
-    &suffix[..end]
+    suffix
+        .char_indices()
+        .nth(6)
+        .map_or(suffix, |(end, _)| &suffix[..end])
 }
 
 /// Extracts the canonical bucket key from a row JSON object.
 #[must_use]
 pub fn row_bucket_key(table_name: &str, row: &Value) -> String {
-    let id_str = match table_name {
-        "fin_entry_seal"
-        | "fin_soft_post_admission"
-        | "rpt_rollup_account_day"
-        | "rpt_rollup_analytic_month"
-        | "rpt_turnover_bucket"
-        | "rpt_rollup_corr_month" => row.get("entry_id").and_then(Value::as_str),
-        "fin_journal_sequence" => row.get("org_id").and_then(Value::as_str),
-        "fin_group_anchor" => row.get("posting_group_id").and_then(Value::as_str),
-        "fin_period_lock" | "fin_tax_period_lock" => row.get("period_id").and_then(Value::as_str),
-        "fin_storno_ceiling" => row.get("orig_line_id").and_then(Value::as_str),
-        "sys_outbox" => row.get("event_id").and_then(Value::as_str),
-        "sys_external_effect_intent" => row.get("cmd_id").and_then(Value::as_str),
-        "custody_blob" => row.get("blob_ref").and_then(Value::as_str),
-        "cmd_receipt" => row
-            .get("id")
-            .and_then(Value::as_str)
-            .or_else(|| row.get("idempotency_key").and_then(Value::as_str)),
-        "sys_tenant_sync_seq" => row.get("org_id").and_then(Value::as_str),
-        _ => row.get("id").and_then(Value::as_str),
-    }
-    .unwrap_or("000000");
+    let column = match table_name {
+        "sys_tenant_sync_seq" => "org_id",
+        _ => super::table_io::bucket_column(table_name).unwrap_or("id"),
+    };
+    let id_str = row[column]
+        .as_str()
+        .or_else(|| {
+            (table_name == "cmd_receipt")
+                .then(|| row["idempotency_key"].as_str())
+                .flatten()
+        })
+        .unwrap_or("000000");
     ulid_bucket_key(id_str).to_owned()
 }
 

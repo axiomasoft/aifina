@@ -11,16 +11,8 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .await
         .map_err(backend)?;
     let legacy:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='rule_key') AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='org_id')").fetch_one(&mut *tx).await.map_err(backend)?;
-    let mut ddl = aifina_schema_gen::tax_tables::upgrade_sql(true, legacy)
+    let mut ddl = aifina_schema_gen::tax_tables::catalog_upgrade_sql(true, legacy)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    ddl.push_str(
-        &aifina_schema_gen::regcloud_tables::upgrade_sql(true)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-    );
-    ddl.push_str(
-        &aifina_schema_gen::ru_usn_tables::upgrade_sql(true)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-    );
     ddl.push_str(
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
@@ -54,32 +46,7 @@ pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
-/// Capability registry shared with direct CQRS and the native bridge.
-pub fn command_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::INTAKE)
-        .then_some("doc.primary.draft")
-        .or_else(|| bfo::ability(key))
-        .or_else(|| assets_repo::command_ability(key))
-        .or_else(|| archive::command_ability(key))
-        .or_else(|| super::primary_docs::command_ability(key))
-        .or_else(|| ukep::command_ability(key))
-        .or_else(|| edo::command_ability(key))
-        .or_else(|| bank::command_ability(key))
-        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
-}
-/// Semantic views served by this transaction adapter.
-pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::GET)
-        .then_some("doc.primary.read")
-        .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
-        .or_else(|| assets_repo::query_ability(key))
-        .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
-        .or_else(|| aifina_docs::storage::query_ability(key))
-        .or_else(|| ukep::query_ability(key))
-        .or_else(|| edo::query_ability(key))
-        .or_else(|| bank::query_ability(key))
-        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
-}
+pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use bank::check_receipt;
@@ -199,75 +166,15 @@ pub async fn query(
     filters: &Value,
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
-    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
-    if key == bfo::VIEW {
-        return bfo::query(
-            &mut transaction::Transaction(conn),
-            ctx,
-            &canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?,
-        )
-        .await;
-    }
-    if assets_repo::query_ability(key).is_some() {
-        let raw = aifina_core::canonicalize_jcs_string(filters)
-            .map_err(aifina_tax::adapters::storage::failure)?;
-        return assets_repo::query(&mut transaction::Transaction(conn), ctx, key, &raw).await;
-    }
-    if key == archive::MANIFEST {
-        return archive::query(
-            &mut transaction::Transaction(conn),
-            ctx,
-            filters["id"].as_str(),
-        )
-        .await;
-    }
-    if key == ocr::GET {
-        return ocr::storage::get(
-            &mut transaction::Transaction(conn),
-            ctx,
-            filters["id"].as_str(),
-        )
-        .await;
-    }
-    if aifina_docs::storage::query_ability(key).is_some() {
-        return aifina_pack_ru_connector::primary_print::query(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            filters["id"].as_str(),
-            now,
-        )
-        .await;
-    }
-    if ukep::query_ability(key).is_some() {
-        return ukep::query(&mut transaction::Transaction(conn), ctx, key, filters, now).await;
-    }
-    if edo::query_ability(key).is_some() {
-        return edo::envelopes(&mut transaction::Transaction(conn), ctx).await;
-    }
-    if bank::query_ability(key).is_some() {
-        let filters =
-            canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
-        let raw = bank::query(&mut transaction::Transaction(conn), ctx, key, &filters).await?;
-        return Ok(aifina_ports::QueryPage {
-            data: serde_json::from_str(&raw).map_err(aifina_tax::adapters::storage::failure)?,
-            next_cursor: None,
-        });
-    }
-    let raw = canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
-    let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
+    aifina_store_sqlite::adapters::tax::query_in_tx(
         &mut transaction::Transaction(conn),
         ctx,
         key,
-        &raw,
+        filters,
         now,
-        "encode(f.payload,'hex')",
+        false,
     )
-    .await?;
-    Ok(aifina_ports::QueryPage {
-        data: serde_json::from_str(&result).map_err(aifina_tax::adapters::storage::failure)?,
-        next_cursor: None,
-    })
+    .await
 }
 
 /// Persist a committed tax refusal as the same RFC 9457 response on replay.

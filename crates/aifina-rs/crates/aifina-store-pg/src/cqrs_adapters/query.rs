@@ -52,12 +52,7 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            let explicit_lsn = query
-                .filters
-                .get("minWalLsn")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let org_id_str = ctx.org_id.to_string();
+            let explicit_lsn = query.filters.get("minWalLsn").and_then(Value::as_str);
 
             let route = self
                 .router
@@ -80,7 +75,7 @@ impl SemanticQuery for PgSemanticQuery {
                     ctx,
                     &query.view_key,
                     &query.filters,
-                    explicit_lsn.as_deref(),
+                    explicit_lsn,
                     self.wait_timeout_ms,
                 )
                 .await;
@@ -109,7 +104,7 @@ impl SemanticQuery for PgSemanticQuery {
                 let summary = crate::sqlite_pod_ops::read_sqlite_org_summary(
                     db_path,
                     dek,
-                    org_id_str.clone(),
+                    ctx.org_id.to_string(),
                 )
                 .await
                 .map_err(|e| e.to_problem_details())?;
@@ -118,7 +113,7 @@ impl SemanticQuery for PgSemanticQuery {
                 }
                 return Ok(QueryPage {
                     data: json!({
-                        "orgId": org_id_str,
+                        "orgId": ctx.org_id.as_str(),
                         "tenantId": ctx.tenant_id.to_string(),
                         "activeRoleId": ctx.active_role_id,
                         "policyEpoch": ctx.policy_epoch,
@@ -141,15 +136,13 @@ impl SemanticQuery for PgSemanticQuery {
                         ctx,
                         &ctx.visible_direction_ids,
                         ctx.read_sensitive,
-                        explicit_lsn.as_deref(),
+                        explicit_lsn,
                         self.wait_timeout_ms,
                         move |tx| {
-                            let selector = selector.clone();
-                            let ctx = ctx_copy.clone();
                             Box::pin(async move {
                                 crate::adapters::metadata::query_metadata(
                                     tx.conn(),
-                                    &ctx,
+                                    &ctx_copy,
                                     current_pg_sandbox_mode(),
                                     selector,
                                 )
@@ -162,34 +155,25 @@ impl SemanticQuery for PgSemanticQuery {
                     .map_err(|e| e.to_problem_details())?;
                 return Ok(page);
             }
+            let org_id = ctx.org_id.to_string();
             let ((org_found, outbox_count), target) = self
                 .router
                 .execute_consistent_read(
                     ctx,
                     ctx.visible_direction_ids.as_str(),
                     ctx.read_sensitive,
-                    explicit_lsn.as_deref(),
+                    explicit_lsn,
                     self.wait_timeout_ms,
-                    |tx| {
-                        let oid = org_id_str.clone();
+                    move |tx| {
                         Box::pin(async move {
-                            let org_cnt: i64 = sqlx::query_scalar(
-                                "SELECT count(*) FROM public.core_organization WHERE id = $1",
+                            sqlx::query_as::<_, (bool, i64)>(
+                                "SELECT EXISTS(SELECT 1 FROM public.core_organization WHERE id = $1),
+                                        (SELECT count(*) FROM public.sys_outbox WHERE org_id = $1)",
                             )
-                            .bind(&oid)
+                            .bind(org_id)
                             .fetch_one(tx.conn())
                             .await
-                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-                            let outbox_cnt: i64 = sqlx::query_scalar(
-                                "SELECT count(*) FROM public.sys_outbox WHERE org_id = $1",
-                            )
-                            .bind(&oid)
-                            .fetch_one(tx.conn())
-                            .await
-                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-
-                            Ok((org_cnt > 0, outbox_cnt))
+                            .map_err(|e| PgStoreError::Backend(e.to_string()))
                         })
                     },
                 )
