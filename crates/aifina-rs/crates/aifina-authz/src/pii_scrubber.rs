@@ -1,6 +1,6 @@
 //! Streaming `PiiScrubber` (`< 0.4 ms` per 4 KB, chunk-boundary safe) using Aho-Corasick for
 //! session name dictionaries + linear checksum verification for 12-digit FL INN, 11-digit SNILS,
-//! RF passport, Luhn card PAN, and `40817*`/`40820*` personal accounts, while preserving 10-digit
+//! RF passport, Luhn card PAN, and personal bank accounts, while preserving 10-digit
 //! corporate INNs and `40702*` corporate accounts (`Access 02 §2.3`).
 
 use std::collections::BTreeMap;
@@ -17,15 +17,31 @@ pub const MCP_MIN_PAYROLL_PEOPLE: usize = 3;
 /// Session-local reversible token store (never shared across sessions).
 #[derive(Debug, Clone)]
 pub struct PiiScrubber {
-    session_id: SessionId,
+    dictionary: SessionDictionary,
     name_matcher: Option<AhoCorasick>,
     max_name_bytes: usize,
     forward_map: BTreeMap<String, String>,
+}
+
+/// Plaintext vault contents. The adapter authenticates and encrypts these for the owning session.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDictionary {
+    session_id: SessionId,
+    known_literals: Vec<String>,
     reverse_map: BTreeMap<String, String>,
     counters: TokenCounters,
 }
 
-#[derive(Debug, Default, Clone)]
+impl std::fmt::Debug for SessionDictionary {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("SessionDictionary")
+            .field("session_id", &self.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct TokenCounters {
     person: usize,
     inn_fl: usize,
@@ -46,7 +62,7 @@ pub struct ScrubbedOutput {
 }
 
 impl PiiScrubber {
-    /// Creates a new session-local [`PiiScrubber`] with a dictionary of known personal names (FIO).
+    /// Creates a new session-local [`PiiScrubber`] with a dictionary of known personal literals (names, phones and emails).
     pub fn new(session_id: SessionId, known_names: &[&str]) -> Result<Self, ProblemDetails> {
         let filtered: Vec<&str> = known_names
             .iter()
@@ -70,37 +86,75 @@ impl PiiScrubber {
             )
         };
         Ok(Self {
-            session_id,
+            dictionary: SessionDictionary {
+                session_id,
+                known_literals: filtered.into_iter().map(str::to_owned).collect(),
+                reverse_map: BTreeMap::new(),
+                counters: TokenCounters::default(),
+            },
             name_matcher,
             max_name_bytes,
             forward_map: BTreeMap::new(),
-            reverse_map: BTreeMap::new(),
-            counters: TokenCounters::default(),
         })
     }
 
     /// Returns the owning session ID.
     #[must_use]
     pub const fn session_id(&self) -> &SessionId {
-        &self.session_id
+        &self.dictionary.session_id
+    }
+
+    /// Snapshot for the session vault, including unobserved literals and token numbering.
+    #[must_use]
+    pub const fn dictionary(&self) -> &SessionDictionary {
+        &self.dictionary
+    }
+
+    /// Rebuild the matcher and lookups from authenticated vault contents.
+    pub fn from_dictionary(
+        session: SessionId,
+        dictionary: SessionDictionary,
+    ) -> Result<Self, ProblemDetails> {
+        if dictionary.session_id != session {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "PII dictionary belongs to another session",
+            ));
+        }
+        let literals: Vec<_> = dictionary
+            .known_literals
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut scrubber = Self::new(session, &literals)?;
+        scrubber.forward_map = dictionary
+            .reverse_map
+            .iter()
+            .map(|(token, original)| (original.clone(), token.clone()))
+            .collect();
+        scrubber.dictionary = dictionary;
+        Ok(scrubber)
     }
 
     /// Replaces all 6 PII identifier classes in `input` with reversible session-local tokens.
     pub fn scrub_str(&mut self, input: &str) -> ScrubbedOutput {
-        let matches = self.find_all_matches(input);
-        if matches.is_empty() {
-            return ScrubbedOutput {
-                text: input.to_owned(),
-                replacements: 0,
-            };
-        }
+        let matches = self.find_all_matches(input, 0);
+        self.replace_matches(input, 0, input.len(), &matches)
+    }
 
-        let mut out = String::with_capacity(input.len());
-        let mut cursor = 0usize;
+    fn replace_matches(
+        &mut self,
+        input: &str,
+        start: usize,
+        end: usize,
+        matches: &[SpanMatch],
+    ) -> ScrubbedOutput {
+        let mut out = String::with_capacity(end - start);
+        let mut cursor = start;
         let mut replacements = 0usize;
         for m in matches {
-            if m.start < cursor {
-                continue;
+            if m.end > end {
+                break;
             }
             out.push_str(&input[cursor..m.start]);
             let original = &input[m.start..m.end];
@@ -109,7 +163,7 @@ impl PiiScrubber {
             cursor = m.end;
             replacements += 1;
         }
-        out.push_str(&input[cursor..]);
+        out.push_str(&input[cursor..end]);
 
         ScrubbedOutput {
             text: out,
@@ -122,7 +176,7 @@ impl PiiScrubber {
     #[must_use]
     pub fn restore_tokens(&self, scrubbed: &str) -> String {
         let mut out = scrubbed.to_owned();
-        for (token, original) in &self.reverse_map {
+        for (token, original) in &self.dictionary.reverse_map {
             if out.contains(token.as_str()) {
                 out = out.replace(token.as_str(), original);
             }
@@ -138,6 +192,7 @@ impl PiiScrubber {
         StreamingPiiScrubber {
             scrubber: self,
             buffer: String::new(),
+            start: 0,
             holdback_bytes,
             total_replacements: 0,
         }
@@ -149,47 +204,49 @@ impl PiiScrubber {
         }
         let token = match tag {
             PiiTag::Person => {
-                self.counters.person += 1;
-                format!("[[PERSON_{:02}]]", self.counters.person)
+                self.dictionary.counters.person += 1;
+                format!("[[PERSON_{:02}]]", self.dictionary.counters.person)
             }
             PiiTag::InnFl => {
-                self.counters.inn_fl += 1;
-                format!("[[INN_FL_{:02}]]", self.counters.inn_fl)
+                self.dictionary.counters.inn_fl += 1;
+                format!("[[INN_FL_{:02}]]", self.dictionary.counters.inn_fl)
             }
             PiiTag::Snils => {
-                self.counters.snils += 1;
-                format!("[[SNILS_{:02}]]", self.counters.snils)
+                self.dictionary.counters.snils += 1;
+                format!("[[SNILS_{:02}]]", self.dictionary.counters.snils)
             }
             PiiTag::Passport => {
-                self.counters.passport += 1;
-                format!("[[PASSPORT_{:02}]]", self.counters.passport)
+                self.dictionary.counters.passport += 1;
+                format!("[[PASSPORT_{:02}]]", self.dictionary.counters.passport)
             }
             PiiTag::CardPan => {
-                self.counters.card_pan += 1;
-                format!("[[CARD_PAN_{:02}]]", self.counters.card_pan)
+                self.dictionary.counters.card_pan += 1;
+                format!("[[CARD_PAN_{:02}]]", self.dictionary.counters.card_pan)
             }
             PiiTag::AccountFl => {
-                self.counters.account_fl += 1;
-                format!("[[ACCOUNT_FL_{:02}]]", self.counters.account_fl)
+                self.dictionary.counters.account_fl += 1;
+                format!("[[ACCOUNT_FL_{:02}]]", self.dictionary.counters.account_fl)
             }
         };
         self.forward_map.insert(original.to_owned(), token.clone());
-        self.reverse_map.insert(token.clone(), original.to_owned());
+        self.dictionary
+            .reverse_map
+            .insert(token.clone(), original.to_owned());
         token
     }
 
-    fn find_all_matches(&self, input: &str) -> Vec<SpanMatch> {
+    fn find_all_matches(&self, input: &str, start: usize) -> Vec<SpanMatch> {
         let mut matches = Vec::new();
         if let Some(ac) = &self.name_matcher {
-            for m in ac.find_iter(input) {
+            for m in ac.find_iter(&input[start..]) {
                 matches.push(SpanMatch {
-                    start: m.start(),
-                    end: m.end(),
+                    start: start + m.start(),
+                    end: start + m.end(),
                     tag: PiiTag::Person,
                 });
             }
         }
-        scan_structured_pii(input, &mut matches);
+        scan_structured_pii(input, start, &mut matches);
 
         matches.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
         let mut deduped: Vec<SpanMatch> = Vec::with_capacity(matches.len());
@@ -209,6 +266,7 @@ impl PiiScrubber {
 pub struct StreamingPiiScrubber {
     scrubber: PiiScrubber,
     buffer: String,
+    start: usize,
     holdback_bytes: usize,
     total_replacements: usize,
 }
@@ -217,64 +275,38 @@ impl StreamingPiiScrubber {
     /// Feeds the next text chunk and returns already-safe scrubbed prefix.
     pub fn push_chunk(&mut self, chunk: &str) -> String {
         self.buffer.push_str(chunk);
-        if self.buffer.len() <= self.holdback_bytes {
+        let cutoff = floor_char_boundary(
+            &self.buffer,
+            self.buffer.len().saturating_sub(self.holdback_bytes),
+        );
+        if cutoff <= self.start {
             return String::new();
         }
-        let target_limit = self.buffer.len() - self.holdback_bytes;
-        let safe_limit = floor_char_boundary(&self.buffer, target_limit);
-        if safe_limit == 0 {
-            return String::new();
-        }
+        self.emit(cutoff)
+    }
 
-        let all_matches = self.scrubber.find_all_matches(&self.buffer);
-        let mut emit_end = safe_limit;
-        for m in &all_matches {
-            if m.start < safe_limit && m.end > safe_limit {
-                emit_end = m.start;
-                break;
-            }
-        }
-        let bytes = self.buffer.as_bytes();
-        while emit_end > 0
-            && is_token_continuation(bytes[emit_end - 1])
-            && emit_end < self.buffer.len()
-            && is_token_continuation(bytes[emit_end])
-        {
-            emit_end -= 1;
-        }
-        emit_end = floor_char_boundary(&self.buffer, emit_end);
-        if emit_end == 0 {
-            return String::new();
-        }
-
-        let mut emitted = String::with_capacity(emit_end);
-        let mut cursor = 0usize;
-        for m in all_matches {
-            if m.end > emit_end {
-                break;
-            }
-            if m.start < cursor {
-                continue;
-            }
-            emitted.push_str(&self.buffer[cursor..m.start]);
-            let token = self
-                .scrubber
-                .intern_token(m.tag, &self.buffer[m.start..m.end]);
-            emitted.push_str(&token);
-            cursor = m.end;
-            self.total_replacements += 1;
-        }
-        emitted.push_str(&self.buffer[cursor..emit_end]);
-        self.buffer.drain(..emit_end);
-        emitted
+    fn emit(&mut self, cutoff: usize) -> String {
+        let matches = self.scrubber.find_all_matches(&self.buffer, self.start);
+        let end = matches
+            .iter()
+            .find(|m| m.start < cutoff && cutoff < m.end)
+            .map_or(cutoff, |m| m.start);
+        let output = self
+            .scrubber
+            .replace_matches(&self.buffer, self.start, end, &matches);
+        self.total_replacements += output.replacements;
+        // A compact passport number depends on its preceding label, even across emissions.
+        let drain = floor_char_boundary(&self.buffer, end.saturating_sub(32));
+        self.buffer.drain(..drain);
+        self.start = end - drain;
+        output.text
     }
 
     /// Flushes the remaining buffered tail and returns final scrubbed output + inner scrubber.
     #[must_use]
     pub fn finish(mut self) -> (String, usize, PiiScrubber) {
-        let tail = self.scrubber.scrub_str(&self.buffer);
-        self.total_replacements += tail.replacements;
-        (tail.text, self.total_replacements, self.scrubber)
+        let tail = self.emit(self.buffer.len());
+        (tail, self.total_replacements, self.scrubber)
     }
 }
 
@@ -292,6 +324,43 @@ pub fn guard_mcp_payroll_sample(distinct_people: usize) -> Result<(), ProblemDet
     Ok(())
 }
 
-fn is_token_continuation(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'-'
+#[cfg(test)]
+mod assistant_metering {
+    use super::*;
+    use aifina_core::canonicalize_jcs_bytes;
+
+    #[test]
+    fn streamed_identifiers_round_trip_only_in_their_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let literals = ["Иван Петров", "+7 (999) 123-45-67", "person@example.org"];
+        let session = SessionId::from_parts(1, 0, 1);
+        let other = SessionId::from_parts(1, 0, 2);
+        let input = "Иван Петров, +7 (999) 123-45-67, person@example.org, ИНН 500100732259, паспорт 4512123456, СНИЛС 112-233-445 95, PAN 4111111111111111, 40802810099100001234 42307810099100001234, ИНН 7707083893, КБК 18210102010011000110, 40702810900000001234";
+        let expected = "[[PERSON_01]], [[PERSON_02]], [[PERSON_03]], ИНН [[INN_FL_01]], паспорт [[PASSPORT_01]], СНИЛС [[SNILS_01]], PAN [[CARD_PAN_01]], [[ACCOUNT_FL_01]] [[ACCOUNT_FL_02]], ИНН 7707083893, КБК 18210102010011000110, 40702810900000001234";
+        let mut stream = PiiScrubber::new(session.clone(), &literals)?.into_streaming();
+        let mut masked = String::new();
+        for (i, c) in input.char_indices() {
+            masked.push_str(&stream.push_chunk(&input[i..i + c.len_utf8()]));
+        }
+        let (tail, count, scrubber) = stream.finish();
+        masked.push_str(&tail);
+        assert_eq!(count, 9);
+        assert_eq!(masked, expected);
+        let saved = canonicalize_jcs_bytes(scrubber.dictionary())?;
+        let mut restored = PiiScrubber::from_dictionary(session, serde_json::from_slice(&saved)?)?;
+        assert_eq!(restored.restore_tokens(&masked), input);
+        assert_eq!(restored.scrub_str(input).text, expected);
+        assert_eq!(
+            restored.scrub_str("42301810099100001234").text,
+            "[[ACCOUNT_FL_03]]"
+        );
+        assert!(
+            PiiScrubber::from_dictionary(other.clone(), serde_json::from_slice(&saved)?).is_err()
+        );
+        assert_eq!(
+            PiiScrubber::new(other, &[])?.restore_tokens(&masked),
+            masked
+        );
+        Ok(())
+    }
 }
