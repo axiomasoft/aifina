@@ -39,3 +39,4 @@ pub mod form_edit;
 pub const ACCOUNT_CARD_SCHEMA: &str = include_str!("account_card.json");
 
 pub mod persona;
+pub mod yaml_loader;

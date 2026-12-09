@@ -162,9 +162,7 @@ pub struct AxfCompiler<'a> {
     pub in_budget: &'a dyn Fn(&str) -> bool,
 }
 
-pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
-}
+pub(crate) use crate::domain::invalid;
 
 #[derive(Default)]
 struct ScreenBudget {
@@ -203,9 +201,7 @@ impl AxfCompiler<'_> {
             return Err(invalid("AXF template belongs to another persona"));
         }
         let guard = CatalogGuard::from_schema().map_err(|e| invalid(format!("{e:?}")))?;
-        guard
-            .validate_document(&document)
-            .map_err(|e| invalid(format!("{e:?}")))?;
+        guard.validate_renderer_document(&document)?;
         let mut budget = ScreenBudget::default();
         if !self.resolve_node(
             &mut document.schema_json["root"],
@@ -217,9 +213,7 @@ impl AxfCompiler<'_> {
         )? {
             return Err(invalid("No visible AXF content"));
         }
-        guard
-            .validate_document(&document)
-            .map_err(|e| invalid(format!("{e:?}")))?;
+        guard.validate_renderer_document(&document)?;
         document.schema_sha256 = jcs_sha256_hex(&document.schema_json).map_err(invalid)?;
         bindings.retain(|id, _| budget.ids.contains(id));
         dialogs.retain(|id| budget.ids.contains(id));
@@ -317,11 +311,7 @@ impl AxfCompiler<'_> {
         budget.record_id(&id)?;
         budget.sections += usize::from(section);
         budget.widgets += usize::from(!root && !section);
-        if budget.sections > 9 || budget.widgets > 25 || budget.primaries > 1 {
-            return Err(invalid(
-                "AXF screen exceeds its section, widget or primary action budget",
-            ));
-        }
+        CatalogGuard::check_budget(budget.sections, budget.widgets, budget.primaries)?;
         Ok(true)
     }
 }

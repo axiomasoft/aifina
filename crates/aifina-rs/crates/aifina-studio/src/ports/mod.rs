@@ -12,3 +12,12 @@ pub trait StudioRepository {
     /// Insert a unique named relation.
     async fn create_link(&mut self, link: &ModuleLink) -> Result<(), ProblemDetails>;
 }
+
+/// Synchronous publish-time checks supplied by the accounting and query domains.
+pub trait PublishGateValidator {
+    /// Check zero posting delta and leading organization index for this exact bundle.
+    fn validate(
+        &self,
+        bundle: &crate::application::bundle_service::AxiomaIrBundle,
+    ) -> Result<(), ProblemDetails>;
+}

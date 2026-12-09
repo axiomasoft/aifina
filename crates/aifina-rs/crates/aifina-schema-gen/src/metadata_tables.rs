@@ -1,4 +1,5 @@
 //! Shared Data Plane metadata manifest for both dialects.
+pub(crate) mod studio;
 use crate::{ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy, RlsConfig, TableSpec};
 use MutabilityPolicy::{AppendOnlyWorm as Worm, MutableTenant, TemporalSupersedeOnly};
 use T::{
@@ -326,6 +327,6 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
         "accum_generic_movement" => {
             ",\n    FOREIGN KEY (org_id,recorder_doc_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT"
         }
-        _ => "",
+        _ => studio::foreign_keys(table),
     }
 }

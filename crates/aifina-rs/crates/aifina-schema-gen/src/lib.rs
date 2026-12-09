@@ -70,6 +70,13 @@ pub fn is_metadata_table(name: &str) -> bool {
             | "calc_accrual_entry"
             | "cst_record"
             | "cst_module_link"
+            | "cst_entity_def"
+            | "cst_field_def"
+            | "cst_lines"
+            | "cst_ref_edges"
+            | "cst_reg_movements"
+            | "studio_schema_revision"
+            | "studio_schema_head"
     )
 }
 pub mod fx_revaluation_tables;
@@ -96,3 +103,56 @@ pub mod ru_vat_tables;
 pub mod tax_tables;
 pub use ru_regimes_tables::is_ru_regimes_table;
 pub use ru_vat_tables::is_ru_vat_table;
+
+#[cfg(test)]
+mod studio_tests {
+    use super::*;
+    #[test]
+    fn studio_schema_baseline_dual_db_ddl_test() -> Result<(), Box<dyn std::error::Error>> {
+        let specs = baseline_table_specs();
+        for name in [
+            "studio_schema_revision",
+            "studio_schema_head",
+            "cst_entity_def",
+            "cst_field_def",
+            "cst_record",
+            "cst_lines",
+            "cst_ref_edges",
+            "cst_reg_movements",
+            "cst_module_link",
+        ] {
+            let spec = specs.iter().find(|s| s.name == name).ok_or(name)?;
+            assert!(is_metadata_table(name));
+            let pg = DualDbDdlCompiler::compile_pg19(spec)?;
+            let sqlite = DualDbDdlCompiler::compile_sqlite_strict(spec)?;
+            assert!(pg.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{name}', 'org_id'"
+            )));
+            assert!(sqlite.contains("STRICT"));
+            match name {
+                "studio_schema_revision" => {
+                    assert!(pg.contains("BEFORE UPDATE OR DELETE"));
+                    assert!(sqlite.contains("BEFORE UPDATE") && sqlite.contains("BEFORE DELETE"));
+                }
+                "studio_schema_head" => {
+                    assert_eq!(spec.primary_key, ["org_id", "is_sandbox", "module_key"]);
+                    for ddl in [&pg, &sqlite] {
+                        assert!(ddl.contains("REFERENCES studio_schema_revision(org_id,is_sandbox,module_key,revision_id)"));
+                        assert!(ddl.contains("generation > 0"));
+                    }
+                }
+                "cst_module_link" => assert!(spec.indexes.iter().any(|i| i.unique
+                    && i.columns
+                        == [
+                            "org_id",
+                            "is_sandbox",
+                            "source_entity",
+                            "source_id",
+                            "link_name"
+                        ])),
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+}

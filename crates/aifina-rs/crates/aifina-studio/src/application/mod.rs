@@ -60,3 +60,5 @@ fn invalid() -> ProblemDetails {
         "Unknown namespace, invalid data or inaccessible endpoint",
     )
 }
+pub mod bundle_service;
+pub mod publish_gatekeeper;
