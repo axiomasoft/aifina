@@ -217,7 +217,7 @@ impl SubjectSnapshot {
 
         let visible_keys = effective_mask.to_sorted_keys();
         let catalog_merkle_root =
-            compute_catalog_merkle_root(active_persona.as_str(), rules_version, &visible_keys);
+            compute_catalog_merkle_root(active_persona.as_str(), rules_version, &visible_keys)?;
         let next_transition_at_secs =
             registry.next_assignment_transition_secs(org_id, user_id, now_secs);
 
@@ -255,18 +255,20 @@ impl SubjectSnapshot {
 }
 
 /// Computes deterministic RFC 8785 JCS SHA-256 `catalogMerkleRoot` over effective persona abilities.
-#[must_use]
 pub fn compute_catalog_merkle_root(
     persona: &str,
     rules_version: u64,
     sorted_keys: &[&str],
-) -> String {
+) -> Result<String, ProblemDetails> {
     let payload = serde_json::json!({
         "persona": persona,
         "rulesVersion": rules_version,
         "abilities": sorted_keys,
     });
-    jcs_sha256_hex(&payload).unwrap_or_else(|_| "0".repeat(64))
+    // A placeholder digest would make different catalogs look identical, so fail instead.
+    jcs_sha256_hex(&payload).map_err(|e| {
+        ProblemDetails::from_code("aifina.infra.canonicalization_failed", e.to_string())
+    })
 }
 
 /// Prepared command token capturing the `authz_rules_version` at prepare time.
