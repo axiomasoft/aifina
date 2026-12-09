@@ -358,6 +358,7 @@ impl LocalCoreEngine {
         let authority = Arc::new(RwLock::new(anchor));
         crate::adapters::start_rollups(&host, &org_id, &authority);
         let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
+            super::intake::open_keyring(&seal_dir, &base_dir)?,
             cas.clone(),
             Arc::clone(&host),
             Arc::clone(&authority),

@@ -219,6 +219,17 @@ fn dispatch_worker_request(
                 Err(problem) => err_response(&problem.code, problem.detail),
             }
         }
+        WorkerRequest::NormalizeMigration {
+            org,
+            document,
+            topology,
+        } => match aifina_migration::ingest::staging::project(document, topology, &org, body) {
+            Ok(data) => ok_body_response(&data),
+            Err(_) => err_response(
+                "aifina.validation.invalid_payload",
+                "invalid migration source".into(),
+            ),
+        },
         WorkerRequest::PreflightProbe => ok_body_response(&serde_json::json!({
             "ok": true,
             "sandbox": "aifina-parser-worker",

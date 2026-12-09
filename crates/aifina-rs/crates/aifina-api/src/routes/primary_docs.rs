@@ -41,6 +41,10 @@ fn document_query(key: &str, id: &str) -> QueryRequest {
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .route(
+            super::migration_ingest::PATH,
+            post(super::migration_ingest::ingest),
+        )
         .route(MANIFEST, axum::routing::get(manifest))
         .route(SEAL, post(seal))
         .route(INTAKE, post(intake))
@@ -63,6 +67,7 @@ pub(crate) fn admit(
         super::ukep::VALIDATE => "edo.mchd.manage",
         super::ukep::MANDATES | super::edo::LIST => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
+        super::migration_ingest::PATH => aifina_migration::ingest::staging::ABILITY,
         ROOT | INTAKE => "doc.primary.draft",
         ONE | RENDER | DRAFT => "doc.primary.read",
         POST | SEAL => "doc.primary.post",

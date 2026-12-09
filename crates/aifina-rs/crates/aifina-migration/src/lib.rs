@@ -17,3 +17,7 @@ pub use mig_3gate_recon::{
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-migration";
+
+#[cfg(test)]
+#[path = "../tests/bsl_safe_mode_static_audit_test.rs"]
+mod bsl_safe_mode_static_audit_test;

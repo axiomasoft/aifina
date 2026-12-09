@@ -5,7 +5,7 @@ mod storage;
 pub use storage::PgPiiVaultStore;
 pub use storage::insert_person_party_and_subject_bundle_in_tx;
 
-mod mutations;
+pub(crate) mod mutations;
 mod queries;
 mod retention;
 

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form ordinaryFormVersion="2.1" name="ФормаОбычная" id="1">
+  <Height>50</Height><Caption>Миграция в AiFina</Caption><Width>250</Width>
+  <MainAttribute attributeId="100"/>
+  <Attributes><Attribute id="100" name="ОбработкаОбъект"><TypeDomain><Entry term="object" typeUuid="76244c08-ce91-41aa-bd54-78612ae70210"/></TypeDomain></Attribute></Attributes>
+  <ChildItems>
+    <Button id="2" name="Профиль"><Position><Top>6</Top><Height>24</Height><Left>6</Left><Width>110</Width></Position><Caption>Профиль донора</Caption><Events><Click id="11">ПрофильНажатие</Click></Events></Button>
+    <Button id="3" name="Выгрузка"><Position><Top>6</Top><Height>24</Height><Left>122</Left><Width>110</Width></Position><Caption>Выгрузить архив</Caption><Events><Click id="12">ВыгрузкаНажатие</Click></Events></Button>
+  </ChildItems>
+</Form>

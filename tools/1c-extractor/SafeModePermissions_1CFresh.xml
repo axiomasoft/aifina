@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SafeModePermissions processor="AiFina_Extractor" safeMode="true">
+  <Permission name="РазрешениеНаИспользованиеВременныхФайлов"/>
+</SafeModePermissions>

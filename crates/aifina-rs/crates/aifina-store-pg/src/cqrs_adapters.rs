@@ -190,6 +190,7 @@ pub struct PgCommandBus {
     admission: Arc<PerOrgTokenBucket>,
     pre_admitted_shared: bool,
     entitlement_store: Option<Arc<PgEntitlementStore>>,
+    migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
     payroll_handler: Option<Arc<dyn PayrollCommandHandler>>,
 }
 
@@ -202,6 +203,7 @@ impl PgCommandBus {
             admission,
             pre_admitted_shared: false,
             entitlement_store: None,
+            migration_keyring: None,
             payroll_handler: None,
         }
     }
@@ -219,6 +221,7 @@ impl PgCommandBus {
             admission,
             pre_admitted_shared: true,
             entitlement_store: None,
+            migration_keyring: None,
             payroll_handler: None,
         }
     }
@@ -228,6 +231,15 @@ impl PgCommandBus {
     #[must_use]
     pub fn with_entitlement_store(mut self, store: Arc<PgEntitlementStore>) -> Self {
         self.entitlement_store = Some(store);
+        self
+    }
+
+    /// Share the production PII vault keyring with migration writes.
+    pub fn with_migration_keyring(
+        mut self,
+        keyring: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
+    ) -> Self {
+        self.migration_keyring = Some(keyring);
         self
     }
 

@@ -339,7 +339,8 @@ where
         .is_some()
         || matches!(
             logical_cmd,
-            aifina_pack_ru_connector::ocr::INTAKE
+            aifina_migration::ingest::staging::INGEST
+                | aifina_pack_ru_connector::ocr::INTAKE
                 | aifina_pack_ru_connector::archive::PACKAGE
                 | aifina_pack_ru_connector::archive::SEAL
                 | aifina_pack_ru_bank::treasury_requests::CREATE

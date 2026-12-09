@@ -111,7 +111,7 @@ pub(super) async fn release_hold_in_pg(
     Ok(())
 }
 
-pub(super) async fn insert_bundle_in_pg(
+pub(crate) async fn insert_bundle_in_pg(
     conn: &mut PgConnection,
     subject: &SubjectRecord,
     keys: &[VaultKeyRecord],

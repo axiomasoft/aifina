@@ -13,6 +13,8 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 pub(super) struct TxCommand {
     pub studio_head:
         Arc<std::sync::Mutex<Option<aifina_studio::application::overlay_sandbox::ActiveRevision>>>,
+    pub migration: Option<aifina_migration::ingest::staging::Prepared>,
+    pub migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
     pub bfo: Option<Arc<aifina_pack_ru_connector::bfo::Prepared>>,
     pub ctx: TenantCtx,
     pub key: String,
@@ -53,6 +55,18 @@ impl TxCommand {
             }
             None => None,
         };
+        if let Some(data) = &self.migration {
+            return crate::adapters::migration_ingest::write(
+                tx,
+                ctx,
+                data,
+                self.migration_keyring.as_deref(),
+                *now_ms,
+            )
+            .await
+            .map(MutationReceipt::Domain)
+            .map_err(PgStoreError::Metadata);
+        }
         let conn = tx.conn();
         use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
         if matches!(key.as_str(), PREVIEW | PUBLISH | ROLLBACK) {

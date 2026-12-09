@@ -14,3 +14,5 @@ pub use source_adapter::{
     DonorTopology, ImpBatch, ImpRow, MigrationSourceAdapter, NormalizedImport, PiiArchiveRoute,
 };
 pub use zero_epf_bundle_adapter::ZeroEpfBundleAdapter;
+
+pub mod staging;

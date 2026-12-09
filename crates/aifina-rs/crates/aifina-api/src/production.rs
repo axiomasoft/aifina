@@ -239,6 +239,7 @@ impl ApiState {
         let command_bus: Arc<dyn CommandBus> = Arc::new(
             PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission))
                 .with_entitlement_store(Arc::clone(&entitlement_store))
+                .with_migration_keyring(pii_vault.keyring())
                 .with_payroll_handler(payroll_handler),
         );
         let semantic_query: Arc<dyn SemanticQuery> =

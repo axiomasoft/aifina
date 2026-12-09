@@ -21,6 +21,8 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-parser-sandbox.workspace = true
+aifina-migration.workspace = true
 aifina-studio.workspace = true
 aifina-pack-ru-connector.workspace = true
 aifina-docs.workspace = true
@@ -53,6 +55,8 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rust_xlsxwriter.workspace = true
+zip.workspace = true
 wit-parser="0.263"
 wit-component="0.263"
 wasm-encoder="0.228"

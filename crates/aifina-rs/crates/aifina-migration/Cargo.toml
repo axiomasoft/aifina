@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-ports.workspace = true
+aifina-tax.workspace = true
+aifina-org.workspace = true
 aifina-core = { workspace = true }
 aifina-xml-xsd.workspace = true
 jsonschema.workspace = true
@@ -20,6 +23,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+regex.workspace = true
 sha2.workspace = true
 rust_xlsxwriter.workspace = true
 

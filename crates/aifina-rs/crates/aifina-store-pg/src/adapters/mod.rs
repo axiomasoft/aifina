@@ -3,6 +3,7 @@ pub mod coa;
 pub mod journal;
 mod lease;
 pub mod metadata;
+pub(crate) mod migration_ingest;
 pub mod month_close;
 pub mod payroll;
 pub mod periods;
