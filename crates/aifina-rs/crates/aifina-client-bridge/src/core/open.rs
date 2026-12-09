@@ -347,6 +347,7 @@ impl LocalCoreEngine {
         ));
 
         Ok(Self {
+            mcp_host: Default::default(),
             org_id,
             dek,
             host,

@@ -21,9 +21,11 @@ pub(super) async fn execute_barriers_2_to_9(
         return next.run(req).await;
     }
 
-    // Method check for `/mcp/v1` (GET/DELETE -> 405 Method Not Allowed with Allow: POST).
-    if path == "/mcp/v1" && method != Method::POST {
-        return crate::mcp::mcp_method_not_allowed_response(method.as_str());
+    if path == "/mcp/v1"
+        && let Some(response) =
+            crate::mcp::stateless_handler::reject_transport(&method, req.headers())
+    {
+        return response;
     }
 
     let (mut parts, body) = req.into_parts();

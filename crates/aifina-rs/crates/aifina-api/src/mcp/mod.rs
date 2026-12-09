@@ -13,7 +13,13 @@
 pub mod catalog;
 pub mod claim_check;
 pub mod disclosure;
+pub mod legacy_2025_11_25_shim;
 pub mod pagination;
+mod services;
+pub(crate) mod stateless_handler;
+mod tool_execution;
+pub use services::McpServices;
+pub(crate) use services::dispatch_versioned;
 
 use std::sync::Arc;
 
@@ -23,7 +29,7 @@ use aifina_ports::QueryRequest;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use pagination::{JcsBudget, PageError};
-use rmcp::model::{Implementation, ProtocolVersion, ServerCapabilities};
+use rmcp::model::Implementation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -66,7 +72,11 @@ pub fn mcp_method_not_allowed_response(method: &str) -> Response<Body> {
         "aifina.http.method_not_allowed",
         format!("{method} /mcp/v1 is disabled; stateless MCP accepts POST only (ADR-063)"),
     );
-    jcs_problem_response_with_headers(&prob, None, Some("POST"))
+    jcs_problem_response_with_headers(
+        &prob.with_hint("Send POST without Mcp-Session-Id."),
+        None,
+        Some("POST"),
+    )
 }
 
 fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
@@ -116,6 +126,22 @@ pub(crate) async fn dispatch_scoped_mcp(
     now_secs: i64,
     sibling: bool,
 ) -> Response<Body> {
+    let legacy = matches!(
+        req.method.as_str(),
+        "initialize" | "notifications/initialized"
+    ) && now_secs < legacy_2025_11_25_shim::SUNSET_EPOCH_SECONDS;
+    dispatch_versioned(state, ctx, req, now_secs, sibling, legacy, None).await
+}
+
+async fn dispatch(
+    state: &McpServices<'_>,
+    ctx: &TenantCtx,
+    req: McpJsonRpcRequest,
+    now_secs: i64,
+    sibling: bool,
+    legacy: bool,
+    key: Option<&str>,
+) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
         return jcs_json_response(
@@ -154,60 +180,21 @@ pub(crate) async fn dispatch_scoped_mcp(
         return jcs_problem_response_with_headers(&prob, None, None);
     }
 
-    // Enforce live CP partner & transitive delegator epochs for MCP transport as well (`P2.7 §3.7`).
-    if let Some(ref epoch_repo) = state.partner_epoch_repo {
-        use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
-        if let Err(e) = epoch_repo
-            .validate_cp_delegations_for_actor(ctx.org_id.as_str(), ctx.actor_id.as_str())
-            .await
-        {
-            return jcs_problem_response_with_headers(&e.to_problem_details(), None, None);
-        }
-        if let Some(pctx) = crate::partner_runtime::current_active_partner_ctx()
-            .or_else(|| state.authz.lookup_partner_session(ctx.session_id.as_str()))
-        {
-            match epoch_repo
-                .get_live_epochs(&pctx.partner_firm_id, &pctx.staff_identity_id, &pctx.org_id)
-                .await
-            {
-                Ok(Some(live)) => {
-                    if let Err(e) = live.validate_against(
-                        pctx.staff_epoch,
-                        pctx.assignment_epoch,
-                        pctx.engagement_epoch,
-                        pctx.lane_role,
-                    ) {
-                        return jcs_problem_response_with_headers(
-                            &e.to_problem_details(),
-                            None,
-                            None,
-                        );
-                    }
-                }
-                Ok(None) => {
-                    let prob = ProblemDetails::from_code(
-                        "aifina.auth.partner_staff_revoked",
-                        "no active partner binding for MCP session",
-                    );
-                    return jcs_problem_response_with_headers(&prob, None, None);
-                }
-                Err(e) => {
-                    return jcs_problem_response_with_headers(&e.to_problem_details(), None, None);
-                }
+    let result: Result<Value, (i32, String)> = match req.method.as_str() {
+        "server/discover" => match state.authz.compile_snapshot_for_ctx(ctx, now_secs) {
+            Ok(snapshot) => Ok(stateless_handler::discover(
+                &snapshot.catalog_merkle_root,
+                now_secs,
+            )),
+            Err(e) => return crate::wire::jcs_problem_response(&e),
+        },
+        "initialize" | "notifications/initialized" if legacy => Ok(legacy_2025_11_25_shim::reply()),
+        "resources/read" if !sibling => {
+            match tool_execution::resource(state, ctx, &req.params, now_secs).await {
+                Ok(v) => Ok(v),
+                Err(e) => return crate::wire::jcs_problem_response(&e),
             }
         }
-    }
-
-    let server_info = Implementation::new("aifina-mcp", env!("CARGO_PKG_VERSION"));
-    let capabilities = ServerCapabilities::builder().enable_tools().build();
-
-    let result: Result<Value, (i32, String)> = match req.method.as_str() {
-        "initialize" => Ok(json!({
-            "protocolVersion": ProtocolVersion::LATEST.to_string(),
-            "capabilities": capabilities,
-            "serverInfo": server_info,
-            "stateless": true,
-        })),
         "ping" => Ok(json!({})),
         "tools/list" => {
             // B1: Always compile live snapshot (fail closed for unassigned/expired sessions).
@@ -299,6 +286,28 @@ pub(crate) async fn dispatch_scoped_mcp(
                 return jcs_problem_response_with_headers(&prob, None, None);
             }
 
+            if let Err(e) = tool_execution::verify_claims(state, ctx, &args).await {
+                return crate::wire::jcs_problem_response(&e);
+            }
+            if matches!(tool_name, tool_execution::PREVIEW | tool_execution::EXPORT) {
+                return match tool_execution::report(
+                    state, ctx, tool_name, &args, &id, key, now_secs,
+                )
+                .await
+                {
+                    Ok(value) => jcs_json_response(
+                        StatusCode::OK,
+                        &McpJsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(value),
+                            error: None,
+                        },
+                        &[],
+                    ),
+                    Err(e) => crate::wire::jcs_problem_response(&e),
+                };
+            }
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
             let query = match tool_name {
                 "aifina.query" => {
@@ -355,7 +364,9 @@ pub(crate) async fn dispatch_scoped_mcp(
                         st.scrub_json_for_session(&ctx.org_id, &ctx.session_id, &page.data)
                     }) {
                         Ok(v) => v,
-                        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+                        Err(prob) => {
+                            return jcs_problem_response_with_headers(&prob, None, None);
+                        }
                     };
                     let jcs_text = match JcsBudget::Result.encode(&scrubbed).and_then(|bytes| {
                         String::from_utf8(bytes)
@@ -416,3 +427,6 @@ pub(crate) async fn dispatch_scoped_mcp(
 pub fn rmcp_server_descriptor() -> Arc<Implementation> {
     Arc::new(Implementation::new("aifina-mcp", env!("CARGO_PKG_VERSION")))
 }
+
+#[cfg(test)]
+mod transport_smoke;

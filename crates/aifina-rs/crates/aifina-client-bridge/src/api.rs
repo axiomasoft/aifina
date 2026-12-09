@@ -332,7 +332,7 @@ pub async fn dispatch_command(
     standalone::dispatch_command(core, envelope).await
 }
 
-/// Execute a metadata view inside the active standalone organization.
+/// Execute a metadata view, or submit a JSON-RPC envelope to the in-process `/mcp/v1` endpoint.
 pub async fn query_metadata(
     core: &RustOpaque<AifinaLocalCore>,
     view_key: String,

@@ -219,7 +219,12 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
         srv.addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_switch")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/list"),
+            ("Mcp-Name", "-"),
+            ("Authorization", "Bearer tok_switch"),
+        ],
         Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} })),
     )
     .await?;
@@ -245,6 +250,9 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
         Method::POST,
         "/mcp/v1",
         &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "bank.draft.push_unsigned"),
             ("Authorization", "Bearer tok_switch"),
             ("X-Human-Actor-Proof", "mfa_mcp_fresh"),
         ],
@@ -287,7 +295,12 @@ async fn persona_switch_p99_boundary_mcp_and_human_proof_e2e() -> Result<(), Str
         srv.addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_switch")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "aifina.payroll.summary"),
+            ("Authorization", "Bearer tok_switch"),
+        ],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 3,

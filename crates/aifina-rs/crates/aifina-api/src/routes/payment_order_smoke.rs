@@ -165,10 +165,16 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
     );
     tx.commit()?;
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
-    let (status, bytes) =
-        call_with_key(&f.app, "/mcp/v1", Some(&request), "", "payment-tool-list").await?;
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
-    let reply: Value = serde_json::from_slice(&bytes)?;
+    let request = Request::post("/mcp/v1")
+        .header("Authorization", "Bearer operator")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/list")
+        .header("Mcp-Name", "-")
+        .header("Content-Type", "application/json")
+        .body(Body::from(canonicalize_jcs_bytes(&request)?))?;
+    let response = f.app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), 200);
+    let reply: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
     assert!(
         reply["result"]["tools"]
             .as_array()

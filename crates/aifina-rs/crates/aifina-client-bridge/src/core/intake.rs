@@ -73,6 +73,9 @@ impl SqliteLocalCommandBus {
         data: Option<&Prepared>,
         now: i64,
     ) -> Result<Option<String>, ProblemDetails> {
+        if key == aifina_store_sqlite::adapters::agent_events::RECORD {
+            return aifina_store_sqlite::adapters::agent_events::append(tx, ctx, now).map(Some);
+        }
         if let Some(d) = data {
             return aifina_store_sqlite::adapters::migration_ingest::write(
                 tx,
@@ -100,6 +103,10 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    use aifina_store_sqlite::adapters::agent_events;
+    if key == agent_events::RECORD {
+        agent_events::Evidence::current(|_| ())?;
+    }
     if aifina_migration::opening::command(key) {
         aifina_migration::opening::admit(ctx, key, true)?;
     }

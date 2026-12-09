@@ -21,6 +21,7 @@ biometric-proof = []
 test-hooks = []
 
 [dependencies]
+aifina-api.workspace = true
 aifina-parser-sandbox.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true

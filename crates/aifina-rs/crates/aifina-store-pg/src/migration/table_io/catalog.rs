@@ -27,6 +27,9 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "mode_migration_run",
     "sync_authority",
     "cmd_receipt",
+    "agt_session",
+    "agt_run",
+    "agt_events",
     // Parties, Contracts, Docs, Ext, Import
     "party_party",
     "party_identifier",

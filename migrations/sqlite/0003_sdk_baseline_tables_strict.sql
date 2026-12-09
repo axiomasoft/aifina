@@ -4806,6 +4806,43 @@ CREATE TABLE IF NOT EXISTS imp_doc_sync_state (
 CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_current_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id) WHERE (is_active);
 CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_donor_version_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id, version_hash_sha256);
 
+-- Table: agt_session
+CREATE TABLE IF NOT EXISTS agt_session (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+) STRICT;
+
+-- Table: agt_run
+CREATE TABLE IF NOT EXISTS agt_run (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    session_id TEXT NOT NULL COLLATE BINARY CHECK (length(session_id) BETWEEN 30 AND 31),
+    started_at_ms INTEGER NOT NULL,
+    disclosed_tools_count INTEGER NOT NULL CHECK (disclosed_tools_count BETWEEN 0 AND 20),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
+) STRICT;
+
+-- Table: agt_events
+CREATE TABLE IF NOT EXISTS agt_events (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    tool_name TEXT NOT NULL COLLATE BINARY,
+    created_at_ms INTEGER NOT NULL,
+    arguments TEXT NOT NULL CHECK (json_valid(arguments) = 1 AND octet_length(arguments) <= 262144),
+    result TEXT CHECK ((result IS NULL OR (json_valid(result) = 1)) AND octet_length(result) <= 1048576),
+    metadata TEXT NOT NULL CHECK (json_valid(metadata) = 1 AND octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_events_upd BEFORE UPDATE ON agt_events BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_events_del BEFORE DELETE ON agt_events BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
