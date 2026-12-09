@@ -61,3 +61,76 @@
 `aifina-api/src/wire/signatures.rs`, `verify_axioma_wire_signature`. Подпись покрывает только JCS тела. В ней нет времени, nonce, метода и пути, поэтому перехваченный запрос можно повторить позже или отправить на другой маршрут `/api/v1/seams/*` с тем же телом. Дополняет пункт 3. Идемпотентность через `Idempotency-Key` частично гасит повторы мутаций, но не чтения и не новые ключи.
 
 Предложение: подписывать `method || path || timestamp || nonce || JCS(body)`, хранить nonce в окне допустимого времени так же, как `jti` в `JtiReplayStore`. Это меняет протокол со смежными системами, поэтому решение за владельцем.
+
+## 10. Платформенные крейты зависят от бухгалтерских
+
+По `specs/v2/01` (8-уровневый DAG) и разделу Future Extraction Boundary в `00-ARCHITECTURE-OVERRIDE.md` платформенный слой (`studio`, `parser-sandbox`, `wasm-host`) не должен зависеть от `ledger`, `tax`, `treasury`, `migration`. Сейчас есть три таких ребра:
+
+- `aifina-studio → aifina-treasury`: только `src/personas/owner_cockpit_schema.rs` (прогноз кассового разрыва `CashGapForecastEngine`) и один тест.
+- `aifina-parser-sandbox → aifina-migration, aifina-tax`: IPC-запрос `ipc.rs` содержит `aifina_migration::ingest::staging::Document`, воркер вызывает `staging::project`, а `atcp_archive.rs` собирает `aifina_tax::domain::pack::Archive`.
+- `aifina-wasm-host → aifina-tax`: `tax_pack_host.rs` реализует `aifina_tax::ports::CountryTaxPackRunner` и `aifina_tax::adapters::dispatch::PackHost`.
+
+Цель: платформенные крейты знают только `core`, `ports`, `authz` и друг друга. Доменные типы приходят через обобщённые SPI, а связывание делает крейт уровнем выше.
+
+Шаги:
+1. Перенести `personas/owner_cockpit_schema.rs` в `aifina-treasury` (ребро `treasury → studio` разрешено) или в `aifina-api`. В `aifina-studio` остаётся только построитель схем персон.
+2. В `aifina-parser-sandbox` заменить конкретные варианты IPC на непрозрачную задачу (`kind` + JCS-байты) и трейт обработчика. Обработчики `migration_ingest` и `atcp_archive` перенести в `aifina-migration` и `aifina-tax` (или в `packs/ru/connector`). Бинарник `aifina-parser-worker` собирать там, где регистрируются обработчики.
+3. В `aifina-wasm-host` оставить общий хост компонентов. Реализации `CountryTaxPackRunner` и `PackHost` перенести в `aifina-tax::adapters` поверх обобщённого API хоста.
+4. После каждого шага убирать ребро из `Cargo.toml` и из списка исключений правила CI (см. отчёт, правило R1).
+
+## 11. Хранилища, API и testkit зависят от страновых пакетов
+
+`aifina-store-sqlite` и `aifina-store-pg` (слой 1) зависят от `aifina-pack-ru-bank` и `aifina-pack-ru-connector` (слой 8): 17 и 19 файлов `src`, в основном `adapters/ru_*`. `aifina-api` (26 файлов) и `aifina-client-bridge` (13 файлов) тоже напрямую подключают RU-пакеты. `aifina-testkit` держит `aifina-pack-ru-connector` в обычных зависимостях (`vat_scenario/fixtures.rs`), поэтому любой крейт с testkit тянет весь RU-пакет. Второй страновой пакет (`ae`, `kz`) по этой схеме потребует правок в хранилищах и API.
+
+Цель: хранилища и API не знают о странах. Пакет регистрирует свои таблицы, адаптеры и маршруты через SPI, а композицию делают `aifina-server` и `aifina-client-bridge` (уровень 8).
+
+Шаги:
+1. Ввести в `aifina-ports` реестр расширений пакета: адаптеры хранилища по `TenantTx`, обработчики команд, маршруты API.
+2. Перенести `aifina-store-*/src/adapters/ru_*` в `packs/ru/connector` (модули `store_sqlite` и `store_pg` за feature-флагами) и регистрировать их через реестр.
+3. Маршруты RU в `aifina-api` вынести в пакет, `aifina-api` монтирует зарегистрированные роутеры.
+4. В `aifina-testkit` закрыть RU-фикстуры feature-флагом `ru` или вынести в `packs/ru/connector` (dev).
+5. Делать по одному адаптеру за раз. Отметки `[PASS-2]` по `ru_regimes` и `ru_tks` в `TECH_DEBT.md` переносятся вместе с кодом.
+
+## 12. `aifina-store-pg` зависит от `aifina-store-sqlite`
+
+20 файлов `src` в `aifina-store-pg` используют `aifina_store_sqlite`: `adapters::metadata::{pre_enrich, query_metadata, studio_revision::authorize_write}` и `migration_cdc`. Облачный PG-сервер поэтому собирает SQLite3MC, keyring для пяти ОС и весь крейт локального хранилища. Логика метаданных не зависит от СУБД, но лежит в SQLite-крейте.
+
+Цель: общая логика хранилищ лежит в нейтральном месте, а `store-pg` зависит от SQLite только для миграции.
+
+Шаги:
+1. Вынести не зависящие от СУБД функции `adapters::metadata` в `aifina-studio` (если это правила метаданных) или в новый `aifina-store-core` без `rusqlite` и `sqlx`.
+2. Чтение SQLite при переносе в облако (`migration_cdc`) оставить в `aifina-store-pg` за feature `sqlite-migration`, включённым только в инструменте миграции.
+
+## 13. Модули `adapters` доменных крейтов фактически являются SPI
+
+`aifina_tax::adapters::{dispatch, storage, events}` и `aifina_ledger::adapters::{periods, month_close, settlement, journal, coa}` содержат трейты, которые реализуют `aifina-store-*`, `aifina-wasm-host` и `packs/ru/connector` (от 4 до 24 импортов на модуль). В гексагональной схеме это порты, а «адаптерами» называются реализации в хранилищах. Из-за имени непонятно, что является публичным контрактом домена, а что внутренностью.
+
+Предложение: переименовать эти модули в `spi` (или `ports`), оставив `pub use` по старым путям на одну фазу. Код не меняется. Делать одной механической правкой на крейт, когда в нём нет активной карточки.
+
+## 14. Тестовые файлы подключаются из чужих крейтов через `#[path]`, а пакет AE через `#[path]` берёт код RU
+
+Тестовые помощники подключаются через относительные пути в соседние крейты:
+- `aifina-wasm-host/tests/support/posting_guest.rs` в `aifina-store-sqlite` и `aifina-client-bridge`;
+- `aifina-migration/tests/common/extractor_archive.rs` в `aifina-client-bridge`;
+- `aifina-testkit/tests/support/tax_guards.rs` в `aifina-api` и `aifina-client-bridge`;
+- `aifina-store-pg/tests/support/metadata_database.rs` в восьми тестах `aifina-api`.
+
+Такие связи не видны в графе Cargo. Крейту-получателю приходится повторять чужие dev-зависимости (`wasm-encoder`, `wit-*`, `rust_xlsxwriter`), а правка помощника ломает чужую сборку. Похожая проблема есть в коде: `packs/ae/wasm/src/lib.rs` подключает `packs/ru/wasm/src/json.rs` и `math.rs`, то есть эталонный второй пакет собирается из исходников RU-пакета.
+
+Цель: общие помощники лежат в одном крейте, и связь видна в `Cargo.toml`.
+
+Шаги:
+1. Перенести эти четыре помощника в `aifina-testkit` за feature-флагами (`wasm-guest`, `pg`, `migration-archive`) и подключать как dev-зависимость.
+2. Вынести `json.rs` и `math.rs` в `packs/common/wasm` (`no_std`), от которого зависят оба пакета.
+
+## 15. Устаревшие Dart-заготовки противоречат архитектурному оверрайду
+
+14 `pubspec.yaml` из начального каркаса P1.1 (`apps/aifina-cli`, `aifina-server`, `aifina-launcher`, `aifina-dev-mcp`, `aifina-web-embed`, `control-plane`, `regcloud-publisher`, `configs/{construction,holding,marketplaces,payroll,trade}`, `packages/{aifina_copilots,aifina_mcp_catalog,aifina_seams}`) содержат по одному пустому `library;`. Они зависят от Dart-пакета `aifina_ports` (его больше нет) и от `../../../packages/erp-sdk` и `billium` за пределами репозитория. `00-ARCHITECTURE-OVERRIDE.md` прямо запрещает серверный Dart, `packages/aifina_ports` на Dart и `erp-sdk` как runtime-зависимость. Корневого Dart workspace нет, поэтому `resolution: workspace` в них не работает, а пути на `erp-sdk` и `billium` в этом репозитории не разрешаются.
+
+Предложение: удалить эти 14 заготовок. В `configs/payroll` удалить только `pubspec.yaml` и `lib/`, Rust-крейт оставить. Удаление каталогов — решение владельца, поэтому в ветке их нет.
+
+## 16. Дубли проводных DTO между `aifina-api` и `aifina-client-bridge`
+
+`MoneyDto`, `ProblemDetailsDto` и `IntentEvent` объявлены в обоих крейтах отдельно (`aifina-api/src/openapi.rs` и `aifina-api/src/ws/mod.rs`, `aifina-client-bridge/src/api.rs`). Формат `{ "minor": "...", "currency": "..." }` закреплён в `AGENTS.md` как единый для JSON, JCS и FRB. Две копии могут разойтись (в API `rename_all = "camelCase"`, в мосте атрибута нет, сейчас это совпадает только потому, что поля из одного слова).
+
+Предложение: держать проводные DTO в одном месте (`aifina-ports::wire` или `aifina-core::wire`), а `utoipa::ToSchema` и `#[frb]` навешивать в крейтах-потребителях через newtype или `cfg_attr` за feature-флагами `openapi` и `frb`. Добавить тест на одинаковый JCS обеих сериализаций.
