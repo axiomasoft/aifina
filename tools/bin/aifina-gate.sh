@@ -13,18 +13,36 @@
 set -euo pipefail
 
 MODE="${1:-fast}"
-CARD_MANIFEST="${2:-}"
+CARD_MANIFEST=""
+PROFILE=""
+usage="Usage: $0 <fast|full|--print-plan> [card_manifest] [--profile=m1-core]"
 case "$MODE" in
   fast|full|--print-plan) ;;
   -h|--help)
-    echo "Usage: $0 <fast|full|--print-plan> [card_manifest]"
+    echo "$usage"
     exit 0
     ;;
   *)
-    echo "Usage: $0 <fast|full|--print-plan> [card_manifest]" >&2
+    echo "$usage" >&2
     exit 2
     ;;
 esac
+
+if (( $# )); then shift; fi
+for arg in "$@"; do
+  case "$arg" in
+    --profile=m1-core)
+      if [[ -n "$PROFILE" || "$MODE" != fast ]]; then
+        echo "m1-core requires a single profile and fast mode" >&2
+        exit 2
+      fi
+      PROFILE=m1-core ;;
+    --*) echo "$usage" >&2; exit 2 ;;
+    *)
+      if [[ -n "$CARD_MANIFEST" ]]; then echo "$usage" >&2; exit 2; fi
+      CARD_MANIFEST="$arg" ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${AIFINA_REPO_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
@@ -95,6 +113,23 @@ if [[ "$MODE" == "--print-plan" ]]; then
 fi
 
 source "$SCRIPT_DIR/../build-cache-lock.sh"
+
+if [[ "$PROFILE" == m1-core ]]; then
+  if [[ "$task" != P8.7 ]] || ! ready P8.6; then
+    echo "m1-core requires P8.7 and accepted dependency P8.6" >&2
+    exit 2
+  fi
+  : "${CANDIDATE_SHA:?m1-core requires the sealed candidate SHA}"
+  : "${SLICE_BASE:?m1-core requires the slice base}"
+  if [[ -n "$CARD_MANIFEST" ]]; then
+    cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-write-set --card="$CARD_MANIFEST"
+  fi
+  "$SCRIPT_DIR/card-gate.sh" -p aifina-qualification --base "$SLICE_BASE" --max-added-loc 1200 --max-file-loc 480
+  cargo run --manifest-path "$MANIFEST" -p aifina-ctx -- verify-freshness
+  cargo run --manifest-path "$MANIFEST" -p aifina-qualification -- m1-qualify \
+    --candidate-sha "$CANDIDATE_SHA" --emit-evidence build/m1-qualification/evidence-report.jcs.json
+  exit 0
+fi
 
 echo "[1/6] Canary Gate (EXIT 11), Country-Token Ban, Reuse First (>250 LOC) & Thin UI Guards..."
 cargo run --manifest-path "$MANIFEST" -p aifina-ci -- canary-gate --expect=17
