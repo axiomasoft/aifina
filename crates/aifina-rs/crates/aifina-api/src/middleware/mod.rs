@@ -143,6 +143,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && path != "/mcp/v1"
+        && path != "/api/v1/assistant/report"
         && path != "/api/v1/personas/ws-ticket"
         && path != "/api/v1/reports/fls-ledger"
         && path != "/api/v1/analytics/grid-window"

@@ -30,6 +30,7 @@ pub mod agent_tables;
 pub mod analytics_tables;
 pub mod archive_tables;
 pub mod asset_tables;
+mod assistant_metering_tables;
 pub mod bank_statement_tables;
 pub mod bank_tables;
 mod coa_dimensions_tables;

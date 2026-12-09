@@ -256,3 +256,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P8.4b, `crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/reports/copilot.rs`. Compare proposed OSV postings to a complete prospective Stage 0–11 DAG run, including superseded closes and FX revaluation. PASS-1 previews use supplied postings or show the effect of sealed close entries for the selected period.
 - [PASS-2] P8.4b, `crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/month_close/copilot.rs`. Exercise concurrent schedule replacement, signed pack rollover and old-release replay across both stores. The PASS-1 snapshot combines live precheck facts with period controls supplied through `ledger.month_close.inputs.set`.
 - [PASS-2] P8.5b, `crates/aifina-rs/crates/aifina-schema-gen/src/legal_tables.rs`. Exercise populated upgrades, live PG19 application-role privileges and concurrent signed imports on both stores. Race registry refreshes and restart after custody sealing, before the receipt commits.
+
+### Assistant metering deployment qualification (PASS-2)
+
+Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with concurrent sweepers and populated upgrades. Qualify the signed air-gap release targets on supported hardware with the packaged inference service and its real models. The FAST_CORE gate uses the SQLite command bus, receipt fixtures, a local Unix peer and a locked 4 KiB shard.

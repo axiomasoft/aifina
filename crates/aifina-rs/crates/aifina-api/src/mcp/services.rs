@@ -11,6 +11,10 @@ use http_body_util::BodyExt;
 pub struct McpServices<'a> {
     /// Role assignments, live PDP and session PII scrubber.
     pub authz: &'a AuthzRuntime,
+    /// Secret provider for durable session dictionaries.
+    pub session_keys: std::sync::Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
+    /// Configured inference transport.
+    pub assistant: Option<&'a crate::copilots::assistant_provider::AssistantHost>,
     /// Authorized domain queries.
     pub semantic_query: &'a dyn SemanticQuery,
     /// Receipt-bearing command bus.
@@ -115,12 +119,7 @@ pub(crate) async fn dispatch_versioned(
     }
 
     super::dispatch(
-        &McpServices {
-            authz: &state.authz,
-            semantic_query: state.semantic_query.as_ref(),
-            command_bus: state.command_bus.as_ref(),
-            custody: state.custody.as_ref(),
-        },
+        &McpServices::from_state(state),
         ctx,
         req,
         now_secs,
@@ -129,4 +128,52 @@ pub(crate) async fn dispatch_versioned(
         key,
     )
     .await
+}
+
+impl<'a> McpServices<'a> {
+    pub(crate) fn from_state(state: &'a ApiState) -> Self {
+        Self {
+            authz: &state.authz,
+            assistant: state.assistant.as_deref(),
+            session_keys: state.pii_vault.keyring(),
+            semantic_query: state.semantic_query.as_ref(),
+            command_bus: state.command_bus.as_ref(),
+            custody: state.custody.as_ref(),
+        }
+    }
+}
+
+/// Invoke an authorized report tool through the direct report API.
+#[utoipa::path(post,path="/api/v1/assistant/report",tag="assistant",params(("Idempotency-Key"=String,Header,description="Stable invocation key")),request_body(content=Object,description="Report tool name, arguments and optional _meta.assistant provider"),responses((status=200,description="Committed report result"),(status=403,description="Denied report or provider"),(status=402,description="Credit limit exhausted"),(status=409,description="Invocation fingerprint conflict")))]
+pub(crate) async fn direct_report(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<ApiState>>,
+    axum::Extension(pctx): axum::Extension<crate::middleware::PipelineRequestContext>,
+    headers: axum::http::HeaderMap,
+) -> Response<Body> {
+    let raw = headers.get("idempotency-key").and_then(|v| v.to_str().ok());
+    let key = match crate::idempotency::validate_idempotency_key(raw) {
+        Ok(key) => key,
+        Err(p) => return crate::wire::jcs_problem_response(&p),
+    };
+    use super::tool_execution::{CHECKS, EXPORT, PREVIEW, WHATIF};
+    if !matches!(
+        pctx.parsed_body["name"].as_str(),
+        Some(CHECKS | EXPORT | WHATIF | PREVIEW)
+    ) {
+        return crate::wire::jcs_problem_response(
+            &ProblemDetails::from_code("aifina.auth.permission_denied", "Unknown assistant report")
+                .with_status(403),
+        );
+    }
+    let req = McpJsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "tools/call".into(),
+        id: Some(serde_json::json!(key)),
+        params: pctx.parsed_body,
+    };
+    let ctx = &pctx.tenant_ctx;
+    let now = crate::middleware::current_epoch_secs(&state);
+    let response = dispatch_versioned(&state, ctx, req, now, false, false, Some(key));
+    aifina_store_pg::with_pg_custody_context(ctx.clone(), pctx.held_shared_pod_permit, response)
+        .await
 }

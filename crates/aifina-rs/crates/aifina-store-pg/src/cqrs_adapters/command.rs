@@ -43,6 +43,9 @@ impl CommandBus for PgCommandBus {
                     false,
                 )?;
             }
+            if cmd.command_key == aifina_store_sqlite::adapters::assistant_metering::WRITE {
+                aifina_store_sqlite::adapters::assistant_metering::authorize()?;
+            }
             if cmd.command_key == agent_events::RECORD {
                 agent_events::Evidence::current(|_| ())?;
             }

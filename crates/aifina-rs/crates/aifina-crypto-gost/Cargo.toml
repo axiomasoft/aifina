@@ -15,6 +15,9 @@ pkcs11-hardware = ["dep:cryptoki"]
 cryptopro-libcades = []
 
 [dependencies]
+chacha20poly1305.workspace = true
+hkdf.workspace = true
+memmap2 = "0.9"
 tempfile = "3"
 base64.workspace = true
 ed25519-dalek.workspace = true

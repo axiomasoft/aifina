@@ -1,0 +1,47 @@
+{
+  "signed": {
+    "_type": "targets",
+    "spec_version": "1.0.31",
+    "version": 1,
+    "expires": "${EXPIRES}",
+    "targets": {
+      "profiles/hardware-profiles-qwen3-loqum-docling.yaml": {
+        "hashes": {
+          "sha256": "e2d3beac46613614c09953b61afddd21abad93385f9efefebed5ff23ac2b77f1"
+        },
+        "length": 287
+      },
+      "systemd/aifina-airgap-ai.service": {
+        "hashes": {
+          "sha256": "a6f1fecc02ba528e4c9232d41c4fb533ef8bd3f745bdcc9fb652bc830a205791"
+        },
+        "length": 592
+      },
+      "bin/aifina-local-inference": {
+        "hashes": {
+          "sha256": "${AIFINA_LOCAL_INFERENCE_SHA256}"
+        },
+        "length": "${AIFINA_LOCAL_INFERENCE_LENGTH}"
+      },
+      "models/qwen3.gguf": {
+        "hashes": {
+          "sha256": "${QWEN3_SHA256}"
+        },
+        "length": "${QWEN3_LENGTH}"
+      },
+      "models/loqum.bin": {
+        "hashes": {
+          "sha256": "${LOQUM_SHA256}"
+        },
+        "length": "${LOQUM_LENGTH}"
+      },
+      "models/docling.bin": {
+        "hashes": {
+          "sha256": "${DOCLING_SHA256}"
+        },
+        "length": "${DOCLING_LENGTH}"
+      }
+    }
+  },
+  "signatures": []
+}

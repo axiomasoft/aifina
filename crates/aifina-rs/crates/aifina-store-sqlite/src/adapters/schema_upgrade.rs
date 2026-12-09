@@ -42,6 +42,18 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
             nonnegative,
             "is_tainted IN (0,1)",
         ),
+        (
+            "agt_run",
+            "reserved_microcredits",
+            nonnegative,
+            "reserved_microcredits>=0",
+        ),
+        (
+            "agt_run",
+            "captured_microcredits",
+            nonnegative,
+            "captured_microcredits>=0",
+        ),
         (grants, "cap_minor", nonnegative, "cap_minor>=0"),
         (grants, "used_minor", nonnegative, "used_minor>=0"),
         (
@@ -81,4 +93,22 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
     }
     conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)
         .map_err(|e| backend(e.to_string()))
+}
+
+#[test]
+fn assistant_metering_sqlite_install_and_foreign_session() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut db = Connection::open_in_memory()?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    let tx = db.transaction()?;
+    migration_ingest(&tx)?;
+    let strict: bool = tx.query_row(
+        "SELECT strict FROM pragma_table_list WHERE name='cllm_metering_records'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(strict);
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS core_organization(id TEXT PRIMARY KEY) STRICT; INSERT INTO core_organization(id) VALUES('org_00000000000000000000000001'),('org_00000000000000000000000002'); INSERT INTO agt_session(org_id,id,actor_id,created_at_ms) VALUES('org_00000000000000000000000001','ses_00000000000000000000000003','act_00000000000000000000000004',1)")?;
+    assert!(tx.execute("INSERT INTO agt_taint_envelope(org_id,id,session_id,pii_surrogate_vault_cipher) VALUES('org_00000000000000000000000002','vlt_00000000000000000000000005','ses_00000000000000000000000003',zeroblob(40))",[]).is_err());
+    Ok(())
 }

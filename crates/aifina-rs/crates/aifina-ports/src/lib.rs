@@ -24,6 +24,7 @@
 use core::future::Future;
 use core::pin::Pin;
 
+pub mod assistant_metering;
 pub mod bank;
 pub mod cqrs;
 pub mod crypto;

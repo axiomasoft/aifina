@@ -64,18 +64,33 @@ impl EgressPort for ReceiptJournal {
             }
             let body: Value = serde_json::from_slice(r.body_bytes.as_deref().unwrap_or_default())
                 .map_err(|_| unavailable("invalid submission"))?;
-            let event = body["efs1Id"]
-                .as_str()
-                .ok_or_else(|| unavailable("missing event ID"))?;
-            let key = format!("{}/{event}", r.org_id);
+            let (key, ack) = if r.connector_key == "assistant" {
+                assert_eq!(body["action"], "inference");
+                assert_eq!(body["prompt"].as_object().map(|m| m.len()), Some(3));
+                let key = body["operationKey"]
+                    .as_str()
+                    .ok_or_else(|| unavailable("missing operation key"))?;
+                (
+                    key.to_owned(),
+                    response(
+                        json!({"operationKey":key,"providerId":"receipt-1","text":"contact person@example.com","usage":[1,1,1,1001,21]}),
+                    )?,
+                )
+            } else {
+                let event = body["efs1Id"]
+                    .as_str()
+                    .ok_or_else(|| unavailable("missing event ID"))?;
+                (
+                    format!("{}/{event}", r.org_id),
+                    response(json!({"delivered":true,"deliveryReceiptId":format!("SFR-{event}")}))?,
+                )
+            };
             assert_eq!(r.headers.get("Idempotency-Key"), Some(&key));
-            let ack =
-                response(json!({"delivered":true,"deliveryReceiptId":format!("SFR-{event}")}))?;
             let prev = self
                 .deliveries
                 .lock()
                 .map_err(|_| unavailable("fixture lock"))?
-                .insert(key, ack);
+                .insert(format!("{}:{key}", r.org_id), ack);
             assert!(prev.is_none(), "repeated external submission");
             Err(unavailable(
                 "provider accepted submission but acknowledgement was lost",
@@ -89,12 +104,11 @@ impl EgressPort for ReceiptJournal {
         key: &'a str,
     ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
         Box::pin(async move {
-            assert!(key.starts_with(&format!("{org}/")));
             Ok(self
                 .deliveries
                 .lock()
                 .map_err(|_| unavailable("fixture lock"))?
-                .get(key)
+                .get(&format!("{org}:{key}"))
                 .cloned())
         })
     }

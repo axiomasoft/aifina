@@ -66,12 +66,16 @@ impl AssistantTariff {
 
     /// Rounds each started unit up independently before applying its tariff.
     pub fn charge(self, usage: AssistantUsage) -> Result<i64, ProblemDetails> {
+        Self::charge_buckets(self.rates(), usage.buckets())
+    }
+
+    /// Charge the five ordered provider buckets using the same rounding as the domain window.
+    pub fn charge_buckets(rates: [i64; 5], usage: [i64; 5]) -> Result<i64, ProblemDetails> {
         let mut total = 0_i128;
         for ((amount, unit), rate) in usage
-            .buckets()
             .into_iter()
             .zip([1000, 1000, 1000, 1000, 20])
-            .zip(self.rates())
+            .zip(rates)
         {
             if amount < 0 || rate < 0 {
                 return Err(invalid("Assistant usage and tariff must be nonnegative"));

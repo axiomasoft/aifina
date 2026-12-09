@@ -41,6 +41,17 @@ impl SqliteEntitlementStore {
         payload: &Value,
         now_secs: i64,
     ) -> Result<Option<i64>, SqliteLicenseReject> {
+        self.command_entitlement(conn, org_id, command_key, payload, now_secs)
+            .map(|admission| admission.map(|(seq, _)| seq))
+    }
+    pub(super) fn command_entitlement(
+        &self,
+        conn: &Connection,
+        org_id: &str,
+        command_key: &str,
+        payload: &Value,
+        now_secs: i64,
+    ) -> Result<Option<(i64, i64)>, SqliteLicenseReject> {
         let op = classify_command_operation(command_key);
         if matches!(
             op,
@@ -112,9 +123,24 @@ impl SqliteEntitlementStore {
             )
             .map_err(|e| SqliteLicenseReject::Problem(sqlite_err(e)))?;
         }
-        Ok(Some(loaded.envelope_seq))
+        Ok(Some((
+            loaded.envelope_seq,
+            eval.verdict.plane_c.monthly_ai_credits_minor,
+        )))
     }
 
+    pub(crate) fn verify_local_pack(
+        &self,
+        license: &crate::adapters::assistant_local::LocalLicense,
+        now: i64,
+    ) -> Result<(), ProblemDetails> {
+        license.verify(
+            &self.config.verifying_keys,
+            self.config.local_instance_id.as_deref(),
+            self.config.local_hw_traits.as_ref(),
+            now,
+        )
+    }
     fn load_scope_on_conn(
         conn: &Connection,
         org_id: &str,
@@ -252,8 +278,11 @@ impl SqliteEntitlementStore {
             }
         };
         let p = &verified.envelope.payload;
-        let _seq = loaded.envelope_seq;
-        let _acc = &loaded.account_id;
+        if p.account_id != loaded.account_id || p.envelope_seq != loaded.envelope_seq {
+            return Err(SqliteLicenseReject::Problem(
+                super::super::adapters::hitl::denied(),
+            ));
+        }
         EntitlementStateMachine::evaluate_state(&EntitlementEvaluationInput {
             payload: p,
             now_secs,

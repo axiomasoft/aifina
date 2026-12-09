@@ -128,6 +128,7 @@ type AuthorityDrDepsTuple = (
 pub struct ApiState {
     pub(crate) ukep: Option<Arc<aifina_pack_ru_connector::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
+    pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,
     pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
     /// Runtime configuration (`enable_migrations = false`).
     pub config: ApiConfig,
@@ -231,6 +232,10 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .route("/readyz", get(handle_readyz))
         .route("/api/v1/openapi.json", get(handle_openapi_json))
         .route("/mcp/v1", any(handle_mcp_v1))
+        .route(
+            "/api/v1/assistant/report",
+            post(crate::mcp::services::direct_report),
+        )
         .route("/api/v1/personas/ws-ticket", post(handle_issue_ws_ticket))
         .route("/ws/v1/intents", get(handle_ws_intents))
         .route("/api/v1/org/current", get(handle_org_current))
