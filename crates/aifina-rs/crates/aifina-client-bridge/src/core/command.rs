@@ -15,17 +15,6 @@ impl CommandBus for SqliteLocalCommandBus {
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
             super::intake::authorize_command(ctx, &cmd.command_key)?;
-            if let Some(ability) =
-                aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
-                    .or_else(|| {
-                        aifina_store_sqlite::adapters::ru_vat::command_ability(&cmd.command_key)
-                    })
-                    .or_else(|| {
-                        aifina_store_sqlite::adapters::ru_regimes::command_ability(&cmd.command_key)
-                    })
-            {
-                aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
-            }
             // 1. Authority write-admission gate BEFORE opening any write transaction (`ADR-015`).
             {
                 let anchor = self.authority.read().unwrap_or_else(|e| e.into_inner());
@@ -138,6 +127,7 @@ impl CommandBus for SqliteLocalCommandBus {
                 .await?;
             let dispatch_payload = prepared_payload.as_ref().unwrap_or(user_payload);
 
+            let hitl_lease = super::intake::claim_confirmation(self, ctx, &cmd).await?;
             // 4. Execute inside a serialized `BEGIN IMMEDIATE` SQLite transaction.
             let tx = self.host.begin_immediate_write().await.map_err(|e| {
                 ProblemDetails::from_code("aifina.runtime.shutting_down", e.to_string())
@@ -165,14 +155,19 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let (new_effect_seq, doc_numbers) = {
                 let conn = tx.conn().map_err(write_problem)?;
-                if let Some(result) = self.write_intake(
-                    &tx,
-                    ctx,
-                    &cmd.command_key,
-                    &payload_jcs,
-                    migration.as_ref(),
-                    now_ms,
-                )? {
+                if let Some(result) =
+                    self.write_intake(&tx, ctx, &cmd, &payload_jcs, migration.as_ref(), now_ms)?
+                {
+                    if let Some(token) = &hitl_lease {
+                        aifina_store_sqlite::adapters::hitl::lease::finish(
+                            conn,
+                            ctx,
+                            &cmd.idempotency_key,
+                            token,
+                            &result,
+                            jiff::Timestamp::now().as_millisecond(),
+                        )?;
+                    }
                     aggregate_id = super::bfo::aggregate_id(&result)?;
                     tax_result = Some(result);
                 } else if revision {

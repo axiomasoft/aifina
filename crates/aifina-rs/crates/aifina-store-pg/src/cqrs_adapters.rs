@@ -4,6 +4,8 @@
 
 mod authority;
 mod command;
+#[path = "adapters/hitl.rs"]
+mod hitl;
 mod mutation;
 mod query;
 mod special_commands;

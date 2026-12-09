@@ -133,6 +133,13 @@ pub(crate) fn strip_bearer_scheme(header_value: &str) -> Option<&str> {
 
 pub(crate) fn is_public_route(path: &str) -> bool {
     path == "/healthz"
+        || matches!(
+            path,
+            "/llms.txt"
+                | "/llms-full.txt"
+                | "/skills/aifina-sdk/SKILL.md"
+                | "/.well-known/api-catalog"
+        )
         || path == "/readyz"
         || path == "/ws/v1/intents"
         || path == "/api/v1/openapi.json"

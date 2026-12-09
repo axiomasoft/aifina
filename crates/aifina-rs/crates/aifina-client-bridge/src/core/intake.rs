@@ -68,11 +68,24 @@ impl SqliteLocalCommandBus {
         &self,
         tx: &aifina_store_sqlite::standalone_db_opener::LocalImmediateTx,
         ctx: &TenantCtx,
-        key: &str,
+        cmd: &aifina_ports::CommandEnvelope,
         raw: &str,
         data: Option<&Prepared>,
         now: i64,
     ) -> Result<Option<String>, ProblemDetails> {
+        let key = cmd.command_key.as_str();
+        use aifina_store_sqlite::adapters::hitl;
+        if key == hitl::COMMAND {
+            let action = hitl::Action::current()?;
+            hitl::sqlite(
+                tx.conn().map_err(super::write_problem)?,
+                ctx,
+                &action,
+                &cmd.idempotency_key,
+                jiff::Timestamp::now().as_millisecond(),
+            )?;
+            return action.receipt().map(Some);
+        }
         if key == aifina_store_sqlite::adapters::agent_events::RECORD {
             return aifina_store_sqlite::adapters::agent_events::append(tx, ctx, now).map(Some);
         }
@@ -103,6 +116,12 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    if let Some(ability) = aifina_store_sqlite::adapters::tax::command_ability(key)
+        .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(key))
+        .or_else(|| aifina_store_sqlite::adapters::ru_regimes::command_ability(key))
+    {
+        aifina_store_sqlite::adapters::tax::authorize(ctx, Some(ability), true)?;
+    }
     use aifina_store_sqlite::adapters::agent_events;
     if key == agent_events::RECORD {
         agent_events::Evidence::current(|_| ())?;
@@ -111,4 +130,29 @@ pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), Proble
         aifina_migration::opening::admit(ctx, key, true)?;
     }
     aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, key)
+}
+
+pub(super) async fn claim_confirmation(
+    bus: &SqliteLocalCommandBus,
+    ctx: &TenantCtx,
+    cmd: &aifina_ports::CommandEnvelope,
+) -> Result<Option<String>, ProblemDetails> {
+    use aifina_store_sqlite::adapters::hitl;
+    if cmd.command_key != hitl::COMMAND {
+        return Ok(None);
+    }
+    hitl::Action::current()?;
+    let tx = bus
+        .host
+        .begin_immediate_write()
+        .await
+        .map_err(super::write_problem)?;
+    let lease = hitl::lease::claim(
+        tx.conn().map_err(super::write_problem)?,
+        ctx,
+        cmd,
+        jiff::Timestamp::now().as_millisecond(),
+    )?;
+    tx.commit().map_err(super::write_problem)?;
+    Ok(Some(lease))
 }

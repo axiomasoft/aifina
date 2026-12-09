@@ -22,4 +22,6 @@ mod temporal;
 
 /// Report plans evaluated on routed tenant transactions.
 pub mod reports;
+/// Developer SDK verification and inspection.
+pub mod sdk;
 pub(crate) mod ukep_mchd;

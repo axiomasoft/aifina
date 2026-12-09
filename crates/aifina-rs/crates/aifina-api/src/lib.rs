@@ -11,6 +11,7 @@ pub mod authz_control_cmds;
 pub mod authz_cqrs;
 pub mod authz_queries;
 pub mod authz_runtime;
+mod ax_discovery;
 pub mod cas_sync_routes;
 pub mod idempotency;
 pub mod mcp;

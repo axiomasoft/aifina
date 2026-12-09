@@ -1,0 +1,10 @@
+//! Developer SDK binary.
+#![forbid(unsafe_code)]
+#[tokio::main]
+async fn main() {
+    if let Err(e) = aifina_cli::run(std::env::args().skip(1).collect()).await {
+        let problem = aifina_core::canonicalize_jcs_string(&e).unwrap_or_else(|_| e.to_string());
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
+}

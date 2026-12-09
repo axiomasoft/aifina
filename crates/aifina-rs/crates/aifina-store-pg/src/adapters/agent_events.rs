@@ -86,7 +86,7 @@ pub(crate) async fn append(
 }
 
 #[test]
-fn mcp_agent_schema_matches_installed_pg_and_snapshot_order() {
+fn hitl_agent_schema_matches_installed_pg_and_snapshot_order() {
     let tables = aifina_schema_gen::agent_tables::tables();
     let names: Vec<_> = tables.iter().map(|t| t.name).collect();
     assert!(

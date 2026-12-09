@@ -1,0 +1,287 @@
+{
+  "engagementEpoch": 1,
+  "grantId": "grt_01J00000000000000000000020",
+  "gross": {
+    "currency": "USD",
+    "minor": "43"
+  },
+  "orgId": "org_01J00000000000000000000001",
+  "placementEpoch": 1,
+  "postings": {
+    "26": {
+      "docSignedOn": "2026-03-15",
+      "documentId": "doc_01J00000000000000000000023",
+      "economicDate": "2026-03-15",
+      "entries": [
+        {
+          "bookCode": "RSBU",
+          "lines": [
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000051",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "debit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            },
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000062",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "credit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            }
+          ],
+          "pairs": [
+            {
+              "baseAmount": {
+                "currency": "USD",
+                "minor": "43"
+              },
+              "creditLineNo": 2,
+              "debitLineNo": 1,
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              }
+            }
+          ]
+        },
+        {
+          "bookCode": "MGMT",
+          "lines": [
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000051",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "debit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            },
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000062",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "credit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            }
+          ],
+          "pairs": [
+            {
+              "baseAmount": {
+                "currency": "USD",
+                "minor": "43"
+              },
+              "creditLineNo": 2,
+              "debitLineNo": 1,
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              }
+            }
+          ]
+        }
+      ],
+      "functionalCurrency": "USD",
+      "occurredOn": "2026-03-15",
+      "reconBridgeCode": "IDENTICAL"
+    },
+    "44.01": {
+      "docSignedOn": "2026-03-15",
+      "documentId": "doc_01J00000000000000000000023",
+      "economicDate": "2026-03-15",
+      "entries": [
+        {
+          "bookCode": "RSBU",
+          "lines": [
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000044",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "debit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            },
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000062",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "credit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            }
+          ],
+          "pairs": [
+            {
+              "baseAmount": {
+                "currency": "USD",
+                "minor": "43"
+              },
+              "creditLineNo": 2,
+              "debitLineNo": 1,
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              }
+            }
+          ]
+        },
+        {
+          "bookCode": "MGMT",
+          "lines": [
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000044",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "debit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            },
+            {
+              "leg": {
+                "accountVersionId": "acv_01J00000000000000000000062",
+                "amount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "baseAmount": {
+                  "currency": "USD",
+                  "minor": "43"
+                },
+                "extraDims": {},
+                "hotSlots": {},
+                "side": "credit"
+              },
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              },
+              "qtyMicro": "0"
+            }
+          ],
+          "pairs": [
+            {
+              "baseAmount": {
+                "currency": "USD",
+                "minor": "43"
+              },
+              "creditLineNo": 2,
+              "debitLineNo": 1,
+              "nuAmount": {
+                "currency": "USD",
+                "minor": "0"
+              }
+            }
+          ]
+        }
+      ],
+      "functionalCurrency": "USD",
+      "occurredOn": "2026-03-15",
+      "reconBridgeCode": "IDENTICAL"
+    }
+  },
+  "rate": {
+    "den": 1,
+    "num": 0
+  },
+  "rateCode": "VAT_0",
+  "revision": 1,
+  "rounding": "HALF_EVEN",
+  "vat": {
+    "currency": "USD",
+    "minor": "0"
+  }
+}

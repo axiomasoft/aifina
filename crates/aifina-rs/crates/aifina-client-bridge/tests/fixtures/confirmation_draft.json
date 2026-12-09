@@ -1,0 +1,47 @@
+[
+  [
+    "register.period.open",
+    {
+      "date": "2026-03-01"
+    }
+  ],
+  [
+    "doc.draft.create",
+    {
+      "docId": "doc_01J00000000000000000000023",
+      "directionId": "dir_01J00000000000000000000011",
+      "currency": "USD",
+      "docType": "REGISTER_AND_JOURNAL",
+      "economicDate": "2026-03-15"
+    }
+  ],
+  [
+    "doc.draft.patch_lines",
+    {
+      "docId": "doc_01J00000000000000000000023",
+      "expectedDraftRevision": 0,
+      "updatedLines": [],
+      "removedLineIds": [],
+      "addedLines": [
+        {
+          "id": "lin_01J00000000000000000000012",
+          "lineNo": 1,
+          "quantity": "10000000",
+          "amount": {
+            "minor": "43",
+            "currency": "USD"
+          },
+          "tax": {
+            "minor": "0",
+            "currency": "USD"
+          },
+          "resource": {
+            "scopeKind": "STOCK_SKU",
+            "warehouseId": "whs_01J00000000000000000000011",
+            "itemVariantId": "sku_01J00000000000000000000011"
+          }
+        }
+      ]
+    }
+  ]
+]

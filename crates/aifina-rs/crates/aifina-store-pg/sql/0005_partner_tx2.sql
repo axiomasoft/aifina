@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS public.agt_autonomy_grants (
     created_at              TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.agt_autonomy_grants
+    ADD COLUMN IF NOT EXISTS cap_minor BIGINT NOT NULL DEFAULT 0 CHECK (cap_minor >= 0),
+    ADD COLUMN IF NOT EXISTS used_minor BIGINT NOT NULL DEFAULT 0 CHECK (used_minor >= 0),
+    ADD COLUMN IF NOT EXISTS currency TEXT;
 CREATE INDEX IF NOT EXISTS agt_autonomy_grants_eng_idx
     ON public.agt_autonomy_grants (tenant_id, org_id, issuer_engagement_id, status);
 

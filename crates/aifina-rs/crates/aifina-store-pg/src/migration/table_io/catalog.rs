@@ -29,6 +29,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "cmd_receipt",
     "agt_session",
     "agt_run",
+    "agt_confirmation_tokens",
     "agt_events",
     // Parties, Contracts, Docs, Ext, Import
     "party_party",

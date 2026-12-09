@@ -98,6 +98,7 @@ impl PlacementRouter {
                 status_code,
                 result_jcs.to_owned(),
                 outbox_event.clone(),
+                ctx.clone(),
             )
             .await
             {

@@ -13,6 +13,7 @@
 pub mod catalog;
 pub mod claim_check;
 pub mod disclosure;
+mod hitl;
 pub mod legacy_2025_11_25_shim;
 pub mod pagination;
 mod services;
@@ -288,6 +289,18 @@ async fn dispatch(
 
             if let Err(e) = tool_execution::verify_claims(state, ctx, &args).await {
                 return crate::wire::jcs_problem_response(&e);
+            }
+            if tool_name == aifina_store_sqlite::adapters::hitl::TOOL
+                && let Some(tool) = definition
+            {
+                return match hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await {
+                    Ok(v) => jcs_json_response(
+                        StatusCode::OK,
+                        &json!({"jsonrpc":"2.0","id":id,"result":v}),
+                        &[],
+                    ),
+                    Err(e) => crate::wire::jcs_problem_response(&e),
+                };
             }
             if matches!(tool_name, tool_execution::PREVIEW | tool_execution::EXPORT) {
                 return match tool_execution::report(

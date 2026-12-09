@@ -5,38 +5,52 @@ use aifina_api::{
     authz_queries::AuthzSemanticQuery, authz_runtime::AuthzRuntime, mcp::McpServices,
 };
 use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, ProblemDetails, SessionId, TenantCtx};
 use std::sync::Arc;
 
 /// One PDP and scrubber per unlocked host, shared by its in-process requests.
 pub(super) struct EmbeddedLoopbackMcpHost {
     authz: AuthzRuntime,
     query: AuthzSemanticQuery,
+    agent: Option<ActorId>,
+    session: SessionId,
 }
 
 impl EmbeddedLoopbackMcpHost {
     fn new(engine: &LocalCoreEngine, ctx: &TenantCtx) -> Result<Self, ProblemDetails> {
         let authz = AuthzRuntime::default();
-        authz.grant_role(
-            UserRoleAssignment {
-                id: ctx.session_id.to_string(),
+        use aifina_store_sqlite::adapters::hitl::invalid;
+        let agent = std::env::var("AIFINA_HITL_AGENT_ACTOR_ID")
+            .ok()
+            .map(|s| ActorId::parse(&s).map_err(invalid))
+            .transpose()?;
+        let session = SessionId::generate();
+        let owners = std::iter::once((&ctx.actor_id, &ctx.session_id));
+        for (actor, session) in owners.chain(agent.as_ref().map(|id| (id, &session))) {
+            let role = UserRoleAssignment {
+                id: session.to_string(),
                 org_id: ctx.org_id.clone(),
-                user_id: ctx.actor_id.to_string(),
+                user_id: actor.to_string(),
                 role_id: PersonaId::ChiefAccountant.builtin_role_key().into(),
                 valid_from_secs: 0,
                 valid_to_secs: None,
                 granted_by: ctx.actor_id.to_string(),
                 grant_reason: "Unlocked standalone accounting workbench".into(),
-            },
-            SodGovernanceMode::SoloFasttrack,
-        )?;
+            };
+            authz.grant_role(role, SodGovernanceMode::SoloFasttrack)?;
+        }
         let query = AuthzSemanticQuery::new(
             Arc::new(NativeSemanticQuery(engine.host.clone())),
             authz.clone(),
             None,
             Arc::new(|| jiff::Timestamp::now().as_second()),
         );
-        Ok(Self { authz, query })
+        Ok(Self {
+            authz,
+            query,
+            agent,
+            session,
+        })
     }
 }
 impl LocalCoreEngine {
@@ -60,15 +74,68 @@ impl LocalCoreEngine {
             .get_or_init(|| EmbeddedLoopbackMcpHost::new(self, &ctx))
             .as_ref()
             .map_err(|e| problem_from_core(e.clone()))?;
+        host.invoke(self, ctx, raw).await.map_err(problem_from_core)
+    }
+}
+impl EmbeddedLoopbackMcpHost {
+    fn services<'a>(&'a self, engine: &'a LocalCoreEngine) -> McpServices<'a> {
         McpServices {
-            authz: &host.authz,
-            semantic_query: &host.query,
-            command_bus: self.command_bus.as_ref(),
-            custody: self.cas.as_ref(),
+            authz: &self.authz,
+            semantic_query: &self.query,
+            command_bus: engine.command_bus.as_ref(),
+            custody: engine.cas.as_ref(),
         }
-        .loopback(&ctx, raw, jiff::Timestamp::now().as_second())
-        .await
-        .map_err(problem_from_core)
+    }
+    async fn invoke(
+        &self,
+        engine: &LocalCoreEngine,
+        mut ctx: TenantCtx,
+        raw: &str,
+    ) -> Result<String, ProblemDetails> {
+        use aifina_store_sqlite::adapters::hitl::{TOOL, denied, invalid};
+        let mut rpc: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
+        let mut encoded = None;
+        let mut token = None;
+        if rpc["method"] == "tools/call" && rpc["params"]["name"] == TOOL {
+            aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+            if rpc["params"]["_meta"]["confirmation"]["action"].is_string() {
+                ctx.actor_kind = ActorKind::Human;
+                if let Some(envelope) = rpc.as_object_mut().and_then(|v| v.remove("nativeApproval"))
+                {
+                    let env: crate::api::CommandEnvelopeDto =
+                        serde_json::from_value(envelope).map_err(invalid)?;
+                    let body: serde_json::Value =
+                        serde_json::from_str(&env.payload_jcs).map_err(invalid)?;
+                    let challenge = body["challenge"].as_str().ok_or_else(denied)?;
+                    let (proof, ev) = super::tks_approval::verify_factor(
+                        &ctx,
+                        &env,
+                        &body,
+                        challenge,
+                        "AIFINA_HITL_HUMAN_KEYS",
+                    )?;
+                    rpc["params"]["_meta"]["confirmation"]["proofToken"] =
+                        serde_json::json!(proof.proof_token);
+                    self.authz.register_verified_mfa(&proof.proof_token, ev);
+                    token = Some(proof.proof_token);
+                    encoded = Some(aifina_core::canonicalize_jcs_string(&rpc).map_err(invalid)?);
+                } else if rpc["params"]["_meta"]["confirmation"]["proofToken"].is_string() {
+                    return Err(denied());
+                }
+            } else {
+                ctx.actor_id = self.agent.clone().ok_or_else(denied)?;
+                ctx.session_id = self.session.clone();
+            }
+        }
+        let now = jiff::Timestamp::now().as_second();
+        let reply = self
+            .services(engine)
+            .loopback(&ctx, encoded.as_deref().unwrap_or(raw), now)
+            .await;
+        if let Some(k) = token {
+            self.authz.with_lock(|s| Ok(s.trusted_mfa.remove(&k)))?;
+        }
+        reply
     }
 }
 
@@ -140,3 +207,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "confirmation_smoke.rs"]
+mod confirmation_smoke;

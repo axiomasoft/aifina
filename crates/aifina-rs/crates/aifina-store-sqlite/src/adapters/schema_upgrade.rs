@@ -24,14 +24,57 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
     if conn.is_autocommit() {
         return Err(backend("migration schema requires a transaction".into()));
     }
+    crate::apply_sqlite_p27_partner_tx2_migrations(conn).map_err(|e| backend(e.to_string()))?;
+    let has = |table: &str, col: &str| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, col],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|e| backend(e.to_string()))
+    };
+    let grants = "agt_autonomy_grants";
+    let nonnegative = "INTEGER NOT NULL DEFAULT 0";
+    for (table, col, ty, check) in [
+        (
+            "agt_session",
+            "is_tainted",
+            nonnegative,
+            "is_tainted IN (0,1)",
+        ),
+        (grants, "cap_minor", nonnegative, "cap_minor>=0"),
+        (grants, "used_minor", nonnegative, "used_minor>=0"),
+        (
+            grants,
+            "currency",
+            "TEXT",
+            "currency IS NULL OR length(currency)=3",
+        ),
+    ] {
+        if has(table, "id")? && !has(table, col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {col} {ty} CHECK({check})"
+            ))
+            .map_err(|e| backend(e.to_string()))?
+        }
+    }
+    let legacy = has("agt_events", "id")? && !has("agt_events", "confirmation_id")?;
+    if legacy {
+        conn.execute_batch("ALTER TABLE agt_events RENAME TO agt_events_legacy;")
+            .map_err(|e| backend(e.to_string()))?;
+    }
     for spec in aifina_schema_gen::baseline_table_specs()
         .into_iter()
-        .filter(|s| matches!(s.name, "imp_row" | "imp_batch"))
+        .filter(|s| matches!(s.name, "imp_row" | "imp_batch" | "cmd_receipt"))
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::agent_tables::tables())
     {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
             .map_err(|e| backend(e.to_string()))?;
+        if legacy && spec.name == "agt_events" {
+            let old = "id,org_id,run_id,tool_name,created_at_ms,arguments,result,metadata";
+            conn.execute_batch(&ddl).and_then(|_|conn.execute_batch(&format!("INSERT INTO agt_events({old}) SELECT {old} FROM agt_events_legacy; DROP TABLE agt_events_legacy;"))).map_err(|e|backend(e.to_string()))?;
+        }
         conn.execute_batch(&ddl)
             .map_err(|e| backend(e.to_string()))?;
     }

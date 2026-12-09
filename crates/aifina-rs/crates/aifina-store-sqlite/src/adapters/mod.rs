@@ -1,6 +1,7 @@
 //! Data Plane metadata, CoA/dimensions, and temporal repositories.
 pub mod agent_events;
 pub mod coa;
+pub mod hitl;
 pub mod journal;
 mod lease;
 pub mod metadata;
@@ -39,4 +40,6 @@ pub fn apply_data_plane_migrations(
 pub mod archive;
 /// Scoped statutory and management report projections.
 pub mod reports;
+/// Developer SDK verification and inspection.
+pub mod sdk;
 pub(crate) mod ukep_mchd;

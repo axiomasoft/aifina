@@ -13,6 +13,7 @@ use aifina_core::{PrefixedUlid, TenantCtx};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 tokio::task_local! {
+    pub(crate) static DOCUMENT_PERIOD: Option<aifina_core::BusinessDate>;
     static AUTHZ_VALID_UNTIL_MS: Option<i64>;
 }
 
@@ -312,6 +313,13 @@ pub async fn begin_write_tx_with_timeout<'a>(
     let prologue =
         TenantTxPrologue::write(ctx.clone()).with_statement_timeout_ms(statement_timeout_ms);
     let mut tenant_tx = TenantTx::begin(pool, prologue).await?;
+    if let Ok(Some(period)) = DOCUMENT_PERIOD.try_with(|day| *day) {
+        use aifina_store_sqlite::adapters::hitl::lock_periods;
+        let mut db = crate::adapters::tax::transaction::Transaction(tenant_tx.conn());
+        lock_periods(&mut db, &ctx.org_id, period, true)
+            .await
+            .map_err(PgStoreError::Metadata)?;
+    }
     if let Err(err) = tenant_tx.assert_write_admission().await {
         let _ = tenant_tx.rollback().await;
         return Err(err);
