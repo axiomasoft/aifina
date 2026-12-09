@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Boundary keys strictly forbidden in client JSON payloads and query parameters.
-pub const FORBIDDEN_BOUNDARY_KEYS: [&str; 12] = [
+pub const FORBIDDEN_BOUNDARY_KEYS: [&str; 14] = [
     "org_id",
     "orgId",
     "tenant_id",
@@ -19,12 +19,30 @@ pub const FORBIDDEN_BOUNDARY_KEYS: [&str; 12] = [
     "placementEpoch",
     "policy_epoch",
     "policyEpoch",
+    "on_behalf_of",
+    "onBehalfOf",
 ];
+
+// Exact whole-key matching preserves legitimate accounting fields such as cost_account.
+static FORBIDDEN_CONTEXT_ARG_RE: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+    std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"(?i-u)\A(?:{})\z",
+            FORBIDDEN_BOUNDARY_KEYS.join("|")
+        ))
+    });
 
 /// Recursive `Boundary-Free Payload Law` validator (`P2.4 §3.1`).
 pub struct BoundaryFreePayloadValidator;
 
 impl BoundaryFreePayloadValidator {
+    /// True for a server-owned authority or delegation argument.
+    pub fn is_context_arg(key: &str) -> bool {
+        FORBIDDEN_CONTEXT_ARG_RE
+            .as_ref()
+            .map_or(true, |pattern| pattern.is_match(key))
+    }
+
     /// Returns `true` for the named ecosystem/switch seam exceptions.
     #[must_use]
     pub fn is_exempt_route(method: &str, path: &str) -> bool {
@@ -43,7 +61,7 @@ impl BoundaryFreePayloadValidator {
                     } else {
                         format!("{path_prefix}.{k}")
                     };
-                    if FORBIDDEN_BOUNDARY_KEYS.contains(&k.as_str()) {
+                    if Self::is_context_arg(k) {
                         return Err(ProblemDetails::from_code(
                             "aifina.validation.boundary_arg_forbidden",
                             format!(
@@ -103,13 +121,13 @@ impl BoundaryFreePayloadValidator {
 
     fn is_forbidden_query_key(key: &str) -> bool {
         let trimmed = key.trim();
-        if FORBIDDEN_BOUNDARY_KEYS.contains(&trimmed) {
+        if Self::is_context_arg(trimmed) {
             return true;
         }
         trimmed
             .split(['.', '[', ']'])
             .filter(|seg| !seg.is_empty())
-            .any(|seg| FORBIDDEN_BOUNDARY_KEYS.contains(&seg))
+            .any(Self::is_context_arg)
     }
 }
 

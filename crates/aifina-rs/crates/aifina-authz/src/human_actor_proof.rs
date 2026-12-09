@@ -318,9 +318,19 @@ pub struct McpToolRegistry {
 }
 
 impl McpToolRegistry {
+    /// INV-ASSIST-1 applies to numbered tools even when their backing ability changes.
+    pub const fn business_tool_ai_forbidden(id: u8) -> bool {
+        matches!(id, 29..=32 | 60 | 122)
+    }
+
     /// Registers a tool, failing startup configuration if `ability_key` is `ai_forbidden`.
     pub fn register_tool(&mut self, tool: McpToolDescriptor) -> Result<(), ProblemDetails> {
-        if is_ai_forbidden_key(&tool.ability_key)
+        let logical_name = tool.name.replace("__", ".");
+        if is_ai_forbidden_key(
+            logical_name
+                .strip_prefix("aifina.")
+                .unwrap_or(&logical_name),
+        ) || is_ai_forbidden_key(&tool.ability_key)
             || lookup_ability(&tool.ability_key).is_some_and(|s| s.ai_forbidden)
         {
             return Err(ProblemDetails::from_code(
@@ -338,6 +348,12 @@ impl McpToolRegistry {
                     "MCP tool `{}` references unknown ability `{}`",
                     tool.name, tool.ability_key
                 ),
+            ));
+        }
+        if self.tools.contains_key(&tool.name) {
+            return Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("duplicate MCP wire name `{}`", tool.name),
             ));
         }
         self.tools.insert(tool.name.clone(), tool);

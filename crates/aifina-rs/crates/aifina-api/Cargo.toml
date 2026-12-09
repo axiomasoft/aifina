@@ -45,6 +45,7 @@ ed25519-dalek = { workspace = true }
 futures-util = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
+hmac.workspace = true
 http-body-util = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }

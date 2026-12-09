@@ -10,13 +10,19 @@
 //!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
 //!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
 
+pub mod catalog;
+pub mod claim_check;
+pub mod disclosure;
+pub mod pagination;
+
 use std::sync::Arc;
 
 use aifina_authz::{AbacContext, BoundaryFreePayloadValidator, is_ai_forbidden_key};
-use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_ports::QueryRequest;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
+use pagination::{JcsBudget, PageError};
 use rmcp::model::{Implementation, ProtocolVersion, ServerCapabilities};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,7 +70,9 @@ pub fn mcp_method_not_allowed_response(method: &str) -> Response<Body> {
 }
 
 fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
-    is_ai_forbidden_key(tool_name)
+    let logical = tool_name.replace("__", ".");
+    let tool_name = logical.as_str();
+    is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
         || matches!(
             tool_name,
             "aifina.bank.push_payment_order_draft"
@@ -78,6 +86,15 @@ fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
                 | "aifina.authz.role.grant"
                 | "aifina.lic.envelope.override"
         )
+}
+
+fn budget_problem(err: PageError) -> ProblemDetails {
+    let code = if matches!(err, PageError::TooLarge(_)) {
+        "aifina.http.payload_too_large"
+    } else {
+        "aifina.validation.invalid_payload"
+    };
+    ProblemDetails::from_code(code, err.to_string())
 }
 
 /// Dispatches a stateless MCP `2026-07-28` request using `rmcp =3.12.1` server descriptors,
@@ -171,22 +188,17 @@ pub async fn dispatch_stateless_mcp(
                 Ok(s) => s,
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
-            let tools = state
+            let tools = match state
                 .authz
                 .with_lock(|st| Ok(st.mcp_registry.tools_list_for_snapshot(&snap)))
-                .unwrap_or_default();
-            let json_tools: Vec<Value> = tools
-                .into_iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "aiForbidden": false,
-                        "inputSchema": t.input_schema,
-                    })
-                })
-                .collect();
-            Ok(json!({ "tools": json_tools }))
+            {
+                Ok(tools) => tools,
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+            };
+            match disclosure::list_live_tools(&tools, &req.params, ctx, &snap.catalog_merkle_root) {
+                Ok(result) => Ok(result),
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+            }
         }
         "tools/call" => {
             let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -252,6 +264,10 @@ pub async fn dispatch_stateless_mcp(
                 Ok((_trace, None)) => {}
             }
 
+            if let Err(err) = JcsBudget::Arguments.encode(&args) {
+                return jcs_problem_response_with_headers(&budget_problem(err), None, None);
+            }
+
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
             let query = match tool_name {
                 "aifina.query" => {
@@ -310,8 +326,19 @@ pub async fn dispatch_stateless_mcp(
                         Ok(v) => v,
                         Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                     };
-                    let jcs_text =
-                        canonicalize_jcs_string(&scrubbed).unwrap_or_else(|_| "{}".to_owned());
+                    let jcs_text = match JcsBudget::Result.encode(&scrubbed).and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map_err(|e| aifina_core::JcsError::Serialization(e.to_string()).into())
+                    }) {
+                        Ok(text) => text,
+                        Err(err) => {
+                            return jcs_problem_response_with_headers(
+                                &budget_problem(err),
+                                None,
+                                None,
+                            );
+                        }
+                    };
                     Ok(json!({
                         "content": [{
                             "type": "text",
