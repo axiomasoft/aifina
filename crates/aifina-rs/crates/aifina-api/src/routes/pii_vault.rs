@@ -130,7 +130,7 @@ fn estimate_value_json_bytes(val: &Value) -> usize {
     }
 }
 
-async fn release_claim_best_effort(state: &ApiState, pctx: &PipelineRequestContext) {
+pub(super) async fn release_claim_best_effort(state: &ApiState, pctx: &PipelineRequestContext) {
     let Some(claim) = pctx.idempotency_claim.as_ref() else {
         return;
     };

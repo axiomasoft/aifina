@@ -31,7 +31,6 @@ impl CommandBus for SqliteLocalCommandBus {
                 let anchor = self.authority.read().unwrap_or_else(|e| e.into_inner());
                 anchor.assert_write_allowed()?;
             }
-
             super::receipts::validate_key(&cmd.idempotency_key)?;
             let (expected_version_opt, user_payload): (Option<u64>, &serde_json::Value) =
                 if let Some(obj) = cmd.payload.as_object()
@@ -131,17 +130,9 @@ impl CommandBus for SqliteLocalCommandBus {
                 now_ms,
             )
             .await?;
-            let prepared_payload = if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
-                use aifina_pack_ru_connector::ocr;
-                let facts =
-                    ocr::prepare(self.cas.as_ref(), &ocr::receipt_root()?, ctx, &payload_jcs)
-                        .await?;
-                Some(serde_json::to_value(facts).map_err(|e| {
-                    ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
-                })?)
-            } else {
-                prepared_payload
-            };
+            let (prepared_payload, migration) = self
+                .prepare_intake(ctx, &cmd.command_key, &payload_jcs, prepared_payload)
+                .await?;
             let bfo = self
                 .prepare_bfo(ctx, &cmd.command_key, &payload_jcs)
                 .await?;
@@ -174,7 +165,17 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let (new_effect_seq, doc_numbers) = {
                 let conn = tx.conn().map_err(write_problem)?;
-                if revision {
+                if let Some(data) = &migration {
+                    let result = aifina_store_sqlite::adapters::migration_ingest::write(
+                        &tx,
+                        ctx,
+                        data,
+                        &self.migration_keyring,
+                        now_ms,
+                    )?;
+                    aggregate_id = super::bfo::aggregate_id(&result)?;
+                    tax_result = Some(result);
+                } else if revision {
                     let head = studio::local_change(conn, ctx, studio_key, user_payload, sandbox)?;
                     aggregate_id = head.revision_id.to_string();
                     tax_result = Some(canonicalize_jcs_string(&head).map_err(write_problem)?);

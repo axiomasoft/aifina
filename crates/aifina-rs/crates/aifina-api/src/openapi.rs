@@ -235,6 +235,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::studio::rollback,
         crate::routes::ui_schema::screen,
         crate::routes::ui_schema::palette,
+        crate::routes::migration_ingest::ingest,
         crate::routes::primary_docs::seal,
         crate::routes::primary_docs::manifest,
         crate::routes::primary_docs::create,

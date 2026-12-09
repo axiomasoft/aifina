@@ -3,6 +3,7 @@ pub mod coa;
 pub mod journal;
 mod lease;
 pub mod metadata;
+pub mod migration_ingest;
 pub mod month_close;
 pub mod payroll;
 pub mod periods;
@@ -23,6 +24,7 @@ pub fn apply_data_plane_migrations(
     conn: &rusqlite::Connection,
 ) -> Result<(), crate::standalone_db_opener::SqliteOpenError> {
     metadata::apply_metadata_migration(conn)?;
+    schema_upgrade::migration_ingest(conn)?;
     coa::apply_coa_dimensions_migration(conn)?;
     journal::apply_journal_migration(conn)?;
     settlement::apply_settlement_migration(conn)?;

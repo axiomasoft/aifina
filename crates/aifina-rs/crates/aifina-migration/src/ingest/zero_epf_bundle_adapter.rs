@@ -69,23 +69,28 @@ impl MigrationSourceAdapter for ZeroEpfBundleAdapter<'_> {
         let sheet = workbook
             .as_deref()
             .ok_or_else(|| invalid("missing OSV workbook"))?;
-        for (ordinal, line) in normalize_osv_xlsx(sheet)?.into_iter().enumerate() {
-            let [[od, oc], [td, tc], [cd, cc]] = line.balances;
-            out.stage_osv(
-                ("osv.xlsx", ordinal),
-                OsvBalanceRow {
-                    account: line.account,
-                    subconto: String::new(),
-                    opening_debit_minor: od,
-                    opening_credit_minor: oc,
-                    turnover_debit_minor: td,
-                    turnover_credit_minor: tc,
-                    closing_debit_minor: cd,
-                    closing_credit_minor: cc,
-                },
-                &(),
-            )?;
-        }
+        append_workbook(&mut out, sheet)?;
         Ok(out)
     }
+}
+
+pub(super) fn append_workbook(out: &mut NormalizedImport, sheet: &[u8]) -> Result<(), XmlXsdError> {
+    for (ordinal, line) in normalize_osv_xlsx(sheet)?.into_iter().enumerate() {
+        let [[od, oc], [td, tc], [cd, cc]] = line.balances;
+        out.stage_osv(
+            ("osv.xlsx", ordinal),
+            OsvBalanceRow {
+                account: line.account,
+                subconto: String::new(),
+                opening_debit_minor: od,
+                opening_credit_minor: oc,
+                turnover_debit_minor: td,
+                turnover_credit_minor: tc,
+                closing_debit_minor: cd,
+                closing_credit_minor: cc,
+            },
+            &(),
+        )?;
+    }
+    Ok(())
 }

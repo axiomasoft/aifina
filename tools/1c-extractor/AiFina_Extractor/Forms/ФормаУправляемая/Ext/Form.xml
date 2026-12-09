@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.4">
+  <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+  <ChildItems>
+    <InputField name="Организация" id="1"><DataPath>Организация</DataPath></InputField>
+    <InputField name="ДатаПерехода" id="2"><DataPath>ДатаПерехода</DataPath></InputField>
+    <Button name="Профиль" id="3"><Type>UsualButton</Type><CommandName>Form.Command.Профиль</CommandName></Button>
+    <Button name="Выгрузка" id="4"><Type>UsualButton</Type><CommandName>Form.Command.Выгрузка</CommandName></Button>
+  </ChildItems>
+  <Attributes>
+    <Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.AiFina_Extractor</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+    <Attribute name="Организация" id="2"><Type><v8:Type>cfg:CatalogRef.Организации</v8:Type></Type></Attribute>
+    <Attribute name="ДатаПерехода" id="3"><Type><v8:Type>xs:dateTime</v8:Type></Type></Attribute>
+  </Attributes>
+  <Commands>
+    <Command name="Профиль" id="1"><Action>Профиль</Action></Command>
+    <Command name="Выгрузка" id="2"><Action>Выгрузка</Action></Command>
+  </Commands>
+</Form>

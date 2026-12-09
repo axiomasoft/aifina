@@ -66,6 +66,30 @@ impl CommandBus for PgCommandBus {
             if let Some(receipt) = self.dispatch_special(ctx, &cmd).await? {
                 return Ok(receipt);
             }
+            let migration = if cmd.command_key == aifina_migration::ingest::staging::INGEST {
+                aifina_migration::ingest::staging::authorize(ctx, false)?;
+                if current_pg_sandbox_mode() {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.authz.access_denied",
+                        "migration requires live organization",
+                    )
+                    .with_status(403));
+                }
+                let custody =
+                    crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
+                let original = canonicalize_jcs_string(&cmd.payload)
+                    .map_err(aifina_tax::adapters::storage::failure)?;
+                Some(
+                    crate::with_pg_custody_context(
+                        ctx.clone(),
+                        self.pre_admitted_shared,
+                        aifina_parser_sandbox::migration_ingest::prepare(&custody, ctx, &original),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
             let payload_jcs = canonicalize_jcs_string(&cmd.payload).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",
@@ -170,6 +194,8 @@ impl CommandBus for PgCommandBus {
             let studio_head = Arc::new(std::sync::Mutex::new(None));
             let write = Arc::new(TxCommand {
                 studio_head: studio_head.clone(),
+                migration,
+                migration_keyring: self.migration_keyring.clone(),
                 bfo,
                 ctx: ctx.clone(),
                 key: command_key.clone(),

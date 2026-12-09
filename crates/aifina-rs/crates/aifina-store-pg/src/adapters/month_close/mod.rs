@@ -241,6 +241,17 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
             .map_err(|e| backend(e.to_string()))?;
     }
     super::lease::migrate(&mut tx).await?;
+    let vault_installed: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.pii_vault_subject') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| backend(e.to_string()))?;
+    if !vault_installed {
+        sqlx::raw_sql(aifina_org::PG19_PII_VAULT_DDL)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| backend(e.to_string()))?;
+    }
     for guards in [
         "ALTER TABLE fa_depreciation_entry ADD COLUMN IF NOT EXISTS recorded_at BIGINT;",
         month_close_tables::PG_GUARDS,

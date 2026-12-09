@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 
 use super::queries::map_sqlite_err;
 
-pub(super) fn insert_bundle_in_tx(
-    tx: &Transaction<'_>,
+pub(crate) fn insert_bundle_in_tx(
+    tx: &rusqlite::Connection,
     subject: &SubjectRecord,
     keys: &[VaultKeyRecord],
     ciphers: &[VaultCipherRecord],

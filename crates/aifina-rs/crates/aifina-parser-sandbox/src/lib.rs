@@ -11,6 +11,7 @@
 mod bank_statement_worker;
 pub mod bwrap_runner;
 pub mod ipc;
+pub mod migration_ingest;
 pub mod seatbelt_runner;
 pub mod seccomp;
 pub mod win_appcontainer_runner;

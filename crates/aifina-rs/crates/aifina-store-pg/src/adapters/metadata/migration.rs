@@ -14,6 +14,17 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
             .fetch_one(&mut *tx)
             .await
             .map_err(backend)?;
+    for spec in baseline_table_specs()
+        .into_iter()
+        .filter(|s| matches!(s.name, "imp_row" | "imp_batch"))
+    {
+        let ddl = DualDbDdlCompiler::compile_pg19(&spec)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        sqlx::raw_sql(AssertSqlSafe(ddl))
+            .execute(&mut *tx)
+            .await
+            .map_err(backend)?;
+    }
     if installed {
         let ready: bool =
             sqlx::query_scalar("SELECT to_regclass('public.studio_index_job') IS NOT NULL")

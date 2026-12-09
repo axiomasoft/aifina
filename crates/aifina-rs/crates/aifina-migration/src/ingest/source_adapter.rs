@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::OsvBalanceRow;
 
 /// Donor infobase arrangement attested in the extraction manifest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DonorTopology {
     /// Accounting and operational data share a single donor.

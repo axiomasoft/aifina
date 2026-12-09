@@ -59,6 +59,15 @@ pub enum WorkerRequest {
         /// Trusted account currencies and requested booking interval.
         catalog: aifina_ports::tabular::BankFileCatalog,
     },
+    /// Normalize one immutable migration document.
+    NormalizeMigration {
+        /// Authenticated organization supplied by the host.
+        org: aifina_core::PrefixedUlid,
+        /// Selected grammar.
+        document: aifina_migration::ingest::staging::Document,
+        /// Fallback topology for files without manifests.
+        topology: aifina_migration::ingest::DonorTopology,
+    },
     /// Lightweight liveness & `/run`-empty preflight check inside sandbox.
     PreflightProbe,
     /// Security self-test probe executed inside sandbox to verify OS enforcement.
