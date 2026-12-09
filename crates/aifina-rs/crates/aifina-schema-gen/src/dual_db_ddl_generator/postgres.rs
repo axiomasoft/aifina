@@ -260,6 +260,7 @@ impl DualDbDdlCompiler {
             ));
         }
 
+        out.push_str(crate::agent_tables::guards(t.name, true));
         Ok(out)
     }
 }

@@ -165,3 +165,74 @@ impl FormSchema {
         canonicalize_jcs_bytes(&doc).map_err(invalid)
     }
 }
+
+/// Build the approval drawer against the serialized HITL proposal. Only the proposed
+/// amount is editable. The server verifies the selected action and resulting plan.
+pub fn hitl_approval_drawer(revision_id: CustomRecordId) -> Result<Vec<u8>, ProblemDetails> {
+    let mut form = FormSchema::new("hitl.approval_drawer", revision_id, "hitl.proposal")
+        .title("Review proposed change")
+        .field("ability", "/abilityKey", "text", "Operation")
+        .field("target", "/targetId", "text", "Target record")
+        .field("revision", "/revision", "text", "Revision")
+        .field("before", "/preview/before", "money", "Current amount")
+        .field("rounding", "/preview/roundingMode", "enum", "Rounding rule")
+        .field("numerator", "/preview/rate/num", "text", "Rate numerator")
+        .field(
+            "denominator",
+            "/preview/rate/den",
+            "text",
+            "Rate denominator",
+        );
+    for node in &mut form.nodes {
+        node["readonlyIf"] = json!("true");
+    }
+    form.field("after", "/preview/after", "money", "Proposed amount")
+        .action("approve", "Approve", "hitl.approve")
+        .action("reject", "Reject", "hitl.reject")
+        .action(
+            "edit_and_commit",
+            "Commit edited amount",
+            "hitl.edit_and_commit",
+        )
+        .build()
+}
+
+#[test]
+fn hitl_approval_drawer_ui_schema_v2() -> Result<(), Box<dyn std::error::Error>> {
+    use aifina_core::{CurrencyCode, Money, RoundingMode};
+    use aifina_ports::StructuredDiffPreview;
+    let bytes = hitl_approval_drawer(CustomRecordId::generate())?;
+    let schema: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(schema["schemaId"], "hitl.approval_drawer");
+    assert_eq!(schema["schemaVersion"], "aifina.ui/v2");
+    assert_eq!(canonicalize_jcs_bytes(&schema)?, bytes);
+    let entity = json!({"preview": StructuredDiffPreview {
+        before: Money::new(1200, CurrencyCode::EUR)?,
+        after: Money::new(1225, CurrencyCode::EUR)?,
+        rounding_mode: RoundingMode::HalfUp,
+        rate: None,
+    }});
+    let nodes = schema["root"]["children"][0]["children"]
+        .as_array()
+        .ok_or("missing drawer fields")?;
+    for (id, minor) in [("before", "1200"), ("after", "1225")] {
+        let field = nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .ok_or("missing money field")?;
+        assert_eq!(field["fieldKind"], "money");
+        assert_eq!(
+            entity.pointer(field["bind"].as_str().ok_or("missing binding")?),
+            Some(&json!({"minor":minor,"currency":"EUR"}))
+        );
+    }
+    let actions: Vec<_> = nodes
+        .iter()
+        .filter_map(|n| n["actions"][0]["command"].as_str())
+        .collect();
+    assert_eq!(
+        actions,
+        ["hitl.approve", "hitl.reject", "hitl.edit_and_commit"]
+    );
+    Ok(())
+}

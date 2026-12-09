@@ -31,6 +31,7 @@ pub mod custody;
 pub mod edo;
 pub mod egress;
 pub mod entitlement;
+pub mod hitl;
 pub mod human_proof;
 pub mod ocr;
 pub mod os_secret_store;
@@ -67,6 +68,7 @@ pub use edo::{
 };
 pub use egress::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
 pub use entitlement::{EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict};
+pub use hitl::{ConfirmationPort, HitlDecision, Proposal, StructuredDiffPreview};
 pub use human_proof::HumanActorProof;
 pub use ocr::{
     OcrCellBox, OcrExtractedCell, OcrExtractionRequest, OcrExtractionResult, OcrPort,

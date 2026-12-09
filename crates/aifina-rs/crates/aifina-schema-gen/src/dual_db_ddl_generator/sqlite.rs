@@ -286,6 +286,7 @@ impl DualDbDdlCompiler {
             );
         }
 
+        out.push_str(crate::agent_tables::guards(t.name, false));
         Ok(out)
     }
 }
