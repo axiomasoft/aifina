@@ -76,6 +76,7 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
+        crate::asset_tables::append_constraints(t.name, &mut out, false);
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         crate::primary_doc_tables::append_constraints(t.name, &mut out);
         crate::edo_tables::append_foreign_keys(t.name, &mut out);

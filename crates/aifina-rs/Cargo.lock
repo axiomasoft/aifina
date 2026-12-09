@@ -146,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-assets"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+]
+
+[[package]]
 name = "aifina-authz"
 version = "0.1.0"
 dependencies = [
