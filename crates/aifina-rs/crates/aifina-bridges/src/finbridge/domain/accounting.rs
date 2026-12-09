@@ -23,8 +23,9 @@ pub(in crate::finbridge) fn vat_basis<'a>(
 ) -> Result<&'a VatRule, ProjectionError> {
     use FactType::*;
     match (fact.fact_type, original) {
-        (CreditNoteIssued, Some(OriginalEffect::Invoice { vat, currency, .. }))
-            if *currency == state.currency =>
+        (CreditNoteIssued, Some(OriginalEffect::Invoice { vat, balance, .. }))
+            if balance.gross.currency == state.currency
+                && Some(&balance.invoice_ref) == fact.original_fact_ref.as_ref() =>
         {
             Ok(vat)
         }
@@ -135,6 +136,11 @@ impl PostingPlan {
             _ => return Err(State("invoice recognition policy required")),
         };
         self.register(EntryKind::TaxOutput, kvo, vat, false);
+        self.invoice_balance = Some(InvoiceBalance {
+            invoice_ref: self.source_fact_ref.clone(),
+            gross,
+            vat,
+        });
         self.settled_advances.clone_from(&fact.settled_advance_refs);
         Ok(())
     }
@@ -142,11 +148,11 @@ impl PostingPlan {
     fn credit_note(
         &mut self,
         gross: Money,
-        invoice_ref: &str,
         original: Option<&OriginalEffect>,
     ) -> Result<(), ProjectionError> {
         let Some(OriginalEffect::Invoice {
             period,
+            balance,
             pending_recognition,
             ..
         }) = original
@@ -157,7 +163,22 @@ impl PostingPlan {
             return Err(State("missing source-period lock epoch"));
         }
         self.original_period = Some(period.clone());
-        let vat = vat_amount(&self.vat_rule, gross)?;
+        let vat = TelescopicVatAllocator::allocate_vat_slice(
+            gross,
+            balance.gross,
+            balance.vat,
+            self.vat_rule.pinned.rounding,
+        )?;
+        let remaining_gross = balance.gross.checked_sub(gross)?;
+        let remaining_vat = balance.vat.checked_sub(vat)?;
+        if vat.minor > gross.minor || remaining_vat.minor > remaining_gross.minor {
+            return Err(State("invoice VAT exceeds corresponding gross"));
+        }
+        self.invoice_balance = Some(InvoiceBalance {
+            invoice_ref: balance.invoice_ref.clone(),
+            gross: remaining_gross,
+            vat: remaining_vat,
+        });
         match period.state {
             PeriodLockState::Open => {
                 let (revenue, vat_debit) = if let Some(pending) = pending_recognition {
@@ -165,7 +186,7 @@ impl PostingPlan {
                     let (installments, recognized) =
                         deferred_revenue::reduce_pending(net, pending)?;
                     self.schedule_reduction = Some(ScheduleReduction {
-                        invoice_ref: invoice_ref.into(),
+                        invoice_ref: balance.invoice_ref.clone(),
                         installments,
                     });
                     // Reverse any credited revenue that has already left 98.01.
@@ -253,6 +274,7 @@ pub(in crate::finbridge) fn plan(
         movements: Vec::new(),
         vat_entry: None,
         lot: None,
+        invoice_balance: None,
         income: None,
         schedule: Vec::new(),
         schedule_reduction: None,
@@ -298,13 +320,7 @@ pub(in crate::finbridge) fn plan(
             }
         }
         InvoiceIssued => p.invoice(d, gross, state.individual_buyer)?,
-        CreditNoteIssued => p.credit_note(
-            gross,
-            d.original_fact_ref
-                .as_deref()
-                .ok_or(State("linked invoice required"))?,
-            original,
-        )?,
+        CreditNoteIssued => p.credit_note(gross, original)?,
         WriteOffRecorded => {
             p.pair(
                 if state.use_reserve { "63" } else { "91.02" },

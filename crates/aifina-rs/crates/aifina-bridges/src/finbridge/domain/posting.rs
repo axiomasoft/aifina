@@ -55,6 +55,17 @@ pub struct LotBalance {
     pub rule: VatRule,
 }
 
+/// Remaining creditable amounts on a posted invoice, including prior credits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvoiceBalance {
+    /// Source fact of the original invoice.
+    pub invoice_ref: String,
+    /// Gross still available to credit.
+    pub gross: Money,
+    /// Posted VAT still available to reverse.
+    pub vat: Money,
+}
+
 /// Basis retrieved under the exact originalFactRef.
 #[derive(Debug, Clone)]
 pub enum OriginalEffect {
@@ -62,8 +73,8 @@ pub enum OriginalEffect {
     Invoice {
         /// Original shipment's pinned VAT basis.
         vat: VatRule,
-        /// Currency of the original journal.
-        currency: CurrencyCode,
+        /// Live gross and VAT balances of the original journal.
+        balance: InvoiceBalance,
         /// Unrecognized installments by date, after earlier credits. None for immediate revenue.
         pending_recognition: Option<BTreeMap<BusinessDate, Money>>,
         /// Period containing the original act.
@@ -236,6 +247,8 @@ pub struct PostingPlan {
     pub vat_entry: Option<VatEntry>,
     /// Signed lot change, including the payment identity.
     pub lot: Option<LotChange>,
+    /// Invoice balance to store atomically on issue or credit.
+    pub invoice_balance: Option<InvoiceBalance>,
     /// Simplified-tax income book, column 4.
     pub income: Option<DatedAmount>,
     /// Monthly postings planned for the service interval.

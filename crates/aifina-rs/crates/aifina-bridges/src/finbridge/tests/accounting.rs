@@ -1,3 +1,5 @@
+mod credit_notes;
+
 use super::{snapshot::*, *};
 use aifina_ledger::domain::settlement::PeriodLockState;
 use aifina_tax::domain::entry_kind::EntryKind;
@@ -216,7 +218,7 @@ fn open_credit_reduces_the_linked_deferred_installments_in_each_book() {
             &credit,
             OriginalEffect::Invoice {
                 vat: rate.clone(),
-                currency: money(0).currency,
+                balance: issued.invoice_balance.clone().unwrap(),
                 pending_recognition: Some(pending.clone().collect()),
                 period: issued.target_period.clone(),
             },
@@ -298,7 +300,7 @@ fn immediate_act_and_historical_credit_notes_use_their_own_rules() {
                 &credit,
                 OriginalEffect::Invoice {
                     vat: historical.clone(),
-                    currency: money(0).currency,
+                    balance: invoice_balance(&credit, minor, vat),
                     pending_recognition: None,
                     period,
                 },
@@ -443,7 +445,7 @@ fn frozen_donor_envelopes_reach_the_offline_projector() {
                     &f,
                     OriginalEffect::Invoice {
                         vat: basis,
-                        currency: money(0).currency,
+                        balance: invoice_balance(&f, 1_200_000, 200_000),
                         pending_recognition: None,
                         period: period("2025-10-01", "2025-12-31", PeriodLockState::Open),
                     },

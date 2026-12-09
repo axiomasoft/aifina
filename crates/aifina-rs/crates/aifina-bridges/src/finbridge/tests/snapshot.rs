@@ -47,6 +47,13 @@ pub(super) fn lot(reference: &str, gross: i64, vat: i64, rule: VatRule) -> LotBa
         rule,
     }
 }
+pub(super) fn invoice_balance(credit: &ValidatedFact, gross: i64, vat: i64) -> InvoiceBalance {
+    InvoiceBalance {
+        invoice_ref: credit.details().original_fact_ref.clone().unwrap(),
+        gross: money(gross),
+        vat: money(vat),
+    }
+}
 pub(super) fn wire(index: usize) -> Value {
     serde_json::from_str(fixtures()[index][2]).unwrap()
 }
