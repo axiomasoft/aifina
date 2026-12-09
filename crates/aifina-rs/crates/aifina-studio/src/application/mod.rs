@@ -1,4 +1,5 @@
 //! Studio validation and link creation.
+pub mod form_session;
 use crate::{
     domain::metadata_kernel::{CustomRecord, ModuleLink},
     ports::StudioRepository,

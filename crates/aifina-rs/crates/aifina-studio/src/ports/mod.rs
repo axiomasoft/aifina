@@ -1,4 +1,5 @@
 //! Repository for scoped extension endpoints.
+pub mod domain_calculator;
 use crate::domain::metadata_kernel::{CustomRecord, Endpoint, ModuleLink};
 use aifina_core::ProblemDetails;
 /// Every operation uses the same trusted tenant and sandbox.
