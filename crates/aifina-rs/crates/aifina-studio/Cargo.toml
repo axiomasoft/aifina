@@ -20,6 +20,8 @@ tokio.workspace = true
 cel.workspace = true
 ed25519-dalek.workspace = true
 jsonschema.workspace = true
+syn.workspace = true
+proc-macro2.workspace = true
 oneyaml = "=1.2.0"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }

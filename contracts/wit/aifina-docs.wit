@@ -1,0 +1,25 @@
+package aifina:docs@1.0.0;
+
+/// Deterministic extension of a document posting.
+interface types {
+    record money { minor: s64, currency: string }
+    record doc-event { doc-id: string, total: money }
+    record posting-error { hint: string }
+    record posting-line {
+        line-id: string,
+        account-id: string,
+        debit: money,
+        credit: money,
+    }
+    /// Only new lines may be returned.
+    record posting-delta { lines: list<posting-line> }
+}
+
+world doc-posting-hook {
+    use types.{doc-event, posting-delta, posting-error};
+
+    /// Reject the document before staging base lines.
+    export before-post: func(event: doc-event) -> result<_, posting-error>;
+    /// Return additive lines under the posting savepoint.
+    export on-post: func(event: doc-event) -> result<posting-delta, posting-error>;
+}
