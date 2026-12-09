@@ -160,3 +160,60 @@ async fn asset_wiring_smoke() -> Result<(), Error> {
     tx.commit()?;
     Ok(())
 }
+
+#[tokio::test]
+async fn lease_router_openapi_and_canonical_wire() -> Result<(), Error> {
+    let f = setup_schema(false, true).await?;
+    f.state.register_bearer_session(
+        "operator",
+        treasury::persona_session(&f, PersonaId::ChiefAccountant)?,
+    );
+    let paths = &crate::build_canonical_openapi_document()["paths"];
+    let root = "/api/v1/leases";
+    assert!(paths[root]["get"].is_object());
+    assert!(paths[root]["post"].is_object());
+    let id = aifina_core::PrefixedUlid::generate("lse")?;
+    let payload = json!({"contractId":id,"assetId":AssetId::generate(),"effectiveOn":"2026-01-01","terms":{
+        "start":"2026-01-01","timing":"ARREARS","mode":"SHORT_OR_LOW_VALUE_001","rounding":"HALF_UP",
+        "discount":{"method":"MONTHLY_NOMINAL","value":{"num":0,"den":1}},
+        "installments":[{"until":"2026-02-01","net":{"minor":"8200","currency":"RUB"},"vat":{"minor":"0","currency":"RUB"}}]}});
+    let (status, raw) =
+        call_with_key(&f.app, root, Some(&payload), "", "lease-recognize-http").await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw));
+    let path = format!("{root}?contractId={id}");
+    let (status, raw) = call(&f.app, &path, None, "").await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let view: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(canonicalize_jcs_bytes(&view)?, raw);
+    assert_eq!(
+        view["data"]["schedule"][0]["payment"]["net"],
+        json!({"minor":"8200","currency":"RUB"})
+    );
+    for action in ["accrue", "modify", "terminate"] {
+        assert!(paths[format!("{root}/{{id}}/{action}")]["post"].is_object());
+        let (status, _) = call_with_key(
+            &f.app,
+            &format!("{root}/{id}/{action}"),
+            Some(&json!({"contractId":AssetId::generate()})),
+            "",
+            "lease-bad-path-id",
+        )
+        .await?;
+        assert_eq!(status, 422);
+    }
+    let body = json!({"effectiveOn":"2026-01-01"});
+    let (status, raw) = call_with_key(
+        &f.app,
+        &format!("{root}/{id}/terminate"),
+        Some(&body),
+        "",
+        "lease-terminate-http",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?["data"]["terminated"],
+        true
+    );
+    Ok(())
+}

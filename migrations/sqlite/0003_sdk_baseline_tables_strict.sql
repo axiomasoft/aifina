@@ -4484,6 +4484,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS fa_lease_schedule_period_uq ON fa_lease_schedu
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_lease_schedule_upd BEFORE UPDATE ON fa_lease_schedule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_lease_schedule_del BEFORE DELETE ON fa_lease_schedule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fa_lease_state
+CREATE TABLE IF NOT EXISTS fa_lease_state (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    version INTEGER NOT NULL CHECK (version > 0),
+    state_jcs TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES fa_lease_contract (org_id, id)
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

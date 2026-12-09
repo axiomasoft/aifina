@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-ledger.workspace = true

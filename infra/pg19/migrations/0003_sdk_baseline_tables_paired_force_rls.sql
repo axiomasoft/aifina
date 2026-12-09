@@ -5525,6 +5525,19 @@ CREATE TRIGGER trg_worm_fa_lease_schedule_stmt BEFORE UPDATE OR DELETE ON public
 DROP TRIGGER IF EXISTS trg_worm_fa_lease_schedule_trunc ON public.fa_lease_schedule;
 CREATE TRIGGER trg_worm_fa_lease_schedule_trunc BEFORE TRUNCATE ON public.fa_lease_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fa_lease_state
+CREATE TABLE IF NOT EXISTS public.fa_lease_state (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    version BIGINT NOT NULL CHECK (version > 0),
+    state_jcs TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES fa_lease_contract (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'fa_lease_state', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_state_trunc ON public.fa_lease_state;
+CREATE TRIGGER trg_worm_fa_lease_state_trunc BEFORE TRUNCATE ON public.fa_lease_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

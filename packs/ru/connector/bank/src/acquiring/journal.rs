@@ -14,7 +14,13 @@ use aifina_treasury::acquiring::posting_service::Posting;
 /// Effective journal mapping from organization settings for one receiving account.
 #[derive(Default, Deserialize)]
 #[serde(transparent)]
-pub struct JournalMapping(BTreeMap<String, BTreeMap<String, AccountMapping>>);
+pub struct JournalMapping {
+    accounts: BTreeMap<String, BTreeMap<String, AccountMapping>>,
+    #[serde(skip)]
+    tax_only: Vec<Posting>,
+    #[serde(skip)]
+    currency: Option<aifina_core::CurrencyCode>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountMapping {
@@ -23,6 +29,15 @@ struct AccountMapping {
     hot_slots: HotDimensionSlots,
 }
 impl JournalMapping {
+    /// Separate income-tax valuations are posted only to the statutory journal.
+    pub fn with_tax_postings(currency: aifina_core::CurrencyCode, tax_only: Vec<Posting>) -> Self {
+        Self {
+            tax_only,
+            currency: Some(currency),
+            ..Self::default()
+        }
+    }
+
     pub(super) async fn load(
         db: &mut impl TaxStorePort,
         ctx: &TenantCtx,
@@ -68,7 +83,7 @@ pub async fn group(
     now: i64,
 ) -> Result<PostingGroup, ProblemDetails> {
     let bridge = ReconBridgeCode::Identical;
-    let currency = aifina_core::CurrencyCode::RUB;
+    let currency = mapping.currency.unwrap_or(aifina_core::CurrencyCode::RUB);
     let zero = Money::zero(currency);
     let slice = TemporalSlice {
         valid_on: date,
@@ -78,11 +93,17 @@ pub async fn group(
     for &book in bridge.books() {
         let mut lines = Vec::new();
         let mut pairs = Vec::new();
-        for p in legs {
+        let financial = legs.iter().map(|p| (p, p.amount, zero));
+        let tax = mapping
+            .tax_only
+            .iter()
+            .filter(|_| book == BookScope::Rsbu)
+            .map(|p| (p, zero, p.amount));
+        for (p, base, nu) in financial.chain(tax) {
             let debit_line_no = u16::try_from(lines.len() + 1).map_err(invalid)?;
             for (code, side) in [(p.debit, LegSide::Debit), (p.credit, LegSide::Credit)] {
                 let mapped = mapping
-                    .0
+                    .accounts
                     .get(book.as_str())
                     .and_then(|accounts| accounts.get(code));
                 let resolved = mapped.map_or(code, |m| m.code.as_str());
@@ -103,12 +124,12 @@ pub async fn group(
                     leg: LegInput {
                         account_version_id: version.id,
                         side,
-                        amount: p.amount,
-                        base_amount: p.amount,
+                        amount: base,
+                        base_amount: base,
                         hot_slots: mapped.map(|m| m.hot_slots.clone()).unwrap_or_default(),
                         extra_dims: Default::default(),
                     },
-                    nu_amount: zero,
+                    nu_amount: nu,
                     qty_micro: QtyMicro(0),
                     dimension_set_id: None,
                     pbu18_origin: None,
@@ -119,8 +140,8 @@ pub async fn group(
             pairs.push(JournalPair {
                 debit_line_no,
                 credit_line_no: debit_line_no + 1,
-                base_amount: p.amount,
-                nu_amount: zero,
+                base_amount: base,
+                nu_amount: nu,
             });
         }
         entries.push(JournalEntry {
@@ -136,7 +157,7 @@ pub async fn group(
         doc_signed_on: date,
         edo_received_on: None,
         occurred_on: date,
-        tax_period_nu: None,
+        tax_period_nu: (!mapping.tax_only.is_empty()).then(|| date.to_string()[..7].to_owned()),
         vat_period: None,
         vat_sheet_kind: None,
         functional_currency: currency,

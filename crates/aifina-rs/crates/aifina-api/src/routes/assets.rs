@@ -4,7 +4,7 @@ use crate::{
     middleware::PipelineRequestContext,
     router::{ApiState, dispatch_idempotent_command},
 };
-use aifina_core::{AssetId, ProblemDetails, TenantCtx};
+use aifina_core::{AssetId, PrefixedUlid, ProblemDetails, TenantCtx};
 use axum::{
     Router,
     extract::{Extension, Path, Query, State},
@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .merge(super::leases::router())
         .route("/api/v1/assets", get(list))
         .route("/api/v1/assets/{assetId}", get(card))
         .route("/api/v1/assets/commission", post(commission))
@@ -35,7 +36,8 @@ pub(crate) fn admit(
     body: &mut Value,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    if template != "/api/v1/assets" && !template.starts_with("/api/v1/assets/") {
+    let lease = template == "/api/v1/leases" || template.starts_with("/api/v1/leases/");
+    if !lease && template != "/api/v1/assets" && !template.starts_with("/api/v1/assets/") {
         return Ok(());
     }
     let ability = if method == "GET" {
@@ -51,21 +53,31 @@ pub(crate) fn admit(
         return Err(p);
     }
     aifina_pack_ru_bank::storage::full_scope(ctx)?;
-    if method == "POST" && template.contains("{assetId}") {
+    if method == "POST" && (template.contains("{assetId}") || (lease && template.contains("{id}")))
+    {
+        let field = if lease { "contractId" } else { "assetId" };
         let bad = || {
             ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
-                "invalid or conflicting path assetId",
+                format!("invalid or conflicting path {field}"),
             )
             .with_status(422)
         };
-        let id =
-            AssetId::parse(path.split('/').rev().nth(1).unwrap_or_default()).map_err(|_| bad())?;
+        let raw = path.split('/').rev().nth(1).unwrap_or_default();
+        let id = if lease {
+            let id = PrefixedUlid::parse(raw).map_err(|_| bad())?;
+            if id.prefix() != "lse" {
+                return Err(bad());
+            }
+            json!(id)
+        } else {
+            json!(AssetId::parse(raw).map_err(|_| bad())?)
+        };
         if body
             .as_object_mut()
             .ok_or_else(bad)?
-            .insert("assetId".into(), json!(id))
-            .is_some_and(|v| v != json!(id))
+            .insert(field.into(), id.clone())
+            .is_some_and(|v| v != id)
         {
             return Err(bad());
         }

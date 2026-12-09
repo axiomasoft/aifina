@@ -10,6 +10,7 @@ mod bank_smoke;
 pub(crate) mod bank_statements;
 pub(crate) mod edo;
 pub mod entitlements;
+pub(crate) mod leases;
 pub mod partner;
 pub mod personas;
 pub mod pii_vault;

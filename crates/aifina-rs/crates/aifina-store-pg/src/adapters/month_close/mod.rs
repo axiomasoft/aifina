@@ -240,6 +240,7 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
             .await
             .map_err(|e| backend(e.to_string()))?;
     }
+    super::lease::migrate(&mut tx).await?;
     for guards in [
         "ALTER TABLE fa_depreciation_entry ADD COLUMN IF NOT EXISTS recorded_at BIGINT;",
         month_close_tables::PG_GUARDS,

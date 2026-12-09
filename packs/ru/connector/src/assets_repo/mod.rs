@@ -1,5 +1,6 @@
 //! Shared asset operations enlisted in the authenticated store transaction.
 mod close;
+pub mod lease;
 mod revision;
 use crate::upd_503_ukd_502::invalid;
 use aifina_assets::{
@@ -38,6 +39,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
             | "assets.depreciate"
     )
     .then_some("assets.lifecycle.post")
+    .or_else(|| lease::command_ability(key))
 }
 /// Enforce whole-register access before accepting a new command or replaying its receipt.
 pub fn check_register_scope(ctx: &TenantCtx, key: &str) -> Result<()> {
@@ -50,7 +52,7 @@ pub fn check_register_scope(ctx: &TenantCtx, key: &str) -> Result<()> {
 }
 /// Capability for projections of asset balances and immutable charges.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    matches!(key, "assets.list" | "assets.card").then_some("assets.card.read")
+    matches!(key, "assets.list" | "assets.card" | "leases.list").then_some("assets.card.read")
 }
 fn field<'a>(r: &'a Row, k: &str) -> Result<&'a str> {
     r.get(k).map(String::as_str).ok_or_else(|| invalid(k))
@@ -231,6 +233,9 @@ pub async fn command(
     now: i64,
 ) -> Result<String> {
     scope(db, ctx).await?;
+    if lease::command_ability(key).is_some() {
+        return lease::command(db, ctx, key, raw, now).await;
+    }
     let t: Target = serde_json::from_str(raw).map_err(invalid)?;
     let org = &ctx.org_id;
     db.lock(org.as_str(), "assets.register").await?;
@@ -356,6 +361,9 @@ pub async fn query(
 ) -> Result<QueryPage> {
     scope(db, ctx).await?;
     let org = &ctx.org_id;
+    if key == "leases.list" {
+        return lease::query(db, ctx, filters).await;
+    }
     let data = if key == "assets.list" {
         json!(db.rows("SELECT id,asset_class,currency_code,disposed_on FROM fa_asset WHERE org_id=$1 ORDER BY id",vec![org.as_str().into()]).await?)
     } else {

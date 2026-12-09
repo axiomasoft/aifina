@@ -5,7 +5,7 @@ use aifina_core::{
 };
 
 /// Identifies one object in its owning organization.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct AssetKey {
     /// Tenant owning the subledger.
     pub org_id: OrgId,

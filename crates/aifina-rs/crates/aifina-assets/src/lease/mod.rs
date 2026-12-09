@@ -8,18 +8,22 @@ use crate::model::{AssetError, AssetKey};
 use aifina_core::{BusinessDate, Money, PrefixedUlid, RationalRate, RoundingMode};
 
 /// Measurement election supplied by the accounting policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum LeaseMode {
     /// Recognize the present value of contractual installments.
     Discounted,
     /// PPA_UNDISCOUNTED_SME election.
+    #[serde(rename = "PPA_UNDISCOUNTED_SME")]
     UndiscountedSme,
     /// SHORT_OR_LOW_VALUE_001 exemption, with rent expensed as incurred.
+    #[serde(rename = "SHORT_OR_LOW_VALUE_001")]
     ShortOrLowValue,
 }
 
 /// Position of each net contractual payment within its service interval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PaymentTiming {
     /// Beginning of the interval.
     Advance,
@@ -28,18 +32,22 @@ pub enum PaymentTiming {
 }
 
 /// Annual rate convention for the payment stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(tag = "method", content = "value")]
 pub enum DiscountMethod {
     /// MONTHLY_NOMINAL annual nominal rate divided by twelve.
     MonthlyNominal(RationalRate),
     /// DAILY_ACT_365 effective annual yield compounded over actual days.
+    #[serde(rename = "DAILY_ACT_365")]
     DailyAct365(RationalRate),
     /// XIRR_EXACT implicit annual yield from a known present value.
     XirrExact(Money),
 }
 
 /// A monthly service interval ends at the next boundary (exclusive).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Installment {
     /// Next service boundary.
     pub until: BusinessDate,
@@ -50,7 +58,8 @@ pub struct Installment {
 }
 
 /// Contract terms at recognition or the start of a prospective revision.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct LeaseTerms {
     /// Inclusive first service date.
     pub start: BusinessDate,
@@ -67,7 +76,7 @@ pub struct LeaseTerms {
 }
 
 /// Two independent carrying amounts on the lessee's books.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseBalances {
     /// LEASE_ROU carrying amount, net of depreciation.
     pub rou: Money,
@@ -76,7 +85,7 @@ pub struct LeaseBalances {
 }
 
 /// Immutable installment measurement with reconciled opening and closing values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LeasePeriod {
     /// Inclusive service start.
     pub from: BusinessDate,
@@ -95,7 +104,7 @@ pub struct LeasePeriod {
 }
 
 /// Lease identity combines the contract and its tenant-owned ROU object.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LeaseKey {
     /// Asset and organization.
     pub asset: AssetKey,

@@ -66,7 +66,18 @@ pub fn tables() -> Vec<TableSpec> {
             vec!["org_id", "lease_contract_id", "revision_seq", "period_no"],
         )],
     );
-    vec![contract, schedule]
+    let state = tbl(
+        "fa_lease_state",
+        vec![
+            req("version", Int).with_check("version > 0"),
+            req("state_jcs", Text),
+        ],
+        crate::MutabilityPolicy::MutableTenant {
+            allow_delete: false,
+        },
+        vec![],
+    );
+    vec![contract, schedule, state]
 }
 
 pub(super) fn constraints(table: &str) -> &'static str {
@@ -93,6 +104,7 @@ pub(super) fn constraints(table: &str) -> &'static str {
     CHECK (opening_liability_minor - closing_liability_minor = principal_minor),
     CHECK (opening_rou_minor >= 0 AND depreciation_minor >= 0 AND closing_rou_minor >= 0),
     CHECK (opening_rou_minor - closing_rou_minor = depreciation_minor)",
+        "fa_lease_state" => ",\n    FOREIGN KEY (org_id, id) REFERENCES fa_lease_contract (org_id, id)",
         _ => "",
     }
 }
@@ -119,7 +131,8 @@ mod tests {
             assert_eq!(baseline.iter().filter(|t| t.name == spec.name).count(), 1);
             let pg = DualDbDdlCompiler::compile_pg19(&spec)?;
             let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
-            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, true, false, false)", spec.name)));
+            let immutable = spec.name != "fa_lease_state";
+            assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, {immutable}, false, false)", spec.name)));
             assert!(sqlite.contains(") STRICT;"));
             for ddl in [pg, sqlite] {
                 let checks: &[&str] = if spec.name == CONTRACT {
@@ -128,6 +141,8 @@ mod tests {
                         "UNIQUE (org_id, lease_contract_id, revision_seq)",
                         "CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP'))",
                     ]
+                } else if spec.name == "fa_lease_state" {
+                    &["FOREIGN KEY (org_id, id) REFERENCES fa_lease_contract (org_id, id)"]
                 } else {
                     &[
                         "CREATE UNIQUE INDEX IF NOT EXISTS fa_lease_schedule_period_uq",

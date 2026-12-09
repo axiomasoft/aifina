@@ -18,7 +18,7 @@ const ROU: &str = AssetClass::LeasePpa01_03.account();
 const DEPR: &str = "02.03";
 
 /// Aggregate at its most recently posted boundary.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Lease {
     /// Tenant-scoped immutable identity.
     key: LeaseKey,

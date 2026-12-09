@@ -1,6 +1,7 @@
 //! Data Plane metadata, CoA/dimensions, and temporal repositories.
 pub mod coa;
 pub mod journal;
+mod lease;
 pub mod metadata;
 pub mod month_close;
 pub mod payroll;

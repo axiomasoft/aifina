@@ -152,6 +152,7 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "serde",
 ]
 
 [[package]]
