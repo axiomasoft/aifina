@@ -84,6 +84,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-analytics"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+]
+
+[[package]]
 name = "aifina-api"
 version = "0.1.0"
 dependencies = [

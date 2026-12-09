@@ -1,0 +1,20 @@
+//! Storage-independent analytical planning and disclosure rules.
+#![forbid(unsafe_code)]
+
+/// Logical query plans and settlement arithmetic.
+pub mod planner {
+    pub mod expand_bifurcate_rollup;
+    pub mod pivot_2d_compiler;
+    pub mod query_cost_guard;
+    pub mod semantic_query_v2;
+}
+
+/// Snapshot-consistent batch and journal-tail planning.
+pub mod rollup {
+    pub mod lambda_tail_merger;
+}
+
+/// Disclosure controls applied before releasing aggregates.
+pub mod security {
+    pub mod sealed_contour_projector;
+}
