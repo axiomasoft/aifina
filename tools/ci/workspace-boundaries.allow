@@ -20,13 +20,8 @@ R1 aifina-store-sqlite -> aifina-pack-ru-connector
 R1 aifina-testkit -> aifina-pack-ru-connector
 # R1: the PG adapter reuses SQLite adapter code; the shared part belongs below both.
 R1 aifina-store-pg -> aifina-store-sqlite
-# R1 + R2: Studio reaches up into treasury.
-R1 aifina-studio -> aifina-treasury
-R2 aifina-studio -> aifina-treasury
 
-# R2: platform sandboxes know accounting crates.
-R2 aifina-parser-sandbox -> aifina-migration
-R2 aifina-parser-sandbox -> aifina-tax
+# R2: the WASM host knows the tax engine.
 R2 aifina-wasm-host -> aifina-tax
 
 # R8: test support shared across crates through #[path] instead of aifina-testkit.
