@@ -25,6 +25,7 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
+            crate::adapters::finbridge::authorize(ctx, &cmd.command_key)?;
             use aifina_store_sqlite::adapters::agent_events;
             use aifina_store_sqlite::adapters::{legal_evidence, scenario};
             if let Some(ability) = legal_evidence::command_ability(&cmd.command_key) {

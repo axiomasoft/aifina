@@ -1,9 +1,20 @@
 //! FinBridge storage on the caller's scoped transaction. Both engines use the
 //! existing bound-statement adapter and the same portable DML.
 mod accounting;
+mod capture;
+use aifina_ledger::domain::journal::sealed::SealedGroup;
 mod evidence;
+mod journal;
 mod migration;
+pub use journal::{JournalEvent, JournalTx};
+mod apply;
 mod receipts;
+pub use apply::write_local;
+mod claims;
+mod read;
+mod snapshot;
+pub use read::read_local;
+pub mod service;
 mod stream;
 use crate::standalone_db_opener::LocalImmediateTx;
 pub use accounting::{BalanceKind, Schedule};

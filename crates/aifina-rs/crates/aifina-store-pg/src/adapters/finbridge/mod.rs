@@ -1,4 +1,6 @@
 //! Server entry point for the shared FinBridge storage operations.
+mod apply;
+pub(crate) use apply::write;
 pub(crate) mod migration;
 use crate::TenantTx;
 use aifina_bridges::finbridge::AccountingScope;
@@ -28,4 +30,59 @@ pub async fn storage<'a>(
         .with_status(403));
     }
     FinBridgeStore::bind(super::tax::transaction::Transaction(tx.conn()), ctx).await
+}
+
+pub(crate) fn authorize(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    use aifina_store_sqlite::adapters::finbridge::service;
+    if matches!(key, service::LOOKUP | service::INGEST | service::REPLAY)
+        && crate::cqrs_adapters::current_pg_sandbox_mode()
+    {
+        return Err(aifina_store_sqlite::adapters::hitl::denied());
+    }
+    service::authorize(ctx, key)
+}
+
+fn verify_principal(tx: &TenantTx<'_>, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    let bound = &tx.prologue().ctx;
+    if bound.tenant_id != ctx.tenant_id.as_str()
+        || bound.org_id != ctx.org_id.as_str()
+        || bound.actor_id != ctx.actor_id.as_str()
+        || bound.sandbox
+        || bound.active_persona != crate::canonicalize_active_persona(&ctx.active_role_id)
+    {
+        return Err(aifina_store_sqlite::adapters::hitl::denied());
+    }
+    Ok(())
+}
+
+pub(crate) async fn query(
+    router: &crate::PlacementRouter,
+    ctx: &TenantCtx,
+    q: aifina_ports::QueryRequest,
+    wait: u32,
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    authorize(ctx, &q.view_key)?;
+    let owner = ctx.clone();
+    router
+        .execute_consistent_read(
+            ctx,
+            &ctx.visible_direction_ids,
+            ctx.read_sensitive,
+            None,
+            wait,
+            move |tx| {
+                Box::pin(async move {
+                    verify_principal(tx, &owner).map_err(crate::PgStoreError::Metadata)?;
+                    storage(tx, &owner)
+                        .await
+                        .map_err(crate::PgStoreError::Metadata)?
+                        .read_effects(&owner, q.filters)
+                        .await
+                        .map_err(crate::PgStoreError::Metadata)
+                })
+            },
+        )
+        .await
+        .map(|(page, _)| page)
+        .map_err(|e| e.to_problem_details())
 }
