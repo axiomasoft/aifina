@@ -274,6 +274,21 @@ void main() {
     );
   });
 
+  test('http_transport_refuses_cleartext_remote_base_uris', () {
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('http://cloud.aifina.local')),
+      throwsArgumentError,
+    );
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('https://cloud.aifina.local')),
+      returnsNormally,
+    );
+    expect(
+      () => HttpWsTransport(baseUri: Uri.parse('http://127.0.0.1:8080')),
+      returnsNormally,
+    );
+  });
+
   test('transport_parity_money_dto_rfc9457_and_panic_containment', () async {
     final _FakeNativeInvoker invoker = _FakeNativeInvoker();
     final FrbNativeTransport offline = FrbNativeTransport(invoker);
