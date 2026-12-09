@@ -138,7 +138,7 @@ jobs:
       - run: cargo clippy --manifest-path "$MANIFEST" --locked --workspace --all-targets -- -D warnings
 
   deny:
-    name: lint (cargo-deny)
+    name: lint (dependencies)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
@@ -154,9 +154,12 @@ jobs:
           libxml2: "false"
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: cargo-deny@0.22.3
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1
       # Advisories, licenses, bans and sources from crates/aifina-rs/deny.toml.
       - run: cargo deny --manifest-path "$MANIFEST" check
+      # Unused dependencies in every manifest, including packs/ and configs/.
+      # Deliberate keeps are listed in [package.metadata.cargo-machete] with a reason.
+      - run: cargo machete
 
   repo-gates:
     name: lint (aifina-ci gates)
