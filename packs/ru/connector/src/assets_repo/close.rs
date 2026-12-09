@@ -2,6 +2,7 @@
 use super::*;
 use aifina_assets::depreciation_engine::{Production, depreciate};
 use aifina_core::WireMoney;
+use aifina_docs::storage::batch::value_batches;
 use aifina_ledger::{
     domain::{
         month_close::{
@@ -20,15 +21,40 @@ pub(super) async fn charge(
     now: i64,
 ) -> Result<AssetDepreciationEntry> {
     let e = depreciate(&r.revision, end, Production::default()).map_err(domain)?;
-    db.execute(
-        "INSERT INTO fa_depreciation_entry(org_id,asset_id,id,revision_id,period_end,bu_minor,nu_minor,
-            closing_nbv_minor,closing_nu_minor,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-            ON CONFLICT(org_id,asset_id,period_end) DO NOTHING",
-        vec![e.key.org_id.as_str().into(), e.key.asset_id.as_str().into(), id("dep")?.to_string().into(),
-            r.id.as_str().into(),end.to_string().into(),e.bu.minor.into(),e.nu.minor.into(),
-            e.closing_nbv.minor.into(),e.closing_nu.minor.into(),now.into()],
-    ).await?;
+    insert_charges(db, std::iter::once(charge_row(&r.id, &e, now))).await?;
     Ok(e)
+}
+
+fn charge_row(
+    revision: &PrefixedUlid,
+    e: &AssetDepreciationEntry,
+    now: i64,
+) -> Result<[Param; 10]> {
+    Ok([
+        e.key.org_id.as_str().into(),
+        e.key.asset_id.as_str().into(),
+        id("dep")?.to_string().into(),
+        revision.as_str().into(),
+        e.period_end.to_string().into(),
+        e.bu.minor.into(),
+        e.nu.minor.into(),
+        e.closing_nbv.minor.into(),
+        e.closing_nu.minor.into(),
+        now.into(),
+    ])
+}
+
+async fn insert_charges(
+    db: &mut impl TaxStorePort,
+    rows: impl Iterator<Item = Result<[Param; 10]>>,
+) -> Result<()> {
+    for batch in value_batches(rows) {
+        let (values, args) = batch?;
+        let sql = format!("INSERT INTO fa_depreciation_entry(org_id,asset_id,id,revision_id,period_end,bu_minor,nu_minor,
+            closing_nbv_minor,closing_nu_minor,recorded_at) VALUES {values} ON CONFLICT(org_id,asset_id,period_end) DO NOTHING");
+        db.execute(&sql, args).await?;
+    }
+    Ok(())
 }
 /// Freeze asset charges in the statutory close transaction, before the GL stages run.
 pub async fn close_period(
@@ -38,10 +64,15 @@ pub async fn close_period(
     now: i64,
 ) -> Result<()> {
     db.lock(org.as_str(), "assets.register").await?;
-    for r in revision::effective(db, org, end).await? {
-        charge(db, &r, end, now).await?;
-    }
-    Ok(())
+    let revisions = revision::effective(db, org, end, false).await?;
+    insert_charges(
+        db,
+        revisions.iter().map(|(r, _)| {
+            let entry = depreciate(&r.revision, end, Production::default()).map_err(domain)?;
+            charge_row(&r.id, &entry, now)
+        }),
+    )
+    .await
 }
 /// Populate stage 1A and stage 9 from the effective schedules during preview and execution.
 pub async fn load_schedules(
@@ -52,7 +83,7 @@ pub async fn load_schedules(
     policy: &PinnedMonthClosePolicy,
 ) -> Result<()> {
     let data = &mut bundle.stage_data;
-    for r in revision::effective(db, org, end).await? {
+    for (r, opening) in revision::effective(db, org, end, !policy.special_tax_regime).await? {
         let e = depreciate(&r.revision, end, Production::default()).map_err(domain)?;
         if e.bu.currency != bundle.functional_currency {
             return Err(invalid("asset currency differs from ledger"));
@@ -67,12 +98,6 @@ pub async fn load_schedules(
             schedule_present: true,
         });
         if !policy.special_tax_regime {
-            let prev=db.rows("SELECT CAST(closing_nbv_minor-closing_nu_minor AS TEXT) AS td FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND period_end<$3 ORDER BY period_end DESC LIMIT 1",vec![org.as_str().into(),r.revision.key.asset_id.as_str().into(),end.to_string().into()]).await?;
-            let opening = prev
-                .first()
-                .map(|p| field(p, "td")?.parse().map_err(invalid))
-                .transpose()?
-                .unwrap_or(0);
             data.deferred_tax_objects
                 .retain(|o| o.object_ulid != input.object_id);
             data.deferred_tax_objects.push(DeferredTaxObjectInput {

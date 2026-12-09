@@ -10,9 +10,10 @@ use aifina_assets::{
     temporal_revision::{dispose_asset, supersede},
 };
 use aifina_core::{
-    BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
     domain::temporal::ValidInterval,
 };
+use aifina_docs::storage::batch::value_batches;
 use aifina_pack_ru_bank::acquiring::AcquiringJournal;
 use aifina_ports::QueryPage;
 use aifina_tax::{
@@ -74,6 +75,12 @@ fn domain(e: AssetError) -> ProblemDetails {
         _ => invalid(format!("{e:?}")),
     }
 }
+async fn closed_period(db: &mut impl TaxStorePort, org: &str, date: BusinessDate) -> Result<bool> {
+    let locks = db.rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND lock_status<>'OPEN' AND period_id>=substr($2,1,7) LIMIT 1",
+        vec![org.into(), date.to_string().into()]).await?;
+    Ok(!locks.is_empty())
+}
+
 async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<()> {
     aifina_pack_ru_bank::storage::full_scope(ctx)?;
     verify_org(db, ctx).await
@@ -135,12 +142,9 @@ async fn receipt(
         )
     };
     let asset = &t.asset_id;
-    let entries: Vec<_> = effects
-        .iter()
-        .map(|e| json!({"debit":e.debit,"credit":e.credit,"amount":e.amount}))
-        .collect();
-    canonicalize_jcs_string(
-        &json!({"aggregateId":asset,"revisionId":revision,"effects":entries,"entryId":entry}),
+
+    canonicalize_jcs_value(
+        &json!({"aggregateId":asset,"revisionId":revision,"effects":effects,"entryId":entry}),
     )
     .map_err(invalid)
 }
@@ -161,29 +165,43 @@ async fn commission(
         low_value_limit: input.low_value_limit,
         nu_amort_bonus_bps: input.nu_amort_bonus_bps,
     };
-    let mut costs = Vec::new();
-    for line in input.source_line_ids {
-        let rows = db.rows(
-            "WITH source AS (
-               SELECT org_id,id,document_id,amount_minor AS cost FROM doc_line WHERE org_id=$1 AND id=$2
-               UNION ALL
-               SELECT p.org_id,COALESCE(l.id,p.id),p.document_id,p.net_minor FROM doc_primary_line p
-               LEFT JOIN doc_line l ON l.org_id=p.org_id AND l.document_id=p.document_id AND l.line_no=p.line_no
-               WHERE p.org_id=$1 AND p.id=$2
-             ) SELECT s.id,CAST(s.cost AS TEXT) AS cost,d.currency FROM source s
-             JOIN doc_header d ON d.org_id=s.org_id AND d.id=s.document_id
-             JOIN core_organization o ON o.id=d.org_id AND o.functional_currency=d.currency
-             WHERE d.status='POSTED' AND d.economic_date<=$3",
-            vec![ctx.org_id.as_str().into(),line.as_str().into(),input.effective_on.to_string().into()],
-        ).await?;
-        let r = rows
-            .first()
-            .ok_or_else(|| invalid("posted capital cost line unavailable"))?;
-        costs.push(CipCostItem {
-            key: key.clone(),
-            id: PrefixedUlid::parse(field(r, "id")?).map_err(invalid)?,
-            cost: revision::money(r, "cost")?,
-        });
+    let mut costs = Vec::with_capacity(input.source_line_ids.len());
+    let date = input.effective_on.to_string();
+    let wanted = input.source_line_ids.iter().enumerate().map(|(i, line)| {
+        Ok([
+            ctx.org_id.as_str().into(),
+            line.as_str().into(),
+            date.as_str().into(),
+            i64::try_from(i).map_err(invalid)?.into(),
+        ])
+    });
+    for batch in value_batches(wanted) {
+        let (values, args) = batch?;
+        let expected = args.len() / 4;
+        let sql = format!("WITH wanted(org,id,day,n) AS (VALUES {values}), source AS (
+            SELECT w.*,l.id AS cost_id,l.document_id,l.amount_minor AS cost,0 AS priority
+            FROM wanted w JOIN doc_line l ON l.org_id=w.org AND l.id=w.id
+            UNION ALL
+            SELECT w.*,COALESCE(l.id,p.id),p.document_id,p.net_minor,1 FROM wanted w
+            JOIN doc_primary_line p ON p.org_id=w.org AND p.id=w.id
+            LEFT JOIN doc_line l ON l.org_id=p.org_id AND l.document_id=p.document_id AND l.line_no=p.line_no
+        ), ranked AS (
+            SELECT s.n,s.cost_id,s.cost,d.currency,ROW_NUMBER() OVER (PARTITION BY s.n ORDER BY s.priority) AS rank
+            FROM source s JOIN doc_header d ON d.org_id=s.org AND d.id=s.document_id
+            JOIN core_organization o ON o.id=d.org_id AND o.functional_currency=d.currency
+            WHERE d.status='POSTED' AND d.economic_date<=s.day
+        ) SELECT cost_id AS id,CAST(cost AS TEXT) AS cost,currency FROM ranked WHERE rank=1 ORDER BY n");
+        let rows = db.rows(&sql, args).await?;
+        if rows.len() != expected {
+            return Err(invalid("posted capital cost line unavailable"));
+        }
+        for r in rows {
+            costs.push(CipCostItem {
+                key: key.clone(),
+                id: PrefixedUlid::parse(field(&r, "id")?).map_err(invalid)?,
+                cost: revision::money(&r, "cost")?,
+            });
+        }
     }
     let result = commission_asset(&key, class, &costs, policy).map_err(domain)?;
     let revision = AssetRevision {
@@ -213,11 +231,23 @@ async fn commission(
         ],
     )
     .await?;
-    for item in costs {
+    let items = costs.iter().map(|item| {
         let effect = item
             .capitalize(class, CapitalCostSource::Supplier)
             .map_err(domain)?;
-        db.execute("INSERT INTO cip_cost_item_08 (org_id,id,asset_id,cost_date,account_code,cost_minor,no_partial_split) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![ctx.org_id.as_str().into(),item.id.as_str().into(),asset.as_str().into(),input.effective_on.to_string().into(),effect.debit.into(),item.cost.minor.into(),Param::Bool(result.no_partial_split)]).await?;
+        Ok([
+            ctx.org_id.as_str().into(),
+            item.id.as_str().into(),
+            asset.as_str().into(),
+            date.as_str().into(),
+            effect.debit.into(),
+            item.cost.minor.into(),
+            Param::Bool(result.no_partial_split),
+        ])
+    });
+    for batch in value_batches(items) {
+        let (values, args) = batch?;
+        db.execute(&format!("INSERT INTO cip_cost_item_08 (org_id,id,asset_id,cost_date,account_code,cost_minor,no_partial_split) VALUES {values}"),args).await?;
     }
     let version = id("rev")?;
     insert(db, &revision, &version, policy.nu_amort_bonus_bps, now).await?;
@@ -239,9 +269,9 @@ pub async fn command(
     let t: Target = serde_json::from_str(raw).map_err(invalid)?;
     let org = &ctx.org_id;
     db.lock(org.as_str(), "assets.register").await?;
-    let closed=db.rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND lock_status<>'OPEN' AND period_id>=substr($2,1,7) LIMIT 1",vec![org.as_str().into(),t.effective_on.to_string().into()]).await?;
+    let closed = closed_period(db, org.as_str(), t.effective_on).await?;
     let posted=db.rows("SELECT period_end FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND period_end>=$3 LIMIT 1",vec![org.as_str().into(),t.asset_id.as_str().into(),t.effective_on.to_string().into()]).await?;
-    if !closed.is_empty() || !posted.is_empty() {
+    if closed || !posted.is_empty() {
         return Err(locked());
     }
     if key == "assets.commission" {
@@ -258,7 +288,7 @@ pub async fn command(
     let old = find(db, org, &t.asset_id, as_of, None).await?;
     if key == "assets.depreciate" {
         let entry = close::charge(db, &old, t.effective_on, now).await?;
-        return canonicalize_jcs_string(
+        return canonicalize_jcs_value(
             &json!({"aggregateId":t.asset_id,"revisionId":old.id,"bu":entry.bu,"nu":entry.nu}),
         )
         .map_err(invalid);
@@ -348,7 +378,19 @@ pub async fn command(
             ],
         )
         .await?;
-        db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,occurred_at_ms,created_at_ms,status) VALUES($1,$2,$3,$4,$5,$5,'PENDING')",vec![event.event_id.as_str().into(),org.as_str().into(),event.topic.into(),event.payload_jcs.into(),now.into()]).await?;
+        db.execute(
+            crate::archive::INSERT_OUTBOX,
+            vec![
+                event.event_id.as_str().into(),
+                org.as_str().into(),
+                event.topic.into(),
+                event.payload_jcs.into(),
+                "PENDING".into(),
+                now.into(),
+                now.into(),
+            ],
+        )
+        .await?;
     }
     receipt(db, ctx, &t, &replacement, &effects, now).await
 }

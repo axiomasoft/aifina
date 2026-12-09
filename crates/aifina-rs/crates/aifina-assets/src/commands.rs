@@ -84,7 +84,7 @@ pub enum Valuation {
 }
 
 /// Balanced journal effect. Account codes are resolved to posting dimensions by the adapter.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct JournalEffect {
     /// Debit account code.
     pub debit: &'static str,

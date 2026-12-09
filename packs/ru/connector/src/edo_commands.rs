@@ -47,6 +47,14 @@ impl Operator {
         }
     }
 }
+pub(crate) fn stored_envelope(row: &std::collections::BTreeMap<String, String>) -> EdoEnvelopeRef {
+    EdoEnvelopeRef {
+        box_id: EdoBoxId(row["box_id"].clone()),
+        message_id: row["message_id"].clone(),
+        entity_id: row["entity_id"].clone(),
+    }
+}
+
 /// Operator mailbox within an authenticated organization.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -113,15 +121,26 @@ pub trait EdoWorkStore: Send + Sync {
         change: Change,
     ) -> BoxFuture<'a, Result<Option<Work>, ProblemDetails>>;
 }
-async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+pub(crate) async fn mailbox_scope(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    denied: impl FnOnce() -> ProblemDetails,
+) -> Result<(), ProblemDetails> {
     if ctx.visible_direction_ids != "*" {
-        return Err(ProblemDetails::from_code(
+        return Err(denied());
+    }
+    verify_org(db, ctx).await
+}
+
+async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    mailbox_scope(db, ctx, || {
+        ProblemDetails::from_code(
             "aifina.authz.access_denied",
             "mailbox requires organization-wide visibility",
         )
-        .with_status(403));
-    }
-    verify_org(db, ctx).await
+        .with_status(403)
+    })
+    .await
 }
 /// Stage delivery alongside the command receipt.
 pub async fn enqueue(
@@ -135,26 +154,22 @@ pub async fn enqueue(
     let org = ctx.org_id.as_str();
     let effect = match key {
         SYNC => Effect {
-            mailbox: serde_json::from_value(payload.clone()).map_err(invalid)?,
+            mailbox: Mailbox::deserialize(payload).map_err(invalid)?,
             legacy_receipt: None,
             reply: None,
         },
         REPLY => {
-            let r: ReplyRequest = serde_json::from_value(payload.clone()).map_err(invalid)?;
+            let r = ReplyRequest::deserialize(payload).map_err(invalid)?;
             let rows=db.rows("SELECT operator_code,box_id,message_id,entity_id FROM doc_edo_envelope WHERE org_id=$1 AND id=$2 AND entity_id IS NOT NULL",vec![org.into(),r.envelope_id.as_str().into()]).await?;
             let row = rows.first().ok_or_else(|| {
                 ProblemDetails::from_code("aifina.edo.not_found", "envelope absent")
                     .with_status(404)
             })?;
+            let target = stored_envelope(row);
             let mailbox = Mailbox {
                 operator_code: serde_json::from_value(json!(row["operator_code"]))
                     .map_err(invalid)?,
-                box_id: EdoBoxId(row["box_id"].clone()),
-            };
-            let target = EdoEnvelopeRef {
-                box_id: mailbox.box_id.clone(),
-                message_id: row["message_id"].clone(),
-                entity_id: row["entity_id"].clone(),
+                box_id: target.box_id.clone(),
             };
             Effect {
                 mailbox,

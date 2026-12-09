@@ -1,4 +1,5 @@
 //! Normalized primary graph on the caller's admitted data-plane transaction.
+pub mod batch;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
@@ -17,6 +18,7 @@ use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
+use batch::value_batches;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -145,55 +147,89 @@ pub(crate) async fn save(
     if inserted != 1 {
         return Err(invalid("currency catalog exponent mismatch"));
     }
+    let lines = d.lines.iter().enumerate().map(|(i, l)| {
+        Ok([
+            org.into(),
+            id.into(),
+            l.id.as_str().into(),
+            number(i)?.into(),
+            l.qty_scaled_11.raw().to_string().into(),
+            l.price_scaled_11.raw().to_string().into(),
+            l.accepted_qty_scaled_11
+                .map(|q| q.raw().to_string())
+                .unwrap_or_default()
+                .into(),
+            l.vat_rate.num.into(),
+            l.vat_rate.den.into(),
+            tag(l.rounding)?.into(),
+            l.totals.net.minor.into(),
+            l.totals.vat.minor.into(),
+            l.totals.gross.minor.into(),
+        ])
+    });
     let quantities = if pg {
-        "CAST(CAST($5 AS TEXT) AS NUMERIC),CAST(CAST($6 AS TEXT) AS NUMERIC),CAST(NULLIF($7,'') AS NUMERIC)"
+        "CAST(qty AS NUMERIC),CAST(price AS NUMERIC),CAST(NULLIF(accepted,'') AS NUMERIC)"
     } else {
-        "$5,$6,NULLIF($7,'')"
+        "qty,price,NULLIF(accepted,'')"
     };
-    let sql = format!(
-        "INSERT INTO doc_primary_line(org_id,document_id,id,line_no,qty_scaled_11,price_scaled_11,accepted_qty_scaled_11,rate_num,rate_den,rounding_mode,net_minor,vat_minor,gross_minor) VALUES($1,$2,$3,$4,{quantities},$8,$9,$10,$11,$12,$13)"
-    );
-    for (i, l) in d.lines.iter().enumerate() {
-        db.execute(
-            &sql,
-            vec![
-                org.into(),
-                id.into(),
-                l.id.as_str().into(),
-                number(i)?.into(),
-                l.qty_scaled_11.raw().to_string().into(),
-                l.price_scaled_11.raw().to_string().into(),
-                l.accepted_qty_scaled_11
-                    .map(|q| q.raw().to_string())
-                    .unwrap_or_default()
-                    .into(),
-                l.vat_rate.num.into(),
-                l.vat_rate.den.into(),
-                tag(l.rounding)?.into(),
-                l.totals.net.minor.into(),
-                l.totals.vat.minor.into(),
-                l.totals.gross.minor.into(),
-            ],
-        )
-        .await?;
-        for (n, t) in l.traces.iter().enumerate() {
-            db.execute("INSERT INTO doc_line_marking_trace(org_id,line_id,id,trace_no,code) VALUES($1,$2,$3,$4,$5)",vec![org.into(),l.id.as_str().into(),t.id.as_str().into(),number(n)?.into(),t.code.clone().into()]).await?;
-        }
+    for batch in value_batches(lines) {
+        let (values, args) = batch?;
+        let sql = format!("WITH batch(org,doc,id,n,qty,price,accepted,num,den,mode,net,vat,gross) AS (VALUES {values})
+            INSERT INTO doc_primary_line(org_id,document_id,id,line_no,qty_scaled_11,price_scaled_11,accepted_qty_scaled_11,rate_num,rate_den,rounding_mode,net_minor,vat_minor,gross_minor)
+            SELECT org,doc,id,n,{quantities},num,den,mode,net,vat,gross FROM batch");
+        db.execute(&sql, args).await?;
     }
-    for (i, a) in d.advance_invoices.iter().enumerate() {
-        let rows = db
-            .rows(
-                "SELECT direction_id FROM doc_header WHERE org_id=$1 AND id=$2 AND currency=$3",
-                vec![org.into(), a.advance_invoice_id.as_str().into(), cur.into()],
-            )
-            .await?;
-        if !rows
-            .first()
-            .is_some_and(|r| visible(ctx, r.get("direction_id").map_or("", String::as_str)))
+    let traces = d.lines.iter().flat_map(|l| {
+        l.traces.iter().enumerate().map(move |(n, t)| {
+            Ok([
+                org.into(),
+                l.id.as_str().into(),
+                t.id.as_str().into(),
+                number(n)?.into(),
+                t.code.clone().into(),
+            ])
+        })
+    });
+    for batch in value_batches(traces) {
+        let (values, args) = batch?;
+        db.execute(&format!("INSERT INTO doc_line_marking_trace(org_id,line_id,id,trace_no,code) VALUES {values}"), args).await?;
+    }
+    let advances = d
+        .advance_invoices
+        .iter()
+        .map(|a| Ok([org.into(), a.advance_invoice_id.as_str().into(), cur.into()]));
+    for batch in value_batches(advances) {
+        let (values, args) = batch?;
+        let expected = args.len() / 3;
+        let sql = format!(
+            "WITH wanted(org,id,currency) AS (VALUES {values})
+            SELECT d.direction_id FROM wanted w JOIN doc_header d
+            ON d.org_id=w.org AND d.id=w.id AND d.currency=w.currency"
+        );
+        let rows = db.rows(&sql, args).await?;
+        if rows.len() != expected
+            || rows
+                .iter()
+                .any(|r| !visible(ctx, r.get("direction_id").map_or("", String::as_str)))
         {
             return Err(hidden());
         }
-        db.execute("INSERT INTO doc_advance_invoice_link(org_id,document_id,id,advance_invoice_id,link_no,invoice_number,invoice_date) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![org.into(),id.into(),a.id.as_str().into(),a.advance_invoice_id.as_str().into(),number(i)?.into(),a.invoice_number.clone().into(),a.invoice_date.to_string().into()]).await?;
+    }
+    let invoices = d.advance_invoices.iter().enumerate().map(|(i, a)| {
+        Ok([
+            org.into(),
+            id.into(),
+            a.id.as_str().into(),
+            a.advance_invoice_id.as_str().into(),
+            number(i)?.into(),
+            a.invoice_number.clone().into(),
+            a.invoice_date.to_string().into(),
+        ])
+    });
+    for batch in value_batches(invoices) {
+        let (values, args) = batch?;
+        db.execute(&format!("INSERT INTO doc_advance_invoice_link(org_id,document_id,id,advance_invoice_id,link_no,invoice_number,invoice_date)
+            VALUES {values}"), args).await?;
     }
     Ok(())
 }
@@ -326,7 +362,25 @@ pub(crate) async fn movements(
     if post.resources.len() != doc.lines.len() {
         return Err(invalid("resource required for every line"));
     }
-    let mut lines = Vec::new();
+    let dimensions = post.resources.iter().map(|(line, r)| {
+        Ok([
+            line.as_str().into(),
+            ctx.org_id.as_str().into(),
+            r.warehouse_id.as_str().into(),
+            r.item_variant_id.as_str().into(),
+        ])
+    });
+    let mut known = std::collections::BTreeSet::new();
+    for batch in value_batches(dimensions) {
+        let (values, args) = batch?;
+        let sql = format!("WITH batch(line,org,warehouse,item) AS (VALUES {values})
+            SELECT line FROM batch b WHERE EXISTS (SELECT 1 FROM inv_availability_slot s
+            WHERE s.org_id=b.org AND s.scope_kind='STOCK_SKU' AND s.warehouse_id=b.warehouse AND s.item_variant_id=b.item)");
+        for mut row in db.rows(&sql, args).await? {
+            known.insert(row.remove("line").ok_or_else(hidden)?);
+        }
+    }
+    let mut lines = Vec::with_capacity(doc.lines.len());
     for l in &doc.lines {
         let resource = post
             .resources
@@ -335,8 +389,7 @@ pub(crate) async fn movements(
         if resource.scope_kind != ScopeKind::StockSku {
             return Err(invalid("stock dimension required"));
         }
-        let known=db.rows("SELECT warehouse_id FROM inv_availability_slot WHERE org_id=$1 AND scope_kind='STOCK_SKU' AND warehouse_id=$2 AND item_variant_id=$3 LIMIT 1",vec![ctx.org_id.as_str().into(),resource.warehouse_id.as_str().into(),resource.item_variant_id.as_str().into()]).await?;
-        if known.is_empty() {
+        if !known.contains(l.id.as_str()) {
             return Err(hidden());
         }
         let quantity = l.accepted_qty_scaled_11.unwrap_or(l.qty_scaled_11);

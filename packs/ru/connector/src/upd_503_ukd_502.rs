@@ -9,6 +9,7 @@ use quick_xml::{
     events::{BytesEnd, BytesStart, BytesText, Event},
 };
 use serde::Deserialize;
+use std::fmt::Write;
 
 const SELLER_SCHEMA: &str = "ON_NSCHFDOPPR_1_997_01_05_03_05";
 pub(super) fn invalid(e: impl ToString) -> ProblemDetails {
@@ -18,9 +19,17 @@ fn date(d: BusinessDate) -> String {
     let d = d.inner();
     format!("{:02}.{:02}.{:04}", d.day(), d.month(), d.year())
 }
-fn decimal(n: i64) -> String {
+fn decimal(buffer: &mut String, n: i64) -> &str {
     let u = n.unsigned_abs();
-    format!("{}{}.{:02}", if n < 0 { "-" } else { "" }, u / 100, u % 100)
+    buffer.clear();
+    let _ = write!(
+        buffer,
+        "{}{}.{:02}",
+        if n < 0 { "-" } else { "" },
+        u / 100,
+        u % 100
+    );
+    buffer
 }
 /// Original external file identity and bytes, after offline validation.
 pub struct SourceXml {
@@ -90,11 +99,11 @@ impl Xml {
         self.close("ИдСв")?;
         self.close(name)
     }
-    fn vat(&mut self, tag: &str, n: i64) -> Result<(), ProblemDetails> {
+    fn vat(&mut self, tag: &str, amount: &str) -> Result<(), ProblemDetails> {
         self.element(tag, &[], false)?;
         self.element("СумНал", &[], false)?;
         self.0
-            .write_event(Event::Text(BytesText::new(&decimal(n))))
+            .write_event(Event::Text(BytesText::new(amount)))
             .map_err(invalid)?;
         self.close("СумНал")?;
         self.close(tag)
@@ -135,7 +144,9 @@ pub(super) fn validate(
     Ok(())
 }
 fn basename(id: &str, prefix: &str) -> Result<String, ProblemDetails> {
-    if !id.starts_with(&format!("{prefix}_"))
+    if !id
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('_'))
         || id.len() > 255
         || !id
             .bytes()
@@ -214,6 +225,7 @@ pub(super) fn upd(
     }
     x.close("СвСчФакт")?;
     x.element("ТаблСчФакт", &[], false)?;
+    let (mut net, mut gross, mut vat) = (String::new(), String::new(), String::new());
     for (i, l) in doc.lines.iter().enumerate() {
         let rate = match (l.vat_rate.num, l.vat_rate.den) {
             (n, 100) => format!("{n}%"),
@@ -225,23 +237,23 @@ pub(super) fn upd(
             &[
                 ("НомСтр", &(i + 1).to_string()),
                 ("НалСт", &rate),
-                ("СтТовБезНДС", &decimal(l.totals.net.minor)),
-                ("СтТовУчНал", &decimal(l.totals.gross.minor)),
+                ("СтТовБезНДС", decimal(&mut net, l.totals.net.minor)),
+                ("СтТовУчНал", decimal(&mut gross, l.totals.gross.minor)),
             ],
             false,
         )?;
-        x.vat("СумНал", l.totals.vat.minor)?;
+        x.vat("СумНал", decimal(&mut vat, l.totals.vat.minor))?;
         x.close("СведТов")?;
     }
     x.element(
         "ВсегоОпл",
         &[
-            ("СтТовБезНДСВсего", &decimal(h.totals.net.minor)),
-            ("СтТовУчНалВсего", &decimal(h.totals.gross.minor)),
+            ("СтТовБезНДСВсего", decimal(&mut net, h.totals.net.minor)),
+            ("СтТовУчНалВсего", decimal(&mut gross, h.totals.gross.minor)),
         ],
         false,
     )?;
-    x.vat("СумНалВсего", h.totals.vat.minor)?;
+    x.vat("СумНалВсего", decimal(&mut vat, h.totals.vat.minor))?;
     x.close("ВсегоОпл")?;
     x.close("ТаблСчФакт")?;
     x.element("Подписант", &[("СпосПодтПолном", "1")], false)?;
@@ -274,7 +286,8 @@ pub fn exchange(
     if !title.matches(doc) {
         return Err(invalid("title is unavailable for this document"));
     }
-    basename(id, title.profile().0)?;
+    let (prefix, schema) = title.profile();
+    let filename = basename(id, prefix)?;
     let version = match title {
         Title::UpdSeller | Title::UpdBuyer => "5.03",
         Title::UkdSeller | Title::UkdBuyer => "5.02",
@@ -283,7 +296,8 @@ pub fn exchange(
     let bytes = encode(&format!(
         r#"<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="{id}" ВерсФорм="{version}" ВерсПрог="AiFina">{document}</Файл>"#
     ))?;
-    original(id, bytes, title, validator)
+    validate(validator, schema, &bytes)?;
+    Ok(SourceXml { filename, bytes })
 }
 /// Validate existing signed title bytes without decoding or serializing them again.
 pub(super) fn original(

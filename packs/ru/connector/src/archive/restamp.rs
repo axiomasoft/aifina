@@ -31,7 +31,19 @@ pub(super) async fn schedule(
         vec![ctx.org_id.as_str().into(), sig.into(), due.into()],
     )
     .await?;
-    db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,$3,$4,'PENDING',$5,$6)",vec![new_id("evt")?.into(),ctx.org_id.as_str().into(),TOPIC.into(),jcs(&json!({"artifactId":artifact,"signatureId":sig}))?.into(),due.into(),now.into()]).await?;
+    db.execute(
+        INSERT_OUTBOX,
+        vec![
+            new_id("evt")?.into(),
+            ctx.org_id.as_str().into(),
+            TOPIC.into(),
+            jcs(&json!({"artifactId":artifact,"signatureId":sig}))?.into(),
+            "PENDING".into(),
+            due.into(),
+            now.into(),
+        ],
+    )
+    .await?;
     Ok(())
 }
 

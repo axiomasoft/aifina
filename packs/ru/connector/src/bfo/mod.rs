@@ -3,8 +3,8 @@ mod projection;
 #[path = "../bfo_0710099_v511.rs"]
 mod xml;
 use aifina_core::{
-    BusinessDate, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_bytes,
-    canonicalize_jcs_string, jcs_sha256_hex,
+    BusinessDate, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string,
+    canonicalize_jcs_value, jcs_sha256_hex,
 };
 use aifina_ports::{
     CustodyBlobRef, CustodyHoldMode, FileCustodyPort, QueryPage, QueryRequest, SemanticQuery,
@@ -89,15 +89,28 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Validated custody evidence, constructible only by the statutory preparation service.
-pub struct Prepared {
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalInputs {
     request: Generate,
     source_hash: String,
+}
+
+/// Validated custody evidence, constructible only by the statutory preparation service.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    #[serde(flatten)]
+    approval: ApprovalInputs,
+    #[serde(skip)]
     xml: Vec<u8>,
+    #[serde(rename = "xmlSha256")]
     xml_sha: String,
+    #[serde(rename = "pdfSha256")]
     pdf_sha: String,
     file_name: String,
     notes_name: String,
+    #[serde(rename = "roundingTrace")]
     traces: Vec<String>,
 }
 
@@ -201,14 +214,14 @@ pub async fn prepare(
         .into_iter()
         .map(|(k, vals)| (k, vals.map(|n| n.to_string())))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let inputs = canonicalize_jcs_bytes(
+    let inputs = canonicalize_jcs_value(
         &json!({"name":source.name,"year":year.to_string(),"lines":display}),
     )
     .map_err(invalid)?;
     let pdf = aifina_render::bfo_fsbu4_print_pdf417::render(
         req.snapshot_id.as_str(),
         &digest(&xml),
-        inputs,
+        inputs.into_bytes(),
     )
     .map_err(invalid)?;
     let notes = CustodyBlobRef(format!("vault://sha256/{}", req.notes_sha256));
@@ -223,8 +236,10 @@ pub async fn prepare(
     let xml_sha = deposit(port, ctx, &xml, "application/xml").await?;
     let pdf_sha = deposit(port, ctx, &pdf, "application/pdf").await?;
     Ok(Prepared {
-        request: req,
-        source_hash,
+        approval: ApprovalInputs {
+            request: req,
+            source_hash,
+        },
         xml,
         xml_sha,
         pdf_sha,
@@ -245,24 +260,30 @@ pub async fn persist(
     let p = CURRENT
         .try_with(std::sync::Arc::clone)
         .map_err(|_| invalid("verified artifacts required"))?;
-    if canonicalize_jcs_string(&p.request).map_err(invalid)? != body {
+    if canonicalize_jcs_string(&p.approval.request).map_err(invalid)? != body {
         return Err(invalid("prepared artifacts do not belong to this request"));
     }
-    let req = &p.request;
+    let req = &p.approval.request;
     let org = ctx.org_id.as_str();
     let unit = req.selection.filing_unit_id.as_str();
     db.lock(org, unit).await?;
     let source = projection::source(db, ctx, &req.selection).await?;
-    if jcs_sha256_hex(&source).map_err(invalid)? != p.source_hash {
+    if jcs_sha256_hex(&source).map_err(invalid)? != p.approval.source_hash {
         return Err(invalid("statutory facts changed since preparation").with_status(409));
     }
     let id = req.snapshot_id.as_str();
-    let input = canonicalize_jcs_string(&json!({
-        "request": req, "source": source, "sourceHash": p.source_hash,
-        "xmlSha256": p.xml_sha, "pdfSha256": p.pdf_sha,
-        "fileName": p.file_name, "notesName": p.notes_name, "roundingTrace": p.traces,
-    }))
+    #[derive(Serialize)]
+    struct Snapshot<'a> {
+        #[serde(flatten)]
+        prepared: &'a Prepared,
+        source: &'a projection::Source,
+    }
+    let input = canonicalize_jcs_string(&Snapshot {
+        prepared: &p,
+        source: &source,
+    })
     .map_err(invalid)?;
+    let input_hash = digest(input.as_bytes());
     db.execute(
         include_str!("insert_snapshot.sql"),
         vec![
@@ -277,8 +298,8 @@ pub async fn persist(
             XSD_SHA.into(),
             digest(projection::CONTROLS.as_bytes()).into(),
             now.into(),
-            input.as_str().into(),
-            digest(input.as_bytes()).into(),
+            input.into(),
+            input_hash.into(),
         ],
     )
     .await?;
@@ -294,7 +315,7 @@ pub async fn persist(
         ],
     )
     .await?;
-    canonicalize_jcs_string(&json!({
+    canonicalize_jcs_value(&json!({
         "aggregateId": id, "status": "READY_FOR_SIGN", "xmlSha256": p.xml_sha,
         "pdfSha256": p.pdf_sha, "notesSha256": req.notes_sha256,
     }))
@@ -324,13 +345,8 @@ pub async fn seal_commands(
     let [row] = rows.as_slice() else {
         return Err(invalid("validated annual snapshot required").with_status(409));
     };
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Stored {
-        request: Generate,
-        source_hash: String,
-    }
-    let stored: Stored = serde_json::from_str(&row["input_snapshot_jcs"]).map_err(invalid)?;
+    let stored: ApprovalInputs =
+        serde_json::from_str(&row["input_snapshot_jcs"]).map_err(invalid)?;
     let year = stored.request.selection.year;
     if stored.request.snapshot_id != req.snapshot_id || row["reporting_period"] != year.to_string()
     {
@@ -346,7 +362,7 @@ pub async fn seal_commands(
         if m["period_id"] != month || m["lock_status"] != "HARD_CLOSED" {
             return Err(invalid("period is not hard closed").with_status(409));
         }
-        commands.push(canonicalize_jcs_string(&json!({"bookCode":"RSBU","periodDate":format!("{month}-01"),"expectedEpoch":m["epoch"].parse::<i64>().map_err(invalid)?,"reason":req.owners_resolution})).map_err(invalid)?);
+        commands.push(canonicalize_jcs_value(&json!({"bookCode":"RSBU","periodDate":format!("{month}-01"),"expectedEpoch":m["epoch"].parse::<i64>().map_err(invalid)?,"reason":req.owners_resolution})).map_err(invalid)?);
     }
     let current = projection::source(db, ctx, &stored.request.selection).await?;
     if stored.source_hash != jcs_sha256_hex(&current).map_err(invalid)? {

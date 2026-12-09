@@ -17,9 +17,7 @@ pub const INTAKE: &str = "docs.ocr_intake";
 /// Authorized OCR draft projection.
 pub const GET: &str = "docs.ocr_draft";
 
-fn invalid(e: impl std::fmt::Display) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()).with_status(422)
-}
+use crate::upd_503_ukd_502::invalid;
 fn unavailable(detail: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.infra.upstream_unavailable", detail).with_status(503)
 }
@@ -198,22 +196,35 @@ fn workbook(mime: &str) -> Option<TabularInputFormat> {
 
 fn qr_fields(qr: &str) -> Result<(i64, Option<String>, Option<String>), ProblemDetails> {
     let bank = qr.strip_prefix("ST00012|");
-    let fields = bank
+    let mut amount = "";
+    let mut account = None;
+    let mut bic = None;
+    for (key, value) in bank
         .unwrap_or(qr)
         .split(if bank.is_some() { '|' } else { '&' })
         .filter_map(|s| s.split_once('='))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    {
+        match key {
+            "Sum" if bank.is_some() => amount = value,
+            "s" if bank.is_none() => amount = value,
+            "PersonalAcc" => account = Some(value),
+            "BIC" => bic = Some(value),
+            _ => {}
+        }
+    }
+    let fiscal;
     let digits = if bank.is_some() {
-        fields.get("Sum").copied().unwrap_or("").to_string()
+        amount
     } else {
-        fields.get("s").copied().unwrap_or("").replace('.', "")
+        fiscal = amount.replace('.', "");
+        &fiscal
     };
     if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return Err(invalid("QR requires an exact amount"));
     }
     Ok((
         digits.parse().map_err(invalid)?,
-        fields.get("PersonalAcc").map(|v| v.to_string()),
-        fields.get("BIC").map(|v| v.to_string()),
+        account.map(str::to_owned),
+        bic.map(str::to_owned),
     ))
 }
