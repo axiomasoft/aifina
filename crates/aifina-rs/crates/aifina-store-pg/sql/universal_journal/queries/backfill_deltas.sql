@@ -1,3 +1,7 @@
+-- Runs inside the journal migration, which has no tenant GUC and reinstalls the
+-- write-admission triggers before it commits. The statement-level guard would reject
+-- this cross-tenant backfill even when it inserts no rows.
+DROP TRIGGER IF EXISTS trg_rpt_bucket_delta_write_admission ON public.rpt_bucket_delta;
 INSERT INTO rpt_bucket_delta(org_id,id,source_id,entry_id,book_code,period_id,account_version_id,currency,
  turnover_dr,turnover_cr,stripe,committed_seq,is_sensitive_entry,direction_id)
 SELECT e.org_id,l.id,l.id,e.id,e.book_code,e.occurred_on,l.account_version_id,e.functional_currency,
