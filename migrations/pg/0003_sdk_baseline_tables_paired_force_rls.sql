@@ -1764,7 +1764,6 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 );
-CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON public.fin_journal_line (org_id, entry_id, line_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON public.fin_journal_line (org_id, entry_id, line_no);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_line', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_line ON public.fin_journal_line;

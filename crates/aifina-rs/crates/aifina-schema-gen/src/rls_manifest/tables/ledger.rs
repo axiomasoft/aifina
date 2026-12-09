@@ -122,12 +122,8 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
             },
-            vec![IndexSpec {
-                name: "fin_journal_line_org_entry_idx",
-                columns: vec!["org_id", "entry_id", "line_no"],
-                unique: false,
-                where_clause: None,
-            }],
+            // `fin_line_number_uq` (universal journal) already covers (org_id, entry_id, line_no).
+            vec![],
         ),
         std_tenant(
             "fin_posting_group",

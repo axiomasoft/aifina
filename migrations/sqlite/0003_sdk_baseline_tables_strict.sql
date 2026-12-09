@@ -1362,7 +1362,6 @@ CREATE TABLE IF NOT EXISTS fin_journal_line (
     FOREIGN KEY (org_id, dimension_set_id) REFERENCES fin_dimension_set (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, book_code, open_item_id) REFERENCES fin_open_item (org_id, book_code, id) ON DELETE RESTRICT
 ) STRICT;
-CREATE INDEX IF NOT EXISTS fin_journal_line_org_entry_idx ON fin_journal_line (org_id, entry_id, line_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_line_number_uq ON fin_journal_line (org_id, entry_id, line_no);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_upd BEFORE UPDATE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_line_del BEFORE DELETE ON fin_journal_line BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
