@@ -111,6 +111,9 @@ pub async fn query(
     filters: &Value,
     now_ms: i64,
 ) -> Result<QueryPage, ProblemDetails> {
+    if aifina_migration::opening::view(key) {
+        return crate::adapters::onec_import::query(conn, ctx, key, filters).await;
+    }
     if crate::adapters::tax::query_ability(key).is_some() {
         return crate::adapters::tax::query(conn, ctx, key, filters, now_ms).await;
     }

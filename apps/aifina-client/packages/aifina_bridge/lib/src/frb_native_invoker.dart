@@ -250,6 +250,9 @@ final class FrbNativeRustBridgeInvoker implements NativeRustBridgeInvoker {
     });
   }
 
+  Future<Map<String,Object?>> readMigration(String key,String filters) async =>
+      jsonDecode(await frb_api.queryMetadata(core:_core,viewKey:key,filtersJcs:filters)) as Map<String,Object?>;
+
   @override
   Future<Map<String, Object?>> fetchUiSchemaV2(String schemaId) async {
     return _guardFrbCall(() async {

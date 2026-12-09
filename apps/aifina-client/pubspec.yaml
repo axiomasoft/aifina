@@ -20,6 +20,7 @@ hooks:
       build_from_source: false
 
 dependencies:
+  ulid: ^2.2.0
   flutter:
     sdk: flutter
   aifina_contracts: any

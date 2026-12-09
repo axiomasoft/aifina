@@ -15,6 +15,7 @@ class _Api implements PersonaTransport {
   Future<void> activate(String role) async {}
   @override
   Future<PersonaJson> load(String screen,[String term=''])async=>switch(screen){
+    'migration.wizard' => jsonDecode(File('../../crates/aifina-rs/crates/aifina-migration/src/opening/wizard.json').readAsStringSync()) as PersonaJson,
     'studio.shell'=>{'active':roles.first,'destinations':roles},
     'studio.journal'=>{'journalEntryId':'jrn_01J00000000000000000000001'},
     'studio.palette'=>{'items':[{'id':'doc-1','label':'Paper 1'}]},
@@ -32,6 +33,27 @@ class _Api implements PersonaTransport {
   }
 }
 void main(){
+  testWidgets('Migration navigation opens the reviewed mapping and document comparison', (t) async {
+    final api = _Api();
+    final document = (api.fixture['owner'] as PersonaJson)['document'] as PersonaJson;
+    await t.pumpWidget(AifinaApp(session: BootstrappedAifinaClient(
+      orgId: 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+      personaTransport: api,
+      initialSchema: UiSchemaV2.fromValidatedJson(document['schemaJson'] as PersonaJson),
+    )));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Migration'));
+    await t.pumpAndSettle();
+    expect(find.text('D73 migration'), findsOneWidget);
+    String requestText() => t.widgetList<EditableText>(find.byType(EditableText))
+        .singleWhere((field) => !field.readOnly).controller.text;
+    await t.tap(find.text('Confirm account mappings'));
+    await t.pump();
+    expect(requestText(), contains('"mappings"'));
+    await t.tap(find.text('Parallel run differences'));
+    await t.pump();
+    expect(requestText(), contains('"expected"'));
+  });
   testWidgets('Both Rust screens preserve focus, decimal strings, and pending document identity',(t) async{
     final api=_Api();
     final schema=(api.fixture['owner'] as PersonaJson)['document'] as PersonaJson;

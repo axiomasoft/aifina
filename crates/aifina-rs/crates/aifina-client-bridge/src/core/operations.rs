@@ -307,10 +307,9 @@ impl LocalCoreEngine {
         if let Some(screen) = self.persona_screen(schema_id).await? {
             return Ok(screen);
         }
-        if schema_id == "ledger.manual_memo" {
+        if let Some(schema) = super::intake::built_in_screen(schema_id) {
             let doc: serde_json::Value =
-                serde_json::from_str(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA)
-                    .map_err(crate::grid_session::invalid)?;
+                serde_json::from_str(schema).map_err(crate::grid_session::invalid)?;
             return canonicalize_jcs_string(&doc).map_err(crate::grid_session::invalid);
         }
         let doc = serde_json::json!({

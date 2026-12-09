@@ -21,7 +21,7 @@ export interface PersonaTransport {
   search(query:string):Promise<Item[]>;
   post(draft:Draft):Promise<Ack>;
 }
-async function request<T>(path:string,body?:object,key?:string):Promise<T>{
+export async function request<T>(path:string,body?:object,key?:string):Promise<T>{
   const token=sessionStorage.getItem('aifina.bearer');
   const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
   if(token) headers.Authorization='Bearer '+token;

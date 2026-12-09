@@ -5,6 +5,7 @@ mod lease;
 pub mod metadata;
 pub(crate) mod migration_ingest;
 pub mod month_close;
+pub(crate) mod onec_import;
 pub mod payroll;
 pub mod periods;
 pub mod primary_docs;

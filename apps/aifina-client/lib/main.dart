@@ -98,6 +98,7 @@ final class AifinaLaunchConfig {
 /// Bootstrapped client session returned by [`bootstrapAifinaClient`].
 final class BootstrappedAifinaClient {
   const BootstrappedAifinaClient({
+    this.orgId,
     this.transport,
     this.lifecycle,
     this.initialSchema,
@@ -108,6 +109,7 @@ final class BootstrappedAifinaClient {
     this.unlockProblem,
   });
 
+  final String? orgId;
   final AifinaTransport? transport;
   final AifinaLifecycleCoordinator? lifecycle;
   final UiSchemaV2? initialSchema;
@@ -133,6 +135,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
       final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
       return BootstrappedAifinaClient(
         transport: transport,
+        orgId: config.orgId,
         lifecycle: lifecycle,
         initialSchema: schema,
         formTransport: transport,
@@ -142,6 +145,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     } on ProblemDetails catch (problem) {
       return BootstrappedAifinaClient(
         transport: transport,
+        orgId: config.orgId,
         lifecycle: lifecycle,
         writeMode: 'CLOUD',
         unlockProblem: problem,
@@ -165,6 +169,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
     return BootstrappedAifinaClient(
       transport: transport,
+        orgId: config.orgId,
       lifecycle: lifecycle,
       initialSchema: schema,
         formTransport: transport,
@@ -228,7 +233,7 @@ final class _AifinaAppState extends State<AifinaApp> {
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
         );
       final api=widget.session.personaTransport;
-      return AfWhitelabelThemeScope(theme:brandTheme,child:api==null?account:AfDualPersonaShell(api:api,account:account));
+      return AfWhitelabelThemeScope(theme:brandTheme,child:api==null?account:AfDualPersonaShell(api:api,account:account,orgId:widget.session.orgId));
     }
     final ProblemDetails? err = widget.session.unlockProblem;
     return Directionality(

@@ -88,3 +88,22 @@ class HttpPersonaTransport implements PersonaTransport {
     };
   }
 }
+
+extension MigrationWizardTransport on PersonaTransport {
+  Future<PersonaJson> migrationOperation(PersonaJson op,PersonaJson input,String orgId,String cmdId) async {
+    final owner=this;
+    if(owner is HttpPersonaTransport) {
+      return owner.request(op['path'] as String,body:input,key:op['write']==true?cmdId:null);
+    }
+    if(owner is NativePersonaTransport){
+      final key=op['key'] as String;
+      if(op['write']==true){
+        final receipt=await owner.host.dispatchCommand(CommandEnvelope(cmdId:cmdId,idempotencyKey:cmdId,
+          orgId:orgId,commandType:key,payloadJcs:_formJson(input)));
+        return {'aggregateId':receipt.aggregateId,'cmdReceiptId':receipt.cmdReceiptId};
+      }
+      return (owner.host._invoker as FrbNativeRustBridgeInvoker).readMigration(key,_formJson(input));
+    }
+    throw StateError('Migration transport unavailable');
+  }
+}

@@ -4656,12 +4656,16 @@ CREATE TABLE IF NOT EXISTS imp_migration_run (
     batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31),
     cutoff_date TEXT NOT NULL COLLATE BINARY CHECK (length(cutoff_date) = 10 AND date(cutoff_date, '+0 days') IS cutoff_date),
     base_currency TEXT NOT NULL COLLATE BINARY CHECK (length(base_currency) = 3),
+    confirmation_digest TEXT COLLATE BINARY,
+    reviewer_id TEXT COLLATE BINARY CHECK ((reviewer_id IS NULL OR (length(reviewer_id) BETWEEN 30 AND 31))),
+    report_jcs TEXT CHECK ((report_jcs IS NULL OR (json_valid(report_jcs) = 1))),
     status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('STAGED','MAPPED','OPENED','RECONCILED','BLOCKED','PARALLEL_RUN')),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization(id),
     FOREIGN KEY (org_id,batch_id) REFERENCES imp_batch(org_id,id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS imp_run_scope_uq ON imp_migration_run (tenant_id, org_id, donor_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_batch_opening_uq ON imp_migration_run (tenant_id, org_id, batch_id);
 
 -- Table: imp_identity_map
 CREATE TABLE IF NOT EXISTS imp_identity_map (
@@ -4730,6 +4734,59 @@ CREATE TABLE IF NOT EXISTS imp_anomaly (
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_anomaly_upd BEFORE UPDATE ON imp_anomaly BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_anomaly_del BEFORE DELETE ON imp_anomaly BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: imp_subledger_opening
+CREATE TABLE IF NOT EXISTS imp_subledger_opening (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    role TEXT NOT NULL COLLATE BINARY,
+    seeds_jcs TEXT NOT NULL CHECK (json_valid(seeds_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_seed_role_uq ON imp_subledger_opening (org_id, run_id, role);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_subledger_opening_upd BEFORE UPDATE ON imp_subledger_opening BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_subledger_opening_del BEFORE DELETE ON imp_subledger_opening BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_cost_lot
+CREATE TABLE IF NOT EXISTS inv_cost_lot (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    item_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_id) BETWEEN 30 AND 31),
+    qty_micro INTEGER NOT NULL,
+    cost_minor INTEGER NOT NULL,
+    currency TEXT NOT NULL COLLATE BINARY,
+    received_on TEXT NOT NULL COLLATE BINARY CHECK (length(received_on) = 10 AND date(received_on, '+0 days') IS received_on),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id)
+) STRICT;
+
+-- Table: hr_avg_earnings_12m
+CREATE TABLE IF NOT EXISTS hr_avg_earnings_12m (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    month_start TEXT NOT NULL COLLATE BINARY CHECK (length(month_start) = 10 AND date(month_start, '+0 days') IS month_start),
+    base_minor INTEGER NOT NULL,
+    currency TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,employment_id) REFERENCES hr_employment(org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_avg_earnings_12m_upd BEFORE UPDATE ON hr_avg_earnings_12m BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_avg_earnings_12m_del BEFORE DELETE ON hr_avg_earnings_12m BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: imp_doc_sync_state
 CREATE TABLE IF NOT EXISTS imp_doc_sync_state (

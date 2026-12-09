@@ -335,8 +335,8 @@ where
         Ok(receipt) => receipt,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    let frozen_jcs = if aifina_pack_ru_connector::assets_repo::command_ability(logical_cmd)
-        .is_some()
+    let frozen_jcs = if aifina_migration::opening::command(logical_cmd)
+        || aifina_pack_ru_connector::assets_repo::command_ability(logical_cmd).is_some()
         || matches!(
             logical_cmd,
             aifina_migration::ingest::staging::INGEST

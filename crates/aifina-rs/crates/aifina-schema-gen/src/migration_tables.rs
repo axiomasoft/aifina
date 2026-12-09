@@ -38,12 +38,21 @@ pub fn tables() -> Vec<TableSpec> {
                 req("batch_id", Id),
                 req("cutoff_date", BusinessDate),
                 req("base_currency", Text).with_check("length(base_currency) = 3"),
+                opt("confirmation_digest", Text),
+                opt("reviewer_id", Id),
+                opt("report_jcs", crate::LogicalType::SignedJcsText),
                 req("status", Text).with_check(
                     "status IN ('STAGED','MAPPED','OPENED','RECONCILED','BLOCKED','PARALLEL_RUN')",
                 ),
             ],
             MUTABLE,
-            vec![uq("imp_run_scope_uq", RUN_KEY.to_vec())],
+            vec![
+                uq("imp_run_scope_uq", RUN_KEY.to_vec()),
+                uq(
+                    "imp_batch_opening_uq",
+                    vec!["tenant_id", "org_id", "batch_id"],
+                ),
+            ],
         ),
         child(
             "imp_identity_map",
@@ -102,6 +111,39 @@ pub fn tables() -> Vec<TableSpec> {
             vec![],
         ),
         child(
+            "imp_subledger_opening",
+            vec![
+                req("role", Text),
+                req("seeds_jcs", crate::LogicalType::SignedJcsText),
+            ],
+            AppendOnlyWorm,
+            vec![uq("imp_seed_role_uq", vec!["org_id", "run_id", "role"])],
+        ),
+        child(
+            "inv_cost_lot",
+            vec![
+                req("warehouse_id", Id),
+                req("item_id", Id),
+                req("qty_micro", crate::LogicalType::QtyMicroI64),
+                req("cost_minor", MoneyMinorI64),
+                req("currency", Text),
+                req("received_on", BusinessDate),
+            ],
+            MUTABLE,
+            vec![],
+        ),
+        child(
+            "hr_avg_earnings_12m",
+            vec![
+                req("employment_id", Id),
+                req("month_start", BusinessDate),
+                req("base_minor", MoneyMinorI64),
+                req("currency", Text),
+            ],
+            AppendOnlyWorm,
+            vec![],
+        ),
+        child(
             "imp_doc_sync_state",
             vec![
                 req("source_doc_id", Text),
@@ -143,6 +185,9 @@ fn foreign_keys(name: &str) -> &'static str {
         | "imp_account_map"
         | "imp_onec_osv_staging"
         | "imp_anomaly"
+        | "imp_subledger_opening"
+        | "inv_cost_lot"
+        | "hr_avg_earnings_12m"
         | "imp_doc_sync_state" => RUN_FK,
         _ => "",
     }
@@ -151,6 +196,8 @@ fn foreign_keys(name: &str) -> &'static str {
 pub(crate) fn append_foreign_keys(name: &str, out: &mut String) {
     out.push_str(foreign_keys(name));
     match name {
+        "inv_cost_lot"=>out.push_str(",\n    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),\n    FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id)"),
+        "hr_avg_earnings_12m"=>out.push_str(",\n    FOREIGN KEY (org_id,employment_id) REFERENCES hr_employment(org_id,id)"),
         "imp_doc_sync_state" => out.push_str(
             ",\n    FOREIGN KEY (org_id,posted_entry_id) REFERENCES fin_journal_entry(org_id,id)",
         ),
