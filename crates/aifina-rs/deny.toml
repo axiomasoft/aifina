@@ -29,6 +29,8 @@ exceptions = []
 # Disallow duplicate versions across the graph (including `arrow` and `quick-xml`)
 multiple-versions = "deny"
 wildcards = "deny"
+# Workspace path dependencies carry no version; they are never published (publish = false).
+allow-wildcard-paths = true
 highlight = "all"
 deny = [
     { name = "serde_jcs" },
