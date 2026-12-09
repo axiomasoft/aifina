@@ -55,6 +55,11 @@ impl TxCommand {
             }
             None => None,
         };
+        if aifina_store_sqlite::adapters::scenario::command(key) {
+            return crate::adapters::scenario::write(tx, ctx, key, payload, idempotency, *now_ms)
+                .await
+                .map(MutationReceipt::Domain);
+        }
         if key == aifina_store_sqlite::adapters::agent_events::RECORD {
             return crate::adapters::agent_events::append(tx, ctx, *now_ms)
                 .await

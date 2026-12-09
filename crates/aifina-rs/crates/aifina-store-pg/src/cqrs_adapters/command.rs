@@ -26,6 +26,17 @@ impl CommandBus for PgCommandBus {
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
             use aifina_store_sqlite::adapters::agent_events;
+            use aifina_store_sqlite::adapters::scenario;
+            if scenario::command(&cmd.command_key) {
+                if current_pg_sandbox_mode() {
+                    return Err(aifina_store_sqlite::adapters::hitl::denied());
+                }
+                aifina_tax::adapters::dispatch::authorize(
+                    ctx,
+                    scenario::ability(&cmd.command_key),
+                    false,
+                )?;
+            }
             if cmd.command_key == agent_events::RECORD {
                 agent_events::Evidence::current(|_| ())?;
             }

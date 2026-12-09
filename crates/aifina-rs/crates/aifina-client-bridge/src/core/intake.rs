@@ -75,6 +75,17 @@ impl SqliteLocalCommandBus {
     ) -> Result<Option<String>, ProblemDetails> {
         let key = cmd.command_key.as_str();
         use aifina_store_sqlite::adapters::hitl;
+        if aifina_store_sqlite::adapters::scenario::command(key) {
+            return aifina_store_sqlite::adapters::scenario::sqlite(
+                tx,
+                ctx,
+                key,
+                raw,
+                &cmd.idempotency_key,
+                now,
+            )
+            .map(Some);
+        }
         if key == hitl::COMMAND {
             let action = hitl::Action::current()?;
             hitl::sqlite(
@@ -116,7 +127,8 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
-    if let Some(ability) = aifina_store_sqlite::adapters::tax::command_ability(key)
+    if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(key)
+        .or_else(|| aifina_store_sqlite::adapters::tax::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::ru_regimes::command_ability(key))
     {

@@ -43,6 +43,8 @@ mod lease_smoke;
 #[cfg(test)]
 mod payment_order_smoke;
 #[cfg(test)]
+mod scenario_smoke;
+#[cfg(test)]
 mod statement_smoke;
 #[cfg(test)]
 mod tks_smoke;

@@ -6049,6 +6049,82 @@ CREATE TRIGGER trg_worm_agt_events_stmt BEFORE UPDATE OR DELETE ON public.agt_ev
 DROP TRIGGER IF EXISTS trg_worm_agt_events_trunc ON public.agt_events;
 CREATE TRIGGER trg_worm_agt_events_trunc BEFORE TRUNCATE ON public.agt_events FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.agt_scenario_runs
+CREATE TABLE IF NOT EXISTS public.agt_scenario_runs (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scenario_code TEXT COLLATE "C" NOT NULL,
+    plan_jcs TEXT COLLATE "C" NOT NULL CHECK ((plan_jcs::jsonb IS NOT NULL)),
+    total_steps BIGINT NOT NULL CHECK (total_steps BETWEEN 1 AND 64),
+    completed_steps BIGINT NOT NULL CHECK (completed_steps BETWEEN 0 AND total_steps),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('running','compensating','compensated','retrying','completed')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'agt_scenario_runs', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_scenario_runs_trunc ON public.agt_scenario_runs;
+CREATE TRIGGER trg_worm_agt_scenario_runs_trunc BEFORE TRUNCATE ON public.agt_scenario_runs FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.agt_idempotency_records
+CREATE TABLE IF NOT EXISTS public.agt_idempotency_records (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scenario_run_id TEXT COLLATE "C" NOT NULL CHECK (scenario_run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    step_id TEXT COLLATE "C" NOT NULL,
+    direction TEXT COLLATE "C" NOT NULL CHECK (direction IN ('execute','compensate')),
+    idempotency_key TEXT COLLATE "C" NOT NULL CHECK (length(idempotency_key) = 64),
+    receipt_id TEXT COLLATE "C" NOT NULL CHECK (receipt_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    lease_status TEXT COLLATE "C" NOT NULL CHECK (lease_status IN ('executed','compensated_tombstone','reversed')),
+    entry_id TEXT COLLATE "C" CHECK ((entry_id IS NULL OR (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, scenario_run_id) REFERENCES agt_scenario_runs (org_id, id),
+    FOREIGN KEY (org_id, receipt_id) REFERENCES cmd_receipt (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agt_step_key_uq ON public.agt_idempotency_records (org_id, idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS agt_step_receipt_uq ON public.agt_idempotency_records (org_id, receipt_id);
+CALL axioma.install_paired_force_rls('public', 'agt_idempotency_records', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_idempotency_records ON public.agt_idempotency_records;
+CREATE TRIGGER trg_worm_agt_idempotency_records BEFORE UPDATE OR DELETE ON public.agt_idempotency_records FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_agt_idempotency_records_stmt ON public.agt_idempotency_records;
+CREATE TRIGGER trg_worm_agt_idempotency_records_stmt BEFORE UPDATE OR DELETE ON public.agt_idempotency_records FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_agt_idempotency_records_trunc ON public.agt_idempotency_records;
+CREATE TRIGGER trg_worm_agt_idempotency_records_trunc BEFORE TRUNCATE ON public.agt_idempotency_records FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.agt_bank_grant_terms
+CREATE TABLE IF NOT EXISTS public.agt_bank_grant_terms (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    grantor_id TEXT COLLATE "C" NOT NULL CHECK (grantor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    authorization_jcs TEXT COLLATE "C" NOT NULL CHECK ((authorization_jcs::jsonb IS NOT NULL)),
+    expires_at_ms BIGINT NOT NULL,
+    revoked BOOLEAN NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'agt_bank_grant_terms', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_bank_grant_terms_trunc ON public.agt_bank_grant_terms;
+CREATE TRIGGER trg_worm_agt_bank_grant_terms_trunc BEFORE TRUNCATE ON public.agt_bank_grant_terms FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.org_categorization_memory
+CREATE TABLE IF NOT EXISTS public.org_categorization_memory (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    category TEXT COLLATE "C" NOT NULL,
+    purpose_key TEXT COLLATE "C" NOT NULL,
+    confirmed_count BIGINT NOT NULL CHECK (confirmed_count >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS org_memory_pattern_uq ON public.org_categorization_memory (org_id, account_id, party_id, purpose_key, category);
+CALL axioma.install_paired_force_rls('public', 'org_categorization_memory', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_org_categorization_memory_trunc ON public.org_categorization_memory;
+CREATE TRIGGER trg_worm_org_categorization_memory_trunc BEFORE TRUNCATE ON public.org_categorization_memory FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

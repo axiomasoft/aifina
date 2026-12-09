@@ -178,6 +178,7 @@ pub async fn apply(
             "committed",
         );
         one(db.execute(INSERT, row).await?)?;
+        db.execute("UPDATE org_categorization_memory SET confirmed_count=0 WHERE org_id=$1 AND party_id=(SELECT party_id FROM doc_header WHERE org_id=$1 AND id=$2) AND category=$3",bind![org,p.target_id.as_str(),a.initial_account.as_str()]).await?;
         events.push("PROPOSAL_EDITED_BY_HUMAN");
     }
     events.push(if rejecting {

@@ -39,6 +39,9 @@ pub fn tables() -> Vec<TableSpec> {
                 req("direction", Text).with_check("direction IN ('execute','compensate')"),
                 req("idempotency_key", Text).with_check("length(idempotency_key) = 64"),
                 req("receipt_id", Id),
+                req("lease_status", Text)
+                    .with_check("lease_status IN ('executed','compensated_tombstone','reversed')"),
+                crate::ru_vat_tables::opt("entry_id", Id),
             ],
             AppendOnlyWorm,
             vec![
@@ -47,7 +50,7 @@ pub fn tables() -> Vec<TableSpec> {
             ],
         ),
         tbl(
-            "agt_autonomy_grants",
+            "agt_bank_grant_terms",
             vec![
                 req("account_id", Id),
                 req("grantor_id", Id),
@@ -65,7 +68,7 @@ pub fn tables() -> Vec<TableSpec> {
                 req("account_id", Id),
                 req("category", Text),
                 req("purpose_key", Text),
-                req("confirmed_count", MoneyMinorI64).with_check("confirmed_count > 0"),
+                req("confirmed_count", MoneyMinorI64).with_check("confirmed_count >= 0"),
             ],
             mutable,
             vec![uq(
@@ -90,7 +93,7 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
         "agt_idempotency_records" => {
             ",\n    FOREIGN KEY (org_id, scenario_run_id) REFERENCES agt_scenario_runs (org_id, id),\n    FOREIGN KEY (org_id, receipt_id) REFERENCES cmd_receipt (org_id, id)"
         }
-        "agt_autonomy_grants" => {
+        "agt_bank_grant_terms" => {
             ",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id)"
         }
         "org_categorization_memory" => {
