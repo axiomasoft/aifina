@@ -282,6 +282,8 @@ impl ApiState {
             .transpose()?;
         state.edo = edo;
         state.bank = bank;
+        state.assistant =
+            crate::copilots::assistant_provider::AssistantHost::configured()?.map(Arc::new);
         state.partner_assertion_signer = Some(partner_signer);
         state.partner_assertion_verifier = Arc::new(tokio::sync::RwLock::new(partner_verifier));
         state.partner_handover_snapshot_provider = Some(Arc::new(

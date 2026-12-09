@@ -92,9 +92,9 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT status, lease_token, lease_until_epoch_secs
+    SELECT c.status, c.lease_token, c.lease_until_epoch_secs
     INTO v_rcpt_status, v_rcpt_token, v_rcpt_until
-    FROM public.cmd_receipt
+    FROM public.cmd_receipt c
     WHERE org_id = p_org_id AND id = p_cmd_receipt_id
     FOR SHARE;
 
@@ -149,7 +149,7 @@ BEGIN
         IF v_res.state = 'SETTLED' THEN
             RETURN QUERY SELECT 'ALREADY_SETTLED'::TEXT, ''::TEXT, v_budget.reserved_minor, v_budget.spent_minor, v_eff_limit;
             RETURN;
-        ELSIF v_res.state = 'RESERVED' AND v_res.lease_expires_at > now() THEN
+        ELSIF v_res.state = 'RESERVED' AND (v_res.lease_expires_at > now() OR left(v_res.lease_token,4) = 'amt_') THEN
             IF v_res.plan_id = p_plan_id
                AND v_res.step_id = p_step_id
                AND v_res.request_fingerprint = p_request_fingerprint
@@ -270,7 +270,10 @@ BEGIN
         RETURN;
     END IF;
 
-    IF v_res.state = 'SETTLED' THEN
+    IF v_res.state = 'SETTLED' AND left(v_res.lease_token,4)='amt_' AND v_res.lease_token=p_lease_token AND v_res.settled_minor=p_actual_minor THEN
+        RETURN QUERY SELECT 'SETTLED'::TEXT, v_budget.reserved_minor, v_budget.spent_minor, v_eff;
+        RETURN;
+    ELSIF v_res.state = 'SETTLED' THEN
         RETURN QUERY SELECT 'ALREADY_SETTLED'::TEXT, v_budget.reserved_minor, v_budget.spent_minor, v_eff;
         RETURN;
     ELSIF v_res.state = 'EXPIRE_RELEASED' THEN
@@ -279,7 +282,7 @@ BEGIN
     ELSIF v_res.lease_token <> p_lease_token THEN
         RETURN QUERY SELECT 'FOREIGN_LEASE_TOKEN'::TEXT, v_budget.reserved_minor, v_budget.spent_minor, v_eff;
         RETURN;
-    ELSIF v_res.lease_expires_at <= now() THEN
+    ELSIF v_res.lease_expires_at <= now() AND left(v_res.lease_token,4) <> 'amt_' THEN
         UPDATE public.lic_ai_credit_budget
         SET reserved_minor = GREATEST(reserved_minor - v_res.reserved_minor, 0), updated_at = v_now_s
         WHERE org_id = p_org_id AND period_ym = p_period_ym
@@ -329,7 +332,7 @@ BEGIN
     FOR v_cand IN
         SELECT org_id, period_ym, operation_key_uuid
         FROM public.lic_ai_credit_reservation
-        WHERE state = 'RESERVED'
+        WHERE state = 'RESERVED' AND left(lease_token,4) <> 'amt_'
           AND lease_expires_at <= now()
         ORDER BY lease_expires_at ASC
     LOOP
@@ -343,7 +346,7 @@ BEGIN
         WHERE org_id = v_cand.org_id
           AND period_ym = v_cand.period_ym
           AND operation_key_uuid = v_cand.operation_key_uuid
-          AND state = 'RESERVED'
+          AND state = 'RESERVED' AND left(lease_token,4) <> 'amt_'
           AND lease_expires_at <= now()
         FOR UPDATE SKIP LOCKED;
 

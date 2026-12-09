@@ -153,7 +153,7 @@ pub(crate) fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
 ///   `idempotency_replayed: true`, or HTTP `409` on payload/command conflict).
 /// - Atomic monotonic `effect_seq` advancement in SQLite + Ed25519 re-signing of external `seal.jcs`.
 pub(crate) struct SqliteLocalCommandBus {
-    migration_keyring: aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring,
+    migration_keyring: Arc<aifina_store_sqlite::three_slot_keystore::FileExternalRetentionKeyring>,
     cas: Arc<LocalVaultCasAdapter>,
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
@@ -171,7 +171,7 @@ impl SqliteLocalCommandBus {
         entitlement_store: Option<Arc<aifina_store_sqlite::licensing::SqliteEntitlementStore>>,
     ) -> Self {
         Self {
-            migration_keyring,
+            migration_keyring: Arc::new(migration_keyring),
             cas,
             host,
             authority,
@@ -198,6 +198,7 @@ pub(crate) struct LocalCoreEngine {
     host: Arc<SqliteLifecycleHost>,
     authority: Arc<RwLock<LocalAuthorityAnchor>>,
     command_bus: Arc<dyn CommandBus>,
+    session_keys: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     cas: Arc<LocalVaultCasAdapter>,
 }
 

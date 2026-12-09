@@ -4,6 +4,7 @@ use super::{
     claim_check::{ClaimCheck, ClaimCheckUri},
     pagination::{JcsBudget, PageError},
 };
+use crate::copilots::assistant_provider::denied;
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
@@ -87,7 +88,7 @@ pub(super) async fn report(
     host: &McpServices<'_>,
     ctx: &TenantCtx,
     tool: &str,
-    args: &Value,
+    params: &Value,
     id: &Value,
     key: Option<&str>,
     now: i64,
@@ -102,8 +103,34 @@ pub(super) async fn report(
         None => return Err(invalid("tool invocation requires an id or idempotency key")),
     }
     .map_err(invalid)?;
-    let fingerprint = jcs_sha256_hex(&(tool, args)).map_err(invalid)?;
+    let selected = params["_meta"]["assistant"]
+        .as_str()
+        .unwrap_or("deterministic");
+    let provider = if selected == "deterministic" {
+        None
+    } else {
+        let provider = host.assistant.ok_or_else(denied)?;
+        Some((provider, provider.select(selected)?))
+    };
     let stored = project(host.semantic_query, &ctx, &request).await?.data;
+    let mut vault = crate::copilots::assistant_transport::SessionVault::load(
+        &ctx,
+        host,
+        stored["sessionCipher"].as_str(),
+    )?;
+    let mut restored = params["arguments"].clone();
+    vault.restore(&mut restored);
+    let args = &restored;
+    aifina_authz::BoundaryFreePayloadValidator::validate_json(args, "")?;
+    if let Some(def) = super::catalog::ToolCatalog::canonical()?.get(tool) {
+        def.validate_arguments(args)?;
+    }
+    let fingerprint = if selected == "deterministic" {
+        jcs_sha256_hex(&(tool, args))
+    } else {
+        jcs_sha256_hex(&(tool, args, selected))
+    }
+    .map_err(invalid)?;
     if let Some(event) = stored.get("event").filter(|e| !e.is_null()) {
         if event["metadata"]["fingerprint"] != fingerprint {
             return Err(ProblemDetails::from_code(
@@ -145,14 +172,48 @@ pub(super) async fn report(
         cursor: None,
         limit: 5000,
     };
+    use aifina_ports::assistant_metering::{MeteringIntent, ProviderDecision};
+    use aifina_store_sqlite::adapters::assistant_metering::{Change, Transition};
+    use aifina_store_sqlite::licensing::SqliteEntitlementStore as Store;
+    let stable =
+        |prefix| PrefixedUlid::parse(&Store::deterministic_ulid(prefix, &request)).map_err(invalid);
+    let event_id = stable("evt")?;
+    let intent = MeteringIntent {
+        run: event_id.clone(),
+        plan: stable("pln")?,
+        step: 0,
+        fingerprint: fingerprint.clone(),
+        decision: ProviderDecision::Deterministic,
+        reserve: 0,
+        provider_terms: None,
+        expires_at_ms: now
+            .checked_add(300)
+            .and_then(|v| v.checked_mul(1000))
+            .ok_or_else(|| invalid("Invalid metering deadline"))?,
+    };
+    Change::open(intent.clone())
+        .commit(host.command_bus, &ctx)
+        .await?;
+    if params["_meta"]["cancel"] == true {
+        let w = &stored["window"];
+        let field = |k: &str| {
+            w[k].as_str()
+                .ok_or_else(|| invalid("No provider reservation to cancel"))
+        };
+        let cancel = Transition::Release.for_window(field("key")?, field("fingerprint")?);
+        let receipt = cancel.commit(host.command_bus, &ctx).await?;
+        return Ok(
+            json!({"isError":false,"content":[],"receipt":receipt.cmd_receipt_id,"state":"released"}),
+        );
+    }
     let page = host.semantic_query.execute(&ctx, query).await?;
     if page.next_cursor.is_some() {
         return Err(invalid("report exceeds export row limit"));
     }
-    let scrubbed = host
-        .authz
-        .with_lock(|s| s.scrub_json_for_session(&ctx.org_id, &ctx.session_id, &page.data))?;
-    let event_id = PrefixedUlid::generate("evt").map_err(invalid)?;
+    let mut scrubbed = page.data;
+    vault.mask(&mut scrubbed);
+    let mut masked_args = args.clone();
+    vault.mask(&mut masked_args);
     let mut metadata = json!({"fingerprint":fingerprint,"request":request,"scope":scope});
     let result = if tool == EXPORT {
         let pin = scrubbed["pinnedWatermark"]
@@ -179,6 +240,22 @@ pub(super) async fn report(
     } else {
         json!({"content":[{"type":"text","text":canonicalize_jcs_string(&scrubbed).map_err(invalid)?}],"isError":false})
     };
+    let mut result = result;
+    if let Some((provider, decision)) = provider {
+        let mut intent = intent;
+        intent.decision = decision;
+        // Only the approved tool, month and bounded result count enter the explanation prompt.
+        // Detailed report lines can contain payroll and never enter this provider request.
+        let mut prompt = json!({"tool":tool,"period":period,"resultCount":scrubbed["rows"].as_array().map(Vec::len)});
+        vault.mask(&mut prompt);
+        let text = provider
+            .explain(host, &ctx, intent, &prompt, &stored["window"], &mut vault)
+            .await?;
+        result["content"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Invalid report content"))?
+            .push(json!({"type":"text","text":text}));
+    }
     let result=match JcsBudget::Result.encode(&result){
         Ok(bytes)=>String::from_utf8(bytes).map_err(invalid)?,
         Err(PageError::TooLarge(_))=>canonicalize_jcs_string(&json!({"isError":true,"content":[{"type":"text","text":"RESULT_BUDGET_EXCEEDED"}],"hint":"Narrow the filters or request an export."})).map_err(invalid)?,
@@ -186,8 +263,9 @@ pub(super) async fn report(
     };
     let receipt = Evidence {
         id: event_id,
+        vault: vault.snapshot()?,
         tool: tool.into(),
-        arguments: canonicalize_jcs_string(args).map_err(invalid)?,
+        arguments: canonicalize_jcs_string(&masked_args).map_err(invalid)?,
         result,
         metadata: canonicalize_jcs_string(&metadata).map_err(invalid)?,
     }

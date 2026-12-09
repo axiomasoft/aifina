@@ -31,6 +31,7 @@ fn credits_exhausted_problem(available: i64, requested: i64) -> ProblemDetails {
         "aifina.license.slot_not_entitled",
         format!("AI credits exhausted: requested {requested} minor > available {available} minor"),
     )
+    .with_hint("Continue in Deterministic mode or replenish AI credits.")
     .with_status(402)
     .with_violations(vec![ProblemViolation {
         field: "monthlyAiCreditsMinor".to_owned(),
@@ -52,6 +53,17 @@ impl PgEntitlementStore {
         &self,
         ctx: &TenantCtx,
         req: &CreditReserveRequest,
+    ) -> Result<CreditReserveOutcome, ProblemDetails> {
+        self.reserve(ctx, req, false).await
+    }
+
+    /// Reserve for a provider journal with an independently committed TX1. Its hold remains
+    /// until explicit reconciliation, including when provider acknowledgement arrives late.
+    pub(crate) async fn reserve(
+        &self,
+        ctx: &TenantCtx,
+        req: &CreditReserveRequest,
+        managed: bool,
     ) -> Result<CreditReserveOutcome, ProblemDetails> {
         let now_secs = Self::now_epoch_secs();
         self.enforce_http_admission(
@@ -125,7 +137,10 @@ impl PgEntitlementStore {
         };
         let monthly_limit = diag.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0);
         let op_key = compute_operation_key_uuidv5(&req.plan_id, &req.step);
-        let token = generate_opaque_lease_token()?;
+        let mut token = generate_opaque_lease_token()?;
+        if managed {
+            token = format!("amt_{}", tx1.lease_token);
+        }
 
         let route = self
             .router

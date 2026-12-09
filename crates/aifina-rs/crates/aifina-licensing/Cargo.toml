@@ -32,3 +32,6 @@ rand_chacha = { workspace = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+aifina-crypto-gost.workspace = true

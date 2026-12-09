@@ -181,6 +181,8 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "agt_run",
     "agt_confirmation_tokens",
     "agt_events",
+    "cllm_metering_records",
+    "agt_taint_envelope",
     "agt_scenario_runs",
     "agt_idempotency_records",
     "agt_bank_grant_terms",
