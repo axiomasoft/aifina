@@ -7,6 +7,7 @@ use aifina_ledger::{
     domain::{coa::AccountVersion, journal::sealed::SealedGroup},
     ports::{dimensions::DimensionSetRepository, journal::JournalRepository},
 };
+use std::collections::{BTreeMap, btree_map::Entry};
 impl JournalRepository for Repository<'_> {
     async fn account_version(
         &mut self,
@@ -24,14 +25,20 @@ impl JournalRepository for Repository<'_> {
         let org = self.ctx.org_id.as_str();
         let id = group.id.as_str();
         let mut coa = SqliteCoaRepository::new(self.conn);
+        // Lines of one group usually share a few dimension sets; fetch each set once.
+        let mut sets = BTreeMap::new();
         for entry in &group.posting.entries {
             for line in &entry.lines {
                 if let Some(set_id) = &line.dimension_set_id {
-                    if !coa
-                        .get_dimension_set(self.ctx, set_id)
-                        .await?
-                        .is_some_and(|s| s.entries == line.leg.extra_dims)
-                    {
+                    let stored = match sets.entry(set_id) {
+                        Entry::Occupied(hit) => hit.into_mut(),
+                        Entry::Vacant(slot) => slot.insert(
+                            coa.get_dimension_set(self.ctx, set_id)
+                                .await?
+                                .map(|s| s.entries),
+                        ),
+                    };
+                    if stored.as_ref() != Some(&line.leg.extra_dims) {
                         return Err(db("dimension set does not match line"));
                     }
                 } else if !line.leg.extra_dims.is_empty() {
