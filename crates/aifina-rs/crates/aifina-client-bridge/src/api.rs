@@ -27,6 +27,9 @@ pub fn init_bridge() {
 }
 
 /// Canonical wire monetary DTO: `minor` is strictly a canonical decimal ASCII `i64` string.
+///
+/// FRB codegen only generates Dart for types declared in this crate, so this mirrors
+/// `aifina_ports::wire::MoneyDto` field for field; conversions and validation go through it.
 #[frb(serialize)]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoneyDto {

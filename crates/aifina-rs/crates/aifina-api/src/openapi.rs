@@ -1,19 +1,9 @@
 //! OpenAPI 3.1 with JCS, a SHA-256 schemaHash and explicit mutation idempotency.
 use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+pub use aifina_ports::wire::MoneyDto;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::{OpenApi, ToSchema};
-/// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MoneyDto {
-    /// 3-character uppercase ISO 4217 currency code (e.g. `"RUB"`).
-    #[schema(example = "RUB")]
-    pub currency: String,
-    /// Signed integer minor units encoded strictly as canonical decimal string (zero floats, no format).
-    #[schema(value_type = String, example = "1250050")]
-    pub minor: String,
-}
 /// Canonical RFC 9457 Problem Details schema with AI/UI remediation `hint`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

@@ -20,7 +20,7 @@ aifina-ledger.workspace = true
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-partners = { workspace = true }
-aifina-ports = { workspace = true }
+aifina-ports = { workspace = true, features = ["openapi"] }
 aifina-authz = { workspace = true }
 aifina-org = { workspace = true }
 aifina-render = { workspace = true }

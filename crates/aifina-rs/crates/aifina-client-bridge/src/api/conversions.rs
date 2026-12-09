@@ -1,35 +1,36 @@
 use super::*;
-use aifina_core::{CurrencyCode, Money};
+use aifina_core::Money;
+
+impl From<MoneyDto> for aifina_ports::wire::MoneyDto {
+    fn from(dto: MoneyDto) -> Self {
+        Self {
+            currency: dto.currency,
+            minor: dto.minor,
+        }
+    }
+}
+
+impl From<aifina_ports::wire::MoneyDto> for MoneyDto {
+    fn from(dto: aifina_ports::wire::MoneyDto) -> Self {
+        Self {
+            minor: dto.minor,
+            currency: dto.currency,
+        }
+    }
+}
 
 impl TryFrom<MoneyDto> for Money {
     type Error = String;
 
+    /// Validate through the shared wire DTO so the bridge and the HTTP API accept the same strings.
     fn try_from(dto: MoneyDto) -> Result<Self, Self::Error> {
-        if dto.minor.is_empty()
-            || dto.minor.contains('.')
-            || dto.minor.contains('e')
-            || dto.minor.contains('E')
-            || (dto.minor.starts_with('0') && dto.minor.len() > 1)
-            || dto.minor.starts_with("-0")
-        {
-            return Err("aifina.core.non_canonical_money_string".to_owned());
-        }
-        let minor = dto
-            .minor
-            .parse::<i64>()
-            .map_err(|_| "aifina.core.money_i64_overflow".to_owned())?;
-        let currency = CurrencyCode::parse(&dto.currency)
-            .map_err(|_| "aifina.core.invalid_iso4217_currency".to_owned())?;
-        Self::new(minor, currency).map_err(|_| "aifina.core.money_out_of_gl_range".to_owned())
+        Self::try_from(aifina_ports::wire::MoneyDto::from(dto))
     }
 }
 
 impl From<Money> for MoneyDto {
     fn from(m: Money) -> Self {
-        Self {
-            minor: m.minor.to_string(),
-            currency: m.currency.as_str().to_owned(),
-        }
+        aifina_ports::wire::MoneyDto::from(m).into()
     }
 }
 

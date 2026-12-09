@@ -39,6 +39,7 @@ pub mod render;
 pub mod retention_keyring;
 pub mod tabular;
 pub mod tax_submission;
+pub mod wire;
 pub mod xsd;
 
 /// Std-only boxed Send future (eliminates `futures` and `async-trait` from Layer 0).
