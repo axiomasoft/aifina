@@ -1,5 +1,5 @@
 //! Process-private compiled components belonging to the shared batch engine.
-use super::problem;
+use super::component_failed as problem;
 use crate::{
     DeploymentProfile, SignedCwasmEnvelope, WasmHostRuntime, WorkloadClass,
     load_verified_cwasm_ram, precompile_from_verified_wasm,

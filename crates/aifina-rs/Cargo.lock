@@ -720,6 +720,7 @@ dependencies = [
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-tax",
+ "aifina-tax-host",
  "aifina-testkit",
  "aifina-treasury",
  "aifina-wasm-host",
@@ -768,6 +769,7 @@ dependencies = [
  "aifina-schema-gen",
  "aifina-studio",
  "aifina-tax",
+ "aifina-tax-host",
  "aifina-testkit",
  "aifina-treasury",
  "aifina-wasm-host",
@@ -852,6 +854,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-tax-host"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-tax",
+ "aifina-wasm-host",
+]
+
+[[package]]
 name = "aifina-testkit"
 version = "0.1.0"
 dependencies = [
@@ -890,9 +902,7 @@ name = "aifina-wasm-host"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "aifina-parser-sandbox",
  "aifina-studio",
- "aifina-tax",
  "aifina-testkit",
  "blake3",
  "ed25519-dalek",

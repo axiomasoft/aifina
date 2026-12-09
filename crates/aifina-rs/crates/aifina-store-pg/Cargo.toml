@@ -18,6 +18,7 @@ aifina-pack-ru-bank.workspace = true
 aifina-pack-ru-connector.workspace = true
 aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
+aifina-tax-host.workspace = true
 aifina-ledger.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true
