@@ -229,3 +229,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 
 - [PASS-2] P7.7a, `crates/aifina-rs/crates/aifina-migration/src/ingest/afmig_adapter.rs:1`. Slice b connects verified PII member references to custody and the encrypted vault, and exercises extractor and sandbox ingestion.
 - [PASS-2] P7.7a, `crates/aifina-rs/crates/aifina-migration/src/ingest/source_adapter.rs:1`. Slice b covers CommandBus persistence, bridge wiring, and tenant-local replay across SQLite and PG19 restarts.
+- **[PASS-2] P7.7a (1C Extractor & AFmig Core):** Defer Slice b EPF/sandbox/PII-vault custody handoff and CommandBus PG19+SQLite restart suites plus non-2-decimal currency scale and XLSX subconto boundary matrices.
