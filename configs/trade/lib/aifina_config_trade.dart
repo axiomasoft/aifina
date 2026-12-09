@@ -1,2 +1,0 @@
-/// AiFina configuration `trade`.
-library;
