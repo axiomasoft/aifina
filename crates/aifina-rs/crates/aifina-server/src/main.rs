@@ -67,9 +67,14 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
     // hosted organizations (plus any explicitly pinned AIFINA_BOOT_AUTHORITY_ORG_ID) strictly
     // BEFORE opening the HTTP listener or starting background workers — ZERO silent skips!
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    // A clock before the epoch must stop the boot: time 0 would make every expiry look unreached.
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("system clock is before the Unix epoch: {e}"))?
+            .as_millis(),
+    )
+    .map_err(|e| format!("system clock out of range: {e}"))?;
     let verified_count = state
         .verify_all_hosted_orgs_on_boot(default_pod_id.as_deref(), now_ms)
         .await
