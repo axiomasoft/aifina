@@ -35,6 +35,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     specs.extend(crate::edo_tables::tables());
     specs.extend(crate::archive_tables::tables());
     specs.extend(crate::asset_tables::tables());
+    specs.extend(crate::lease_tables::tables());
     specs
 }
 

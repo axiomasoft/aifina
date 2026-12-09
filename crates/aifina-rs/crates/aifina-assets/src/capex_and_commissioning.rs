@@ -31,7 +31,7 @@ pub enum CapitalCostSource {
 impl AssetClass {
     fn cip_account(self) -> &'static str {
         match self {
-            Self::Fixed => "08.04",
+            Self::Fixed | Self::LeasePpa01_03 => "08.04",
             Self::Intangible => "08.05",
         }
     }

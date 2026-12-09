@@ -115,7 +115,7 @@ impl AssetDepreciationEntry {
         AssetScheduleInput {
             object_id: self.key.asset_id.as_prefixed().clone(),
             kind: match self.class {
-                AssetClass::Fixed => "FA_DEPR",
+                AssetClass::Fixed | AssetClass::LeasePpa01_03 => "FA_DEPR",
                 AssetClass::Intangible => "INTANGIBLE_AMORT",
             }
             .into(),

@@ -4,6 +4,7 @@
 pub mod capex_and_commissioning;
 pub mod commands;
 pub mod depreciation_engine;
+pub mod lease;
 pub mod model;
 pub mod temporal_revision;
 

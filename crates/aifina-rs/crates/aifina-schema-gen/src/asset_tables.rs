@@ -16,7 +16,7 @@ const CIP: &str = "cip_cost_item_08";
 const POOL: &str = "fa_nu_nonlinear_pool";
 const ENTRY: &str = "fa_depreciation_entry";
 
-fn currency() -> ColumnSpec {
+pub(super) fn currency() -> ColumnSpec {
     req("currency_code", Text)
         .with_check("length(currency_code) = 3 AND upper(currency_code) = currency_code")
 }
@@ -33,7 +33,8 @@ pub fn tables() -> Vec<TableSpec> {
     let asset = tbl(
         ASSET,
         vec![
-            req("asset_class", Text).with_check("asset_class IN ('FIXED','INTANGIBLE')"),
+            req("asset_class", Text)
+                .with_check("asset_class IN ('FIXED','INTANGIBLE','LEASE_PPA_01_03')"),
             currency(),
             opt("disposed_on", Date),
         ],
@@ -121,10 +122,10 @@ pub(crate) fn append_constraints(table: &str, ddl: &mut String, postgres: bool) 
         ASSET | POOL => ddl.push_str(",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id)"),
         REVISION | CIP => ddl.push_str(",\n    FOREIGN KEY (org_id, asset_id) REFERENCES fa_asset (org_id, id)"),
         ENTRY => ddl.push_str(",\n    FOREIGN KEY (org_id, asset_id, revision_id) REFERENCES fa_asset_revision (org_id, asset_id, id)"),
-        _ => return,
+        _ => return ddl.push_str(crate::lease_tables::constraints(table)),
     }
     match table {
-        ASSET => ddl.push_str(",\n    CHECK (substr(id, 1, 4) = 'ast_')"),
+        ASSET => ddl.push_str(",\n    CHECK (substr(id, 1, 4) = 'ast_'),\n    UNIQUE (org_id, id, currency_code)"),
         REVISION => ddl.push_str(
             ",\n    UNIQUE (org_id, asset_id, id),
     FOREIGN KEY (org_id, asset_id, superseded_by_id)

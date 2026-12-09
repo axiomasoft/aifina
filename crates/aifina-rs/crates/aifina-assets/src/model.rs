@@ -20,12 +20,15 @@ pub enum AssetClass {
     Fixed,
     /// Identifiable intangible asset.
     Intangible,
+    /// Lease right of use carried on account 01.03.
+    LeasePpa01_03,
 }
 
 impl AssetClass {
-    pub(crate) fn account(self) -> &'static str {
+    pub(crate) const fn account(self) -> &'static str {
         match self {
             Self::Fixed => "01",
+            Self::LeasePpa01_03 => "01.03",
             Self::Intangible => "04",
         }
     }

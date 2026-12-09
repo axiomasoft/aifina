@@ -5324,12 +5324,13 @@ CREATE TRIGGER trg_worm_ru_tks_demand_archive_item_trunc BEFORE TRUNCATE ON publ
 CREATE TABLE IF NOT EXISTS public.fa_asset (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    asset_class TEXT COLLATE "C" NOT NULL CHECK (asset_class IN ('FIXED','INTANGIBLE')),
+    asset_class TEXT COLLATE "C" NOT NULL CHECK (asset_class IN ('FIXED','INTANGIBLE','LEASE_PPA_01_03')),
     currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
     disposed_on TEXT COLLATE "C" CHECK ((disposed_on IS NULL OR (axioma.is_valid_iso_date(disposed_on)))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id),
-    CHECK (substr(id, 1, 4) = 'ast_')
+    CHECK (substr(id, 1, 4) = 'ast_'),
+    UNIQUE (org_id, id, currency_code)
 );
 CALL axioma.install_paired_force_rls('public', 'fa_asset', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fa_asset_trunc ON public.fa_asset;
@@ -5445,6 +5446,84 @@ DROP TRIGGER IF EXISTS trg_worm_fa_depreciation_entry_stmt ON public.fa_deprecia
 CREATE TRIGGER trg_worm_fa_depreciation_entry_stmt BEFORE UPDATE OR DELETE ON public.fa_depreciation_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_fa_depreciation_entry_trunc ON public.fa_depreciation_entry;
 CREATE TRIGGER trg_worm_fa_depreciation_entry_trunc BEFORE TRUNCATE ON public.fa_depreciation_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fa_lease_contract
+CREATE TABLE IF NOT EXISTS public.fa_lease_contract (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    lease_contract_id TEXT COLLATE "C" NOT NULL CHECK (lease_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    revision_seq BIGINT NOT NULL CHECK (revision_seq > 0),
+    effective_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_on)),
+    accounting_mode TEXT COLLATE "C" NOT NULL CHECK (accounting_mode IN ('DISCOUNTED','PPA_UNDISCOUNTED_SME','SHORT_OR_LOW_VALUE_001')),
+    payment_timing TEXT COLLATE "C" NOT NULL CHECK (payment_timing IN ('ADVANCE','ARREARS')),
+    discount_method TEXT COLLATE "C" NOT NULL CHECK (discount_method IN ('MONTHLY_NOMINAL','DAILY_ACT_365','XIRR_EXACT')),
+    rounding_mode TEXT COLLATE "C" NOT NULL CHECK (rounding_mode IN ('HALF_UP','HALF_EVEN','FLOOR','CEIL','WHOLE_UNIT_HALF_UP')),
+    annual_rate_num BIGINT,
+    annual_rate_den BIGINT,
+    implicit_pv_minor BIGINT,
+    opening_rou_minor BIGINT NOT NULL CHECK (opening_rou_minor >= 0),
+    opening_liability_minor BIGINT NOT NULL CHECK (opening_liability_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id, currency_code) REFERENCES fa_asset (org_id, id, currency_code),
+    UNIQUE (org_id, lease_contract_id, revision_seq),
+    UNIQUE (org_id, id, asset_id, currency_code),
+    FOREIGN KEY (org_id, lease_contract_id, asset_id, currency_code)
+        REFERENCES fa_lease_contract (org_id, id, asset_id, currency_code),
+    CHECK ((revision_seq = 1) = (lease_contract_id = id)),
+    CHECK ((discount_method = 'XIRR_EXACT') = (implicit_pv_minor IS NOT NULL)),
+    CHECK (implicit_pv_minor IS NULL OR implicit_pv_minor > 0),
+    CHECK ((discount_method <> 'XIRR_EXACT') = (annual_rate_num IS NOT NULL)),
+    CHECK ((discount_method <> 'XIRR_EXACT') = (annual_rate_den IS NOT NULL)),
+    CHECK (annual_rate_num >= 0 AND annual_rate_den > 0),
+    CHECK (accounting_mode <> 'SHORT_OR_LOW_VALUE_001' OR (opening_liability_minor = 0 AND opening_rou_minor = 0))
+);
+CALL axioma.install_paired_force_rls('public', 'fa_lease_contract', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_contract ON public.fa_lease_contract;
+CREATE TRIGGER trg_worm_fa_lease_contract BEFORE UPDATE OR DELETE ON public.fa_lease_contract FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_contract_stmt ON public.fa_lease_contract;
+CREATE TRIGGER trg_worm_fa_lease_contract_stmt BEFORE UPDATE OR DELETE ON public.fa_lease_contract FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_contract_trunc ON public.fa_lease_contract;
+CREATE TRIGGER trg_worm_fa_lease_contract_trunc BEFORE TRUNCATE ON public.fa_lease_contract FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fa_lease_schedule
+CREATE TABLE IF NOT EXISTS public.fa_lease_schedule (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    lease_contract_id TEXT COLLATE "C" NOT NULL CHECK (lease_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    revision_seq BIGINT NOT NULL CHECK (revision_seq > 0),
+    period_no BIGINT NOT NULL CHECK (period_no > 0),
+    period_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_start)),
+    period_until TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_until)),
+    net_minor BIGINT NOT NULL CHECK (net_minor >= 0),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor >= 0),
+    rent_expense_minor BIGINT NOT NULL,
+    opening_liability_minor BIGINT NOT NULL,
+    interest_minor BIGINT NOT NULL,
+    principal_minor BIGINT NOT NULL,
+    closing_liability_minor BIGINT NOT NULL,
+    opening_rou_minor BIGINT NOT NULL,
+    depreciation_minor BIGINT NOT NULL,
+    closing_rou_minor BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, lease_contract_id, revision_seq) REFERENCES fa_lease_contract (org_id, lease_contract_id, revision_seq),
+    CHECK (period_until > period_start),
+    CHECK (opening_liability_minor >= 0 AND closing_liability_minor >= 0 AND interest_minor >= 0),
+    CHECK (rent_expense_minor IN (0, net_minor)),
+    CHECK (net_minor - rent_expense_minor - interest_minor = principal_minor),
+    CHECK (opening_liability_minor - closing_liability_minor = principal_minor),
+    CHECK (opening_rou_minor >= 0 AND depreciation_minor >= 0 AND closing_rou_minor >= 0),
+    CHECK (opening_rou_minor - closing_rou_minor = depreciation_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fa_lease_schedule_period_uq ON public.fa_lease_schedule (org_id, lease_contract_id, revision_seq, period_no);
+CALL axioma.install_paired_force_rls('public', 'fa_lease_schedule', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_schedule ON public.fa_lease_schedule;
+CREATE TRIGGER trg_worm_fa_lease_schedule BEFORE UPDATE OR DELETE ON public.fa_lease_schedule FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_schedule_stmt ON public.fa_lease_schedule;
+CREATE TRIGGER trg_worm_fa_lease_schedule_stmt BEFORE UPDATE OR DELETE ON public.fa_lease_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_lease_schedule_trunc ON public.fa_lease_schedule;
+CREATE TRIGGER trg_worm_fa_lease_schedule_trunc BEFORE TRUNCATE ON public.fa_lease_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

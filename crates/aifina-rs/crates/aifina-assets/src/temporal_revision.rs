@@ -100,7 +100,7 @@ pub fn supersede(old: &AssetRevision, command: ReviseAsset) -> Result<RevisionSp
                 return Err(AssetError::Invalid("negative recoverable amount"));
             }
             let contra = match old.class {
-                AssetClass::Fixed => "02.04",
+                AssetClass::Fixed | AssetClass::LeasePpa01_03 => "02.04",
                 AssetClass::Intangible => "05.04",
             };
             post(&mut effects, "91.02", contra, loss);
