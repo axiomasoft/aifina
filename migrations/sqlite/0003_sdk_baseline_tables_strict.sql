@@ -657,6 +657,7 @@ CREATE TABLE IF NOT EXISTS imp_row (
     is_sensitive INTEGER NOT NULL CHECK (is_sensitive IN (0, 1)),
     PRIMARY KEY (org_id, id)
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_row_org_dedup_uq ON imp_row (org_id, dedup_hash);
 
 -- Table: ref_jurisdiction
 CREATE TABLE IF NOT EXISTS ref_jurisdiction (
@@ -4645,6 +4646,108 @@ CREATE TABLE IF NOT EXISTS studio_index_job (
     build_state TEXT NOT NULL COLLATE BINARY CHECK (build_state IN ('QUEUED_CONCURRENTLY','ACTIVE_READY')),
     PRIMARY KEY (org_id, is_sandbox, entity_key, field_key)
 ) STRICT;
+
+-- Table: imp_migration_run
+CREATE TABLE IF NOT EXISTS imp_migration_run (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31),
+    cutoff_date TEXT NOT NULL COLLATE BINARY CHECK (length(cutoff_date) = 10 AND date(cutoff_date, '+0 days') IS cutoff_date),
+    base_currency TEXT NOT NULL COLLATE BINARY CHECK (length(base_currency) = 3),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('STAGED','MAPPED','OPENED','RECONCILED','BLOCKED','PARALLEL_RUN')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    FOREIGN KEY (org_id,batch_id) REFERENCES imp_batch(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_run_scope_uq ON imp_migration_run (tenant_id, org_id, donor_id, id);
+
+-- Table: imp_identity_map
+CREATE TABLE IF NOT EXISTS imp_identity_map (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    source_kind TEXT NOT NULL COLLATE BINARY,
+    source_id TEXT NOT NULL COLLATE BINARY,
+    target_id TEXT NOT NULL COLLATE BINARY CHECK (length(target_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_identity_source_uq ON imp_identity_map (tenant_id, org_id, donor_id, source_kind, source_id);
+
+-- Table: imp_account_map
+CREATE TABLE IF NOT EXISTS imp_account_map (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    source_code TEXT NOT NULL COLLATE BINARY,
+    target_code TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('DETERMINISTIC','PROPOSED_DRAFT','CONFIRMED')),
+    confirmation_id TEXT COLLATE BINARY CHECK ((confirmation_id IS NULL OR (length(confirmation_id) BETWEEN 30 AND 31)) AND status <> 'CONFIRMED' OR confirmation_id IS NOT NULL),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_account_source_uq ON imp_account_map (tenant_id, org_id, run_id, source_code);
+
+-- Table: imp_onec_osv_staging
+CREATE TABLE IF NOT EXISTS imp_onec_osv_staging (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    account_code TEXT NOT NULL COLLATE BINARY,
+    subconto_id TEXT COLLATE BINARY CHECK ((subconto_id IS NULL OR (length(subconto_id) BETWEEN 30 AND 31))),
+    opening_debit_minor INTEGER NOT NULL,
+    opening_credit_minor INTEGER NOT NULL,
+    turnover_debit_minor INTEGER NOT NULL,
+    turnover_credit_minor INTEGER NOT NULL,
+    closing_debit_minor INTEGER NOT NULL,
+    closing_credit_minor INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_onec_osv_staging_upd BEFORE UPDATE ON imp_onec_osv_staging BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_onec_osv_staging_del BEFORE DELETE ON imp_onec_osv_staging BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: imp_anomaly
+CREATE TABLE IF NOT EXISTS imp_anomaly (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    rule_code TEXT NOT NULL COLLATE BINARY,
+    source_row_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_row_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,source_row_id) REFERENCES imp_row(org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_anomaly_upd BEFORE UPDATE ON imp_anomaly BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_imp_anomaly_del BEFORE DELETE ON imp_anomaly BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: imp_doc_sync_state
+CREATE TABLE IF NOT EXISTS imp_doc_sync_state (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    donor_id TEXT NOT NULL COLLATE BINARY CHECK (length(donor_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    source_doc_id TEXT NOT NULL COLLATE BINARY,
+    version_hash_sha256 BLOB NOT NULL CHECK (length(version_hash_sha256) = 32),
+    posted_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(posted_entry_id) BETWEEN 30 AND 31),
+    is_active INTEGER NOT NULL CHECK (is_active IN (0, 1)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,posted_entry_id) REFERENCES fin_journal_entry(org_id,id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_current_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id) WHERE (is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_donor_version_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id, version_hash_sha256);
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
