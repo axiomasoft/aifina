@@ -260,6 +260,8 @@ impl ApiState {
                 )
             })
             .transpose()?;
+        let archive_bus = PgCommandBus::new(router.clone(), admission.clone())
+            .with_entitlement_store(entitlement_store.clone());
         let mut state = Self::assemble_pg_state(
             config,
             router,
@@ -347,11 +349,12 @@ impl ApiState {
                 Arc::clone(&state.ws_hub),
                 Arc::clone(epoch_repo),
                 Arc::clone(&state.partner_signal_delivery_paused),
-                shutdown_token,
+                shutdown_token.clone(),
             )
             .await?;
         }
 
+        crate::workers::archive::start(archive_bus, shutdown_token)?;
         Ok(state)
     }
 }

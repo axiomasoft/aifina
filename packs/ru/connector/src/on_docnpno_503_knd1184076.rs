@@ -61,7 +61,7 @@ impl Inventory<'_> {
         }
         let date = self.date.inner();
         let xml = format!(
-            r#"<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="{}" ВерсПрог="AiFina" ВерсФорм="5.03"><Документ КНД="1184076" ДатаДок="{:02}.{:02}.{:04}">{}</Документ></Файл>"#,
+            r#"<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="{}" ВерсПрог="AiFina" ВерсФорм="5.03"><Документ КНД="1184002" ДатаДок="{:02}.{:02}.{:04}">{}</Документ></Файл>"#,
             self.file_id,
             date.day(),
             date.month(),
@@ -125,7 +125,8 @@ pub fn build_container(
         };
         add(file.filename.to_owned(), file.original)?;
         if let Some(sig) = file.detached_sig {
-            if sig.bytes.is_empty() || !sig.filename.to_ascii_lowercase().ends_with(".sig") {
+            let name = sig.filename.to_ascii_lowercase();
+            if sig.bytes.is_empty() || !(name.ends_with(".sig") || name.ends_with(".sgn")) {
                 return Err(invalid("invalid detached signature file"));
             }
             add(sig.filename.to_owned(), sig.bytes)?;
@@ -212,7 +213,7 @@ mod tests {
         xsd.register_schema(SCHEMA_ID,r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
           <xs:element name="Файл"><xs:complexType><xs:sequence><xs:element name="Документ"><xs:complexType>
           <xs:sequence><xs:element name="Опись" type="xs:string"/></xs:sequence>
-          <xs:attribute name="КНД" use="required" fixed="1184076"/><xs:attribute name="ДатаДок" use="required"/>
+          <xs:attribute name="КНД" use="required" fixed="1184002"/><xs:attribute name="ДатаДок" use="required"/>
           </xs:complexType></xs:element></xs:sequence><xs:attribute name="ИдФайл" use="required"/>
           <xs:attribute name="ВерсПрог"/><xs:attribute name="ВерсФорм" use="required" fixed="5.03"/>
           </xs:complexType></xs:element></xs:schema>"#.as_bytes().to_vec());

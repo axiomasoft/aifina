@@ -114,7 +114,7 @@ pub(crate) async fn submit(
     }
     response
 }
-#[utoipa::path(post,path="/api/v1/tax/demands/{demandId}/build-package",tag="tax",params(("demandId"=String,Path)),request_body=Object,responses((status=201,description="Explanation XML or amended declaration number")))]
+#[utoipa::path(post,path="/api/v1/tax/demands/{demandId}/build-package",tag="tax",params(("demandId"=String,Path)),request_body=Object,responses((status=201,description="Article 88.3 explanation or Article 93 archived document package")))]
 pub(crate) async fn build_package(
     State(s): State<Arc<ApiState>>,
     Extension(mut c): Extension<PipelineRequestContext>,
@@ -123,7 +123,12 @@ pub(crate) async fn build_package(
     if let Err(e) = bind(&mut c, "demandId", id) {
         return jcs_problem_response(&e);
     }
-    dispatch_idempotent_command(s, c, PACKAGE, StatusCode::CREATED, |_| json!({})).await
+    let key = if c.parsed_body.get("fileId").is_some() {
+        aifina_pack_ru_connector::archive::PACKAGE
+    } else {
+        PACKAGE
+    };
+    dispatch_idempotent_command(s, c, key, StatusCode::CREATED, |_| json!({})).await
 }
 #[utoipa::path(get,path="/api/v1/tax/demands",tag="tax",responses((status=200,description="Incoming demands and separate statutory deadlines")))]
 pub(crate) async fn demands(

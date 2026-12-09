@@ -215,6 +215,22 @@ pub fn restore_and_verify_backup_with_worm_replay(
         )
         .map_err(|e| BackupError::QuickCheckFailed(e.to_string()))?;
 
+        let cas = crate::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+            &staging_dir,
+            backup_dek.clone(),
+        )
+        .map_err(|e| BackupError::Io(e.to_string()))?;
+        archive::verify(&staged_conn, &cas, &entry_map, &cas_manifest)?;
+        if cas_manifest
+            .blobs
+            .keys()
+            .any(|k| k.starts_with("cas/sha256/org_"))
+        {
+            write_file_atomic(
+                &staging_dir.join(crate::adapters::archive::RESTORE_MARKER),
+                b"",
+            )?;
+        }
         let has_pii_vault: i64 = staged_conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pii_vault_subject'",

@@ -338,6 +338,8 @@ where
     let frozen_jcs = if matches!(
         logical_cmd,
         aifina_pack_ru_connector::ocr::INTAKE
+            | aifina_pack_ru_connector::archive::PACKAGE
+            | aifina_pack_ru_connector::archive::SEAL
             | aifina_pack_ru_bank::treasury_requests::CREATE
             | aifina_pack_ru_bank::treasury_requests::APPROVE
             | aifina_pack_ru_bank::treasury_requests::CANCEL

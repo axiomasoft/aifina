@@ -268,6 +268,8 @@ impl Runtime {
                     (cms, Some(t))
                 };
                 Action::Signature {
+                    principal: signer.principal_inn.clone(),
+                    requires_mandate: signer.requires_mandate,
                     challenge: claim.ok_or_else(denied)?,
                     vault: signer.vault_id.clone(),
                     digest,

@@ -307,3 +307,17 @@ fn ukep_prepare_submit_challenge_and_xlong_gate_test() -> Result<(), Box<dyn std
     assert_eq!(archive.archive_gen_times_ms, [T_SIG]);
     Ok(())
 }
+
+#[test]
+fn archive_wiring_smoke_tsa_certificate() -> Result<(), Box<dyn std::error::Error>> {
+    let profiles = profiles().map_err(invalid)?;
+    assert!(crate::latest_tsa_window(&profiles.bes).is_err());
+    let (stamp, expiry) = crate::latest_tsa_window(&profiles.archive)?;
+    assert_eq!(stamp, T_SIG);
+    assert!(
+        crate::inspect_cms_der(&profiles.archive)?
+            .tsa_cert_not_after_ms
+            .contains(&expiry)
+    );
+    Ok(())
+}

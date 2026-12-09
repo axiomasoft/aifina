@@ -14,7 +14,7 @@ pub fn create_backup_archive(
     create_encrypted_vacuum_snapshot(live_conn, &staging_db, backup_dek)?;
 
     let db_bytes = fs::read(&staging_db).map_err(|e| BackupError::Io(e.to_string()))?;
-    let _ = fs::remove_file(&staging_db);
+
     let keystore_bytes =
         fs::read(inputs.keystore_path).map_err(|e| BackupError::Io(e.to_string()))?;
 
@@ -78,6 +78,23 @@ pub fn create_backup_archive(
         }
     }
 
+    {
+        let (snapshot, _guard) = open_hardened_connection(
+            &staging_db,
+            backup_dek,
+            true,
+            SyncProfile::Normal,
+            DeviceProfile::Desktop,
+        )
+        .map_err(|e| BackupError::QuickCheckFailed(e.to_string()))?;
+        let cas = crate::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+            staging_dir,
+            backup_dek.clone(),
+        )
+        .map_err(|e| BackupError::Io(e.to_string()))?;
+        archive::collect(&snapshot, &cas, &mut payload_files, &mut cas_blobs_manifest)?;
+    }
+    fs::remove_file(&staging_db).map_err(|e| BackupError::Io(e.to_string()))?;
     let cas_manifest = CasManifest {
         format_version: BACKUP_FORMAT_VERSION.to_owned(),
         blobs: cas_blobs_manifest,

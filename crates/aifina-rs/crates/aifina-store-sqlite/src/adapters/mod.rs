@@ -31,4 +31,5 @@ pub fn apply_data_plane_migrations(
     ru_regimes::migrate(conn)
 }
 
+pub mod archive;
 pub(crate) mod ukep_mchd;

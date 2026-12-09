@@ -14,7 +14,7 @@ const MANIFEST: &str = "doc_archive_manifest";
 const ARTIFACT: &str = "doc_archive_artifact";
 const EVIDENCE: &str = "doc_archive_evidence";
 
-fn tables() -> Vec<TableSpec> {
+pub(crate) fn tables() -> Vec<TableSpec> {
     let mut specs = vec![
         tbl(
             MANIFEST,
@@ -126,6 +126,23 @@ fn guard_replace(t: &TableSpec) -> String {
     )
 }
 
+pub(crate) fn append_guards(ddl: &mut String, t: &TableSpec, postgres: bool) {
+    if parents(t.name).is_none()
+        && !matches!(
+            t.name,
+            "ru_tks_demand_archive_response" | "ru_tks_demand_archive_item"
+        )
+    {
+        return;
+    }
+    if t.name == MANIFEST {
+        ddl.push_str(&manifest_guards(t, postgres));
+    }
+    if !postgres {
+        ddl.push_str(&guard_replace(t));
+    }
+}
+
 /// Complete schema unit for archive custody and item submissions. Apply as one
 /// migration inside the caller's transaction after the parent schemas exist.
 pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
@@ -137,12 +154,7 @@ pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
             DualDbDdlCompiler::compile_sqlite_strict(&t)?
         };
         ddl.push_str(&sql);
-        if t.name == MANIFEST {
-            ddl.push_str(&manifest_guards(&t, postgres));
-        }
-        if !postgres {
-            ddl.push_str(&guard_replace(&t));
-        }
+        append_guards(&mut ddl, &t, postgres);
     }
     Ok(ddl)
 }

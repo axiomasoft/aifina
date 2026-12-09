@@ -31,9 +31,17 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(super::ru_tks::MIGRATION);
+    sql.push_str(
+        &aifina_schema_gen::archive_tables::upgrade_sql(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    let authority:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ru_tks_demand') WHERE name='fns_authority_code')",[],|row|row.get(0)).map_err(backend)?;
+    if !authority {
+        conn.execute_batch("ALTER TABLE ru_tks_demand ADD COLUMN fns_authority_code TEXT CHECK(length(fns_authority_code)=4)").map_err(backend)?;
+    }
     crate::edo_repo::upgrade(conn)?;
     let has_earmark:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='igk_contract_id')",[],|row|row.get(0)).map_err(backend)?;
     if !has_earmark {
@@ -48,11 +56,12 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::{edo_commands as edo, ocr, ukep};
+use aifina_pack_ru_connector::{archive, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| archive::command_ability(key))
         .or_else(|| super::primary_docs::command_ability(key))
         .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
@@ -63,6 +72,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
+        .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
         .or_else(|| aifina_docs::storage::query_ability(key))
         .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
@@ -90,7 +100,18 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if key == ocr::INTAKE {
+    let result = if archive::command_ability(key).is_some() {
+        archive::command(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            &raw,
+            now,
+            false,
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("SQLite archive write yielded"))??
+    } else if key == ocr::INTAKE {
         ocr::storage::save(&mut transaction::Transaction(conn), ctx, &raw, now)
             .now_or_never()
             .ok_or_else(|| failure("SQLite OCR write yielded"))??
@@ -160,6 +181,15 @@ pub fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    if key == archive::MANIFEST {
+        return archive::query(
+            &mut transaction::Transaction(conn),
+            ctx,
+            filters["id"].as_str(),
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("SQLite archive read yielded"))?;
+    }
     if key == ocr::GET {
         return ocr::storage::get(
             &mut transaction::Transaction(conn),

@@ -164,6 +164,8 @@ pub async fn query(
 enum Action {
     Prepare(OneTimeSignChallenge, Vec<u8>),
     Signature {
+        principal: String,
+        requires_mandate: bool,
         challenge: PrefixedUlid,
         vault: PrefixedUlid,
         digest: [u8; 32],
@@ -287,6 +289,8 @@ pub async fn command(
         check.save(db, ctx, &p.envelope_id, now).await?;
     }
     if let Action::Signature {
+        principal,
+        requires_mandate,
         challenge,
         vault,
         digest,
@@ -306,7 +310,7 @@ pub async fn command(
             .as_ref()
             .and_then(RegistryCheck::id)
             .unwrap_or_default();
-        let n=db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,mchd_id,payload_streebog256,cms_der,cades_level,t_sig_ms,inspection_jcs) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,-1),$12) ON CONFLICT(org_id,challenge_id) DO NOTHING",vec![org.into(),signature.as_str().into(),id.into(),ctx.actor_id.as_str().into(),challenge.as_str().into(),vault.as_str().into(),mandate.into(),Param::Bytes(digest.to_vec()),Param::Bytes(cms.clone()),level.into(),time.unwrap_or(-1).into(),jcs(&json!({"profile":level}))?.into()]).await?;
+        let n=db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,mchd_id,payload_streebog256,cms_der,cades_level,t_sig_ms,inspection_jcs) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,-1),$12) ON CONFLICT(org_id,challenge_id) DO NOTHING",vec![org.into(),signature.as_str().into(),id.into(),ctx.actor_id.as_str().into(),challenge.as_str().into(),vault.as_str().into(),mandate.into(),Param::Bytes(digest.to_vec()),Param::Bytes(cms.clone()),level.into(),time.unwrap_or(-1).into(),jcs(&json!({"profile":level,"principalInn":principal,"requiresMandate":requires_mandate,"mandateFiles":p.mandate.as_ref().and_then(RegistryCheck::files)}))?.into()]).await?;
         if n != 1 {
             return Err(conflict());
         }

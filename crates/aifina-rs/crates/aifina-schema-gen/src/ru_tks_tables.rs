@@ -69,6 +69,7 @@ pub fn tables() -> Vec<TableSpec> {
             req("receipt_due_on", BusinessDate).with_check("receipt_due_on > delivered_on"),
             req("answer_due_on", BusinessDate).with_check("answer_due_on > received_on"),
             opt("receipt_sent_at_ms", UnixEpochMsI64),
+            opt("fns_authority_code", CanonicalText).with_check("length(fns_authority_code) = 4"),
         ],
         mutable,
         vec![uq(

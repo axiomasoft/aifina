@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod archive;
 mod create;
 pub use create::create_backup_archive;
 mod restore;

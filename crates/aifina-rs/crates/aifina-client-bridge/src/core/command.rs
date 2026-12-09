@@ -33,7 +33,6 @@ impl CommandBus for SqliteLocalCommandBus {
                 anchor.assert_write_allowed()?;
             }
 
-            // 2. Validate idempotency key length & printable ASCII grammar.
             let idem_len = cmd.idempotency_key.len();
             if !(16..=128).contains(&idem_len)
                 || !cmd
@@ -164,7 +163,6 @@ impl CommandBus for SqliteLocalCommandBus {
             let (tx, admitted_lic_epoch) = self
                 .admit(tx, ctx, &cmd.command_key, user_payload, now_ms / 1000)
                 .await?;
-            // 6. New command: stage receipt & monotonic `_aifina_authority_state.effect_seq` inside tx.
             let mut tax_result = None;
             let mut aggregate_id = user_payload
                 .get("docId")
@@ -267,6 +265,14 @@ impl CommandBus for SqliteLocalCommandBus {
                             )
                         })?
                         .to_owned();
+                    if cmd.command_key == aifina_pack_ru_connector::archive::SEAL {
+                        aifina_store_sqlite::adapters::archive::retain_files(
+                            conn,
+                            &self.cas,
+                            &ctx.org_id,
+                            &aggregate_id,
+                        )?;
+                    }
                     tax_result = Some(result);
                 } else if let Some(result) = aifina_store_sqlite::adapters::ru_vat::command(
                     conn,

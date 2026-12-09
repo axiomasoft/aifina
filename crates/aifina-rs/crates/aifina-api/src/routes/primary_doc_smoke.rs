@@ -221,3 +221,110 @@ async fn ocr_clean_qr_http_draft_replay_and_org_isolation() -> Result<(), Error>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn archive_wiring_smoke() -> Result<(), Error> {
+    // Spawn with a private deployment schema directory, leaving parallel tests' environment untouched.
+    const CHILD: &str = "AIFINA_ARCHIVE_SMOKE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let schemas = tempfile::tempdir()?;
+        std::fs::write(
+            schemas.path().join("ON_DOCNPNO_5_03.xsd"),
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Файл"><xs:complexType><xs:sequence><xs:element name="Документ"><xs:complexType><xs:sequence><xs:element name="СвОтпрДок" type="xs:anyType"/><xs:element name="СвПолДок" type="xs:anyType"/><xs:element name="СвНП" type="xs:anyType"/><xs:element name="Подписант" type="xs:anyType"/><xs:element name="ДокПредстНО" type="xs:anyType"/></xs:sequence><xs:attribute name="КНД" fixed="1184002" use="required"/><xs:attribute name="ДатаДок" use="required"/></xs:complexType></xs:element></xs:sequence><xs:attribute name="ИдФайл" use="required"/><xs:attribute name="ВерсПрог" use="required"/><xs:attribute name="ВерсФорм" fixed="5.03" use="required"/></xs:complexType></xs:element></xs:schema>"#,
+        )?;
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args(["archive_wiring_smoke", "--nocapture"])
+            .env(CHILD, "1")
+            .env("AIFINA_PRIMARY_XSD_DIR", schemas.path())
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return Ok(());
+    }
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let f = setup_schema(false, true).await?;
+    let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    f.state.register_bearer_session("operator", session);
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    // This HTTP fixture installs the SDK tables. Include the native custody DDL used at bootstrap.
+    db.execute_batch(include_str!(
+        "../../../aifina-store-sqlite/sql/sys_outbox.sql"
+    ))?;
+    let native = include_str!(
+        "../../../aifina-store-sqlite/sql/0002_org_local_epoch_cdc_and_runtime_lineage.sql"
+    );
+    let start = native
+        .find("CREATE TABLE IF NOT EXISTS custody_blob")
+        .ok_or("custody DDL")?;
+    let ddl = native[start..]
+        .split_once(") STRICT;")
+        .ok_or("custody table")?
+        .0;
+    db.execute_batch(&format!("{ddl}) STRICT;"))?;
+    db.execute_batch(
+        &include_str!("../../../aifina-testkit/fixtures/primary_document/seed.sql")
+            .replace("{org}", f.org.as_str()),
+    )?;
+    let demand = aifina_core::TaxId::generate();
+    let flow = aifina_core::TaxId::generate();
+    db.execute("INSERT INTO ru_tks_docflow(org_id,id,operator_name,operator_docflow_id,state,updated_at_ms) VALUES(?1,?2,'KONTUR_EXTERN','received','ACCEPTED',0)",[f.org.as_str(),flow.as_str()])?;
+    db.execute("INSERT INTO ru_tks_demand(org_id,id,docflow_id,demand_number,form_knd,article,delivered_on,received_on,receipt_due_on,answer_due_on,fns_authority_code) VALUES(?1,?2,?3,'1165013_1','1165050','93','2026-03-01','2026-03-02','2026-03-09','2026-03-16','7701')",[f.org.as_str(),demand.as_str(),flow.as_str()])?;
+    tx.commit()?;
+    let mut create: Value = serde_json::from_str(FIXTURE)?;
+    let bytes = b"<original/>\r\n";
+    create["renderData"] = json!({"original":{"fileId":"example","xmlBase64":STANDARD.encode(bytes)},"signature":STANDARD.encode(b"detached")});
+    let id = create["document"]["header"]["id"].as_str().ok_or("id")?;
+    let (status, raw) = call_with_key(
+        &f.app,
+        "/api/v1/docs/primary",
+        Some(&create),
+        "",
+        "archive-document-create",
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw));
+    let root = format!("/api/v1/docs/archive/{id}");
+    let seal = json!({"retentionRule":"FIVE_YEARS"});
+    for (key, expected) in [("archive-seal-first", 201), ("archive-seal-second", 423)] {
+        let (status, raw) =
+            call_with_key(&f.app, &format!("{root}/seal"), Some(&seal), "", key).await?;
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&raw));
+    }
+    let (status, raw) = call(&f.app, &format!("{root}/manifest"), None, "").await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let manifest: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(manifest["data"]["retainUntil"], "2031-12-31");
+    assert_eq!(manifest["data"]["artifacts"][0]["filename"], "example.xml");
+    let body = json!({"fileId":"ON_DOCNPNO_7701_7701_01","sender":{"name":"Организация","inn":"7701234567","kpp":"770101001"},"authorityName":"ИФНС","signerSurname":"Иванов","signerName":"Иван","items":[{"docId":id,"itemCode":"1.01","documentKnd":"1115131"}]});
+    let (status, raw) = call_with_key(
+        &f.app,
+        &format!("/api/v1/tax/demands/{demand}/build-package"),
+        Some(&body),
+        "",
+        "archive-demand-build",
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw));
+    let result: Value = serde_json::from_slice(&raw)?;
+    let package = STANDARD.decode(result["data"]["packageB64"].as_str().ok_or("package")?)?;
+    assert!(package.windows(bytes.len()).any(|w| w == bytes));
+    assert_eq!(result["data"]["formKnd"], "1184076");
+    let prepared = result["data"]["submissionId"]
+        .as_str()
+        .ok_or("prepared package")?;
+    let (status, _) = call_with_key(
+        &f.app,
+        &format!("/api/v1/tax/returns/{prepared}/submit"),
+        Some(&json!({"authorityCode":"7701","signatureB64":"AA=="})),
+        "",
+        "archive-unapproved-submit",
+    )
+    .await?;
+    assert_eq!(status, 403);
+    Ok(())
+}

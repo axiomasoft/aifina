@@ -31,6 +31,11 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
     );
     ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id DROP NOT NULL;");
     ddl.push_str(super::ru_tks::MIGRATION);
+    ddl.push_str("ALTER TABLE ru_tks_demand ADD COLUMN IF NOT EXISTS fns_authority_code TEXT COLLATE \"C\" CHECK (length(fns_authority_code)=4);");
+    ddl.push_str(
+        &aifina_schema_gen::archive_tables::upgrade_sql(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    );
     ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(crate::treasury::MIGRATION);
     ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS igk_contract_id TEXT COLLATE \"C\", ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
@@ -47,11 +52,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::{edo_commands as edo, ocr, ukep};
+use aifina_pack_ru_connector::{archive, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| archive::command_ability(key))
         .or_else(|| super::primary_docs::command_ability(key))
         .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
@@ -62,6 +68,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
+        .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
         .or_else(|| aifina_docs::storage::query_ability(key))
         .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
@@ -91,6 +98,24 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if archive::command_ability(key).is_some() {
+        if crate::current_pg_sandbox_mode() {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "archive requires a live organization",
+            )
+            .with_status(403));
+        }
+        return archive::command(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            &raw,
+            now,
+            true,
+        )
+        .await;
+    }
     if key == ocr::INTAKE {
         if crate::current_pg_sandbox_mode() {
             return Err(ProblemDetails::from_code(
@@ -156,6 +181,14 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    if key == archive::MANIFEST {
+        return archive::query(
+            &mut transaction::Transaction(conn),
+            ctx,
+            filters["id"].as_str(),
+        )
+        .await;
+    }
     if key == ocr::GET {
         return ocr::storage::get(
             &mut transaction::Transaction(conn),

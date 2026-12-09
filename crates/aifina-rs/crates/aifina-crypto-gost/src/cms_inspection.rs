@@ -333,3 +333,39 @@ fn record_tsa_expiry(sd: &SignedData, meta: &mut CmsMetadata) -> Result<(), Prob
     }
     Ok(())
 }
+
+/// Generation time and signing certificate expiry of the newest trusted TSA token.
+/// The caller verifies the CMS against its original before trusting these values.
+pub fn latest_tsa_window(der: &[u8]) -> Result<(i64, i64), ProblemDetails> {
+    let sd = signed_data(ContentInfo::from_der(der).map_err(invalid)?)?;
+    let mut latest = None;
+    for attr in signer(&sd)?
+        .unsigned_attrs
+        .iter()
+        .flat_map(|attrs| attrs.iter())
+    {
+        if !matches!(
+            attr.oid.to_string().as_str(),
+            "1.2.840.113549.1.9.16.2.14" | "1.2.840.113549.1.9.16.2.25" | "0.4.0.1733.2.4"
+        ) {
+            continue;
+        }
+        for value in attr.values.iter() {
+            let (time, token) = timestamp_token(value)?;
+            let cert = signer_certificate(&token, signer(&token)?)
+                .ok_or_else(|| invalid("missing TSA signer certificate"))?;
+            let expiry = i64::try_from(
+                cert.tbs_certificate
+                    .validity
+                    .not_after
+                    .to_unix_duration()
+                    .as_millis(),
+            )
+            .map_err(invalid)?;
+            if latest.is_none_or(|(t, _)| time > t) {
+                latest = Some((time, expiry));
+            }
+        }
+    }
+    latest.ok_or_else(|| invalid("missing TSA timestamp"))
+}

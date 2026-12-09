@@ -171,6 +171,26 @@ pub async fn command(
     if req.authority_code.len() != 4 || !req.authority_code.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid("four-digit authority required"));
     }
+    if let Some(archive) = crate::archive::submission::prepared(db, ctx, &req.return_id).await? {
+        if req.authority_code != archive.authority_code
+            || req
+                .submission_id
+                .as_ref()
+                .is_some_and(|id| id != &req.return_id)
+        {
+            return Err(invalid("prepared submission identity mismatch"));
+        }
+        return archive
+            .submit(
+                db,
+                ctx,
+                &req.return_id,
+                &req.signature_b64,
+                req.mchd.map(Attachment::validated).transpose()?,
+                now,
+            )
+            .await;
+    }
     let (snap, xml) = load(db, ctx, &req.return_id, xml_hex).await?;
     let data: PackData = serde_json::from_str(&snap.pack_data).map_err(invalid)?;
     let form = data
@@ -230,7 +250,7 @@ async fn package(
     let req: Package = serde_json::from_str(raw).map_err(malformed)?;
     if db
         .rows(
-            "SELECT id FROM ru_tks_demand WHERE org_id=$1 AND id=$2",
+            "SELECT id FROM ru_tks_demand WHERE org_id=$1 AND id=$2 AND article='88.3'",
             vec![ctx.org_id.as_str().into(), req.demand_id.as_str().into()],
         )
         .await?
@@ -283,7 +303,7 @@ pub async fn query(
             return canonicalize_jcs_string(&json!({"submissionId":f.submission_id,"operatorName":r.get("operator_name"),"docflowId":r.get("operator_docflow_id"),"acceptedAtEpochSeconds":r.get("stamp").ok_or_else(||invalid("missing PDO time"))?.parse::<i64>().map_err(invalid)?/1000})).map_err(invalid);
         }
         "ru.tks.outbox" => {
-            "SELECT o.id,o.snapshot_id,o.artifact_sha256,d.state,d.operator_name,d.operator_docflow_id FROM ru_tax_submission_outbox o JOIN ru_tks_docflow d ON d.org_id=o.org_id AND d.submission_id=o.id WHERE o.org_id=$1 ORDER BY o.id"
+            "SELECT o.id,o.snapshot_id,o.artifact_sha256,d.state,d.operator_name,d.operator_docflow_id FROM ru_tax_submission_outbox o JOIN ru_tks_docflow d ON d.org_id=o.org_id AND d.submission_id=o.id WHERE o.org_id=$1 UNION ALL SELECT d.id,NULL,NULL,d.state,d.operator_name,d.operator_docflow_id FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.id WHERE d.org_id=$1 AND d.submission_id IS NULL AND e.topic='ru.tks.signed_container' ORDER BY 1"
         }
         "ru.tks.ens" => {
             let rows=db.rows("SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='ru.tks.ion' ORDER BY occurred_at_ms,event_id",vec![ctx.org_id.as_str().into()]).await?;
@@ -309,6 +329,12 @@ pub async fn query(
                 return_id: TaxId,
             }
             let target: Target = serde_json::from_str(filters).map_err(malformed)?;
+            if key == "ru.tks.prepare"
+                && let Some(p) =
+                    crate::archive::submission::prepared(db, ctx, &target.return_id).await?
+            {
+                return p.for_signing(&target.return_id);
+            }
             let (s, xml) = load(db, ctx, &target.return_id, xml_hex).await?;
             let mut result = json!({"aggregateId":target.return_id,"xmlB64":STANDARD.encode(&xml),"formKnd":s.form_code.trim_start_matches("KND"),"digestToSign":hex::encode(aifina_crypto_gost::streebog_256(&xml))});
             if key == "ru.tks.export" {

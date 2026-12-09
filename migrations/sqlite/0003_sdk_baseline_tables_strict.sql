@@ -3510,6 +3510,7 @@ CREATE TABLE IF NOT EXISTS ru_tks_demand (
     receipt_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(receipt_due_on) = 10 AND date(receipt_due_on, '+0 days') IS receipt_due_on AND receipt_due_on > delivered_on),
     answer_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(answer_due_on) = 10 AND date(answer_due_on, '+0 days') IS answer_due_on AND answer_due_on > received_on),
     receipt_sent_at_ms INTEGER,
+    fns_authority_code TEXT COLLATE BINARY CHECK (length(fns_authority_code) = 4),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
@@ -4217,6 +4218,99 @@ CREATE TABLE IF NOT EXISTS local_cades_enhance_queue (
     CHECK ((signature_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR signature_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND length(substr(signature_id,instr(signature_id,'_')+1)) = 26 AND substr(signature_id,-26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS local_cades_enhance_signature_uq ON local_cades_enhance_queue (org_id, signature_id);
+
+-- Table: doc_archive_manifest
+CREATE TABLE IF NOT EXISTS doc_archive_manifest (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    retention_rule TEXT NOT NULL COLLATE BINARY,
+    retain_until TEXT COLLATE BINARY CHECK ((retain_until IS NULL OR (length(retain_until) = 10 AND date(retain_until, '+0 days') IS retain_until))),
+    manifest_jcs TEXT NOT NULL CHECK (json_valid(manifest_jcs) = 1),
+    manifest_blake3 BLOB NOT NULL CHECK (length(manifest_blake3) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_header (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS archive_manifest_sealed BEFORE UPDATE ON doc_archive_manifest
+WHEN NEW.id IS DISTINCT FROM OLD.id OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.document_id IS DISTINCT FROM OLD.document_id OR NEW.retention_rule IS DISTINCT FROM OLD.retention_rule OR NEW.manifest_jcs IS DISTINCT FROM OLD.manifest_jcs OR NEW.manifest_blake3 IS DISTINCT FROM OLD.manifest_blake3 OR (NEW.retain_until IS NOT NULL AND (OLD.retain_until IS NULL OR NEW.retain_until < OLD.retain_until)) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_manifest_delete BEFORE DELETE ON doc_archive_manifest
+BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_no_replace_doc_archive_manifest BEFORE INSERT ON doc_archive_manifest WHEN EXISTS (SELECT 1 FROM doc_archive_manifest WHERE org_id = NEW.org_id AND id = NEW.id) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: doc_archive_artifact
+CREATE TABLE IF NOT EXISTS doc_archive_artifact (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    manifest_id TEXT NOT NULL COLLATE BINARY CHECK (length(manifest_id) BETWEEN 30 AND 31),
+    blob_ref TEXT NOT NULL COLLATE BINARY,
+    filename TEXT NOT NULL COLLATE BINARY CHECK (length(filename) BETWEEN 1 AND 100),
+    artifact_sha256 BLOB NOT NULL CHECK (length(artifact_sha256) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, manifest_id) REFERENCES doc_archive_manifest (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_archive_artifact_identity_digest_uq ON doc_archive_artifact (org_id, id, artifact_sha256);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_doc_archive_artifact_upd BEFORE UPDATE ON doc_archive_artifact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_doc_archive_artifact_del BEFORE DELETE ON doc_archive_artifact BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_no_replace_doc_archive_artifact BEFORE INSERT ON doc_archive_artifact WHEN EXISTS (SELECT 1 FROM doc_archive_artifact WHERE org_id = NEW.org_id AND id = NEW.id) OR EXISTS (SELECT 1 FROM doc_archive_artifact WHERE org_id = NEW.org_id AND id = NEW.id AND artifact_sha256 = NEW.artifact_sha256) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: doc_archive_evidence
+CREATE TABLE IF NOT EXISTS doc_archive_evidence (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    artifact_id TEXT NOT NULL COLLATE BINARY CHECK (length(artifact_id) BETWEEN 30 AND 31),
+    cades_signature_id TEXT NOT NULL COLLATE BINARY CHECK (length(cades_signature_id) BETWEEN 30 AND 31),
+    evidence_seq INTEGER NOT NULL CHECK (evidence_seq >= 1),
+    cms_der BLOB NOT NULL CHECK (length(cms_der) > 0),
+    restamped_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, artifact_id) REFERENCES doc_archive_artifact (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, cades_signature_id) REFERENCES doc_ukep_signature (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS doc_archive_evidence_seq_uq ON doc_archive_evidence (org_id, cades_signature_id, evidence_seq);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_doc_archive_evidence_upd BEFORE UPDATE ON doc_archive_evidence BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_doc_archive_evidence_del BEFORE DELETE ON doc_archive_evidence BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_no_replace_doc_archive_evidence BEFORE INSERT ON doc_archive_evidence WHEN EXISTS (SELECT 1 FROM doc_archive_evidence WHERE org_id = NEW.org_id AND id = NEW.id) OR EXISTS (SELECT 1 FROM doc_archive_evidence WHERE org_id = NEW.org_id AND cades_signature_id = NEW.cades_signature_id AND evidence_seq = NEW.evidence_seq) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_tks_demand_archive_response
+CREATE TABLE IF NOT EXISTS ru_tks_demand_archive_response (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    demand_id TEXT NOT NULL COLLATE BINARY CHECK (length(demand_id) BETWEEN 30 AND 31),
+    fns_authority_code TEXT NOT NULL COLLATE BINARY CHECK (length(fns_authority_code) = 4),
+    form_knd TEXT NOT NULL COLLATE BINARY CHECK (form_knd = '1184076'),
+    inventory_sha256 BLOB NOT NULL CHECK (length(inventory_sha256) = 32),
+    notification_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(notification_due_on) = 10 AND date(notification_due_on, '+0 days') IS notification_due_on),
+    submitted_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_archive_response_authority_uq ON ru_tks_demand_archive_response (org_id, id, fns_authority_code);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_response_upd BEFORE UPDATE ON ru_tks_demand_archive_response BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_response_del BEFORE DELETE ON ru_tks_demand_archive_response BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_no_replace_ru_tks_demand_archive_response BEFORE INSERT ON ru_tks_demand_archive_response WHEN EXISTS (SELECT 1 FROM ru_tks_demand_archive_response WHERE org_id = NEW.org_id AND id = NEW.id) OR EXISTS (SELECT 1 FROM ru_tks_demand_archive_response WHERE org_id = NEW.org_id AND id = NEW.id AND fns_authority_code = NEW.fns_authority_code) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_tks_demand_archive_item
+CREATE TABLE IF NOT EXISTS ru_tks_demand_archive_item (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    submission_id TEXT NOT NULL COLLATE BINARY CHECK (length(submission_id) BETWEEN 30 AND 31),
+    item_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(item_code)) > 0),
+    artifact_id TEXT NOT NULL COLLATE BINARY CHECK (length(artifact_id) BETWEEN 30 AND 31),
+    fns_authority_code TEXT NOT NULL COLLATE BINARY CHECK (length(fns_authority_code) = 4),
+    artifact_sha256 BLOB NOT NULL CHECK (length(artifact_sha256) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, artifact_id, artifact_sha256) REFERENCES doc_archive_artifact (org_id, id, artifact_sha256) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id, fns_authority_code) REFERENCES ru_tks_demand_archive_response (org_id, id, fns_authority_code) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_archive_digest_uq ON ru_tks_demand_archive_item (org_id, fns_authority_code, artifact_sha256);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_item_upd BEFORE UPDATE ON ru_tks_demand_archive_item BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_item_del BEFORE DELETE ON ru_tks_demand_archive_item BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS archive_no_replace_ru_tks_demand_archive_item BEFORE INSERT ON ru_tks_demand_archive_item WHEN EXISTS (SELECT 1 FROM ru_tks_demand_archive_item WHERE org_id = NEW.org_id AND id = NEW.id) OR EXISTS (SELECT 1 FROM ru_tks_demand_archive_item WHERE org_id = NEW.org_id AND fns_authority_code = NEW.fns_authority_code AND artifact_sha256 = NEW.artifact_sha256) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

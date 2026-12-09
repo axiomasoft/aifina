@@ -114,5 +114,34 @@ pub trait ArchiveCustodyPort: FileCustodyPort {
         org_id: &'a OrgId,
         blob_ref: &'a CustodyBlobRef,
         retain_until: Option<aifina_core::BusinessDate>,
-    ) -> BoxFuture<'a, Result<(), ProblemDetails>>;
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let mode = if retain_until.is_some() {
+                CustodyHoldMode::WormRetention
+            } else {
+                CustodyHoldMode::LegalHold
+            };
+            let until = retain_until
+                .map(|day| day.to_utc_midnight_ms().map(|ms| ms / 1000 + 86_399))
+                .transpose()
+                .map_err(|e| {
+                    ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                })?
+                .unwrap_or(i64::MAX);
+            let receipt = self
+                .apply_retention_hold(org_id, blob_ref, mode, until)
+                .await?;
+            if !receipt.locked_http_423
+                || receipt.retain_until_epoch_seconds != until
+                || receipt.mode != mode
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.archive.legal_hold_locked",
+                    "existing archive horizon cannot be shortened",
+                )
+                .with_status(423));
+            }
+            Ok(())
+        })
+    }
 }

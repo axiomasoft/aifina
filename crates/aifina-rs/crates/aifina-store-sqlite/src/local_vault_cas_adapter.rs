@@ -185,6 +185,55 @@ impl LocalVaultCasAdapter {
         })
     }
 
+    fn lock_blob(&self, org: &OrgId, digest: &str) -> Result<File, ProblemDetails> {
+        let path = self.encrypted_blob_path(org, digest).with_extension("lock");
+        let err =
+            |e: std::io::Error| ProblemDetails::from_code("aifina.infra.storage_io", e.to_string());
+        fs::create_dir_all(self.root_dir.join(org.as_str()).join("cas/sha256")).map_err(err)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(err)?;
+        lock.lock().map_err(err)?;
+        Ok(lock)
+    }
+    pub(crate) fn encrypt_content(
+        &self,
+        org_id: &OrgId,
+        sha256_hex: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, ProblemDetails> {
+        let key = self.derive_blob_key(org_id, sha256_hex)?;
+        let mut nonce = [0u8; 24];
+        getrandom::fill(&mut nonce).map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.crypto_error", e.to_string()).with_status(500)
+        })?;
+        let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
+        let aad = Self::aad_for(org_id, sha256_hex);
+        let ct = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: bytes,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.infra.crypto_error",
+                    "XChaCha20-Poly1305 encryption failed",
+                )
+                .with_status(500)
+            })?;
+
+        let mut disk_blob = Vec::with_capacity(24 + ct.len());
+        disk_blob.extend_from_slice(&nonce);
+        disk_blob.extend_from_slice(&ct);
+        Ok(disk_blob)
+    }
+
     fn decrypt_blob(&self, org_id: &OrgId, sha256_hex: &str) -> Result<Vec<u8>, ProblemDetails> {
         let path = self.encrypted_blob_path(org_id, sha256_hex);
         if !path.exists() {
@@ -201,6 +250,14 @@ impl LocalVaultCasAdapter {
             ProblemDetails::from_code("aifina.infra.storage_io", format!("CAS read failed: {e}"))
                 .with_status(500)
         })?;
+        self.decrypt_content(org_id, sha256_hex, &raw)
+    }
+    pub(crate) fn decrypt_content(
+        &self,
+        org_id: &OrgId,
+        sha256_hex: &str,
+        raw: &[u8],
+    ) -> Result<Vec<u8>, ProblemDetails> {
         if raw.len() < 24 + 16 {
             return Err(ProblemDetails::from_code(
                 "aifina.archive.blob_corrupt",

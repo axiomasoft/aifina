@@ -1,5 +1,7 @@
 use super::*;
 
+impl aifina_ports::custody::ArchiveCustodyPort for LocalVaultCasAdapter {}
+
 impl FileCustodyPort for LocalVaultCasAdapter {
     fn put_immutable_blob<'a>(
         &'a self,
@@ -15,7 +17,9 @@ impl FileCustodyPort for LocalVaultCasAdapter {
             let blob_path = self.encrypted_blob_path(org_id, &sha256_hex);
             let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
 
-            if blob_path.exists() && self.metadata_path(org_id, &sha256_hex).exists() {
+            let _guard = self.lock_blob(org_id, &sha256_hex)?;
+            if blob_path.exists() || self.metadata_path(org_id, &sha256_hex).exists() {
+                self.load_metadata(org_id, &sha256_hex)?;
                 // Verify existing blob integrity before deduplicating.
                 let _ = self.decrypt_blob(org_id, &sha256_hex)?;
                 return Ok(CustodyPutReceipt {
@@ -26,33 +30,7 @@ impl FileCustodyPort for LocalVaultCasAdapter {
                 });
             }
 
-            let key = self.derive_blob_key(org_id, &sha256_hex)?;
-            let mut nonce = [0u8; 24];
-            getrandom::fill(&mut nonce).map_err(|e| {
-                ProblemDetails::from_code("aifina.infra.crypto_error", e.to_string())
-                    .with_status(500)
-            })?;
-            let cipher = XChaCha20Poly1305::new(chacha20poly1305::Key::from_slice(&key[..]));
-            let aad = Self::aad_for(org_id, &sha256_hex);
-            let ct = cipher
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: bytes,
-                        aad: aad.as_bytes(),
-                    },
-                )
-                .map_err(|_| {
-                    ProblemDetails::from_code(
-                        "aifina.infra.crypto_error",
-                        "XChaCha20-Poly1305 encryption failed",
-                    )
-                    .with_status(500)
-                })?;
-
-            let mut disk_blob = Vec::with_capacity(24 + ct.len());
-            disk_blob.extend_from_slice(&nonce);
-            disk_blob.extend_from_slice(&ct);
+            let disk_blob = self.encrypt_content(org_id, &sha256_hex, bytes)?;
             Self::atomic_write(&blob_path, &disk_blob)?;
 
             let meta = CasBlobMetadata {
@@ -117,6 +95,7 @@ impl FileCustodyPort for LocalVaultCasAdapter {
     ) -> BoxFuture<'a, Result<CustodyHoldReceipt, ProblemDetails>> {
         Box::pin(async move {
             let sha256_hex = parse_vault_sha256_uri(blob_ref)?;
+            let _guard = self.lock_blob(org_id, sha256_hex)?;
             let mut meta = self.load_metadata(org_id, sha256_hex)?;
             match mode {
                 CustodyHoldMode::WormRetention => {
@@ -132,7 +111,11 @@ impl FileCustodyPort for LocalVaultCasAdapter {
             self.save_metadata(org_id, &meta)?;
             Ok(CustodyHoldReceipt {
                 blob_ref: blob_ref.clone(),
-                mode,
+                mode: if meta.legal_hold {
+                    CustodyHoldMode::LegalHold
+                } else {
+                    mode
+                },
                 retain_until_epoch_seconds: meta
                     .retention_until_epoch_seconds
                     .unwrap_or(retain_until_epoch_seconds),
@@ -176,11 +159,12 @@ impl FileCustodyPort for LocalVaultCasAdapter {
     ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
         Box::pin(async move {
             let sha256_hex = parse_vault_sha256_uri(blob_ref)?;
+            let _guard = self.lock_blob(org_id, sha256_hex)?;
             let meta = self.load_metadata(org_id, sha256_hex)?;
             let now_secs = jiff::Timestamp::now().as_second();
             let under_retention = meta
                 .retention_until_epoch_seconds
-                .is_some_and(|until| until > now_secs);
+                .is_some_and(|until| until >= now_secs);
             if meta.legal_hold || under_retention {
                 return Err(ProblemDetails::from_code(
                     "aifina.archive.legal_hold_locked",
@@ -210,5 +194,44 @@ impl FileCustodyPort for LocalVaultCasAdapter {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aifina_ports::custody::ArchiveCustodyPort;
+    #[tokio::test]
+    async fn archive_wiring_smoke_inclusive_hold() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let cas = LocalVaultCasAdapter::new(dir.path(), Zeroizing::new([2; 32]))?;
+        let org = OrgId::generate();
+        let blob = cas
+            .put_immutable_blob(&org, b"detached", "application/pkcs7-signature", "test")
+            .await?
+            .blob_ref;
+        let end = aifina_core::BusinessDate::parse("2099-12-31")?;
+        cas.extend_archive_hold(&org, &blob, Some(end)).await?;
+        assert_eq!(
+            cas.extend_archive_hold(&org, &blob, Some(end.checked_add_days(-1)?))
+                .await
+                .err()
+                .ok_or("expected locked custody")?
+                .status,
+            423
+        );
+        assert_eq!(
+            cas.delete_blob(&org, &blob)
+                .await
+                .err()
+                .ok_or("expected locked custody")?
+                .status,
+            423
+        );
+        assert_eq!(
+            cas.get_blob_stream(&org, &blob, None, None).await?,
+            b"detached"
+        );
+        Ok(())
     }
 }

@@ -84,6 +84,8 @@ impl PgFileCustody {
     }
 }
 
+impl aifina_ports::custody::ArchiveCustodyPort for PgFileCustody {}
+
 impl FileCustodyPort for PgFileCustody {
     fn put_immutable_blob<'a>(
         &'a self,
@@ -264,7 +266,7 @@ impl FileCustodyPort for PgFileCustody {
                         let o = org_str.clone();
                         let br = bref_str.clone();
                         Box::pin(async move {
-                            let res = sqlx::query(
+                            let res = sqlx::query_as::<_, (String, i64)>(
                                 "UPDATE public.custody_blob
                                  SET hold_mode = CASE
                                          WHEN hold_mode = 'LEGAL_HOLD' THEN 'LEGAL_HOLD'
@@ -274,28 +276,33 @@ impl FileCustodyPort for PgFileCustody {
                                          COALESCE(retain_until_epoch_secs, $4),
                                          $4
                                      )
-                                 WHERE org_id = $1 AND blob_ref = $2",
+                                 WHERE org_id = $1 AND blob_ref = $2 RETURNING hold_mode, retain_until_epoch_secs",
                             )
                             .bind(&o)
                             .bind(&br)
                             .bind(mode_sql)
                             .bind(retain_until_epoch_seconds)
-                            .execute(tx.conn())
+                            .fetch_optional(tx.conn())
                             .await
                             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                            Ok(res.rows_affected() > 0)
+                            Ok(res)
                         })
                     },
                 )
                 .await
                 .map_err(|e| e.to_problem_details())?;
 
-            if !updated {
+            let Some((stored_mode, retain_until_epoch_seconds)) = updated else {
                 return Err(ProblemDetails::from_code(
                     "aifina.resource.not_found",
                     format!("custody blob `{}` not found", bref.0),
                 ));
-            }
+            };
+            let mode = if stored_mode == "LEGAL_HOLD" {
+                CustodyHoldMode::LegalHold
+            } else {
+                CustodyHoldMode::WormRetention
+            };
             Ok(CustodyHoldReceipt {
                 blob_ref: bref,
                 mode,
@@ -389,23 +396,24 @@ impl FileCustodyPort for PgFileCustody {
                         let o = org_str.clone();
                         let br = bref_c.clone();
                         Box::pin(async move {
-                            let hold: Option<Option<String>> = sqlx::query_scalar(
-                                "SELECT hold_mode
+                            let hold: Option<bool> = sqlx::query_scalar(
+                                "SELECT COALESCE(hold_mode = 'LEGAL_HOLD' OR (hold_mode='WORM_RETENTION' AND (retain_until_epoch_secs IS NULL OR retain_until_epoch_secs >= $3)),FALSE)
                                  FROM public.custody_blob
                                  WHERE org_id = $1 AND blob_ref = $2
                                  FOR UPDATE",
                             )
                             .bind(&o)
                             .bind(&br)
+                            .bind(jiff::Timestamp::now().as_second())
                             .fetch_optional(tx.conn())
                             .await
                             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-                            if matches!(hold, Some(Some(_))) {
+                            if hold == Some(true) {
                                 return Ok(true);
                             }
                             sqlx::query(
                                 "DELETE FROM public.custody_blob
-                                 WHERE org_id = $1 AND blob_ref = $2 AND hold_mode IS NULL",
+                                 WHERE org_id = $1 AND blob_ref = $2",
                             )
                             .bind(&o)
                             .bind(&br)
@@ -423,7 +431,8 @@ impl FileCustodyPort for PgFileCustody {
                 return Err(ProblemDetails::from_code(
                     "aifina.archive.legal_hold_locked",
                     format!("blob `{bref}` is protected by 402-FZ WORM/Legal Hold"),
-                ));
+                )
+                .with_status(423));
             }
             Ok(())
         })

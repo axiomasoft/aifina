@@ -54,6 +54,12 @@ impl RegistryCheck {
             Self::Pending => "IN_PENDING_CPRR_RETRY",
         }
     }
+    pub(super) fn files(&self) -> Option<[&str; 2]> {
+        match self {
+            Self::Valid(v) => Some([&v.mandate.xml.0, &v.mandate.grantor_signature.0]),
+            _ => None,
+        }
+    }
     pub(super) fn id(&self) -> Option<&str> {
         match self {
             Self::Valid(v) => Some(v.mandate.id.as_str()),

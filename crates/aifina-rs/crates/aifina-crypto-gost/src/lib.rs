@@ -5,6 +5,8 @@
 //! Enforces `00-ARCHITECTURE-OVERRIDE.md §5`: zero hand-rolled GOST elliptic curve / CMS
 //! wheels (`gost_verify.rs`, `cades_enhancer.rs`, and `gost3410` permanently removed).
 
+mod cades_a_ats_v3;
+pub use cms_inspection::latest_tsa_window;
 mod provider;
 pub use provider::SkziCryptoProvider;
 mod cms_inspection;

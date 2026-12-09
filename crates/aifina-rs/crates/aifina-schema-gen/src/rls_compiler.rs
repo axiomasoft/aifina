@@ -122,6 +122,7 @@ pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaG
     for spec in specs {
         out.push_str(&format!("-- Table: {}.{}\n", spec.schema, spec.name));
         out.push_str(&DualDbDdlCompiler::compile_pg19(spec)?);
+        crate::archive_tables::append_guards(&mut out, spec, true);
         out.push('\n');
     }
 
@@ -152,6 +153,7 @@ pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, Schem
     for spec in specs {
         out.push_str(&format!("-- Table: {}\n", spec.name));
         out.push_str(&DualDbDdlCompiler::compile_sqlite_strict(spec)?);
+        crate::archive_tables::append_guards(&mut out, spec, false);
         out.push('\n');
     }
 

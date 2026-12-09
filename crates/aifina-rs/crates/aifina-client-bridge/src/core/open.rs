@@ -289,6 +289,7 @@ impl LocalCoreEngine {
             }
         };
 
+        let cas = Arc::new(LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?);
         if anchor.mode() == InstanceWriteMode::ActiveWriter {
             let tx_lic = host.begin_immediate_write().await.map_err(|e| {
                 ProblemDetailsDto::from_parts(
@@ -313,6 +314,14 @@ impl LocalCoreEngine {
                         None,
                     )
                 })?;
+            let conn = tx_lic.conn().map_err(|e| {
+                problem_from_core(aifina_core::ProblemDetails::from_code(
+                    "aifina.infra.sqlite_tx_failed",
+                    e.to_string(),
+                ))
+            })?;
+            aifina_store_sqlite::adapters::archive::restore_files(conn, &cas, &base_dir)
+                .map_err(problem_from_core)?;
             tx_lic.commit().map_err(|e| {
                 ProblemDetailsDto::from_parts(
                     500,
@@ -326,7 +335,6 @@ impl LocalCoreEngine {
         }
 
         let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;
-        let cas = Arc::new(LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?);
         let authority = Arc::new(RwLock::new(anchor));
         let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
             cas.clone(),

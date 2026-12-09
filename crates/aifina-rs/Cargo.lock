@@ -289,6 +289,7 @@ dependencies = [
  "sha2 0.10.9",
  "streebog",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "x509-cert 0.3.1",
@@ -530,6 +531,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "uuid",
  "zip",
 ]
 
@@ -768,6 +770,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

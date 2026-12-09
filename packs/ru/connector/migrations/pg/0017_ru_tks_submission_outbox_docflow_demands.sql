@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS public.ru_tks_demand (
     receipt_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(receipt_due_on) AND receipt_due_on > delivered_on),
     answer_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(answer_due_on) AND answer_due_on > received_on),
     receipt_sent_at_ms BIGINT,
+    fns_authority_code TEXT COLLATE "C" CHECK (length(fns_authority_code) = 4),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT

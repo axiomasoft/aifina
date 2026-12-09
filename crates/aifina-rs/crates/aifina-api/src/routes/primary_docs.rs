@@ -20,6 +20,8 @@ use axum::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+const MANIFEST: &str = "/api/v1/docs/archive/{docId}/manifest";
+const SEAL: &str = "/api/v1/docs/archive/{docId}/seal";
 const ROOT: &str = "/api/v1/docs/primary";
 const INTAKE: &str = "/api/v1/docs/ocr/intake";
 const DRAFT: &str = "/api/v1/docs/ocr/drafts/{docId}";
@@ -39,6 +41,8 @@ fn document_query(key: &str, id: &str) -> QueryRequest {
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .route(MANIFEST, axum::routing::get(manifest))
+        .route(SEAL, post(seal))
         .route(INTAKE, post(intake))
         .route(DRAFT, axum::routing::get(draft))
         .route(ROOT, post(create))
@@ -61,7 +65,8 @@ pub(crate) fn admit(
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
         ROOT | INTAKE => "doc.primary.draft",
         ONE | RENDER | DRAFT => "doc.primary.read",
-        POST => "doc.primary.post",
+        POST | SEAL => "doc.primary.post",
+        MANIFEST => aifina_pack_ru_connector::archive::EXPORT,
         _ => return Ok(()),
     };
     if let Some(p) = s
@@ -73,9 +78,9 @@ pub(crate) fn admit(
     }
     if matches!(
         template,
-        POST | super::edo::REPLY | super::ukep::PREPARE | super::ukep::SUBMIT
+        POST | SEAL | super::edo::REPLY | super::ukep::PREPARE | super::ukep::SUBMIT
     ) {
-        let field = if template == POST {
+        let field = if matches!(template, POST | SEAL) {
             "docId"
         } else {
             "envelopeId"
@@ -194,4 +199,33 @@ pub(crate) async fn draft(
 ) -> Response {
     super::personas::execute_query_view(s, c, aifina_pack_ru_connector::ocr::GET, json!({"id":id}))
         .await
+}
+
+#[utoipa::path(get,path="/api/v1/docs/archive/{docId}/manifest",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Sealed archive manifest")))]
+pub(crate) async fn manifest(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<String>,
+) -> Response {
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_pack_ru_connector::archive::MANIFEST,
+        json!({"id":id}),
+    )
+    .await
+}
+#[utoipa::path(post,path="/api/v1/docs/archive/{docId}/seal",tag="primary-docs",params(("docId"=String,Path),("Idempotency-Key"=String,Header)),request_body=Object,responses((status=201,description="Original and signature sealed"),(status=423,description="Active archive hold")))]
+pub(crate) async fn seal(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_pack_ru_connector::archive::SEAL,
+        StatusCode::CREATED,
+        |v| json!({"aggregateId":v["docId"]}),
+    )
+    .await
 }

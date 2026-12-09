@@ -82,7 +82,6 @@ pub struct WsTicketResponseDto {
     /// Required WebSocket subprotocol (`"aifina.intents.v1"`).
     pub subprotocol: String,
 }
-
 /// Request payload for exporting an `.xlsx` streaming artifact (`POST /api/v1/reports/export/xlsx`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +91,6 @@ pub struct ExportXlsxRequestDto {
     /// Optional report view key.
     pub view_key: Option<String>,
 }
-
 /// Request payload for pushing an unsigned payment order draft (`ai_forbidden = true`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -246,6 +244,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::ukep::submit,
         crate::routes::ukep::validate,
         crate::routes::ukep::mandates,
+        crate::routes::primary_docs::seal,
+        crate::routes::primary_docs::manifest,
         crate::routes::primary_docs::create,
         crate::routes::primary_docs::intake,
         crate::routes::primary_docs::draft,

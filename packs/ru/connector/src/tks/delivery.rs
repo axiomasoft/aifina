@@ -69,7 +69,7 @@ pub async fn transition(
     let org = ctx.org_id.as_str();
     let args = || vec![org.into(), id.as_str().into()];
     db.lock(org, id.as_str()).await?;
-    let rows=db.rows("SELECT d.state,d.operator_name,e.payload_jcs FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.submission_id WHERE d.org_id=$1 AND d.id=$2 AND e.topic=$3",vec![org.into(),id.as_str().into(),TOPIC.into()]).await?;
+    let rows=db.rows("SELECT d.state,d.operator_name,e.payload_jcs FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=COALESCE(d.submission_id,d.id) WHERE d.org_id=$1 AND d.id=$2 AND e.topic=$3",vec![org.into(),id.as_str().into(),TOPIC.into()]).await?;
     let [row] = rows.as_slice() else {
         return Err(invalid("unknown signed effect"));
     };
@@ -106,6 +106,7 @@ pub async fn transition(
                 args(),
             )
             .await?;
+            crate::archive::submission::acknowledge(db, ctx, id, accepted).await?;
             let receipt = canonicalize_jcs_string(&json!({"pdo":pdo,"custodyRef":custody}))
                 .map_err(invalid)?;
             db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,'ru.tks.pdo',$3,'SENT',$4,$4)",vec![TaxId::generate().to_string().into(),org.into(),receipt.into(),now.into()]).await?;

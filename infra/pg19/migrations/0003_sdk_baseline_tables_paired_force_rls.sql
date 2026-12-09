@@ -4399,6 +4399,7 @@ CREATE TABLE IF NOT EXISTS public.ru_tks_demand (
     receipt_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(receipt_due_on) AND receipt_due_on > delivered_on),
     answer_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(answer_due_on) AND answer_due_on > received_on),
     receipt_sent_at_ms BIGINT,
+    fns_authority_code TEXT COLLATE "C" CHECK (length(fns_authority_code) = 4),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
@@ -5205,6 +5206,119 @@ CREATE UNIQUE INDEX IF NOT EXISTS local_cades_enhance_signature_uq ON public.loc
 CALL axioma.install_paired_force_rls('public', 'local_cades_enhance_queue', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_local_cades_enhance_queue_trunc ON public.local_cades_enhance_queue;
 CREATE TRIGGER trg_worm_local_cades_enhance_queue_trunc BEFORE TRUNCATE ON public.local_cades_enhance_queue FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_archive_manifest
+CREATE TABLE IF NOT EXISTS public.doc_archive_manifest (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    retention_rule TEXT COLLATE "C" NOT NULL,
+    retain_until TEXT COLLATE "C" CHECK ((retain_until IS NULL OR (axioma.is_valid_iso_date(retain_until)))),
+    manifest_jcs TEXT COLLATE "C" NOT NULL CHECK ((manifest_jcs::jsonb IS NOT NULL)),
+    manifest_blake3 BYTEA NOT NULL CHECK (length(manifest_blake3) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_header (org_id, id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'doc_archive_manifest', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_manifest_trunc ON public.doc_archive_manifest;
+CREATE TRIGGER trg_worm_doc_archive_manifest_trunc BEFORE TRUNCATE ON public.doc_archive_manifest FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS archive_manifest_sealed ON public.doc_archive_manifest;
+CREATE TRIGGER archive_manifest_sealed BEFORE UPDATE ON public.doc_archive_manifest
+FOR EACH ROW WHEN (NEW.id IS DISTINCT FROM OLD.id OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.document_id IS DISTINCT FROM OLD.document_id OR NEW.retention_rule IS DISTINCT FROM OLD.retention_rule OR NEW.manifest_jcs IS DISTINCT FROM OLD.manifest_jcs OR NEW.manifest_blake3 IS DISTINCT FROM OLD.manifest_blake3 OR (NEW.retain_until IS NOT NULL AND (OLD.retain_until IS NULL OR NEW.retain_until < OLD.retain_until))) EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS archive_manifest_delete ON public.doc_archive_manifest;
+CREATE TRIGGER archive_manifest_delete BEFORE DELETE ON public.doc_archive_manifest
+FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_archive_artifact
+CREATE TABLE IF NOT EXISTS public.doc_archive_artifact (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    manifest_id TEXT COLLATE "C" NOT NULL CHECK (manifest_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    blob_ref TEXT COLLATE "C" NOT NULL,
+    filename TEXT COLLATE "C" NOT NULL CHECK (length(filename) BETWEEN 1 AND 100),
+    artifact_sha256 BYTEA NOT NULL CHECK (length(artifact_sha256) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, manifest_id) REFERENCES doc_archive_manifest (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_archive_artifact_identity_digest_uq ON public.doc_archive_artifact (org_id, id, artifact_sha256);
+CALL axioma.install_paired_force_rls('public', 'doc_archive_artifact', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_artifact ON public.doc_archive_artifact;
+CREATE TRIGGER trg_worm_doc_archive_artifact BEFORE UPDATE OR DELETE ON public.doc_archive_artifact FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_artifact_stmt ON public.doc_archive_artifact;
+CREATE TRIGGER trg_worm_doc_archive_artifact_stmt BEFORE UPDATE OR DELETE ON public.doc_archive_artifact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_artifact_trunc ON public.doc_archive_artifact;
+CREATE TRIGGER trg_worm_doc_archive_artifact_trunc BEFORE TRUNCATE ON public.doc_archive_artifact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.doc_archive_evidence
+CREATE TABLE IF NOT EXISTS public.doc_archive_evidence (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    artifact_id TEXT COLLATE "C" NOT NULL CHECK (artifact_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cades_signature_id TEXT COLLATE "C" NOT NULL CHECK (cades_signature_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    evidence_seq BIGINT NOT NULL CHECK (evidence_seq >= 1),
+    cms_der BYTEA NOT NULL CHECK (length(cms_der) > 0),
+    restamped_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, artifact_id) REFERENCES doc_archive_artifact (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, cades_signature_id) REFERENCES doc_ukep_signature (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS doc_archive_evidence_seq_uq ON public.doc_archive_evidence (org_id, cades_signature_id, evidence_seq);
+CALL axioma.install_paired_force_rls('public', 'doc_archive_evidence', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_evidence ON public.doc_archive_evidence;
+CREATE TRIGGER trg_worm_doc_archive_evidence BEFORE UPDATE OR DELETE ON public.doc_archive_evidence FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_evidence_stmt ON public.doc_archive_evidence;
+CREATE TRIGGER trg_worm_doc_archive_evidence_stmt BEFORE UPDATE OR DELETE ON public.doc_archive_evidence FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_doc_archive_evidence_trunc ON public.doc_archive_evidence;
+CREATE TRIGGER trg_worm_doc_archive_evidence_trunc BEFORE TRUNCATE ON public.doc_archive_evidence FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_tks_demand_archive_response
+CREATE TABLE IF NOT EXISTS public.ru_tks_demand_archive_response (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    demand_id TEXT COLLATE "C" NOT NULL CHECK (demand_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    fns_authority_code TEXT COLLATE "C" NOT NULL CHECK (length(fns_authority_code) = 4),
+    form_knd TEXT COLLATE "C" NOT NULL CHECK (form_knd = '1184076'),
+    inventory_sha256 BYTEA NOT NULL CHECK (length(inventory_sha256) = 32),
+    notification_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(notification_due_on)),
+    submitted_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_archive_response_authority_uq ON public.ru_tks_demand_archive_response (org_id, id, fns_authority_code);
+CALL axioma.install_paired_force_rls('public', 'ru_tks_demand_archive_response', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_response ON public.ru_tks_demand_archive_response;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_response BEFORE UPDATE OR DELETE ON public.ru_tks_demand_archive_response FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_response_stmt ON public.ru_tks_demand_archive_response;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_response_stmt BEFORE UPDATE OR DELETE ON public.ru_tks_demand_archive_response FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_response_trunc ON public.ru_tks_demand_archive_response;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_response_trunc BEFORE TRUNCATE ON public.ru_tks_demand_archive_response FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_tks_demand_archive_item
+CREATE TABLE IF NOT EXISTS public.ru_tks_demand_archive_item (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    submission_id TEXT COLLATE "C" NOT NULL CHECK (submission_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(item_code)) > 0),
+    artifact_id TEXT COLLATE "C" NOT NULL CHECK (artifact_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    fns_authority_code TEXT COLLATE "C" NOT NULL CHECK (length(fns_authority_code) = 4),
+    artifact_sha256 BYTEA NOT NULL CHECK (length(artifact_sha256) = 32),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, artifact_id, artifact_sha256) REFERENCES doc_archive_artifact (org_id, id, artifact_sha256) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id, fns_authority_code) REFERENCES ru_tks_demand_archive_response (org_id, id, fns_authority_code) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_archive_digest_uq ON public.ru_tks_demand_archive_item (org_id, fns_authority_code, artifact_sha256);
+CALL axioma.install_paired_force_rls('public', 'ru_tks_demand_archive_item', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_item ON public.ru_tks_demand_archive_item;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_item BEFORE UPDATE OR DELETE ON public.ru_tks_demand_archive_item FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_item_stmt ON public.ru_tks_demand_archive_item;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_item_stmt BEFORE UPDATE OR DELETE ON public.ru_tks_demand_archive_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_item_trunc ON public.ru_tks_demand_archive_item;
+CREATE TRIGGER trg_worm_ru_tks_demand_archive_item_trunc BEFORE TRUNCATE ON public.ru_tks_demand_archive_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

@@ -81,6 +81,9 @@ keyring-core = "1.1"
 ndk-context = { workspace = true }
 jni = { workspace = true }
 
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 
