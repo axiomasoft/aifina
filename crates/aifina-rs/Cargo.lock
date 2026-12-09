@@ -131,6 +131,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hex",
+ "hmac 0.12.1",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -174,6 +175,7 @@ dependencies = [
  "aifina-ports",
  "hex",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
 ]

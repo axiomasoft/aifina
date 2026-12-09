@@ -10,13 +10,19 @@
 //!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
 //!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
 
+pub mod catalog;
+pub mod claim_check;
+pub mod disclosure;
+pub mod pagination;
+
 use std::sync::Arc;
 
 use aifina_authz::{AbacContext, BoundaryFreePayloadValidator, is_ai_forbidden_key};
-use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_ports::QueryRequest;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
+use pagination::{JcsBudget, PageError};
 use rmcp::model::{Implementation, ProtocolVersion, ServerCapabilities};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,7 +70,9 @@ pub fn mcp_method_not_allowed_response(method: &str) -> Response<Body> {
 }
 
 fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
-    is_ai_forbidden_key(tool_name)
+    let logical = tool_name.replace("__", ".");
+    let tool_name = logical.as_str();
+    is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
         || matches!(
             tool_name,
             "aifina.bank.push_payment_order_draft"
@@ -80,6 +88,15 @@ fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
         )
 }
 
+fn budget_problem(err: PageError) -> ProblemDetails {
+    let code = if matches!(err, PageError::TooLarge(_)) {
+        "aifina.http.payload_too_large"
+    } else {
+        "aifina.validation.invalid_payload"
+    };
+    ProblemDetails::from_code(code, err.to_string())
+}
+
 /// Dispatches a stateless MCP `2026-07-28` request using `rmcp =3.12.1` server descriptors,
 /// fail-closed `AuthzRuntime` tool catalog filtering, PDP checks, `SemanticQuery` delegation,
 /// and session-local `PiiScrubber` tokenization.
@@ -88,6 +105,16 @@ pub async fn dispatch_stateless_mcp(
     ctx: &TenantCtx,
     req: McpJsonRpcRequest,
     now_secs: i64,
+) -> Response<Body> {
+    dispatch_scoped_mcp(state, ctx, req, now_secs, false).await
+}
+
+pub(crate) async fn dispatch_scoped_mcp(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    req: McpJsonRpcRequest,
+    now_secs: i64,
+    sibling: bool,
 ) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
@@ -106,6 +133,23 @@ pub async fn dispatch_stateless_mcp(
         );
     }
 
+    let catalog = match catalog::ToolCatalog::canonical() {
+        Ok(catalog) => catalog,
+        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+    };
+    let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
+    let definition = catalog.get(tool_name);
+    if req.method == "tools/call"
+        && (definition.is_some_and(|t| t.ai_forbidden())
+            || is_forbidden_mcp_tool(tool_name)
+            || (ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment")))
+    {
+        let prob = ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            format!("MCP execution is forbidden for {tool_name}"),
+        );
+        return jcs_problem_response_with_headers(&prob, None, None);
+    }
     if let Err(prob) = BoundaryFreePayloadValidator::validate_json(&req.params, "") {
         return jcs_problem_response_with_headers(&prob, None, None);
     }
@@ -171,58 +215,53 @@ pub async fn dispatch_stateless_mcp(
                 Ok(s) => s,
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
-            let tools = state
+            let tools = match state
                 .authz
                 .with_lock(|st| Ok(st.mcp_registry.tools_list_for_snapshot(&snap)))
-                .unwrap_or_default();
-            let json_tools: Vec<Value> = tools
-                .into_iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "aiForbidden": false,
-                        "inputSchema": t.input_schema,
-                    })
-                })
-                .collect();
-            Ok(json!({ "tools": json_tools }))
+            {
+                Ok(tools) => tools,
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+            };
+            match disclosure::list_live_tools(catalog, &tools, &req.params, ctx, &snap, sibling) {
+                Ok(result) => Ok(result),
+                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+            }
         }
         "tools/call" => {
-            let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
-            if is_forbidden_mcp_tool(tool_name)
-                || (ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment"))
-            {
+            if !definition.map_or(!sibling, |t| t.id.in_scope(sibling)) {
                 let prob = ProblemDetails::from_code(
-                    "aifina.auth.ai_execution_forbidden",
-                    format!(
-                        "MCP tool `{tool_name}` has ai_forbidden=true and is blocked for MCP / AI execution even with HumanActorProof"
-                    ),
+                    "aifina.auth.permission_denied",
+                    "tool outside MCP catalog scope",
                 );
                 return jcs_problem_response_with_headers(&prob, None, None);
             }
-
-            let tool_desc = match state
-                .authz
-                .with_lock(|st| Ok(st.mcp_registry.get(tool_name).cloned()))
-            {
-                Ok(Some(desc)) => desc,
-                Ok(None) => {
-                    return jcs_json_response(
-                        StatusCode::OK,
-                        &McpJsonRpcResponse {
-                            jsonrpc: "2.0",
-                            id,
-                            result: None,
-                            error: Some(json!({
-                                "code": -32601,
-                                "message": format!("unknown MCP tool `{tool_name}`"),
-                            })),
-                        },
-                        &[],
-                    );
+            let ability = if let Some(tool) = definition {
+                tool.ability.to_owned()
+            } else {
+                match state.authz.with_lock(|st| {
+                    Ok(st
+                        .mcp_registry
+                        .get(tool_name)
+                        .map(|d| d.ability_key.clone()))
+                }) {
+                    Ok(Some(ability)) => ability,
+                    Ok(None) => {
+                        return jcs_json_response(
+                            StatusCode::OK,
+                            &McpJsonRpcResponse {
+                                jsonrpc: "2.0",
+                                id,
+                                result: None,
+                                error: Some(json!({
+                                    "code": -32601,
+                                    "message": format!("unknown MCP tool `{tool_name}`"),
+                                })),
+                            },
+                            &[],
+                        );
+                    }
+                    Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                 }
-                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
 
             let mut args = req
@@ -239,17 +278,25 @@ pub async fn dispatch_stateless_mcp(
                     .map(str::to_owned),
                 ..AbacContext::default()
             };
-            match state.authz.evaluate_and_record_trace(
-                ctx,
-                &tool_desc.ability_key,
-                &abac,
-                now_secs,
-            ) {
+            match state
+                .authz
+                .evaluate_and_record_trace(ctx, &ability, &abac, now_secs)
+            {
                 Ok((_trace, Some(denial))) => {
                     return jcs_problem_response_with_headers(&denial, None, None);
                 }
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                 Ok((_trace, None)) => {}
+            }
+
+            if let Err(err) = JcsBudget::Arguments.encode(&args) {
+                return jcs_problem_response_with_headers(&budget_problem(err), None, None);
+            }
+
+            if let Some(tool) = definition
+                && let Err(prob) = tool.validate_arguments(&args)
+            {
+                return jcs_problem_response_with_headers(&prob, None, None);
             }
 
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
@@ -292,7 +339,7 @@ pub async fn dispatch_stateless_mcp(
                             result: None,
                             error: Some(json!({
                                 "code": -32601,
-                                "message": format!("unknown MCP tool `{tool_name}`"),
+                                "message": format!("no execution handler registered for MCP tool `{tool_name}`"),
                             })),
                         },
                         &[],
@@ -310,8 +357,19 @@ pub async fn dispatch_stateless_mcp(
                         Ok(v) => v,
                         Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                     };
-                    let jcs_text =
-                        canonicalize_jcs_string(&scrubbed).unwrap_or_else(|_| "{}".to_owned());
+                    let jcs_text = match JcsBudget::Result.encode(&scrubbed).and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map_err(|e| aifina_core::JcsError::Serialization(e.to_string()).into())
+                    }) {
+                        Ok(text) => text,
+                        Err(err) => {
+                            return jcs_problem_response_with_headers(
+                                &budget_problem(err),
+                                None,
+                                None,
+                            );
+                        }
+                    };
                     Ok(json!({
                         "content": [{
                             "type": "text",

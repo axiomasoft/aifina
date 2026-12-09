@@ -1,5 +1,5 @@
 use super::{ApiState, dispatch_idempotent_command};
-use crate::mcp::{McpJsonRpcRequest, dispatch_stateless_mcp};
+use crate::mcp::{McpJsonRpcRequest, dispatch_scoped_mcp};
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
@@ -53,6 +53,7 @@ pub(super) async fn handle_openapi_json() -> Response<Body> {
 }
 
 pub(super) async fn handle_mcp_v1(
+    headers: HeaderMap,
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
@@ -66,7 +67,15 @@ pub(super) async fn handle_mcp_v1(
         }
     };
     let now_secs = current_epoch_secs(&state);
-    dispatch_stateless_mcp(&state, &pctx.tenant_ctx, req, now_secs).await
+    // Authentication verifies this token in preference to Bearer on /mcp/v1.
+    dispatch_scoped_mcp(
+        &state,
+        &pctx.tenant_ctx,
+        req,
+        now_secs,
+        headers.contains_key("X-Flex-Sibling-Token"),
+    )
+    .await
 }
 
 pub(super) async fn handle_issue_ws_ticket(
