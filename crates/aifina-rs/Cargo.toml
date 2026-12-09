@@ -31,6 +31,7 @@ members = [
     "crates/aifina-crypto-gost",
     "crates/aifina-olap",
     "crates/aifina-ci",
+    "crates/aifina-qualification",
     "crates/aifina-ctx",
     "crates/aifina-cli",
 
