@@ -131,7 +131,7 @@
 
 ## 15. Устаревшие Dart-заготовки противоречат архитектурному оверрайду
 
-**Реализовано** в `bfe013e` по решению владельца. Удалены 15 перечисленных ниже заготовок (в исходном тексте ошибочно указано 14), у `configs/payroll` — только `pubspec.yaml` и `lib/`. Живых ссылок из pubspec, CI, скриптов и документации не было. Такая же заготовка `packs/ru/pubspec.yaml` с `lib/` в список не входила и оставлена до отдельного решения. Ниже оставлено исходное описание.
+**Реализовано** в `bfe013e` по решению владельца. Удалены 15 перечисленных ниже заготовок (в исходном тексте ошибочно указано 14), у `configs/payroll` — только `pubspec.yaml` и `lib/`. Живых ссылок из pubspec, CI, скриптов и документации не было. Такая же заготовка `packs/ru/pubspec.yaml` с `lib/` в список не входила и удалена отдельным коммитом после подтверждения владельца. Ниже оставлено исходное описание.
 
 14 `pubspec.yaml` из начального каркаса P1.1 (`apps/aifina-cli`, `aifina-server`, `aifina-launcher`, `aifina-dev-mcp`, `aifina-web-embed`, `control-plane`, `regcloud-publisher`, `configs/{construction,holding,marketplaces,payroll,trade}`, `packages/{aifina_copilots,aifina_mcp_catalog,aifina_seams}`) содержат по одному пустому `library;`. Они зависят от Dart-пакета `aifina_ports` (его больше нет) и от `../../../packages/erp-sdk` и `billium` за пределами репозитория. `00-ARCHITECTURE-OVERRIDE.md` прямо запрещает серверный Dart, `packages/aifina_ports` на Dart и `erp-sdk` как runtime-зависимость. Корневого Dart workspace нет, поэтому `resolution: workspace` в них не работает, а пути на `erp-sdk` и `billium` в этом репозитории не разрешаются.
 
