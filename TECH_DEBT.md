@@ -237,3 +237,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P7.7b, `tools/1c-extractor/bin/aifina-batch-dump.sh:1`. Run §6b.5 with 1C Designer, representative donor configurations, isolated workers, and the complete card gate. Unsupported configuration-specific subledgers declare their adapter status in the manifest.
 
 - [PASS-2] P7.8a — `crates/aifina-rs/crates/aifina-migration/src/reconcile/three_gate_service.rs:1`. Slice b wires scoped DB transactions, CommandBus/SemanticQuery, confirmation authentication, custody/PDF, transports and UI. Exercise donor replay, concurrency, restart and tenant isolation against both stores there.
+- **[PASS-2] P7.8a (Migration Dual-000 & 3-Gate Core):** Deferred to PASS-2: PG19/SQLite persistence adapters, CommandBus/SemanticQuery execution, confirmation auth, custody/Typst PDF, API/bridge/UI routes, and Dual-DB restart/replay/RLS E2E.
