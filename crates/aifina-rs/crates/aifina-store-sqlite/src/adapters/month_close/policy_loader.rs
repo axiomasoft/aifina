@@ -293,9 +293,19 @@ pub(super) fn load_close_bundle(
         .map_err(db_err)?;
     let (mut ytd, mut per) = (0i64, 0i64);
     for (_, m, a) in &pay_rows {
-        ytd = ytd.saturating_add(*a);
+        ytd = ytd.checked_add(*a).ok_or_else(|| {
+            err_422(
+                "aifina.ledger.amount_overflow",
+                "payroll register sum overflows i64",
+            )
+        })?;
         if m == period {
-            per = per.saturating_add(*a);
+            per = per.checked_add(*a).ok_or_else(|| {
+                err_422(
+                    "aifina.ledger.amount_overflow",
+                    "payroll register sum overflows i64",
+                )
+            })?;
         }
     }
     let pay_digest = jcs_sha256_hex(&pay_rows).map_err(db_err)?;
