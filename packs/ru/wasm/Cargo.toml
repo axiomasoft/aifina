@@ -18,6 +18,7 @@ rlibc = { workspace = true }
 wit-bindgen = { workspace = true }
 
 [dependencies]
+aifina-pack-common-wasm.workspace = true
 encoding_rs.workspace = true
 
 [dev-dependencies]

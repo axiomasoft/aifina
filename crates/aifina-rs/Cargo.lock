@@ -485,10 +485,15 @@ dependencies = [
 name = "aifina-pack-ae-wasm"
 version = "0.1.0"
 dependencies = [
+ "aifina-pack-common-wasm",
  "dlmalloc",
  "rlibc",
  "wit-bindgen",
 ]
+
+[[package]]
+name = "aifina-pack-common-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "aifina-pack-ru-bank"
@@ -557,6 +562,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ledger",
+ "aifina-pack-common-wasm",
  "dlmalloc",
  "encoding_rs",
  "proptest",

@@ -18,7 +18,7 @@ declare -A SHARDS=(
   [storage]="aifina-store-pg aifina-store-sqlite aifina-org aifina-config-payroll
     aifina-client-bridge aifina-launcher"
   [api]="aifina-api aifina-server"
-  [packs]="aifina-parser-sandbox aifina-parser-worker aifina-pack-ru-wasm aifina-pack-ae-wasm
+  [packs]="aifina-parser-sandbox aifina-parser-worker aifina-pack-common-wasm aifina-pack-ru-wasm aifina-pack-ae-wasm
     aifina-pack-ru-connector aifina-law-watch-worker aifina-pack-ru-bank"
 )
 

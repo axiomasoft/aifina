@@ -44,7 +44,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` P4.4a — `packs/ru/atcp/manifest.jcs.sig` (`version: 2026.9.0`) is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
 
 ### P4.4a (Profit 25%, Regional Split, Patent/NPD/ESHN/AUSN Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
-- `[PASS-2]` `packs/ru/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters).
+- `[PASS-2]` `packs/common/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters).
 
 ### P4.4b (Dual-DB PG19/SQLite Wiring & Core Adapters for OSNO 25%, AUSN, PSN, Tourist/Property) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` P4.4b §6b.3 — `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs:1` & `crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/ru_regimes/mod.rs:1`: run shared PG19 + encrypted SQLite3MC upgrade/restart E2E matrix through production `CommandBus`/`SemanticQuery` and Stage 8 `MonthCloseDAG`, asserting identical balances, statuses, `sys_outbox` records, and SQLite `PRAGMA foreign_key_list` / FK integrity.

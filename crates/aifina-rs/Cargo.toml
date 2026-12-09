@@ -53,6 +53,7 @@ members = [
 
     # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/payroll",
+    "../../packs/common/wasm",
     "../../packs/ru/wasm",
     "../../packs/ae/wasm",
     "../../packs/ru/connector",
@@ -139,6 +140,7 @@ aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
+aifina-pack-common-wasm  = { path = "../../packs/common/wasm", default-features = false }
 aifina-pack-ru-wasm      = { path = "../../packs/ru/wasm", default-features = false }
 aifina-pack-ru-bank = { path = "../../packs/ru/connector/bank", default-features = false }
 aifina-pack-ru-connector = { path = "../../packs/ru/connector", default-features = false }

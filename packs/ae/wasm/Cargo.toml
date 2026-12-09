@@ -17,6 +17,9 @@ dlmalloc = { workspace = true }
 rlibc = { workspace = true }
 wit-bindgen = { workspace = true }
 
+[dependencies]
+aifina-pack-common-wasm.workspace = true
+
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
