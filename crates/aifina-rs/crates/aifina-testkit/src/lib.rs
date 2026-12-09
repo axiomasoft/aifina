@@ -16,6 +16,7 @@ pub mod journal_fixture;
 pub mod journal_grid;
 pub mod journal_history;
 pub mod journal_probe;
+pub mod journal_visibility;
 #[cfg(feature = "pg")]
 pub mod metadata_database;
 pub mod month_close_fixtures;
