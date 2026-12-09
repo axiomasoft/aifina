@@ -14,6 +14,7 @@ pub(crate) mod core;
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::unimplemented,
     missing_docs,
     unreachable_pub
 )]

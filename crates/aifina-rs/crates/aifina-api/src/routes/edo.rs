@@ -41,7 +41,7 @@ pub(crate) async fn envelopes(
 ) -> Response {
     super::personas::execute_query_view(s, c, commands::ENVELOPES, json!({})).await
 }
-#[utoipa::path(post,path="/api/v1/edo/sync/trigger",tag="edo",request_body(content=Object,description="operatorCode and boxId"),params(("Idempotency-Key"=String,Header)),responses((status=202,description="Mailbox synchronization queued")))]
+#[utoipa::path(post,path="/api/v1/edo/sync/trigger", operation_id="edo_sync_trigger",tag="edo",request_body(content=Object,description="operatorCode and boxId"),params(("Idempotency-Key"=String,Header)),responses((status=202,description="Mailbox synchronization queued")))]
 pub(crate) async fn sync(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

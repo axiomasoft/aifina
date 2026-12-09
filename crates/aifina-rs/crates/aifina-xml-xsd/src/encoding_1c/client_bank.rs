@@ -210,7 +210,7 @@ pub fn import_client_bank_accounts(
                             .filter(|s| !s.is_empty())
                             .map(date)
                             .transpose()?
-                            .unwrap_or(period.end)
+                            .unwrap_or(period.end())
                     } else {
                         date(booked)?
                     },

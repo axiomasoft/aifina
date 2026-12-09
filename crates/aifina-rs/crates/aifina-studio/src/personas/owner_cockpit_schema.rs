@@ -1,11 +1,10 @@
-//! Financial overview projected from one organization's point-in-time treasury snapshot.
+//! Financial overview rendered from treasury and analytics measures supplied by the caller.
 use super::{AxfBinding, page};
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona, invalid};
 use aifina_core::{
-    ActorKind, BusinessDate, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
+    ActorKind, BusinessDate, CurrencyCode, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
 };
 use aifina_ports::{CommandEnvelope, HumanActorProof};
-use aifina_treasury::forecast::{CashGapForecastEngine, CashGapForecastQuery, ForecastInputs};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -69,6 +68,26 @@ pub struct OwnerMeasures {
     pub overdue_receivables: WireMoney,
 }
 
+/// Treasury cash measures for one organization and date. The composition layer fills it from
+/// the treasury cash gap forecast; Studio stays free of accounting dependencies.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CashOutlook {
+    /// Last actual value date of the forecast.
+    pub as_of_day: BusinessDate,
+    /// Reporting currency shared by every amount.
+    pub currency: CurrencyCode,
+    /// Cash after the net ENP and protected payroll reserves.
+    pub free_cash: WireMoney,
+    /// Unfunded tax payments scheduled inside the horizon.
+    pub tax_reserve: WireMoney,
+    /// A tax payment due soon exceeds the cash left after payroll.
+    pub tax_reserve_short: bool,
+    /// Projected median minimum balance.
+    pub forecast_minimum: WireMoney,
+    /// Russian-language explanation of the median scenario.
+    pub narrative_ru: String,
+}
+
 /// Scoped analytical inputs supplementing the treasury projection.
 pub struct OwnerAnalytics {
     /// Organization shared by current and comparison facts.
@@ -116,25 +135,21 @@ impl OwnerActionCenter {
     }
 }
 
-/// Resolve the Owner Cockpit. Treasury excludes earmarked IGK accounts (including restricted
-/// subaccounts) before the cockpit deducts the net ENP and protected payroll reserves.
+/// Resolve the Owner Cockpit from treasury measures and scoped analytics.
 pub fn owner_cockpit_schema(
     compiler: &AxfCompiler<'_>,
     org: &OrgId,
-    query: &CashGapForecastQuery,
-    inputs: &ForecastInputs,
+    outlook: &CashOutlook,
     analytics: &OwnerAnalytics,
 ) -> Result<CompiledShell, ProblemDetails> {
     if compiler.persona != ShellPersona::Owner
         || org != &analytics.org_id
-        || query.as_of_day != analytics.as_of_day
+        || outlook.as_of_day != analytics.as_of_day
     {
         return Err(invalid(
             "Owner analytics persona, organization or date mismatch",
         ));
     }
-    let forecast = CashGapForecastEngine::project(org, query, inputs)?;
-    let (free_cash, tax_gap) = liquidity(query.as_of_day, &forecast)?;
     if analytics.overdue_receivables.minor < 0 {
         return Err(invalid("Negative overdue receivables"));
     }
@@ -143,16 +158,16 @@ pub fn owner_cockpit_schema(
         (
             "free_cash",
             "Free Cash",
-            free_cash,
+            outlook.free_cash,
             previous.free_cash,
-            free_cash.minor < 0,
+            outlook.free_cash.minor < 0,
         ),
         (
             "tax_reserve",
             "ENP reserve",
-            forecast.ens_upcoming_reserve,
+            outlook.tax_reserve,
             previous.tax_reserve,
-            tax_gap,
+            outlook.tax_reserve_short,
         ),
         (
             "profit_mtd",
@@ -164,9 +179,9 @@ pub fn owner_cockpit_schema(
         (
             "forecast_minimum",
             "Forecast minimum",
-            forecast.min_balance.p50,
+            outlook.forecast_minimum,
             previous.forecast_minimum,
-            forecast.min_balance.p50.minor < 0,
+            outlook.forecast_minimum.minor < 0,
         ),
         (
             "overdue_receivables",
@@ -179,8 +194,8 @@ pub fn owner_cockpit_schema(
     let mut bindings = BTreeMap::new();
     let mut cards = Vec::new();
     for (id, label, value, comparison, danger) in signals {
-        value.minor_in(query.currency).map_err(invalid)?;
-        comparison.minor_in(query.currency).map_err(invalid)?;
+        value.minor_in(outlook.currency).map_err(invalid)?;
+        comparison.minor_in(outlook.currency).map_err(invalid)?;
         bindings.insert(
             id.into(),
             AxfBinding::AxfSignalData(AxfSignalData {
@@ -200,12 +215,9 @@ pub fn owner_cockpit_schema(
         "narrative".into(),
         AxfBinding::AxfNarrativeData(AxfNarrativeData {
             text: if analytics.accounting_red {
-                format!(
-                    "{} Обнаружено красное сальдо.",
-                    forecast.narrative_summary_ru
-                )
+                format!("{} Обнаружено красное сальдо.", outlook.narrative_ru)
             } else {
-                forecast.narrative_summary_ru
+                outlook.narrative_ru.clone()
             },
             intent: AxIntent::from_exception(analytics.accounting_red),
         }),
@@ -221,29 +233,4 @@ pub fn owner_cockpit_schema(
         bindings,
         Default::default(),
     )
-}
-
-/// Cash remaining after protected commitments and the near-term tax shortfall.
-pub fn liquidity(
-    as_of_day: BusinessDate,
-    forecast: &aifina_treasury::forecast::CashGapForecast,
-) -> Result<(WireMoney, bool), ProblemDetails> {
-    let cutoff = as_of_day.checked_add_days(3).map_err(invalid)?;
-    let mut cash_after_payroll = i128::from(forecast.free_cash_b0.minor);
-    let mut near_tax = 0_i128;
-    for entry in &forecast.drilldown_trace {
-        match entry.reason {
-            "payroll" => cash_after_payroll += i128::from(entry.contribution.p50.minor),
-            "ens_reserve" if entry.day <= cutoff => {
-                near_tax -= i128::from(entry.contribution.p50.minor)
-            }
-            _ => {}
-        }
-    }
-    let net = cash_after_payroll - i128::from(forecast.ens_upcoming_reserve.minor);
-    let free_cash = WireMoney::new(
-        i64::try_from(net).map_err(invalid)?,
-        forecast.free_cash_b0.currency,
-    );
-    Ok((free_cash, near_tax > 0 && near_tax > cash_after_payroll))
 }

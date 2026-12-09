@@ -8,6 +8,12 @@ CREATE INDEX IF NOT EXISTS fin_open_item_active_fifo_idx
     ON public.fin_open_item (org_id, book_code, party_id, contract_id, item_kind, economic_date, id)
     WHERE status = 'OPEN';
 
+-- Balances of one counterparty/contract. Created here as well because `fin_journal_line` predates
+-- settlement, so upgraded databases never see the generated table DDL.
+CREATE INDEX IF NOT EXISTS fin_journal_line_party_contract_idx
+    ON public.fin_journal_line (org_id, party_id, contract_id, entry_id)
+    WHERE party_id IS NOT NULL;
+
 DO $$
 BEGIN
     IF NOT EXISTS (

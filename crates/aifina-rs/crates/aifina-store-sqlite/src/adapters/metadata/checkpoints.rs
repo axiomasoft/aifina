@@ -35,7 +35,7 @@ impl Repository<'_> {
         // Select rows and watermark in one statement snapshot. The org clock orders commits.
         let rows = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/queries/metadata/checkpoint_movements.sql"
             ))
             .map_err(db)?

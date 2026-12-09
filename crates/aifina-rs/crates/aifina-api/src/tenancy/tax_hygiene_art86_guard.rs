@@ -17,17 +17,10 @@ use std::sync::Mutex;
 use aifina_core::{OrgId, ProblemDetails, ProblemViolation};
 use serde::{Deserialize, Serialize};
 
-/// Active SoD governance mode (`org_setting.authz.governance_mode`).
+/// Active SoD governance mode (`org_setting.authz.governance_mode`), owned by `aifina-authz`.
 ///
 /// NOTE: `SOD-08` (`aifina.auth.tax_hygiene_cross_inn_ban`) is strictly blocking in BOTH modes!
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SodGovernanceMode {
-    /// Advisory SoD for solo/micro entities (`SOD-08` remains unconditionally BLOCKING!).
-    SoloFasttrack,
-    /// Strict SoD matrix for multi-user companies and holdings.
-    ControlledMatrix,
-}
+pub use aifina_authz::SodGovernanceMode;
 
 /// Single document/payment target inside a batch-signing request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -75,8 +75,8 @@ impl PaymentPurposeExtractor {
         if p.vat_rules.is_empty()
             || p.vat_rules.iter().any(|r| {
                 r.rounding != RoundingMode::HalfUp
-                    || r.rate.num < 0
-                    || r.rate.den <= r.rate.num
+                    || r.rate.num() < 0
+                    || r.rate.den() <= r.rate.num()
                     || r.patterns.is_empty()
             })
             || p.vat_rules

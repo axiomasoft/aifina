@@ -362,8 +362,8 @@ impl<R: SettlementRepository, V: AdvanceVatCoordinatorPort> SettlementAllocation
                     crate::domain::settlement::FxSettlementMode::AdvanceHistoricalLocked;
             }
             adv_item.vat_rate_code = basis.and_then(|b| b.rate_code.clone());
-            adv_item.vat_rate_num = basis.map(|b| b.rate.num);
-            adv_item.vat_rate_den = basis.map(|b| b.rate.den);
+            adv_item.vat_rate_num = basis.map(|b| b.rate.num());
+            adv_item.vat_rate_den = basis.map(|b| b.rate.den());
             adv_item.vat_rounding_mode = basis.map(|b| b.rounding);
             adv_item.vat_subaccount_code =
                 (plan.vat_amount.minor > 0).then(|| expected_vat_sub.to_owned());

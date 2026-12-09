@@ -94,17 +94,25 @@ impl LocalCoreEngine {
         };
         scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
-        let report = aifina_store_sqlite::adapters::reports::registered(&key);
-        let query = crate::adapters::native_request(key, filters, report)
+        let (view, shape) = ResponseShape::split(&key);
+        let report = aifina_store_sqlite::adapters::reports::registered(view);
+        let query = crate::adapters::native_request(view.to_owned(), filters, report)
             .map_err(|e| invalid(e.to_string()))?;
         let page = crate::adapters::NativeSemanticQuery(self.host.clone())
             .execute(&ctx, query)
             .await
             .map_err(problem_from_core)?;
-        let mut data = page.data;
-        if report {
-            data["nextCursor"] = page.next_cursor.into();
-        }
+        let data = match shape {
+            ResponseShape::Rows if report => {
+                let mut data = page.data;
+                data["nextCursor"] = page.next_cursor.into();
+                data
+            }
+            ResponseShape::Rows => page.data,
+            ResponseShape::Page => {
+                serde_json::json!({"data": page.data, "nextCursor": page.next_cursor})
+            }
+        };
         canonicalize_jcs_string(&data).map_err(|e| invalid(e.to_string()))
     }
 
@@ -446,5 +454,43 @@ impl LocalCoreEngine {
     ) -> Result<(), ProblemDetailsDto> {
         let _ = (sink, cancel);
         Ok(())
+    }
+}
+
+/// Shape of a `read_metadata` answer, chosen by the view key the caller passes.
+///
+/// The FRB signature is a plain `String`, and rows come back as a bare JSON array (or, for
+/// reports, an object that already carries `nextCursor`). Callers that need the keyset cursor of
+/// any other list append `#page` to the key and receive `{"data": ..., "nextCursor": ...|null}`
+/// instead. Keys without the suffix answer exactly as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseShape {
+    Rows,
+    Page,
+}
+
+impl ResponseShape {
+    const PAGE_SUFFIX: &'static str = "#page";
+
+    fn split(key: &str) -> (&str, Self) {
+        key.strip_suffix(Self::PAGE_SUFFIX)
+            .map_or((key, Self::Rows), |view| (view, Self::Page))
+    }
+}
+
+#[cfg(test)]
+mod response_shape_tests {
+    use super::ResponseShape;
+
+    #[test]
+    fn page_suffix_selects_the_envelope_and_is_not_part_of_the_view() {
+        assert_eq!(
+            ResponseShape::split("fin.open_items#page"),
+            ("fin.open_items", ResponseShape::Page)
+        );
+        assert_eq!(
+            ResponseShape::split("fin.open_items"),
+            ("fin.open_items", ResponseShape::Rows)
+        );
     }
 }

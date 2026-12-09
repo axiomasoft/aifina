@@ -51,6 +51,37 @@ macro_rules! callbacks {
     };
 }
 
+/// `<view>#page` returns the rows with the keyset cursor; the plain key still returns bare rows.
+async fn verify_page_envelope(
+    read: impl AsyncFn(&str, Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    let ids = |rows: &Value| -> Result<Vec<String>, String> {
+        rows.as_array()
+            .ok_or("rows must be an array")?
+            .iter()
+            .map(|r| Ok(r["id"].as_str().ok_or("id")?.to_owned()))
+            .collect()
+    };
+    let all = ids(&read("fin.open_items", serde_json::json!({})).await?)?;
+    if all.len() < 3 {
+        return Err("scenario must leave more than two open items".to_owned());
+    }
+    let mut walked = Vec::new();
+    let mut filters = serde_json::json!({"pageSize": 2});
+    for _ in 0..=all.len() {
+        let page = read("fin.open_items#page", filters.clone()).await?;
+        walked.extend(ids(&page["data"])?);
+        match page["nextCursor"].as_str() {
+            Some(cursor) => filters["cursor"] = cursor.into(),
+            None => break,
+        }
+    }
+    if walked != all {
+        return Err(format!("cursor walk {walked:?} differs from {all:?}"));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards()
 -> Result<(), String> {
@@ -136,6 +167,7 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
             callbacks!(query, reopened),
         )
         .await?;
+    verify_page_envelope(callbacks!(query, reopened)).await?;
     let fx_state = aifina_testkit::settlement_scenario::fx::exercise_fx_before_restart(
         callbacks!(dispatch, reopened, org),
         callbacks!(query, reopened),

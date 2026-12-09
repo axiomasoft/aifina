@@ -23,6 +23,18 @@ use crate::ports::fx::{
     ConvertCurrencyCommand, FxConversionReceipt, FxValuationRepository, KudirSpreadEvent,
 };
 
+/// `abs()` for balances read back from storage: `i64::MIN` would overflow-panic, so it becomes
+/// the same typed overflow error as any other out-of-range amount.
+fn abs_minor(v: i64) -> Result<i64, ProblemDetails> {
+    v.checked_abs().ok_or_else(|| {
+        fx_error(
+            "aifina.ledger.fx_overflow",
+            "stored balance out of range",
+            422,
+        )
+    })
+}
+
 pub(crate) struct SpotRevalInput<'a> {
     pub(crate) book: BookScope,
     pub(crate) trigger: FxRevalTrigger,
@@ -74,13 +86,13 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
         if bal.foreign_minor == 0 && bal.bu_base_minor == 0 && bal.nu_base_minor == 0 {
             return Ok(None);
         }
-        let f_m = money(bal.foreign_minor.abs(), inp.f_ccy)?;
+        let f_m = money(abs_minor(bal.foreign_minor)?, inp.f_ccy)?;
         let plan = MultimodeFxValuation::evaluate_period_end(
             inp.book,
             inp.av.fx_reval_mode,
             f_m,
-            bal.bu_base_minor.abs(),
-            bal.nu_base_minor.abs(),
+            abs_minor(bal.bu_base_minor)?,
+            abs_minor(bal.nu_base_minor)?,
             &quote,
             inp.eval_date,
             inp.policy,

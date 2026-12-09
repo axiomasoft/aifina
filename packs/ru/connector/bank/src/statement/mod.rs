@@ -116,7 +116,7 @@ pub(crate) async fn import_file(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let cmd: ImportFile = serde_json::from_str(raw).map_err(invalid)?;
-    DateRange::new(cmd.period.start, cmd.period.end).map_err(invalid)?;
+    DateRange::new(cmd.period.start(), cmd.period.end()).map_err(invalid)?;
     let catalog = accounts(db, ctx, &cmd.connection_id).await?;
     let request = BankFileCatalog {
         format: cmd.format,
@@ -144,9 +144,9 @@ pub(crate) async fn import_file(
         let account = catalog
             .get(&batch.account20)
             .ok_or_else(|| invalid("unknown account"))?;
-        let closing = file
-            .daily_balances
-            .get(&format!("{}:{}", batch.account20, batch.period.end));
+        let closing =
+            file.daily_balances
+                .get(&format!("{}:{}", batch.account20, batch.period.end()));
         imports.push(merge(db, ctx, account, &batch, closing).await?);
     }
     encode(
@@ -176,11 +176,11 @@ async fn merge(
 ) -> Result<PaymentId, ProblemDetails> {
     let org = ctx.org_id.as_str();
     let id = account.id.as_str();
-    DateRange::new(batch.period.start, batch.period.end).map_err(invalid)?;
-    let mut days = BTreeSet::from([batch.period.start, batch.period.end]);
+    DateRange::new(batch.period.start(), batch.period.end()).map_err(invalid)?;
+    let mut days = BTreeSet::from([batch.period.start(), batch.period.end()]);
     for e in &batch.entries {
-        if e.booking_date < batch.period.start
-            || e.booking_date > batch.period.end
+        if e.booking_date < batch.period.start()
+            || e.booking_date > batch.period.end()
             || e.amount.currency != account.currency
         {
             return Err(invalid("inconsistent statement"));
@@ -212,15 +212,15 @@ async fn merge(
     })
     .map_err(invalid)?;
     for (day, balances) in stored_balances {
-        if closing.is_none() || day != batch.period.end {
+        if closing.is_none() || day != batch.period.end() {
             balance::reconcile(db, &scope, day, &balances, &updated).await?;
         }
     }
     if let Some(balances) = closing {
-        StatementDedupEngine::close_day(&scope, batch.period.end, &mut updated);
-        balance::reconcile(db, &scope, batch.period.end, balances, &updated).await?;
+        StatementDedupEngine::close_day(&scope, batch.period.end(), &mut updated);
+        balance::reconcile(db, &scope, batch.period.end(), balances, &updated).await?;
     }
-    db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start.to_string().into(),batch.period.end.to_string().into()]).await?;
+    db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
     for (i, row) in updated.iter().enumerate() {
         if prior.get(i) != Some(row) {
             rows::save(db, row, &receipt).await?;

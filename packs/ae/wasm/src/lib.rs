@@ -15,12 +15,7 @@ fn abort(_: &core::panic::PanicInfo<'_>) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-// Share the existing freestanding integer and wire primitives without linking
-// the other country's component exports or its allocator into this guest.
-#[path = "../../../ru/wasm/src/json.rs"]
-pub mod json;
-#[path = "../../../ru/wasm/src/math.rs"]
-pub mod math;
+pub use aifina_pack_common_wasm::{json, math};
 
 mod corporate_tax;
 #[cfg(target_arch = "wasm32")]

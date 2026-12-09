@@ -4,9 +4,8 @@ use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 #[path = "support/journal_host.rs"]
 mod journal_host;
+use aifina_testkit::metadata_database as database;
 use journal_host::*;
-#[path = "../../aifina-store-pg/tests/support/metadata_database.rs"]
-mod database;
 #[path = "journal_pg_restart/direct.rs"]
 mod direct;
 #[path = "journal_pg_restart/guards.rs"]
@@ -19,6 +18,8 @@ mod http;
 mod http_host;
 #[path = "journal_pg_restart/projections.rs"]
 mod projections;
+#[path = "journal_pg_restart/visibility.rs"]
+mod visibility;
 const DB: &str = "journal_restart";
 #[tokio::test]
 async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String> {
@@ -29,11 +30,12 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
         .map_err(Clone::clone)?;
     let c = ctx();
     let other = ctx();
-    let admin = initialize(pg, &[&c, &other]).await?;
+    let scoped = ctx();
+    let admin = initialize(pg, &[&c, &other, &scoped]).await?;
     history::exercise(pg, &admin)
         .await
         .map_err(|e| e.to_string())?;
-    let (pool, bus, reads) = open(pg, &[&c, &other]).await?;
+    let (pool, bus, reads) = open(pg, &[&c, &other, &scoped]).await?;
     let scenario = exercise(
         async |call| command(&bus, &c, call).await,
         async |key: &str, v| query(&reads, &c, key, v).await,
@@ -41,7 +43,7 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
     .await?;
     drop((bus, reads));
     pool.close().await;
-    let (pool, bus, reads) = open(pg, &[&c, &other]).await?;
+    let (pool, bus, reads) = open(pg, &[&c, &other, &scoped]).await?;
     scenario
         .verify_restart(
             async |call| command(&bus, &c, call).await,
@@ -69,6 +71,9 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
         .await
         .map_err(|e| e.to_string())?;
     guards::exercise(&admin, &pool, &bus, &reads, &c, &other, &scenario)
+        .await
+        .map_err(|e| e.to_string())?;
+    visibility::exercise(&admin, &bus, &reads, &scoped)
         .await
         .map_err(|e| e.to_string())?;
     admin.close().await;

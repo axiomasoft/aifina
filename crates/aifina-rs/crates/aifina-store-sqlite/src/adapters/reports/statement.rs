@@ -133,7 +133,7 @@ pub(super) fn page(
             if key == copilot::CLOSE && p.f.postings.is_empty() {
                 for line in lines.iter().filter(|l| {
                     origins[&l.line_id].close
-                        && (period.start..=period.end).contains(&l.occurred_on)
+                        && (period.start()..=period.end()).contains(&l.occurred_on)
                 }) {
                     let minor = i128::from(line.bu.minor);
                     *booked.entry(&line.account).or_insert(0) += if line.side == LegSide::Debit {
@@ -200,7 +200,7 @@ pub(super) fn page(
                                 .filter(|l| {
                                     l.account == id
                                         && l.side == side
-                                        && (window.start..=window.end).contains(&l.occurred_on)
+                                        && (window.start()..=window.end()).contains(&l.occurred_on)
                                 })
                                 .map(|l| (l, true))
                                 .collect::<Vec<_>>();
@@ -225,8 +225,12 @@ pub(super) fn page(
                     let last = start.inner().last_of_month();
                     let end = BusinessDate::new(last.year(), last.month(), last.day())
                         .map_err(invalid)?
-                        .min(period.end);
-                    emit(accounts, DateRange { start, end }, false)?;
+                        .min(period.end());
+                    emit(
+                        accounts,
+                        DateRange::new(start, end).map_err(invalid)?,
+                        false,
+                    )?;
                 }
             } else {
                 let osv = trial_balance_osv(s, period, layer, grain, lines).map_err(invalid)?;

@@ -42,14 +42,7 @@ fn signed_source_stream_matches_compact_output() -> Result<(), Box<dyn std::erro
     for len in [2, 2001] {
         let j = serde_json::json!({"input":{"rows":vec![1;len]},"deltas":[]});
         let input = aifina_core::canonicalize_jcs_string(&j)?;
-        let out = aifina_tax::ports::CountryTaxPackRunner::compile_return(
-            &mut guest,
-            "general",
-            "1",
-            "2026-03",
-            &[("net".into(), -7)],
-            &input,
-        )?;
+        let out = guest.compile_filing("general", "1", "2026-03", &[("net".into(), -7)], &input)?;
         assert_eq!(out, b"<return>-7</return>");
     }
     let long = serde_json::to_string(&vec![1; 2001])?;

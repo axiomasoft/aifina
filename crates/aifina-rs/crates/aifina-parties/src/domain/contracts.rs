@@ -2,6 +2,9 @@
 use super::invalid;
 use aifina_core::{BusinessDate, CurrencyCode, OrgId, PartyId, PrefixedUlid, ProblemDetails};
 use serde::Deserialize;
+/// Longest signed contract number accepted, in characters.
+pub const MAX_CONTRACT_NUMBER_CHARS: usize = 128;
+
 /// Contractual terms, expressed in basis points and nano-scaled rates.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -60,6 +63,7 @@ impl Contract {
         };
         if !shape
             || self.number.trim().is_empty()
+            || self.number.chars().count() > MAX_CONTRACT_NUMBER_CHARS
             || !matches!(
                 self.contract_kind.as_str(),
                 "BUYER"

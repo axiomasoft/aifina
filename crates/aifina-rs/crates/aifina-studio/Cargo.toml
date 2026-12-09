@@ -11,7 +11,6 @@ publish.workspace = true
 [dependencies]
 aifina-core.workspace = true
 aifina-ports.workspace = true
-aifina-treasury.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -25,6 +24,10 @@ proc-macro2.workspace = true
 oneyaml = "=1.2.0"
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+
+[dev-dependencies]
+# The persona test feeds the cockpit from a real treasury forecast.
+aifina-treasury.workspace = true
 
 [lints]
 workspace = true

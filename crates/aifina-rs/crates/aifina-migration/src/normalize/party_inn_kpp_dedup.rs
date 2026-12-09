@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{
-    BusinessDate, Money, PartyId, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
+    BusinessDate, Money, MoneyError, PartyId, PrefixedUlid, QtyMicro, RationalRate, RoundingMode,
     scan_json_strict,
 };
 use aifina_ledger::domain::coa::{AccountClass, BRIDGE_ACCOUNT_CODE, LegSide};
@@ -149,18 +149,12 @@ pub enum ArchiveVat {
 
 impl ArchiveVat {
     /// Preserve the source fraction and the caller's explicit rounding rule.
-    pub const fn rule(self, rounding: RoundingMode) -> (RationalRate, RoundingMode) {
+    pub fn rule(self, rounding: RoundingMode) -> Result<(RationalRate, RoundingMode), MoneyError> {
         let num = match self {
             Self::Eighteen => 18,
             Self::Twenty => 20,
         };
-        (
-            RationalRate {
-                num,
-                den: 100 + num,
-            },
-            rounding,
-        )
+        Ok((RationalRate::new(num, 100 + num)?, rounding))
     }
 }
 
@@ -252,7 +246,11 @@ impl<'a> DonorBalance<'a> {
             side,
             qty: self.qty,
             is_tax_tracked_nu: self.is_tax_tracked_nu,
-            archive_vat: self.archive_vat.map(|(rate, mode)| rate.rule(mode)),
+            archive_vat: self
+                .archive_vat
+                .map(|(rate, mode)| rate.rule(mode))
+                .transpose()
+                .map_err(|_| NormalizeError::Balance)?,
             anomaly: (self.qty == Some(QtyMicro(0)) && self.base_amount.minor != 0)
                 .then_some("zero_qty_residual_lot"),
         })

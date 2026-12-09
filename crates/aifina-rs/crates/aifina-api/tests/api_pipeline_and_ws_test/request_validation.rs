@@ -234,11 +234,16 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     // 6. X-Axioma-Wire-Signature over RFC 8785 JCS on /api/v1/seams/finbridge/wakeup
     let wire_payload = json!({"cursorSeq": "10450", "installationRef": "inst_1"});
     let wire_jcs = canonicalize_jcs_bytes(&wire_payload).map_err(|e| e.to_string())?;
-    let wire_sig = srv.wire_sk.sign(&wire_jcs);
-    let wire_hdr = format!(
-        "ed25519;kid=wire-kid-1;sig={}",
-        URL_SAFE_NO_PAD.encode(wire_sig.to_bytes())
-    );
+    // The test server runs on the fixed clock `now`.
+    let wire_now = now;
+    let wire_hdr = aifina_api::WireSignatureInput {
+        method: "POST",
+        target: "/api/v1/seams/finbridge/wakeup",
+        timestamp_secs: wire_now,
+        nonce: "wire-nonce-0123456789ab",
+        jcs_body: &wire_jcs,
+    }
+    .header_value("wire-kid-1", &srv.wire_sk);
     let (st_wire_ok, _, _) = http_request(
         srv.addr,
         Method::POST,
@@ -253,6 +258,21 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     )
     .await?;
     assert_eq!(st_wire_ok, StatusCode::OK);
+
+    // Replaying the identical signed request (new Idempotency-Key) is rejected.
+    let (st_wire_replay, _, _) = http_request(
+        srv.addr,
+        Method::POST,
+        "/api/v1/seams/finbridge/wakeup",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Axioma-Wire-Signature", &wire_hdr),
+            ("Idempotency-Key", "idem-wire-wakeup-replay"),
+        ],
+        br#"{"installationRef":"inst_1","cursorSeq":"10450"}"#.to_vec(),
+    )
+    .await?;
+    assert_eq!(st_wire_replay, StatusCode::UNAUTHORIZED);
 
     let (st_wire_bad, _, _) = http_request(
         srv.addr,

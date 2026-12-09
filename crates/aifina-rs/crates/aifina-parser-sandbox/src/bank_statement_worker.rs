@@ -49,7 +49,7 @@ pub(super) fn parse(
             {
                 match section {
                     AccountImport::Known(batch) => {
-                        if batch.period.start == batch.period.end {
+                        if batch.period.start() == batch.period.end() {
                             match (
                                 fields.get("НачальныйОстаток"),
                                 fields.get("КонечныйОстаток"),
@@ -65,7 +65,7 @@ pub(super) fn parse(
                                             })
                                             .map_err(invalid)
                                     };
-                                    let key = format!("{}:{}", batch.account20, batch.period.end);
+                                    let key = format!("{}:{}", batch.account20, batch.period.end());
                                     if file
                                         .daily_balances
                                         .insert(key, [money(open)?, money(close)?])
@@ -105,7 +105,7 @@ pub(super) fn parse(
         }
     }
     if file.batches.iter().any(|batch| {
-        batch.period.start < catalog.period.start || batch.period.end > catalog.period.end
+        batch.period.start() < catalog.period.start() || batch.period.end() > catalog.period.end()
     }) || (file.batches.is_empty() && file.unknown_accounts.is_empty())
     {
         return Err(invalid(

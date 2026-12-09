@@ -31,6 +31,11 @@ pub async fn exercise_month_close_and_payroll(
     mut dispatch: impl AsyncFnMut(Call) -> Result<(String, bool), String>,
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
 ) -> Result<MonthCloseScenario, String> {
+    // Box every driver future: the scenario awaits ~40 commands, and in debug builds each
+    // inline driver future made this state machine large enough to overflow a 2 MiB
+    // test-thread stack.
+    let mut dispatch = async |call: Call| Box::pin(dispatch(call)).await;
+    let mut query = async |name: &str, args: Value| Box::pin(query(name, args)).await;
     for (tag, profile) in [
         ("mc-coa-rsbu", STATUTORY_COA),
         ("mc-coa-mgmt", MANAGEMENT_COA),

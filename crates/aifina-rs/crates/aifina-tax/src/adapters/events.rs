@@ -75,8 +75,8 @@ pub async fn commit(
             ("rule_snapshot_hash", q.rule_snapshot_hash.as_str().into()),
             ("currency_code", basis.amount.currency.as_str().into()),
             ("currency_exponent", i64::from(basis.exponent).into()),
-            ("fx_rate_num", res.rate.num.into()),
-            ("fx_rate_den", res.rate.den.into()),
+            ("fx_rate_num", res.rate.num().into()),
+            ("fx_rate_den", res.rate.den().into()),
             ("supply_jurisdiction_id", jurisdiction.into()),
             (
                 "taxability_reason",

@@ -314,7 +314,10 @@ pub(super) fn read_db_authority_state_readonly(
                 None,
             )
         })?;
-        doc_numbers.insert(series, u64::try_from(num).unwrap_or(0));
+        doc_numbers.insert(
+            series,
+            authority_counter(num, "sys_doc_sequence.last_number")?,
+        );
     }
 
     let vk_bytes = hex::decode(&vk_hex).map_err(|_| {
@@ -351,10 +354,36 @@ pub(super) fn read_db_authority_state_readonly(
     Ok((
         LocalDbAuthorityState {
             lineage_id: active_lineage_id,
-            writer_epoch: u64::try_from(writer_epoch_i64).unwrap_or(0),
-            effect_seq: u64::try_from(effect_seq_i64).unwrap_or(0),
+            writer_epoch: authority_counter(writer_epoch_i64, "writer_epoch")?,
+            effect_seq: authority_counter(effect_seq_i64, "effect_seq")?,
             doc_numbers,
         },
         verifying_key,
     ))
+}
+
+/// A negative persisted counter is corruption: reading it as `0` would let a rolled-back
+/// epoch or sequence pass the seal comparison.
+fn authority_counter(value: i64, column: &str) -> Result<u64, ProblemDetailsDto> {
+    u64::try_from(value).map_err(|_| {
+        ProblemDetailsDto::from_parts(
+            423,
+            "urn:aifina:problem:storage:authority_seal_invalid",
+            "aifina.storage.authority_seal_invalid",
+            "Corrupt Authority Counter",
+            format!("negative value {value} in {column}"),
+            None,
+        )
+    })
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::authority_counter;
+
+    #[test]
+    fn negative_counters_are_rejected_not_reset_to_zero() {
+        assert_eq!(authority_counter(3, "writer_epoch").ok(), Some(3));
+        assert!(authority_counter(-3, "writer_epoch").is_err());
+    }
 }

@@ -62,9 +62,17 @@ interface DtcgThemeDocument {
   };
 }
 
+// Custom properties accept any token stream, so a prefix check is not enough: a partner value
+// such as `oklch(0 0 0), url(https://x/p)` would reach `var(--af-brand-accent)` in a
+// `background` declaration and fetch a remote URL. Accept only a plain numeric oklch() colour.
+const NUM = String.raw`-?\d{1,3}(?:\.\d{1,6})?`;
+const OKLCH_RE = new RegExp(
+  String.raw`^oklch\(\s*${NUM}%?\s+${NUM}%?\s+${NUM}(?:deg)?(?:\s*/\s*${NUM}%?)?\s*\)$`,
+);
+
 function readCssOklch(node: DtcgColorTokenNode | undefined, fallback: string): string {
   const css = node?.$value?.css;
-  if (typeof css === 'string' && css.startsWith('oklch(')) {
+  if (typeof css === 'string' && OKLCH_RE.test(css)) {
     return css;
   }
   return fallback;

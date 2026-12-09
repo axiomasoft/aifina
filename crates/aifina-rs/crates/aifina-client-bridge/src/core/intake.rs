@@ -35,7 +35,7 @@ impl SqliteLocalCommandBus {
         match key {
             staging::INGEST => {
                 staging::authorize(ctx, true)?;
-                let data = aifina_parser_sandbox::migration_ingest::prepare(
+                let data = aifina_parser_worker::migration_ingest::prepare(
                     self.cas.as_ref(),
                     ctx,
                     payload,

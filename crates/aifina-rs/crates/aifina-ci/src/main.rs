@@ -11,6 +11,7 @@
 //! - `verify-write-set`
 //! - `ddl-parity`
 //! - `statutory-gate`
+//! - `workspace-boundaries` (`R1..R8`, shrink-only exception list)
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +27,7 @@ use aifina_ci::json_schema_gate::run_json_schema_gate;
 use aifina_ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
 use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
 use aifina_ci::rules::{lint_path, run_ddl_parity_check};
+use aifina_ci::workspace_boundaries::{ALLOW_LIST, run_workspace_boundaries};
 use aifina_ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
 use aifina_ci::{CiError, discover_repo_root};
 
@@ -44,7 +46,7 @@ fn run_cli() -> Result<(), CiError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcmd) = args.first().map(String::as_str) else {
         return Err(CiError::InvalidArgs(
-            "usage: aifina-ci <lint|canary|zero-skip|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity|statutory-gate> [flags]".to_owned(),
+            "usage: aifina-ci <lint|canary|zero-skip|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity|statutory-gate|workspace-boundaries> [flags]".to_owned(),
         ));
     };
     let rest = &args[1..];
@@ -144,6 +146,27 @@ fn run_cli() -> Result<(), CiError> {
                 )));
             }
             println!("aifina-ci pooler-tx-lint: 0 T13 violations");
+            Ok(())
+        }
+        "workspace-boundaries" => {
+            let report = run_workspace_boundaries(&repo_root)?;
+            for key in &report.new {
+                eprintln!("[new] {key}");
+            }
+            for key in &report.stale {
+                eprintln!("[stale] {key} (fixed: remove it from {ALLOW_LIST})");
+            }
+            if !report.is_clean() {
+                return Err(CiError::Gate(format!(
+                    "{} new boundary violation(s), {} stale exception(s)",
+                    report.new.len(),
+                    report.stale.len()
+                )));
+            }
+            println!(
+                "aifina-ci workspace-boundaries: PASS ({} known exception(s) in {ALLOW_LIST})",
+                report.found.len()
+            );
             Ok(())
         }
         "json-schema" | "json-schema-gate" => {

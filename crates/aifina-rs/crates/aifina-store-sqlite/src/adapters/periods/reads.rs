@@ -53,7 +53,7 @@ pub(crate) fn read_amended_deltas(
         return Ok(json!([]));
     }
     let mut stmt = conn
-        .prepare(include_str!(
+        .prepare_cached(include_str!(
             "../../../sql/periods/queries/read_amended_deltas.sql"
         ))
         .map_err(db_err)?;
@@ -107,7 +107,7 @@ pub(crate) fn read_amended_deltas(
         let base = Money::new(base_minor, curr).map_err(db_err)?;
         let tax = Money::new(tax_minor, curr).map_err(db_err)?;
         let mut lstmt = conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/periods/queries/read_snapshot_links.sql"
             ))
             .map_err(db_err)?;
@@ -157,7 +157,7 @@ pub(crate) fn read_vat_register(
         return Ok(json!([]));
     }
     let mut stmt = conn
-        .prepare(include_str!(
+        .prepare_cached(include_str!(
             "../../../sql/periods/queries/read_vat_register.sql"
         ))
         .map_err(db_err)?;

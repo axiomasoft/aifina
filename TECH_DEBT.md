@@ -2,18 +2,11 @@
 
 ## Подписанная поставка российского НДС
 
-**Открыто.** Для установки на действующее налоговое ядро издателю нужен новый подписанный выпуск `pack.ru.vat.2026`. У всех 14 правил опубликованного выпуска `2026.2.0` отсутствует обязательная классификация `entry_kind`. Поэтому разбор правил при установке завершается ошибкой. Подпись Ed25519 канонического манифеста и SHA-256 всех восьми файлов его перечня подтверждены. Манифест закрепляет за отдельным WASI-компонентом SHA-256 `dcda5706a2b21b4d7cf0e8c162424eaa5ebfdcfc93004583166c35f9f6e3ef47`. Оригинальные байты остались на машине сборки. Доступная локальная сборка имеет другой SHA-256.
+**Открыто.** Встроенный подписанный выпуск `pack.ru.vat.2026` имеет версию `2026.9.0`, девять файлов в инвентаре и 28 правил с классификацией `entry_kind`. Его манифест закрепляет прежний SHA-256 компонента `73cce800c6820d17c944bdc2d48f08d2ebd8d46ec646fb7b62073f308e6a9381`. Эталонный WASM и соответствующий манифест для переподписи описаны в §21 `QUALITY-PROPOSALS.md`.
 
-В репозитории теперь находится выпуск разработки `2026.9.0` с 28 классифицированными правилами. Для промышленной поставки требуется подпись издателя.
+**Условие приёмки.** Владелец ключа издателя подписывает канонический манифест. После установки пары `manifest.jcs.json` и `manifest.jcs.sig` тест `vat_component` проверяет доверенный ключ, инвентарь, WASI-политику, компонент и прикладные векторы. Для независимой сверки используйте пример `verify_vat_release` с путём к эталонному WASM в `AIFINA_RU_VAT_RELEASE_COMPONENT`.
 
-**Что готово для издателя.** В `packs/ru/release/rule_entry_kinds.json` заданы классификации для всех 28 кодов текущего набора правил. Команда ниже формирует ZIP с файлами текущего набора и новым каноническим манифестом. Переданный ей компонент поставляется отдельно, его хеш уже записан в манифесте. Команда принимает только версию выше опубликованной и проверяет WASI-политику.
-
-```bash
-cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connector \
-  --example prepare_vat_release -- 2026.9.1 /path/to/aifina_pack_ru_wasm.wasm > candidate.zip
-```
-
-**Условие закрытия.** Издатель сверяет классификации, подписывает новый неизменённый манифест штатным ключом, выпускает обновлённую TUF-метаинформацию и публикует архив с соответствующим компонентом. Приёмка устанавливает эту поставку через `tax.install_pack` на PostgreSQL и SQLite, выполняет сквозной VAT-сценарий и повторяет чтение после рестарта. Для сверки встроенного выпуска на машине, где есть его компонент, в репозитории есть `--example verify_vat_release`. Пример принимает путь в `AIFINA_RU_VAT_RELEASE_COMPONENT` и последовательно проверяет подпись, инвентарь файлов, SHA-256 компонента, ограничения WASI и разбор пакета.
+Для отдельного нового промышленного выпуска команда `prepare_vat_release` принимает следующую версию и путь к компоненту, затем собирает кандидат для подписи издателем и публикации с обновлённой TUF-метаинформацией.
 
 Исправления P4.2b по валютной оценке, привязке авансов, повторным вычетам, миграции, квартальному закрытию и откату закрыты в [отчёте аудита](REFACTOR-AUDIT-REPORT.md).
 
@@ -44,7 +37,7 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - `[PASS-2]` P4.4a — `packs/ru/atcp/manifest.jcs.sig` (`version: 2026.9.0`) is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
 
 ### P4.4a (Profit 25%, Regional Split, Patent/NPD/ESHN/AUSN Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
-- `[PASS-2]` `packs/ru/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters).
+- `[PASS-2]` `packs/common/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters).
 
 ### P4.4b (Dual-DB PG19/SQLite Wiring & Core Adapters for OSNO 25%, AUSN, PSN, Tourist/Property) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` P4.4b §6b.3 — `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs:1` & `crates/aifina-rs/crates/aifina-store-sqlite/src/adapters/ru_regimes/mod.rs:1`: run shared PG19 + encrypted SQLite3MC upgrade/restart E2E matrix through production `CommandBus`/`SemanticQuery` and Stage 8 `MonthCloseDAG`, asserting identical balances, statuses, `sys_outbox` records, and SQLite `PRAGMA foreign_key_list` / FK integrity.

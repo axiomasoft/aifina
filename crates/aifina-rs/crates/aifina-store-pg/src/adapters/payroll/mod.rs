@@ -11,7 +11,7 @@ use aifina_ports::BoxFuture;
 use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
-    PayrollRepoReceipt, VerifiedNpdReceiptRecord,
+    PayrollRepoReceipt, VerifiedNpdReceiptRecord, org_time_zone_or_default,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -225,6 +225,14 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
                     Ok(PayrollRepoAnswer::EngineMode(
                         m.unwrap_or_else(|| "M1_LITE".into()),
                     ))
+                }
+                PayrollRepoQuery::LoadOrgTimeZone => {
+                    let z: Option<String> = sqlx::query_scalar(
+                        "SELECT value::jsonb->>'iana' FROM public.org_setting WHERE org_id=$1 AND key='org.time_zone'",
+                    )
+                    .bind(org).fetch_optional(&mut *self.conn).await.map_err(db_err)?
+                    .flatten();
+                    Ok(PayrollRepoAnswer::TimeZone(org_time_zone_or_default(z)?))
                 }
                 PayrollRepoQuery::HasReflectionConflict {
                     person_id,

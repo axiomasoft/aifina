@@ -59,14 +59,13 @@ pub enum WorkerRequest {
         /// Trusted account currencies and requested booking interval.
         catalog: aifina_ports::tabular::BankFileCatalog,
     },
-    /// Normalize one immutable migration document.
-    NormalizeMigration {
-        /// Authenticated organization supplied by the host.
-        org: aifina_core::PrefixedUlid,
-        /// Selected grammar.
-        document: aifina_migration::ingest::staging::Document,
-        /// Fallback topology for files without manifests.
-        topology: aifina_migration::ingest::DonorTopology,
+    /// Run a parser that a higher-level crate registered with the worker binary
+    /// (`worker::WorkerExtension`). The sandbox crate stays free of domain types.
+    Extension {
+        /// Extension-owned operation name, for example `normalize_migration`.
+        kind: String,
+        /// Extension-defined JSON parameters.
+        params: serde_json::Value,
     },
     /// Lightweight liveness & `/run`-empty preflight check inside sandbox.
     PreflightProbe,

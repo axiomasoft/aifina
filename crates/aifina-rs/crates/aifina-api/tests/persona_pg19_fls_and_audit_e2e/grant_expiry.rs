@@ -2,8 +2,12 @@
 mod journal_seed;
 #[path = "grant_expiry/resource_grants.rs"]
 mod resource_grants;
+#[path = "grant_expiry/treasury_fixture.rs"]
+mod treasury_fixture;
 
 use super::*;
+use aifina_pack_ru_bank::treasury_requests::{APPROVE, CREATE};
+use treasury_fixture::TreasuryFixture;
 
 #[tokio::test]
 async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_replay()
@@ -335,7 +339,36 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
     };
     state.register_human_actor_proof(proof_cfo.clone());
 
-    let acct = "40702810900000009999";
+    // Two stored payment requests with different creators: the CFO approves the owner's request
+    // and the owner approves the CFO's, so the real handler never sees creator == approver.
+    let (treasury, [pay_by_owner, pay_by_cfo]) =
+        TreasuryFixture::seed(&su, &org_id, pg_now_ms).await?;
+    let acct = treasury.payee_account.as_str();
+    for (ctx, proof, key, request) in [
+        (
+            &ctx_owner_chief,
+            &proof_own,
+            "idem-r3-pg-m3-create-01",
+            &pay_by_owner,
+        ),
+        (&ctx_cfo, &proof_cfo, "idem-r3-pg-m3-create-02", &pay_by_cfo),
+    ] {
+        treasury
+            .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
+                Some(proof.clone()),
+                state.command_bus.dispatch(
+                    ctx,
+                    CommandEnvelope {
+                        command_key: CREATE.to_owned(),
+                        idempotency_key: key.to_owned(),
+                        payload: request.create_payload.clone(),
+                    },
+                ),
+            ))
+            .await
+            .map_err(|e| format!("create {}: {e}", request.id))?;
+    }
+
     let upsert_env = CommandEnvelope {
         command_key: "party.bank_account.upsert".to_owned(),
         idempotency_key: "idem-r3-pg-m3-upsert-01".to_owned(),
@@ -352,23 +385,20 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
     assert!(!rec1.idempotency_replayed);
 
     // CFO confirms first payment -> clears latch!
-    aifina_api::authz_cqrs::with_human_proof_ctx(
-        Some(proof_cfo),
-        state.command_bus.dispatch(
-            &ctx_cfo,
-            CommandEnvelope {
-                command_key: "treasury.payment_request.approve".to_owned(),
-                idempotency_key: "idem-r3-pg-m3-cfo-pay-01".to_owned(),
-                payload: json!({
-                    "resourceId": "pay_r3_pg_1",
-                    "bankAccount": acct,
-                    "amount": { "minor": "10000", "currency": "RUB" }
-                }),
-            },
-        ),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    treasury
+        .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
+            Some(proof_cfo),
+            state.command_bus.dispatch(
+                &ctx_cfo,
+                CommandEnvelope {
+                    command_key: APPROVE.to_owned(),
+                    idempotency_key: "idem-r3-pg-m3-cfo-pay-01".to_owned(),
+                    payload: treasury.approve_payload(&pay_by_owner),
+                },
+            ),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Replay the original upsert through live PG19 cmd_receipt -> idempotency_replayed == true!
     let rec_replay = aifina_api::authz_cqrs::with_human_proof_ctx(
@@ -383,23 +413,35 @@ async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_r
     );
 
     // Owner's subsequent approval MUST succeed because replay did NOT re-arm the cleared latch!
-    aifina_api::authz_cqrs::with_human_proof_ctx(
-        Some(proof_own),
-        state.command_bus.dispatch(
-            &ctx_owner,
-            CommandEnvelope {
-                command_key: "treasury.payment_request.approve".to_owned(),
-                idempotency_key: "idem-r3-pg-m3-own-pay-02".to_owned(),
-                payload: json!({
-                    "resourceId": "pay_r3_pg_2",
-                    "bankAccount": acct,
-                    "amount": { "minor": "10000", "currency": "RUB" }
-                }),
-            },
-        ),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    treasury
+        .with_registry(aifina_api::authz_cqrs::with_human_proof_ctx(
+            Some(proof_own),
+            state.command_bus.dispatch(
+                &ctx_owner,
+                CommandEnvelope {
+                    command_key: APPROVE.to_owned(),
+                    idempotency_key: "idem-r3-pg-m3-own-pay-02".to_owned(),
+                    payload: treasury.approve_payload(&pay_by_cfo),
+                },
+            ),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Both approvals went through the real handler and moved the stored requests on.
+    for request in [&pay_by_owner, &pay_by_cfo] {
+        let state: String = sqlx::query(
+            "SELECT state FROM public.trs_payment_request WHERE org_id = $1 AND id = $2",
+        )
+        .bind(&org_s)
+        .bind(request.id.as_str())
+        .fetch_one(&su)
+        .await
+        .map_err(|e| e.to_string())?
+        .try_get(0)
+        .map_err(|e| e.to_string())?;
+        assert_eq!(state, "APPROVED_IN_CALENDAR", "request {}", request.id);
+    }
 
     shutdown.cancel();
     Ok(())

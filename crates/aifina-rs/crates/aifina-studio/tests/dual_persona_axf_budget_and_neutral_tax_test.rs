@@ -13,13 +13,13 @@ use aifina_studio::{
     personas::{
         AxfBinding,
         owner_cockpit_schema::{
-            AxIntent, AxfSignalData, OwnerActionCenter, OwnerAnalytics, OwnerMeasures,
+            AxIntent, AxfSignalData, CashOutlook, OwnerActionCenter, OwnerAnalytics, OwnerMeasures,
         },
     },
 };
 use aifina_treasury::{
     forecast::{
-        CashGapForecastQuery, ForecastInputs,
+        CashGapForecastQuery, ForecastInputs, OwnerLiquidity,
         free_cash_b0::CashPosition,
         tax_piggy_bank::{OutflowKind, ScheduledOutflow},
     },
@@ -124,11 +124,32 @@ impl Snapshot {
     }
 
     fn owner(&self, compiler: &AxfCompiler<'_>) -> Result<CompiledShell> {
-        Ok(owner_cockpit_schema(
-            compiler,
+        let OwnerLiquidity {
+            as_of_day,
+            currency,
+            free_cash,
+            tax_reserve,
+            tax_reserve_short,
+            forecast_minimum,
+            narrative_ru,
+        } = aifina_treasury::forecast::owner_liquidity(
             &self.inputs.org_id,
             &self.query,
             &self.inputs,
+        )?;
+        let outlook = CashOutlook {
+            as_of_day,
+            currency,
+            free_cash,
+            tax_reserve,
+            tax_reserve_short,
+            forecast_minimum,
+            narrative_ru,
+        };
+        Ok(owner_cockpit_schema(
+            compiler,
+            &self.inputs.org_id,
+            &outlook,
             &self.analytics,
         )?)
     }

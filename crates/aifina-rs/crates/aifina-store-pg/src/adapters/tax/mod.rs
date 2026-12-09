@@ -148,7 +148,7 @@ pub async fn command(
     }
     aifina_pack_ru_connector::tks::submission_orchestrator::command(
         &mut transaction::Transaction(conn),
-        &aifina_wasm_host::tax_pack_host::CountryPackHost,
+        &aifina_tax_host::CountryPackHost,
         ctx,
         key,
         &raw,

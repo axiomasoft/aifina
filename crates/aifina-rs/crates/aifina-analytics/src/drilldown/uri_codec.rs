@@ -43,7 +43,7 @@ impl DrilldownScope {
             && row.bu.currency == self.currency
             && row.kind != AccountKind::OffBalanceBridge
             && (1..=horizon).contains(&row.committed_seq)
-            && (self.period.start..=self.period.end).contains(&row.occurred_on)
+            && (self.period.start()..=self.period.end()).contains(&row.occurred_on)
     }
 }
 
@@ -96,7 +96,7 @@ impl DrilldownToken {
             &contributors,
         )
         .map_err(|_| SCOPE)?;
-        if scope.period.start > scope.period.end {
+        if scope.period.start() > scope.period.end() {
             return Err(SCOPE);
         }
         let token = Payload {

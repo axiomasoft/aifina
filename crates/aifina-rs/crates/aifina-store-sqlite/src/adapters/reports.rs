@@ -189,7 +189,7 @@ impl Report {
     }
     /// Inclusive last accounting date.
     pub fn end(&self) -> String {
-        self.f.period.end.to_string()
+        self.f.period.end().to_string()
     }
     /// Opening balances include the authorized historical prefix.
     pub fn start(&self) -> String {
@@ -201,7 +201,7 @@ impl Report {
                 | "reports.analysis"
                 | "reports.bridge"
         ) {
-            self.f.period.start.to_string()
+            self.f.period.start().to_string()
         } else {
             "0001-01-01".into()
         }

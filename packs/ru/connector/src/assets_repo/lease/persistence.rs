@@ -160,8 +160,8 @@ async fn append_revision(db: &mut impl TaxStorePort, lease: &Lease) -> Result<()
     };
     let terms = lease.terms();
     let (method, num, den, pv) = match terms.discount {
-        DiscountMethod::MonthlyNominal(rate) => ("MONTHLY_NOMINAL", rate.num, rate.den, 0),
-        DiscountMethod::DailyAct365(rate) => ("DAILY_ACT_365", rate.num, rate.den, 0),
+        DiscountMethod::MonthlyNominal(rate) => ("MONTHLY_NOMINAL", rate.num(), rate.den(), 0),
+        DiscountMethod::DailyAct365(rate) => ("DAILY_ACT_365", rate.num(), rate.den(), 0),
         DiscountMethod::XirrExact(pv) => ("XIRR_EXACT", 0, 0, pv.minor),
     };
     let label = |v: Value| {

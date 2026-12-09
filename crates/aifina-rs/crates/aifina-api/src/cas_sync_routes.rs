@@ -8,9 +8,9 @@ use std::sync::Arc;
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use aifina_ports::CommandEnvelope;
 use aifina_store_pg::{
-    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PullCursor,
-    TenantPrologueCtx, TenantTx, TenantTxPrologue, assert_offline_push_command_admissible,
-    pull_tenant_deltas,
+    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PgStoreError,
+    PullCursor, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    assert_offline_push_command_admissible, pull_tenant_deltas,
 };
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
@@ -253,10 +253,9 @@ pub(crate) async fn handle_sync_pull_deltas(
     {
         Ok(p) => p,
         Err(e) => {
-            return jcs_problem_response(&ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                e.to_string(),
-            ));
+            return jcs_problem_response(
+                &PgStoreError::Backend(e.to_string()).to_problem_details(),
+            );
         }
     };
     if let Err(e) = tx.commit().await {

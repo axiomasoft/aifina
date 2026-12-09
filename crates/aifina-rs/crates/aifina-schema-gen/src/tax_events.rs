@@ -95,12 +95,20 @@ req("metadata_json", Json),
     ];
     (
         columns,
-        vec![index(
-            "idx_tax_ledger_period",
-            vec!["org_id", "filing_unit_id", "reporting_period", "entry_kind"],
-            false,
-            None,
-        )],
+        vec![
+            index(
+                "idx_tax_ledger_period",
+                vec!["org_id", "filing_unit_id", "reporting_period", "entry_kind"],
+                false,
+                None,
+            ),
+            index(
+                "idx_tax_ledger_event",
+                vec!["org_id", "event_id"],
+                false,
+                None,
+            ),
+        ],
     )
 }
 pub(super) fn tax_entry_tag() -> (Vec<C>, Vec<IndexSpec>) {

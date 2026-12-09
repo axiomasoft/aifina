@@ -1,4 +1,5 @@
 import {ordered} from '../grid/gridTransport';
+import {fetchWithTimeout} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 
 export type Destination = {role:string; title:string; screenKey:string};
@@ -28,7 +29,7 @@ export async function request<T>(path:string,body?:object,key?:string):Promise<T
   if(key) headers['Idempotency-Key']=key;
   const init:RequestInit={headers,credentials:'same-origin'};
   if(body){headers['Content-Type']='application/json';init.method='POST';init.body=JSON.stringify(ordered(body));}
-  const response=await fetch('/api/v1/'+path,init);
+  const response=await fetchWithTimeout('/api/v1/'+path,init);
   if(!response.ok)throw new Error('HTTP '+response.status);
   return response.json() as Promise<T>;
 }

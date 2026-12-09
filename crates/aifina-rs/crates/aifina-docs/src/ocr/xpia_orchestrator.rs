@@ -1,11 +1,11 @@
 //! Draft-only staging from a clean immutable source to bounded, tainted OCR data.
+use super::hsv_stamp_filter::hsv_stamp_filter;
 use crate::ports::{OcrAuditPort, OcrDecoderPort, OcrFileCustodyPort};
 use aifina_authz::bank_memo::UntrustedData;
 use aifina_core::ProblemDetails;
 use aifina_ports::{
     OcrExtractionRequest, OcrExtractionResult, OcrPort, OcrSecurityFlag, SandboxQuota,
 };
-use aifina_render::hsv_stamp_filter::hsv_stamp_filter;
 use std::collections::BTreeMap;
 
 /// Extraction outcome under the same frozen draft plan as the source.

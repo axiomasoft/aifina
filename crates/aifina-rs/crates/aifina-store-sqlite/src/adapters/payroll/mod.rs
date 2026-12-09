@@ -10,7 +10,7 @@ use aifina_core::{
 use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
-    PayrollRepoReceipt, VerifiedNpdReceiptRecord,
+    PayrollRepoReceipt, VerifiedNpdReceiptRecord, org_time_zone_or_default,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
@@ -250,6 +250,19 @@ impl DynSyncPayrollRepo for SqlitePayrollRepo<'_> {
                     m.unwrap_or_else(|| "M1_LITE".into()),
                 ))
             }
+            PayrollRepoQuery::LoadOrgTimeZone => {
+                let z: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT json_extract(value, '$.iana') AS iana FROM org_setting WHERE org_id=?1 AND key='org.time_zone'",
+                        params![org],
+                        |r| r.get("iana"),
+                    )
+                    .optional()
+                    .map_err(db_err)?
+                    .flatten();
+                Ok(PayrollRepoAnswer::TimeZone(org_time_zone_or_default(z)?))
+            }
             PayrollRepoQuery::HasReflectionConflict {
                 person_id,
                 month,
@@ -381,5 +394,62 @@ impl DynSyncPayrollRepo for SqlitePayrollRepo<'_> {
         now_ms: i64,
     ) -> Result<PayrollRepoReceipt, ProblemDetails> {
         mutations::execute_mutation(self, m, now_ms)
+    }
+}
+
+#[cfg(test)]
+mod org_time_zone_tests {
+    use super::*;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+
+    fn zone_for(setting: Option<&str>) -> Result<String, ProblemDetails> {
+        let conn = Connection::open_in_memory().map_err(db_err)?;
+        conn.execute_batch(
+            "CREATE TABLE org_setting (org_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL) STRICT;",
+        )
+        .map_err(db_err)?;
+        let org = OrgId::generate();
+        if let Some(value) = setting {
+            conn.execute(
+                "INSERT INTO org_setting(org_id,key,value) VALUES(?1,'org.time_zone',?2)",
+                params![org.as_str(), value],
+            )
+            .map_err(db_err)?;
+        }
+        let ctx = TenantCtx {
+            tenant_id: TenantId::generate(),
+            org_id: org,
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "owner".into(),
+            policy_epoch: 1,
+            staff_epoch: 0,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
+        };
+        let mut repo = SqlitePayrollRepo {
+            conn: &conn,
+            ctx: &ctx,
+            req_hash: String::new(),
+            idempotency: "k",
+            group_seq: 0,
+        };
+        match repo.query(PayrollRepoQuery::LoadOrgTimeZone)? {
+            PayrollRepoAnswer::TimeZone(tz) => Ok(tz.to_string()),
+            _ => Err(db_err("unexpected answer")),
+        }
+    }
+
+    #[test]
+    fn reads_configured_zone_and_defaults_to_moscow() -> Result<(), ProblemDetails> {
+        assert_eq!(zone_for(None)?, "Europe/Moscow");
+        assert_eq!(
+            zone_for(Some(r#"{"iana":"Asia/Kamchatka"}"#))?,
+            "Asia/Kamchatka"
+        );
+        assert!(zone_for(Some(r#"{"iana":"Not/AZone"}"#)).is_err());
+        Ok(())
     }
 }

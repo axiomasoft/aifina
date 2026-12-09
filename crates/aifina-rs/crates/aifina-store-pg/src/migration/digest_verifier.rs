@@ -255,8 +255,12 @@ pub fn verify_ledger_balance_and_seals_sqlite(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| PgStoreError::Backend(format!("SQLite Dr/Cr sum failed: {e}")))?;
-    let dr: i128 = dr_s.parse().unwrap_or(0);
-    let cr: i128 = cr_s.parse().unwrap_or(0);
+    let dr: i128 = dr_s
+        .parse()
+        .map_err(|e| PgStoreError::Backend(format!("bad SQLite dr_sum: {e}")))?;
+    let cr: i128 = cr_s
+        .parse()
+        .map_err(|e| PgStoreError::Backend(format!("bad SQLite cr_sum: {e}")))?;
     if dr != cr {
         return Err(PgStoreError::CutoverAborted(format!(
             "SQLite Dr/Cr mismatch on `{org_id}`: dr={dr} <> cr={cr}"

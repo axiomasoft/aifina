@@ -84,7 +84,7 @@ impl SettlementScenario {
         self.verify_tripartite_netting(&mut dispatch, &mut query)
             .await?;
         verify_post_first_leg_rollback(&mut dispatch, &mut query, &self.dir, &self.art).await?;
-        Ok(())
+        super::paging::verify_keyset_pages(&mut query).await
     }
 
     async fn verify_unallocate_and_write_off(

@@ -97,8 +97,8 @@ impl Turnover {
         Ok(Self {
             book: f.book_code,
             currency: f.currency,
-            start: period.start.to_string(),
-            end: period.end.to_string(),
+            start: period.start().to_string(),
+            end: period.end().to_string(),
             cube,
             sealed,
             plan,

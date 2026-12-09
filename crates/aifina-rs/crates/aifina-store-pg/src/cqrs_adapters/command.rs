@@ -114,7 +114,7 @@ impl CommandBus for PgCommandBus {
                     crate::with_pg_custody_context(
                         ctx.clone(),
                         self.pre_admitted_shared,
-                        aifina_parser_sandbox::migration_ingest::prepare(&custody, ctx, &original),
+                        aifina_parser_worker::migration_ingest::prepare(&custody, ctx, &original),
                     )
                     .await?,
                 )

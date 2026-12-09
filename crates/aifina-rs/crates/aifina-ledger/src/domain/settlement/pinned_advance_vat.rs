@@ -180,7 +180,7 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
             ));
         }
         if basis.tax_exempt {
-            if basis.rate.num != 0 {
+            if basis.rate.num() != 0 {
                 return Err(err(
                     "aifina.ledger.invalid_advance_vat_basis",
                     "tax_exempt advance requires zero rate",
@@ -192,7 +192,7 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
                 cleared_advance_vat_invoice_ids: Vec::new(),
             });
         }
-        if basis.rate.num <= 0 || expected_vat_sub.trim().is_empty() {
+        if basis.rate.num() <= 0 || expected_vat_sub.trim().is_empty() {
             return Err(err(
                 "aifina.ledger.invalid_advance_vat_basis",
                 "taxable advance requires positive rational rate",

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the gates after argument checks. The gate and its build processes
 # keep the shared lock until they finish, including when a gate exits on error.
 if [[ -n "${CARGO_TARGET_DIR:-}${AIFINA_SUPERVISOR_STATE_DIR:-}${AIFINA_BUILD_LOCK:-}" ]]; then

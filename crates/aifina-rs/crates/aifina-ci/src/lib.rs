@@ -14,6 +14,7 @@ pub mod pooler_tx_lint;
 pub mod rules;
 pub mod statutory_gate;
 mod statutory_vector;
+pub mod workspace_boundaries;
 pub mod zero_skip;
 
 use std::path::{Path, PathBuf};

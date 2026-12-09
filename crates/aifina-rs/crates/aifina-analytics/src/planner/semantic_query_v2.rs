@@ -150,7 +150,7 @@ impl SemanticQueryPlan {
             None => None,
         };
         if let Metric::Derived(rate, _) = metric {
-            RationalRate::new(rate.num, rate.den).map_err(rate_error)?;
+            RationalRate::new(rate.num(), rate.den()).map_err(rate_error)?;
         }
         if request.limit == 0 {
             return Err("ERR_QUERY_PAGE_LIMIT");
@@ -172,8 +172,8 @@ impl SemanticQueryPlan {
     /// reads pre-period movements to establish the opening balance.
     pub fn classify_date(&self, day: BusinessDate) -> Option<PeriodInput> {
         match self.period {
-            Some(period) if day > period.end => None,
-            Some(period) if day < period.start => {
+            Some(period) if day > period.end() => None,
+            Some(period) if day < period.start() => {
                 (self.metric == Metric::PeriodBalance).then_some(PeriodInput::Opening)
             }
             _ => Some(PeriodInput::Movement),

@@ -20,6 +20,18 @@ use crate::ports::fx::{
     RunFxRevaluationCommand, UpsertContractFxRuleCommand,
 };
 
+/// Indices of `(account code, currency)` lock keys in canonical byte order, duplicates dropped.
+/// Every transaction that takes several spot-account locks must use this order.
+fn spot_lock_order(keys: &[(&str, &str)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| {
+        (keys[a].0.as_bytes(), keys[a].1.as_bytes())
+            .cmp(&(keys[b].0.as_bytes(), keys[b].1.as_bytes()))
+    });
+    order.dedup_by(|a, b| keys[*a] == keys[*b]);
+    order
+}
+
 /// Application service orchestrating Stage 2 revaluation, settlement FX hooks, and conversions.
 pub struct FxRevaluationService<'a, R> {
     pub(crate) repo: &'a mut R,
@@ -135,14 +147,28 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                     422,
                 ));
             }
+            spot_avs.push(av);
+        }
+        // Lock all spot accounts in one canonical order before touching any balance. Two runs
+        // naming the same accounts in different orders would otherwise take the locks crosswise
+        // and deadlock.
+        let lock_keys: Vec<(&str, &str)> = cmd
+            .spot_targets
+            .iter()
+            .zip(&spot_avs)
+            .map(|(t, av)| (av.code.as_str(), t.currency.as_str()))
+            .collect();
+        for idx in spot_lock_order(&lock_keys) {
+            let (t, av) = (&cmd.spot_targets[idx], &spot_avs[idx]);
             self.repo
                 .lock_spot_account(cmd.book_code, &av.code, t.currency)
                 .await?;
+        }
+        for (t, av) in cmd.spot_targets.iter().zip(&spot_avs) {
             self.repo
                 .load_spot_account_balance(cmd.book_code, &av.code, t.currency, cmd.eval_date)
                 .await?
                 .validate_functional_currency(cmd.functional_currency, &av.code)?;
-            spot_avs.push(av);
         }
 
         let mut locked_items = Vec::new();
@@ -444,5 +470,30 @@ pub(crate) fn effective_mode(
         FxRevalMode::None
     } else {
         av.fx_reval_mode
+    }
+}
+
+#[cfg(test)]
+mod lock_order_tests {
+    use super::spot_lock_order;
+
+    #[test]
+    fn spot_locks_are_taken_in_one_order_whatever_the_request_order() {
+        let a = [("60.01", "USD"), ("52", "EUR"), ("60.01", "EUR")];
+        let b = [("60.01", "EUR"), ("60.01", "USD"), ("52", "EUR")];
+        let sorted = |keys: &[(&str, &str)]| -> Vec<(String, String)> {
+            spot_lock_order(keys)
+                .into_iter()
+                .map(|i| (keys[i].0.to_owned(), keys[i].1.to_owned()))
+                .collect()
+        };
+        assert_eq!(sorted(&a), sorted(&b));
+        assert_eq!(sorted(&a)[0].0, "52");
+    }
+
+    #[test]
+    fn a_repeated_account_is_locked_once() {
+        let keys = [("52", "USD"), ("52", "USD"), ("51", "USD")];
+        assert_eq!(spot_lock_order(&keys).len(), 2);
     }
 }

@@ -15,7 +15,7 @@ pkcs11-hardware = ["dep:cryptoki"]
 cryptopro-libcades = []
 
 [dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 base64.workspace = true
 ed25519-dalek.workspace = true
 aifina-core = { workspace = true }
@@ -29,26 +29,28 @@ x509-cert = { workspace = true }
 quick-xml = { workspace = true }
 encoding_rs = { workspace = true }
 zeroize = { workspace = true }
-subtle = { workspace = true }
-sha1 = { workspace = true }
-sha2 = { workspace = true }
-blake3 = { workspace = true }
 hex = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
+# Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
+# audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+unimplemented = "deny"
 dbg_macro = "deny"
 float_arithmetic = "deny"
 lossy_float_literal = "deny"

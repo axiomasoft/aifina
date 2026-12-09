@@ -72,7 +72,7 @@ pub(super) fn load_settlement_account_map(
     org: &str,
 ) -> Result<Option<SettlementAccountMap>, ProblemDetails> {
     let mut stmt = conn
-        .prepare(include_str!(
+        .prepare_cached(include_str!(
             "../../../sql/settlement/queries/select_account_roles.sql"
         ))
         .map_err(db_err)?;
@@ -119,7 +119,7 @@ pub(super) fn load_reclass_restorations(
     open_item_id: &PrefixedUlid,
 ) -> Result<Vec<(JournalEntryId, Option<JournalEntryId>)>, ProblemDetails> {
     let mut stmt = conn
-        .prepare(include_str!(
+        .prepare_cached(include_str!(
             "../../../sql/settlement/queries/select_reclass_restorations.sql"
         ))
         .map_err(db_err)?;

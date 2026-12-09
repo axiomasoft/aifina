@@ -4,8 +4,8 @@
 //! [`DynSyncPayrollRepo`], while `configs/payroll` implements [`PayrollCommandHandler`].
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails,
-    TenantCtx,
+    BusinessDate, CurrencyCode, JournalEntryId, OrgId, OrgTimeZone, PartyId, PrefixedUlid,
+    ProblemDetails, TenantCtx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -278,6 +278,9 @@ pub enum PayrollRepoQuery {
     LoadNonWorkingDates(BusinessDate, BusinessDate),
     /// Reads active `payroll.engine_mode` (`M1_LITE` | `ZUP_FULL`).
     LoadEngineMode,
+    /// Reads the organisation's IANA time zone (`org_setting` key `org.time_zone`, value
+    /// `{"iana":"Europe/Moscow"}`). Answers `Europe/Moscow` when the setting is absent.
+    LoadOrgTimeZone,
     /// Checks whether opposing reflection source already posted for `(person_id, month)`.
     HasReflectionConflict {
         /// Person ULID.
@@ -314,6 +317,8 @@ pub enum PayrollRepoAnswer {
     Dates(Vec<BusinessDate>),
     /// Result of `LoadEngineMode`.
     EngineMode(String),
+    /// Result of `LoadOrgTimeZone`.
+    TimeZone(OrgTimeZone),
     /// Result of `HasReflectionConflict`.
     Bool(bool),
     /// Result of `FindImportDigest`.
@@ -420,4 +425,16 @@ pub trait PayrollCommandHandler: Send + Sync {
         raw_json: &str,
         now_ms: i64,
     ) -> Result<Option<String>, ProblemDetails>;
+}
+
+/// Default organisation time zone applied when `org.time_zone` is not configured.
+pub const DEFAULT_ORG_TIME_ZONE: &str = "Europe/Moscow";
+
+/// Resolves a stored `org.time_zone` value, falling back to [`DEFAULT_ORG_TIME_ZONE`] when
+/// unset. A stored value that is not a valid IANA zone is an error, never silently replaced.
+pub fn org_time_zone_or_default(stored: Option<String>) -> Result<OrgTimeZone, ProblemDetails> {
+    OrgTimeZone::parse(stored.as_deref().unwrap_or(DEFAULT_ORG_TIME_ZONE)).map_err(|e| {
+        ProblemDetails::from_code("aifina.payroll.invalid_org_time_zone", e.to_string())
+            .with_status(500)
+    })
 }

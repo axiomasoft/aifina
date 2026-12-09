@@ -106,6 +106,9 @@ impl TxCommand {
             .map_err(PgStoreError::Metadata);
         }
         let conn = tx.conn();
+        // Each domain dispatcher is boxed: inlined, their futures made every command future
+        // above this point (HTTP middleware included) big enough to overflow a 2 MiB stack in
+        // debug builds.
         use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
         if matches!(key.as_str(), PREVIEW | PUBLISH | ROLLBACK) {
             let head = metadata::studio_revision::change(
@@ -122,25 +125,46 @@ impl TxCommand {
             *self.studio_head.lock().unwrap_or_else(|e| e.into_inner()) = Some(head);
             return Ok(MutationReceipt::Domain(receipt));
         }
-        if let Some(result) = journal::dispatch(conn, ctx, key, payload, idempotency, *now_ms)
-            .await
-            .map_err(PgStoreError::Metadata)?
+        if let Some(result) = Box::pin(journal::dispatch(
+            conn,
+            ctx,
+            key,
+            payload,
+            idempotency,
+            *now_ms,
+        ))
+        .await
+        .map_err(PgStoreError::Metadata)?
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = settlement::dispatch(conn, ctx, key, payload, idempotency, *now_ms)
-            .await
-            .map_err(PgStoreError::Metadata)?
+        if let Some(result) = Box::pin(settlement::dispatch(
+            conn,
+            ctx,
+            key,
+            payload,
+            idempotency,
+            *now_ms,
+        ))
+        .await
+        .map_err(PgStoreError::Metadata)?
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = periods::dispatch(conn, ctx, key, payload, idempotency, *now_ms)
-            .await
-            .map_err(PgStoreError::Metadata)?
+        if let Some(result) = Box::pin(periods::dispatch(
+            conn,
+            ctx,
+            key,
+            payload,
+            idempotency,
+            *now_ms,
+        ))
+        .await
+        .map_err(PgStoreError::Metadata)?
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = aifina_pack_ru_connector::bfo::with_artifacts(
+        if let Some(result) = Box::pin(aifina_pack_ru_connector::bfo::with_artifacts(
             self.bfo.clone(),
             month_close::dispatch_or_payroll(
                 self.payroll.as_deref(),
@@ -152,19 +176,19 @@ impl TxCommand {
                 *now_ms,
                 epoch,
             ),
-        )
+        ))
         .await
         .map_err(PgStoreError::Metadata)?
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = coa::dispatch(conn, ctx, key, payload, *now_ms)
+        if let Some(result) = Box::pin(coa::dispatch(conn, ctx, key, payload, *now_ms))
             .await
             .map_err(PgStoreError::Metadata)?
         {
             return Ok(MutationReceipt::Chart(result));
         }
-        metadata::dispatch(
+        Box::pin(metadata::dispatch(
             conn,
             ctx,
             key,
@@ -172,7 +196,7 @@ impl TxCommand {
             idempotency,
             *now_ms,
             current_pg_sandbox_mode(),
-        )
+        ))
         .await
         .map_err(PgStoreError::Metadata)?;
         Ok(MutationReceipt::Metadata)

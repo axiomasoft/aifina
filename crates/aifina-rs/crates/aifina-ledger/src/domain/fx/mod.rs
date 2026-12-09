@@ -353,7 +353,8 @@ impl FxRateResolver {
             .map_err(|e| fx_error("aifina.ledger.fx_overflow", e.to_string(), 422))?;
         let minor = i64::try_from(q)
             .map_err(|_| fx_error("aifina.ledger.fx_overflow", "FX result exceeds i64", 422))?;
-        if minor.abs() > MAX_GL_MINOR {
+        // `unsigned_abs`: `i64::MIN.abs()` overflows and panics under `overflow-checks`.
+        if minor.unsigned_abs() > MAX_GL_MINOR.unsigned_abs() {
             return Err(fx_error(
                 "aifina.ledger.fx_overflow",
                 "FX result exceeds GL minor bound",

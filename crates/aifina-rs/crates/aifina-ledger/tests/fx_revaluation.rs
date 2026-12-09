@@ -102,6 +102,12 @@ fn signed_half_up_exponents_scales_and_bounds() -> Res {
         FxRateResolver::convert_minor(MAX_GL_MINOR, 2, 2, 2_000_000_000, 1, RoundingMode::HalfUp)
             .is_err()
     );
+    // 1:1 rate turns i64::MIN into an exact i64::MIN quotient; it must be a typed error, not an
+    // `abs()` overflow panic.
+    assert!(
+        FxRateResolver::convert_minor(i64::MIN, 2, 2, 1_000_000_000, 1, RoundingMode::HalfUp)
+            .is_err()
+    );
     Ok(())
 }
 

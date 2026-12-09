@@ -90,8 +90,8 @@ impl DeferredTaxBalanceSnap {
             carrying_nu_minor: 0,
             taxable_td_sum_minor: 0,
             deductible_td_sum_minor: 0,
-            profit_tax_rate_num: rate.num,
-            profit_tax_rate_den: rate.den,
+            profit_tax_rate_num: rate.num(),
+            profit_tax_rate_den: rate.den(),
             target_ona_09_minor: 0,
             target_ono_77_minor: 0,
             delta_ona_09_minor: 0,
@@ -187,7 +187,7 @@ impl Pbu18BalanceService {
                 .ok_or_else(|| ovf("TD delta"))?;
             if td != 0 {
                 groups
-                    .entry((o.pbu18_origin, o.rate.num, o.rate.den, td > 0))
+                    .entry((o.pbu18_origin, o.rate.num(), o.rate.den(), td > 0))
                     .or_default()
                     .push(i);
             }
@@ -229,8 +229,8 @@ impl Pbu18BalanceService {
             let k = (
                 pb.pbu18_category.clone(),
                 pb.pbu18_origin,
-                pb.rate.num,
-                pb.rate.den,
+                pb.rate.num(),
+                pb.rate.den(),
             );
             let e = pmap.entry(k.clone()).or_insert((0, 0));
             e.0 = sum_minor([e.0, pb.opening_ona_09_minor])?;
@@ -246,8 +246,8 @@ impl Pbu18BalanceService {
             items.push(DeferredTaxItemSnap {
                 pbu18_category: o.pbu18_category.clone(),
                 pbu18_origin: o.pbu18_origin,
-                profit_tax_rate_num: o.rate.num,
-                profit_tax_rate_den: o.rate.den,
+                profit_tax_rate_num: o.rate.num(),
+                profit_tax_rate_den: o.rate.den(),
                 object_kind: o.object_kind.clone(),
                 balance_nature: o.balance_nature,
                 object_ulid: o.object_ulid.clone(),
@@ -263,8 +263,8 @@ impl Pbu18BalanceService {
             let k = (
                 o.pbu18_category.clone(),
                 o.pbu18_origin,
-                o.rate.num,
-                o.rate.den,
+                o.rate.num(),
+                o.rate.den(),
             );
             let s = cats.entry(k).or_insert_with(|| {
                 DeferredTaxBalanceSnap::empty(&o.pbu18_category, o.pbu18_origin, o.rate)
@@ -374,14 +374,14 @@ impl Pbu18BalanceService {
             .ebt_bu_minor
             .checked_add(recon.perm_diff_signed_minor)
             .ok_or_else(|| ovf("ebt+perm"))?;
-        let theo = if ep == 0 || rate.num == 0 {
+        let theo = if ep == 0 || rate.num() == 0 {
             0
         } else {
             let t = apply_rational_rate(abs_minor(ep)?, rate, pol.rounding)
                 .map_err(|e| ovf(&e.to_string()))?;
             if ep < 0 { sub_minor(0, t)? } else { t }
         };
-        let k = i32::from(ep != 0 && rate.num > 0) + recon.stage8_rounded_terms_k + pnl_k;
+        let k = i32::from(ep != 0 && rate.num() > 0) + recon.stage8_rounded_terms_k + pnl_k;
         let act = i64::try_from(
             i128::from(recon.current_tax_6804_minor) + i128::from(net_pnl)
                 - i128::from(rem_pnl)

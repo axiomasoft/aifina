@@ -289,3 +289,18 @@ async fn local_core_bridge_lifecycle_dispatch_cas_suspend_and_shutdown() -> Resu
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn bridge_money_dto_matches_the_shared_wire_dto() -> Result<(), String> {
+    let bridge = MoneyDto {
+        minor: "-1250050".to_owned(),
+        currency: "AED".to_owned(),
+    };
+    let shared = aifina_ports::wire::MoneyDto::from(bridge.clone());
+    assert_eq!(
+        aifina_core::canonicalize_jcs_string(&bridge).map_err(|e| e.to_string())?,
+        aifina_core::canonicalize_jcs_string(&shared).map_err(|e| e.to_string())?
+    );
+    assert_eq!(MoneyDto::from(shared), bridge);
+    Ok(())
+}

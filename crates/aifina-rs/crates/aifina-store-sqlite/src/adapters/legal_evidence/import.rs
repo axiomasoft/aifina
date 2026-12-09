@@ -35,11 +35,12 @@ pub(super) async fn install(
     VerifyingKey::from_bytes(&key)
         .map_err(invalid)?
         .verify_strict(
-            &pack.manifest,
-            &Signature::from_slice(&pack.signature).map_err(invalid)?,
+            &pack.archive.manifest,
+            &Signature::from_slice(&pack.archive.signature).map_err(invalid)?,
         )
         .map_err(|_| denied())?;
     let file = pack
+        .archive
         .files
         .get("legal.json")
         .ok_or_else(|| invalid("legal.json missing"))?;

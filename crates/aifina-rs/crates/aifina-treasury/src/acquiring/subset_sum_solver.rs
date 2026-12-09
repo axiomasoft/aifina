@@ -32,7 +32,7 @@ impl ShiftCandidate {
         gross: Money,
         fee_rate: RationalRate,
     ) -> Result<Self, AcquiringError> {
-        if gross.minor <= 0 || fee_rate.num < 0 || fee_rate.num > fee_rate.den {
+        if gross.minor <= 0 || fee_rate.num() < 0 || fee_rate.num() > fee_rate.den() {
             return Err(AcquiringError::InvalidShift);
         }
         let fee = apply_rational_rate(gross.minor, fee_rate, RoundingMode::HalfUp)?;

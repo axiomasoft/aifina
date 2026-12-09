@@ -78,8 +78,8 @@ pub struct YearReformationPlan {
 
 /// Exact rational sum `a + b` reduced by GCD.
 pub fn combine_rates(a: RationalRate, b: RationalRate) -> Result<RationalRate, ProblemDetails> {
-    let num = i128::from(a.num) * i128::from(b.den) + i128::from(b.num) * i128::from(a.den);
-    let den = i128::from(a.den) * i128::from(b.den);
+    let num = i128::from(a.num()) * i128::from(b.den()) + i128::from(b.num()) * i128::from(a.den());
+    let den = i128::from(a.den()) * i128::from(b.den());
     let (mut x, mut y) = (num.abs(), den.abs());
     while y != 0 {
         let r = x % y;
@@ -153,7 +153,7 @@ pub fn plan_stage_6v_vat_proportion(
         }
         false
     } else {
-        pol.vat_5pct_rule_enabled && ex * i128::from(thr.den) <= tot * i128::from(thr.num)
+        pol.vat_5pct_rule_enabled && ex * i128::from(thr.den()) <= tot * i128::from(thr.num())
     };
     let ppm = if tot == 0 {
         0
@@ -258,7 +258,7 @@ pub fn plan_stage_8_current_tax(
     } else {
         ytd_pos
     };
-    let (ytd_tax, k) = if ytd_base > 0 && comb.num > 0 {
+    let (ytd_tax, k) = if ytd_base > 0 && comb.num() > 0 {
         (
             apply_rational_rate(ytd_base, comb, pol.rounding).map_err(rate_err)?,
             1,
@@ -280,8 +280,10 @@ pub fn plan_stage_8_current_tax(
         entries.push(pe(s8, dr, cr, abs_minor(delta)?, 0, cur).with_tax(Some("pnl_99"), None));
         (delta, 0)
     } else {
-        let fw = i128::from(pol.profit_tax_fb_rate.num) * i128::from(pol.profit_tax_rb_rate.den);
-        let rw = i128::from(pol.profit_tax_rb_rate.num) * i128::from(pol.profit_tax_fb_rate.den);
+        let fw =
+            i128::from(pol.profit_tax_fb_rate.num()) * i128::from(pol.profit_tax_rb_rate.den());
+        let rw =
+            i128::from(pol.profit_tax_rb_rate.num()) * i128::from(pol.profit_tax_fb_rate.den());
         let m = Money::new(delta, cur).map_err(rate_err)?;
         let sh = MoneyAllocation::allocate_keyed(m, &[("FB", fw), ("RB", rw)]).map_err(rate_err)?;
         let (fb, rb) = (sh["FB"].minor, sh["RB"].minor);

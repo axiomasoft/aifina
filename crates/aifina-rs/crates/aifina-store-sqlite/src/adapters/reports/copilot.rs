@@ -145,7 +145,7 @@ impl Scenario {
                     *unit_price,
                     *current_units,
                     *projected_units,
-                    RationalRate::new(change.num, change.den).map_err(invalid)?,
+                    *change,
                     *rounding,
                 )
             }
@@ -173,15 +173,15 @@ impl Scenario {
                 let rates = regimes
                     .iter()
                     .map(|(code, r)| {
-                        Ok((
+                        (
                             code.clone(),
                             RegimeRate {
-                                rate: RationalRate::new(r.rate.num, r.rate.den).map_err(invalid)?,
+                                rate: r.rate,
                                 rounding: r.rounding,
                             },
-                        ))
+                        )
                     })
-                    .collect::<Result<_, ProblemDetails>>()?;
+                    .collect();
                 let taxes = TaxRegimeMatrix(rates).compare(*basis).map_err(invalid)?;
                 let pick = |code: &str| {
                     taxes
@@ -349,7 +349,7 @@ pub(super) fn project(
             .filter(|l| {
                 l.account == *account
                     && l.side == side
-                    && (p.f.period.start..=p.f.period.end).contains(&l.occurred_on)
+                    && (p.f.period.start()..=p.f.period.end()).contains(&l.occurred_on)
             })
             .map(|l| (l, true))
             .collect::<Vec<_>>();

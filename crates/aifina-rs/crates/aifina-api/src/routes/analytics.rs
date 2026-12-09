@@ -10,7 +10,7 @@ use axum::{
 };
 use std::sync::Arc;
 
-#[utoipa::path(post,path="/api/v1/analytics/query",tag="analytics",
+#[utoipa::path(post,path="/api/v1/analytics/query", operation_id="analytics_query",tag="analytics",
     params(("X-Axioma-Write-Lsn"=Option<String>,Header,description="Minimum replay position")),
     request_body(content=Object,description="QueryRequest for analytics.turnover with period, bookCode and currency filters"),
     responses((status=200,description="Canonical grouped turnovers"),(status=403,description="Incomplete ledger scope")))]

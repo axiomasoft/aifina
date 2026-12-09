@@ -96,7 +96,7 @@ pub(super) async fn stored(
     let rows=db.rows(
         "SELECT balance_date,currency_code,CAST(opening_minor AS TEXT) AS opening,CAST(closing_minor AS TEXT) AS closing
          FROM bnk_daily_balance WHERE org_id=$1 AND account_id=$2 AND balance_date BETWEEN $3 AND $4 ORDER BY balance_date",
-        vec![scope.org.as_str().into(),scope.account.as_str().into(),period.start.to_string().into(),period.end.to_string().into()],
+        vec![scope.org.as_str().into(),scope.account.as_str().into(),period.start().to_string().into(),period.end().to_string().into()],
     ).await?;
     rows.into_iter()
         .map(|r| {

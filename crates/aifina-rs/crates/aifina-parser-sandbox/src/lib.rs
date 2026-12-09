@@ -11,7 +11,6 @@
 mod bank_statement_worker;
 pub mod bwrap_runner;
 pub mod ipc;
-pub mod migration_ingest;
 pub mod seatbelt_runner;
 pub mod seccomp;
 pub mod win_appcontainer_runner;
@@ -195,7 +194,10 @@ impl SandboxedParserHost {
     }
 }
 
-fn extract_worker_payload(outcome: SandboxRunOutcome) -> Result<serde_json::Value, ProblemDetails> {
+/// Turns a finished worker run into its JSON result, or the worker's problem details.
+pub fn extract_worker_payload(
+    outcome: SandboxRunOutcome,
+) -> Result<serde_json::Value, ProblemDetails> {
     if outcome.watchdog_killed || outcome.terminating_signal.is_some() {
         return Err(ProblemDetails::from_code(
             "aifina.parser.sandbox_timeout_or_killed",

@@ -14,6 +14,17 @@ pub async fn query_metadata(
     sandbox: bool,
     query: MetadataQuery,
 ) -> Result<QueryPage, ProblemDetails> {
+    // Settlement lists are keyset-paginated, so they return the cursor along with the rows.
+    let query = match query {
+        MetadataQuery::Settlement(q) => {
+            let page = crate::adapters::settlement::query(conn, ctx, q).await?;
+            return Ok(QueryPage {
+                data: page.data,
+                next_cursor: page.next_cursor,
+            });
+        }
+        other => other,
+    };
     let mut repo = Repository {
         conn,
         ctx,
@@ -160,7 +171,9 @@ impl Repository<'_> {
             }
             MetadataQuery::Coa(q) => crate::adapters::coa::query_coa(self.conn, self.ctx, q).await,
             MetadataQuery::Settlement(q) => {
-                crate::adapters::settlement::query(self.conn, self.ctx, q).await
+                crate::adapters::settlement::query(self.conn, self.ctx, q)
+                    .await
+                    .map(|page| page.data)
             }
             MetadataQuery::MonthClose(q) => {
                 crate::adapters::month_close::query(self.conn, self.ctx, q).await

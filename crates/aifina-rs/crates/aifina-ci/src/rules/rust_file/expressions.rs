@@ -21,7 +21,11 @@ impl RustAstVisitor<'_> {
             Expr::Lit(el) => {
                 let line = el.lit.span().start().line;
                 match &el.lit {
-                    Lit::Float(lf) if !self.in_test_item && !self.ctx.is_bindgen => {
+                    Lit::Float(lf)
+                        if !self.in_test_item
+                            && !self.ctx.is_bindgen
+                            && !self.ctx.is_colour_math =>
+                    {
                         self.push(
                             line,
                             "L01",
@@ -40,7 +44,12 @@ impl RustAstVisitor<'_> {
                                 "AUTOINCREMENT forbidden in SQL; use PrefixedUlid",
                             );
                         }
-                        if !self.in_test_item && self.patterns.sql_temporal_dml.is_match(&s) {
+                        // This fixture enumerates statements that both stores must reject.
+                        if !self.in_test_item
+                            && self.rel
+                                != "crates/aifina-rs/crates/aifina-testkit/src/tax_guards.rs"
+                            && self.patterns.sql_temporal_dml.is_match(&s)
+                        {
                             self.push(
                                 line,
                                 "L04",
@@ -99,7 +108,10 @@ impl RustAstVisitor<'_> {
                 }
             }
             Expr::Cast(cast)
-                if !self.in_test_item && !self.ctx.is_bindgen && !self.ctx.is_xlsx_adapter =>
+                if !self.in_test_item
+                    && !self.ctx.is_bindgen
+                    && !self.ctx.is_xlsx_adapter
+                    && !self.ctx.is_colour_math =>
             {
                 let ty_s = type_to_string(&cast.ty);
                 if ty_s == "f32" || ty_s == "f64" {
@@ -140,7 +152,7 @@ impl RustAstVisitor<'_> {
                 }
 
                 if !self.in_test_item
-                    && !self.ctx.is_store_crate
+                    && !self.ctx.allows_sql_client
                     && (callee.starts_with("sqlx::") || callee.starts_with("rusqlite::"))
                 {
                     self.push(
@@ -357,7 +369,7 @@ impl RustAstVisitor<'_> {
                     self.fn_has_spotlighting_or_bounds = true;
                 }
                 if !self.in_test_item
-                    && !self.ctx.is_store_crate
+                    && !self.ctx.allows_sql_client
                     && (p.starts_with("sqlx::") || p.starts_with("rusqlite::"))
                 {
                     self.push(

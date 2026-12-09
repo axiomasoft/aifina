@@ -1,4 +1,5 @@
 import { parseMoneyDto } from '../transport/apiClient';
+import { fetchWithTimeout } from '../transport/http';
 
 export type Filters = {accountId: string; bookCode: string; currency: string; period: {start: string; end: string}};
 export type Cursor = {sortKey: string; ulid: string};
@@ -23,7 +24,7 @@ export function ordered(value: unknown): unknown {
 
 async function post<T>(path: string, input: WindowInput | Edit): Promise<T> {
   const token = sessionStorage.getItem('aifina.bearer');
-  const res = await fetch(path, {method: 'POST', credentials: 'same-origin',
+  const res = await fetchWithTimeout(path, {method: 'POST', credentials: 'same-origin',
     headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
     body: JSON.stringify(ordered(input))});
   if (!res.ok) throw new Error('HTTP '+res.status);

@@ -71,10 +71,20 @@ pub(super) fn extract_verified_aup_to_slot(
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| LauncherError::Io(e.to_string()))?;
         }
+        // The audit already bounded the declared sizes; a lying header must not inflate past them.
+        let declared = entry.size();
         let mut buf = Vec::new();
-        entry
+        (&mut entry)
+            .take(declared.saturating_add(1))
             .read_to_end(&mut buf)
             .map_err(|e| LauncherError::Io(e.to_string()))?;
+        if buf.len() as u64 > declared {
+            return Err(TufVerifyError::ArchiveLimitExceeded(format!(
+                "entry `{}` inflated beyond its declared {declared} bytes",
+                rel.display()
+            ))
+            .into());
+        }
         let entry_digest: [u8; 32] = Sha256::digest(&buf).into();
         let mut out = File::create(&out_path).map_err(|e| LauncherError::Io(e.to_string()))?;
         out.write_all(&buf)

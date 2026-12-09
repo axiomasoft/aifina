@@ -98,7 +98,8 @@ pub(super) async fn verify_pg_fx_atomicity_and_race(
     // 1. Forced failure strictly between BU and NU FX entry writes -> full rollback after restart!
     let before = counts(admin, c.org_id.as_str()).await?;
     sqlx::raw_sql(
-        "CREATE OR REPLACE FUNCTION axioma.fn_test_fail_between_bu_and_nu()
+        "CREATE SEQUENCE axioma.test_bu_nu_fault;
+         CREATE OR REPLACE FUNCTION axioma.fn_test_fail_between_bu_and_nu()
          RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
          BEGIN
              IF NEW.entry_kind = 'fx_revaluation'
@@ -110,6 +111,7 @@ pub(super) async fn verify_pg_fx_atomicity_and_race(
                       AND b.economic_date = NEW.economic_date
                       AND b.tax_period_nu IS NULL
                 ) THEN
+                 PERFORM nextval('axioma.test_bu_nu_fault');
                  RAISE EXCEPTION 'ERR_INJECTED_BETWEEN_BU_AND_NU' USING ERRCODE = '23514';
              END IF;
              RETURN NEW;
@@ -134,9 +136,20 @@ pub(super) async fn verify_pg_fx_atomicity_and_race(
     drop(bus);
     pool.close().await;
 
+    // A sequence advance survives rollback, so the exact fault site is observable
+    // without requiring the API to disclose PostgreSQL's exception message.
+    let fault_fired: bool = sqlx::query_scalar("SELECT is_called FROM axioma.test_bu_nu_fault")
+        .fetch_one(admin)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(
+        fault_fired,
+        "settlement must reach the injected BU/NU fault"
+    );
     sqlx::raw_sql(
         "DROP TRIGGER IF EXISTS trg_test_fail_between_bu_and_nu ON public.fin_journal_entry;
-         DROP FUNCTION IF EXISTS axioma.fn_test_fail_between_bu_and_nu();",
+         DROP FUNCTION IF EXISTS axioma.fn_test_fail_between_bu_and_nu();
+         DROP SEQUENCE axioma.test_bu_nu_fault;",
     )
     .execute(admin)
     .await
@@ -145,11 +158,8 @@ pub(super) async fn verify_pg_fx_atomicity_and_race(
     let err_msg = fail_res
         .err()
         .ok_or("settlement with injected BU/NU fault must fail")?;
-    if !err_msg.contains("ERR_INJECTED_BETWEEN_BU_AND_NU") {
-        return Err(format!(
-            "expected ERR_INJECTED_BETWEEN_BU_AND_NU, got `{err_msg}`"
-        ));
-    }
+    assert!(err_msg.contains("aifina.ledger.storage_error"), "{err_msg}");
+    assert!(!err_msg.contains("ERR_INJECTED_BETWEEN_BU_AND_NU"));
 
     let after_fail = counts(admin, c.org_id.as_str()).await?;
     if after_fail != before {

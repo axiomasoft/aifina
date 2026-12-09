@@ -13,6 +13,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+tempfile.workspace = true
 aifina-parser-sandbox.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 reqwest = {workspace=true, features=["rustls-tls-webpki-roots"]}
@@ -23,6 +24,7 @@ aifina-pack-ru-bank.workspace = true
 aifina-pack-ru-connector.workspace = true
 aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
+aifina-tax-host.workspace = true
 aifina-ledger.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true
@@ -35,10 +37,8 @@ aifina-ports = { workspace = true }
 aifina-schema-gen = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
-sea-query = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_json_canonicalizer = { workspace = true }
 jiff = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
@@ -49,9 +49,7 @@ bip39 = { workspace = true }
 ed25519-dalek = { workspace = true }
 zeroize = { workspace = true }
 hex = { workspace = true }
-subtle = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 getrandom = { workspace = true }
@@ -68,7 +66,6 @@ rustix = { workspace = true }
 windows-sys = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { workspace = true }
 security-framework = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -77,33 +74,36 @@ security-framework = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { workspace = true }
 linux-keyutils-keyring-store = { workspace = true }
-keyring-core = "1.1"
-
+keyring-core = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = { workspace = true }
-keyring-core = "1.1"
+keyring-core = { workspace = true }
+# Not imported directly: exact pins for transitive deps of android-native-keyring-store.
 ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
-wit-parser="0.263"
-wit-component="0.263"
-wasm-encoder="0.228"
-aifina-testkit.workspace = true
-tempfile = "3"
-
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 
+# Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
+# audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+unimplemented = "deny"
 dbg_macro = "deny"
 float_arithmetic = "deny"
 lossy_float_literal = "deny"

@@ -80,7 +80,7 @@ proptest! {
                 _ if rem * 2 == d => n > 0,
                 _ => rem * 2 > d,
             };
-            let actual = calculate(Money::new(base,CurrencyCode::USD).expect("bounded base"), RationalRate {num,den},mode,exponent).expect("bounded amount");
+            let actual = calculate(Money::new(base,CurrencyCode::USD).expect("bounded base"), RationalRate::new(num,den).expect("valid rate"),mode,exponent).expect("bounded amount");
             prop_assert_eq!(actual.minor,(floor + i64::from(up))*unit);
         }
     }
@@ -161,13 +161,11 @@ fn aggregate_only_taxable_lines_before_rounding() -> Result<(), Box<dyn std::err
 fn boundary_rounding_errors_and_single_step_whole_unit() -> Result<(), Box<dyn std::error::Error>> {
     use RoundingMode::*;
     let m = |minor| Money::new(minor, CurrencyCode::USD);
-    for (base, num, den, exp) in [
-        (100, 1, 0, 2),
-        (100, 1, -2, 2),
-        (100, 1, 2, 7),
-        (aifina_core::MAX_GL_MINOR, 2, 1, 2),
-    ] {
-        assert!(calculate(m(base)?, RationalRate { num, den }, HalfUp, exp).is_err());
+    for den in [0, -2] {
+        assert!(RationalRate::new(1, den).is_err());
+    }
+    for (base, num, den, exp) in [(100, 1, 2, 7), (aifina_core::MAX_GL_MINOR, 2, 1, 2)] {
+        assert!(calculate(m(base)?, RationalRate::new(num, den)?, HalfUp, exp).is_err());
     }
     for (base, num, den, mode, exp, want) in [
         (-1, 1, 2, Floor, 2, -1),
@@ -185,7 +183,7 @@ fn boundary_rounding_errors_and_single_step_whole_unit() -> Result<(), Box<dyn s
         (1000, 5000, 10000, WholeUnitHalfUp, 3, 1000),
     ] {
         assert_eq!(
-            calculate(m(base)?, RationalRate { num, den }, mode, exp)?.minor,
+            calculate(m(base)?, RationalRate::new(num, den)?, mode, exp)?.minor,
             want
         );
     }

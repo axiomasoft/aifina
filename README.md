@@ -85,7 +85,7 @@ aifina_cargo check --manifest-path crates/aifina-rs/Cargo.toml -p aifina-api -p 
 В системной сборке `XsdValidationReport.engine` возвращает `libxml2-system`. Для проверки версии динамической библиотеки сопоставьте вывод `ldd "$AIFINA_PARSER_WORKER_BIN"` с пакетом поставщика ОС. Сборка из закреплённого архива проверяет версию C-заголовка `21504`, включение XSD и отключение запрещённых возможностей. После успешной проверки worker возвращает `libxml2-2.15.4-patched`. Для проверки налоговых пакетов на чистом кеше заранее соберите worker в том же профиле. Дочерний процесс запускается рядом с тестовым бинарём или по явному пути. На Linux нужны `/usr/bin/bwrap` либо `/bin/bwrap` и делегированный процессу каталог cgroup v2 с доступом на запись и включёнными контроллерами `pids` и `memory`. Worker ищет такой каталог по `/proc/self/cgroup`. Для подготовленного администратором каталога можно задать его абсолютный путь в `AIFINA_CGROUP_LEAF_BASE`. Worker видит системные `/usr` и `/lib` и запускается с очищенным окружением. Для системного профиля в этих каталогах нужны runtime libxml2 и его зависимости. Распаковка dev-пакета в кеш обеспечивает линковку на машине, где этот runtime уже установлен.
 
 ```bash
-aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --bin aifina-parser-worker
+aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-worker --bin aifina-parser-worker
 export AIFINA_PARSER_WORKER_BIN="$CARGO_TARGET_DIR/debug/aifina-parser-worker"
 aifina_cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --test sandbox_isolation_test test_sandbox_preflight_xsd_and_tabular_calamine_live -- --exact
 ```

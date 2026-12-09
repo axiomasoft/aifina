@@ -1,9 +1,10 @@
+-- Hidden = sensitive group or any out-of-scope stored line `direction_id` in the group (no posting JSON; see turnovers.sql).
 WITH entries AS (
  SELECT e.id,CASE WHEN (g.is_sensitive_entry AND NOT ?7) OR
       (?8<>'*' AND EXISTS (
-       SELECT 1 FROM json_each(g.payload,'$.posting.entries') je,json_each(je.value,'$.lines') jl
-       WHERE jl.value -> 'leg' -> 'hotSlots' ->> 'directionId' IS NOT NULL AND
-       instr(','||?8||',',','||(jl.value -> 'leg' -> 'hotSlots' ->> 'directionId')||',')=0)) THEN 1 ELSE 0 END AS hidden,
+       SELECT 1 FROM fin_journal_entry ge JOIN fin_journal_line gl ON gl.org_id=ge.org_id AND gl.entry_id=ge.id
+       WHERE ge.org_id=g.org_id AND ge.posting_group_id=g.id AND gl.direction_id IS NOT NULL AND
+       instr(','||?8||',',','||gl.direction_id||',')=0)) THEN 1 ELSE 0 END AS hidden,
  CASE WHEN min(l.party_id)=max(l.party_id) AND count(p.id)=count(*)
       THEN min(l.party_id) END AS contributor,
  sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS dr,
@@ -14,7 +15,7 @@ WITH entries AS (
  LEFT JOIN party_party p ON p.org_id=l.org_id AND p.id=l.party_id
  WHERE e.org_id=?1 AND e.book_code=?2 AND e.functional_currency=?3
    AND e.occurred_on BETWEEN ?4 AND ?5 AND e.sequence<=?6
- GROUP BY e.id,g.id,g.org_id,g.is_sensitive_entry,g.payload
+ GROUP BY e.id,g.id,g.org_id,g.is_sensitive_entry
 ), cohort AS (
  SELECT contributor,max(hidden) AS hidden,sum(dr) AS dr,sum(cr) AS cr FROM entries WHERE hidden=1 GROUP BY contributor
 )

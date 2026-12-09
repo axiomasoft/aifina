@@ -20,7 +20,7 @@ impl SqliteCoaRepository<'_> {
     ) -> Result<BTreeMap<ExtraDimTypeCode, PrefixedUlid>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/coa_dimensions/queries/select_dim_entries.sql"
             ))
             .map_err(db_err)?;
@@ -153,7 +153,7 @@ impl DimensionSetRepository for SqliteCoaRepository<'_> {
     ) -> Result<Vec<PrefixedUlid>, ProblemDetails> {
         let mut stmt = self
             .conn
-            .prepare(include_str!(
+            .prepare_cached(include_str!(
                 "../../../sql/coa_dimensions/queries/find_dim_sets_by_target.sql"
             ))
             .map_err(db_err)?;

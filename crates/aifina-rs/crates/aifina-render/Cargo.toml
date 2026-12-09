@@ -16,7 +16,6 @@ sha2 = { workspace = true }
 typst = { workspace = true }
 typst-layout = { workspace = true }
 typst-pdf = { workspace = true }
-comemo = { workspace = true }
 rust_xlsxwriter = { workspace = true, features = ["rust_decimal"] }
 rust_decimal.workspace = true
 qrcode = { workspace = true }
@@ -25,7 +24,6 @@ blake3 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 hex = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
