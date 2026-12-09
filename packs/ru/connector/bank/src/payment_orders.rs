@@ -33,7 +33,7 @@ struct Form {
 }
 
 impl Form {
-    fn parse(value: Value) -> Result<Self, ProblemDetails> {
+    fn parse(value: &Value) -> Result<Self, ProblemDetails> {
         let kind = value["kind"]
             .as_str()
             .ok_or_else(|| invalid("missing payment kind"))?
@@ -41,14 +41,16 @@ impl Form {
         let (order, budget, jcs) = match kind.as_str() {
             "BUDGET_ENP_58N" => {
                 let draft: BudgetPaymentOrder =
-                    serde_json::from_value(value).map_err(storage::invalid)?;
-                PaymentRules::bundled()?.validate_enp(&draft)?;
+                    Deserialize::deserialize(value).map_err(storage::invalid)?;
+                static RULES: std::sync::LazyLock<Result<PaymentRules, ProblemDetails>> =
+                    std::sync::LazyLock::new(PaymentRules::bundled);
+                RULES.as_ref().map_err(Clone::clone)?.validate_enp(&draft)?;
                 let jcs = storage::encode(&draft)?;
                 (draft.order.clone(), Some(draft), jcs)
             }
             "COMMERCIAL" => {
                 let order: ValidatedPaymentOrder58n =
-                    serde_json::from_value(value).map_err(storage::invalid)?;
+                    Deserialize::deserialize(value).map_err(storage::invalid)?;
                 if !valid_customer_account(&order.payee_bik9, &order.payee_account20)
                     || !valid_inn(&order.payee_inn)
                     || order.payee_name.trim().is_empty()
@@ -58,7 +60,7 @@ impl Form {
                 }
                 let mut form = serde_json::to_value(&order).map_err(storage::invalid)?;
                 form["kind"] = json!(kind);
-                (order, None, storage::encode(&form)?)
+                (order, None, storage::encode_value(&form)?)
             }
             _ => return Err(invalid("unsupported payment kind")),
         };
@@ -84,7 +86,7 @@ impl Form {
 }
 
 pub(crate) fn validated_form(value: &Value) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
-    Ok(Form::parse(value.clone())?.order)
+    Ok(Form::parse(value)?.order)
 }
 
 pub(crate) async fn create(
@@ -93,7 +95,7 @@ pub(crate) async fn create(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let c: Create = serde_json::from_str(raw).map_err(storage::invalid)?;
-    let form = Form::parse(c.form)?;
+    let form = Form::parse(&c.form)?;
     let o = &form.order;
     let rows = db.rows(
         "SELECT bik_9 FROM bnk_account WHERE org_id=$1 AND id=$2 AND account_20=$3 AND currency_code=$4",
@@ -141,7 +143,7 @@ pub(crate) async fn create(
     if num != 1 {
         return Err(conflict());
     }
-    storage::encode(&json!({"aggregateId":o.order_id,"status":"DRAFT"}))
+    storage::encode_value(&json!({"aggregateId":o.order_id,"status":"DRAFT"}))
 }
 
 fn conflict() -> ProblemDetails {
@@ -162,17 +164,20 @@ async fn row(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     id: &PaymentId,
-) -> Result<std::collections::BTreeMap<String, String>, ProblemDetails> {
+) -> Result<storage::Row, ProblemDetails> {
     let sql = "SELECT o.order_jcs,o.state,o.external_draft_id,o.bank_signoff_url,o.payee_party_id,a.connection_id
         FROM bnk_payment_order_58n o JOIN bnk_account a ON a.org_id=o.org_id AND a.id=o.account_id
         WHERE o.org_id=$1 AND o.id=$2";
-    db.rows(sql, vec![ctx.org_id.as_str().into(), id.as_str().into()])
-        .await?
-        .pop()
-        .ok_or_else(|| {
-            ProblemDetails::from_code("aifina.bank.payment_order_missing", "unknown payment order")
-                .with_status(404)
-        })
+    storage::optional_row(
+        db,
+        sql,
+        vec![ctx.org_id.as_str().into(), id.as_str().into()],
+    )
+    .await?
+    .ok_or_else(|| {
+        ProblemDetails::from_code("aifina.bank.payment_order_missing", "unknown payment order")
+            .with_status(404)
+    })
 }
 
 pub(crate) async fn view(
@@ -184,7 +189,7 @@ pub(crate) async fn view(
     let target: Target = serde_json::from_str(filters).map_err(storage::invalid)?;
     let row = row(db, ctx, &target.order_id).await?;
     let form: Value = serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?;
-    storage::encode(
+    storage::encode_value(
         &json!({"form":form,"status":row["state"],"externalDraftId":row.get("external_draft_id"),"bankSignoffUrl":row.get("bank_signoff_url")}),
     )
 }
@@ -203,7 +208,7 @@ pub(crate) async fn enqueue(
         return Err(conflict());
     }
     let row = row(db, ctx, &target.order_id).await?;
-    let form = Form::parse(serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?)?;
+    let form = Form::parse(&serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?)?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;
     if form.order.order_id.as_str() != id {
         return Err(invalid("stored order ID mismatch"));
@@ -230,11 +235,11 @@ pub(crate) async fn enqueue(
         ],
     )
     .await?;
-    storage::encode(&json!({"aggregateId":id,"status":"QUEUED"}))
+    storage::encode_value(&json!({"aggregateId":id,"status":"QUEUED"}))
 }
 
 pub(crate) fn operation(raw: &str) -> Result<Operation, ProblemDetails> {
-    let form = Form::parse(serde_json::from_str(raw).map_err(storage::invalid)?)?;
+    let form = Form::parse(&serde_json::from_str(raw).map_err(storage::invalid)?)?;
     Ok(Operation::Draft {
         order: Box::new(form.order),
         form_jcs: form.jcs,

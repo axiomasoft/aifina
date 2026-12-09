@@ -156,6 +156,42 @@ async fn treasury_request_smoke_http_approval_calendar_and_visibility() -> Resul
     let tx = f.host.begin_immediate_write().await?;
     assert_eq!(tx.conn()?.query_row("SELECT count(*) FROM bnk_payment_order_58n WHERE id=?1 AND state='DRAFT' AND amount_minor=1250050",[id.as_str()],|r|r.get::<_,i64>(0))?,1);
     assert_eq!(tx.conn()?.query_row("SELECT count(*) FROM sys_audit_record WHERE object_id=?1 AND action='authz.sod.advisory_bypass'",[id.as_str()],|r|r.get::<_,i64>(0))?,1);
+    let scheme = PrefixedUlid::generate("sch")?;
+    tx.conn()?.execute(
+        "UPDATE core_organization SET self_party_id=?2 WHERE id=?1",
+        [f.org.as_str(), payee.as_str()],
+    )?;
+    tx.conn()?.execute("INSERT INTO party_identifier_scheme(id,created_at,scheme_key,validation) VALUES(?1,1,'ru.inn','')", [scheme.as_str()])?;
+    tx.conn()?.execute("INSERT INTO party_identifier(id,org_id,created_at,party_id,scheme_id,value,source,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,?5,'registry',1,1)",
+        [PrefixedUlid::generate("pid")?.as_str(),f.org.as_str(),payee.as_str(),scheme.as_str(),&form.order.payee_inn])?;
+    tx.commit()?;
+    scoped.active_role_id = "standalone_owner".into();
+    scoped.visible_direction_ids = "*".into();
+    let batch = |ids: &[PaymentId]| CommandEnvelope {
+        command_key: keys::BATCH.into(),
+        idempotency_key: PaymentId::generate().to_string(),
+        payload: json!({"operation":"batch_build_payment_orders","requestIds":ids}),
+    };
+    let run = async |cmd| {
+        keys::PREFLIGHT_DIR
+            .scope(
+                f._dir.path().join("preflight"),
+                f.local.dispatch(&scoped, cmd),
+            )
+            .await
+    };
+    let receipt = run(batch(std::slice::from_ref(&id))).await?;
+    assert_eq!(
+        receipt.data["orders"],
+        json!([{"orgId":f.org,"requestId":id,"amount":form.order.amount}])
+    );
+    let duplicate = run(batch(&[id.clone(), id]))
+        .await
+        .expect_err("repeated request");
+    assert_eq!(
+        duplicate.detail,
+        "Missing, duplicate or mismatched batch identity"
+    );
     Ok(())
 }
 

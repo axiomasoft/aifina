@@ -4,7 +4,11 @@ mod lifecycle;
 mod projection;
 use std::collections::BTreeMap;
 
-use crate::{payment_orders, statement::StatementStore, storage::encode};
+use crate::{
+    payment_orders,
+    statement::StatementStore,
+    storage::{Row, encode, optional_row},
+};
 use aifina_authz::{
     AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
 };
@@ -88,18 +92,19 @@ fn inaccessible() -> ProblemDetails {
     .with_status(403)
 }
 
-pub(crate) type Row = BTreeMap<String, String>;
 pub(crate) fn field<'a>(row: &'a Row, key: &str) -> Result<&'a str, ProblemDetails> {
     row.get(key)
         .map(String::as_str)
         .ok_or_else(|| invalid(format!("Missing treasury field {key}")))
 }
+pub(crate) fn parsed<T: std::str::FromStr>(row: &Row, key: &str) -> Result<T, ProblemDetails>
+where
+    T::Err: std::fmt::Display,
+{
+    field(row, key)?.parse().map_err(invalid)
+}
 fn money(row: &Row, key: &str) -> Result<Money, ProblemDetails> {
-    Money::new(
-        field(row, key)?.parse().map_err(invalid)?,
-        field(row, "currency_code")?.parse().map_err(invalid)?,
-    )
-    .map_err(invalid)
+    Money::new(parsed(row, key)?, parsed(row, "currency_code")?).map_err(invalid)
 }
 
 fn identity(ctx: &TenantCtx) -> Result<ActorId, ProblemDetails> {

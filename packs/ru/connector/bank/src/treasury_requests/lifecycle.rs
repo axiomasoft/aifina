@@ -1,5 +1,12 @@
 use super::*;
+use crate::storage::{ID_CHUNK, bind_ids};
 use aifina_treasury::bdds_guard::BddsBudgetGuard;
+use std::collections::BTreeSet;
+
+const REQUEST_FIELDS: &str = "p.id AS request_id,p.limit_id,p.payer_account_id,p.payee_id,
+    p.initiator_principal_id,p.payee_account,p.currency_code AS request_currency,p.earmarked_contract,
+    p.planned_day,CAST(p.statutory_priority_21 AS TEXT) AS priority,CAST(p.priority_bucket AS TEXT) AS bucket,
+    CAST(p.amount_minor AS TEXT) AS amount,p.state,p.settled_rows_jcs";
 
 pub(super) async fn load(
     db: &mut impl StatementStore,
@@ -8,48 +15,70 @@ pub(super) async fn load(
 ) -> Result<(PaymentRequestService, BddsBudgetGuard, Option<String>), ProblemDetails> {
     let id = request_id.as_str();
     let org = ctx.org_id.as_str();
-    let keys = || vec![org.into(), id.into()];
-    let line = db
-        .rows(
-            "SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id=$2",
-            keys(),
-        )
-        .await?
-        .pop()
-        .ok_or_else(inaccessible)?;
+    let line = optional_row(
+        db,
+        "SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id=$2",
+        vec![org.into(), id.into()],
+    )
+    .await?
+    .ok_or_else(inaccessible)?;
     let line_id = field(&line, "limit_id")?;
-    let balances = budget::locked(db, ctx, line_id).await?;
-    let budget = budget::guard(ctx, &balances)?;
-    let row=db.rows("SELECT p.*,i.form_jcs FROM (SELECT id,org_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,earmarked_contract,planned_day,CAST(statutory_priority_21 AS TEXT) AS priority,CAST(priority_bucket AS TEXT) AS bucket,CAST(amount_minor AS TEXT) AS amount,state,settled_rows_jcs FROM trs_payment_request WHERE org_id=$1 AND id=$2) p
-        LEFT JOIN trs_payment_instruction i ON i.org_id=p.org_id AND i.id=p.id",keys()).await?.pop().ok_or_else(inaccessible)?;
+    db.lock_budget(org, line_id).await?;
+    let mut args = budget::scope_args(ctx);
+    args.extend([id.into(), line_id.into()]);
+    let sql = request_projection(
+        "i.form_jcs",
+        "LEFT JOIN trs_payment_instruction i ON i.org_id=p.org_id AND i.id=p.id
+        WHERE p.org_id=$1 AND p.id=$4 AND p.limit_id=$5",
+    );
+    let mut row = optional_row(db, &sql, args)
+        .await?
+        .ok_or_else(inaccessible)?;
+    let budget = budget::guard(ctx, &row)?;
+    Ok((
+        restore(ctx, request_id, &row)?,
+        budget,
+        row.remove("form_jcs"),
+    ))
+}
+
+fn request_projection(fields: &str, tail: &str) -> String {
+    format!(
+        "{}, balances AS ({}) SELECT b.*, {REQUEST_FIELDS}, {fields}
+        FROM trs_payment_request p JOIN balances b ON b.org_id=p.org_id AND b.id=p.limit_id {tail}",
+        budget::VISIBLE,
+        budget::BALANCES
+    )
+}
+
+fn restore(
+    ctx: &TenantCtx,
+    request_id: &PaymentId,
+    row: &Row,
+) -> Result<PaymentRequestService, ProblemDetails> {
     let d = PaymentRequestDraft {
         org_id: ctx.org_id.clone(),
         id: request_id.clone(),
-        limit_id: line_id.parse().map_err(invalid)?,
-        initiator: field(&row, "initiator_principal_id")?
-            .parse()
-            .map_err(invalid)?,
-        payer_account_id: field(&row, "payer_account_id")?.parse().map_err(invalid)?,
-        payee_id: field(&row, "payee_id")?.parse().map_err(invalid)?,
-        payee_account: field(&row, "payee_account")?.into(),
+        limit_id: parsed(row, "limit_id")?,
+        initiator: parsed(row, "initiator_principal_id")?,
+        payer_account_id: parsed(row, "payer_account_id")?,
+        payee_id: parsed(row, "payee_id")?,
+        payee_account: field(row, "payee_account")?.into(),
         earmarked_contract: row
             .get("earmarked_contract")
             .map(|s| s.parse())
             .transpose()
             .map_err(invalid)?,
-        planned_day: field(&row, "planned_day")?.parse().map_err(invalid)?,
-        statutory_priority_21: field(&row, "priority")?.parse().map_err(invalid)?,
-        priority_bucket: field(&row, "bucket")?.parse().map_err(invalid)?,
-        amount: money(&row, "amount")?,
+        planned_day: parsed(row, "planned_day")?,
+        statutory_priority_21: parsed(row, "priority")?,
+        priority_bucket: parsed(row, "bucket")?,
+        amount: Money::new(parsed(row, "amount")?, parsed(row, "request_currency")?)
+            .map_err(invalid)?,
     };
 
-    let state = serde_json::from_value(json!(field(&row, "state")?)).map_err(invalid)?;
-    let settled = serde_json::from_str(field(&row, "settled_rows_jcs")?).map_err(invalid)?;
-    Ok((
-        PaymentRequestService::restore(d, state, settled)?,
-        budget,
-        row.get("form_jcs").cloned(),
-    ))
+    let state = serde_json::from_value(json!(field(row, "state")?)).map_err(invalid)?;
+    let settled = serde_json::from_str(field(row, "settled_rows_jcs")?).map_err(invalid)?;
+    PaymentRequestService::restore(d, state, settled)
 }
 
 pub(super) async fn apply(
@@ -84,14 +113,13 @@ pub(super) async fn apply(
         .await?
         .pop()
         .ok_or_else(inaccessible)?;
-        let order = db
-            .rows(
-                "SELECT order_jcs FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2",
-                vec![org.into(), id.as_str().into()],
-            )
-            .await?
-            .pop()
-            .ok_or_else(inaccessible)?;
+        let order = optional_row(
+            db,
+            "SELECT order_jcs FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2",
+            vec![org.into(), id.as_str().into()],
+        )
+        .await?
+        .ok_or_else(inaccessible)?;
         let order = payment_orders::validated_form(
             &serde_json::from_str(field(&order, "order_jcs")?).map_err(invalid)?,
         )?;
@@ -151,25 +179,27 @@ pub(super) async fn batch(
         .first()
         .ok_or_else(|| invalid("Empty batch"))?;
     let org = ctx.org_id.as_str();
-    let mut limits = std::collections::BTreeSet::new();
-    for id in &batch.request_ids {
-        let row = db
-            .rows(
-                "SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id=$2",
-                vec![org.into(), id.as_str().into()],
-            )
-            .await?
-            .pop()
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.auth.tax_hygiene_cross_inn_ban",
-                    "All orders must belong to the same payer",
-                )
-            })?;
-        limits.insert(field(&row, "limit_id")?.to_owned());
+    let mut limits = BTreeSet::new();
+    for chunk in batch.request_ids.chunks(ID_CHUNK) {
+        let mut args = vec![org.into()];
+        let distinct: BTreeSet<_> = chunk.iter().map(|id| id.as_str()).collect();
+        let count = distinct.len();
+        let ids = bind_ids(&mut args, distinct.into_iter());
+        let sql =
+            format!("SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id IN ({ids})");
+        let rows = db.rows(&sql, args).await?;
+        if rows.len() != count {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.tax_hygiene_cross_inn_ban",
+                "All orders must belong to the same payer",
+            ));
+        }
+        for r in rows {
+            limits.insert(field(&r, "limit_id")?.to_owned());
+        }
     }
-    for limit in limits {
-        db.lock_budget(org, &limit).await?;
+    for limit in &limits {
+        db.lock_budget(org, limit).await?;
     }
     let inn=db.rows("SELECT i.value FROM core_organization o JOIN party_identifier i ON i.org_id=o.id AND i.party_id=o.self_party_id
         JOIN party_identifier_scheme s ON s.id=i.scheme_id WHERE o.id=$1 AND s.scheme_key='ru.inn' AND i.superseded_at IS NULL AND i.valid_from<=$2 AND (i.valid_to IS NULL OR i.valid_to>$2)",
@@ -177,32 +207,53 @@ pub(super) async fn batch(
     let [payer] = inn.as_slice() else {
         return Err(invalid("Expected one current payer identifier"));
     };
-    let mut requests = Vec::new();
-
-    for id in &batch.request_ids {
-        let (req, _, _) = load(db, ctx, id).await?;
-        let row=db.rows("SELECT order_jcs FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2 AND state='DRAFT'",vec![org.into(),id.as_str().into()]).await?.pop().ok_or_else(inaccessible)?;
-        let form = serde_json::from_str(field(&row, "order_jcs")?).map_err(invalid)?;
-        let held = preflight(ctx, req.draft(), &form, now)?;
-        if req.paid().minor != 0 {
-            return Err(invalid("Original draft exceeds remaining commitment"));
-        }
-        let payroll = AUTHORIZATION
-            .try_with(|a| a.payroll_preparers.get(id.as_str()).cloned())
-            .ok()
-            .flatten();
-        let payroll = match payroll {
-            Some(person) => Some(person),
-            None => {
-                let prior = db.rows("SELECT coalesce(initiator_user_id,actor_id) AS person FROM sys_audit_record WHERE org_id=$1 AND object_id=$2 AND action IN ('payroll.run.calculate','payroll.run.post') AND coalesce(initiator_user_id,actor_id)=$3 LIMIT 1",
-                    vec![org.into(), id.as_str().into(),identity(ctx)?.as_str().into()]).await?;
-                prior
-                    .first()
-                    .map(|row| field(row, "person")?.parse().map_err(invalid))
-                    .transpose()?
+    let mut requests = Vec::with_capacity(batch.request_ids.len());
+    let principal = identity(ctx);
+    for chunk in batch.request_ids.chunks(ID_CHUNK) {
+        let mut args = budget::scope_args(ctx);
+        args.push(principal.as_ref().map_or("", |id| id.as_str()).into());
+        let ids = bind_ids(&mut args, chunk.iter().map(|id| id.as_str()));
+        let sql = request_projection("o.order_jcs,a.person",
+            &format!("LEFT JOIN bnk_payment_order_58n o ON o.org_id=p.org_id AND o.id=p.id AND o.state='DRAFT'
+            LEFT JOIN (SELECT DISTINCT object_id,coalesce(initiator_user_id,actor_id) AS person
+                FROM sys_audit_record WHERE org_id=$1 AND object_id IN ({ids})
+                AND action IN ('payroll.run.calculate','payroll.run.post') AND coalesce(initiator_user_id,actor_id)=$4
+            ) a ON a.object_id=p.id
+            WHERE p.org_id=$1 AND p.id IN ({ids})"));
+        let rows = db.rows(&sql, args).await?;
+        let by_id: BTreeMap<_, _> = rows
+            .iter()
+            .map(|r| Ok((field(r, "request_id")?, r)))
+            .collect::<Result<_, ProblemDetails>>()?;
+        for id in chunk {
+            let row = *by_id.get(id.as_str()).ok_or_else(inaccessible)?;
+            if !limits.contains(field(row, "limit_id")?) {
+                return Err(inaccessible());
             }
-        };
-        requests.push((req, held, payroll));
+            budget::guard(ctx, row)?;
+            let req = restore(ctx, id, row)?;
+            let form = serde_json::from_str(row.get("order_jcs").ok_or_else(inaccessible)?)
+                .map_err(invalid)?;
+            let held = preflight(ctx, req.draft(), &form, now)?;
+            if req.paid().minor != 0 {
+                return Err(invalid("Original draft exceeds remaining commitment"));
+            }
+            let payroll = AUTHORIZATION
+                .try_with(|a| a.payroll_preparers.get(id.as_str()).cloned())
+                .ok()
+                .flatten();
+            let payroll = match payroll {
+                Some(person) => Some(person),
+                None => {
+                    principal.as_ref().map_err(Clone::clone)?;
+                    row.get("person")
+                        .map(|s| s.parse())
+                        .transpose()
+                        .map_err(invalid)?
+                }
+            };
+            requests.push((req, held, payroll));
+        }
     }
     let inn = field(payer, "value")?;
     let candidates = requests
@@ -214,7 +265,7 @@ pub(super) async fn batch(
             payroll_preparer: payroll.as_ref(),
         })
         .collect::<Vec<_>>();
-    let principal = identity(ctx)?;
+    let principal = principal?;
     let mut sod = SodExecutionContext::new(
         ctx.org_id.clone(),
         principal.to_string(),

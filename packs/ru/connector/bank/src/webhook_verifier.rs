@@ -5,9 +5,10 @@ use aifina_core::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Authenticated event identity. The signature binds provider, tenant and connection together.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Notice {
     /// Source bank code.
@@ -19,7 +20,7 @@ pub struct Notice {
     /// Provider's immutable notification ID.
     pub event_id: String,
 }
-tokio::task_local! { static VERIFIED: String; }
+tokio::task_local! { static VERIFIED: Verified; }
 /// Invalid ingress signature or subscription.
 pub fn denied() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -29,15 +30,18 @@ pub fn denied() -> ProblemDetails {
     .with_status(401)
 }
 /// A signature checked before idempotency replay and scoped through the write transaction.
-pub struct Verified(String);
+pub struct Verified {
+    notice: Notice,
+    key: String,
+}
 impl Verified {
     /// Authorize only the canonical event that was verified.
     pub async fn run<T>(self, action: impl Future<Output = T>) -> T {
-        VERIFIED.scope(self.0, action).await
+        VERIFIED.scope(self, action).await
     }
     /// Idempotency key derived from the signed event.
     pub fn idempotency_key(&self) -> &str {
-        &self.0
+        &self.key
     }
 }
 impl Notice {
@@ -53,7 +57,10 @@ impl Notice {
         {
             return Err(denied());
         }
-        Ok(Verified(self.key()?))
+        Ok(Verified {
+            notice: self.clone(),
+            key: format!("{:x}", Sha256::digest(&body)),
+        })
     }
     /// Stable delivery key independent of the transport's retry count.
     pub fn key(&self) -> Result<String, ProblemDetails> {
@@ -61,8 +68,9 @@ impl Notice {
     }
     pub(crate) fn check(&self, ctx: &TenantCtx, idem: &str) -> Result<(), ProblemDetails> {
         if self.org_id != ctx.org_id
-            || self.key()? != idem
-            || !VERIFIED.try_with(|v| v == idem).unwrap_or(false)
+            || !VERIFIED
+                .try_with(|v| v.key == idem && &v.notice == self)
+                .unwrap_or(false)
         {
             return Err(denied());
         }

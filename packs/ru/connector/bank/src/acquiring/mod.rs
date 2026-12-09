@@ -4,7 +4,7 @@ mod journal;
 mod settlement;
 use crate::{
     statement::StatementStore,
-    storage::{encode, invalid, scope},
+    storage::{encode_value, invalid, optional_row, scope},
 };
 use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
@@ -100,7 +100,7 @@ pub(crate) async fn reconcile(
         return Err(invalid("expected a positive ruble credit"));
     }
     let date = credit.entry.booking_date;
-    let existing=db.rows("SELECT id,status,journal_entry_id,registry_hash FROM bnk_acquiring_batch WHERE org_id=$1 AND account_id=$2 AND settlement_tx_id=$3",vec![org.into(),account.into(),tx.into()]).await?.pop();
+    let existing=optional_row(db,"SELECT id,status,journal_entry_id,registry_hash FROM bnk_acquiring_batch WHERE org_id=$1 AND account_id=$2 AND settlement_tx_id=$3",vec![org.into(),account.into(),tx.into()]).await?;
     let batch: PaymentId = match &existing {
         Some(b) => b["id"].parse().map_err(invalid)?,
         None => PaymentId::generate(),
@@ -179,9 +179,21 @@ pub(crate) async fn reconcile(
             return result(db, ctx, &batch).await;
         }
         SettlementMatch::SubsetSumProvisional(ids) => {
-            for id in ids {
-                db.execute("UPDATE bnk_acquiring_receipt SET batch_id=$1 WHERE org_id=$2 AND account_id=$3 AND shift_id=$4 AND closed_on BETWEEN $5 AND $6 AND currency_code=$7 AND batch_id IS NULL",vec![batch.as_str().into(),org.into(),account.into(),id.as_str().into(),date.checked_add_days(-4).map_err(invalid)?.to_string().into(),date.to_string().into(),original.currency.as_str().into()]).await?;
-            }
+            // The solver returns at most 24 shifts.
+            let mut args = vec![
+                batch.as_str().into(),
+                org.into(),
+                account.into(),
+                date.checked_add_days(-4)
+                    .map_err(invalid)?
+                    .to_string()
+                    .into(),
+                date.to_string().into(),
+                original.currency.as_str().into(),
+            ];
+            let shifts = crate::storage::bind_ids(&mut args, ids.iter().map(|id| id.as_str()));
+            db.execute(&format!("UPDATE bnk_acquiring_receipt SET batch_id=$1 WHERE org_id=$2 AND account_id=$3
+                AND closed_on BETWEEN $4 AND $5 AND currency_code=$6 AND batch_id IS NULL AND shift_id IN ({shifts})"), args).await?;
             "SUBSET_SUM_PROVISIONAL"
         }
         SettlementMatch::Reconciled { links, .. } => {
@@ -190,9 +202,15 @@ pub(crate) async fn reconcile(
             (gross, fee, vat, legs) = (totals.gross, totals.fee, totals.vat, totals.legs);
             settlement::adjustment_legs(&mut legs, a, original.currency)?;
             db.execute("UPDATE bnk_acquiring_receipt SET batch_id=NULL WHERE org_id=$1 AND account_id=$2 AND batch_id=$3",vec![org.into(),account.into(),batch.as_str().into()]).await?;
-            for link in links {
-                let n=db.execute("UPDATE bnk_acquiring_receipt SET batch_id=$1 WHERE org_id=$2 AND account_id=$3 AND id=$4 AND batch_id IS NULL",vec![batch.as_str().into(),org.into(),account.into(),link.receipt_id.as_str().into()]).await?;
-                if n != 1 {
+            for chunk in links.chunks(crate::storage::ID_CHUNK) {
+                let mut args = vec![batch.as_str().into(), org.into(), account.into()];
+                let ids = crate::storage::bind_ids(
+                    &mut args,
+                    chunk.iter().map(|link| link.receipt_id.as_str()),
+                );
+                let n = db.execute(&format!("UPDATE bnk_acquiring_receipt SET batch_id=$1 WHERE org_id=$2 AND account_id=$3
+                    AND batch_id IS NULL AND id IN ({ids})"), args).await?;
+                if n != chunk.len() as u64 {
                     return Err(invalid("receipt already claimed"));
                 }
             }
@@ -266,10 +284,10 @@ async fn result(
     ctx: &TenantCtx,
     batch: &PaymentId,
 ) -> Result<String, ProblemDetails> {
-    let r=db.rows("SELECT status,settlement_tx_id,journal_entry_id,currency_code,CAST(net_minor AS TEXT) AS net,CAST(fee_gross_minor AS TEXT) AS fee,CAST(fee_vat_minor AS TEXT) AS vat FROM bnk_acquiring_batch WHERE org_id=$1 AND id=$2",vec![ctx.org_id.as_str().into(),batch.as_str().into()]).await?.pop().ok_or_else(||ProblemDetails::from_code("aifina.resource.not_found","unknown batch").with_status(404))?;
+    let r=optional_row(db,"SELECT status,settlement_tx_id,journal_entry_id,currency_code,CAST(net_minor AS TEXT) AS net,CAST(fee_gross_minor AS TEXT) AS fee,CAST(fee_vat_minor AS TEXT) AS vat FROM bnk_acquiring_batch WHERE org_id=$1 AND id=$2",vec![ctx.org_id.as_str().into(),batch.as_str().into()]).await?.ok_or_else(||ProblemDetails::from_code("aifina.resource.not_found","unknown batch").with_status(404))?;
     let currency = r["currency_code"].parse().map_err(invalid)?;
     let money = |k: &str| Money::new(r[k].parse().map_err(invalid)?, currency).map_err(invalid);
-    encode(
+    encode_value(
         &serde_json::json!({"aggregateId":batch,"status":r["status"],"settlementTxId":r["settlement_tx_id"],"journalEntryId":r.get("journal_entry_id"),"payout":money("net")?,"fee":money("fee")?,"feeVat":money("vat")?}),
     )
 }

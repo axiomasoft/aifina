@@ -4,8 +4,8 @@ mod terms;
 
 use crate::{
     statement::StatementStore,
-    storage::{encode, full_scope, scope},
-    treasury_requests::{Row, field, invalid},
+    storage::{Row, encode, encode_value, full_scope, optional_row, scope},
+    treasury_requests::{field, invalid, parsed},
 };
 use aifina_core::{Money, PaymentId, ProblemDetails, TenantCtx, WireMoney};
 use aifina_ports::QueryRequest;
@@ -23,9 +23,6 @@ fn validate(raw: &str) -> Result<CashGapForecastQuery, ProblemDetails> {
     QueryRequest::try_from(&query)?;
     Ok(query)
 }
-fn number(row: &Row, key: &str) -> Result<i64, ProblemDetails> {
-    field(row, key)?.parse().map_err(invalid)
-}
 fn authorized(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     full_scope(ctx)?;
     if !ctx.read_sensitive {
@@ -36,6 +33,9 @@ fn authorized(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
         .with_status(403));
     }
     Ok(())
+}
+fn number(row: &Row, key: &str) -> Result<i64, ProblemDetails> {
+    parsed(row, key)
 }
 
 pub(crate) async fn generate(
@@ -66,7 +66,7 @@ pub(crate) async fn generate(
     if saved != 1 {
         return Err(invalid("Forecast snapshot not stored"));
     }
-    encode(&json!({"aggregateId":id}))
+    encode_value(&json!({"aggregateId":id}))
 }
 
 pub(crate) async fn read(
@@ -77,7 +77,7 @@ pub(crate) async fn read(
     authorized(ctx)?;
     scope(db, ctx).await?;
     let q = validate(raw)?;
-    let row = db.rows(
+    let row = optional_row(db,
         "SELECT id, CAST(free_cash_b0_minor AS TEXT) AS opening, CAST(ens_upcoming_reserve_minor AS TEXT) AS reserve,
          CAST(min_balance_p10_minor AS TEXT) AS low,CAST(min_balance_p50_minor AS TEXT) AS median,
          CAST(min_balance_p90_minor AS TEXT) AS high,first_gap_p10_day,first_gap_p50_day,first_gap_p90_day,
@@ -85,14 +85,14 @@ pub(crate) async fn read(
          FROM trs_cash_forecast_snap WHERE org_id=$1 AND currency_code=$2 AND as_of_day=$3 AND horizon_days=$4
          ORDER BY id DESC LIMIT 1",
         vec![ctx.org_id.as_str().into(),q.currency.as_str().into(),q.as_of_day.to_string().into(),i64::from(q.horizon_days).into()]
-    ).await?.pop().ok_or_else(|| ProblemDetails::from_code("aifina.treasury.forecast_missing","No forecast for these filters").with_status(404))?;
+    ).await?.ok_or_else(|| ProblemDetails::from_code("aifina.treasury.forecast_missing","No forecast for these filters").with_status(404))?;
     let money =
         |key| -> Result<_, ProblemDetails> { Ok(WireMoney::new(number(&row, key)?, q.currency)) };
     let json = |key| {
         serde_json::from_str::<Value>(field(&row, key)?)
             .map_err(aifina_tax::adapters::storage::failure)
     };
-    encode(&json!({
+    encode_value(&json!({
         "id":field(&row,"id")?, "asOfDay":q.as_of_day, "horizonDays":q.horizon_days,"currency":q.currency,
         "freeCashB0":money("opening")?, "ensUpcomingReserve":money("reserve")?,
         "minBalance":{"p10":money("low")?,"p50":money("median")?,"p90":money("high")?},

@@ -1,5 +1,7 @@
 //! SQL shared by PostgreSQL TenantTx and SQLite LocalImmediateTx.
-use aifina_core::{PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{
+    PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, canonicalize_jcs_value,
+};
 use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
@@ -78,6 +80,34 @@ pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
 pub(crate) fn encode(v: &impl Serialize) -> Result<String, ProblemDetails> {
     canonicalize_jcs_string(v).map_err(invalid)
 }
+pub(crate) fn encode_value(value: &serde_json::Value) -> Result<String, ProblemDetails> {
+    canonicalize_jcs_value(value).map_err(invalid)
+}
+
+// Bound the statement size on both stores. Only positional markers enter the SQL.
+pub(crate) const ID_CHUNK: usize = 256;
+pub(crate) type Row = std::collections::BTreeMap<String, String>;
+/// Fetch an optional projection selected by a unique key or an explicit SQL limit.
+pub(crate) async fn optional_row(
+    db: &mut impl TaxStorePort,
+    sql: &str,
+    args: Vec<Param>,
+) -> Result<Option<Row>, ProblemDetails> {
+    Ok(db.rows(sql, args).await?.pop())
+}
+pub(crate) fn bind_ids<'a>(args: &mut Vec<Param>, ids: impl Iterator<Item = &'a str>) -> String {
+    use std::fmt::Write;
+    let mut markers = String::new();
+    for id in ids {
+        if !markers.is_empty() {
+            markers.push(',');
+        }
+        args.push(id.into());
+        // fmt::Write for String always succeeds.
+        let _ = write!(markers, "${}", args.len());
+    }
+    markers
+}
 /// Organization-wide operations require full direction visibility.
 pub fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     if ctx.visible_direction_ids != "*" {
@@ -124,7 +154,7 @@ pub async fn enqueue(
     if crate::treasury_requests::command_ability(key).is_some() {
         return crate::treasury_requests::command(db, ctx, key, raw, now).await;
     }
-    let (kind, sql, args, body) = match key {
+    let (kind, source, mut args, body) = match key {
         crate::forecast::GENERATE => return crate::forecast::generate(db, ctx, raw).await,
         crate::acquiring::RECONCILE => return crate::acquiring::reconcile(db, ctx, raw, now).await,
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
@@ -192,15 +222,16 @@ pub async fn enqueue(
         }
         _ => return Err(invalid(key)),
     };
-    let rows = db.rows(sql, args).await?;
-    let connection = rows
-        .first()
-        .and_then(|r| r.get("connection_id"))
-        .ok_or_else(|| invalid("account"))?;
     let id = PaymentId::generate();
-    db.execute("INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state) VALUES ($1,$2,$3,$4,$5,$6,'QUEUED')",
-        vec![org.into(),id.as_str().into(),connection.as_str().into(),idem.into(),kind.into(),body.into()]).await?;
-    encode(&serde_json::json!({"aggregateId":id,"status":"QUEUED"}))
+    args.extend([id.as_str().into(), idem.into(), kind.into(), body.into()]);
+    let insert = format!(
+        "INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state)
+        SELECT $1,$4,connection_id,$5,$6,$7,'QUEUED' FROM ({source}) AS authorized LIMIT 1"
+    );
+    if db.execute(&insert, args).await? == 0 {
+        return Err(invalid("account"));
+    }
+    encode_value(&serde_json::json!({"aggregateId":id,"status":"QUEUED"}))
 }
 /// Atomically reserve a provider slot and the job or credential generation.
 async fn claim(
