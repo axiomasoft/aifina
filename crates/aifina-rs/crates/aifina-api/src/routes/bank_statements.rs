@@ -63,7 +63,7 @@ fn bind_path(
     Ok(())
 }
 
-#[utoipa::path(post,path="/api/v1/bank/connections/{conn_id}/sync",tag="bank",request_body(content=Object,description="account20 and inclusive period {start,end}"),params(("conn_id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=202,description="Statement pull queued")))]
+#[utoipa::path(post,path="/api/v1/bank/connections/{conn_id}/sync", operation_id="bank_connection_sync",tag="bank",request_body(content=Object,description="account20 and inclusive period {start,end}"),params(("conn_id"=String,Path),("Idempotency-Key"=String,Header)),responses((status=202,description="Statement pull queued")))]
 pub(crate) async fn sync(
     State(state): State<Arc<ApiState>>,
     Extension(mut ctx): Extension<PipelineRequestContext>,

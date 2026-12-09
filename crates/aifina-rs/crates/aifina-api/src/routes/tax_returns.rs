@@ -67,7 +67,7 @@ pub(crate) async fn generate(
     )
     .await
 }
-#[utoipa::path(post,path="/api/v1/tax/returns/{returnId}/submit",tag="tax",params(("returnId"=String,Path)),request_body=Object,responses((status=201,description="Signed submission queued"),(status=403,description="Interactive approval required")))]
+#[utoipa::path(post,path="/api/v1/tax/returns/{returnId}/submit", operation_id="tax_return_submit",tag="tax",params(("returnId"=String,Path)),request_body=Object,responses((status=201,description="Signed submission queued"),(status=403,description="Interactive approval required")))]
 pub(crate) async fn submit(
     State(s): State<Arc<ApiState>>,
     Extension(mut c): Extension<PipelineRequestContext>,

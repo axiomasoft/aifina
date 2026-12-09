@@ -23,7 +23,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(ORDERS, post(create))
         .route(ORDER, get(get_order))
 }
-#[utoipa::path(post,path="/api/v1/bank/payment-orders",tag="bank",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="accountId, payeePartyId and form with 58n requisites"),responses((status=201,description="Local draft saved")))]
+#[utoipa::path(post,path="/api/v1/bank/payment-orders", operation_id="bank_payment_order_create",tag="bank",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="accountId, payeePartyId and form with 58n requisites"),responses((status=201,description="Local draft saved")))]
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

@@ -111,7 +111,7 @@ pub(crate) fn admit(
     }
     Ok(())
 }
-#[utoipa::path(post,path="/api/v1/docs/primary",tag="primary-docs",request_body(content=Object,description="directionId, document and optional immutable renderData"),params(("Idempotency-Key"=String,Header)),responses((status=201,description="Draft and primary graph saved")))]
+#[utoipa::path(post,path="/api/v1/docs/primary", operation_id="primary_doc_create",tag="primary-docs",request_body(content=Object,description="directionId, document and optional immutable renderData"),params(("Idempotency-Key"=String,Header)),responses((status=201,description="Draft and primary graph saved")))]
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

@@ -40,7 +40,7 @@ pub(crate) async fn prepare(
 ) -> Response {
     run(s, c, ukep::PREPARE).await
 }
-#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
+#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature", operation_id="edo_envelope_submit_signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
 pub(crate) async fn submit(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

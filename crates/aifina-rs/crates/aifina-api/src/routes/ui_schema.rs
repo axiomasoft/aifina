@@ -46,7 +46,7 @@ pub(crate) struct Page {
     #[serde(default)]
     after: String,
 }
-#[utoipa::path(get,path="/api/v1/ui/screens/{screen_key}",tag="studio",params(("screen_key"=String,Path),("after"=Option<String>,Query)),responses((status=200,description="Compiled AXF screen and visible drafts")))]
+#[utoipa::path(get,path="/api/v1/ui/screens/{screen_key}", operation_id="ui_screen_get",tag="studio",params(("screen_key"=String,Path),("after"=Option<String>,Query)),responses((status=200,description="Compiled AXF screen and visible drafts")))]
 pub(crate) async fn screen(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

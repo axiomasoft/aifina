@@ -131,7 +131,7 @@ pub(crate) fn strip_bearer_scheme(header_value: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case("Bearer").then_some(rest)
 }
 
-fn is_public_route(path: &str) -> bool {
+pub(crate) fn is_public_route(path: &str) -> bool {
     path == "/healthz"
         || path == "/readyz"
         || path == "/ws/v1/intents"
