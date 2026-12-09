@@ -297,7 +297,13 @@ async fn dispatch(
                 (aifina_store_sqlite::adapters::hitl::TOOL, Some(tool)) => {
                     Some(hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await)
                 }
-                (tool_execution::PREVIEW | tool_execution::EXPORT, _) => Some(
+                (
+                    tool_execution::CHECKS
+                    | tool_execution::PREVIEW
+                    | tool_execution::WHATIF
+                    | tool_execution::EXPORT,
+                    _,
+                ) => Some(
                     tool_execution::report(state, ctx, tool_name, &args, &id, key, now_secs).await,
                 ),
                 _ => None,

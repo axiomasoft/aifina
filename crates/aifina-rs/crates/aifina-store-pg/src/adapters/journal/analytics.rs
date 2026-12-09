@@ -40,6 +40,12 @@ async fn read(
     plan: &LedgerRead,
 ) -> Result<QueryPage, ProblemDetails> {
     let p = match plan {
+        LedgerRead::Findings(q) => {
+            return Ok(QueryPage {
+                data: crate::adapters::month_close::query(tx.conn(), ctx, q.clone()).await?,
+                next_cursor: None,
+            });
+        }
         LedgerRead::Report(report) => {
             return crate::adapters::reports::query(tx, ctx, report).await;
         }

@@ -16,7 +16,12 @@ impl LocalCoreEngine {
         }
         if matches!(
             key,
-            "studio.owner_cockpit" | "studio.chief_workbench" | "studio.palette" | "studio.journal"
+            "analytics.month_close_copilot"
+                | "analytics.cfo_whatif"
+                | "studio.owner_cockpit"
+                | "studio.chief_workbench"
+                | "studio.palette"
+                | "studio.journal"
         ) {
             let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
             let today = jiff::Timestamp::now()

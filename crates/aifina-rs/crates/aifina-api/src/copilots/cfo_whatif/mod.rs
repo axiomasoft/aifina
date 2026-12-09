@@ -1,8 +1,8 @@
 //! Pure scenario projections and verified narrative assembly.
 
-pub mod ephemeral_ledger_overlay;
-pub mod verified_narrative_assembler;
-pub mod whatif_shocks_and_tax_matrix;
+pub use aifina_analytics::cfo_whatif::ephemeral_ledger_overlay;
+pub use aifina_analytics::cfo_whatif::verified_narrative_assembler;
+pub use aifina_analytics::cfo_whatif::whatif_shocks_and_tax_matrix;
 
 #[cfg(test)]
 mod tests {

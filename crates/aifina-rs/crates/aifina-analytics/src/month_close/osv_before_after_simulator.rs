@@ -1,6 +1,6 @@
 //! Trial balance for one organization, period and currency. Debit balances are positive.
 
-use crate::copilots::cfo_whatif::ephemeral_ledger_overlay::EphemeralLedgerOverlay;
+use crate::cfo_whatif::ephemeral_ledger_overlay::EphemeralLedgerOverlay;
 use aifina_core::{CurrencyCode, MoneyError, WireMoney};
 use std::collections::BTreeMap;
 

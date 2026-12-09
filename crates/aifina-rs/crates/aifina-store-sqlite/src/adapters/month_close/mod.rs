@@ -1,6 +1,7 @@
 //! SQLite 3.54+ STRICT transaction-bound month-close repository, migration, and query dispatch.
 
 mod assets_repo;
+pub mod copilot;
 mod ledger_facts;
 mod period_bridge;
 mod policy_loader;

@@ -39,6 +39,8 @@ mod asset_smoke;
 #[cfg(test)]
 mod bfo_smoke;
 #[cfg(test)]
+mod copilot_smoke;
+#[cfg(test)]
 mod lease_smoke;
 #[cfg(test)]
 mod payment_order_smoke;
