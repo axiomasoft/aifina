@@ -18,8 +18,9 @@ use aifina_config_payroll::ports::{
 };
 use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, JournalEntryId, Money, OrgId,
-    PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
+    OrgTimeZone, PrefixedUlid, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
+use aifina_ports::ports::payroll::org_time_zone_or_default;
 use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use serde_json::Value;
 
@@ -34,6 +35,8 @@ pub(super) struct MemRepo {
     pub(super) imports: BTreeMap<String, String>,
     pub(super) npd_receipts: BTreeMap<PrefixedUlid, VerifiedNpdReceiptRecord>,
     pub(super) nw: Vec<BusinessDate>,
+    /// Organisation zone; `None` answers the `Europe/Moscow` default like the stores.
+    pub(super) tz: Option<OrgTimeZone>,
 }
 
 impl PayrollRepo for MemRepo {
@@ -70,6 +73,10 @@ impl PayrollRepo for MemRepo {
                 PayrollRepoAnswer::Dates(self.nw.clone())
             }
             PayrollRepoQuery::LoadEngineMode => PayrollRepoAnswer::EngineMode("M1_LITE".into()),
+            PayrollRepoQuery::LoadOrgTimeZone => PayrollRepoAnswer::TimeZone(match &self.tz {
+                Some(tz) => tz.clone(),
+                None => org_time_zone_or_default(None)?,
+            }),
             PayrollRepoQuery::HasReflectionConflict {
                 person_id,
                 month,

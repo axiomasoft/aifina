@@ -24,11 +24,71 @@ use aifina_config_payroll::domain::{
     tenant_blind_index,
 };
 use aifina_config_payroll::ports::{HrEmploymentRecord, HrPersonRecord};
-use aifina_core::{CurrencyCode, PrefixedUlid, RoundingMode};
+use aifina_core::{CurrencyCode, OrgTimeZone, PrefixedUlid, RoundingMode};
 use aifina_org::pii_vault::BlindIndexFieldKind;
 use futures_util::FutureExt;
 use mock_repo::{MemRepo, MockEgress, bd, rub, test_ctx};
 use serde_json::{from_value, json};
+
+fn msk() -> OrgTimeZone {
+    OrgTimeZone::parse("Europe/Moscow").unwrap_or_else(|_| unreachable!())
+}
+
+#[test]
+fn efs1_deadline_ends_at_local_midnight_in_each_russian_zone() -> Result<(), String> {
+    // Friday 2026-03-06 hire: next working day is Monday 2026-03-09, 23:59:59 local time.
+    let expected = [
+        ("Europe/Kaliningrad", 1_773_093_599_000),
+        ("Europe/Moscow", 1_773_089_999_000),
+        ("Asia/Yekaterinburg", 1_773_082_799_000),
+        ("Asia/Vladivostok", 1_773_064_799_000),
+        ("Asia/Kamchatka", 1_773_057_599_000),
+    ];
+    for (zone, ms) in expected {
+        let tz = OrgTimeZone::parse(zone).map_err(|e| e.to_string())?;
+        let got =
+            compute_efs1_deadline_ms("HIRE", bd("2026-03-06"), &[], &tz).map_err(|e| e.detail)?;
+        assert_eq!(got, ms, "{zone}");
+    }
+    assert!(OrgTimeZone::parse("Mars/Olympus").is_err());
+    Ok(())
+}
+
+#[test]
+fn hire_uses_the_organisation_time_zone_and_defaults_to_moscow() -> Result<(), String> {
+    let ctx = test_ctx();
+    let keys = HrVaultKeys::derive_from_host_secret(&[0x5A; 32]);
+    let dir = PrefixedUlid::generate("dir").map_err(|e| e.to_string())?;
+    let cmd = || -> HireEmploymentCommand {
+        from_value(json!({
+            "signedEventId": "o1", "snilsRaw": "112-233-445 95", "innRaw": "500100732259",
+            "fullNamePii": "Ivanov Ivan", "directionId": dir, "employmentKind": "PRIMARY_TD",
+            "fteFractionBps": 10_000, "hiredOn": "2026-03-06"
+        }))
+        .unwrap_or_else(|_| unreachable!())
+    };
+    let deadline = |tz: Option<&str>| -> Result<i64, String> {
+        let mut repo = MemRepo {
+            tz: tz
+                .map(OrgTimeZone::parse)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+            ..MemRepo::default()
+        };
+        let receipt = hire_employment(&mut repo, &ctx, &keys, cmd(), 1_772_800_000_000)
+            .now_or_never()
+            .ok_or("pending")?
+            .map_err(|e| e.detail)?;
+        Ok(receipt.efs1_deadline_ts)
+    };
+    let default_zone = deadline(None)?;
+    assert_eq!(default_zone, deadline(Some("Europe/Moscow"))?);
+    assert_eq!(
+        default_zone - deadline(Some("Asia/Vladivostok"))?,
+        7 * 3_600_000
+    );
+    Ok(())
+}
 
 #[test]
 fn salary_proration_golden_40000_90000_50000_and_money_wire() -> Result<(), String> {
@@ -116,9 +176,10 @@ fn hire_concurrent_dedup_efs1_bound_proof_and_confirmed_egress() -> Result<(), S
     );
     assert_eq!(
         r1.efs1_deadline_ts,
-        compute_efs1_deadline_ms("HIRE", bd("2026-03-06"), &repo.nw).map_err(|e| e.detail)?
+        compute_efs1_deadline_ms("HIRE", bd("2026-03-06"), &repo.nw, &msk())
+            .map_err(|e| e.detail)?
     );
-    assert!(compute_efs1_deadline_ms("ДИСТ", bd("2026-03-06"), &[]).is_err());
+    assert!(compute_efs1_deadline_ms("ДИСТ", bd("2026-03-06"), &[], &msk()).is_err());
 
     let ok_eg = MockEgress {
         count: Default::default(),

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};
 use aifina_core::{
-    BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, RationalRate,
-    RoundingMode, apply_rational_rate,
+    BusinessDate, CurrencyCode, Money, OrgId, OrgTimeZone, PrefixedUlid, ProblemDetails,
+    RationalRate, RoundingMode, apply_rational_rate,
 };
 use aifina_org::pii_vault::{
     AadContextParts, BlindIndexFieldKind, PiiEnvelopeCrypto, compute_blind_index_hmac,
@@ -65,10 +65,14 @@ pub fn validate_employment_fields(
 }
 
 /// Computes statutory EFS-1 deadline epoch ms (rejecting abolished codes `ДИСТ`/`НДОМ`).
+///
+/// The deadline day ends at `23:59:59` in the organisation's own time zone `tz`, so the
+/// returned UTC instant differs per region.
 pub fn compute_efs1_deadline_ms(
     event_code: &str,
     event_date: BusinessDate,
     non_working: &[BusinessDate],
+    tz: &OrgTimeZone,
 ) -> Result<i64, ProblemDetails> {
     if matches!(event_code, "ДИСТ" | "НДОМ") {
         return Err(payroll_err(
@@ -121,12 +125,8 @@ pub fn compute_efs1_deadline_ms(
             ));
         }
     };
-    let ts = deadline
-        .inner()
-        .at(23, 59, 59, 0)
-        .in_tz("UTC")
-        .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?;
-    Ok(ts.timestamp().as_millisecond())
+    tz.end_of_day_utc_ms(deadline)
+        .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
 }
 
 /// Computes tenant-scoped 64-hex blind index (`HMAC-SHA256`) of SNILS or FL INN.

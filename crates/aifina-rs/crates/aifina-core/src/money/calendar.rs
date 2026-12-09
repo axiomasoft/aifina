@@ -113,3 +113,54 @@ impl TryFrom<DateRangeWire> for DateRange {
         Self::new(raw.start, raw.end)
     }
 }
+
+/// IANA time zone of an organisation (`Europe/Moscow`, `Asia/Kamchatka`), used to turn local
+/// statutory deadlines into UTC instants. Validated against the tz database on construction.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OrgTimeZone(String);
+
+impl OrgTimeZone {
+    /// Parses and validates an IANA zone name.
+    pub fn parse(raw: &str) -> Result<Self, MoneyError> {
+        jiff::tz::TimeZone::get(raw).map_err(|_| MoneyError::InvalidTimeZone(raw.to_owned()))?;
+        Ok(Self(raw.to_owned()))
+    }
+
+    /// Returns the IANA zone name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns UTC epoch milliseconds of the last second (`23:59:59` local) of `date` in this zone.
+    pub fn end_of_day_utc_ms(&self, date: BusinessDate) -> Result<i64, MoneyError> {
+        let zoned = date
+            .inner()
+            .at(23, 59, 59, 0)
+            .in_tz(&self.0)
+            .map_err(bad_date)?;
+        Ok(zoned.timestamp().as_millisecond())
+    }
+}
+
+impl fmt::Display for OrgTimeZone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl FromStr for OrgTimeZone {
+    type Err = MoneyError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+impl Serialize for OrgTimeZone {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+impl<'de> Deserialize<'de> for OrgTimeZone {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(d)?).map_err(de::Error::custom)
+    }
+}
