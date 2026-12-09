@@ -19,51 +19,67 @@ use aifina_ledger::application::settlement_commands::SettlementConfig;
 use serde_json::Value;
 
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
-    let detail = error.to_string();
-    let (code, status) = if detail.contains("ERR_STORNO_REQUIRES_UNALLOCATION") {
-        ("aifina.ledger.storno_requires_unallocation", 409)
-    } else if detail.contains("ERR_LEDGER_IMMUTABLE") {
-        ("aifina.ledger.immutable", 409)
-    } else if detail.contains("ERR_NON_MONETARY_REVAL_FORBIDDEN") {
-        ("aifina.ledger.non_monetary_reval_forbidden", 422)
-    } else if detail.contains("ERR_FX_STALE_OPEN_ITEM_BASE")
-        || detail.contains("fin_fx_reval_open_item_source_uq")
-        || detail.contains("fin_fx_reval_spot_source_uq")
-        || detail.contains("fin_fx_reval_reversal_uq")
-        || detail.contains("sync_outbox_kudir_source_uq")
-        || detail.contains("excl_fin_contract_fx_rule_active_slice")
-    {
-        ("aifina.ledger.fx_conflict", 409)
-    } else if detail.contains("ERR_SETTLEMENT_BATCH_SEALED") {
-        ("aifina.ledger.batch_sealed", 409)
-    } else if detail.contains("ERR_SETTLEMENT_IMBALANCE") {
-        ("aifina.ledger.settlement_imbalance", 422)
-    } else if detail.contains("ERR_AGENCY_OWN_NETTING_FORBIDDEN") {
-        ("aifina.ledger.agency_netting_forbidden", 422)
-    } else if detail.contains("ERR_SETTLEMENT_FX_BASIS_REQUIRED") {
-        ("aifina.ledger.fx_basis_required", 422)
-    } else if detail.contains("ERR_SETTLEMENT_MIN_LEGS")
-        || detail.contains("ERR_SETTLEMENT_LEG_MISMATCH")
-        || detail.contains("ERR_SETTLEMENT_LEG_SEQUENCE")
-        || detail.contains("ERR_UNALLOCATION_SIGN")
-        || detail.contains("ERR_CLEARING_SIGN")
-    {
-        ("aifina.ledger.invalid_settlement_batch", 422)
-    } else if detail.contains("ERR_PERIOD_CLOSED") || detail.contains("ERR_TAX_PERIOD_CLOSED") {
-        ("aifina.ledger.period_closed", 409)
-    } else if detail.contains("I3_STORNO_OVERFLOW") {
-        ("aifina.ledger.storno_overflow", 409)
-    } else if detail.contains("ERR_STORNO_ANALYTIC_MISMATCH") {
-        ("aifina.ledger.storno_analytic_mismatch", 422)
-    } else if detail.contains("lock timeout") || detail.contains("deadlock detected") {
-        // Both are retryable lock conflicts; PG already rolled the transaction back.
-        ("aifina.ledger.lock_timeout", 409)
-    } else if detail.contains("fin_settlement_batch_reversal_uq") {
-        ("aifina.ledger.batch_already_unallocated", 409)
-    } else {
-        ("aifina.ledger.storage_error", 500)
+    ProblemDetails::from_code("aifina.ledger.storage_error", error.to_string()).with_status(500)
+}
+
+fn pg_err(error: sqlx::Error) -> ProblemDetails {
+    match error.as_database_error() {
+        Some(db) => pg_problem(db.code().as_deref(), db.constraint(), db.message()),
+        None => pg_problem(None, None, ""),
+    }
+}
+
+fn pg_problem(state: Option<&str>, constraint: Option<&str>, message: &str) -> ProblemDetails {
+    // Trigger identifiers are authored by our SQL migrations. Server-generated
+    // messages are localized and may contain private row data.
+    let tag = message.split([':', ' ']).next().unwrap_or_default();
+    let (code, status) = match (state, constraint, tag) {
+        (Some("55P03" | "40P01"), _, _) => ("aifina.ledger.lock_timeout", 409),
+        (_, Some("fin_settlement_batch_reversal_uq"), _) => {
+            ("aifina.ledger.batch_already_unallocated", 409)
+        }
+        (
+            _,
+            Some(
+                "fin_fx_reval_open_item_source_uq"
+                | "fin_fx_reval_spot_source_uq"
+                | "fin_fx_reval_reversal_uq"
+                | "sync_outbox_kudir_source_uq"
+                | "excl_fin_contract_fx_rule_active_slice",
+            ),
+            _,
+        )
+        | (_, _, "ERR_FX_STALE_OPEN_ITEM_BASE") => ("aifina.ledger.fx_conflict", 409),
+        (_, _, "ERR_STORNO_REQUIRES_UNALLOCATION") => {
+            ("aifina.ledger.storno_requires_unallocation", 409)
+        }
+        (_, _, "ERR_LEDGER_IMMUTABLE") => ("aifina.ledger.immutable", 409),
+        (_, _, "ERR_NON_MONETARY_REVAL_FORBIDDEN") => {
+            ("aifina.ledger.non_monetary_reval_forbidden", 422)
+        }
+        (_, _, "ERR_SETTLEMENT_BATCH_SEALED") => ("aifina.ledger.batch_sealed", 409),
+        (_, _, "ERR_SETTLEMENT_IMBALANCE") => ("aifina.ledger.settlement_imbalance", 422),
+        (_, _, "ERR_AGENCY_OWN_NETTING_FORBIDDEN") => {
+            ("aifina.ledger.agency_netting_forbidden", 422)
+        }
+        (_, _, "ERR_SETTLEMENT_FX_BASIS_REQUIRED") => ("aifina.ledger.fx_basis_required", 422),
+        (
+            _,
+            _,
+            "ERR_SETTLEMENT_MIN_LEGS"
+            | "ERR_SETTLEMENT_LEG_MISMATCH"
+            | "ERR_SETTLEMENT_LEG_SEQUENCE"
+            | "ERR_UNALLOCATION_SIGN"
+            | "ERR_CLEARING_SIGN",
+        ) => ("aifina.ledger.invalid_settlement_batch", 422),
+        (_, _, "ERR_PERIOD_CLOSED" | "ERR_TAX_PERIOD_CLOSED") => {
+            ("aifina.ledger.period_closed", 409)
+        }
+        (_, _, "I3_STORNO_OVERFLOW") => ("aifina.ledger.storno_overflow", 409),
+        (_, _, "ERR_STORNO_ANALYTIC_MISMATCH") => ("aifina.ledger.storno_analytic_mismatch", 422),
+        _ => ("aifina.ledger.storage_error", 500),
     };
-    ProblemDetails::from_code(code, detail).with_status(status)
+    ProblemDetails::from_code(code, "Settlement database operation failed").with_status(status)
 }
 
 /// Dispatches a registered settlement command inside the caller's admitted PostgreSQL TX2.
@@ -94,28 +110,23 @@ pub async fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::db_err;
+    use super::pg_problem;
 
     #[test]
     fn lock_conflicts_and_concurrent_rule_overlap_are_409_not_500() {
-        for (detail, code) in [
+        for (state, constraint, code) in [
+            ("40P01", None, "aifina.ledger.lock_timeout"),
+            ("55P03", None, "aifina.ledger.lock_timeout"),
             (
-                "error returned from database: deadlock detected",
-                "aifina.ledger.lock_timeout",
-            ),
-            (
-                "canceling statement due to lock timeout",
-                "aifina.ledger.lock_timeout",
-            ),
-            (
-                "conflicting key value violates exclusion constraint \"excl_fin_contract_fx_rule_active_slice\"",
+                "23P01",
+                Some("excl_fin_contract_fx_rule_active_slice"),
                 "aifina.ledger.fx_conflict",
             ),
         ] {
-            let problem = db_err(detail);
-            assert_eq!(problem.status, 409, "{detail}");
-            assert_eq!(problem.code, code, "{detail}");
+            let problem = pg_problem(Some(state), constraint, "localized database message");
+            assert_eq!(problem.status, 409);
+            assert_eq!(problem.code, code);
         }
-        assert_eq!(db_err("connection reset").status, 500);
+        assert_eq!(pg_problem(None, None, "connection reset").status, 500);
     }
 }

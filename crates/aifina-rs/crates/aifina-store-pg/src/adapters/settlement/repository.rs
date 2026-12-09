@@ -16,9 +16,9 @@ use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use sqlx::PgConnection;
 
 use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
-use super::db_err;
 use super::locks::acquire_contract_advisory_locks;
 use super::repo_helpers::attach_legs;
+use super::{db_err, pg_err};
 
 pub(crate) struct PgSettlementRepository<'a> {
     pub(crate) conn: &'a mut PgConnection,
@@ -101,7 +101,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         )
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         rows.iter().map(open_item_from_row).collect()
     }
 
@@ -116,7 +116,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(id.as_str())
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         row.as_ref().map(open_item_from_row).transpose()
     }
 
@@ -140,7 +140,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         )
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let batches = rows
             .iter()
             .map(batch_from_row)
@@ -159,7 +159,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(id.as_str())
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -184,7 +184,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(period_id)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         match raw {
             Some(s) => PeriodLockState::parse(&s),
             None => Ok(PeriodLockState::Open),
@@ -204,7 +204,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(period_id)
         .fetch_optional(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         match raw {
             Some(s) => TaxPeriodLockState::parse(&s),
             None => Ok(TaxPeriodLockState::Open),
@@ -223,7 +223,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(book.as_str())
         .fetch_all(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let closed_set: BTreeSet<String> = closed.into_iter().collect();
         let d = on_or_after.inner();
         let mut year = i32::from(d.year());
@@ -286,7 +286,7 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         .bind(item.updated_at_ms)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         Ok(())
     }
 

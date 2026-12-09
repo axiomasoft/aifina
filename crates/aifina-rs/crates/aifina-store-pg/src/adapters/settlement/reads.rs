@@ -13,8 +13,8 @@ use aifina_ports::QueryPage;
 use sqlx::{PgConnection, Row};
 
 use super::codec::{batch_from_row, open_item_from_row};
-use super::db_err;
 use super::repo_helpers::attach_legs;
+use super::{db_err, pg_err};
 
 macro_rules! queries_sql {
     ($($name:ident = $head:literal $(+ $tail:literal)+;)*) => {$(
@@ -77,7 +77,7 @@ pub(crate) async fn query(
                 .bind(f.page_size.map(PageSize::fetch_limit))
                 .fetch_all(&mut *conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
             let mut items: Vec<_> = rows
                 .iter()
                 .map(open_item_from_row)
@@ -106,7 +106,7 @@ pub(crate) async fn query(
                 .bind(f.page_size.map(PageSize::fetch_limit))
                 .fetch_all(&mut *conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
             let mut batches = rows
                 .iter()
                 .map(batch_from_row)
@@ -134,7 +134,7 @@ pub(crate) async fn query(
                 .bind(f.page_size.map(PageSize::fetch_limit))
                 .fetch_all(&mut *conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in &rows {
                 let ccy =
@@ -218,7 +218,7 @@ pub(crate) async fn query(
                 .bind(f.page_size.map(PageSize::fetch_limit))
                 .fetch_all(&mut *conn)
                 .await
-                .map_err(db_err)?;
+                .map_err(pg_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in &rows {
                 let dr: i64 = row.try_get("turnover_dr").map_err(db_err)?;

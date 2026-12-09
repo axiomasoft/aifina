@@ -16,8 +16,8 @@ use aifina_ports::ports::temporal::TemporalRepository;
 
 use crate::adapters::coa::PgCoaRepository;
 
-use super::db_err;
 use super::repository::PgSettlementRepository;
+use super::{db_err, pg_err};
 
 impl TemporalRepository<AccountId, AccountVersion> for PgSettlementRepository<'_> {
     async fn as_of(
@@ -210,7 +210,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(&self.ctx.visible_direction_ids)
         .fetch_one(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         serde_json::from_str(&raw).map_err(db_err)
     }
 
@@ -239,7 +239,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(org)
         .fetch_one(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         let payload = canonicalize_jcs_string(group).map_err(db_err)?;
         let rows = sqlx::query(include_str!(
             "../../../sql/universal_journal/queries/insert_group.sql"
@@ -251,7 +251,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(seq)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?
+        .map_err(pg_err)?
         .rows_affected();
         if rows != 1 {
             return Err(db_err("posting group is outside actor scope"));
@@ -279,7 +279,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(&emissions)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
 
         sqlx::query(include_str!(
             "../../../sql/settlement/queries/insert_lines.sql"
@@ -288,7 +288,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(id)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
 
         sqlx::query(include_str!(
             "../../../sql/universal_journal/queries/insert_pairs.sql"
@@ -297,7 +297,7 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(id)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
 
         sqlx::query(include_str!(
             "../../../sql/universal_journal/queries/seal_entries.sql"
@@ -306,14 +306,14 @@ impl JournalRepository for PgSettlementRepository<'_> {
         .bind(id)
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
 
         sqlx::raw_sql(
             "SET CONSTRAINTS journal_seal_group IMMEDIATE; SET CONSTRAINTS journal_seal_group DEFERRED",
         )
         .execute(&mut *self.conn)
         .await
-        .map_err(db_err)?;
+        .map_err(pg_err)?;
         Ok(())
     }
 }

@@ -264,6 +264,7 @@ async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Resul
 
     // 4. Direct PG 19 FORCE RLS, WORM, trigger-only UPDATE, 4-component CHECK, deferred seal FK, view checks.
     direct_rls_and_upgrade::verify_direct_pg_guards(&admin, &pool, &c, &other, &scenario).await?;
+    fx::verify_contract_rule_lock(&pool, &c, &fx_state.ue_fix_contract).await?;
     fx::verify_pg_fx_guards(&admin, &pool, &c, &other, &fx_state).await?;
 
     // 5. PROP-P3.4-02 (F01 Concurrent Double-Clearing Race): 20 concurrent tasks vs 12_200_000 advance.
