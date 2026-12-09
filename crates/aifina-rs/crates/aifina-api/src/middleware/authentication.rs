@@ -97,7 +97,7 @@ pub(super) async fn authenticate_and_verify_persona(
                 "missing Authorization Bearer, X-Flex-Sibling-Token, or X-Axioma-Wire-Signature",
             )
         })?;
-    let token = auth_header.strip_prefix("Bearer ").ok_or_else(|| {
+    let token = super::strip_bearer_scheme(auth_header).ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
             "Authorization header must use Bearer scheme",
