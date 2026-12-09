@@ -193,7 +193,10 @@ pub fn verify_flex_sibling_token(
         ));
     }
     // Enforce ±5s clock skew tolerance around [iat, exp].
-    if now_epoch_secs < claims.iat - 5 || now_epoch_secs > claims.exp + 5 {
+    // Saturating: a signed token with `exp` near `i64::MAX` must be rejected, not overflow-panic.
+    if now_epoch_secs < claims.iat.saturating_sub(5)
+        || now_epoch_secs > claims.exp.saturating_add(5)
+    {
         return Err(ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
             "X-Flex-Sibling-Token expired or not yet valid (outside ±5s skew)",
@@ -608,5 +611,60 @@ mod wire_signature_tests {
             HeaderValue::from_str(&format!("{value};nonce=another-nonce-0123456789")).unwrap(),
         );
         assert!(verify(&h, "POST", "/p", &store, NOW).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sibling_token_tests {
+    use super::*;
+    use ed25519_dalek::{Signer as _, SigningKey};
+
+    fn token(iat: i64, exp: i64) -> (String, HashMap<String, VerifyingKey>) {
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let header = r#"{"alg":"EdDSA","crv":"Ed25519","kid":"k","typ":"axioma.sibling+jwt"}"#;
+        let claims = serde_json::json!({
+            "iss": "urn:axioma:flexcrm", "aud": "urn:axioma:aifina", "jti": "j1",
+            "iat": iat, "exp": exp,
+            "account_id": "ten_01J00000000000000000000001",
+            "company_id": "org_01J00000000000000000000001",
+            "subject_id": "usr_01J00000000000000000000001",
+            "active_role_id": "role", "crm_policy_epoch": 1, "aifina_policy_epoch": 1,
+            "actor_kind": "human",
+        })
+        .to_string();
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header),
+            URL_SAFE_NO_PAD.encode(claims)
+        );
+        let sig = URL_SAFE_NO_PAD.encode(key.sign(input.as_bytes()).to_bytes());
+        (
+            format!("{input}.{sig}"),
+            HashMap::from([("k".to_owned(), key.verifying_key())]),
+        )
+    }
+
+    #[test]
+    fn a_signed_token_with_extreme_timestamps_is_rejected_without_panicking() {
+        for (iat, exp) in [(i64::MAX - 10, i64::MAX), (i64::MIN, i64::MIN + 10)] {
+            let (jws, keys) = token(iat, exp);
+            let result = verify_flex_sibling_token(
+                &jws,
+                &keys,
+                &JtiReplayStore::default(),
+                |_| 1,
+                1_800_000_000,
+            );
+            assert!(result.is_err(), "iat={iat} exp={exp}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_signed_token_is_accepted() {
+        let now = 1_800_000_000;
+        let (jws, keys) = token(now, now + 30);
+        assert!(
+            verify_flex_sibling_token(&jws, &keys, &JtiReplayStore::default(), |_| 1, now).is_ok()
+        );
     }
 }
