@@ -704,7 +704,6 @@ dependencies = [
  "typst",
  "typst-layout",
  "typst-pdf",
- "zip",
 ]
 
 [[package]]
@@ -959,8 +958,6 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
- "wit-component 0.263.0",
- "wit-parser 0.263.0",
 ]
 
 [[package]]

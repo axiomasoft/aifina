@@ -28,8 +28,6 @@ tokio = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-wit-parser = { workspace = true }
-wit-component = { workspace = true }
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 wasm-encoder = { workspace = true }
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
