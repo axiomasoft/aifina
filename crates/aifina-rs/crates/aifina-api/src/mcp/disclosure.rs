@@ -120,33 +120,16 @@ fn progressive_disclosure_and_budget_smoke() {
 }
 
 pub(super) fn list_live_tools(
-    tools: &[aifina_authz::McpToolDescriptor],
+    catalog: &super::catalog::ToolCatalog<'static>,
+    legacy: &[aifina_authz::McpToolDescriptor],
     params: &serde_json::Value,
     ctx: &aifina_core::TenantCtx,
-    merkle_root: &str,
+    snapshot: &aifina_authz::SubjectSnapshot,
+    sibling: bool,
 ) -> Result<serde_json::Value, aifina_core::ProblemDetails> {
-    use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
-    #[derive(serde::Serialize)]
-    struct Metadata<'a> {
-        ability: &'a str,
-        ai_forbidden: bool,
-        annotations: super::catalog::ToolAnnotations,
-    }
-
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RegisteredTool<'a> {
-        name: &'a str,
-        description: &'a str,
-        input_schema: &'a serde_json::Value,
-        ai_forbidden: bool,
-        annotations: super::catalog::ToolAnnotations,
-        #[serde(rename = "_meta")]
-        meta: Metadata<'a>,
-        #[serde(rename = "x-provenance")]
-        provenance: &'static str,
-    }
     use super::{budget_problem, pagination::SafePageBuilder};
+    use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+    use serde_json::json;
     use std::sync::LazyLock;
 
     // Stateless requests share no cursor storage. Only the server-side signing secret is retained.
@@ -180,54 +163,69 @@ pub(super) fn list_live_tools(
         &ctx.tenant_id,
         &ctx.org_id,
         &ctx.session_id,
-        merkle_root,
+        &snapshot.catalog_merkle_root,
+        sibling,
         intent,
     ))
     .map_err(|e| budget_problem(e.into()))?;
+    enum Listed<'a> {
+        Canonical(&'a str, &'a super::catalog::ToolDefinition<'static>),
+        Registered(&'a aifina_authz::McpToolDescriptor),
+    }
+    let canonical = catalog
+        .iter()
+        .filter(|(_, t)| t.id.in_scope(sibling))
+        .map(|(n, t)| Listed::Canonical(n, t));
+    let registered = legacy
+        .iter()
+        .filter(|t| !sibling && catalog.get(&t.name).is_none())
+        .map(Listed::Registered);
+    let entries: Vec<_> = canonical.chain(registered).collect();
     let selected = ProgressiveDisclosureRouter::select(
-        tools.iter().map(|t| Candidate {
-            // Legacy registrations predate numbered declarations and remain available under their original names.
-            id: None,
-            name: &t.name,
-            description: &t.description,
-            authorized: !super::is_forbidden_mcp_tool(&t.name),
-            tool: t,
+        entries.iter().map(|tool| match tool {
+            Listed::Canonical(name, t) => Candidate {
+                name,
+                description: t.description,
+                id: Some(t.id),
+                authorized: !t.ai_forbidden() && snapshot.has_effective_ability(t.ability),
+                tool,
+            },
+            Listed::Registered(t) => Candidate {
+                name: &t.name,
+                description: &t.description,
+                id: None,
+                authorized: !super::is_forbidden_mcp_tool(&t.name),
+                tool,
+            },
         }),
         intent,
         15,
     );
-    let descriptors: Vec<_> = selected
-        .into_iter()
-        .map(|t| {
+    let descriptors = selected.into_iter().map(|entry| match entry {
+        Listed::Canonical(_,tool) => tool.wire_descriptor()
+            .map_err(|e| ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())),
+        Listed::Registered(t) => {
             let read_only = aifina_authz::lookup_ability(&t.ability_key)
                 .is_some_and(|spec| spec.write_tier == aifina_authz::WriteTier::Tier0Read);
             let annotations = super::catalog::ToolAnnotations {
-                read_only_hint: read_only,
-                destructive_hint: !read_only,
-                idempotent_hint: read_only,
-                open_world_hint: !matches!(
-                    t.name.as_str(),
-                    "aifina.query" | "aifina.payroll.summary"
-                ),
+                read_only_hint: read_only, destructive_hint: !read_only, idempotent_hint: read_only,
+                open_world_hint: !matches!(t.name.as_str(), "aifina.query" | "aifina.payroll.summary"),
             };
-            RegisteredTool {
-                name: &t.name,
-                description: &t.description,
-                input_schema: &t.input_schema,
-                ai_forbidden: false,
-                annotations,
-                meta: Metadata {
-                    ability: &t.ability_key,
-                    ai_forbidden: false,
-                    annotations,
-                },
-                provenance: "aifina-authz/McpToolRegistry",
-            }
-        })
-        .collect();
+            Ok(json!({
+                "name":t.name, "description":t.description, "inputSchema":t.input_schema,
+                "aiForbidden":false, "annotations":annotations,
+                "_meta":{"ability":t.ability_key,"ai_forbidden":false,"annotations":annotations},
+                "x-provenance":"aifina-authz/McpToolRegistry",
+            }))
+        }
+    }).collect::<Result<Vec<_>, ProblemDetails>>()?;
     let page = SafePageBuilder::new(key, &scope)
         .map_err(budget_problem)?
-        .build(&descriptors, |d| d.name, cursor)
+        .build(
+            &descriptors,
+            |d| d["name"].as_str().unwrap_or_default(),
+            cursor,
+        )
         .map_err(budget_problem)?;
     serde_json::to_value(page)
         .map_err(|e| ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()))

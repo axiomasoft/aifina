@@ -1,5 +1,9 @@
 //! MCP catalog identities, wire-name encoding and tool descriptor invariants.
-use std::collections::BTreeMap;
+mod arguments;
+mod domain_128_tools;
+mod federation_6_tools;
+pub use arguments::{ArgumentKind, ToolArgument};
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use aifina_authz::is_ai_forbidden_key;
 use serde::Serialize;
@@ -24,6 +28,10 @@ impl ToolId {
     /// The four stable discovery anchors.
     pub fn is_anchor(self) -> bool {
         matches!(self, Self::Business(113..=116))
+    }
+
+    pub(super) fn in_scope(self, sibling: bool) -> bool {
+        matches!(self, Self::Federation(_)) == sibling
     }
 
     fn label(self) -> String {
@@ -51,7 +59,7 @@ pub enum CatalogError {
     InvalidIds,
 }
 
-/// Encode dot-separated canonical identifiers without collisions with component underscores.
+/// Business and facade FQNs use the S03.04 wire spelling. Plugin segments use a double underscore.
 pub fn wire_name(logical: &str) -> Result<String, CatalogError> {
     if !logical.split('.').all(|s| {
         !s.is_empty()
@@ -62,7 +70,14 @@ pub fn wire_name(logical: &str) -> Result<String, CatalogError> {
     }) {
         return Err(CatalogError::InvalidName(logical.into()));
     }
-    Ok(logical.replace('.', "__"))
+    Ok(logical.replace(
+        '.',
+        if logical.starts_with("aifina.") {
+            "_"
+        } else {
+            "__"
+        },
+    ))
 }
 
 /// Effect summary shared by the client hints and the authoritative server metadata.
@@ -88,6 +103,8 @@ pub struct ToolDefinition<'a> {
     pub logical_name: &'a str,
     /// Human-readable purpose.
     pub description: &'a str,
+    /// Autonomy tier from S03.04.
+    pub tier: u8,
     /// Live PDP ability.
     pub ability: &'a str,
     /// Origin of the tool declaration.
@@ -98,41 +115,28 @@ pub struct ToolDefinition<'a> {
     pub arguments: &'a [ToolArgument],
 }
 
-/// A field in a bounded tool argument object.
-#[derive(Clone, Copy, Debug)]
-pub struct ToolArgument {
-    /// Business argument name.
-    pub name: &'static str,
-    /// Required on invocation.
-    pub required: bool,
-    /// Wire type.
-    pub kind: ArgumentKind,
-}
-
-/// Supported schema primitives.
-#[derive(Clone, Copy, Debug)]
-pub enum ArgumentKind {
-    /// UTF-8 string.
-    Text,
-    /// Canonical prefixed Crockford identifier.
-    PrefixedUlid,
-    /// ISO currency and decimal-string minor units.
-    Money,
-}
-
-impl ArgumentKind {
-    fn schema(self) -> Value {
-        match self {
-            Self::Text => json!({"type":"string"}),
-            Self::PrefixedUlid => {
-                json!({"type":"string","format":"PrefixedUlid","pattern":"^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$"})
-            }
-            Self::Money => json!({"type":"object","additionalProperties":false,
-            "required":["minor","currency"],"properties":{
-                "minor":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
-                "currency":{"type":"string","pattern":"^[A-Z]{3}$"}
-            }}),
-        }
+const fn declaration(
+    id: ToolId,
+    logical_name: &'static str,
+    tier: u8,
+    ability: &'static str,
+    arguments: &'static [ToolArgument],
+    description: &'static str,
+) -> ToolDefinition<'static> {
+    ToolDefinition {
+        id,
+        logical_name,
+        description,
+        tier,
+        ability,
+        arguments,
+        provenance: "S03.04",
+        annotations: ToolAnnotations {
+            read_only_hint: tier == 0,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
     }
 }
 
@@ -144,7 +148,7 @@ impl ToolDefinition<'_> {
 
     /// Enforce closed input objects and the same wire types described in the schema.
     pub fn validate_arguments(&self, args: &Value) -> Result<(), aifina_core::ProblemDetails> {
-        use aifina_core::{Money, PrefixedUlid, ProblemDetails};
+        use aifina_core::ProblemDetails;
         if self.ai_forbidden() {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
@@ -171,16 +175,7 @@ impl ToolDefinition<'_> {
         for arg in self.arguments {
             let valid = match obj.get(arg.name) {
                 None => !arg.required,
-                Some(v) => match arg.kind {
-                    ArgumentKind::Text => v.is_string(),
-                    ArgumentKind::PrefixedUlid => {
-                        v.as_str().is_some_and(|s| PrefixedUlid::parse(s).is_ok())
-                    }
-                    ArgumentKind::Money => {
-                        v.as_object().is_some_and(|m| m.len() == 2)
-                            && serde_json::from_value::<Money>(v.clone()).is_ok()
-                    }
-                },
+                Some(v) => arg.kind.accepts(v),
             };
             if !valid {
                 return Err(invalid());
@@ -191,10 +186,14 @@ impl ToolDefinition<'_> {
 
     /// Serialize the MCP descriptor with its routing and provenance metadata.
     pub fn descriptor(&self) -> Result<impl Serialize, CatalogError> {
+        self.wire_descriptor()
+    }
+
+    pub(super) fn wire_descriptor(&self) -> Result<Value, CatalogError> {
         let properties: BTreeMap<_, _> = self
             .arguments
             .iter()
-            .map(|a| (a.name, a.kind.schema()))
+            .map(|a| (a.name, a.schema()))
             .collect();
         let required: Vec<_> = self
             .arguments
@@ -202,19 +201,44 @@ impl ToolDefinition<'_> {
             .filter(|a| a.required)
             .map(|a| a.name)
             .collect();
-        Ok(json!({
+        let mut descriptor = json!({
             "name": wire_name(self.logical_name)?,
             "description": self.description,
             "inputSchema": {"type":"object","additionalProperties":false,"properties":properties,"required":required},
             "annotations": self.annotations,
-            "_meta":{"id":self.id.label(),"ability":self.ability,"ai_forbidden":self.ai_forbidden(),"annotations":self.annotations},
+            "_meta":{"id":self.id.label(),"tier":self.tier,"ability":self.ability,
+                "dev.agentools/action":{
+                    "sideEffect":match self.tier {0 => "read", 1 => "draft", _ => "write"},
+                    "confirmation":if self.tier < 2 {"none"} else {"confirm"},
+                    "idempotentCommit":self.annotations.idempotent_hint},"ai_forbidden":self.ai_forbidden(),"annotations":self.annotations},
             "x-provenance":self.provenance,
-        }))
+        });
+        let digest = aifina_core::jcs_sha256_hex(&descriptor)
+            .map_err(|_| CatalogError::InvalidDescriptor(self.logical_name.into()))?;
+        descriptor["_meta"]["com.axioma/schemaPin"] = json!(format!("sha256:{digest}"));
+        Ok(descriptor)
     }
 }
 
 /// Collision-checked catalog indexed by the exact published wire name.
 pub struct ToolCatalog<'a>(BTreeMap<String, ToolDefinition<'a>>);
+
+impl ToolCatalog<'static> {
+    /// Load the validated S03.04 catalog once for both MCP entry points.
+    pub fn canonical() -> Result<&'static Self, aifina_core::ProblemDetails> {
+        static CATALOG: LazyLock<Result<ToolCatalog<'static>, CatalogError>> =
+            LazyLock::new(|| {
+                ToolCatalog::new(
+                    domain_128_tools::TOOLS
+                        .into_iter()
+                        .chain(federation_6_tools::TOOLS),
+                )
+            });
+        CATALOG.as_ref().map_err(|e| {
+            aifina_core::ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())
+        })
+    }
+}
 
 impl<'a> ToolCatalog<'a> {
     /// Reject ambiguous names, overlapping IDs, holes and out-of-range ordinals.
@@ -287,96 +311,5 @@ impl<'a> ToolCatalog<'a> {
     }
 }
 
-#[test]
-fn mcp_catalog_and_annotations_invariants() {
-    use aifina_authz::BoundaryFreePayloadValidator;
-    let ids = (1..=128)
-        .map(ToolId::Business)
-        .chain((1..=6).map(ToolId::Federation));
-    let names: Vec<_> = ids
-        .clone()
-        .map(|id| format!("fixture.tool_{}", id.label()))
-        .collect();
-    let definitions: Vec<_> = ids
-        .zip(&names)
-        .map(|(id, name)| ToolDefinition {
-            id,
-            logical_name: name,
-            description: "Input validation fixture",
-            ability: "ledger.entry.read",
-            provenance: "unit-test",
-            annotations: ToolAnnotations {
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            arguments: &[
-                ToolArgument {
-                    name: "amount",
-                    required: true,
-                    kind: ArgumentKind::Money,
-                },
-                ToolArgument {
-                    name: "document_id",
-                    required: false,
-                    kind: ArgumentKind::PrefixedUlid,
-                },
-            ],
-        })
-        .collect();
-    let mut duplicated = definitions.clone();
-    duplicated[128].logical_name = definitions[0].logical_name;
-    assert!(matches!(
-        ToolCatalog::new(duplicated),
-        Err(CatalogError::DuplicateName(_))
-    ));
-    assert!(matches!(
-        ToolCatalog::new(definitions.iter().skip(1).cloned()),
-        Err(CatalogError::InvalidIds)
-    ));
-    let catalog = ToolCatalog::new(definitions).unwrap();
-    assert_eq!(catalog.iter().count(), 134);
-    for (wire, tool) in catalog.iter() {
-        assert_eq!(wire.replace("__", "."), tool.logical_name);
-        let desc = serde_json::to_value(tool.descriptor().unwrap()).unwrap();
-        assert_eq!(desc["annotations"], desc["_meta"]["annotations"]);
-        assert_eq!(desc["x-provenance"], tool.provenance);
-        assert_eq!(
-            desc["_meta"]["ai_forbidden"],
-            matches!(tool.id, ToolId::Business(29 | 30 | 31 | 32 | 60 | 122))
-        );
-        assert_eq!(desc["inputSchema"]["additionalProperties"], false);
-    }
-    let human_only = catalog.get("fixture__tool_029").unwrap();
-    assert_eq!(
-        human_only
-            .validate_arguments(&json!({}))
-            .unwrap_err()
-            .status,
-        403
-    );
-    let tool = catalog.get("fixture__tool_001").unwrap();
-    assert!(
-        tool.validate_arguments(&json!({"amount":{"minor":"10","currency":"RUB"}}))
-            .is_ok()
-    );
-    assert!(
-        tool.validate_arguments(&json!({"amount":{"minor":10,"currency":"RUB"}}))
-            .is_err()
-    );
-    assert!(
-        tool.validate_arguments(
-            &json!({"amount":{"minor":"0","currency":"RUB"},"document_id":"doc_bad"})
-        )
-        .is_err()
-    );
-    for key in ["org_id", "tenant_id", "on_behalf_of"] {
-        assert!(
-            BoundaryFreePayloadValidator::validate_json(&json!({"array":[{(key):1}]}), "").is_err()
-        );
-    }
-    for key in ["counterparty_inn", "cost_account"] {
-        assert!(BoundaryFreePayloadValidator::validate_json(&json!({(key):"ok"}), "").is_ok());
-    }
-}
+#[cfg(test)]
+mod tests;

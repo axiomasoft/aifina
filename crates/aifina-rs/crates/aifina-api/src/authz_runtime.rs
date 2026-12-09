@@ -231,6 +231,7 @@ fn scrub_json_value(scrubber: &mut PiiScrubber, value: &Value) -> Value {
 
 /// Builds the startup-validated [`McpToolRegistry`] (fails if any `ai_forbidden` tool is registered).
 pub fn build_default_mcp_registry() -> Result<McpToolRegistry, ProblemDetails> {
+    crate::mcp::catalog::ToolCatalog::canonical()?;
     let mut reg = McpToolRegistry::default();
     reg.register_tool(McpToolDescriptor {
         name: "aifina.query".to_owned(),

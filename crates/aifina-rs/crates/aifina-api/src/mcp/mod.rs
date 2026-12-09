@@ -106,6 +106,16 @@ pub async fn dispatch_stateless_mcp(
     req: McpJsonRpcRequest,
     now_secs: i64,
 ) -> Response<Body> {
+    dispatch_scoped_mcp(state, ctx, req, now_secs, false).await
+}
+
+pub(crate) async fn dispatch_scoped_mcp(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    req: McpJsonRpcRequest,
+    now_secs: i64,
+    sibling: bool,
+) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
         return jcs_json_response(
@@ -123,6 +133,23 @@ pub async fn dispatch_stateless_mcp(
         );
     }
 
+    let catalog = match catalog::ToolCatalog::canonical() {
+        Ok(catalog) => catalog,
+        Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
+    };
+    let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
+    let definition = catalog.get(tool_name);
+    if req.method == "tools/call"
+        && (definition.is_some_and(|t| t.ai_forbidden())
+            || is_forbidden_mcp_tool(tool_name)
+            || (ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment")))
+    {
+        let prob = ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            format!("MCP execution is forbidden for {tool_name}"),
+        );
+        return jcs_problem_response_with_headers(&prob, None, None);
+    }
     if let Err(prob) = BoundaryFreePayloadValidator::validate_json(&req.params, "") {
         return jcs_problem_response_with_headers(&prob, None, None);
     }
@@ -195,46 +222,46 @@ pub async fn dispatch_stateless_mcp(
                 Ok(tools) => tools,
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
-            match disclosure::list_live_tools(&tools, &req.params, ctx, &snap.catalog_merkle_root) {
+            match disclosure::list_live_tools(catalog, &tools, &req.params, ctx, &snap, sibling) {
                 Ok(result) => Ok(result),
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             }
         }
         "tools/call" => {
-            let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
-            if is_forbidden_mcp_tool(tool_name)
-                || (ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment"))
-            {
+            if !definition.map_or(!sibling, |t| t.id.in_scope(sibling)) {
                 let prob = ProblemDetails::from_code(
-                    "aifina.auth.ai_execution_forbidden",
-                    format!(
-                        "MCP tool `{tool_name}` has ai_forbidden=true and is blocked for MCP / AI execution even with HumanActorProof"
-                    ),
+                    "aifina.auth.permission_denied",
+                    "tool outside MCP catalog scope",
                 );
                 return jcs_problem_response_with_headers(&prob, None, None);
             }
-
-            let tool_desc = match state
-                .authz
-                .with_lock(|st| Ok(st.mcp_registry.get(tool_name).cloned()))
-            {
-                Ok(Some(desc)) => desc,
-                Ok(None) => {
-                    return jcs_json_response(
-                        StatusCode::OK,
-                        &McpJsonRpcResponse {
-                            jsonrpc: "2.0",
-                            id,
-                            result: None,
-                            error: Some(json!({
-                                "code": -32601,
-                                "message": format!("unknown MCP tool `{tool_name}`"),
-                            })),
-                        },
-                        &[],
-                    );
+            let ability = if let Some(tool) = definition {
+                tool.ability.to_owned()
+            } else {
+                match state.authz.with_lock(|st| {
+                    Ok(st
+                        .mcp_registry
+                        .get(tool_name)
+                        .map(|d| d.ability_key.clone()))
+                }) {
+                    Ok(Some(ability)) => ability,
+                    Ok(None) => {
+                        return jcs_json_response(
+                            StatusCode::OK,
+                            &McpJsonRpcResponse {
+                                jsonrpc: "2.0",
+                                id,
+                                result: None,
+                                error: Some(json!({
+                                    "code": -32601,
+                                    "message": format!("unknown MCP tool `{tool_name}`"),
+                                })),
+                            },
+                            &[],
+                        );
+                    }
+                    Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
                 }
-                Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
 
             let mut args = req
@@ -251,12 +278,10 @@ pub async fn dispatch_stateless_mcp(
                     .map(str::to_owned),
                 ..AbacContext::default()
             };
-            match state.authz.evaluate_and_record_trace(
-                ctx,
-                &tool_desc.ability_key,
-                &abac,
-                now_secs,
-            ) {
+            match state
+                .authz
+                .evaluate_and_record_trace(ctx, &ability, &abac, now_secs)
+            {
                 Ok((_trace, Some(denial))) => {
                     return jcs_problem_response_with_headers(&denial, None, None);
                 }
@@ -266,6 +291,12 @@ pub async fn dispatch_stateless_mcp(
 
             if let Err(err) = JcsBudget::Arguments.encode(&args) {
                 return jcs_problem_response_with_headers(&budget_problem(err), None, None);
+            }
+
+            if let Some(tool) = definition
+                && let Err(prob) = tool.validate_arguments(&args)
+            {
+                return jcs_problem_response_with_headers(&prob, None, None);
             }
 
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
@@ -308,7 +339,7 @@ pub async fn dispatch_stateless_mcp(
                             result: None,
                             error: Some(json!({
                                 "code": -32601,
-                                "message": format!("unknown MCP tool `{tool_name}`"),
+                                "message": format!("no execution handler registered for MCP tool `{tool_name}`"),
                             })),
                         },
                         &[],
