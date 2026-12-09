@@ -1,5 +1,5 @@
 //! Linear structured-PII scanner and checksum validators (`INN FL 12`, `SNILS mod 101`,
-//! `RF passport`, `Luhn PAN`, `40817*`/`40820*` vs corporate `INN 10` and `40702*`).
+//! `RF passport`, `Luhn PAN`, personal accounts vs corporate `INN 10` and `40702*`).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PiiTag {
@@ -28,9 +28,9 @@ pub(crate) fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-pub(crate) fn scan_structured_pii(input: &str, out: &mut Vec<SpanMatch>) {
+pub(crate) fn scan_structured_pii(input: &str, start: usize, out: &mut Vec<SpanMatch>) {
     let bytes = input.as_bytes();
-    let mut i = 0usize;
+    let mut i = start;
 
     while i < bytes.len() {
         if !bytes[i].is_ascii_digit() {
@@ -49,7 +49,7 @@ pub(crate) fn scan_structured_pii(input: &str, out: &mut Vec<SpanMatch>) {
         let mut d_len = 0usize;
         let mut sep_count = 0usize;
         let mut j = i;
-        let mut last_digit_end = i;
+        let mut candidate = None;
 
         while j < bytes.len() && d_len < 32 {
             let b = bytes[j];
@@ -57,7 +57,21 @@ pub(crate) fn scan_structured_pii(input: &str, out: &mut Vec<SpanMatch>) {
                 digits[d_len] = b - b'0';
                 d_len += 1;
                 j += 1;
-                last_digit_end = j;
+                if bytes.get(j).is_none_or(|b| !b.is_ascii_alphanumeric())
+                    && let Some(tag) = classify_digit_run(
+                        &digits[..d_len],
+                        sep_count,
+                        &input[run_start..j],
+                        input,
+                        run_start,
+                    )
+                {
+                    candidate = Some(SpanMatch {
+                        start: run_start,
+                        end: j,
+                        tag,
+                    });
+                }
             } else if (b == b' ' || b == b'-')
                 && j + 1 < bytes.len()
                 && bytes[j + 1].is_ascii_digit()
@@ -69,19 +83,9 @@ pub(crate) fn scan_structured_pii(input: &str, out: &mut Vec<SpanMatch>) {
             }
         }
 
-        if last_digit_end < bytes.len() && bytes[last_digit_end].is_ascii_alphabetic() {
-            i = last_digit_end + 1;
-            continue;
-        }
-
-        let span = &input[run_start..last_digit_end];
-        if let Some(tag) = classify_digit_run(&digits[..d_len], sep_count, span, input, run_start) {
-            out.push(SpanMatch {
-                start: run_start,
-                end: last_digit_end,
-                tag,
-            });
-            i = last_digit_end;
+        if let Some(span) = candidate {
+            i = span.end;
+            out.push(span);
         } else {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
@@ -98,7 +102,9 @@ fn classify_digit_run(
     run_start: usize,
 ) -> Option<PiiTag> {
     if digits.len() == 20 && sep_count == 0 {
-        if span.starts_with("40817") || span.starts_with("40820") {
+        if matches!(&span[..5], "40802" | "40817" | "40820")
+            || ("42301"..="42307").contains(&&span[..5])
+        {
             return Some(PiiTag::AccountFl);
         }
         return None;
