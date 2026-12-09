@@ -68,6 +68,23 @@ pub fn command(
     Ok(res)
 }
 
+/// Register the authenticated rounded-zero capture on the existing local writer.
+pub async fn register_rounded_advance(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    capture: &aifina_pack_ru_connector::vat::rounded_advance::RoundedAdvanceCapture<'_>,
+    now_ms: i64,
+) -> Result<aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance, ProblemDetails> {
+    super::settlement::locks::verify_writer_lock(conn)?;
+    let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(
+        conn,
+        ctx,
+        &capture.fact.details().source_fact_ref,
+    ));
+    repo.register_rounded_advance(ctx, capture, now_ms, true)
+        .await
+}
+
 /// Executes a registered `ru.vat.*` semantic query inside a standalone SQLite read snapshot.
 pub fn query(
     conn: &Connection,

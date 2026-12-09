@@ -81,7 +81,7 @@ pub struct AdvanceClearBookPlan {
     /// Rate breakdown row for the sales book.
     pub sales_rate_row: RuVatBookLineRate,
     /// Purchase book deduction row with populated `col_7a_shipment_sf_ref`.
-    pub advance_deduction_purchase_row: RuVatPurchaseBookRow,
+    pub advance_deduction_purchase_row: Option<RuVatPurchaseBookRow>,
 }
 
 /// Inputs for planning shipment & advance-clearing operational book records.
@@ -322,26 +322,27 @@ pub fn plan_advance_clear_books(
         ip: (i.ip_ogrnip, i.ip_ogrnip_date),
         refs: (line_5b, col_11a, i.now_ms),
     })?;
-    let advance_deduction_purchase_row = RuVatPurchaseBookRow {
-        id: TaxId::generate(),
-        org_id: i.org_id,
-        filing_unit_id: i.filing_unit_id,
-        vat_period: sales_row.vat_period.clone(),
-        sheet_kind: RuVatSheetKind::Main,
-        supplement_no: 0,
-        kvo_code: i.advance_deduction_kvo,
-        vat_invoice_id: i.primary_advance_invoice_id,
-        col_7a_shipment_sf_ref: Some(col_7a),
-        seller_party_id: i.buyer_party_id,
-        accepted_on_date: i.shipment_sf_date,
-        purchase_gross: i.shipment_gross,
-        deductible_vat: i.advance_deducted_vat,
-        rnpt_trace_jcs: "[]".to_owned(),
-        source_entry_id: i.source_entry_id,
-        allocation_key: i.allocation_key,
-        corrects_row_id: None,
-        created_at_ms: i.now_ms,
-    };
+    let advance_deduction_purchase_row =
+        (i.advance_deducted_vat.minor > 0).then(|| RuVatPurchaseBookRow {
+            id: TaxId::generate(),
+            org_id: i.org_id,
+            filing_unit_id: i.filing_unit_id,
+            vat_period: sales_row.vat_period.clone(),
+            sheet_kind: RuVatSheetKind::Main,
+            supplement_no: 0,
+            kvo_code: i.advance_deduction_kvo,
+            vat_invoice_id: i.primary_advance_invoice_id,
+            col_7a_shipment_sf_ref: Some(col_7a),
+            seller_party_id: i.buyer_party_id,
+            accepted_on_date: i.shipment_sf_date,
+            purchase_gross: i.shipment_gross,
+            deductible_vat: i.advance_deducted_vat,
+            rnpt_trace_jcs: "[]".to_owned(),
+            source_entry_id: i.source_entry_id,
+            allocation_key: i.allocation_key,
+            corrects_row_id: None,
+            created_at_ms: i.now_ms,
+        });
     Ok(AdvanceClearBookPlan {
         shipment_invoice,
         sales_row,

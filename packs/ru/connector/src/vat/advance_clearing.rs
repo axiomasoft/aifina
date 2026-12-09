@@ -14,13 +14,20 @@ use crate::ports::{
     AdvanceSfLink, RuVatAdvanceLedgerKind, RuVatBookLineRate, RuVatInvoiceKind, RuVatSheetKind,
 };
 
+enum Allocation {
+    Direct,
+    Deduction(PrefixedUlid, JournalEntryId, Money),
+    Gross(super::gross_clearing::GrossAllocation),
+}
+
 struct ClearedAdvance {
     invoice: TaxId,
     link: AdvanceSfLink,
+    payment_doc: aifina_core::DocumentId,
     remaining: Money,
     vat: Money,
     base_vat: Money,
-    settled: Option<(PrefixedUlid, JournalEntryId, Money)>,
+    settled: Allocation,
     rate: String,
 }
 
@@ -76,11 +83,48 @@ async fn clear_item<R: RuVatDispatchPort>(
             "clearVat currency mismatch",
         ));
     }
-    if item.clear_vat.minor <= 0 {
-        return Err(rej(
-            "aifina.tax.invalid_amount",
-            "clearVat must be positive",
-        ));
+    if item.clear_vat.minor == 0 {
+        let (Some(batch), Some(open_item)) = (&item.settlement_batch_id, &row.open_item_id) else {
+            return Err(rej(
+                "aifina.tax.settlement_allocation_mismatch",
+                "gross-only clear requires a linked settlement",
+            ));
+        };
+        if row.orig_vat != item.clear_vat
+            || row.open_vat != item.clear_vat
+            || inv.vat != item.clear_vat
+            || src.vat != item.clear_vat
+            || src.reporting_vat.minor != 0
+            || inv.invoice_kind != RuVatInvoiceKind::AdvanceAschf
+        {
+            return Err(rej(
+                "aifina.tax.settlement_allocation_mismatch",
+                "expected original rounded-zero advance",
+            ));
+        }
+        let allocation = repo
+            .gross_allocation(
+                batch,
+                open_item,
+                &inv.id,
+                (&cmd.buyer_party_id, &cmd.contract_id),
+                shipment,
+                now_ms,
+            )
+            .await?;
+        return Ok(ClearedAdvance {
+            invoice: inv.id,
+            link: AdvanceSfLink {
+                advance_sf_date: inv.invoice_date,
+                advance_sf_no: inv.number,
+            },
+            payment_doc: src.source_doc_id,
+            remaining: row.open_vat,
+            vat: Money::zero(shipment.gross.currency),
+            base_vat: Money::zero(shipment.reporting_vat.currency),
+            settled: Allocation::Gross(allocation),
+            rate: src.vat_rate_code,
+        });
     }
     validate_advance_clear(&row, &cmd.buyer_party_id, item.clear_vat)?;
     let (vat, base_vat, settled) = if let Some(batch) = &item.settlement_batch_id {
@@ -111,7 +155,7 @@ async fn clear_item<R: RuVatDispatchPort>(
         (
             vat,
             pin.functional_vat,
-            Some((pin.leg_id, pin.entry_id, gross)),
+            Allocation::Deduction(pin.leg_id, pin.entry_id, gross),
         )
     } else {
         if row.open_vat.currency != shipment.gross.currency
@@ -132,7 +176,7 @@ async fn clear_item<R: RuVatDispatchPort>(
         (
             item.clear_vat,
             src.reporting_share(used, item.clear_vat)?,
-            None,
+            Allocation::Direct,
         )
     };
     let balance = repo
@@ -144,6 +188,7 @@ async fn clear_item<R: RuVatDispatchPort>(
             advance_sf_date: inv.invoice_date,
             advance_sf_no: inv.number,
         },
+        payment_doc: src.source_doc_id,
         remaining: balance.open_vat,
         vat,
         base_vat,
@@ -192,28 +237,77 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
     let mut allocations = Vec::new();
     let mut remaining = Vec::new();
     let mut refs = Vec::new();
+    let mut positive_docs = std::collections::BTreeMap::new();
+    let mut payments = std::collections::BTreeMap::new();
     for item in &cmd.cleared_advances {
         let a = clear_item(repo, &cmd, &src, item, now_ms).await?;
         total_ded = total_ded.checked_add(a.vat).map_err(amount_err)?;
         remaining.push((a.invoice.clone(), a.remaining));
+        if !matches!(a.settled, Allocation::Gross(_)) {
+            positive_docs.insert(a.payment_doc, a.link.advance_sf_date);
+        }
         refs.push(a.link);
-        if let Some((leg, entry, gross)) = a.settled {
-            allocations.push((a.invoice, a.vat, gross, a.rate, Some((leg, entry))));
-        } else {
-            direct_ded = direct_ded.checked_add(a.vat).map_err(amount_err)?;
-            direct_base = direct_base.checked_add(a.base_vat).map_err(amount_err)?;
-            direct_invoice.get_or_insert(a.invoice);
+        match a.settled {
+            Allocation::Gross(payment) => {
+                if payments
+                    .insert(payment.settlement_leg_id.clone(), payment)
+                    .is_some()
+                {
+                    return Err(rej(
+                        "aifina.tax.settlement_allocation_mismatch",
+                        "duplicate settlement leg",
+                    ));
+                }
+            }
+            Allocation::Deduction(leg, entry, gross) => {
+                allocations.push((a.invoice, a.vat, gross, a.rate, Some((leg, entry))));
+            }
+            Allocation::Direct => {
+                direct_ded = direct_ded.checked_add(a.vat).map_err(amount_err)?;
+                direct_base = direct_base.checked_add(a.base_vat).map_err(amount_err)?;
+                direct_invoice.get_or_insert(a.invoice);
+            }
+        }
+    }
+    for payment in payments.values() {
+        let credits = cmd
+            .cleared_advances
+            .iter()
+            .filter(|a| a.settlement_batch_id.as_ref() == Some(&payment.settlement_batch_id))
+            .count();
+        if credits != payment.credit_legs
+            || (total_ded.minor > 0 && cmd.advance_deduction_kvo != "22")
+        {
+            return Err(rej(
+                "aifina.tax.settlement_allocation_mismatch",
+                "incomplete shipment settlement or incorrect advance deduction KVO",
+            ));
         }
     }
     let vp = pack.coa_code("vat_payable")?;
-    let mut legs = vec![gl_leg(
-        pack.coa_code("sales_vat")?,
-        vp,
-        src.vat,
-        src.reporting_vat,
-        None,
-        None,
-    )];
+    let mut legs = Vec::new();
+    let obligation = if src.vat.minor == 0 && src.reporting_vat.minor == 0 {
+        Some(
+            repo.shipment_obligation(&src, (&cmd.buyer_party_id, &cmd.contract_id), now_ms)
+                .await?,
+        )
+    } else {
+        if src.vat.minor <= 0 || src.reporting_vat.minor < 0 {
+            return Err(rej(
+                "aifina.tax.invalid_amount",
+                "shipment VAT valuations differ in sign",
+            ));
+        }
+        legs.push(gl_leg(
+            pack.coa_code("sales_vat")?,
+            vp,
+            src.vat,
+            src.reporting_vat,
+            None,
+            None,
+        ));
+        None
+    };
     if let Some(invoice) = direct_invoice {
         legs.push(gl_leg(
             vp,
@@ -232,15 +326,25 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
         ));
     }
     let post = VatGlPosting {
-        document_id: cmd.source_doc_id,
+        document_id: cmd.source_doc_id.clone(),
         economic_date: src.economic_date,
         vat_period: period,
         vat_sheet_kind: RuVatSheetKind::Main,
         legs,
         description: format!("Shipment VAT + 76.AV clear {}", cmd.shipment_sf_no),
     };
-    let gl_id = repo.post_vat_gl_entry(&post, now_ms).await?;
-    let plan = plan_advance_clear_books(
+    let posted = if post.legs.is_empty() {
+        None
+    } else {
+        Some(repo.post_vat_gl_entry(&post, now_ms).await?)
+    };
+    let gl_id = obligation
+        .as_ref()
+        .map(|(entry, _)| entry)
+        .or(posted.as_ref())
+        .ok_or_else(|| rej("aifina.tax.invalid_amount", "missing shipment entry"))?
+        .clone();
+    let mut plan = plan_advance_clear_books(
         &pack,
         AdvanceClearBookInput {
             org_id: org_id.clone(),
@@ -252,9 +356,11 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             shipment_sf_date: src.economic_date,
             shipment_gross: src.gross,
             shipment_vat: src.vat,
-            shipment_vat_rate_code: src.vat_rate_code,
+            shipment_vat_rate_code: src.vat_rate_code.clone(),
             advance_deducted_vat: total_ded,
-            primary_advance_invoice_id: first.advance_invoice_id.clone(),
+            primary_advance_invoice_id: allocations
+                .first()
+                .map_or_else(|| first.advance_invoice_id.clone(), |a| a.0.clone()),
             cleared_advance_refs: refs,
             sales_kvo: cmd.sales_kvo,
             advance_deduction_kvo: cmd.advance_deduction_kvo,
@@ -264,14 +370,41 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             now_ms,
         },
     )?;
+    if !payments.is_empty() {
+        let mut docs = payments
+            .into_values()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(super::codec::map_db_error)?;
+        for (doc, date) in positive_docs {
+            docs.push(
+                json!({"documentId":doc,"number":repo.document_number(&doc).await?,"date":date}),
+            );
+        }
+        plan.shipment_invoice.line_5_payment_docs_jcs =
+            aifina_core::canonicalize_jcs_string(&docs).map_err(super::codec::map_db_error)?;
+        let number = match obligation {
+            Some((_, number)) => number,
+            None => repo.document_number(&src.source_doc_id).await?,
+        };
+        plan.shipment_invoice.line_5a_shipping_docs_jcs = aifina_core::canonicalize_jcs_string(&[
+            json!({"documentId":src.source_doc_id,"number":number,"date":src.economic_date}),
+        ])
+        .map_err(super::codec::map_db_error)?;
+    }
     repo.insert_invoice(&plan.shipment_invoice).await?;
     repo.insert_sales_book_row(&plan.sales_row).await?;
     let mut rates = vec![plan.sales_rate_row];
+    let mut purchase_ids = Vec::new();
     for (index, (invoice, vat, gross, rate, settlement)) in allocations.into_iter().enumerate() {
-        let mut purchase = plan.advance_deduction_purchase_row.clone();
+        let mut purchase = plan
+            .advance_deduction_purchase_row
+            .clone()
+            .ok_or_else(|| rej("aifina.tax.invalid_amount", "missing positive deduction"))?;
         if index != 0 {
             purchase.id = TaxId::generate();
         }
+        purchase_ids.push(purchase.id.clone());
         purchase.vat_invoice_id = invoice;
         purchase.deductible_vat = vat;
         purchase.purchase_gross = gross;
@@ -282,6 +415,9 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             repo.record_settlement_deduction(&leg, &purchase.id).await?;
             gross.checked_sub(vat).map_err(amount_err)?
         } else {
+            purchase.source_entry_id = posted
+                .clone()
+                .ok_or_else(|| rej("aifina.tax.invalid_amount", "missing deduction entry"))?;
             repo.insert_purchase_book_row(&purchase).await?;
             plan.shipment_invoice.net
         };
@@ -300,10 +436,10 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
     Ok(json!({
         "aggregateId": plan.shipment_invoice.id, "shipmentInvoiceId": plan.shipment_invoice.id,
         "taxEventId": src.tax_event_id, "sourceEntryId": gl_id,
-        "salesBookRowId": plan.sales_row.id, "purchaseBookRowId": plan.advance_deduction_purchase_row.id,
+        "salesBookRowId": plan.sales_row.id, "purchaseBookRowId": purchase_ids.first(), "purchaseBookRowIds":purchase_ids,
         "line5bAdvanceSfJcs": plan.shipment_invoice.line_5b_advance_sf_jcs,
         "col11aAdvanceSfLine5b": plan.sales_row.col_11a_advance_sf_line5b,
-        "col7aShipmentSfRef": plan.advance_deduction_purchase_row.col_7a_shipment_sf_ref,
+        "col7aShipmentSfRef": plan.advance_deduction_purchase_row.and_then(|row| row.col_7a_shipment_sf_ref),
         "advanceDeductedVat": total_ded, "remainingOpenVats": remaining,
     }))
 }

@@ -472,3 +472,5 @@ async fn cash_replay_singleton_and_rollback() -> TestResult {
     assert_eq!(single.effects()?.0, 1);
     Ok(())
 }
+
+mod rounded_capture;

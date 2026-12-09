@@ -148,6 +148,8 @@ pub struct CommittedTaxSource {
     pub net: Money,
     /// Computed VAT amount.
     pub vat: Money,
+    /// Functional valuation of the committed document basis.
+    pub reporting_basis: Money,
     /// Sum of the reporting-currency tax legs from the committed quote.
     pub reporting_vat: Money,
     /// Signed rule's allocation rounding; absent for exempt documents without legs.
@@ -215,7 +217,9 @@ pub struct PinnedSettlementClear {
     reason = "Workspace transaction-bound repository port"
 )]
 pub trait RuVatDispatchPort:
-    RuVatRepository + crate::vat::settlement_pins::VatSettlementPort
+    RuVatRepository
+    + crate::vat::settlement_pins::VatSettlementPort
+    + super::gross_clearing::GrossSettlementPort
 {
     /// Stored capital purchase class for this invoice source, when commissioned.
     async fn asset_purchase_class(

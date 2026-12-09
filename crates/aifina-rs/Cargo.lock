@@ -576,6 +576,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-assets",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",

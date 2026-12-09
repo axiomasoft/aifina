@@ -209,19 +209,38 @@ pub(super) async fn commit(
         }
         let event = field(row, "tax_event_id")?;
         if let Some(cash) = selected {
-            one(db, "SELECT e.id FROM ru_usn_kudir_entry b JOIN tax_event e
+            let vat = number(source, "vat")?;
+            let committed = one(db, "SELECT e.context_snapshot_jcs,
+                CASE WHEN EXISTS (SELECT 1 FROM tax_ledger_entry l WHERE l.org_id=e.org_id
+                     AND l.event_id=e.id AND l.rule_id=$14) THEN 'posted' ELSE 'absent' END AS movement
+                FROM ru_usn_kudir_entry b JOIN tax_event e
                 ON e.org_id=b.org_id AND e.filing_unit_id=b.filing_unit_id AND e.id=b.tax_event_id
                 WHERE b.org_id=$1 AND b.source_entry_id=$2 AND b.lot_lattice_id IS NULL
                 AND b.filing_unit_id=$3 AND e.tenant_id=$4 AND e.source_doc_id=$5 AND e.id=$6
                 AND e.pack_sha256=$7 AND e.rule_snapshot_hash=$8 AND e.event_status='COMMITTED'
                 AND b.operation_date=$9 AND b.currency_code=$10 AND b.income_gr4_minor=$11
                 AND b.expense_gr5_minor=0 AND b.entry_category='CASH_INCOME' AND b.primary_doc_ref_text=$12
-                AND e.recorded_at_ms<=$13 AND EXISTS (SELECT 1 FROM tax_ledger_entry l
-                    WHERE l.org_id=e.org_id AND l.event_id=e.id AND l.rule_id=$14)",
+                AND e.recorded_at_ms<=$13",
                 vec![org.into(),entry.into(),unit.as_str().into(),ctx.tenant_id.as_str().into(),
                      doc.into(),event.into(),cash.policy.pack_sha256.as_str().into(),
                      cash.policy.rule_snapshot_hash.as_str().into(),date.to_string().into(),ccy.into(),
                      cash.income.minor.into(),field(source,"number")?.into(),now.into(),cash.policy.rule_version_id.as_str().into()]).await?;
+            if field(&committed, "movement")? == "absent" {
+                let (_, quote) = aifina_tax::adapters::events::read_committed_quote(field(
+                    &committed,
+                    "context_snapshot_jcs",
+                )?)?;
+                if vat != 0
+                    || quote.legs.is_empty()
+                    || quote.legs.iter().any(|leg| {
+                        leg.rule_id.as_str() != cash.policy.rule_version_id.as_str()
+                            || leg.tax.minor != 0
+                            || leg.reporting_tax.minor != 0
+                    })
+                {
+                    return Err(invalid("cash receipt differs from committed quote"));
+                }
+            }
         }
         return receipt(event).map(Some);
     }
