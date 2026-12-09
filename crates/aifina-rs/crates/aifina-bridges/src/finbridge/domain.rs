@@ -1,3 +1,8 @@
+pub(super) mod accounting;
+pub(super) mod deferred_revenue;
+pub(super) mod posting;
+pub(super) mod reconciliation;
+
 use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, Money, MoneyError, OrgId, WireMoney, money::decimal_i64,
 };
@@ -19,6 +24,9 @@ pub enum FactError {
     /// The local schema could not compile.
     #[error("invalid embedded FinBridge schema: {0}")]
     SchemaDefinition(String),
+    /// Authenticated envelope from this source under a future FinBridge schema.
+    #[error("unsupported FinBridge schema version")]
+    UnsupportedVersion(UnsupportedVersion),
     /// The envelope failed a local contract constraint.
     #[error("invalid accounting fact: {0}")]
     Contract(String),
@@ -130,7 +138,7 @@ pub struct ServicePeriod {
 }
 
 /// Evidence for one settled advance.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledAdvance {
     /// Donor document number.
@@ -220,19 +228,19 @@ impl FactDetails {
         self.money.try_into()
     }
 
+    pub(super) fn missing_original(&self) -> bool {
+        matches!(
+            self.fact_type,
+            FactType::RefundSucceeded | FactType::CreditNoteIssued | FactType::AllocationReversed
+        ) && self.original_fact_ref.is_none()
+    }
+
     pub(super) fn check(&self) -> Result<(), FactError> {
         use FactType::*;
         let invalid = |msg: &str| FactError::Contract(msg.into());
         if let Some(id) = &self.billium_legal_doc_id {
             id.parse::<i64>()
                 .map_err(|_| invalid("billiumLegalDocId exceeds i64"))?;
-        }
-        if matches!(
-            self.fact_type,
-            RefundSucceeded | CreditNoteIssued | AllocationReversed
-        ) && self.original_fact_ref.is_none()
-        {
-            return Err(invalid("originalFactRef required for a linked fact"));
         }
         match (self.fact_type, self.settlement_channel.as_deref()) {
             (
@@ -284,5 +292,22 @@ impl ValidatedFact {
     /// Compare economic contents, independent of delivery or posting state.
     pub fn same_economic_content(&self, other: &Self) -> bool {
         self.economic_content_sha256 == other.economic_content_sha256
+    }
+}
+
+/// Future-version bytes after full signature and source-scope verification.
+#[derive(Debug)]
+pub struct UnsupportedVersion {
+    pub(super) org_id: OrgId,
+    pub(super) canonical_bytes: Vec<u8>,
+}
+impl UnsupportedVersion {
+    /// Organization selected by the trusted source.
+    pub fn org_id(&self) -> &OrgId {
+        &self.org_id
+    }
+    /// Preserve the authenticated bytes without interpreting a future schema.
+    pub fn canonical_bytes(&self) -> &[u8] {
+        &self.canonical_bytes
     }
 }

@@ -69,16 +69,31 @@ pub(super) fn authenticate(
     let canonical_bytes = canonicalize_jcs_bytes(&wire)?;
     key.verify_strict(&canonical_bytes, &Signature::from_bytes(&sig))
         .map_err(|_| FactError::Signature)?;
+    if wire["installationRef"].as_str() != Some(&source.installation_ref)
+        || wire["environment"].as_str() != Some(&source.environment)
+        || wire["sellerRef"].as_str() != Some(&source.seller_ref)
+    {
+        return Err(FactError::Untrusted);
+    }
+    if let Some(version) = wire["schema"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("billium.accounting.fact.v"))
+        && version != "1"
+        && !version.is_empty()
+        && !version.starts_with('0')
+        && version.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(FactError::UnsupportedVersion(
+            super::domain::UnsupportedVersion {
+                org_id: source.org_id.clone(),
+                canonical_bytes,
+            },
+        ));
+    }
     schema
         .validate(&wire)
         .map_err(|e| FactError::Contract(format!("{} at {}", e.schema_path, e.instance_path)))?;
     let details = FactDetails::deserialize(&wire)?;
-    if details.installation_ref != source.installation_ref
-        || details.environment != source.environment
-        || details.seller_ref != source.seller_ref
-    {
-        return Err(FactError::Untrusted);
-    }
     // Billium's UTC profile excludes leap seconds, even at a valid RFC 3339 boundary.
     if details.occurred_at.get(17..19) == Some("60") {
         return Err(FactError::Contract("invalid occurredAt second".into()));

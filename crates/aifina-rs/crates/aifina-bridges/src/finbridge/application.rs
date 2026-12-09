@@ -1,3 +1,6 @@
+mod posting;
+pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelope};
+
 use aifina_core::{WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -22,6 +25,21 @@ impl FactValidator {
 
     /// Authenticate and validate one envelope against the expected source.
     pub fn validate(
+        &self,
+        source: &TrustedSource,
+        raw: &[u8],
+        signature: &str,
+    ) -> Result<ValidatedFact, FactError> {
+        let fact = self.decode(source, raw, signature)?;
+        if fact.details().missing_original() {
+            return Err(FactError::Contract(
+                "originalFactRef required for a linked fact".into(),
+            ));
+        }
+        Ok(fact)
+    }
+
+    fn decode(
         &self,
         source: &TrustedSource,
         raw: &[u8],

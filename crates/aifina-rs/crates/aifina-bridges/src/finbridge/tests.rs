@@ -404,3 +404,8 @@ fn rejects_invalid_link_channel_period_and_bigint_fields() {
         Err(FactError::Contract(_))
     ));
 }
+
+mod accounting;
+mod decisions;
+mod reconciliation;
+mod snapshot;
