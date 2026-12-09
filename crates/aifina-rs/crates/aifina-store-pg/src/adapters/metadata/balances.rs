@@ -48,20 +48,17 @@ impl Repository<'_> {
             }
         }
         if delta > 0 {
-            for slot in 0..SLOT_COUNT {
-                sqlx::query(include_str!(
-                    "../../../sql/queries/metadata/initialize_stripe.sql"
-                ))
-                .bind(self.ctx.org_id.as_str())
-                .bind(key.scope_kind.key())
-                .bind(key.warehouse_id.as_str())
-                .bind(key.item_variant_id.as_str())
-                .bind(slot as i64)
-                .execute(&mut *self.conn)
-                .await
-                .map_err(db)?
-                .rows_affected();
-            }
+            sqlx::query(include_str!(
+                "../../../sql/queries/metadata/initialize_stripes.sql"
+            ))
+            .bind(self.ctx.org_id.as_str())
+            .bind(key.scope_kind.key())
+            .bind(key.warehouse_id.as_str())
+            .bind(key.item_variant_id.as_str())
+            .bind(SLOT_COUNT as i64)
+            .execute(&mut *self.conn)
+            .await
+            .map_err(db)?;
         }
         let rows = sqlx::query_as::<_, (i64, i64)>(include_str!(
             "../../../sql/queries/metadata/lock_stripes.sql"
@@ -83,22 +80,25 @@ impl Repository<'_> {
             }
             balances[i] = v;
         }
-        for (slot, v) in distribute(balances, delta)?.into_iter().enumerate() {
-            if v != balances[slot] {
-                sqlx::query(include_str!(
-                    "../../../sql/queries/metadata/write_stripe.sql"
-                ))
-                .bind(self.ctx.org_id.as_str())
-                .bind(key.scope_kind.key())
-                .bind(key.warehouse_id.as_str())
-                .bind(key.item_variant_id.as_str())
-                .bind(slot as i64)
-                .bind(v)
-                .execute(&mut *self.conn)
-                .await
-                .map_err(db)?
-                .rows_affected();
-            }
+        let (slots, values): (Vec<i64>, Vec<i64>) = distribute(balances, delta)?
+            .into_iter()
+            .enumerate()
+            .filter(|(slot, v)| *v != balances[*slot])
+            .map(|(slot, v)| (slot as i64, v))
+            .unzip();
+        if !slots.is_empty() {
+            sqlx::query(include_str!(
+                "../../../sql/queries/metadata/write_stripes.sql"
+            ))
+            .bind(self.ctx.org_id.as_str())
+            .bind(key.scope_kind.key())
+            .bind(key.warehouse_id.as_str())
+            .bind(key.item_variant_id.as_str())
+            .bind(&slots)
+            .bind(&values)
+            .execute(&mut *self.conn)
+            .await
+            .map_err(db)?;
         }
         Ok(())
     }

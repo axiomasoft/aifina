@@ -1,0 +1,1 @@
+INSERT INTO inv_availability_slot(org_id,scope_kind,warehouse_id,item_variant_id,slot_no,available_qty_micro) SELECT $1,$2,$3,$4,slot_no,0 FROM generate_series(0,$5::bigint-1) AS slot_no ON CONFLICT DO NOTHING;

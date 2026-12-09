@@ -50,19 +50,22 @@ impl Repository<'_> {
             }
         }
         if delta > 0 {
+            // Prepared once: in-process SQLite has no per-row round trip, only parse cost.
+            let mut init = self
+                .conn
+                .prepare(include_str!(
+                    "../../../sql/queries/metadata/initialize_stripe.sql"
+                ))
+                .map_err(db)?;
             for slot in 0..SLOT_COUNT {
-                self.conn
-                    .execute(
-                        include_str!("../../../sql/queries/metadata/initialize_stripe.sql"),
-                        rusqlite::params![
-                            self.ctx.org_id.as_str(),
-                            key.scope_kind.key(),
-                            key.warehouse_id.as_str(),
-                            key.item_variant_id.as_str(),
-                            slot as i64
-                        ],
-                    )
-                    .map_err(db)?;
+                init.execute(rusqlite::params![
+                    self.ctx.org_id.as_str(),
+                    key.scope_kind.key(),
+                    key.warehouse_id.as_str(),
+                    key.item_variant_id.as_str(),
+                    slot as i64
+                ])
+                .map_err(db)?;
             }
         }
         let rows = self
@@ -93,20 +96,23 @@ impl Repository<'_> {
             }
             balances[i] = v;
         }
+        let mut write = self
+            .conn
+            .prepare(include_str!(
+                "../../../sql/queries/metadata/write_stripe.sql"
+            ))
+            .map_err(db)?;
         for (slot, v) in distribute(balances, delta)?.into_iter().enumerate() {
             if v != balances[slot] {
-                self.conn
-                    .execute(
-                        include_str!("../../../sql/queries/metadata/write_stripe.sql"),
-                        rusqlite::params![
-                            self.ctx.org_id.as_str(),
-                            key.scope_kind.key(),
-                            key.warehouse_id.as_str(),
-                            key.item_variant_id.as_str(),
-                            slot as i64,
-                            v
-                        ],
-                    )
+                write
+                    .execute(rusqlite::params![
+                        self.ctx.org_id.as_str(),
+                        key.scope_kind.key(),
+                        key.warehouse_id.as_str(),
+                        key.item_variant_id.as_str(),
+                        slot as i64,
+                        v
+                    ])
                     .map_err(db)?;
             }
         }
