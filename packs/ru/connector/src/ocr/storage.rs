@@ -1,14 +1,15 @@
 //! Draft and audit writes enlisted in the admitted receipt transaction.
 use super::{Evidence, Facts, invalid};
+use crate::archive::jcs;
 use aifina_core::{
     DocumentId, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
-    jcs_sha256_hex,
 };
 use aifina_docs::ocr::bec_antifraud::BecAntiFraudEngine;
 use aifina_pack_ru_bank::bic_key_515::valid_customer_account;
 use aifina_ports::{QueryPage, ocr::BankAccountValidationPort};
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 struct AccountEvidence<'a> {
     org: &'a OrgId,
@@ -97,18 +98,15 @@ pub async fn save(
         if stored["facts"]["supplierPartyId"] != json!(facts.supplier_party_id) {
             return Err(invalid("source already staged for another supplier"));
         }
-        return canonicalize_jcs_string(
-            &json!({"aggregateId":row["id"],"factsHash":stored["factsHash"]}),
-        )
-        .map_err(invalid);
+        return jcs(&json!({"aggregateId":row["id"],"factsHash":stored["factsHash"]}));
     }
     let held = quarantine(db, ctx, &facts).await?;
     let id = DocumentId::generate();
     let mut projection = json!({"orgId":ctx.org_id,"draftId":id,"facts":facts,"becQuarantineHold":held,
         "block":held.then_some("BEC_BANK_ACCOUNT_MISMATCH")});
-    let hash = jcs_sha256_hex(&projection).map_err(invalid)?;
+    let hash = hex::encode(Sha256::digest(jcs(&projection)?.as_bytes()));
     projection["factsHash"] = json!(hash);
-    let fields = canonicalize_jcs_string(&projection).map_err(invalid)?;
+    let fields = jcs(&projection)?;
     db.execute("INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag) VALUES($1,$2,$3,'DRAFT','OCR',$4,1,$5,$6)",vec![org.into(),id.as_str().into(),now.into(),fields.into(),source.as_str().into(),aifina_tax::ports::Param::Bool(held)]).await?;
     audit(db, ctx, &id, "OCR_DRAFT_STAGED", &hash, now).await?;
     if facts.suppressed_spans > 0 {
@@ -122,7 +120,7 @@ pub async fn save(
         )
         .await?;
     }
-    canonicalize_jcs_string(&json!({"aggregateId":id,"factsHash":hash})).map_err(invalid)
+    jcs(&json!({"aggregateId":id,"factsHash":hash}))
 }
 
 /// Fetch one draft inside the tenant's authorized semantic query snapshot.

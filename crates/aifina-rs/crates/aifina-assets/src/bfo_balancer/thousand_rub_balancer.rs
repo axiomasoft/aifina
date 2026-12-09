@@ -209,10 +209,13 @@ pub fn balance_equity(
     {
         return Err(infeasible);
     }
+    let mut queue = VecDeque::new();
+    let mut parent = vec![usize::MAX; edges.len()];
     for (r, &need) in row_need.iter().enumerate() {
         for _ in 0..need {
-            let mut queue = VecDeque::from([r]);
-            let mut parent = vec![usize::MAX; edges.len()];
+            queue.clear();
+            queue.push_back(r);
+            parent.fill(usize::MAX);
             parent[r] = r;
             let mut end = loop {
                 let v = queue.pop_front().ok_or_else(|| infeasible.clone())?;

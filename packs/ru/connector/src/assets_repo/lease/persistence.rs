@@ -5,8 +5,9 @@ use aifina_assets::{
     commands::JournalEffect,
     lease::{DiscountMethod, LeaseMode, commands::LeaseTransition},
 };
+use aifina_core::canonicalize_jcs_string;
+use aifina_docs::storage::batch::value_batches;
 use aifina_pack_ru_bank::acquiring::JournalMapping;
-use aifina_tax::ports::Param;
 use aifina_treasury::acquiring::posting_service::Posting;
 
 // The domain port is synchronous. Prefetch under the writer lock and stage a
@@ -55,8 +56,7 @@ impl<'a, D: TaxStorePort + AcquiringJournal> Repository<'a, D> {
                 if field(&r, "asset_id")? != key.asset.asset_id.as_str() {
                     return Err(conflict("lease asset mismatch"));
                 }
-                let lease: Lease =
-                    serde_json::from_str(field(&r, "state_jcs")?).map_err(invalid)?;
+                let lease = snapshot(&r)?;
                 if lease.key() != key {
                     return Err(invalid("inconsistent lease identity"));
                 }
@@ -182,45 +182,43 @@ async fn append_revision(db: &mut impl TaxStorePort, lease: &Lease) -> Result<()
             first.opening.rou.currency.as_str().into(),revision.into(),terms.start.to_string().into(),
             label(json!(terms.mode))?.into(),label(json!(terms.timing))?.into(),method.into(),
             label(json!(terms.rounding))?.into(),num.into(),den.into(),pv.into(),first.opening.rou.minor.into(),first.opening.liability.minor.into()]).await?;
-    for (index, row) in lease
+    let periods = lease
         .periods()
         .iter()
         .enumerate()
         .skip(lease.posted_periods())
-    {
-        let rent = if terms.mode == LeaseMode::ShortOrLowValue {
-            row.payment.net.minor
-        } else {
-            0
-        };
-        let mut args = vec![
-            org.into(),
-            super::super::id("lsp")?.as_str().into(),
-            contract.into(),
-            revision.into(),
-            i64::try_from(index + 1).map_err(invalid)?.into(),
-            row.from.to_string().into(),
-            row.payment.until.to_string().into(),
-        ];
-        args.extend(
-            [
-                row.payment.net.minor,
-                row.payment.vat.minor,
-                rent,
-                row.opening.liability.minor,
-                row.interest.minor,
-                row.principal.minor,
-                row.closing.liability.minor,
-                row.opening.rou.minor,
-                row.depreciation.minor,
-                row.closing.rou.minor,
-            ]
-            .map(Param::Int),
-        );
-        db.execute("INSERT INTO fa_lease_schedule
+        .map(|(index, row)| {
+            let rent = if terms.mode == LeaseMode::ShortOrLowValue {
+                row.payment.net.minor
+            } else {
+                0
+            };
+            Ok([
+                org.into(),
+                super::super::id("lsp")?.as_str().into(),
+                contract.into(),
+                revision.into(),
+                i64::try_from(index + 1).map_err(invalid)?.into(),
+                row.from.to_string().into(),
+                row.payment.until.to_string().into(),
+                row.payment.net.minor.into(),
+                row.payment.vat.minor.into(),
+                rent.into(),
+                row.opening.liability.minor.into(),
+                row.interest.minor.into(),
+                row.principal.minor.into(),
+                row.closing.liability.minor.into(),
+                row.opening.rou.minor.into(),
+                row.depreciation.minor.into(),
+                row.closing.rou.minor.into(),
+            ])
+        });
+    for batch in value_batches(periods) {
+        let (values, args) = batch?;
+        db.execute(&format!("INSERT INTO fa_lease_schedule
             (org_id,id,lease_contract_id,revision_seq,period_no,period_start,period_until,net_minor,vat_minor,rent_expense_minor,
              opening_liability_minor,interest_minor,principal_minor,closing_liability_minor,opening_rou_minor,depreciation_minor,closing_rou_minor)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",args).await?;
+            VALUES {values}"),args).await?;
     }
     Ok(())
 }

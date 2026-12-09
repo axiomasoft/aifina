@@ -80,7 +80,7 @@ pub(super) async fn source(
             ],
         )
         .await?;
-    let mut balances = Vec::new();
+    let mut balances = Vec::with_capacity(rows.len());
     for row in rows {
         let code = field(&row, "code")?;
         if field(&row, "currency_mismatch")? != "0" {
@@ -119,7 +119,7 @@ pub(super) async fn source(
 
 pub(super) fn statement(source: &Source) -> Result<(Lines, Vec<String>), ProblemDetails> {
     let mut lines = Lines::new();
-    let mut traces = Vec::new();
+    let mut traces = Vec::with_capacity(3);
     for col in 0..3 {
         let mut totals = BTreeMap::new();
         for (code, amounts) in &source.balances {
@@ -163,8 +163,8 @@ pub(super) fn statement(source: &Source) -> Result<(Lines, Vec<String>), Problem
             )
             .map_err(invalid)
         };
-        for (code, v) in rounded.assets.iter().chain(&rounded.liabilities) {
-            lines.entry(code.clone()).or_default()[col] = *v;
+        for (code, v) in rounded.assets.into_iter().chain(rounded.liabilities) {
+            lines.entry(code).or_default()[col] = v;
         }
         for (code, v) in [
             ("1200", rounded.total),
@@ -182,15 +182,17 @@ pub(super) fn statement(source: &Source) -> Result<(Lines, Vec<String>), Problem
     Ok((lines, traces))
 }
 fn controls(lines: &Lines) -> Result<(), ProblemDetails> {
+    let facts: [_; 3] = std::array::from_fn(|col| {
+        lines
+            .iter()
+            .map(|(k, v)| (format!("l{k}"), cel::Value::Int(v[col])))
+            .collect()
+    });
     for rule in serde_json::from_str::<Vec<String>>(CONTROLS).map_err(invalid)? {
         let predicate = Predicate::compile(&rule).map_err(RuleError::problem)?;
-        for col in 0..3 {
-            let facts = lines
-                .iter()
-                .map(|(k, v)| (format!("l{k}"), cel::Value::Int(v[col])))
-                .collect();
+        for column in &facts {
             if !predicate
-                .evaluate(&facts, Default::default(), 0, || || false)
+                .evaluate(column, Default::default(), 0, || || false)
                 .map_err(RuleError::problem)?
             {
                 return Err(invalid(format!("critical BFO control failed: {rule}")));

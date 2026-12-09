@@ -1,7 +1,7 @@
 //! Archive commands enlisted in the authenticated receipt transaction.
 use crate::upd_503_ukd_502::invalid;
 use aifina_core::{
-    BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
 };
 use aifina_docs::archive::{
     retention_policy::RetentionRule, worm_custody_service::manifest_blake3,
@@ -39,6 +39,10 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) const INSERT_OUTBOX: &str = "INSERT INTO sys_outbox
+    (event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms)
+    VALUES ($1,$2,$3,$4,$5,$6,$7)";
+
 type Row = BTreeMap<String, String>;
 fn missing() -> ProblemDetails {
     ProblemDetails::from_code("aifina.resource.not_found", "archive record unavailable")
@@ -55,8 +59,8 @@ fn visible(ctx: &TenantCtx, r: &Row) -> bool {
         || r.get("direction_id")
             .is_some_and(|dir| ctx.visible_direction_ids.split(',').any(|d| d == dir))
 }
-fn jcs(value: &Value) -> Result<String, ProblemDetails> {
-    canonicalize_jcs_string(value).map_err(invalid)
+pub(crate) fn jcs(value: &Value) -> Result<String, ProblemDetails> {
+    canonicalize_jcs_value(value).map_err(invalid)
 }
 fn new_id(prefix: &str) -> Result<String, ProblemDetails> {
     PrefixedUlid::generate(prefix)
@@ -99,21 +103,26 @@ struct Seal {
 struct File {
     filename: String,
     bytes: Vec<u8>,
+    digest: [u8; 32],
 }
 impl File {
-    fn new(name: String, encoded: &str) -> Result<Self, ProblemDetails> {
+    fn from_bytes(filename: String, bytes: Vec<u8>) -> Self {
+        Self {
+            filename,
+            digest: Sha256::digest(&bytes).into(),
+            bytes,
+        }
+    }
+    fn from_base64(name: String, encoded: &str) -> Result<Self, ProblemDetails> {
         aifina_render::art93_scan_normalizer::validate_filename(&name)?;
         let bytes = STANDARD.decode(encoded).map_err(invalid)?;
         if bytes.is_empty() {
             return Err(invalid("empty archived file"));
         }
-        Ok(Self {
-            filename: name,
-            bytes,
-        })
+        Ok(Self::from_bytes(name, bytes))
     }
     fn sha(&self) -> String {
-        hex::encode(Sha256::digest(&self.bytes))
+        hex::encode(self.digest)
     }
 }
 
@@ -157,7 +166,7 @@ async fn seal(
     let name = original["fileId"]
         .as_str()
         .ok_or_else(|| invalid("missing stored file identity"))?;
-    let file = File::new(
+    let file = File::from_base64(
         format!("{name}.xml"),
         original["xmlBase64"]
             .as_str()
@@ -173,12 +182,9 @@ async fn seal(
     let sig_name = format!("{name}.sig");
     let sig = if let Some(row) = sig_rows.first() {
         aifina_render::art93_scan_normalizer::validate_filename(&sig_name)?;
-        File {
-            filename: sig_name,
-            bytes: hex::decode(text(row, "cms")?).map_err(invalid)?,
-        }
+        File::from_bytes(sig_name, hex::decode(text(row, "cms")?).map_err(invalid)?)
     } else {
-        File::new(
+        File::from_base64(
             sig_name,
             ext["signature"]
                 .as_str()
@@ -186,7 +192,10 @@ async fn seal(
         )?
     };
     let files = [file, sig];
-    let entries=files.iter().map(|f|json!({"filename":f.filename,"blobRef":format!("vault://sha256/{}",f.sha()),"sha256":f.sha()})).collect::<Vec<_>>();
+    let entries = files.each_ref().map(|f| {
+        let sha = f.sha();
+        json!({"filename":f.filename,"blobRef":format!("vault://sha256/{sha}"),"sha256":sha})
+    });
     let manifest = json!({"documentId":doc,"retentionRule":s.retention_rule,"retainUntil":end,"artifacts":entries});
     let raw = jcs(&manifest)?;
     let hash = manifest_blake3(raw.as_bytes())?;
@@ -237,7 +246,7 @@ async fn seal(
         {
             return Err(invalid("custody digest collision"));
         }
-        db.execute("INSERT INTO doc_archive_artifact(org_id,id,manifest_id,blob_ref,filename,artifact_sha256) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),id.clone().into(),doc.into(),blob.into(),f.filename.as_str().into(),Param::Bytes(Sha256::digest(&f.bytes).to_vec())]).await?;
+        db.execute("INSERT INTO doc_archive_artifact(org_id,id,manifest_id,blob_ref,filename,artifact_sha256) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),id.clone().into(),doc.into(),blob.into(),f.filename.as_str().into(),Param::Bytes(f.digest.to_vec())]).await?;
         if i == 0
             && let Some(s) = sig_rows.first()
         {

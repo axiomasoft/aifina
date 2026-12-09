@@ -44,11 +44,12 @@ pub(super) struct Stored {
     pub(super) revision: AssetRevision,
     pub(super) bonus: u16,
 }
-const SELECT:&str="SELECT r.id,r.asset_id,a.asset_class,a.currency_code AS currency,r.valid_from,r.valid_to,
+const COLUMNS: &str =
+    "r.id,r.asset_id,a.asset_class,a.currency_code AS currency,r.valid_from,r.valid_to,
 CAST(r.opening_minor AS TEXT) AS opening,CAST(r.salvage_minor AS TEXT) AS salvage,
 CAST(r.life_months AS TEXT) AS life,r.method,r.nu_start,CAST(r.nu_basis_minor AS TEXT) AS basis,
-CAST(r.nu_life_months AS TEXT) AS nu_life,CAST(r.nu_amort_bonus_bps AS TEXT) AS bonus
-FROM fa_asset_revision r JOIN fa_asset a ON a.id=r.asset_id AND a.org_id=r.org_id WHERE r.org_id=$1";
+CAST(r.nu_life_months AS TEXT) AS nu_life,CAST(r.nu_amort_bonus_bps AS TEXT) AS bonus";
+const FROM: &str = "FROM fa_asset_revision r JOIN fa_asset a ON a.id=r.asset_id AND a.org_id=r.org_id WHERE r.org_id=$1";
 impl Stored {
     fn read(org: &OrgId, row: &Row) -> Result<Self> {
         let day = |k| BusinessDate::parse(field(row, k)?).map_err(invalid);
@@ -92,7 +93,7 @@ pub(super) async fn find(
     date: Option<BusinessDate>,
     known: Option<i64>,
 ) -> Result<Stored> {
-    let rows=db.rows(&format!("{SELECT} AND r.asset_id=$2 AND r.recorded_at<=$3 AND (r.superseded_at IS NULL OR r.superseded_at>$3) AND ($4='' OR (r.valid_from<=$4 AND (r.valid_to IS NULL OR r.valid_to>$4))) ORDER BY r.valid_from DESC LIMIT 1"),vec![org.as_str().into(),asset.as_str().into(),known.unwrap_or(i64::MAX).into(),date.map(|d|d.to_string()).unwrap_or_default().into()]).await?;
+    let rows=db.rows(&format!("SELECT {COLUMNS} {FROM} AND r.asset_id=$2 AND r.recorded_at<=$3 AND (r.superseded_at IS NULL OR r.superseded_at>$3) AND ($4='' OR (r.valid_from<=$4 AND (r.valid_to IS NULL OR r.valid_to>$4))) ORDER BY r.valid_from DESC LIMIT 1"),vec![org.as_str().into(),asset.as_str().into(),known.unwrap_or(i64::MAX).into(),date.map(|d|d.to_string()).unwrap_or_default().into()]).await?;
     let row = rows.first().ok_or_else(|| {
         ProblemDetails::from_code("aifina.resource.not_found", "asset revision unavailable")
             .with_status(404)
@@ -103,8 +104,30 @@ pub(super) async fn effective(
     db: &mut impl TaxStorePort,
     org: &OrgId,
     end: BusinessDate,
-) -> Result<Vec<Stored>> {
-    db.rows(&format!("{SELECT} AND r.superseded_at IS NULL AND r.valid_from<=$2 AND (r.valid_to IS NULL OR r.valid_to>$2) ORDER BY r.asset_id"),vec![org.as_str().into(),end.to_string().into()]).await?.iter().map(|r|Stored::read(org,r)).collect()
+    opening_td: bool,
+) -> Result<Vec<(Stored, i64)>> {
+    let opening = if opening_td {
+        "(SELECT CAST(e.closing_nbv_minor-e.closing_nu_minor AS TEXT) FROM fa_depreciation_entry e
+          WHERE e.org_id=r.org_id AND e.asset_id=r.asset_id AND e.period_end<$2 ORDER BY e.period_end DESC LIMIT 1)"
+    } else {
+        "NULL"
+    };
+    let sql = format!("SELECT {COLUMNS}, {opening} AS td {FROM}
+        AND r.superseded_at IS NULL AND r.valid_from<=$2 AND (r.valid_to IS NULL OR r.valid_to>$2) ORDER BY r.asset_id");
+    db.rows(&sql, vec![org.as_str().into(), end.to_string().into()])
+        .await?
+        .iter()
+        .map(|r| {
+            Ok((
+                Stored::read(org, r)?,
+                r.get("td")
+                    .map(|v| v.parse())
+                    .transpose()
+                    .map_err(invalid)?
+                    .unwrap_or(0),
+            ))
+        })
+        .collect()
 }
 pub(super) async fn insert(
     db: &mut impl TaxStorePort,

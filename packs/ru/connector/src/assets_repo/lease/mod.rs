@@ -12,7 +12,7 @@ use aifina_assets::{
     },
     model::AssetKey,
 };
-use aifina_core::{AssetId, BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{AssetId, BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_value};
 use aifina_ports::QueryPage;
 use persistence::Repository;
 use serde::Deserialize;
@@ -49,6 +49,10 @@ fn missing() -> ProblemDetails {
         .with_status(404)
 }
 
+fn snapshot(row: &super::Row) -> Result<Lease> {
+    serde_json::from_str(field(row, "state_jcs")?).map_err(invalid)
+}
+
 fn summary(lease: &Lease) -> Value {
     json!({"aggregateId":lease.key().contract_id, "assetId":lease.key().asset.asset_id,
         "revision":lease.revision(), "version":lease.version(), "postedPeriods":lease.posted_periods(),
@@ -68,8 +72,7 @@ pub(super) async fn command(
     }
     let org = ctx.org_id.as_str();
     db.lock(org, target.contract_id.as_str()).await?;
-    if !db.rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND lock_status<>'OPEN' AND period_id>=substr($2,1,7) LIMIT 1",
-        vec![org.into(), target.effective_on.to_string().into()]).await?.is_empty() {
+    if super::closed_period(db, org, target.effective_on).await? {
         return Err(locked());
     }
     let input: Input = serde_json::from_str(raw).map_err(invalid)?;
@@ -139,7 +142,7 @@ pub(super) async fn command(
     .map_err(domain)?;
     repo.save(version, &next).map_err(domain)?;
     repo.flush(input.effective_on, now).await?;
-    canonicalize_jcs_string(&summary(&next.lease)).map_err(invalid)
+    canonicalize_jcs_value(&summary(&next.lease)).map_err(invalid)
 }
 
 pub(super) async fn query(
@@ -166,9 +169,9 @@ pub(super) async fn query(
             ],
         )
         .await?;
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(rows.len());
     for row in rows {
-        let lease: Lease = serde_json::from_str(field(&row, "state_jcs")?).map_err(invalid)?;
+        let lease = snapshot(&row)?;
         let mut item = summary(&lease);
         if filter.contract_id.is_some() {
             item["schedule"] = json!(lease.periods());

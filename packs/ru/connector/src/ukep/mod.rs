@@ -2,11 +2,8 @@
 //! consumes the unique challenge and CPRR request together with the receipt and outbox.
 use crate::edo_commands::{invalid, jcs};
 use aifina_core::{ActorKind, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_ports::{CustodyBlobRef, EdoBoxId, EdoEnvelopeRef, OneTimeSignChallenge, QueryPage};
-use aifina_tax::{
-    adapters::dispatch::verify_org,
-    ports::{Param, TaxStorePort},
-};
+use aifina_ports::{CustodyBlobRef, EdoEnvelopeRef, OneTimeSignChallenge, QueryPage};
+use aifina_tax::ports::{Param, TaxStorePort};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,19 +78,12 @@ async fn source(
     })?;
     Ok(Source {
         state: row["edo_state"].clone(),
-        envelope: EdoEnvelopeRef {
-            box_id: EdoBoxId(row["box_id"].clone()),
-            message_id: row["message_id"].clone(),
-            entity_id: row["entity_id"].clone(),
-        },
+        envelope: crate::edo_commands::stored_envelope(row),
         artifacts: serde_json::from_str(&row["custody_refs_jcs"]).map_err(invalid)?,
     })
 }
 async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    if ctx.visible_direction_ids != "*" {
-        return Err(denied());
-    }
-    verify_org(db, ctx).await
+    crate::edo_commands::mailbox_scope(db, ctx, denied).await
 }
 /// Read under the existing tenant transaction. ACTIVE is a five-minute display projection.
 pub async fn query(

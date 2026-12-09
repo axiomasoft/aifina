@@ -1,7 +1,7 @@
 //! Present value, interest allocation and straight-line right-of-use consumption.
 use super::{
     DiscountMethod, LeaseBalances, LeaseMode, LeasePeriod, LeaseTerms, PaymentTiming,
-    fixed_discount_math::{SCALE, annual, daily_factor, mul_div_i128, xirr},
+    fixed_discount_math::{SCALE, annual, daily_factors, mul_div_i128, xirr},
 };
 use crate::model::AssetError;
 use aifina_core::{CurrencyCode, Money, MoneyError, RoundingMode, div_rounded};
@@ -68,15 +68,18 @@ pub fn measure(terms: &LeaseTerms) -> Result<LeaseSchedule, AssetError> {
     } else {
         0
     };
-    let mut factors = Vec::with_capacity(flows.len());
-    for &(days, _) in &flows {
-        factors.push(match terms.discount {
+    // Reuse the flow buffer after solving the yield. The reverse and forward
+    // passes need each interval's discount factor in place of its day count.
+    let mut discounted = flows;
+    let daily = daily_factors(rate);
+    for (days, _) in &mut discounted {
+        *days = match terms.discount {
             DiscountMethod::MonthlyNominal(_) => SCALE + rate / 12,
-            _ => daily_factor(rate, days)?,
-        });
+            _ => daily(*days)?,
+        };
     }
     let mut pv = 0_i128;
-    for (&(_, net), &factor) in flows.iter().zip(&factors).rev() {
+    for &(factor, net) in discounted.iter().rev() {
         let cash = i128::from(net) * SCALE;
         pv = match terms.timing {
             PaymentTiming::Advance => cash + mul_div_i128(pv, SCALE, factor)?,
@@ -100,14 +103,14 @@ pub fn measure(terms: &LeaseTerms) -> Result<LeaseSchedule, AssetError> {
             )?
         }
     };
-    let mut periods = Vec::with_capacity(flows.len());
+    let mut periods = Vec::with_capacity(discounted.len());
     let mut opening = LeaseBalances {
         liability: initial,
         rou: initial,
     };
     let mut remaining = nominal;
     from = terms.start;
-    for (i, (&payment, factor)) in terms.installments.iter().zip(factors).enumerate() {
+    for (i, (&payment, (factor, _))) in terms.installments.iter().zip(discounted).enumerate() {
         remaining = remaining.checked_sub(payment.net)?;
         let (principal, interest) = if terms.mode == LeaseMode::ShortOrLowValue {
             (zero, zero)

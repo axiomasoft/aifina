@@ -1,6 +1,7 @@
 //! Queue an approved prepared inventory and record its files only after operator acknowledgement.
 use super::*;
 use aifina_core::TaxId;
+use aifina_docs::storage::batch::value_batches;
 use aifina_ports::MchdAttachment;
 
 fn receipt_id(id: &TaxId) -> String {
@@ -26,7 +27,7 @@ pub(crate) struct Prepared {
     items: Vec<Submitted>,
     package_b64: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Submitted {
     artifact_id: PrefixedUlid,
@@ -47,8 +48,20 @@ pub(crate) async fn prepared(
     if p.prepared_by != ctx.actor_id {
         return Err(denied());
     }
-    for doc in &p.document_ids {
-        manifest(db, ctx, doc.as_str()).await?;
+    let documents = p
+        .document_ids
+        .iter()
+        .map(|doc| Ok([ctx.org_id.as_str().into(), doc.as_str().into()]));
+    for batch in value_batches(documents) {
+        let (values, args) = batch?;
+        let expected = args.len() / 2;
+        let sql = format!("WITH wanted(org,id) AS (VALUES {values})
+            SELECT d.direction_id FROM wanted w JOIN doc_header d ON d.org_id=w.org AND d.id=w.id
+            WHERE EXISTS (SELECT 1 FROM doc_archive_manifest m WHERE m.org_id=w.org AND m.document_id=w.id)");
+        let rows = db.rows(&sql, args).await?;
+        if rows.len() != expected || rows.iter().any(|r| !visible(ctx, r)) {
+            return Err(missing());
+        }
     }
     Ok(Some(p))
 }
@@ -113,15 +126,22 @@ impl Prepared {
         db.execute("INSERT INTO ru_tks_docflow(id,org_id,operator_name,operator_docflow_id,state,updated_at_ms) VALUES($1,$2,'ASTRAL_PLATFORM',$1,'QUEUED',$3)",vec![id.as_str().into(),org.into(),now.into()]).await?;
         db.execute("UPDATE sys_outbox SET topic=$3,status='PENDING',payload_jcs=$4 WHERE org_id=$1 AND event_id=$2 AND topic='ru.tks.archive.prepared'",vec![org.into(),id.as_str().into(),crate::tks::submission_orchestrator::TOPIC.into(),payload.into()]).await?;
         // Reserve the committed inventory with its own status. Publish deduplication evidence at ACK.
-        let items: Vec<_> = self
-            .items
-            .iter()
-            .map(|i| json!({"itemCode":i.item_code,"artifactId":i.artifact_id,"sha256":i.sha256}))
-            .collect();
         let record = jcs(
-            &json!({"submissionId":id,"demandId":self.demand_id,"authorityCode":self.authority_code,"inventorySha256":self.inventory_sha256,"notificationDueOn":due,"items":items}),
+            &json!({"submissionId":id,"demandId":self.demand_id,"authorityCode":self.authority_code,"inventorySha256":self.inventory_sha256,"notificationDueOn":due,"items":self.items}),
         )?;
-        db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,'ru.tks.archive.receipt',$3,'PENDING',$4,$4)",vec![receipt_id(id).into(),org.into(),record.into(),now.into()]).await?;
+        db.execute(
+            INSERT_OUTBOX,
+            vec![
+                receipt_id(id).into(),
+                org.into(),
+                "ru.tks.archive.receipt".into(),
+                record.into(),
+                "PENDING".into(),
+                now.into(),
+                now.into(),
+            ],
+        )
+        .await?;
         jcs(&json!({"aggregateId":id,"status":"QUEUED"}))
     }
 }
@@ -147,8 +167,20 @@ pub(crate) async fn acknowledge(
     let r: Receipt = serde_json::from_str(text(row, "payload_jcs")?).map_err(invalid)?;
     let org = ctx.org_id.as_str();
     db.execute("INSERT INTO ru_tks_demand_archive_response(org_id,id,demand_id,fns_authority_code,form_knd,inventory_sha256,notification_due_on,submitted_at_ms) VALUES($1,$2,$3,$4,'1184076',$5,$6,$7)",vec![org.into(),id.as_str().into(),r.demand_id.as_str().into(),r.authority_code.as_str().into(),Param::Bytes(hex::decode(r.inventory_sha256).map_err(invalid)?),r.notification_due_on.to_string().into(),at.into()]).await?;
-    for i in r.items {
-        db.execute("INSERT INTO ru_tks_demand_archive_item(org_id,id,submission_id,item_code,artifact_id,fns_authority_code,artifact_sha256) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![org.into(),new_id("itm")?.into(),id.as_str().into(),i.item_code.into(),i.artifact_id.as_str().into(),r.authority_code.as_str().into(),Param::Bytes(hex::decode(i.sha256).map_err(invalid)?)]).await?;
+    let items = r.items.into_iter().map(|i| {
+        Ok([
+            org.into(),
+            new_id("itm")?.into(),
+            id.as_str().into(),
+            i.item_code.into(),
+            i.artifact_id.as_str().into(),
+            r.authority_code.as_str().into(),
+            Param::Bytes(hex::decode(i.sha256).map_err(invalid)?),
+        ])
+    });
+    for batch in value_batches(items) {
+        let (values, args) = batch?;
+        db.execute(&format!("INSERT INTO ru_tks_demand_archive_item(org_id,id,submission_id,item_code,artifact_id,fns_authority_code,artifact_sha256) VALUES {values}"),args).await?;
     }
     db.execute(
         "UPDATE sys_outbox SET status='SENT' WHERE org_id=$1 AND event_id=$2",

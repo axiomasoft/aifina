@@ -81,11 +81,17 @@ fn log_growth(rate: i128) -> Result<i128> {
 }
 
 /// ACT/365 factor (1 + annual yield) raised to actual_days / 365.
-pub(super) fn daily_factor(rate: i128, days: i128) -> Result<i128> {
-    if days == 365 {
-        return SCALE.checked_add(rate).ok_or(MoneyError::Overflow.into());
+pub(super) fn daily_factors(rate: i128) -> impl Fn(i128) -> Result<i128> {
+    let log = std::cell::LazyCell::new(move || log_growth(rate));
+    move |days| {
+        if days == 365 {
+            return SCALE.checked_add(rate).ok_or(MoneyError::Overflow.into());
+        }
+        exp_fixed(mul_div_i128(log.clone()?, days, 365)?)
     }
-    let mut x = mul_div_i128(log_growth(rate)?, days, 365)?;
+}
+
+fn exp_fixed(mut x: i128) -> Result<i128> {
     let mut squares = 0;
     while x > SCALE / 2 {
         x /= 2;
@@ -109,8 +115,9 @@ pub(super) fn daily_factor(rate: i128, days: i128) -> Result<i128> {
 // Discount forward one interval at a time to avoid large long-dated powers.
 fn pv_slope(flows: &[(i128, i64)], timing: PaymentTiming, rate: i128) -> Result<(i128, i128)> {
     let (mut discount, mut elapsed, mut pv, mut slope) = (SCALE, 0, 0_i128, 0_i128);
+    let factor = daily_factors(rate);
     for &(days, net) in flows {
-        let next = mul_div_i128(discount, SCALE, daily_factor(rate, days)?)?;
+        let next = mul_div_i128(discount, SCALE, factor(days)?)?;
         let (weight, age) = match timing {
             PaymentTiming::Advance => (discount, elapsed),
             PaymentTiming::Arrears => (next, elapsed + days),

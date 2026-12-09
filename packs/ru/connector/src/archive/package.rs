@@ -66,14 +66,11 @@ pub(super) async fn build(
             .clone();
         for r in rows {
             let bytes = hex::decode(text(&r, "bytes")?).map_err(invalid)?;
-            let digest = Sha256::digest(&bytes);
-            if format!("vault://sha256/{}", hex::encode(digest)) != text(&r, "blob_ref")? {
+            let file = File::from_bytes(text(&r, "filename")?.into(), bytes);
+            if format!("vault://sha256/{}", file.sha()) != text(&r, "blob_ref")? {
                 return Err(invalid("archived file digest mismatch"));
             }
-            pair.push(File {
-                filename: text(&r, "filename")?.into(),
-                bytes,
-            });
+            pair.push(file);
         }
         let [mut sig, xml]: [File; 2] = pair
             .try_into()
@@ -82,7 +79,7 @@ pub(super) async fn build(
             .filename
             .strip_suffix(".xml")
             .ok_or_else(|| invalid("missing sealed XML"))?;
-        let prior=db.rows("SELECT submission_id FROM ru_tks_demand_archive_item WHERE org_id=$1 AND fns_authority_code=$2 AND artifact_sha256=$3 UNION SELECT i.submission_id FROM ru_tks_demand_item_submission i JOIN ru_tax_submission_outbox o ON o.org_id=i.org_id AND o.id=i.submission_id WHERE i.org_id=$1 AND o.fns_authority_code=$2 AND o.artifact_sha256=$4 ORDER BY 1 LIMIT 1",vec![ctx.org_id.as_str().into(),authority.into(),Param::Bytes(Sha256::digest(&xml.bytes).to_vec()),xml.sha().into()]).await?;
+        let prior=db.rows("SELECT submission_id FROM ru_tks_demand_archive_item WHERE org_id=$1 AND fns_authority_code=$2 AND artifact_sha256=$3 UNION SELECT i.submission_id FROM ru_tks_demand_item_submission i JOIN ru_tax_submission_outbox o ON o.org_id=i.org_id AND o.id=i.submission_id WHERE i.org_id=$1 AND o.fns_authority_code=$2 AND o.artifact_sha256=$4 ORDER BY 1 LIMIT 1",vec![ctx.org_id.as_str().into(),authority.into(),Param::Bytes(xml.digest.to_vec()),xml.sha().into()]).await?;
         if let Some(r) = prior.first() {
             references.push(
                 json!({"itemCode":item.item_code,"previousSubmissionId":text(r,"submission_id")?}),
@@ -152,7 +149,19 @@ pub(super) async fn build(
     .map_err(invalid)?;
     let encoded = STANDARD.encode(&bytes);
     let meta = json!({"documentIds":request.items.iter().map(|i|&i.doc_id).collect::<Vec<_>>(),"preparedBy":ctx.actor_id,"mandateGuid":request.mandate_guid.map(|v|v.to_string()),"demandId":demand,"authorityCode":authority,"principalInn":request.sender.inn,"items":submitted,"inventorySha256":hex::encode(inventory_sha.finalize()),"packageB64":encoded});
-    db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,'ru.tks.archive.prepared',$3,'SENT',$4,$4)",vec![id.as_str().into(),ctx.org_id.as_str().into(),jcs(&meta)?.into(),now.into()]).await?;
+    db.execute(
+        INSERT_OUTBOX,
+        vec![
+            id.as_str().into(),
+            ctx.org_id.as_str().into(),
+            "ru.tks.archive.prepared".into(),
+            jcs(&meta)?.into(),
+            "SENT".into(),
+            now.into(),
+            now.into(),
+        ],
+    )
+    .await?;
     jcs(
         &json!({"aggregateId":demand,"submissionId":id,"formKnd":"1184076","sha256":digest,"digestToSign":signed_digest,"packageB64":encoded,"previouslySubmitted":references}),
     )
