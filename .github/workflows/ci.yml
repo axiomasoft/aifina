@@ -300,6 +300,8 @@ jobs:
       # target/wasm32-wasip2/release (aifina-testkit vat_scenario::fixtures).
       - name: Build the RU WASI guest component
         run: cargo build --manifest-path "$MANIFEST" --locked --release --target wasm32-wasip2 -p aifina-pack-ru-wasm
+      # --no-fail-fast runs every test binary of the shard, so one failure does not hide
+      # the rest.
       - name: cargo test
         env:
           SHARD: ${{ matrix.shard }}
@@ -307,7 +309,7 @@ jobs:
           set -o pipefail
           .github/scripts/sandbox-host.sh --enter
           read -r -a packages <<< "$(.github/scripts/rust-test-shard.sh "$SHARD")"
-          cargo test --manifest-path "$MANIFEST" --locked "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/cargo-test-$SHARD.log"
+          cargo test --manifest-path "$MANIFEST" --locked --no-fail-fast "${packages[@]}" 2>&1 | tee "$RUNNER_TEMP/cargo-test-$SHARD.log"
       - name: Keep the test log for the zero-skip check
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
