@@ -5,7 +5,7 @@
 //! - Live concurrent CP allocation & idempotent retry
 //! - `FORCE RLS` cross-org isolation under `aifina_runtime` & `aifina_worker` (missing/wrong/reused)
 //! - `PlacementRouter` stale L1 epoch -> `55000 AXIOMA_PLACEMENT_FENCED` rollback + reload
-//! - `sqlx #4423` cancel-safe `before_acquire`, TX1/TX2 co-commit (`OutboxPort`), PG 19 T14
+//! - `sqlx #4423` cancel-safe `after_release`, TX1/TX2 co-commit (`OutboxPort`), PG 19 T14
 //! - `t07_safe_chunk_rows` (`2_500` rows x `40` cols = `7` chunks)
 //! - Direct `:5432` `aifina_migrator` `REPACK (CONCURRENTLY)` on verified child partitions only.
 

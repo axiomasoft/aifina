@@ -1,4 +1,4 @@
-//! Fail-closed `sqlx 0.9.1` PostgreSQL pool factory (`#4423` cancel-safe `before_acquire`,
+//! Fail-closed `sqlx 0.9.1` PostgreSQL pool factory (`#4423` cancel-safe `after_release`,
 //! Odyssey `#1623` `statement_cache_capacity(128)`, strict per-profile login role enforcement,
 //! typed [`WorkerPool`] isolation, and migration guard).
 
@@ -283,7 +283,7 @@ impl DataPlanePoolFactory {
 
     /// Creates a hardened `PgPool` with `statement_cache_capacity(128)`, strict login role
     /// verification (pre-connect AND live `SELECT current_user`), and `sqlx #4423`
-    /// `before_acquire` dirty-connection discard probe (`SELECT now() = statement_timestamp()`).
+    /// `after_release` dirty-connection discard probe (`SELECT now() = statement_timestamp()`).
     pub async fn connect(cfg: &PoolFactoryConfig) -> Result<PgPool, PgStoreError> {
         // statement_cache_capacity(128) caps prepared-statement growth in Odyssey (#1623).
         let connect_opts = Self::validate_config(cfg)?.statement_cache_capacity(128);
@@ -295,9 +295,12 @@ impl DataPlanePoolFactory {
             .test_before_acquire(false)
             // Guard against sqlx 0.9 cancellation race (#4423): if an async future is cancelled
             // mid-`begin_with`, the connection may be returned with an open transaction. Outside
-            // a transaction, `now() == statement_timestamp()`; any mismatch or probe error discards
-            // the connection before lending it to the next borrower.
-            .before_acquire(|conn, _meta| {
+            // a transaction, `now() == statement_timestamp()`; any mismatch or probe error closes
+            // the connection before it re-enters the idle queue.
+            // Runs in `after_release`, not `before_acquire`: sqlx executes it in the background
+            // release task, so the probe round trip no longer sits on every borrower's acquire path.
+            // A connection cannot become dirty while idle, so checking at release is equivalent.
+            .after_release(|conn, _meta| {
                 Box::pin(async move {
                     // Use Simple Query Protocol (`raw_sql`) so Parse + Execute share one
                     // statement/transaction timestamp on clean idle connections, while any

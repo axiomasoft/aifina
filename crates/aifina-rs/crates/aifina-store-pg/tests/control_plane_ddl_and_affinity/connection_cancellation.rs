@@ -69,7 +69,7 @@ pub(super) async fn verify_pool_after_cancellation(
     );
 
     // Next borrower on the same max_connections=1 pool MUST receive a clean idle connection
-    // (either sqlx rolled back on cancel or before_acquire discarded the dirty backend)!
+    // (either sqlx rolled back on cancel or the release probe discarded the dirty backend)!
     let row = sqlx::raw_sql(
         "SELECT pg_backend_pid(), now()::text, statement_timestamp()::text, (now() = statement_timestamp())",
     )
@@ -100,7 +100,7 @@ pub(super) async fn verify_pool_after_cancellation(
     );
 
     // Also explicitly return a connection with an open transaction (`BEGIN` via raw_sql)
-    // to prove `before_acquire` discards dirty connections (new pg_backend_pid!).
+    // to prove the `after_release` probe discards dirty connections (new pg_backend_pid!).
     let dirty_pid: i32 = {
         let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
         let pid: i32 = sqlx::raw_sql("SELECT pg_backend_pid()")
@@ -132,7 +132,7 @@ pub(super) async fn verify_pool_after_cancellation(
     };
     assert_ne!(
         dirty_pid, clean_pid,
-        "before_acquire must discard dirty connection and allocate a clean backend"
+        "after_release probe must discard dirty connection and allocate a clean backend"
     );
 
     let idle_in_tx_count: i64 = sqlx::query_scalar(
