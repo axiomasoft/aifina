@@ -9,6 +9,16 @@ use T::{
     PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
 };
 
+// The same named predicate is installed in fresh stores and by the PG forward upgrade.
+macro_rules! advance_original_constraint {
+    () => {
+        "CONSTRAINT ru_vat_advance_original_check CHECK (orig_vat_minor > 0 OR (orig_vat_minor = 0 AND ledger_kind = 'RECEIVED_76AV' AND open_item_id IS NOT NULL))"
+    };
+}
+
+/// Exact linked-received CHECK expected in an installed advance ledger.
+pub const ADVANCE_ORIGINAL_CONSTRAINT: &str = advance_original_constraint!();
+
 pub(crate) const fn req(n: &'static str, ty: T) -> C {
     C::not_null(n, ty)
 }
@@ -236,7 +246,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 opt("open_item_id", Id),
                 req("party_id", Id),
                 ccy(),
-                req("orig_vat_minor", Minor).with_check("orig_vat_minor > 0"),
+                req("orig_vat_minor", Minor),
                 req("open_vat_minor", Minor).with_check("open_vat_minor >= 0"),
                 req("updated_at_ms", Int),
             ],
@@ -323,7 +333,10 @@ pub(crate) fn pg_table_checks(table: &str) -> &'static str {
         "ru_vat_deduction_cap" => {
             ",\n    CHECK (cum_deducted_minor <= orig_vat_minor),\n    CHECK (NOT no_partial_split OR cum_deducted_minor = 0 OR cum_deducted_minor = orig_vat_minor)"
         }
-        "ru_vat_advance_ledger" => ",\n    CHECK (open_vat_minor <= orig_vat_minor)",
+        "ru_vat_advance_ledger" => concat!(
+            ",\n    CHECK (open_vat_minor <= orig_vat_minor),\n    ",
+            advance_original_constraint!()
+        ),
         "ru_vat_separate_prop" => {
             ",\n    CHECK (exp_exempt_minor <= exp_total_minor),\n    CHECK (vat_deducted_minor + vat_to_cost_minor = pool_19_total_minor)"
         }
@@ -354,7 +367,33 @@ pub enum UpgradeTarget<'a> {
     Sqlite {
         /// Existing index and trigger declarations in catalog order, or `None` on current stores.
         legacy_snapshot_objects: Option<&'a [String]>,
+        /// Existing objects of the deployed positive-only advance ledger.
+        legacy_advance_objects: Option<&'a [String]>,
     },
+}
+
+fn rebuild_sqlite_table(table: &TableSpec, objects: &[String]) -> Result<String, SchemaGenError> {
+    let name = table.name;
+    let cols = table
+        .columns
+        .iter()
+        .map(|c| c.name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Copy before restoring any triggers: replaying rows must not advance CDC.
+    let mut ddl = format!(
+        "PRAGMA defer_foreign_keys=ON;\n\
+         CREATE TABLE {name}_saved AS SELECT {cols} FROM {name};\n\
+         DROP TABLE {name};\n{}\
+         INSERT INTO {name} ({cols}) SELECT {cols} FROM {name}_saved;\n\
+         DROP TABLE {name}_saved;\n",
+        DualDbDdlCompiler::sqlite_table(table)?
+    );
+    for object in objects {
+        ddl.push_str(object);
+        ddl.push_str(";\n");
+    }
+    Ok(ddl)
 }
 
 /// Emits the snapshot constraint upgrade, operational tables, RLS and guards.
@@ -370,48 +409,45 @@ pub fn upgrade_sql(target: UpgradeTarget<'_>) -> Result<String, SchemaGenError> 
                    AND pg_get_constraintdef(oid) LIKE '%barrier_5pct_passed%') THEN
                  ALTER TABLE public.tax_vat_170_proportion_snap
                      DROP CONSTRAINT tax_vat_170_proportion_snap_check, ADD {};
-             END IF; END $vat$;\n",
-            crate::month_close_tables::VAT_BARRIER_CHECK
+             END IF; END $vat$;\n{}",
+            crate::month_close_tables::VAT_BARRIER_CHECK,
+            format_args!(
+                include_str!("../sql/ru_vat_pg_advance_upgrade.sql"),
+                ADVANCE_ORIGINAL_CONSTRAINT
+            )
         ),
         UpgradeTarget::Sqlite {
             legacy_snapshot_objects: Some(objects),
-        } => {
-            let snap = crate::month_close_tables::vat_snapshot();
-            let cols = snap
-                .columns
-                .iter()
-                .map(|c| c.name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let table = snap.name;
-            // Staging stays inside the encrypted DB. Copy rows before reinstalling
-            // triggers so restoring history cannot create new CDC/outbox events.
-            let mut ddl = format!(
-                "PRAGMA defer_foreign_keys=ON;\n\
-                 CREATE TABLE vat_170_saved_snap AS SELECT {cols} FROM {table};\n\
-                 DROP TABLE {table};\n{}\
-                 INSERT INTO {table} ({cols}) SELECT {cols} FROM vat_170_saved_snap;\n\
-                 DROP TABLE vat_170_saved_snap;\n",
-                DualDbDdlCompiler::sqlite_table(&snap)?
-            );
-            for object in objects {
-                ddl.push_str(object);
-                ddl.push_str(";\n");
-            }
-            ddl
-        }
-        UpgradeTarget::Sqlite {
-            legacy_snapshot_objects: None,
-        } => String::new(),
+            ..
+        } => rebuild_sqlite_table(&crate::month_close_tables::vat_snapshot(), objects)?,
+        UpgradeTarget::Sqlite { .. } => String::new(),
     };
     for table in new_tables() {
+        if table.name == "ru_vat_advance_ledger"
+            && let UpgradeTarget::Sqlite {
+                legacy_advance_objects: Some(objects),
+                ..
+            } = target
+        {
+            sql.push_str(&rebuild_sqlite_table(&table, objects)?);
+        }
         let ddl = if postgres {
             DualDbDdlCompiler::compile_pg19(&table)?
         } else {
             DualDbDdlCompiler::compile_sqlite_strict(&table)?
         };
-        sql.push_str(&ddl);
-        sql.push('\n');
+        if postgres && table.name == "ru_vat_advance_ledger" {
+            // The baseline installer resets ACLs and policies. An installed ledger
+            // keeps its relation and grants through the constraint-only upgrade.
+            sql.push_str(
+                "DO $install$ BEGIN IF to_regclass('public.ru_vat_advance_ledger') IS NULL THEN\n",
+            );
+            sql.push_str(&ddl);
+            sql.push_str("END IF; END $install$;\n");
+        } else {
+            sql.push_str(&ddl);
+            sql.push('\n');
+        }
     }
     sql.push_str(if postgres { PG_GUARDS } else { SQLITE_GUARDS });
     Ok(sql)

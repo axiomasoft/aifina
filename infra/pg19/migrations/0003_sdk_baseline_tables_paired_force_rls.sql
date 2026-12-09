@@ -3960,14 +3960,15 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_advance_ledger (
     open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
-    orig_vat_minor BIGINT NOT NULL CHECK (orig_vat_minor > 0),
+    orig_vat_minor BIGINT NOT NULL,
     open_vat_minor BIGINT NOT NULL CHECK (open_vat_minor >= 0),
     updated_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT,
-    CHECK (open_vat_minor <= orig_vat_minor)
+    CHECK (open_vat_minor <= orig_vat_minor),
+    CONSTRAINT ru_vat_advance_original_check CHECK (orig_vat_minor > 0 OR (orig_vat_minor = 0 AND ledger_kind = 'RECEIVED_76AV' AND open_item_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_item_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, open_item_id) WHERE (open_item_id IS NOT NULL);

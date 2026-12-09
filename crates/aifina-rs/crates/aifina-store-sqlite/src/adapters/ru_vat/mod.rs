@@ -3,6 +3,8 @@
 pub(crate) mod driver;
 mod migration;
 pub(crate) mod stage_6v;
+#[cfg(test)]
+mod upgrade_tests;
 
 pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
 pub use migration::migrate;

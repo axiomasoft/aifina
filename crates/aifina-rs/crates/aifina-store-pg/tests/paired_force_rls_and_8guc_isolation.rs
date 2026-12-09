@@ -120,3 +120,6 @@ mod receipt_migration;
 
 #[path = "paired_force_rls_and_8guc_isolation/sqlite_seals.rs"]
 mod sqlite_seals;
+
+#[path = "paired_force_rls_and_8guc_isolation/vat_advance.rs"]
+mod vat_advance;

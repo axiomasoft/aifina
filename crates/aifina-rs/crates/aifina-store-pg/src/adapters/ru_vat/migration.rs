@@ -25,3 +25,60 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         .map_err(backend)?;
     tx.commit().await.map_err(backend)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    mod installed {
+        include!("../../../../aifina-testkit/fixtures/vat_advance/deployed.rs");
+    }
+
+    #[test]
+    fn deployed_advance_catalog_changes_only_the_original_check()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let old = installed::deployed("pg")?;
+        let fresh = crate::PG19_SDK_BASELINE_TABLES_RLS_SQL;
+        fn table<'a>(sql: &'a str, name: &str) -> &'a str {
+            sql.split_once(&format!("-- Table: public.{name}\n"))
+                .unwrap()
+                .1
+                .split("\n-- Table:")
+                .next()
+                .unwrap()
+        }
+        let ledger = "ru_vat_advance_ledger";
+        let new_check = table(fresh, ledger)
+            .lines()
+            .find(|line| line.contains("CONSTRAINT ru_vat_advance_original_check"))
+            .unwrap()
+            .trim();
+        let upgraded = table(&old, ledger)
+            .replace(
+                "orig_vat_minor BIGINT NOT NULL CHECK (orig_vat_minor > 0)",
+                "orig_vat_minor BIGINT NOT NULL",
+            )
+            .replace(
+                "CHECK (open_vat_minor <= orig_vat_minor)",
+                &format!("CHECK (open_vat_minor <= orig_vat_minor),\n    {new_check}"),
+            );
+        assert_eq!(upgraded, table(fresh, ledger));
+        assert_eq!(
+            table(&old, "ru_vat_deduction_cap"),
+            table(fresh, "ru_vat_deduction_cap")
+        );
+        let forward = upgrade_sql(UpgradeTarget::Postgres)?;
+        assert!(forward.contains(&format!(
+            "ALTER TABLE public.ru_vat_advance_ledger ADD {new_check} NOT VALID;"
+        )));
+        for clause in [
+            "to_regclass('public.ru_vat_advance_ledger')",
+            "c.conrelid=ledger AND c.contype='c' AND c.conkey=ARRAY[a.attnum]",
+            "pg_get_expr(c.conbin,ledger,true)='orig_vat_minor > 0'",
+            "VALIDATE CONSTRAINT ru_vat_advance_original_check",
+            "install_paired_force_rls('public', 'ru_vat_advance_ledger', 'org_id'",
+        ] {
+            assert!(forward.contains(clause), "{clause}");
+        }
+        Ok(())
+    }
+}
