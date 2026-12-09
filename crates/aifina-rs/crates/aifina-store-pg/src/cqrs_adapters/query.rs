@@ -70,7 +70,8 @@ impl SemanticQuery for PgSemanticQuery {
                 })?;
             let metadata_query =
                 aifina_ledger::adapters::queries::query(&query.view_key, &filters_json)?;
-            if crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
+            if aifina_migration::opening::view(&query.view_key)
+                || crate::adapters::payroll::reads::query_ability(&query.view_key).is_some()
                 || crate::adapters::tax::query_ability(&query.view_key).is_some()
                 || crate::adapters::ru_vat::query_ability(&query.view_key).is_some()
                 || crate::adapters::ru_regimes::query_ability(&query.view_key).is_some()

@@ -1,12 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../routes/migration_wizard_slot.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../workbench/detail_split_doc_workbench.dart';
 import '../transport/aifina_transport.dart';
 
 class AfDualPersonaShell extends StatefulWidget {
-  const AfDualPersonaShell({super.key, required this.api, required this.account});
+  const AfDualPersonaShell({super.key, required this.api, required this.account, this.orgId});
+  final String? orgId;
   final PersonaTransport api;
   final Widget account;
   @override
@@ -84,6 +86,11 @@ class _Shell extends State<AfDualPersonaShell> {
                     onPressed: () => setState(() => account = !account),
                     child: Text(account ? 'Workspace' : 'Account card'),
                   ),
+                  if (widget.orgId case final String org)
+                    Builder(builder: (ctx) => TextButton(
+                      onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(
+                        builder: (_) => MigrationWizardSlot(api:widget.api, orgId:org))),
+                      child: const Text('Migration'))),
                   if (!account)
                     for (final d in choices)
                       TextButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),

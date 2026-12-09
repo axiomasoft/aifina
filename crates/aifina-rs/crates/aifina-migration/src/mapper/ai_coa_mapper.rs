@@ -6,7 +6,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 /// FSBU statement classification of the donor and destination account.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, serde::Deserialize)]
 pub enum EconomicClass {
     /// Current asset.
     CurrentAsset,
@@ -89,7 +89,7 @@ pub enum SubcontoType {
 pub struct MappingError;
 
 /// Account codes allowed to leave the migration boundary. No free-form suffixes or long identifiers.
-fn prompt_code(code: &str) -> bool {
+pub(crate) fn prompt_code(code: &str) -> bool {
     let mut parts = code.split('.');
     let main = parts.next().unwrap_or_default();
     (2..=3).contains(&main.len())

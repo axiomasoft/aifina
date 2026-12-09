@@ -14,7 +14,7 @@ impl CommandBus for SqliteLocalCommandBus {
         cmd: PortsCommandEnvelope,
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
-            aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
+            super::intake::authorize_command(ctx, &cmd.command_key)?;
             if let Some(ability) =
                 aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
                     .or_else(|| {
@@ -165,14 +165,14 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let (new_effect_seq, doc_numbers) = {
                 let conn = tx.conn().map_err(write_problem)?;
-                if let Some(data) = &migration {
-                    let result = aifina_store_sqlite::adapters::migration_ingest::write(
-                        &tx,
-                        ctx,
-                        data,
-                        &self.migration_keyring,
-                        now_ms,
-                    )?;
+                if let Some(result) = self.write_intake(
+                    &tx,
+                    ctx,
+                    &cmd.command_key,
+                    &payload_jcs,
+                    migration.as_ref(),
+                    now_ms,
+                )? {
                     aggregate_id = super::bfo::aggregate_id(&result)?;
                     tax_result = Some(result);
                 } else if revision {

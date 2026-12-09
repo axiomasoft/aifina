@@ -871,6 +871,7 @@ CREATE TABLE IF NOT EXISTS public.imp_row (
     is_sensitive BOOLEAN NOT NULL,
     PRIMARY KEY (org_id, id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS imp_row_org_dedup_uq ON public.imp_row (org_id, dedup_hash);
 CALL axioma.install_paired_force_rls('public', 'imp_row', 'org_id', NULL, 'is_sensitive', false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_imp_row_trunc ON public.imp_row;
 CREATE TRIGGER trg_worm_imp_row_trunc BEFORE TRUNCATE ON public.imp_row FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -5747,6 +5748,218 @@ DROP POLICY IF EXISTS studio_branch ON public.studio_index_job;
 CREATE POLICY studio_branch ON public.studio_index_job AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
 DROP TRIGGER IF EXISTS trg_worm_studio_index_job_trunc ON public.studio_index_job;
 CREATE TRIGGER trg_worm_studio_index_job_trunc BEFORE TRUNCATE ON public.studio_index_job FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_migration_run
+CREATE TABLE IF NOT EXISTS public.imp_migration_run (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    batch_id TEXT COLLATE "C" NOT NULL CHECK (batch_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cutoff_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(cutoff_date)),
+    base_currency TEXT COLLATE "C" NOT NULL CHECK (length(base_currency) = 3),
+    confirmation_digest TEXT COLLATE "C",
+    reviewer_id TEXT COLLATE "C" CHECK ((reviewer_id IS NULL OR (reviewer_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    report_jcs TEXT COLLATE "C" CHECK ((report_jcs IS NULL OR ((report_jcs::jsonb IS NOT NULL)))),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('STAGED','MAPPED','OPENED','RECONCILED','BLOCKED','PARALLEL_RUN')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    FOREIGN KEY (org_id,batch_id) REFERENCES imp_batch(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_run_scope_uq ON public.imp_migration_run (tenant_id, org_id, donor_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_batch_opening_uq ON public.imp_migration_run (tenant_id, org_id, batch_id);
+CALL axioma.install_paired_force_rls('public', 'imp_migration_run', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_migration_run;
+CREATE POLICY imp_tenant_scope ON public.imp_migration_run AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_migration_run_trunc ON public.imp_migration_run;
+CREATE TRIGGER trg_worm_imp_migration_run_trunc BEFORE TRUNCATE ON public.imp_migration_run FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_identity_map
+CREATE TABLE IF NOT EXISTS public.imp_identity_map (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_kind TEXT COLLATE "C" NOT NULL,
+    source_id TEXT COLLATE "C" NOT NULL,
+    target_id TEXT COLLATE "C" NOT NULL CHECK (target_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_identity_source_uq ON public.imp_identity_map (tenant_id, org_id, donor_id, source_kind, source_id);
+CALL axioma.install_paired_force_rls('public', 'imp_identity_map', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_identity_map;
+CREATE POLICY imp_tenant_scope ON public.imp_identity_map AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_identity_map_trunc ON public.imp_identity_map;
+CREATE TRIGGER trg_worm_imp_identity_map_trunc BEFORE TRUNCATE ON public.imp_identity_map FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_account_map
+CREATE TABLE IF NOT EXISTS public.imp_account_map (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_code TEXT COLLATE "C" NOT NULL,
+    target_code TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('DETERMINISTIC','PROPOSED_DRAFT','CONFIRMED')),
+    confirmation_id TEXT COLLATE "C" CHECK ((confirmation_id IS NULL OR (confirmation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$')) AND status <> 'CONFIRMED' OR confirmation_id IS NOT NULL),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_account_source_uq ON public.imp_account_map (tenant_id, org_id, run_id, source_code);
+CALL axioma.install_paired_force_rls('public', 'imp_account_map', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_account_map;
+CREATE POLICY imp_tenant_scope ON public.imp_account_map AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_account_map_trunc ON public.imp_account_map;
+CREATE TRIGGER trg_worm_imp_account_map_trunc BEFORE TRUNCATE ON public.imp_account_map FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_onec_osv_staging
+CREATE TABLE IF NOT EXISTS public.imp_onec_osv_staging (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_code TEXT COLLATE "C" NOT NULL,
+    subconto_id TEXT COLLATE "C" CHECK ((subconto_id IS NULL OR (subconto_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    opening_debit_minor BIGINT NOT NULL,
+    opening_credit_minor BIGINT NOT NULL,
+    turnover_debit_minor BIGINT NOT NULL,
+    turnover_credit_minor BIGINT NOT NULL,
+    closing_debit_minor BIGINT NOT NULL,
+    closing_credit_minor BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+);
+CALL axioma.install_paired_force_rls('public', 'imp_onec_osv_staging', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_onec_osv_staging;
+CREATE POLICY imp_tenant_scope ON public.imp_onec_osv_staging AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_onec_osv_staging ON public.imp_onec_osv_staging;
+CREATE TRIGGER trg_worm_imp_onec_osv_staging BEFORE UPDATE OR DELETE ON public.imp_onec_osv_staging FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_onec_osv_staging_stmt ON public.imp_onec_osv_staging;
+CREATE TRIGGER trg_worm_imp_onec_osv_staging_stmt BEFORE UPDATE OR DELETE ON public.imp_onec_osv_staging FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_onec_osv_staging_trunc ON public.imp_onec_osv_staging;
+CREATE TRIGGER trg_worm_imp_onec_osv_staging_trunc BEFORE TRUNCATE ON public.imp_onec_osv_staging FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_anomaly
+CREATE TABLE IF NOT EXISTS public.imp_anomaly (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rule_code TEXT COLLATE "C" NOT NULL,
+    source_row_id TEXT COLLATE "C" NOT NULL CHECK (source_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,source_row_id) REFERENCES imp_row(org_id,id)
+);
+CALL axioma.install_paired_force_rls('public', 'imp_anomaly', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_anomaly;
+CREATE POLICY imp_tenant_scope ON public.imp_anomaly AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_anomaly ON public.imp_anomaly;
+CREATE TRIGGER trg_worm_imp_anomaly BEFORE UPDATE OR DELETE ON public.imp_anomaly FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_anomaly_stmt ON public.imp_anomaly;
+CREATE TRIGGER trg_worm_imp_anomaly_stmt BEFORE UPDATE OR DELETE ON public.imp_anomaly FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_anomaly_trunc ON public.imp_anomaly;
+CREATE TRIGGER trg_worm_imp_anomaly_trunc BEFORE TRUNCATE ON public.imp_anomaly FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_subledger_opening
+CREATE TABLE IF NOT EXISTS public.imp_subledger_opening (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    role TEXT COLLATE "C" NOT NULL,
+    seeds_jcs TEXT COLLATE "C" NOT NULL CHECK ((seeds_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_seed_role_uq ON public.imp_subledger_opening (org_id, run_id, role);
+CALL axioma.install_paired_force_rls('public', 'imp_subledger_opening', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_subledger_opening;
+CREATE POLICY imp_tenant_scope ON public.imp_subledger_opening AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_subledger_opening ON public.imp_subledger_opening;
+CREATE TRIGGER trg_worm_imp_subledger_opening BEFORE UPDATE OR DELETE ON public.imp_subledger_opening FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_subledger_opening_stmt ON public.imp_subledger_opening;
+CREATE TRIGGER trg_worm_imp_subledger_opening_stmt BEFORE UPDATE OR DELETE ON public.imp_subledger_opening FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_imp_subledger_opening_trunc ON public.imp_subledger_opening;
+CREATE TRIGGER trg_worm_imp_subledger_opening_trunc BEFORE TRUNCATE ON public.imp_subledger_opening FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.inv_cost_lot
+CREATE TABLE IF NOT EXISTS public.inv_cost_lot (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    warehouse_id TEXT COLLATE "C" NOT NULL CHECK (warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_id TEXT COLLATE "C" NOT NULL CHECK (item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    qty_micro BIGINT NOT NULL,
+    cost_minor BIGINT NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    received_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(received_on)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id)
+);
+CALL axioma.install_paired_force_rls('public', 'inv_cost_lot', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.inv_cost_lot;
+CREATE POLICY imp_tenant_scope ON public.inv_cost_lot AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_inv_cost_lot_trunc ON public.inv_cost_lot;
+CREATE TRIGGER trg_worm_inv_cost_lot_trunc BEFORE TRUNCATE ON public.inv_cost_lot FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_avg_earnings_12m
+CREATE TABLE IF NOT EXISTS public.hr_avg_earnings_12m (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    month_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(month_start)),
+    base_minor BIGINT NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,employment_id) REFERENCES hr_employment(org_id,id)
+);
+CALL axioma.install_paired_force_rls('public', 'hr_avg_earnings_12m', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.hr_avg_earnings_12m;
+CREATE POLICY imp_tenant_scope ON public.hr_avg_earnings_12m AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_hr_avg_earnings_12m ON public.hr_avg_earnings_12m;
+CREATE TRIGGER trg_worm_hr_avg_earnings_12m BEFORE UPDATE OR DELETE ON public.hr_avg_earnings_12m FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_avg_earnings_12m_stmt ON public.hr_avg_earnings_12m;
+CREATE TRIGGER trg_worm_hr_avg_earnings_12m_stmt BEFORE UPDATE OR DELETE ON public.hr_avg_earnings_12m FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_avg_earnings_12m_trunc ON public.hr_avg_earnings_12m;
+CREATE TRIGGER trg_worm_hr_avg_earnings_12m_trunc BEFORE TRUNCATE ON public.hr_avg_earnings_12m FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.imp_doc_sync_state
+CREATE TABLE IF NOT EXISTS public.imp_doc_sync_state (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    donor_id TEXT COLLATE "C" NOT NULL CHECK (donor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_doc_id TEXT COLLATE "C" NOT NULL,
+    version_hash_sha256 BYTEA NOT NULL CHECK (length(version_hash_sha256) = 32),
+    posted_entry_id TEXT COLLATE "C" NOT NULL CHECK (posted_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_active BOOLEAN NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (tenant_id,org_id,donor_id,run_id) REFERENCES imp_migration_run(tenant_id,org_id,donor_id,id),
+    FOREIGN KEY (org_id,posted_entry_id) REFERENCES fin_journal_entry(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_current_uq ON public.imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id) WHERE (is_active);
+CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_donor_version_uq ON public.imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id, version_hash_sha256);
+CALL axioma.install_paired_force_rls('public', 'imp_doc_sync_state', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.imp_doc_sync_state;
+CREATE POLICY imp_tenant_scope ON public.imp_doc_sync_state AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_imp_doc_sync_state_trunc ON public.imp_doc_sync_state;
+CREATE TRIGGER trg_worm_imp_doc_sync_state_trunc BEFORE TRUNCATE ON public.imp_doc_sync_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

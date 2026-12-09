@@ -6,6 +6,8 @@
 
 pub mod ingest;
 pub mod mig_3gate_recon;
+#[cfg(feature = "opening")]
+pub mod opening;
 
 pub use aifina_olap::OlapError;
 pub use mig_3gate_recon::{

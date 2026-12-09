@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-aifina-migration.workspace = true
+aifina-migration = { workspace = true, features = ["opening"] }
 aifina-parser-sandbox.workspace = true
 aifina-analytics.workspace = true
 aifina-docs.workspace = true

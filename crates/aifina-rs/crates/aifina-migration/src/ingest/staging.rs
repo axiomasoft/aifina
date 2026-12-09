@@ -49,6 +49,8 @@ pub struct Intake {
 /// IPC output. Private documents stay separate from the staged business projection.
 #[derive(Serialize, Deserialize)]
 pub struct Projection {
+    #[serde(default)]
+    adapter_status: std::collections::BTreeMap<String, String>,
     chunks: Vec<Vec<Row>>,
     subjects: Vec<String>,
     topology: DonorTopology,
@@ -138,6 +140,7 @@ pub fn project(
         })
         .collect::<Result<_, XmlXsdError>>()?;
     Ok(Projection {
+        adapter_status: normalized.adapter_status,
         chunks,
         subjects,
         topology: normalized.topology,
@@ -231,8 +234,12 @@ pub async fn stage<'a>(
     let batch = new_id("imp")?;
     let plan = &data.projection;
     let rows = plan.chunks.iter().map(Vec::len).sum::<usize>() + plan.subjects.len();
-    let profile =
-        canonicalize_jcs_string(&(plan.topology, &data.intake.workbook_ref)).map_err(failure)?;
+    let profile = canonicalize_jcs_string(&(
+        plan.topology,
+        &data.intake.workbook_ref,
+        &plan.adapter_status,
+    ))
+    .map_err(failure)?;
     let source = match data.intake.source {
         Source::Afmig => "afmig",
         Source::EnterpriseData => "enterprise_data",

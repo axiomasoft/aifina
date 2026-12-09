@@ -272,3 +272,6 @@ mod studio_publish;
 
 #[cfg(test)]
 mod migration_ingest;
+
+#[cfg(test)]
+mod onec_import;

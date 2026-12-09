@@ -32,6 +32,7 @@ part 'persona_transport.dart';
 /// Canonical key order for grid DTOs (strings, bounded integers, maps and null).
 String _formJson(Map<String,Object?> request) {
   Object? order(Object? value) {
+    if(value is List<Object?>) return value.map(order).toList();
     if(value is! Map<String,Object?>) return value;
     return {for(final key in value.keys.toList()..sort()) key:order(value[key])};
   }

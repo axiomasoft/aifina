@@ -215,7 +215,9 @@ impl SemanticQuery for NativeSemanticQuery {
                 aifina_store_sqlite::adapters::ru_vat::query_ability(&q.view_key).is_some();
             let ru_regimes =
                 aifina_store_sqlite::adapters::ru_regimes::query_ability(&q.view_key).is_some();
-            if tax
+            let migration = aifina_migration::opening::view(&q.view_key);
+            if migration
+                || tax
                 || ru_vat
                 || ru_regimes
                 || aifina_store_sqlite::adapters::payroll::reads::query_ability(&q.view_key)
@@ -247,7 +249,11 @@ impl SemanticQuery for NativeSemanticQuery {
                     .0
                     .with_reader(move |conn| {
                         let tx = conn.unchecked_transaction().map_err(map_err)?;
-                        let page = if tax {
+                        let page = if migration {
+                            aifina_store_sqlite::adapters::onec_import::query(
+                                &tx, &ctx_c, &key, &filters,
+                            )
+                        } else if tax {
                             aifina_store_sqlite::adapters::tax::query(
                                 &tx, &ctx_c, &key, &filters, now_ms,
                             )

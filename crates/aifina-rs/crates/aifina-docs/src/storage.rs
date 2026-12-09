@@ -180,7 +180,8 @@ pub(crate) async fn save(
         db.execute(&sql, args).await?;
     }
     let traces = d.lines.iter().flat_map(|l| {
-        l.traces.iter().enumerate().map(move |(n, t)| {
+        (0..l.traces.len()).map(move |n| {
+            let t = &l.traces[n];
             Ok([
                 org.into(),
                 l.id.as_str().into(),

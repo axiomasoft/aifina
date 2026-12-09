@@ -68,6 +68,21 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
     crate::adapters::tax::migrate(admin_pool).await?;
     crate::adapters::ru_vat::migrate(admin_pool).await?;
     crate::adapters::ru_regimes::migrate(admin_pool).await?;
+    let mut tx = admin_pool
+        .begin()
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    for table in aifina_schema_gen::migration_tables::tables() {
+        let sql = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    }
+    tx.commit()
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     Ok(())
 }
 

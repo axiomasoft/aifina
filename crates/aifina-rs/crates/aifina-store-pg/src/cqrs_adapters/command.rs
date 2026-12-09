@@ -31,6 +31,16 @@ impl CommandBus for PgCommandBus {
                 &cmd.payload,
                 jiff::Timestamp::now().as_second(),
             )?;
+            if aifina_migration::opening::command(&cmd.command_key) {
+                aifina_migration::opening::admit(ctx, &cmd.command_key, false)?;
+                if current_pg_sandbox_mode() {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.authz.access_denied",
+                        "migration requires live organization",
+                    )
+                    .with_status(403));
+                }
+            }
             aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
             if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
