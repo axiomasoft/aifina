@@ -16,17 +16,14 @@ wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmparser = { workspace = true }
 aifina-core = { workspace = true }
-arc-swap = { workspace = true }
 blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 rand_chacha = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_json_canonicalizer = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }

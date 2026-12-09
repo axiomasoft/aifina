@@ -122,11 +122,9 @@ dependencies = [
  "aifina-studio",
  "aifina-testkit",
  "aifina-treasury",
- "aifina-wasm-host",
  "aifina-xml-xsd",
  "arc-swap",
  "axum",
- "axum-range",
  "base64 0.22.1",
  "bytes",
  "ed25519-dalek",
@@ -146,18 +144,14 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2 0.10.9",
  "sqlx",
- "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.26.2",
  "tokio-util",
  "tower",
- "tower-http",
  "tracing",
  "utoipa",
- "utoipa-axum",
  "zeroize",
 ]
 
@@ -182,9 +176,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -195,7 +186,6 @@ dependencies = [
  "aifina-licensing",
  "aifina-org",
  "aifina-ports",
- "aifina-schema-gen",
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-tax",
@@ -210,7 +200,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.10.9",
  "sqlx",
  "syn 2.0.119",
@@ -276,11 +265,9 @@ dependencies = [
  "aifina-core",
  "aifina-org",
  "aifina-ports",
- "chacha20poly1305",
  "futures-util",
  "hex",
  "hmac 0.12.1",
- "jiff 0.2.46",
  "quick-xml 0.41.0",
  "serde",
  "serde_json",
@@ -309,7 +296,6 @@ dependencies = [
  "aifina-core",
  "aifina-ports",
  "base64 0.22.1",
- "blake3",
  "cms",
  "cryptoki",
  "der 0.7.10",
@@ -320,14 +306,9 @@ dependencies = [
  "libc",
  "quick-xml 0.41.0",
  "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.10.9",
  "streebog",
- "subtle",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
  "x509-cert 0.3.1",
  "zeroize",
 ]
@@ -341,7 +322,6 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.10.9",
  "syn 2.0.119",
  "thiserror 2.0.21",
@@ -379,12 +359,10 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tough",
- "tracing",
  "url",
  "zeroize",
  "zip",
@@ -447,8 +425,6 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.10.9",
  "subtle",
- "thiserror 2.0.21",
- "tokio",
  "zeroize",
 ]
 
@@ -489,7 +465,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -624,9 +599,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.21",
  "tokio",
- "tracing",
  "windows-sys 0.59.0",
  "zip",
 ]
@@ -645,21 +618,16 @@ dependencies = [
 name = "aifina-partners"
 version = "0.1.0"
 dependencies = [
- "aifina-authz",
  "aifina-core",
  "aifina-licensing",
  "aifina-ports",
- "base64 0.22.1",
  "ed25519-dalek",
  "hex",
  "jiff 0.2.46",
- "rand_chacha 0.9.0",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -681,7 +649,6 @@ dependencies = [
  "aifina-ports",
  "blake3",
  "calamine",
- "comemo 0.4.0",
  "flate2",
  "hex",
  "lopdf",
@@ -694,7 +661,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
- "tracing",
  "typst",
  "typst-layout",
  "typst-pdf",
@@ -714,7 +680,6 @@ version = "0.1.0"
 dependencies = [
  "aifina-api",
  "aifina-core",
- "aifina-ports",
  "aifina-store-pg",
  "aifina-wasm-host",
  "axum",
@@ -804,7 +769,6 @@ dependencies = [
  "aifina-treasury",
  "aifina-wasm-host",
  "android-native-keyring-store",
- "apple-native-keyring-store",
  "argon2",
  "bip39",
  "blake3",
@@ -826,18 +790,14 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustix",
- "sea-query",
  "security-framework",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.10.9",
- "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
  "wasm-encoder 0.228.0",
  "windows-sys 0.59.0",
  "wit-component 0.263.0",
@@ -931,7 +891,6 @@ dependencies = [
  "aifina-studio",
  "aifina-tax",
  "aifina-testkit",
- "arc-swap",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -940,11 +899,9 @@ dependencies = [
  "rand_chacha 0.9.0",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "wasm-encoder 0.228.0",
  "wasmparser 0.228.0",
  "wasmtime",
@@ -966,7 +923,6 @@ dependencies = [
  "encoding_rs",
  "hex",
  "jiff 0.2.46",
- "libc",
  "quick-xml 0.41.0",
  "rust_decimal",
  "rust_xlsxwriter",
@@ -975,9 +931,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
  "uppsala",
- "zeroize",
  "zip",
 ]
 
@@ -1063,17 +1017,6 @@ name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
-
-[[package]]
-name = "apple-native-keyring-store"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02e465454e78fda6f7cd9dab7eb47518ca28c59b1bc392ca865af61452741dd3"
-dependencies = [
- "keyring-core",
- "log",
- "security-framework",
-]
 
 [[package]]
 name = "approx"
@@ -1502,29 +1445,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axum-extra"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9963ff19f40c6102c76756ef0a46004c0d58957d87259fc9208ff8441c12ab96"
-dependencies = [
- "axum",
- "axum-core",
- "bytes",
- "futures-util",
- "headers",
- "http",
- "http-body",
- "http-body-util",
- "mime",
- "pin-project-lite",
- "rustversion",
- "serde_core",
- "tower-layer",
- "tower-service",
- "tracing",
-]
-
-[[package]]
 name = "axum-macros"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1533,21 +1453,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "axum-range"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a30717ba4cd96521a74b1b847660f2823bc47d8da41db49a024552849fe9f5b"
-dependencies = [
- "axum",
- "axum-extra",
- "bytes",
- "futures",
- "http-body",
- "pin-project",
- "tokio",
 ]
 
 [[package]]
@@ -2161,38 +2066,15 @@ dependencies = [
 
 [[package]]
 name = "comemo"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df6916408a724339aa77b18214233355f3eb04c42eb895e5f8909215bd8a7a91"
-dependencies = [
- "comemo-macros 0.4.0",
- "once_cell",
- "parking_lot",
- "siphasher",
-]
-
-[[package]]
-name = "comemo"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c963350b2b08aa4b725d7802593245380ab53dacfedcaa971385fc33306c0d4"
 dependencies = [
- "comemo-macros 0.5.1",
+ "comemo-macros",
  "parking_lot",
  "rustc-hash",
  "siphasher",
  "slab",
-]
-
-[[package]]
-name = "comemo-macros"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8936e42f9b4f5bdfaf23700609ac1f11cb03ad4c1ec128a4ee4fd0903e228db"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -3689,30 +3571,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "headers"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc2700e3fe555c3310aa7286cac6167449f2c87e0eb58769c9208a1c58a1d106"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "headers-core",
- "http",
- "httpdate",
- "mime",
- "sha1 0.10.7",
-]
-
-[[package]]
-name = "headers-core"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4"
-dependencies = [
- "http",
-]
-
-[[package]]
 name = "heck"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4458,7 +4316,7 @@ checksum = "27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
- "comemo 0.5.1",
+ "comemo",
  "flate2",
  "float-cmp",
  "gif",
@@ -7652,14 +7510,11 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
- "http-body-util",
  "pin-project-lite",
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -7855,7 +7710,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1cb79435d128de5d5443a058a983f6dcc16738760fa55ed703762bc278b1fd3"
 dependencies = [
  "arrayvec",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "rustc-hash",
  "typst-eval",
@@ -7884,7 +7739,7 @@ version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8823e1822bd181d8bee47b05632d16bf3a0a8ab042e01d815826350d7ae16c3"
 dependencies = [
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "indexmap",
  "rustc-hash",
@@ -7906,7 +7761,7 @@ checksum = "f41bcfbe480b640c4447d8bf9bb59020da610f239aa032d53328651a03572c09"
 dependencies = [
  "az",
  "bumpalo",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "palette",
  "rustc-hash",
@@ -7930,7 +7785,7 @@ dependencies = [
  "az",
  "bumpalo",
  "codex",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "either",
  "hypher",
@@ -7969,7 +7824,7 @@ dependencies = [
  "bumpalo",
  "ciborium",
  "codex",
- "comemo 0.5.1",
+ "comemo",
  "csv",
  "ecow",
  "either",
@@ -8045,7 +7900,7 @@ dependencies = [
  "az",
  "bytemuck",
  "codex",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "flate2",
  "image",
@@ -8073,7 +7928,7 @@ checksum = "a8f2eb73ab25add88cab03b26effabc657977fe850ff81556b28c6b137ff4bf1"
 dependencies = [
  "arrayvec",
  "bumpalo",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "regex",
  "typst-html",
@@ -8091,7 +7946,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5df6dc785695aae085678bd6657aa04a1d26058a76ed042e738658078bca681e"
 dependencies = [
  "base64 0.22.1",
- "comemo 0.5.1",
+ "comemo",
  "ecow",
  "flate2",
  "hayro",
@@ -8422,19 +8277,6 @@ dependencies = [
  "serde",
  "serde_json",
  "utoipa-gen",
-]
-
-[[package]]
-name = "utoipa-axum"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "865319162dc3d0032e1e40ed11bd49d5b78e8ef576740589fd6823e2e9977423"
-dependencies = [
- "axum",
- "pastey",
- "tower-layer",
- "tower-service",
- "utoipa",
 ]
 
 [[package]]

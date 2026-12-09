@@ -11,7 +11,6 @@ publish.workspace = true
 [dependencies]
 aifina-api = { workspace = true }
 aifina-core = { workspace = true }
-aifina-ports = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-wasm-host = { workspace = true }
 axum = { workspace = true }

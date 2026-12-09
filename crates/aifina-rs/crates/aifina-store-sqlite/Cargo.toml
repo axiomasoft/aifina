@@ -34,10 +34,8 @@ aifina-ports = { workspace = true }
 aifina-schema-gen = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
-sea-query = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_json_canonicalizer = { workspace = true }
 jiff = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
@@ -48,9 +46,7 @@ bip39 = { workspace = true }
 ed25519-dalek = { workspace = true }
 zeroize = { workspace = true }
 hex = { workspace = true }
-subtle = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 getrandom = { workspace = true }
@@ -67,7 +63,6 @@ rustix = { workspace = true }
 windows-sys = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { workspace = true }
 security-framework = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -81,6 +76,7 @@ keyring-core = "1.1"
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = { workspace = true }
 keyring-core = "1.1"
+# Not imported directly: exact pins for transitive deps of android-native-keyring-store.
 ndk-context = { workspace = true }
 jni = { workspace = true }
 
