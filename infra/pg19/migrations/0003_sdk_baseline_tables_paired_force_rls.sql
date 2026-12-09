@@ -6117,6 +6117,126 @@ CALL axioma.install_paired_force_rls('public', 'org_categorization_memory', 'org
 DROP TRIGGER IF EXISTS trg_worm_org_categorization_memory_trunc ON public.org_categorization_memory;
 CREATE TRIGGER trg_worm_org_categorization_memory_trunc BEFORE TRUNCATE ON public.org_categorization_memory FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.kk_legal_doc_r0
+CREATE TABLE IF NOT EXISTS public.kk_legal_doc_r0 (
+    revision TEXT COLLATE "C" NOT NULL CHECK (revision ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to))) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(published_at)),
+    evidence TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (revision)
+);
+CREATE INDEX IF NOT EXISTS ix_legal_doc_period ON public.kk_legal_doc_r0 (valid_from, published_at, revision);
+ALTER TABLE public.kk_legal_doc_r0 OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.kk_legal_doc_r0 FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.kk_legal_doc_r0 TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_doc_r0 ON public.kk_legal_doc_r0;
+CREATE TRIGGER trg_worm_kk_legal_doc_r0 BEFORE UPDATE OR DELETE ON public.kk_legal_doc_r0 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_doc_r0_stmt ON public.kk_legal_doc_r0;
+CREATE TRIGGER trg_worm_kk_legal_doc_r0_stmt BEFORE UPDATE OR DELETE ON public.kk_legal_doc_r0 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_doc_r0_trunc ON public.kk_legal_doc_r0;
+CREATE TRIGGER trg_worm_kk_legal_doc_r0_trunc BEFORE TRUNCATE ON public.kk_legal_doc_r0 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.kk_legal_norm_r1
+CREATE TABLE IF NOT EXISTS public.kk_legal_norm_r1 (
+    revision TEXT COLLATE "C" NOT NULL CHECK (revision ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    norm_id TEXT COLLATE "C" NOT NULL CHECK (norm_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to))) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(published_at)),
+    evidence TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (revision, norm_id), FOREIGN KEY (revision) REFERENCES kk_legal_doc_r0 (revision)
+);
+CREATE INDEX IF NOT EXISTS ix_legal_norm_period ON public.kk_legal_norm_r1 (valid_from, published_at, revision);
+ALTER TABLE public.kk_legal_norm_r1 OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.kk_legal_norm_r1 FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.kk_legal_norm_r1 TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_norm_r1 ON public.kk_legal_norm_r1;
+CREATE TRIGGER trg_worm_kk_legal_norm_r1 BEFORE UPDATE OR DELETE ON public.kk_legal_norm_r1 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_norm_r1_stmt ON public.kk_legal_norm_r1;
+CREATE TRIGGER trg_worm_kk_legal_norm_r1_stmt BEFORE UPDATE OR DELETE ON public.kk_legal_norm_r1 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_norm_r1_trunc ON public.kk_legal_norm_r1;
+CREATE TRIGGER trg_worm_kk_legal_norm_r1_trunc BEFORE TRUNCATE ON public.kk_legal_norm_r1 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.kk_legal_toc_r2
+CREATE TABLE IF NOT EXISTS public.kk_legal_toc_r2 (
+    revision TEXT COLLATE "C" NOT NULL CHECK (revision ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    norm_id TEXT COLLATE "C" NOT NULL CHECK (norm_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to))) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(published_at)),
+    evidence TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (revision, norm_id), FOREIGN KEY (revision,norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id)
+);
+CREATE INDEX IF NOT EXISTS ix_legal_toc_period ON public.kk_legal_toc_r2 (valid_from, published_at, revision);
+ALTER TABLE public.kk_legal_toc_r2 OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.kk_legal_toc_r2 FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.kk_legal_toc_r2 TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_toc_r2 ON public.kk_legal_toc_r2;
+CREATE TRIGGER trg_worm_kk_legal_toc_r2 BEFORE UPDATE OR DELETE ON public.kk_legal_toc_r2 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_toc_r2_stmt ON public.kk_legal_toc_r2;
+CREATE TRIGGER trg_worm_kk_legal_toc_r2_stmt BEFORE UPDATE OR DELETE ON public.kk_legal_toc_r2 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_toc_r2_trunc ON public.kk_legal_toc_r2;
+CREATE TRIGGER trg_worm_kk_legal_toc_r2_trunc BEFORE TRUNCATE ON public.kk_legal_toc_r2 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.kk_legal_cross_ref_edges
+CREATE TABLE IF NOT EXISTS public.kk_legal_cross_ref_edges (
+    revision TEXT COLLATE "C" NOT NULL CHECK (revision ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    norm_id TEXT COLLATE "C" NOT NULL CHECK (norm_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    to_revision TEXT COLLATE "C" NOT NULL CHECK (to_revision ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    to_norm_id TEXT COLLATE "C" NOT NULL CHECK (to_norm_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to))) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(published_at)),
+    evidence TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (revision, norm_id, to_revision, to_norm_id), FOREIGN KEY (revision,norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id), FOREIGN KEY (to_revision,to_norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id)
+);
+CREATE INDEX IF NOT EXISTS ix_legal_edge_period ON public.kk_legal_cross_ref_edges (valid_from, published_at, revision);
+ALTER TABLE public.kk_legal_cross_ref_edges OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.kk_legal_cross_ref_edges FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.kk_legal_cross_ref_edges TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_cross_ref_edges ON public.kk_legal_cross_ref_edges;
+CREATE TRIGGER trg_worm_kk_legal_cross_ref_edges BEFORE UPDATE OR DELETE ON public.kk_legal_cross_ref_edges FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_cross_ref_edges_stmt ON public.kk_legal_cross_ref_edges;
+CREATE TRIGGER trg_worm_kk_legal_cross_ref_edges_stmt BEFORE UPDATE OR DELETE ON public.kk_legal_cross_ref_edges FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_kk_legal_cross_ref_edges_trunc ON public.kk_legal_cross_ref_edges;
+CREATE TRIGGER trg_worm_kk_legal_cross_ref_edges_trunc BEFORE TRUNCATE ON public.kk_legal_cross_ref_edges FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE FUNCTION axioma.install_legal_sources(pack_hash text, inventory text) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN
+IF NOT EXISTS(SELECT 1 FROM public.regc_package WHERE manifest_hash=pack_hash AND pack_kind='legal_evidence' AND signature_meta::jsonb->>'legalEvidenceSha256'=encode(sha256(convert_to(inventory,'UTF8')),'hex')) THEN RAISE EXCEPTION 'unregistered legal evidence'; END IF;
+INSERT INTO public.kk_legal_doc_r0(revision,valid_from,valid_to,published_at,evidence) SELECT e->>'revision',e#>>'{period,valid_from}',e#>>'{period,valid_to}',e#>>'{period,published_at}',e::text FROM jsonb_array_elements(inventory::jsonb->'revisions') e WHERE NOT EXISTS(SELECT 1 FROM public.kk_legal_doc_r0 WHERE (revision)=(e->>'revision') AND evidence::jsonb=e);
+INSERT INTO public.kk_legal_norm_r1(revision,norm_id,valid_from,valid_to,published_at,evidence) SELECT e#>>'{key,revision}',e#>>'{key,norm_id}',e#>>'{period,valid_from}',e#>>'{period,valid_to}',e#>>'{period,published_at}',e::text FROM jsonb_array_elements(inventory::jsonb->'norms') e WHERE NOT EXISTS(SELECT 1 FROM public.kk_legal_norm_r1 WHERE (revision,norm_id)=(e#>>'{key,revision}',e#>>'{key,norm_id}') AND evidence::jsonb=e);
+INSERT INTO public.kk_legal_toc_r2(revision,norm_id,valid_from,valid_to,published_at,evidence) SELECT e#>>'{key,revision}',e#>>'{key,norm_id}',e#>>'{period,valid_from}',e#>>'{period,valid_to}',e#>>'{period,published_at}',e::text FROM jsonb_array_elements(inventory::jsonb->'headings') e WHERE NOT EXISTS(SELECT 1 FROM public.kk_legal_toc_r2 WHERE (revision,norm_id)=(e#>>'{key,revision}',e#>>'{key,norm_id}') AND evidence::jsonb=e);
+INSERT INTO public.kk_legal_cross_ref_edges(revision,norm_id,to_revision,to_norm_id,valid_from,valid_to,published_at,evidence) SELECT e#>>'{from,revision}',e#>>'{from,norm_id}',e#>>'{to,revision}',e#>>'{to,norm_id}',e#>>'{period,valid_from}',e#>>'{period,valid_to}',e#>>'{period,published_at}',e::text FROM jsonb_array_elements(inventory::jsonb->'edges') e WHERE NOT EXISTS(SELECT 1 FROM public.kk_legal_cross_ref_edges WHERE (revision,norm_id,to_revision,to_norm_id)=(e#>>'{from,revision}',e#>>'{from,norm_id}',e#>>'{to,revision}',e#>>'{to,norm_id}') AND evidence::jsonb=e);
+RETURN 1; END $$;
+ALTER FUNCTION axioma.install_legal_sources(text,text) OWNER TO aifina_owner;
+REVOKE ALL ON FUNCTION axioma.install_legal_sources(text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.install_legal_sources(text,text) TO axioma_app;
+
+-- Table: public.pty_due_diligence_check
+CREATE TABLE IF NOT EXISTS public.pty_due_diligence_check (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    request_key TEXT COLLATE "C" NOT NULL,
+    request_digest TEXT COLLATE "C" NOT NULL,
+    checked_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(checked_on)),
+    fresh_through TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(fresh_through)),
+    disposition TEXT COLLATE "C" NOT NULL CHECK (disposition IN ('Green','Yellow','Red','Incomplete')),
+    score BIGINT NOT NULL CHECK (score BETWEEN 0 AND 100),
+    deal_jcs TEXT COLLATE "C" NOT NULL,
+    dossier_ref TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id,party_id) REFERENCES party_party (org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_diligence_request ON public.pty_due_diligence_check (org_id, request_key);
+CREATE INDEX IF NOT EXISTS ix_diligence_latest ON public.pty_due_diligence_check (org_id, party_id, checked_on, id);
+CALL axioma.install_paired_force_rls('public', 'pty_due_diligence_check', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pty_due_diligence_check ON public.pty_due_diligence_check;
+CREATE TRIGGER trg_worm_pty_due_diligence_check BEFORE UPDATE OR DELETE ON public.pty_due_diligence_check FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pty_due_diligence_check_stmt ON public.pty_due_diligence_check;
+CREATE TRIGGER trg_worm_pty_due_diligence_check_stmt BEFORE UPDATE OR DELETE ON public.pty_due_diligence_check FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pty_due_diligence_check_trunc ON public.pty_due_diligence_check;
+CREATE TRIGGER trg_worm_pty_due_diligence_check_trunc BEFORE TRUNCATE ON public.pty_due_diligence_check FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

@@ -29,6 +29,9 @@ pub(super) struct Step {
     party_id: PartyId,
     pub category: String,
     green: bool,
+    /// Older signed bank rows carry no payment-timing assertion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepayment: Option<bool>,
     confidence_nano: i64,
     median: Money,
     mad: Money,
@@ -194,7 +197,16 @@ impl Plan {
                 row: &row,
                 plan: &plan,
                 grant: None,
-                counterparty_green: step.green,
+                counterparty_green: step.green
+                    && super::super::legal_evidence::green(
+                        db,
+                        ctx,
+                        &step.party_id,
+                        row.entry.booking_date,
+                        amount,
+                        step.prepayment.unwrap_or(true),
+                    )
+                    .await?,
                 period,
                 history: CategoryHistory {
                     confirmations,

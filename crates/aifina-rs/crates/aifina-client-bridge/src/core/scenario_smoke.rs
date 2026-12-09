@@ -32,6 +32,8 @@ pub(super) fn memory(
     db.execute("INSERT INTO bnk_account(id,org_id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,'12345678901234567890','123456789','USD')",[bank.as_str(),org.as_str(),conn.as_str()])?;
     db.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES(?1,?2,1,'org','Client','client','{}',1,0,'/')",[org.as_str(),party.as_str()])?;
     db.execute("INSERT INTO org_categorization_memory(org_id,id,account_id,party_id,purpose_key,category,confirmed_count) VALUES(?1,?2,?3,?4,'Service',?5,5)",params![org.as_str(),PrefixedUlid::generate("mem")?.as_str(),bank.as_str(),party.as_str(),category])?;
+    let deal = json!({"party_id":party,"as_of":"2026-03-15","amount":{"minor":"43","currency":"USD"},"prepayment":true});
+    db.execute("INSERT INTO pty_due_diligence_check(org_id,id,party_id,request_key,request_digest,checked_on,fresh_through,disposition,score,deal_jcs,dossier_ref) VALUES(?1,?2,?3,'fixture','fixture','2026-03-15','2026-03-15','Green',100,?4,'fixture')",params![org.as_str(),PrefixedUlid::generate("chk")?.as_str(),party.as_str(),canonicalize_jcs_string(&deal)?])?;
     Ok((bank, party))
 }
 #[tokio::test]

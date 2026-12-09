@@ -120,6 +120,10 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
                 );
 
             let main_typ = match request.template {
+                StatutoryFormTemplate::DueDiligenceDossier => include_str!(
+                    "../../../../../packs/ru/assets/typst/art54_1_due_diligence_dossier.typ"
+                )
+                .to_owned(),
                 StatutoryFormTemplate::Rkn179DestructionAct => RKN179_ACT_TYPST_TEMPLATE.to_owned(),
                 _ => GENERIC_STATUTORY_TYPST_TEMPLATE.to_owned(),
             };
@@ -156,6 +160,7 @@ impl DocumentRenderPort for TypstDocumentRenderAdapter {
                 StatutoryFormTemplate::Kudir => DocKind::Kudir,
                 StatutoryFormTemplate::BfoPdf417 => DocKind::Bfo,
                 StatutoryFormTemplate::Rkn179DestructionAct
+                | StatutoryFormTemplate::DueDiligenceDossier
                 | StatutoryFormTemplate::GenericTable => DocKind::Act,
             };
 

@@ -13,6 +13,7 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 pub(super) struct TxCommand {
     pub studio_head:
         Arc<std::sync::Mutex<Option<aifina_studio::application::overlay_sandbox::ActiveRevision>>>,
+    pub diligence: Option<aifina_pack_ru_connector::art54_1_ru_registries::dossier::Completed>,
     pub migration: Option<aifina_migration::ingest::staging::Prepared>,
     pub migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
     pub bfo: Option<Arc<aifina_pack_ru_connector::bfo::Prepared>>,
@@ -55,6 +56,18 @@ impl TxCommand {
             }
             None => None,
         };
+        if aifina_store_sqlite::adapters::legal_evidence::command_ability(key).is_some() {
+            return crate::adapters::legal_evidence::write(
+                tx,
+                ctx,
+                key,
+                payload,
+                idempotency,
+                self.diligence.as_ref(),
+            )
+            .await
+            .map(MutationReceipt::Domain);
+        }
         if aifina_store_sqlite::adapters::scenario::command(key) {
             return crate::adapters::scenario::write(tx, ctx, key, payload, idempotency, *now_ms)
                 .await

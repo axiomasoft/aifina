@@ -26,7 +26,13 @@ impl CommandBus for PgCommandBus {
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
             use aifina_store_sqlite::adapters::agent_events;
-            use aifina_store_sqlite::adapters::scenario;
+            use aifina_store_sqlite::adapters::{legal_evidence, scenario};
+            if let Some(ability) = legal_evidence::command_ability(&cmd.command_key) {
+                if current_pg_sandbox_mode() {
+                    return Err(aifina_store_sqlite::adapters::hitl::denied());
+                }
+                aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+            }
             if scenario::command(&cmd.command_key) {
                 if current_pg_sandbox_mode() {
                     return Err(aifina_store_sqlite::adapters::hitl::denied());
@@ -197,6 +203,35 @@ impl CommandBus for PgCommandBus {
             } else {
                 None
             };
+            let diligence = if cmd.command_key == legal_evidence::REFRESH {
+                let read = super::PgSemanticQuery::new(self.router.clone());
+                let custody =
+                    crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
+                crate::with_pg_custody_context(
+                    ctx.clone(),
+                    self.pre_admitted_shared,
+                    legal_evidence::prepare(
+                        &read,
+                        &custody,
+                        ctx,
+                        &cmd,
+                        &cmd.payload,
+                        || {
+                            self.registry.clone().ok_or_else(|| {
+                                ProblemDetails::from_code(
+                                    "aifina.infra.upstream_unavailable",
+                                    "Registry unavailable",
+                                )
+                                .with_status(503)
+                            })
+                        },
+                        now_ms,
+                    ),
+                )
+                .await?
+            } else {
+                None
+            };
             let event_id = CommandReceiptId::generate();
             let event = OutboxEvent {
                 event_id: event_id.clone().into(),
@@ -217,6 +252,7 @@ impl CommandBus for PgCommandBus {
 
             let studio_head = Arc::new(std::sync::Mutex::new(None));
             let write = Arc::new(TxCommand {
+                diligence,
                 studio_head: studio_head.clone(),
                 migration,
                 migration_keyring: self.migration_keyring.clone(),

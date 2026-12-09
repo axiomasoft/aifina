@@ -43,6 +43,8 @@ mod copilot_smoke;
 #[cfg(test)]
 mod lease_smoke;
 #[cfg(test)]
+mod legal_evidence_smoke;
+#[cfg(test)]
 mod payment_order_smoke;
 #[cfg(test)]
 mod scenario_smoke;

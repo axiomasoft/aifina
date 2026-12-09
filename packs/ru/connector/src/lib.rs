@@ -261,3 +261,4 @@ pub mod bfo;
 pub mod reports {
     pub mod reconciliation_act_501;
 }
+pub mod art54_1_ru_registries;

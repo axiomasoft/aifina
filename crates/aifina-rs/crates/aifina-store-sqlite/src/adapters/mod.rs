@@ -44,3 +44,5 @@ pub mod reports;
 /// Developer SDK verification and inspection.
 pub mod sdk;
 pub(crate) mod ukep_mchd;
+
+pub mod legal_evidence;
