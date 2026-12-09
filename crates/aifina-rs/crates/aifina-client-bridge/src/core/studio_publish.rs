@@ -40,6 +40,10 @@ fn signed(version: &str, key: &SigningKey) -> Result<Value, Box<dyn std::error::
                 .any(|suffix| uid.ends_with(suffix))
         });
     ast["version"] = version.into();
+    attest(ast, key)
+}
+
+fn attest(mut ast: Value, key: &SigningKey) -> Result<Value, Box<dyn std::error::Error>> {
     let digest = AxiomaIrBundle::parse(&canonicalize_jcs_bytes(&ast)?)?.ast_digest()?;
     let att = &mut ast["publishGates"]["attestation"];
     att["bundleAstSha256"] = digest.into();
@@ -155,6 +159,32 @@ async fn studio_publish_rollback_preserves_native_cst() -> Result<(), Box<dyn st
         read("studio.overlay.active", filter.clone()).await?["revisionId"],
         json!(two)
     );
+    let original = signed("3.0.0", &key)?;
+    let rust = format!("const TITLE: &str = {};", original["title"]);
+    let mut candidate = original.clone();
+    candidate["title"] = "Fleet preview".into();
+    let preview_id = CustomRecordId::generate();
+    let mut preview = publish(&preview_id, 1, attest(candidate, &key)?);
+    preview["isSandbox"] = true.into();
+    // Top-level YAML mapping with JSON-compatible flow values.
+    let yaml = original
+        .as_object()
+        .ok_or("source")?
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    preview["preview"] = json!({"rust":rust,"yaml":yaml,"plan":{"operation":"replaceTitle","title":"Fleet preview"}});
+    assert!(
+        dispatch("studio.schema.preview", "preview-live", preview.clone())
+            .await
+            .is_err()
+    );
+    dispatch("studio.overlay.preview", "preview", preview).await?;
+    let snapshot = read("studio.overlay.active", filter.clone()).await?;
+    assert_eq!(snapshot["revisionId"], json!(preview_id));
+    let ir: Value = serde_json::from_str(snapshot["bundleJcs"].as_str().ok_or("preview")?)?;
+    assert_eq!(ir["title"], "Fleet preview");
     assert_eq!(read(HEAD, filter).await?["revisionId"], json!(one));
     let tx = engine.host.begin_immediate_write().await?;
     let conn = tx.conn()?;

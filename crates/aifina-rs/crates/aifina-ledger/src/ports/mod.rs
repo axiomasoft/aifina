@@ -13,6 +13,16 @@ use aifina_core::{BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, P
 /// Storage operations within one authorized write transaction.
 #[allow(async_fn_in_trait)]
 pub trait DocumentRepository {
+    /// Execute installed posting extensions and commit the combined journal in the receipt TX.
+    async fn post_with_hooks(
+        &mut self,
+        document: &DocumentId,
+        date: BusinessDate,
+        currency: CurrencyCode,
+        base: Option<crate::domain::journal::PostingGroup>,
+        key: &str,
+    ) -> Result<(), ProblemDetails>;
+
     /// Persist the prepared journal in the same transaction as the subledger effects.
     async fn commit_journal(
         &mut self,

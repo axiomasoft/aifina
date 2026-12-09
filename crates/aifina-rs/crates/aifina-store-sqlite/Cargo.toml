@@ -13,6 +13,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+reqwest = {workspace=true, features=["rustls-tls-webpki-roots"]}
 aifina-analytics.workspace = true
 aifina-docs.workspace = true
 aifina-treasury.workspace = true
@@ -83,6 +84,9 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+wit-parser="0.263"
+wit-component="0.263"
+wasm-encoder="0.228"
 aifina-testkit.workspace = true
 tempfile = "3"
 

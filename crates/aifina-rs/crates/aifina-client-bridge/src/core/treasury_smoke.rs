@@ -1,4 +1,6 @@
 //! Exercise the real native CommandBus, including its durable receipt and query path.
+#[path = "../../../aifina-wasm-host/tests/support/posting_guest.rs"]
+mod posting_guest;
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
@@ -77,6 +79,23 @@ async fn primary_doc_native_receipt_and_rollback() -> Result<(), Box<dyn std::er
         &include_str!("../../../aifina-testkit/fixtures/primary_document/seed.sql")
             .replace("{org}", org.as_str()),
     )?;
+    let ext = aifina_core::ExtensionId::generate();
+    let manifest = |required| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(canonicalize_jcs_string(
+            &json!({"postingHook":{"priority":1,"componentHex":hex::encode(posting_guest::guest(required,"RUB")?)}}),
+        )?)
+    };
+    tx.conn()?.execute_batch(
+        &aifina_testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB"),
+    )?;
+    tx.conn()?.execute(
+        "INSERT INTO ext_plugin VALUES(?1,1,'demo','1','1',?2,'ACTIVE','third_party_wasm',FALSE)",
+        (ext.as_str(), manifest(0)?),
+    )?;
+    tx.conn()?.execute(
+        "INSERT INTO ext_plugin_org VALUES(?1,?2,1,'demo',TRUE,NULL,NULL)",
+        (ext.as_str(), org.as_str()),
+    )?;
     tx.commit()?;
     let create: Value = serde_json::from_str(include_str!(
         "../../../aifina-testkit/fixtures/primary_document/create.json"
@@ -105,12 +124,23 @@ async fn primary_doc_native_receipt_and_rollback() -> Result<(), Box<dyn std::er
             .is_err()
     );
     let cmd = || Call::new("docs.post_primary", "primary-post", post.clone());
+    assert!(send(cmd()).await.is_err());
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    let partial:(i64,i64,i64)=tx.conn()?.query_row("SELECT (SELECT COUNT(*) FROM local_cmd_receipt WHERE command_type='docs.post_primary'),(SELECT COUNT(*) FROM fin_journal_line),(SELECT COUNT(*) FROM accum_generic_movement)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    assert_eq!(partial, (0, 0, 0));
+    tx.conn()?.execute(
+        "UPDATE ext_plugin SET manifest=?2 WHERE id=?1",
+        (ext.as_str(), manifest(14884)?),
+    )?;
+    tx.commit()?;
     assert!(!send(cmd()).await?);
     assert!(send(cmd()).await?);
     let observed: Value = (callbacks!(query, init.core))("docs.primary", json!({"id":id})).await?;
     assert_eq!(observed, create["document"]);
     let tx = init.core.engine.host.begin_immediate_write().await?;
     let facts:(i64,i64,i64)=tx.conn()?.query_row("SELECT (SELECT count(*) FROM local_cmd_receipt WHERE command_type='docs.post_primary'),count(*),sum(amount_minor) FROM accum_generic_movement WHERE org_id=?1",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let added:(i64,i64)=tx.conn()?.query_row("SELECT count(*),sum(amount_minor) FROM fin_journal_line WHERE book_code='MGMT' AND side='debit' AND currency='RUB' AND account_version_id=?1",[aifina_testkit::journal_fixture::CASH_VERSION],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    assert_eq!(added, (1, 17));
     assert_eq!(facts, (1, 1, 12200));
     Ok(())
 }

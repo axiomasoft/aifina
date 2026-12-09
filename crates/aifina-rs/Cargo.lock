@@ -257,6 +257,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "wasm-encoder 0.228.0",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
  "zeroize",
 ]
 
@@ -796,6 +799,7 @@ dependencies = [
  "ndk-context",
  "nix 0.29.0",
  "oo7",
+ "reqwest",
  "rusqlite",
  "rustix",
  "sea-query",
@@ -810,7 +814,10 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "wasm-encoder 0.228.0",
  "windows-sys 0.59.0",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
  "zeroize",
  "zip",
 ]
@@ -3837,6 +3844,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -6071,6 +6079,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]

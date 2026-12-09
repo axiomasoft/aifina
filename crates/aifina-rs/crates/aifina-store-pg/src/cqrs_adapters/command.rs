@@ -14,6 +14,7 @@ use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent};
+use aifina_store_sqlite::adapters::metadata::pre_enrich;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ impl CommandBus for PgCommandBus {
         ctx: &'a TenantCtx,
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
-        Box::pin(async move {
+        Box::pin(pre_enrich::scoped(async move {
             crate::adapters::ru_tks::approval::check(
                 &cmd.command_key,
                 ctx,
@@ -39,7 +40,7 @@ impl CommandBus for PgCommandBus {
             }
             if matches!(
                 cmd.command_key.as_str(),
-                "studio.schema.publish" | "studio.schema.rollback"
+                "studio.schema.preview" | "studio.schema.publish" | "studio.schema.rollback"
             ) {
                 let sandbox = current_pg_sandbox_mode();
                 aifina_store_sqlite::adapters::metadata::studio_revision::authorize_write(
@@ -87,6 +88,16 @@ impl CommandBus for PgCommandBus {
             let now_ms = now_ts.as_millisecond();
             let now_secs = now_ts.as_second();
             let org_id = ctx.org_id.as_str().to_owned();
+            if !current_pg_sandbox_mode() {
+                pre_enrich::prepare(
+                    ctx,
+                    false,
+                    &cmd.command_key,
+                    &cmd.idempotency_key,
+                    &cmd.payload,
+                )
+                .await?;
+            }
             let (safe_event_jcs, dispatch_payload) =
                 crate::adapters::month_close::prepare_command_before_tx(
                     &self.router,
@@ -371,6 +382,6 @@ impl CommandBus for PgCommandBus {
                 data,
                 idempotency_replayed: replayed,
             })
-        })
+        }))
     }
 }

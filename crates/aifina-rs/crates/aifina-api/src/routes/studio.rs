@@ -62,6 +62,13 @@ pub(crate) fn publish() {}
 )]
 pub(crate) fn rollback() {}
 
+#[utoipa::path(post,path="/api/v1/metadata/commands/studio.schema.preview",tag="studio",request_body(content=Object,description="Overlay revision, signed candidate bundle and preview {rust,yaml,plan}"),responses((status=201,description="Attested sandbox revision"),(status=403,description="Sandbox session required")))]
+#[expect(
+    dead_code,
+    reason = "OpenAPI descriptor for registered metadata command"
+)]
+pub(crate) fn preview() {}
+
 /// Check effective scope before the idempotency barrier can replay a Studio receipt.
 pub(crate) fn admit(
     state: &ApiState,
@@ -70,8 +77,10 @@ pub(crate) fn admit(
     payload: &serde_json::Value,
     now: i64,
 ) -> Result<(), aifina_core::ProblemDetails> {
-    use aifina_studio::application::overlay_sandbox::{PUBLISH, ROLLBACK, RevisionCommand};
-    if !matches!(key, PUBLISH | ROLLBACK) {
+    use aifina_studio::application::overlay_sandbox::{
+        PREVIEW, PUBLISH, ROLLBACK, RevisionCommand,
+    };
+    if !matches!(key, PREVIEW | PUBLISH | ROLLBACK) {
         return Ok(());
     }
     let sandbox = state.is_session_sandbox(&ctx.session_id);
@@ -117,6 +126,7 @@ mod tests {
         let spec = crate::openapi::build_canonical_openapi_document();
         for (method, path) in [
             ("post", "/api/v1/metadata/commands/studio.schema.publish"),
+            ("post", "/api/v1/metadata/commands/studio.schema.preview"),
             ("post", "/api/v1/metadata/commands/studio.schema.rollback"),
             ("get", "/api/v1/studio/modules/{module}/schema"),
         ] {

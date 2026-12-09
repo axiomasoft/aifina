@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import {AfWebViewSlot} from '../webview/AfWebViewSlot';
 import {useLayoutEffect, useRef, useState} from 'react';
 import {parseMoneyDto, validateUiSchemaCatalog, type UiNodeBase, type UiSchemaV2} from '../transport/apiClient';
 import {AfDataGrid} from '../grid/AfDataGrid';
@@ -44,6 +46,8 @@ export function AfFormRenderer({schema,transport,initialFilters}:{
   const [selection,setSelection]=useState({filters:initialFilters,epoch:0});
   const seq=useRef(0);
   function render(node:UiNodeBase):React.ReactNode {
+    if(node.component==='AfWebViewSlot') return <AfWebViewSlot key={JSON.stringify([schema.revisionId,node.id,node.extensionId,node.resourceUri])}
+      node={node} proxyOrigin={import.meta.env.VITE_STUDIO_SANDBOX_ORIGIN}/>;
     if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
       currency={selection.filters?.currency ?? 'EUR'} rowId={schema.revisionId.replace(/^.*?_/, 'row_')}
       transport={transport} nextId={()=> 'cmd_'+String(++seq.current).padStart(26,'0')}/>;

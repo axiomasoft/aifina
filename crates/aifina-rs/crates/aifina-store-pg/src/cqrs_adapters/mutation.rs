@@ -54,8 +54,8 @@ impl TxCommand {
             None => None,
         };
         let conn = tx.conn();
-        use aifina_studio::application::overlay_sandbox::{PUBLISH, ROLLBACK};
-        if matches!(key.as_str(), PUBLISH | ROLLBACK) {
+        use aifina_studio::application::overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
+        if matches!(key.as_str(), PREVIEW | PUBLISH | ROLLBACK) {
             let head = metadata::studio_revision::change(
                 conn,
                 ctx,

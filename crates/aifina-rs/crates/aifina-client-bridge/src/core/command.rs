@@ -4,6 +4,7 @@ use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope as PortsCommandEnvelope,
     CommandReceipt as PortsCommandReceipt,
 };
+use aifina_store_sqlite::adapters::metadata::pre_enrich;
 use std::collections::BTreeMap;
 
 impl CommandBus for SqliteLocalCommandBus {
@@ -12,7 +13,7 @@ impl CommandBus for SqliteLocalCommandBus {
         ctx: &'a TenantCtx,
         cmd: PortsCommandEnvelope,
     ) -> BoxFuture<'a, Result<PortsCommandReceipt, ProblemDetails>> {
-        Box::pin(async move {
+        Box::pin(pre_enrich::scoped(async move {
             aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
             if let Some(ability) =
                 aifina_store_sqlite::adapters::tax::command_ability(&cmd.command_key)
@@ -111,6 +112,14 @@ impl CommandBus for SqliteLocalCommandBus {
                 host_secret_bytes.as_ref(),
                 &org_id_str,
             )?;
+            pre_enrich::prepare(
+                ctx,
+                true,
+                &cmd.command_key,
+                &cmd.idempotency_key,
+                user_payload,
+            )
+            .await?;
             let prepared_payload = crate::adapters::pre_tx_prepare_payroll(
                 &self.host,
                 self.entitlement_store.as_deref(),
@@ -435,6 +444,6 @@ impl CommandBus for SqliteLocalCommandBus {
                 )?,
                 idempotency_replayed: false,
             })
-        })
+        }))
     }
 }

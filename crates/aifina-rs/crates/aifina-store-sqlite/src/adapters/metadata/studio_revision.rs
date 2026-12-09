@@ -15,7 +15,7 @@ use aifina_tax::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub use overlay_sandbox::{PUBLISH, ROLLBACK};
+pub use overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
 /// Capability required by the trusted branch.
 pub fn ability(sandbox: bool) -> &'static str {
     if sandbox {
@@ -169,7 +169,7 @@ pub async fn change(
                 accounts.insert(code.clone(), field(r, "account_class")?.into());
             }
         }
-        let jcs = overlay_sandbox::admit(
+        let jcs = cmd.admit_bundle(
             &bundle,
             old.as_ref(),
             &lock,
@@ -351,7 +351,7 @@ pub fn admit_local(
     body: &Value,
     sandbox: bool,
 ) -> Result<bool, ProblemDetails> {
-    let revision = matches!(key, PUBLISH | ROLLBACK);
+    let revision = matches!(key, PREVIEW | PUBLISH | ROLLBACK);
     if revision || sandbox {
         authorize_write(ctx, sandbox, true)?;
     }

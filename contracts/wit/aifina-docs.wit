@@ -23,3 +23,9 @@ world doc-posting-hook {
     /// Return additive lines under the posting savepoint.
     export on-post: func(event: doc-event) -> result<posting-delta, posting-error>;
 }
+
+/// Optional import for guests which consume batch-prefetched posting context.
+/// The host returns one immutable RFC 8785 snapshot for the current extension.
+interface context {
+    snapshot: func() -> string;
+}

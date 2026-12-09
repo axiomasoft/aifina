@@ -32,6 +32,14 @@ pub async fn command<T: PrimaryTransaction>(
         let (date, _) = storage::lock(tx, &post.doc_id, post.expected_draft_revision).await?;
         let doc = storage::load(&mut tx.data(), ctx, &post.doc_id).await?;
         let moves = storage::movements(&mut tx.data(), ctx, &doc, &post).await?;
+        tx.post_with_hooks(
+            &post.doc_id,
+            date,
+            doc.header.totals.gross.currency,
+            None,
+            idempotency,
+        )
+        .await?;
         let node = tx.writer_node()?;
         storage::post(tx, &post, date, &node, idempotency, moves).await?;
         post.doc_id

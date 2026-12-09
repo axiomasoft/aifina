@@ -104,15 +104,16 @@ impl<'a, R: DocumentRepository> DocumentLifecycleService<'a, R> {
         let emissions =
             contributor.prepare_emissions(self.repo.posting_lines(id).await?, post.journal)?;
         let moves = emissions.movements;
-        if let Some(group) = emissions.journal {
-            if group.document_id.as_ref() != Some(id)
+        if let Some(group) = &emissions.journal
+            && (group.document_id.as_ref() != Some(id)
                 || group.economic_date != date
-                || group.functional_currency != currency
-            {
-                return Err(invalid("document journal identity mismatch"));
-            }
-            self.repo.commit_journal(group, idempotency).await?;
+                || group.functional_currency != currency)
+        {
+            return Err(invalid("document journal identity mismatch"));
         }
+        self.repo
+            .post_with_hooks(id, date, currency, emissions.journal, idempotency)
+            .await?;
         for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
             self.repo.adjust(&resource, delta, idempotency).await?;
         }

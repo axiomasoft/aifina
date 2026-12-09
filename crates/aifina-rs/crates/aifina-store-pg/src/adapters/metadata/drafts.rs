@@ -11,6 +11,19 @@ use aifina_ledger::{
     ports::DocumentRepository,
 };
 impl DocumentRepository for Repository<'_> {
+    async fn post_with_hooks(
+        &mut self,
+        document: &DocumentId,
+        date: BusinessDate,
+        currency: CurrencyCode,
+        base: Option<aifina_ledger::domain::journal::PostingGroup>,
+        key: &str,
+    ) -> Result<(), ProblemDetails> {
+        let ctx = self.ctx;
+        let sandbox = self.sandbox;
+        super::posting_hooks::post(self, ctx, sandbox, document, date, currency, base, key).await
+    }
+
     async fn commit_journal(
         &mut self,
         group: aifina_ledger::domain::journal::PostingGroup,

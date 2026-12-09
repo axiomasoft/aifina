@@ -34,7 +34,8 @@ impl CircuitBreaker {
         }
     }
 
-    fn observe(&mut self, now: Instant, failed: bool) {
+    /// Record the completed call at its monotonic completion time.
+    pub fn observe(&mut self, now: Instant, failed: bool) {
         if self.opened.is_some() {
             self.opened = failed.then_some(now);
             return;

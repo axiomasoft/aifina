@@ -56,6 +56,11 @@ impl<'a> StudioVibeAgent<'a> {
         })
     }
 
+    /// Digest for comparing the inspected sources with the locked overlay head.
+    pub fn original_digest(&self) -> Result<String, ProblemDetails> {
+        self.original.ast_digest()
+    }
+
     /// Canonical model input. Never includes authored text, record IDs or amounts.
     pub fn prompt(&self) -> Result<Vec<u8>, ProblemDetails> {
         canonicalize_jcs_bytes(&json!({

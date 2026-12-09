@@ -10,6 +10,7 @@ mod contracts;
 mod corrections;
 mod identity;
 mod periods;
+mod posting_hooks;
 mod reads;
 mod registers;
 use aifina_core::{ProblemDetails, TenantCtx};
@@ -121,7 +122,8 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
         | "party.create"
         | "party.archive"
         | "party.version.supersede" => Some("org.party.upsert"),
-        "studio.schema.publish"
+        "studio.schema.preview"
+        | "studio.schema.publish"
         | "studio.schema.rollback"
         | "studio.record.create"
         | "studio.link.create" => Some(if sandbox {

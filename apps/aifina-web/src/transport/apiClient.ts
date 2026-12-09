@@ -165,6 +165,9 @@ export const CATALOG_ALLOWED_CHILDREN: Readonly<
 };
 
 export interface UiNodeBase {
+  readonly extensionId?: string;
+  readonly resourceUri?: string;
+  readonly minHeightPx?: number;
   readonly id: string;
   readonly component: AfComponentKind;
   readonly title?: string;

@@ -18,6 +18,8 @@ use tokio::sync::broadcast;
 
 /// Command key for admission of a signed bundle.
 pub const PUBLISH: &str = "studio.schema.publish";
+/// Attested AST edit restricted to an authenticated overlay.
+pub const PREVIEW: &str = "studio.schema.preview";
 /// Command key for returning to the active parent.
 pub const ROLLBACK: &str = "studio.schema.rollback";
 /// Semantic view of the committed head.
@@ -36,12 +38,23 @@ pub struct RevisionCommand {
     /// Sandbox branch of the module.
     pub is_sandbox: bool,
     bundle: Option<Value>,
+    preview: Option<PreviewSources>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewSources {
+    rust: String,
+    yaml: String,
+    plan: Value,
 }
 
 impl RevisionCommand {
     /// Validate the command against the trusted scope.
     pub fn parse(key: &str, body: &Value, sandbox: bool) -> Result<Self, ProblemDetails> {
-        if body.get("isSandbox").and_then(Value::as_bool) != Some(sandbox) {
+        if (key == PREVIEW && !sandbox)
+            || body.get("isSandbox").and_then(Value::as_bool) != Some(sandbox)
+        {
             return Err(ProblemDetails::from_code(
                 "aifina.studio.scope_denied",
                 "revision scope differs from session",
@@ -49,11 +62,46 @@ impl RevisionCommand {
             .with_status(403));
         }
         let cmd: Self = serde_json::from_value(body.clone()).map_err(invalid)?;
-        if cmd.expected_generation < 0 || (key == PUBLISH) != cmd.bundle.is_some() {
+        if cmd.expected_generation < 0
+            || matches!(key, PUBLISH | PREVIEW) != cmd.bundle.is_some()
+            || (key == PREVIEW) != cmd.preview.is_some()
+        {
             return Err(invalid("invalid revision operation"));
         }
         Ok(cmd)
     }
+    /// Bind the independently attested candidate to the constrained source edit.
+    pub fn admit_bundle(
+        &self,
+        candidate: &AxiomaIrBundle,
+        previous: Option<&AxiomaIrBundle>,
+        lock: &ReferenceLock,
+        validator: &dyn PublishGateValidator,
+    ) -> Result<String, ProblemDetails> {
+        let Some(sources) = &self.preview else {
+            return admit(candidate, previous, lock, validator);
+        };
+        use crate::copilot::studio_vibe_agent::StudioVibeAgent;
+        let agent = StudioVibeAgent::introspect(self.is_sandbox, &sources.rust, &sources.yaml)?;
+        if let Some(head) = previous
+            && head.ast_digest()? != agent.original_digest()?
+        {
+            return Err(invalid("Preview sources differ from the active overlay"));
+        }
+        let edit = agent
+            .plan(&aifina_core::canonicalize_jcs_bytes(&sources.plan).map_err(invalid)?)?
+            .constrained_act()?;
+        Ok(edit
+            .sandbox_preview(
+                candidate,
+                self.revision_id.clone(),
+                lock,
+                validator,
+                &verifiers()?,
+            )?
+            .bundle_jcs)
+    }
+
     /// Parse the exact signed IR supplied by the editor.
     pub fn bundle(&self) -> Result<Option<AxiomaIrBundle>, ProblemDetails> {
         self.bundle
@@ -75,10 +123,21 @@ pub fn admit(
     lock: &ReferenceLock,
     product: &dyn PublishGateValidator,
 ) -> Result<String, ProblemDetails> {
+    String::from_utf8(prepare_revision(
+        bundle,
+        previous,
+        lock,
+        product,
+        &verifiers()?,
+    )?)
+    .map_err(invalid)
+}
+
+fn verifiers() -> Result<BTreeMap<String, VerifyingKey>, ProblemDetails> {
     let registry = std::env::var("AIFINA_STUDIO_VERIFIER_KEYS")
         .map_err(|_| invalid("Studio verifier registry unavailable"))?;
     let encoded: BTreeMap<String, String> = serde_json::from_str(&registry).map_err(invalid)?;
-    let keys = encoded
+    encoded
         .into_iter()
         .map(|(id, b64)| {
             let bytes = STANDARD
@@ -88,8 +147,7 @@ pub fn admit(
                 .map_err(|_| invalid("invalid verifier length"))?;
             Ok((id, VerifyingKey::from_bytes(&bytes).map_err(invalid)?))
         })
-        .collect::<Result<_, ProblemDetails>>()?;
-    String::from_utf8(prepare_revision(bundle, previous, lock, product, &keys)?).map_err(invalid)
+        .collect()
 }
 
 impl AxiomaIrBundle {
@@ -216,6 +274,7 @@ pub fn schema_reloaded() -> broadcast::Receiver<(String, String, bool, String)> 
 /// A native overlay operation always selects the isolated branch, irrespective of its payload.
 pub fn local_operation(key: &str) -> (&str, bool) {
     match key {
+        "studio.overlay.preview" => (PREVIEW, true),
         "studio.overlay.publish" => (PUBLISH, true),
         "studio.overlay.rollback" => (ROLLBACK, true),
         "studio.overlay.record.create" => ("studio.record.create", true),

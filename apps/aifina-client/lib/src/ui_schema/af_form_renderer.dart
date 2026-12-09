@@ -4,6 +4,7 @@ import 'package:aifina_contracts/aifina_contracts.dart';
 
 import '../grid/ax_windowed_grid_source.dart';
 import '../grid/ax_data_grid.dart';
+import '../webview/af_webview_slot.dart';
 
 class AfFormRenderer extends StatefulWidget {
   const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview});
@@ -18,6 +19,11 @@ class AfFormRenderer extends StatefulWidget {
 class _FormState extends State<AfFormRenderer> {
   int sequence = 0;
   Widget node(Json n) {
+    if (n['component'] == 'AfWebViewSlot') {
+      return AfWebViewSlot(key: ValueKey([widget.schema.revisionId,n['id'],n['extensionId'],n['resourceUri']].join('|')),
+        extension:n['extensionId'] as String? ?? '', resource:n['resourceUri'] as String? ?? '',
+        height:n['minHeightPx'] as int? ?? 120);
+    }
     if (n['component'] == 'AfDataGrid' && widget.window != null && n['queryRef'] == 'reports.card') {
       return AxDataGrid(
         fetch: widget.window!,

@@ -10,6 +10,8 @@ mod contracts;
 mod corrections;
 mod identity;
 mod periods;
+pub mod posting_hooks;
+pub mod pre_enrich;
 mod reads;
 mod registers;
 use aifina_core::{ProblemDetails, TenantCtx};

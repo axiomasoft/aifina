@@ -53,6 +53,9 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+wit-parser="0.263"
+wit-component="0.263"
+wasm-encoder="0.228"
 encoding_rs.workspace = true
 tempfile = "3"
 aifina-testkit.workspace = true
