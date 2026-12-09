@@ -329,7 +329,9 @@ pub async fn dispatch_command(
     core: &RustOpaque<AifinaLocalCore>,
     envelope: CommandEnvelopeDto,
 ) -> Result<CommandReceiptDto, ProblemDetailsDto> {
-    standalone::dispatch_command(core, envelope).await
+    // The command future spans every domain handler and overflowed 2 MiB test threads in
+    // debug builds. Boxing keeps it off the caller's stack, which also helps FRB workers.
+    Box::pin(standalone::dispatch_command(core, envelope)).await
 }
 
 /// Execute a metadata view, or submit a JSON-RPC envelope to the in-process `/mcp/v1` endpoint.
@@ -338,7 +340,8 @@ pub async fn query_metadata(
     view_key: String,
     filters_jcs: String,
 ) -> Result<String, ProblemDetailsDto> {
-    core.engine.read_metadata(view_key, &filters_jcs).await
+    // Boxed for the same reason as `dispatch_command`.
+    Box::pin(core.engine.read_metadata(view_key, &filters_jcs)).await
 }
 
 /// Fetches a canonical Managed Forms 2.0 `UiSchemaV2` JSON document (`#[frb(serialize)]` SSE).
