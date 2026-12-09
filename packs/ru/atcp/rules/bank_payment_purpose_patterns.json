@@ -1,0 +1,11 @@
+{
+  "invoice_prefixes": ["счет №", "счёт №", "счету №", "счёту №"],
+  "contract_prefixes": ["договор №", "договору №"],
+  "vat_rules": [
+    {"rounding": "HALF_UP", "patterns": ["ндс 22%", "ндс (22%)", "ндс 22/122"], "rate": {"num": 22, "den": 122}},
+    {"rounding": "HALF_UP", "patterns": ["ндс 10%", "ндс (10%)", "ндс 10/110"], "rate": {"num": 10, "den": 110}},
+    {"rounding": "HALF_UP", "patterns": ["ндс 7%", "ндс (7%)", "ндс 7/107"], "rate": {"num": 7, "den": 107}},
+    {"rounding": "HALF_UP", "patterns": ["ндс 5%", "ндс (5%)", "ндс 5/105"], "rate": {"num": 5, "den": 105}},
+    {"rounding": "HALF_UP", "patterns": ["ндс 0%", "без ндс", "ндс не облагается"], "rate": {"num": 0, "den": 1}}
+  ]
+}

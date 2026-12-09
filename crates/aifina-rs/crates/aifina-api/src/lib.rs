@@ -13,6 +13,7 @@ pub mod authz_queries;
 pub mod authz_runtime;
 mod ax_discovery;
 pub mod cas_sync_routes;
+pub mod copilots;
 pub mod idempotency;
 pub mod mcp;
 pub mod middleware;
