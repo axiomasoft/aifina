@@ -819,6 +819,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "aifina-treasury",
  "serde",
  "serde_json",
 ]
