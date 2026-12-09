@@ -238,7 +238,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy. Clippy из `1.100` уже находит два случая `needless_range_loop` в `crates/aifina-licensing/src/gf256_297.rs` (строки 60 и 72), их нужно исправить в той же правке.
 
-## 28. Шард `api` выполняет тестовые бинарники последовательно
+## 31. Шард `api` выполняет тестовые бинарники последовательно
 
 Шард `test (rust api)` — самый длинный путь CI: около 160 с компиляции и 235 с выполнения в запуске `48321099591`. `cargo test` запускает 25 тестовых бинарников `aifina-api` по одному. Внутри бинарника тесты идут параллельно, но больше половины времени уходит на несколько бинарников с PG19 по 8–47 с каждый (`vat_pg_restart`, `settlement_pg_restart`, `partner_routes_server_e2e`, `month_close_pg_restart`), и раннер в это время в основном простаивает.
 
@@ -249,7 +249,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 Это меняет способ запуска всех Rust-тестов, поэтому сделано отдельным предложением, а не попутно.
 
-## 29. Истечение 15 мс в налоговом WASM-хосте даёт 422 вместо повторяемой 503
+## 32. Истечение 15 мс в налоговом WASM-хосте даёт 422 вместо повторяемой 503
 
 В push-запуске `main` `48323637148` упал `aifina-client-bridge::core::tks_smoke::tks_smoke_signed_queue_replays_one_receipt` с `aifina.tax.component_failed` (422) и деталью `wasm trap: interrupt`. До этого в ветке тест проходил во всех запусках, падение похоже на нестабильность под нагрузкой раннера.
 
