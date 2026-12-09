@@ -25,12 +25,13 @@ use aifina_store_pg::control_plane::{
     TenantPodRepo, TierPlan, allocate_and_persist_placement, apply_control_plane_migrations,
 };
 use aifina_store_pg::{
-    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, IdempotentClaimOutcome, OutboxCursor,
-    PerOrgTokenBucket, PgCommandUnitOfWork, PgFileCustody, PgStoreError, PlacementFreezeState,
-    PlacementRouter, PodRoute, PoolFactoryConfig, PoolProfile, ReadRouteTarget, TenantPrologueCtx,
-    batch_insert_outbox_chunked, batch_insert_outbox_chunked_on_worker, claim_cmd_receipt_pg19,
-    claim_idempotency_lease_pg19, enqueue_outbox_event_on_conn, list_pending_outbox_dynamic,
-    list_pending_outbox_with_cursor, t07_safe_chunk_rows,
+    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, DataPlanePoolFactory,
+    IdempotentClaimOutcome, OutboxCursor, PerOrgTokenBucket, PgCommandUnitOfWork, PgFileCustody,
+    PgStoreError, PlacementFreezeState, PlacementRouter, PodRoute, PoolFactoryConfig, PoolProfile,
+    ReadRouteTarget, TenantPrologueCtx, batch_insert_outbox_chunked,
+    batch_insert_outbox_chunked_on_worker, claim_cmd_receipt_pg19, claim_idempotency_lease_pg19,
+    enqueue_outbox_event_on_conn, list_pending_outbox_dynamic, list_pending_outbox_with_cursor,
+    t07_safe_chunk_rows,
 };
 use proptest::prelude::*;
 use sea_query::{ColumnDef, Iden, PostgresQueryBuilder, Query, Table};
@@ -170,6 +171,12 @@ async fn bootstrap_pg19(pg: &ControlPlaneDb) -> Result<PgPool, String> {
             .execute(&su_pool)
             .await
             .map_err(|e| format!("dp idempotency ddl failed: {e}"))?;
+        // Installs the deferred `axioma.authz_valid_until` commit guard on `sys_outbox` and
+        // `cmd_receipt`, which the unit-of-work deadline test relies on.
+        sqlx::raw_sql(AssertSqlSafe(DATA_PLANE_P27_PARTNER_TX2_DDL_SQL.to_owned()))
+            .execute(&su_pool)
+            .await
+            .map_err(|e| format!("dp authz deadline guard ddl failed: {e}"))?;
         Ok::<(), String>(())
     }).await?;
     Ok(su_pool)
