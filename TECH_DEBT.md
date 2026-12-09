@@ -241,3 +241,4 @@ cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-pack-ru-connecto
 - [PASS-2] P7.8b §6b.5 — `crates/aifina-rs/crates/aifina-migration/src/opening/documents.rs:1`. Exercise F12 at 5,000 rows, concurrent revisions, replay after restart, quarterly reports and EnterpriseData 1.20 export against a reference donor.
 - [PASS-2] P8.1a, `crates/aifina-rs/crates/aifina-schema-gen/src/agent_tables.rs:1`. P8.1b owns database installation and restart verification of tenant isolation, byte ceilings and append-only events.
 - [PASS-2] P8.1a, `crates/aifina-rs/crates/aifina-api/src/mcp/claim_check.rs:1`. P8.1b owns custody resolution with live tenant authorization and end-to-end payload integrity.
+- **[PASS-2] P8.1a (Stateless MCP 2026-07-28 & 128 Tools Core):** §6a.4 300-tree nested context-key proptest & full token-boundary regex, plugin collision matrix, 50-query disclosure corpus & cursor/watermark tampering deferred to PASS-2.
