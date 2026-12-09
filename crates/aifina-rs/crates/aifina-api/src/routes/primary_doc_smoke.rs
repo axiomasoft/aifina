@@ -328,3 +328,6 @@ async fn archive_wiring_smoke() -> Result<(), Error> {
     assert_eq!(status, 403);
     Ok(())
 }
+
+#[path = "persona_smoke.rs"]
+mod persona;

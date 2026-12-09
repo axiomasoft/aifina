@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'src/shell/af_dual_persona_shell.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
 import 'package:flutter/widgets.dart';
@@ -102,6 +103,7 @@ final class BootstrappedAifinaClient {
     this.initialSchema,
     this.formTransport,
     this.initialFilters,
+    this.personaTransport,
     this.writeMode,
     this.unlockProblem,
   });
@@ -111,6 +113,7 @@ final class BootstrappedAifinaClient {
   final UiSchemaV2? initialSchema;
   final ManagedFormTransport? formTransport;
   final Json? initialFilters;
+  final PersonaTransport? personaTransport;
   final String? writeMode;
   final ProblemDetails? unlockProblem;
 }
@@ -134,6 +137,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         initialSchema: schema,
         formTransport: transport,
         writeMode: 'CLOUD',
+        personaTransport: HttpPersonaTransport(transport),
       );
     } on ProblemDetails catch (problem) {
       return BootstrappedAifinaClient(
@@ -165,6 +169,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
       initialSchema: schema,
         formTransport: transport,
       writeMode: opened.writeMode,
+      personaTransport: NativePersonaTransport(transport),
     );
   } on ProblemDetails catch (problem) {
     // Keystore not initialized (404) or OS vault unavailable (503) -> surface explicit setup/unlock
@@ -216,15 +221,14 @@ final class _AifinaAppState extends State<AifinaApp> {
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
       final forms=widget.session.formTransport;
-      return AfWhitelabelThemeScope(
-        theme: brandTheme,
-        child: AfFormRenderer(
+      final account = AfFormRenderer(
           schema: schema,
           preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
           window: forms==null?null:(q)=>forms.formRequest(false,q),
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
-        ),
-      );
+        );
+      final api=widget.session.personaTransport;
+      return AfWhitelabelThemeScope(theme:brandTheme,child:api==null?account:AfDualPersonaShell(api:api,account:account));
     }
     final ProblemDetails? err = widget.session.unlockProblem;
     return Directionality(

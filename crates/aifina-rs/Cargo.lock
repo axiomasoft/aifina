@@ -509,11 +509,13 @@ dependencies = [
 name = "aifina-pack-ru-bank"
 version = "0.1.0"
 dependencies = [
+ "aifina-analytics",
  "aifina-authz",
  "aifina-core",
  "aifina-ledger",
  "aifina-parser-sandbox",
  "aifina-ports",
+ "aifina-studio",
  "aifina-tax",
  "aifina-treasury",
  "base64 0.22.1",

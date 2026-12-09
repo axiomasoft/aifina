@@ -31,7 +31,23 @@ const TYPE: &str = "PRIMARY_DOCUMENT";
 
 /// Required ability for the normalized and printable primary projections.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    matches!(key, crate::commands::GET | PRINT).then_some("doc.primary.read")
+    if key == "studio.posting_preview.rsbu" {
+        return Some("report.statutory.read");
+    }
+    if key == "studio.posting_preview.mgmt" {
+        return Some("report.mgmt.read");
+    }
+    if key == "docs.workbench.dimensions" {
+        return Some("inventory.stock.read");
+    }
+    if key == "docs.workbench.journal" {
+        return Some("ledger.entry.read");
+    }
+    matches!(
+        key,
+        crate::commands::GET | PRINT | crate::workbench::DRAFTS | crate::workbench::SEARCH
+    )
+    .then_some("doc.primary.read")
 }
 
 /// Registered write capabilities for direct, native and HTTP callers.
@@ -255,8 +271,20 @@ pub async fn query(
     key: &str,
     filter_id: Option<&str>,
 ) -> Result<QueryPage, ProblemDetails> {
+    if matches!(key, crate::workbench::DRAFTS | crate::workbench::SEARCH) {
+        return crate::workbench::page(db, ctx, key, filter_id.unwrap_or_default()).await;
+    }
+    if key == "docs.workbench.dimensions" {
+        return crate::workbench::dimensions(db, ctx).await;
+    }
     let id = DocumentId::parse(filter_id.ok_or_else(|| invalid("missing document id"))?)
         .map_err(invalid)?;
+    if key == "docs.workbench.journal" {
+        return crate::workbench::journal(db, ctx, &id).await;
+    }
+    if let Some(book) = key.strip_prefix("studio.posting_preview.") {
+        return crate::workbench::preview(db, ctx, &id, &book.to_uppercase()).await;
+    }
     let doc = load(db, ctx, &id).await?;
     let data = if key == PRINT {
         let rows = db

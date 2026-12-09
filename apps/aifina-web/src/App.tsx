@@ -1,4 +1,6 @@
-import type { JSX } from 'react';
+import {useState,type JSX} from 'react';
+import {AfDualPersonaShell} from './shell/AfDualPersonaShell';
+import {personaTransport,type PersonaTransport} from './shell/personaTransport';
 import { applyBrandTokens, resetBrandTokens } from './theme/applyBrandTokens';
 import {
   formatMoneyDto,
@@ -20,7 +22,8 @@ export interface AppBrandContext {
   readonly mode?: 'light' | 'dark';
 }
 
-export function App(props?: { readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }): JSX.Element {
+export function App(props?: { personaApi?:PersonaTransport; readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }): JSX.Element {
+  const [workspace,setWorkspace]=useState(!props?.schema && !props?.transport);
   const sampleAmount = parseMoneyDto({ minor: '1250050', currency: 'RUB' });
   const ctx = props?.brandContext;
   const brand =
@@ -34,9 +37,12 @@ export function App(props?: { readonly brandContext?: AppBrandContext; schema?:U
       : resetBrandTokens('light');
   return (
     <main data-af-red-storno={brand.redStorno} data-af-brand-accent={brand.accent}>
+      <button onClick={()=>setWorkspace(v=>!v)}>{workspace?'Account card':'Workspace'}</button>
+      {workspace?<AfDualPersonaShell api={props?.personaApi??personaTransport}/>:<>
       <h1>{(props?.schema ?? BOOTSTRAP_SCHEMA).title}</h1>
       <p data-testid="money-preview">{formatMoneyDto(sampleAmount)}</p>
       <AfFormRenderer schema={props?.schema ?? BOOTSTRAP_SCHEMA} transport={props?.transport ?? apiTransport} initialFilters={props?.initialFilters}/>
+      </>}
     </main>
   );
 }

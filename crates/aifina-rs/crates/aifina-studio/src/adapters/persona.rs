@@ -1,0 +1,141 @@
+//! Renderer-neutral screen and palette resolution against an admitted tenant session.
+use crate::{
+    axf_compiler::{AxfCompiler, ShellPersona},
+    chief_workbench_schema,
+};
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
+use aifina_ports::{QueryRequest, SemanticQuery};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// A built-in navigation destination advertised by the authenticated host.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Destination {
+    role: &'static str,
+    screen_key: &'static str,
+    title: &'static str,
+}
+/// Map a granted role to a renderer destination.
+pub fn destination(role: &str) -> Option<Destination> {
+    let (role, persona, title) = match role {
+        "owner" | "builtin.owner" => ("owner", ShellPersona::Owner, "Owner Cockpit"),
+        "chief_accountant" | "builtin.chief_accountant" => (
+            "chief_accountant",
+            ShellPersona::ChiefAccountant,
+            "Chief Accountant Workbench",
+        ),
+        _ => return None,
+    };
+    Some(Destination {
+        role,
+        screen_key: persona.form_key(),
+        title,
+    })
+}
+
+/// Canonicalizable response containing only data authorized for the current screen.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct PersonaPage(Value);
+
+/// Resolve only the requested screen or search within the active role.
+pub async fn resolve(
+    query: &dyn SemanticQuery,
+    ctx: &TenantCtx,
+    key: &str,
+    term: &str,
+    day: BusinessDate,
+    permits: impl Fn(&str) -> bool,
+) -> Result<PersonaPage, ProblemDetails> {
+    let denied = || {
+        ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "Unavailable persona screen",
+        )
+        .with_status(403)
+    };
+    let local = ctx.active_role_id == "standalone_owner";
+    let screen = if matches!(key, "studio.palette" | "studio.journal") {
+        "studio.chief_workbench"
+    } else {
+        key
+    };
+    if !local && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
+        return Err(denied());
+    }
+    let read = async |view: &str, filters: Value| {
+        Ok::<_, ProblemDetails>(
+            query
+                .execute(
+                    ctx,
+                    QueryRequest {
+                        view_key: view.into(),
+                        filters,
+                        cursor: None,
+                        limit: 3,
+                    },
+                )
+                .await?
+                .data,
+        )
+    };
+    let payload = match key {
+        "studio.owner_cockpit"
+            if permits("treasury.calendar.read") && permits("report.mgmt.read") =>
+        {
+            let screen = read(
+                key,
+                json!({"asOfDay":day,"confirmation":permits("bank.draft.push_signed")}),
+            )
+            .await?;
+            Ok(json!({"screen":screen}))
+        }
+        "studio.journal" if permits("ledger.entry.read") => {
+            read("docs.workbench.journal", json!({"id":term})).await
+        }
+        "studio.palette" if permits("doc.primary.read") => {
+            read("docs.workbench.search", json!({"id":term})).await
+        }
+        "studio.chief_workbench" if permits("doc.primary.read") => {
+            let post = permits("doc.primary.post");
+            let mgmt = permits("report.mgmt.read");
+            let rsbu = permits("report.statutory.read");
+            let mut drafts = read("docs.workbench.drafts", json!({"id":term})).await?;
+            if let Some(items) = drafts["items"].as_array_mut() {
+                for draft in items {
+                    for (allowed, view, node) in [
+                        (rsbu, "studio.posting_preview.rsbu", "rsbu_preview"),
+                        (mgmt, "studio.posting_preview.mgmt", "mgmt_preview"),
+                    ] {
+                        if allowed {
+                            draft[node] =
+                                read(view, json!({"id":draft["id"]})).await?["items"].take();
+                        }
+                    }
+                }
+            }
+            let choices = if post && permits("inventory.stock.read") {
+                read("docs.workbench.dimensions", json!({})).await?["items"].clone()
+            } else {
+                json!([])
+            };
+            let compiler = AxfCompiler {
+                persona: ShellPersona::ChiefAccountant,
+                eligible: &|_| true,
+                in_budget: &|_| true,
+                pdp: &|id| match id {
+                    "post_primary" => post,
+                    "mgmt_preview" => mgmt,
+                    "rsbu_preview" => rsbu,
+                    _ => true,
+                },
+            };
+            Ok(
+                json!({"screen":chief_workbench_schema(&compiler)?,"drafts":drafts["items"],"dimensions":choices}),
+            )
+        }
+        _ => Err(denied()),
+    }?;
+    Ok(PersonaPage(payload))
+}

@@ -182,3 +182,38 @@ async fn grid_window_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn dual_persona_smoke_native() -> Result<(), Box<dyn std::error::Error>> {
+    let (_root, _db, _seal, org, init) = initialize().await?;
+    let read = async |key: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_str(
+            &crate::api::fetch_ui_schema_v2(&init.core, key.into()).await?,
+        )?)
+    };
+    let tx = init.core.engine.host.begin_immediate_write().await?;
+    tx.conn()?.execute(
+        "INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
+        [org.as_str()],
+    )?;
+    tx.commit()?;
+    assert_eq!(
+        read("studio.shell").await?["destinations"]
+            .as_array()
+            .ok_or("destinations")?
+            .len(),
+        2
+    );
+    let chief = read("studio.chief_workbench").await?;
+    assert_eq!(
+        chief["screen"]["bindings"]["page_root"]["layout"],
+        "detail-split"
+    );
+    assert_eq!(read("studio.palette?missing").await?["items"], json!([]));
+    let owner = read("studio.owner_cockpit").await?;
+    assert_eq!(
+        owner["screen"]["bindings"]["tax_reserve"]["intent"],
+        "neutral"
+    );
+    Ok(())
+}

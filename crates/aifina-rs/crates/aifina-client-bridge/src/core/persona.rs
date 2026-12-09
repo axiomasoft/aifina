@@ -1,0 +1,43 @@
+use super::{LocalCoreEngine, problem_from_core};
+use crate::api::ProblemDetailsDto;
+use aifina_core::{CommandReceiptId, canonicalize_jcs_string};
+impl LocalCoreEngine {
+    pub(super) async fn persona_screen(
+        &self,
+        schema_id: &str,
+    ) -> Result<Option<String>, ProblemDetailsDto> {
+        let (key, term) = schema_id.split_once('?').unwrap_or((schema_id, ""));
+        if key == "studio.shell" {
+            use aifina_studio::adapters::persona::destination;
+            return canonicalize_jcs_string(&serde_json::json!({"active":destination("owner"),
+                "destinations":[destination("owner"),destination("chief_accountant")]}))
+            .map(Some)
+            .map_err(crate::grid_session::invalid);
+        }
+        if matches!(
+            key,
+            "studio.owner_cockpit" | "studio.chief_workbench" | "studio.palette" | "studio.journal"
+        ) {
+            let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+            let today = jiff::Timestamp::now()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date();
+            let day = aifina_core::BusinessDate::parse(&today.to_string())
+                .map_err(crate::grid_session::invalid)?;
+            let result = aifina_studio::adapters::persona::resolve(
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                &ctx,
+                key,
+                term,
+                day,
+                |_| ctx.active_role_id == "standalone_owner",
+            )
+            .await
+            .map_err(problem_from_core)?;
+            return canonicalize_jcs_string(&result)
+                .map(Some)
+                .map_err(crate::grid_session::invalid);
+        }
+        Ok(None)
+    }
+}

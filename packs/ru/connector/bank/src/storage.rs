@@ -39,6 +39,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     if matches!(
         key,
         crate::forecast::VIEW
+            | crate::forecast::cockpit::VIEW
             | crate::treasury_requests::CALENDAR
             | crate::treasury_requests::LIMITS
     ) {
@@ -369,12 +370,13 @@ fn numbers(w: &Reservation) -> Result<(i64, i64), ProblemDetails> {
 
 /// Route a bank projection using the caller's current store snapshot.
 pub async fn query(
-    db: &mut impl TaxStorePort,
+    db: &mut impl statement::StatementStore,
     ctx: &TenantCtx,
     key: &str,
     filters: &str,
 ) -> Result<String, ProblemDetails> {
     match key {
+        crate::forecast::cockpit::VIEW => crate::forecast::cockpit::read(db, ctx, filters).await,
         crate::forecast::VIEW => crate::forecast::read(db, ctx, filters).await,
         crate::treasury_requests::BINDING
         | crate::treasury_requests::CALENDAR

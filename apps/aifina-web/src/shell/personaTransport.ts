@@ -1,0 +1,57 @@
+import {ordered} from '../grid/gridTransport';
+import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
+
+export type Destination = {role:string; title:string; screenKey:string};
+export type Navigation = {active:Destination|null; destinations:Destination[]};
+export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
+export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
+  date:string; number:string; ocrBoxes:{field:string; label:string}[];
+  lines:{id:string; amount:unknown}[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
+export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
+  kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
+  sectionChords?:Record<string,string>
+}>};
+export type Page = {screen:Screen; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
+export type Ack = {aggregateId:string; cmdReceiptId:string; journalEntryId?:string|null};
+export type Item = {id:string; label:string};
+export interface PersonaTransport {
+  shell():Promise<Navigation>;
+  activate(role:string):Promise<void>;
+  screen(key:string,after?:string):Promise<Page>;
+  search(query:string):Promise<Item[]>;
+  post(draft:Draft):Promise<Ack>;
+}
+async function request<T>(path:string,body?:object,key?:string):Promise<T>{
+  const token=sessionStorage.getItem('aifina.bearer');
+  const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
+  if(token) headers.Authorization='Bearer '+token;
+  if(key) headers['Idempotency-Key']=key;
+  const init:RequestInit={headers,credentials:'same-origin'};
+  if(body){headers['Content-Type']='application/json';init.method='POST';init.body=JSON.stringify(ordered(body));}
+  const response=await fetch('/api/v1/'+path,init);
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  return response.json() as Promise<T>;
+}
+export const personaTransport:PersonaTransport={
+  shell:()=>request('ui/shell'),
+  activate:async role=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID());},
+  screen:async(key,after='')=>{
+    const page=await request<Page>('ui/screens/'+encodeURIComponent(key)+'?after='+encodeURIComponent(after));
+    validateUiSchemaCatalog(page.screen.document.schemaJson);
+    return page;
+  },
+  search:async query=>(await request<{items:Item[]}>('ui/command-palette/search',{query})).items,
+  post:async d=>{
+    const receipt=await request<{data:{aggregateId:string};meta:{cmdReceiptId:string}}>(
+      'docs/primary/'+encodeURIComponent(d.id)+'/post',{expectedDraftRevision:d.revision,resources:d.resources},d.idempotencyKey);
+    const ack:Ack={aggregateId:receipt.data.aggregateId,cmdReceiptId:receipt.meta.cmdReceiptId};
+    if(ack.aggregateId===d.id && ack.cmdReceiptId){
+      const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(d.id)).catch(()=>null);
+      if(linked)ack.journalEntryId=linked.journalEntryId;
+    }
+    return ack;
+  }
+};
+export function nodes(node:UiNodeBase):UiNodeBase[]{
+  return [node,...(node.children??[]).flatMap(nodes)];
+}

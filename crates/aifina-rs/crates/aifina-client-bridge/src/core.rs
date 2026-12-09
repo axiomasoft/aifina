@@ -21,6 +21,7 @@ mod licensing;
 mod lifecycle;
 mod open;
 mod operations;
+mod persona;
 mod receipts;
 mod tks_approval;
 mod ukep;

@@ -1,0 +1,47 @@
+// @vitest-environment happy-dom
+import {act} from 'react';
+import {createRoot} from 'react-dom/client';
+import {expect,it} from 'vitest';
+import fixture from '../../../../crates/aifina-rs/crates/aifina-studio/tests/fixtures/dual_persona.json';
+import {App} from '../App';
+import {type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
+
+it('renders Rust signals and posts the focused draft only on a matching receipt',async()=>{
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const owner={role:'owner',screenKey:'studio.owner_cockpit',title:'Owner Cockpit'};
+  const chief={role:'chief_accountant',screenKey:'studio.chief_workbench',title:'Chief Accountant Workbench'};
+  const drafts=Array.from({length:3},(_,i):Draft=>({id:'doc-'+i,orgId:'org',cmdId:'cmd'+i,
+    idempotencyKey:'post-'+i,revision:1,date:'2026-04-15',number:'Paper '+i,
+    ocrBoxes:[{field:'doc_number',label:'OCR number'}],resources:{},
+    lines:[{id:'line',amount:{minor:'9007199254740993',currency:'RUB'}}]}));
+  const pending:((ack:Ack)=>void)[]=[];
+  const posts:string[]=[];
+  const api:PersonaTransport={shell:async()=>({active:owner,destinations:[owner,chief]}),activate:async()=>{},
+    screen:async(key,after)=>key===owner.screenKey?{screen:fixture.owner as unknown as Screen}:
+      {screen:fixture.chiefAccountant as unknown as Screen,drafts:after?.startsWith('=')?structuredClone(drafts.filter(d=>d.id>=after.slice(1))):after?[]:structuredClone(drafts)},
+    search:async()=>[{id:'doc-1',label:'Paper 1'}],
+    post:d=>{posts.push(d.id);return new Promise(resolve=>pending.push(resolve));}};
+  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+  const click=async(label:string)=>act(async()=>{Array.from(host.querySelectorAll('button')).find(b=>b.textContent===label)!.click();});
+  const key=async(k:string,ctrl=false)=>act(async()=>{document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key:k,ctrlKey:ctrl,bubbles:true}));});
+  try{
+    await act(async()=>root.render(<App personaApi={api}/>));
+    expect(host.querySelectorAll('article')).toHaveLength(5);
+    expect(Array.from(host.querySelectorAll('article')).find(a=>a.textContent?.includes('ENP reserve'))?.dataset.intent).toBe('neutral');
+    await click(chief.title);await key('k',true);
+    expect(host.querySelector('[aria-label="Search drafts"]')).toBeTruthy();
+    await key('Escape');await click('OCR number');expect(document.activeElement?.id).toBe('axf-doc_number');
+    await key('g');await key('b');expect(host.querySelector('output')?.textContent).toBe('');
+    await key('F4');expect(host.querySelector('fieldset')).toBeTruthy();expect(host.querySelector('dialog')).toBeNull();
+    expect(host.textContent?.replaceAll('\u00a0',' ')).toContain('90 071 992 547 409,93 RUB');
+    await key('Enter',true);expect(posts).toEqual(['doc-0']);expect(host.textContent).toContain('doc-0 PENDING_SERVER_ACK');
+    expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Paper 1');
+    const receipt={cmdReceiptId:'cmd_01J00000000000000000000001',journalEntryId:'jrn_01J00000000000000000000001'};
+    await act(async()=>pending[0]!({...receipt,aggregateId:'unrelated'}));
+    expect(host.textContent).not.toContain('POSTED');
+    await key('Enter',true);await act(async()=>pending[1]!({...receipt,aggregateId:'doc-1'}));
+    expect(host.textContent).toContain('doc-1 POSTED '+receipt.journalEntryId);
+    await click(owner.title);await click(chief.title);
+    expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Paper 2');
+  }finally{await act(async()=>root.unmount());host.remove();}
+});

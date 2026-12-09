@@ -7,3 +7,4 @@ export 'main.dart'
 export 'main_desktop.dart';
 export 'src/shell/af_persona_switcher_controller.dart';
 export 'src/transport/aifina_transport.dart';
+export 'src/shell/af_dual_persona_shell.dart';

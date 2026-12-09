@@ -27,6 +27,8 @@ export 'package:aifina_bridge/aifina_bridge.dart'
         isAifinaRustLibInitialized;
 export 'package:aifina_contracts/aifina_contracts.dart';
 
+part 'persona_transport.dart';
+
 /// Canonical key order for grid DTOs (strings, bounded integers, maps and null).
 String _formJson(Map<String,Object?> request) {
   Object? order(Object? value) {

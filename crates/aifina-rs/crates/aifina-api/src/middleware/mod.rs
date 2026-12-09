@@ -140,6 +140,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         && path != "/api/v1/reports/fls-ledger"
         && path != "/api/v1/analytics/grid-window"
         && path != "/api/v1/ui/form-preview"
+        && path != "/api/v1/ui/command-palette/search"
         && path != "/api/v1/analytics/query"
         && path != "/api/v1/reports/query"
         && !path.starts_with("/api/v1/cas/uploads")

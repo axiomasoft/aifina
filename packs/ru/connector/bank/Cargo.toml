@@ -7,9 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-analytics.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true
 aifina-ports.workspace = true
+aifina-studio.workspace = true
 aifina-treasury.workspace = true
 serde.workspace = true
 jiff.workspace = true

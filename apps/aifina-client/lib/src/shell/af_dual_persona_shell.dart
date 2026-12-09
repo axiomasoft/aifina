@@ -1,0 +1,130 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../cockpit/af_owner_cockpit_view.dart';
+import '../workbench/detail_split_doc_workbench.dart';
+import '../transport/aifina_transport.dart';
+
+class AfDualPersonaShell extends StatefulWidget {
+  const AfDualPersonaShell({super.key, required this.api, required this.account});
+  final PersonaTransport api;
+  final Widget account;
+  @override
+  State<AfDualPersonaShell> createState() => _Shell();
+}
+
+class _Shell extends State<AfDualPersonaShell> {
+  List<PersonaJson> choices = [];
+  final pages = <String, PersonaJson>{};
+  String active = '', error = '';
+  String lastDraft = '';
+  bool busy = true, account = false;
+  @override
+  void initState() {
+    super.initState();
+    open();
+  }
+
+  Future<void> open() async {
+    try {
+      final nav = await widget.api.load('studio.shell');
+      if (!mounted) return;
+      choices = (nav['destinations'] as List<Object?>).cast<PersonaJson>();
+      if (nav['active'] case final PersonaJson d) {
+        await select(d, false);
+      }
+    } catch (e) {
+      error = e.toString();
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> select(PersonaJson d, bool switchRole) async {
+    if (switchRole && busy) return;
+    setState(() {
+      busy = true;
+      active = '';
+      error = '';
+    });
+    try {
+      if (switchRole) await widget.api.activate(d['role'] as String);
+      final page = await widget.api.load(
+        d['screenKey'] as String,
+        d['role'] == 'chief_accountant' && lastDraft.isNotEmpty ? '=$lastDraft' : '',
+      );
+      final screen = page['screen'] as PersonaJson;
+      UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
+      if (!mounted) return;
+      active = d['role'] as String;
+      pages[active] = page;
+    } catch (e) {
+      error = e.toString();
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    home: Scaffold(
+      body: SafeArea(
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () {
+              final d = choices.where((d) => d['role'] != active).firstOrNull;
+              if (!busy && d != null) select(d, true);
+            },
+          },
+          child: Column(
+            children: [
+              Wrap(
+                children: [
+                  TextButton(
+                    onPressed: () => setState(() => account = !account),
+                    child: Text(account ? 'Workspace' : 'Account card'),
+                  ),
+                  if (!account)
+                    for (final d in choices)
+                      TextButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),
+                ],
+              ),
+              if (error.isNotEmpty && !account) Text(error),
+              Expanded(
+                child: IndexedStack(
+                  index: account
+                      ? 0
+                      : active == 'owner'
+                      ? 1
+                      : active == 'chief_accountant'
+                      ? 2
+                      : 3,
+                  children: [
+                    if (account) widget.account else const SizedBox(),
+                    if (active == 'owner')
+                      SingleChildScrollView(child: AfOwnerCockpitView(screen: pages[active]!['screen'] as PersonaJson))
+                    else
+                      const SizedBox(),
+                    if (pages['chief_accountant'] case final PersonaJson page)
+                      ExcludeFocus(
+                        excluding: active != 'chief_accountant' || account,
+                        child: DetailSplitDocWorkbench(
+                          page: page,
+                          api: widget.api,
+                          bookmark: (id) => lastDraft = id,
+                          active: active == 'chief_accountant' && !account,
+                        ),
+                      )
+                    else
+                      const SizedBox(),
+                    const SizedBox(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

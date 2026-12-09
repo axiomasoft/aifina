@@ -1,4 +1,5 @@
 //! Persist a calculated organization-wide snapshot and serve its immutable wire projection.
+pub(crate) mod cockpit;
 mod inputs;
 mod terms;
 

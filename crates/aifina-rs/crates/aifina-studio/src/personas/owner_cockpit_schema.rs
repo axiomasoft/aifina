@@ -134,24 +134,10 @@ pub fn owner_cockpit_schema(
         ));
     }
     let forecast = CashGapForecastEngine::project(org, query, inputs)?;
-    let cutoff = query.as_of_day.checked_add_days(3).map_err(invalid)?;
-    let mut cash_after_payroll = i128::from(forecast.free_cash_b0.minor);
-    let mut near_tax = 0_i128;
-    for entry in &forecast.drilldown_trace {
-        match entry.reason {
-            "payroll" => cash_after_payroll += i128::from(entry.contribution.p50.minor),
-            "ens_reserve" if entry.day <= cutoff => {
-                near_tax -= i128::from(entry.contribution.p50.minor)
-            }
-            _ => {}
-        }
-    }
-    let net = cash_after_payroll - i128::from(forecast.ens_upcoming_reserve.minor);
-    let free_cash = WireMoney::new(i64::try_from(net).map_err(invalid)?, query.currency);
+    let (free_cash, tax_gap) = liquidity(query.as_of_day, &forecast)?;
     if analytics.overdue_receivables.minor < 0 {
         return Err(invalid("Negative overdue receivables"));
     }
-    let tax_gap = near_tax > 0 && near_tax > cash_after_payroll;
     let previous = analytics.comparison;
     let signals = [
         (
@@ -159,7 +145,7 @@ pub fn owner_cockpit_schema(
             "Free Cash",
             free_cash,
             previous.free_cash,
-            net < 0,
+            free_cash.minor < 0,
         ),
         (
             "tax_reserve",
@@ -235,4 +221,29 @@ pub fn owner_cockpit_schema(
         bindings,
         Default::default(),
     )
+}
+
+/// Cash remaining after protected commitments and the near-term tax shortfall.
+pub fn liquidity(
+    as_of_day: BusinessDate,
+    forecast: &aifina_treasury::forecast::CashGapForecast,
+) -> Result<(WireMoney, bool), ProblemDetails> {
+    let cutoff = as_of_day.checked_add_days(3).map_err(invalid)?;
+    let mut cash_after_payroll = i128::from(forecast.free_cash_b0.minor);
+    let mut near_tax = 0_i128;
+    for entry in &forecast.drilldown_trace {
+        match entry.reason {
+            "payroll" => cash_after_payroll += i128::from(entry.contribution.p50.minor),
+            "ens_reserve" if entry.day <= cutoff => {
+                near_tax -= i128::from(entry.contribution.p50.minor)
+            }
+            _ => {}
+        }
+    }
+    let net = cash_after_payroll - i128::from(forecast.ens_upcoming_reserve.minor);
+    let free_cash = WireMoney::new(
+        i64::try_from(net).map_err(invalid)?,
+        forecast.free_cash_b0.currency,
+    );
+    Ok((free_cash, near_tax > 0 && near_tax > cash_after_payroll))
 }

@@ -10,6 +10,7 @@ pub mod posting;
 pub mod scaled_qty_price;
 pub mod storage;
 pub mod transaction;
+mod workbench;
 
 use aifina_core::ProblemDetails;
 

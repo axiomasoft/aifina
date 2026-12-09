@@ -304,6 +304,9 @@ impl LocalCoreEngine {
                 None,
             ));
         }
+        if let Some(screen) = self.persona_screen(schema_id).await? {
+            return Ok(screen);
+        }
         if schema_id == "ledger.manual_memo" {
             let doc: serde_json::Value =
                 serde_json::from_str(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA)
