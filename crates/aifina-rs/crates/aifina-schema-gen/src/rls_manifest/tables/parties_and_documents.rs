@@ -198,7 +198,12 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
             ],
             mut_del,
             RlsConfig::tenant(),
-            vec![],
+            vec![IndexSpec {
+                name: "doc_line_org_document_idx",
+                columns: vec!["org_id", "document_id", "line_no", "id"],
+                unique: false,
+                where_clause: None,
+            }],
         ),
         std_tenant(
             "doc_draft_entry",

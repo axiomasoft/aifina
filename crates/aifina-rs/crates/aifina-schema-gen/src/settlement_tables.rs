@@ -190,6 +190,12 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: true,
                 where_clause: None,
             },
+            IndexSpec {
+                name: "fin_settlement_leg_item_idx",
+                columns: vec!["org_id", "open_item_id", "batch_id"],
+                unique: false,
+                where_clause: None,
+            },
         ],
     };
 

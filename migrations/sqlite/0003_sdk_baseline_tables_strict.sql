@@ -485,6 +485,7 @@ CREATE TABLE IF NOT EXISTS ext_identity_link (
     PRIMARY KEY (org_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS ext_identity_window_uq ON ext_identity_link (org_id, external_system, entity_kind, external_id, valid_from);
+CREATE INDEX IF NOT EXISTS ext_identity_internal_idx ON ext_identity_link (org_id, entity_kind, internal_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_upd BEFORE UPDATE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_identity_link_del BEFORE DELETE ON ext_identity_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -533,6 +534,7 @@ CREATE TABLE IF NOT EXISTS doc_line (
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id) ON DELETE RESTRICT
 ) STRICT;
+CREATE INDEX IF NOT EXISTS doc_line_org_document_idx ON doc_line (org_id, document_id, line_no, id);
 
 -- Table: doc_draft_entry
 CREATE TABLE IF NOT EXISTS doc_draft_entry (
@@ -1417,6 +1419,7 @@ CREATE TABLE IF NOT EXISTS fin_settlement_leg (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_leg_no_uq ON fin_settlement_leg (org_id, batch_id, leg_no);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_settlement_leg_batch_item_uq ON fin_settlement_leg (org_id, batch_id, open_item_id);
+CREATE INDEX IF NOT EXISTS fin_settlement_leg_item_idx ON fin_settlement_leg (org_id, open_item_id, batch_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_upd BEFORE UPDATE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_settlement_leg_del BEFORE DELETE ON fin_settlement_leg BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1627,6 +1630,7 @@ CREATE TABLE IF NOT EXISTS tax_payer_state (
     rebuilt_at INTEGER NOT NULL,
     PRIMARY KEY (org_id, id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS tax_payer_state_metric_idx ON tax_payer_state (org_id, metric_key, period_year, rebuilt_at, id);
 
 -- Table: tax_calculation
 CREATE TABLE IF NOT EXISTS tax_calculation (
@@ -2844,6 +2848,7 @@ CREATE TABLE IF NOT EXISTS tax_ledger_entry (
     FOREIGN KEY (org_id, rule_id) REFERENCES tax_rule (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_tax_ledger_period ON tax_ledger_entry (org_id, filing_unit_id, reporting_period, entry_kind);
+CREATE INDEX IF NOT EXISTS idx_tax_ledger_event ON tax_ledger_entry (org_id, event_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_upd BEFORE UPDATE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_ledger_entry_del BEFORE DELETE ON tax_ledger_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
