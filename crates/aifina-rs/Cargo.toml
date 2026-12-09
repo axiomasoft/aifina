@@ -247,6 +247,16 @@ tough                        = "0.24.0"
 semver                       = "1.0"
 url                          = "2.5"
 log                          = "0.4"
+keyring-core                 = "1.1"
+
+# 9. Test-only helpers shared by several crates
+tempfile                     = "3"
+hyper                        = { version = "1", features = ["client", "http1"] }
+hyper-util                   = { version = "0.1", features = ["tokio"] }
+tokio-tungstenite            = "0.26"
+wasm-encoder                 = "0.228"
+wit-component                = "0.263"
+wit-parser                   = "0.263"
 
 # -----------------------------------------------------------------------------
 # Crate Feature-Gate & Sandbox Matrix Metadata

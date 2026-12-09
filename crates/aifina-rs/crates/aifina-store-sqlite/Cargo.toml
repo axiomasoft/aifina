@@ -71,22 +71,21 @@ security-framework = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { workspace = true }
 linux-keyutils-keyring-store = { workspace = true }
-keyring-core = "1.1"
-
+keyring-core = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = { workspace = true }
-keyring-core = "1.1"
+keyring-core = { workspace = true }
 # Not imported directly: exact pins for transitive deps of android-native-keyring-store.
 ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
-wit-parser="0.263"
-wit-component="0.263"
-wasm-encoder="0.228"
+# wit-*/wasm-encoder serve the guest builder included with `#[path]` from aifina-wasm-host/tests/support.
+wit-parser = { workspace = true }
+wit-component = { workspace = true }
+wasm-encoder = { workspace = true }
 aifina-testkit.workspace = true
-tempfile = "3"
-
+tempfile = { workspace = true }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 

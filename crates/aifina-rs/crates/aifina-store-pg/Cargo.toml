@@ -54,8 +54,8 @@ aifina-api = { workspace = true }
 aifina-schema-gen = { workspace = true }
 axum = { workspace = true }
 http-body-util = { workspace = true }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 proptest = { workspace = true }
 tokio-util = { workspace = true }
 

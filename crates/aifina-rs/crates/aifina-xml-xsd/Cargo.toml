@@ -19,8 +19,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 rust_xlsxwriter.workspace = true
-tempfile = "3"
-
+tempfile = { workspace = true }
 [dependencies]
 csv = "=1.4.0"
 jiff.workspace = true

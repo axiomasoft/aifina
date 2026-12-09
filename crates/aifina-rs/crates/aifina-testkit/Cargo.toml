@@ -10,8 +10,8 @@ publish.workspace = true
 
 [dependencies]
 futures-util.workspace = true
-wit-component = "0.263"
-wit-parser = "0.263"
+wit-component = { workspace = true }
+wit-parser = { workspace = true }
 zip.workspace = true
 jiff.workspace = true
 sha2.workspace = true

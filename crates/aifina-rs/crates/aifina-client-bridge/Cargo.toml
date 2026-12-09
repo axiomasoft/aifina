@@ -55,13 +55,15 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# rust_xlsxwriter and wit-*/wasm-encoder serve test helpers included with `#[path]` from
+# aifina-migration/tests/common and aifina-wasm-host/tests/support.
 rust_xlsxwriter.workspace = true
 zip.workspace = true
-wit-parser="0.263"
-wit-component="0.263"
-wasm-encoder="0.228"
+wit-parser = { workspace = true }
+wit-component = { workspace = true }
+wasm-encoder = { workspace = true }
 encoding_rs.workspace = true
-tempfile = "3"
+tempfile = { workspace = true }
 aifina-testkit.workspace = true
 
 [lints.rust]

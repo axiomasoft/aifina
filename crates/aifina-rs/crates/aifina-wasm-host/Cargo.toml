@@ -29,11 +29,10 @@ tokio = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-wit-parser = "0.263"
-wit-component = "0.263"
+wit-parser = { workspace = true }
+wit-component = { workspace = true }
 aifina-testkit.workspace = true
-wasm-encoder = "0.228"
-
+wasm-encoder = { workspace = true }
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
