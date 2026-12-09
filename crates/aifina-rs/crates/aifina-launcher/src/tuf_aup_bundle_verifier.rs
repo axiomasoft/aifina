@@ -42,6 +42,13 @@ pub const MIN_ROOT_SIGNATURE_THRESHOLD: u64 = 2;
 /// Minimum required distinct `root` role keys (`>= 3` for 2-of-3 minimum, rejecting 2-of-2).
 pub const MIN_ROOT_KEY_COUNT: usize = 3;
 
+/// Maximum number of entries accepted inside one `.aup` archive.
+pub const MAX_AUP_ENTRIES: usize = 100_000;
+
+/// Maximum total uncompressed size of all entries of one `.aup` archive (`4 GiB`), bounding what a
+/// compression bomb inside a signed bundle can write into the inactive slot.
+pub const MAX_AUP_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Persistent TUF trust metadata (`tuf_state.jcs.json`) retaining accepted root & timestamp
 /// versions across launcher restarts for online and air-gap rollback protection.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -128,6 +135,9 @@ pub enum TufVerifyError {
         /// Actual SHA-256 computed from the opened archive descriptor at extraction time.
         actual: String,
     },
+    /// Archive has too many entries or declares too much uncompressed data.
+    #[error("aifina.tuf.archive_limit_exceeded: {0}")]
+    ArchiveLimitExceeded(String),
     /// Root threshold `< 2` or non-Ed25519 root key policy violation.
     #[error("aifina.tuf.root_policy_rejected: {0}")]
     RootPolicyRejected(String),
@@ -264,13 +274,22 @@ pub async fn verify_and_fetch_aup(
                 return Err(TufVerifyError::MetadataInvalid(e.to_string()));
             }
         };
+        written = written.saturating_add(bytes.len() as u64);
+        if written > expected_len {
+            // The signed length is a hard ceiling: never keep writing an oversized stream.
+            drop(out);
+            let _ = fs::remove_file(&tmp_staging);
+            return Err(TufVerifyError::SizeMismatch {
+                expected: expected_len,
+                actual: written,
+            });
+        }
         hasher.update(&bytes);
         if let Err(e) = out.write_all(&bytes) {
             drop(out);
             let _ = fs::remove_file(&tmp_staging);
             return Err(TufVerifyError::MetadataInvalid(e.to_string()));
         }
-        written = written.saturating_add(bytes.len() as u64);
     }
     if let Err(e) = out.sync_all() {
         drop(out);
@@ -338,12 +357,33 @@ pub async fn verify_and_fetch_aup(
 /// Zip-Slip traversal, symlinks, backslashes, NUL bytes, and absolute paths strictly before
 /// extraction (eliminating open-then-reopen TOCTOU races).
 pub fn audit_archive_reader_no_zip_slip<R: Read + Seek>(reader: R) -> Result<(), TufVerifyError> {
+    audit_archive_reader_with_limits(reader, MAX_AUP_ENTRIES, MAX_AUP_UNCOMPRESSED_BYTES)
+}
+
+fn audit_archive_reader_with_limits<R: Read + Seek>(
+    reader: R,
+    max_entries: usize,
+    max_uncompressed_bytes: u64,
+) -> Result<(), TufVerifyError> {
     let mut zip =
         zip::ZipArchive::new(reader).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+    if zip.len() > max_entries {
+        return Err(TufVerifyError::ArchiveLimitExceeded(format!(
+            "{} entries exceed the {max_entries} entry cap",
+            zip.len()
+        )));
+    }
+    let mut declared_total: u64 = 0;
     for i in 0..zip.len() {
         let entry = zip
             .by_index(i)
             .map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
+        declared_total = declared_total.saturating_add(entry.size());
+        if declared_total > max_uncompressed_bytes {
+            return Err(TufVerifyError::ArchiveLimitExceeded(format!(
+                "declared uncompressed size exceeds {max_uncompressed_bytes} bytes"
+            )));
+        }
         let raw_name = entry
             .name()
             .map_err(|e| TufVerifyError::ZipSlipDetected(e.to_string()))?
@@ -376,4 +416,50 @@ pub fn audit_archive_paths_no_zip_slip(archive_path: &Path) -> Result<(), TufVer
     let file =
         File::open(archive_path).map_err(|e| TufVerifyError::MetadataInvalid(e.to_string()))?;
     audit_archive_reader_no_zip_slip(file)
+}
+
+#[cfg(test)]
+mod archive_limit_tests {
+    use std::io::{Cursor, Write};
+
+    use super::*;
+
+    fn zip_with(entries: &[(&str, usize)]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, len) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(&vec![b'a'; *len]).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn archive_within_limits_is_accepted() {
+        let bytes = zip_with(&[("bin/app", 100), ("data/x", 100)]);
+        audit_archive_reader_with_limits(Cursor::new(bytes), 2, 200).unwrap();
+    }
+
+    #[test]
+    fn too_many_entries_are_rejected() {
+        let bytes = zip_with(&[("a", 1), ("b", 1), ("c", 1)]);
+        let err = audit_archive_reader_with_limits(Cursor::new(bytes), 2, 1_000).unwrap_err();
+        assert!(
+            matches!(err, TufVerifyError::ArchiveLimitExceeded(_)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn highly_compressible_entry_over_the_size_cap_is_rejected() {
+        // 1 MiB of one byte deflates to about a kilobyte: only the declared size reveals the bomb.
+        let bytes = zip_with(&[("big.bin", 1024 * 1024)]);
+        assert!(bytes.len() < 10_000);
+        let err = audit_archive_reader_with_limits(Cursor::new(bytes), 10, 64 * 1024).unwrap_err();
+        assert!(
+            matches!(err, TufVerifyError::ArchiveLimitExceeded(_)),
+            "{err}"
+        );
+    }
 }
