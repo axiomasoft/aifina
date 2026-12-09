@@ -1,4 +1,4 @@
-SELECT b.expected_legs-1 AS credit_legs,l.id AS leg, -l.delta_amount_minor AS gross, -l.delta_bu_base_minor AS base_gross,
+SELECT l.id AS leg, -l.delta_amount_minor AS gross, -l.delta_bu_base_minor AS base_gross,
        i.currency, j.functional_currency, h.number, h.economic_date, h.id AS payment_doc, cash.idempotency_key AS source_ref, a.line_5_payment_docs_jcs AS payment_docs
 FROM fin_settlement_batch b
 JOIN fin_settlement_leg l ON l.org_id=b.org_id AND l.batch_id=b.id AND l.leg_role='CREDIT_SETTLEMENT'
@@ -51,6 +51,8 @@ WHERE b.org_id=$1 AND b.id=$2 AND i.id=$3 AND i.party_id=$4 AND i.contract_id=$5
           AND NOT ve.is_red_storno AND vl.side='credit' AND vl.amount_minor=-x.delta_vat_minor AND vl.currency=xi.currency
           AND av.code=xi.vat_subaccount_code AND (vl.open_item_id=xi.id OR (vl.open_item_id IS NULL AND
               1=(SELECT COUNT(*) FROM fin_settlement_leg k WHERE k.org_id=b.org_id AND k.batch_id=b.id AND k.delta_vat_minor<0)))))
+  AND b.expected_legs-1=(SELECT COUNT(*) FROM fin_settlement_leg x WHERE x.org_id=b.org_id
+                         AND x.batch_id=b.id AND x.leg_role='CREDIT_SETTLEMENT')
   AND EXISTS (SELECT 1 FROM fin_settlement_leg terminal WHERE terminal.org_id=b.org_id AND terminal.batch_id=b.id
               AND terminal.leg_no=b.expected_legs AND terminal.created_at<=$7)
   AND (SELECT SUM(dr.amount_minor) FROM fin_journal_line dr JOIN fin_account_version da

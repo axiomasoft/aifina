@@ -282,12 +282,31 @@ pub fn plan_advance_open_books(
     })
 }
 
+pub(super) fn require_shipment_kvo(
+    pack: &RuVatPackConfig,
+    code: &str,
+) -> Result<(), ProblemDetails> {
+    // SHIPMENT_UPD1 is the ordinary shipment in the signed KVO catalog.
+    if code != "01"
+        || !pack
+            .kvo
+            .get(code)
+            .is_some_and(|k| matches!(k.book.as_str(), "SALES" | "BOTH"))
+    {
+        return Err(err(
+            "aifina.tax.invalid_input",
+            "shipment requires sales KVO 01",
+        ));
+    }
+    Ok(())
+}
+
 /// Plans shipment `SHIPMENT_UPD1`, sales-book `col_11a`, and purchase-book `col_7a` records.
 pub fn plan_advance_clear_books(
     pack: &RuVatPackConfig,
     i: AdvanceClearBookInput,
 ) -> Result<AdvanceClearBookPlan, ProblemDetails> {
-    pack.require_kvo(&i.sales_kvo)?;
+    require_shipment_kvo(pack, &i.sales_kvo)?;
     pack.require_kvo(&i.advance_deduction_kvo)?;
     if i.advance_deducted_vat.currency != i.shipment_gross.currency {
         let m = format!(

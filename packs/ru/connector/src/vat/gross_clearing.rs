@@ -9,6 +9,7 @@ use aifina_core::{
     DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid, ProblemDetails, TaxId,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::rounded_advance::PaymentDocument;
 
@@ -19,8 +20,6 @@ pub struct GrossAllocation {
     #[serde(flatten)]
     payment: PaymentDocument,
     pub(super) settlement_batch_id: PrefixedUlid,
-    #[serde(skip)]
-    pub(super) credit_legs: usize,
     pub(super) settlement_leg_id: PrefixedUlid,
     advance_invoice_id: TaxId,
     gross: Money,
@@ -32,6 +31,12 @@ pub struct GrossAllocation {
 pub trait GrossSettlementPort {
     /// Number of the posted supporting document.
     async fn document_number(&mut self, doc: &DocumentId) -> Result<String, ProblemDetails>;
+    /// Batches with a gross-only credit require every persisted credit on the shipment.
+    async fn verify_batch_credits(
+        &mut self,
+        batch: &PrefixedUlid,
+        submitted: &BTreeSet<PrefixedUlid>,
+    ) -> Result<(), ProblemDetails>;
     /// Resolve a single unused gross leg for this shipment and its registered advance.
     async fn gross_allocation(
         &mut self,
@@ -65,6 +70,33 @@ impl<D: VatSqlDriver> GrossSettlementPort for SqlRuVatRepo<D> {
                 .await?,
         )?
         .s("number")
+    }
+
+    async fn verify_batch_credits(
+        &mut self,
+        batch: &PrefixedUlid,
+        submitted: &BTreeSet<PrefixedUlid>,
+    ) -> Result<(), ProblemDetails> {
+        let credits = self
+            .0
+            .fetch_all(
+                "SELECT id, delta_vat_minor FROM fin_settlement_leg
+             WHERE org_id=$1 AND batch_id=$2 AND leg_role='CREDIT_SETTLEMENT'",
+                Args::default()
+                    .ts(&[self.0.org_id().as_str(), batch.as_str()])
+                    .0,
+            )
+            .await?;
+        let mut gross_only = false;
+        let mut persisted = BTreeSet::new();
+        for row in credits {
+            gross_only |= row.i("delta_vat_minor")? == 0;
+            persisted.insert(row.text("id")?.parse().map_err(db_err)?);
+        }
+        if gross_only && &persisted != submitted {
+            return Err(mismatch("incomplete shipment settlement"));
+        }
+        Ok(())
     }
 
     async fn gross_allocation(
@@ -143,7 +175,6 @@ impl<D: VatSqlDriver> GrossSettlementPort for SqlRuVatRepo<D> {
         }
         Ok(GrossAllocation {
             payment,
-            credit_legs: usize::try_from(r.i("credit_legs")?).map_err(db_err)?,
             settlement_batch_id: batch.clone(),
             settlement_leg_id: leg,
             advance_invoice_id: invoice.clone(),

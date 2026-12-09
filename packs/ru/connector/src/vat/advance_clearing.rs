@@ -1,9 +1,13 @@
 //! Shipment VAT and advance deductions in the same posting transaction.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use aifina_core::{JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, TaxId};
 use serde_json::{Value, json};
 
-use super::advance_book_planner::{AdvanceClearBookInput, plan_advance_clear_books};
+use super::advance_book_planner::{
+    AdvanceClearBookInput, plan_advance_clear_books, require_shipment_kvo,
+};
 use super::codec::validate_advance_clear;
 use super::dispatch::{gl_leg, nf, rej, require_open_main};
 use super::dispatch_dto::{
@@ -217,7 +221,7 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             .await?;
     }
     let pack = repo.load_active_ru_pack().await?;
-    pack.require_kvo(&cmd.sales_kvo)?;
+    require_shipment_kvo(&pack, &cmd.sales_kvo)?;
     pack.require_kvo(&cmd.advance_deduction_kvo)?;
     let src = repo
         .commit_tax_event(
@@ -237,10 +241,27 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
     let mut allocations = Vec::new();
     let mut remaining = Vec::new();
     let mut refs = Vec::new();
-    let mut positive_docs = std::collections::BTreeMap::new();
-    let mut payments = std::collections::BTreeMap::new();
+    let mut positive_docs = BTreeMap::new();
+    let mut payments = BTreeMap::new();
+    let mut batch_legs = BTreeMap::new();
     for item in &cmd.cleared_advances {
         let a = clear_item(repo, &cmd, &src, item, now_ms).await?;
+        let leg = match &a.settled {
+            Allocation::Gross(payment) => Some(&payment.settlement_leg_id),
+            Allocation::Deduction(leg, ..) => Some(leg),
+            Allocation::Direct => None,
+        };
+        if let (Some(batch), Some(leg)) = (&item.settlement_batch_id, leg)
+            && !batch_legs
+                .entry(batch)
+                .or_insert_with(BTreeSet::new)
+                .insert(leg.clone())
+        {
+            return Err(rej(
+                "aifina.tax.settlement_allocation_mismatch",
+                "duplicate settlement leg",
+            ));
+        }
         total_ded = total_ded.checked_add(a.vat).map_err(amount_err)?;
         remaining.push((a.invoice.clone(), a.remaining));
         if !matches!(a.settled, Allocation::Gross(_)) {
@@ -249,15 +270,7 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
         refs.push(a.link);
         match a.settled {
             Allocation::Gross(payment) => {
-                if payments
-                    .insert(payment.settlement_leg_id.clone(), payment)
-                    .is_some()
-                {
-                    return Err(rej(
-                        "aifina.tax.settlement_allocation_mismatch",
-                        "duplicate settlement leg",
-                    ));
-                }
+                payments.insert(payment.settlement_leg_id.clone(), payment);
             }
             Allocation::Deduction(leg, entry, gross) => {
                 allocations.push((a.invoice, a.vat, gross, a.rate, Some((leg, entry))));
@@ -269,20 +282,14 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             }
         }
     }
-    for payment in payments.values() {
-        let credits = cmd
-            .cleared_advances
-            .iter()
-            .filter(|a| a.settlement_batch_id.as_ref() == Some(&payment.settlement_batch_id))
-            .count();
-        if credits != payment.credit_legs
-            || (total_ded.minor > 0 && cmd.advance_deduction_kvo != "22")
-        {
-            return Err(rej(
-                "aifina.tax.settlement_allocation_mismatch",
-                "incomplete shipment settlement or incorrect advance deduction KVO",
-            ));
-        }
+    for (batch, legs) in batch_legs {
+        repo.verify_batch_credits(batch, &legs).await?;
+    }
+    if !payments.is_empty() && total_ded.minor > 0 && cmd.advance_deduction_kvo != "22" {
+        return Err(rej(
+            "aifina.tax.settlement_allocation_mismatch",
+            "incorrect advance deduction KVO",
+        ));
     }
     let vp = pack.coa_code("vat_payable")?;
     let mut legs = Vec::new();
@@ -410,6 +417,7 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
         purchase.purchase_gross = gross;
         let base = if let Some((leg, entry)) = settlement {
             purchase.source_entry_id = entry;
+            purchase.allocation_key = leg.as_str().to_owned();
             // Each purchase row and immutable settlement leg are committed in the same TX.
             repo.insert_purchase_book_row(&purchase).await?;
             repo.record_settlement_deduction(&leg, &purchase.id).await?;

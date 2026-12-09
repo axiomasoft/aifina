@@ -63,6 +63,22 @@ async fn journal(
     amount: i64,
     key: &str,
 ) -> TestResult<SealedGroup> {
+    post(
+        &case.db,
+        &case.ctx,
+        journal_group(case, doc, accounts, amount)?,
+        key,
+        case.now,
+    )
+    .await
+}
+
+fn journal_group(
+    case: &Case,
+    doc: &DocumentId,
+    accounts: [&str; 2],
+    amount: i64,
+) -> TestResult<PostingGroup> {
     let entry = JournalEntryId::generate();
     let mut group = fixture(&case.ctx.org_id, &entry, doc, DATE, accounts, amount).posting()?;
     for book in &mut group.entries {
@@ -71,7 +87,7 @@ async fn journal(
             line.leg.hot_slots.contract_id = Some(BUYER_CONTRACT.parse()?);
         }
     }
-    post(&case.db, &case.ctx, group, key, case.now).await
+    Ok(group)
 }
 
 fn item(
