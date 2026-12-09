@@ -829,9 +829,11 @@ dependencies = [
  "jsonschema",
  "oneyaml",
  "petgraph",
+ "proc-macro2",
  "serde",
  "serde-saphyr",
  "serde_json",
+ "syn 2.0.119",
  "tokio",
 ]
 
@@ -895,6 +897,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-parser-sandbox",
+ "aifina-studio",
  "aifina-tax",
  "aifina-testkit",
  "arc-swap",
@@ -915,6 +918,8 @@ dependencies = [
  "wasmparser 0.228.0",
  "wasmtime",
  "wasmtime-wasi",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]
