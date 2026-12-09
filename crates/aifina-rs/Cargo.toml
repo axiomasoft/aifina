@@ -81,6 +81,8 @@ libsqlite3-sys = { path = "crates/aifina-libsqlite3-sys" }
 unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
+# flutter_rust_bridge macros emit `cfg(frb_expand)` in aifina-client-bridge.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
@@ -163,6 +165,9 @@ wasmtime           = { version = "=51.0.1", default-features = false, features =
 wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
 wasmparser         = "0.263"
 wit-bindgen        = { version = "0.57.1", default-features = false, features = ["macros", "realloc"] }
+# Allocator and mem* intrinsics for the no_std country pack guests (packs/*/wasm).
+dlmalloc           = { version = "0.2", features = ["global"] }
+rlibc              = "1"
 
 # 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
 typst              = "=0.15.1"

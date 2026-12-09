@@ -44,6 +44,7 @@ thiserror = { workspace = true }
 unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [lints.clippy]
 correctness = { level = "deny", priority = -1 }

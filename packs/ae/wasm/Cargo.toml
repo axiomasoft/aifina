@@ -13,14 +13,15 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dlmalloc = { version = "0.2", features = ["global"] }
-rlibc = "1"
+dlmalloc = { workspace = true }
+rlibc = { workspace = true }
 wit-bindgen = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
 unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [lints.clippy]
 correctness = { level = "deny", priority = -1 }
