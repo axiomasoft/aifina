@@ -71,7 +71,7 @@ fn setup_db(org: &OrgId, tenant: &TenantId, fu: &str) -> Connection {
         "2026.9.1-test.1",
         aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes().expect("RU WASI component"),
     )
-    .expect("prepare AUSN fixture");
+    .expect("build AUSN release fixture");
     let (manifest, data) = archive.parse().expect("parse fixture");
     conn.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,module_bytes,pack_bytes,trust_state_jcs) VALUES (?1,?2,?3,'pack.ru.vat.2026',?4,?9,'0000000000000000000000000000000000000000000000000000000000000000','sig','ACTIVE',1000,?5,?6,?7,?8,X'504B','{}')", params![pack, tenant.as_str(), org.as_str(), jur, pkg, std::str::from_utf8(&archive.manifest).expect("manifest JCS"), canonicalize_jcs_string(&data).expect("pack data JCS"), archive.module, manifest.version.to_string()]).expect("pack");
     conn.execute_batch(&format!("INSERT INTO tax_regime(id,org_id,created_at,code,name_i18n,payer_kinds,compatible_with,jurisdiction_id,pack_install_id,name,tax_family,accounting_basis,deduction_mode,filing_cadence,valid_from,recorded_at_ms,config_json) VALUES ('{reg}','{org}',1000,'ru_ausn','{{}}','[]','[]','{jur}','{pack}','AUSN','TURNOVER_SIMPLIFIED','CASH','NO_CREDIT','MONTHLY','2026-01-01',1000,'{{}}');INSERT INTO tax_filing_unit(id,tenant_id,org_id,jurisdiction_id,regime_id,reporting_currency,reporting_exponent,effective_from,recorded_at_ms,coa_profile_ref) VALUES ('{fu}','{tenant}','{org}','{jur}','{reg}','RUB',2,'2026-01-01',1000,'rsbu_94n');COMMIT;")).expect("seed2");
