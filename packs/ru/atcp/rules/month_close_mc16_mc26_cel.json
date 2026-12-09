@@ -1,0 +1,49 @@
+{
+  "currency_exponent": 2,
+  "policy": {
+    "transit_days": 2,
+    "acquiring_days": 5,
+    "supplier_days": 60,
+    "limitations_days": 1095,
+    "capex_days": 30,
+    "flux_percent": 30
+  },
+  "required_facts": [
+    "advance_deduction_due",
+    "advance_tax_booked",
+    "advance_tax_deducted",
+    "advance_tax_due",
+    "agent_tax_due",
+    "agent_tax_withheld",
+    "allocation_difference",
+    "director_base_minor",
+    "director_subject",
+    "elected_band",
+    "eligible_activity",
+    "income_excluding_tax",
+    "income_minor",
+    "income_register_net",
+    "ineligible_lot_expenses",
+    "missing_shipment_refs",
+    "obsolete_rate_shipments",
+    "prohibited_input_credit",
+    "purchase_book_difference",
+    "qualifying_share_bps",
+    "reduced_contributions",
+    "sales_book_difference",
+    "unapplied_deduction_due"
+  ],
+  "rules": {
+    "MC-16": "advance_tax_booked == advance_tax_due",
+    "MC-17": "missing_shipment_refs == 0 && (advance_tax_deducted == advance_deduction_due || has_unapplied_receivable == 1 && advance_tax_deducted + unapplied_deduction_due == advance_deduction_due)",
+    "MC-18": "prohibited_input_credit == 0",
+    "MC-19": "purchase_book_difference == 0 && sales_book_difference == 0 && allocation_difference == 0",
+    "MC-20": "obsolete_rate_shipments == 0",
+    "MC-21": "income_minor <= 2000000000 || elected_band >= 1 && income_minor <= 27250000000 || elected_band >= 2 && income_minor <= 49050000000 || elected_band == 3",
+    "MC-22": "ineligible_lot_expenses == 0",
+    "MC-23": "income_register_net == income_excluding_tax",
+    "MC-24": "director_subject == 0 || director_base_minor >= 2709300",
+    "MC-25": "reduced_contributions == 0 || eligible_activity == 1 && qualifying_share_bps >= 7000",
+    "MC-26": "agent_tax_withheld == agent_tax_due"
+  }
+}

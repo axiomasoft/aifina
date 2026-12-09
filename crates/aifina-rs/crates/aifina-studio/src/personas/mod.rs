@@ -66,3 +66,6 @@ fn page(
         schema_json,
     })
 }
+
+/// Built-in month-close and scenario analysis forms.
+pub mod copilot_schemas;
