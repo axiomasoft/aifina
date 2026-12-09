@@ -1,0 +1,142 @@
+//! MCP transport on the unlocked native core. The FRB caller supplies only the RPC envelope.
+use super::{LocalCoreEngine, problem_from_core};
+use crate::{adapters::NativeSemanticQuery, api::ProblemDetailsDto};
+use aifina_api::{
+    authz_queries::AuthzSemanticQuery, authz_runtime::AuthzRuntime, mcp::McpServices,
+};
+use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
+use std::sync::Arc;
+
+/// One PDP and scrubber per unlocked host, shared by its in-process requests.
+pub(super) struct EmbeddedLoopbackMcpHost {
+    authz: AuthzRuntime,
+    query: AuthzSemanticQuery,
+}
+
+impl EmbeddedLoopbackMcpHost {
+    fn new(engine: &LocalCoreEngine, ctx: &TenantCtx) -> Result<Self, ProblemDetails> {
+        let authz = AuthzRuntime::default();
+        authz.grant_role(
+            UserRoleAssignment {
+                id: ctx.session_id.to_string(),
+                org_id: ctx.org_id.clone(),
+                user_id: ctx.actor_id.to_string(),
+                role_id: PersonaId::ChiefAccountant.builtin_role_key().into(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: ctx.actor_id.to_string(),
+                grant_reason: "Unlocked standalone accounting workbench".into(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )?;
+        let query = AuthzSemanticQuery::new(
+            Arc::new(NativeSemanticQuery(engine.host.clone())),
+            authz.clone(),
+            None,
+            Arc::new(|| jiff::Timestamp::now().as_second()),
+        );
+        Ok(Self { authz, query })
+    }
+}
+impl LocalCoreEngine {
+    pub(crate) async fn mcp_loopback(&self, raw: &str) -> Result<String, ProblemDetailsDto> {
+        let mut ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+        if ctx.active_role_id != "standalone_owner" {
+            return Err(problem_from_core(
+                ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "standalone owner role required",
+                )
+                .with_status(403),
+            ));
+        }
+        // The unlocked standalone principal owns the local chief-accountant
+        // workbench. MCP uses that persona's PDP ceiling and all AI locks.
+        ctx.actor_kind = ActorKind::Ai;
+        ctx.active_role_id = PersonaId::ChiefAccountant.as_str().into();
+        let host = self
+            .mcp_host
+            .get_or_init(|| EmbeddedLoopbackMcpHost::new(self, &ctx))
+            .as_ref()
+            .map_err(|e| problem_from_core(e.clone()))?;
+        McpServices {
+            authz: &host.authz,
+            semantic_query: &host.query,
+            command_bus: self.command_bus.as_ref(),
+            custody: self.cas.as_ref(),
+        }
+        .loopback(&ctx, raw, jiff::Timestamp::now().as_second())
+        .await
+        .map_err(problem_from_core)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::journal_host::initialize;
+    use crate::api::query_metadata;
+    use aifina_core::{OrgId, canonicalize_jcs_string};
+    use aifina_ports::{CustodyBlobRef, FileCustodyPort};
+    use serde_json::{Value, json};
+    #[tokio::test]
+    async fn mcp_native_report_receipt_and_custody() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, _db, _seal, org, init) = initialize().await?;
+        let engine = &init.core.engine;
+        let tx = engine.host.begin_immediate_write().await?;
+        tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','US','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;
+        tx.commit()?;
+        let rpc = async |id: u32,
+                         method: &str,
+                         params: Value|
+               -> Result<Value, Box<dyn std::error::Error>> {
+            let raw = canonicalize_jcs_string(
+                &json!({"jsonrpc":"2.0","method":method,"id":id,"params":params}),
+            )?;
+            Ok(serde_json::from_str(
+                &query_metadata(&init.core, "/mcp/v1".into(), raw).await?,
+            )?)
+        };
+        let request =
+            json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"}});
+        let reply = rpc(7, "tools/call", request.clone()).await?;
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(rpc(7, "tools/call", request).await?, reply);
+        let uri = reply["result"]["content"][0]["uri"]
+            .as_str()
+            .ok_or("missing URI")?;
+        assert!(uri.starts_with("mcp://aifina/exports/"));
+        let resource = rpc(8, "resources/read", json!({"uri":uri})).await?;
+        let claim: Value = serde_json::from_str(
+            resource["result"]["contents"][0]["text"]
+                .as_str()
+                .ok_or("missing claim")?,
+        )?;
+        let blob: CustodyBlobRef = serde_json::from_value(claim["uri"].clone())?;
+        let bytes = engine.cas.get_blob_stream(&org, &blob, None, None).await?;
+        assert!(bytes.starts_with(b"PK"));
+        assert_eq!(claim["sizeBytes"], bytes.len());
+        let foreign = engine
+            .cas
+            .put_immutable_blob(
+                &OrgId::generate(),
+                b"foreign",
+                "application/xml",
+                "foreign-fixture",
+            )
+            .await?;
+        let denied=rpc(9,"tools/call",json!({"name":"aifina_tax_validate_return_xsd_ks","arguments":{"blob_ref":foreign.blob_ref}})).await?;
+        assert_eq!(denied["status"], 403, "{denied}");
+        assert_eq!(denied["detail"], "ERR_VAULT_CROSS_TENANT_FORBIDDEN");
+        let tx = engine.host.begin_immediate_write().await?;
+        let (count,result,receipt):(i64,String,String)=tx.conn()?.query_row("SELECT count(*),e.result,c.result_jcs FROM agt_events e JOIN local_cmd_receipt c ON c.org_id=e.org_id AND c.idempotency_key=e.metadata->>'request' WHERE e.org_id=?1",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        assert_eq!(count, 1);
+        assert_eq!(result, canonicalize_jcs_string(&reply["result"])?);
+        assert_eq!(
+            serde_json::from_str::<Value>(&receipt)?["toolResult"],
+            reply["result"]
+        );
+        tx.commit()?;
+        Ok(())
+    }
+}

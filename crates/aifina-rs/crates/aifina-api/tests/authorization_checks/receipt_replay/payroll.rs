@@ -33,7 +33,7 @@ pub(super) async fn assert_sticky_suppression(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_r3_owner")],
+        &[("MCP-Protocol-Version","2026-07-28"),("Mcp-Method","tools/call"),("Mcp-Name","aifina.payroll.summary"),("Authorization", "Bearer tok_r3_owner")],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 101,
@@ -72,7 +72,7 @@ pub(super) async fn assert_sticky_suppression(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_r3_owner")],
+        &[("MCP-Protocol-Version","2026-07-28"),("Mcp-Method","tools/call"),("Mcp-Name","aifina.payroll.summary"),("Authorization", "Bearer tok_r3_owner")],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 102,

@@ -369,6 +369,7 @@ impl LocalCoreEngine {
         rollback.disarm();
         Ok(InitializedLocalEngine {
             engine: Self {
+                mcp_host: Default::default(),
                 org_id,
                 dek,
                 host,

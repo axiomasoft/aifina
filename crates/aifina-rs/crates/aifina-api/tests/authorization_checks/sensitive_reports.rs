@@ -133,7 +133,12 @@ pub(super) async fn assert_visibility_and_audit(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_pa")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/list"),
+            ("Mcp-Name", "-"),
+            ("Authorization", "Bearer tok_pa"),
+        ],
         Some(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {} })),
     )
     .await?;
@@ -146,7 +151,12 @@ pub(super) async fn assert_visibility_and_audit(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_pa")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "aifina.payroll.summary"),
+            ("Authorization", "Bearer tok_pa"),
+        ],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 10,
@@ -167,7 +177,12 @@ pub(super) async fn assert_visibility_and_audit(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_aud")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "aifina.payroll.summary"),
+            ("Authorization", "Bearer tok_aud"),
+        ],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 11,
@@ -207,7 +222,7 @@ pub(super) async fn assert_visibility_and_audit(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_own")],
+        &[("MCP-Protocol-Version","2026-07-28"),("Mcp-Method","tools/call"),("Mcp-Name","aifina.payroll.summary"),("Authorization", "Bearer tok_own")],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 12,
@@ -229,7 +244,12 @@ pub(super) async fn assert_visibility_and_audit(
         addr,
         Method::POST,
         "/mcp/v1",
-        &[("Authorization", "Bearer tok_own")],
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "aifina.query"),
+            ("Authorization", "Bearer tok_own"),
+        ],
         Some(json!({
             "jsonrpc": "2.0",
             "id": 13,

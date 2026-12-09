@@ -1,4 +1,5 @@
 //! Data Plane metadata, CoA/dimensions, and temporal repositories.
+pub(crate) mod agent_events;
 pub mod coa;
 pub mod journal;
 mod lease;

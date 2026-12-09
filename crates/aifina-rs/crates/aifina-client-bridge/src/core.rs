@@ -20,6 +20,8 @@ mod initialize;
 mod intake;
 mod licensing;
 mod lifecycle;
+#[path = "mcp_loopback.rs"]
+mod mcp_loopback;
 mod open;
 mod operations;
 mod persona;
@@ -184,6 +186,7 @@ pub(crate) struct InitializedLocalEngine {
 /// Offline standalone core engine holding encrypted `sqlite3mc`, `LocalAuthorityAnchor`,
 /// `CommandBus`, and CAS vault.
 pub(crate) struct LocalCoreEngine {
+    mcp_host: std::sync::OnceLock<Result<mcp_loopback::EmbeddedLoopbackMcpHost, ProblemDetails>>,
     org_id: OrgId,
     dek: Zeroizing<[u8; 32]>,
     host: Arc<SqliteLifecycleHost>,

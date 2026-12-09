@@ -206,6 +206,7 @@ dependencies = [
 name = "aifina-client-bridge"
 version = "0.1.0"
 dependencies = [
+ "aifina-api",
  "aifina-authz",
  "aifina-config-payroll",
  "aifina-core",

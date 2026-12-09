@@ -23,7 +23,6 @@ impl LocalCoreEngine {
             .mode()
     }
 
-    /// Routes write command strictly through `self.command_bus` (`aifina_ports::CommandBus`).
     pub(super) fn local_tenant_context(
         &self,
         correlation_id: CommandReceiptId,
@@ -84,6 +83,9 @@ impl LocalCoreEngine {
         filters: &str,
     ) -> Result<String, ProblemDetailsDto> {
         use aifina_ports::SemanticQuery;
+        if key == "/mcp/v1" {
+            return self.mcp_loopback(filters).await;
+        }
         let invalid = |e: String| {
             problem_from_core(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",

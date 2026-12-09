@@ -1,5 +1,5 @@
 use super::{ApiState, dispatch_idempotent_command};
-use crate::mcp::{McpJsonRpcRequest, dispatch_scoped_mcp};
+use crate::mcp::{McpJsonRpcRequest, dispatch_versioned, stateless_handler};
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::openapi::{
     HealthResponseDto, ReadinessResponseDto, WsTicketResponseDto, build_canonical_openapi_document,
@@ -68,12 +68,25 @@ pub(super) async fn handle_mcp_v1(
     };
     let now_secs = current_epoch_secs(&state);
     // Authentication verifies this token in preference to Bearer on /mcp/v1.
-    dispatch_scoped_mcp(
+    let legacy = match stateless_handler::validate(&headers, &req, now_secs) {
+        Ok(v) => v,
+        Err((code, message)) => {
+            return stateless_handler::rpc_error(req.id.unwrap_or(Value::Null), code, message);
+        }
+    };
+    let call = dispatch_versioned(
         &state,
         &pctx.tenant_ctx,
         req,
         now_secs,
         headers.contains_key("X-Flex-Sibling-Token"),
+        legacy,
+        headers.get("idempotency-key").and_then(|v| v.to_str().ok()),
+    );
+    aifina_store_pg::with_pg_custody_context(
+        pctx.tenant_ctx.clone(),
+        pctx.held_shared_pod_permit,
+        call,
     )
     .await
 }

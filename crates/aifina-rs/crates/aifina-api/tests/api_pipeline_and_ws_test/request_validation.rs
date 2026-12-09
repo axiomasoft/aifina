@@ -131,6 +131,9 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
             ("Authorization", &auth),
             ("Content-Type", "application/json"),
             ("Idempotency-Key", "idem-mcp-init-001"),
+            ("MCP-Protocol-Version", "2025-11-25"),
+            ("Mcp-Method", "initialize"),
+            ("Mcp-Name", "-"),
         ],
         br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_vec(),
     )

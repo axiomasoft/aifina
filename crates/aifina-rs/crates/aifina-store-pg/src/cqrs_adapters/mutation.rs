@@ -55,6 +55,11 @@ impl TxCommand {
             }
             None => None,
         };
+        if key == aifina_store_sqlite::adapters::agent_events::RECORD {
+            return crate::adapters::agent_events::append(tx, ctx, *now_ms)
+                .await
+                .map(MutationReceipt::Domain);
+        }
         if let Some(data) = &self.migration {
             return crate::adapters::migration_ingest::write(
                 tx,

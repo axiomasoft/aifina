@@ -25,6 +25,10 @@ impl CommandBus for PgCommandBus {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(pre_enrich::scoped(async move {
+            use aifina_store_sqlite::adapters::agent_events;
+            if cmd.command_key == agent_events::RECORD {
+                agent_events::Evidence::current(|_| ())?;
+            }
             crate::adapters::ru_tks::approval::check(
                 &cmd.command_key,
                 ctx,

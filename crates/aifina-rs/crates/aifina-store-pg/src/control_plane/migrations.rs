@@ -72,7 +72,10 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         .begin()
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    for table in aifina_schema_gen::migration_tables::tables() {
+    for table in aifina_schema_gen::migration_tables::tables()
+        .into_iter()
+        .chain(aifina_schema_gen::agent_tables::tables())
+    {
         let sql = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(sql))
