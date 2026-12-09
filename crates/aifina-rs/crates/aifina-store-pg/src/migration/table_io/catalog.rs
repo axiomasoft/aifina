@@ -185,6 +185,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "agt_idempotency_records",
     "agt_bank_grant_terms",
     "org_categorization_memory",
+    "pty_due_diligence_check",
     "bnk_daily_balance",
     "bnk_cat_rule",
     "bnk_payment_order_58n",

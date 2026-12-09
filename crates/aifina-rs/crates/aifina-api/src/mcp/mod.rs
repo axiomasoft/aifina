@@ -297,7 +297,13 @@ async fn dispatch(
                 (aifina_store_sqlite::adapters::hitl::TOOL, Some(tool)) => {
                     Some(hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await)
                 }
-                (tool_execution::PREVIEW | tool_execution::EXPORT, _) => Some(
+                (
+                    tool_execution::CHECKS
+                    | tool_execution::PREVIEW
+                    | tool_execution::WHATIF
+                    | tool_execution::EXPORT,
+                    _,
+                ) => Some(
                     tool_execution::report(state, ctx, tool_name, &args, &id, key, now_secs).await,
                 ),
                 _ => None,
@@ -313,8 +319,21 @@ async fn dispatch(
                 };
             }
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
-            let query = match tool_name {
-                "aifina.query" => {
+            use aifina_store_sqlite::adapters::legal_evidence::{CHECK, SEARCH, SUMMARY};
+            let evidence_view = definition.and_then(|t| match t.id {
+                catalog::ToolId::Business(124) => Some(SEARCH),
+                catalog::ToolId::Business(45) => Some(CHECK),
+                catalog::ToolId::Federation(3) => Some(SUMMARY),
+                _ => None,
+            });
+            let query = match (evidence_view, tool_name) {
+                (Some(view), _) => QueryRequest {
+                    view_key: view.into(),
+                    filters: args,
+                    limit: 10,
+                    cursor: None,
+                },
+                (_, "aifina.query") => {
                     let view = args
                         .get("viewKey")
                         .and_then(Value::as_str)
@@ -330,7 +349,7 @@ async fn dispatch(
                         limit: 50,
                     }
                 }
-                "aifina.payroll.summary" => {
+                (_, "aifina.payroll.summary") => {
                     let mut filters = serde_json::Map::new();
                     if let Some(dir) = args.get("directionId").and_then(Value::as_str) {
                         filters.insert("directionId".to_owned(), Value::String(dir.to_owned()));

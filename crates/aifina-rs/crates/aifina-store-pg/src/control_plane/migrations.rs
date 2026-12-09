@@ -76,6 +76,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
     for table in aifina_schema_gen::migration_tables::tables()
         .into_iter()
         .chain(aifina_schema_gen::agent_tables::tables())
+        .chain(aifina_schema_gen::legal_tables::tables())
     {
         if table.name == "agt_events" {
             sqlx::raw_sql("DO $$ BEGIN IF to_regclass('public.agt_events') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.agt_events') AND attname='confirmation_id') THEN ALTER TABLE public.agt_events ADD COLUMN confirmation_id TEXT, ADD COLUMN hitl_decision TEXT CHECK(hitl_decision IN ('approve','reject','edit_and_commit')), ADD CHECK ((confirmation_id IS NULL)=(hitl_decision IS NULL)), ADD FOREIGN KEY(org_id,run_id,confirmation_id) REFERENCES public.agt_confirmation_tokens(org_id,run_id,id); END IF; END $$;").execute(&mut *tx).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;

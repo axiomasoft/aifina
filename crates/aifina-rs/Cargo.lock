@@ -79,7 +79,9 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "aifina-tax",
  "base64 0.23.1",
+ "cel",
  "hmac 0.12.1",
  "serde",
  "serde_json",
@@ -90,6 +92,7 @@ dependencies = [
 name = "aifina-api"
 version = "0.1.0"
 dependencies = [
+ "aifina-analytics",
  "aifina-authz",
  "aifina-ci",
  "aifina-config-payroll",
@@ -109,6 +112,7 @@ dependencies = [
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-studio",
+ "aifina-tax",
  "aifina-testkit",
  "aifina-treasury",
  "aifina-xml-xsd",
@@ -116,6 +120,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "cel",
  "chacha20poly1305",
  "ed25519-dalek",
  "futures-util",
@@ -145,6 +150,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -249,6 +255,7 @@ dependencies = [
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-testkit",
+ "axum",
  "base64 0.23.1",
  "ed25519-dalek",
  "encoding_rs",
@@ -257,6 +264,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "jiff 0.2.46",
+ "lopdf",
  "ring",
  "serde",
  "serde_json",
@@ -265,8 +273,10 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tower",
  "tracing",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -353,6 +363,7 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
 ]
 
@@ -554,6 +565,7 @@ dependencies = [
  "aifina-pack-ru-bank",
  "aifina-pack-ru-wasm",
  "aifina-parser-sandbox",
+ "aifina-parties",
  "aifina-ports",
  "aifina-render",
  "aifina-tax",
@@ -791,6 +803,7 @@ dependencies = [
  "aifina-org",
  "aifina-pack-ru-bank",
  "aifina-pack-ru-connector",
+ "aifina-parser-sandbox",
  "aifina-parties",
  "aifina-ports",
  "aifina-schema-gen",

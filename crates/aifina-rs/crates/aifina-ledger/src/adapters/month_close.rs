@@ -29,6 +29,7 @@ pub fn ability(key: &str) -> Option<&'static str> {
 #[must_use]
 pub fn query_ability(key: &str) -> Option<&'static str> {
     match key {
+        "analytics.month_close_findings" => Some("ledger.entry.read"),
         "fin.month_close_preflight" => Some("ledger.month_close.run"),
         "fin.month_close_run"
         | "fin.vat_170_proportion"
@@ -46,6 +47,13 @@ pub enum MonthCloseQuery {
         /// Book scope.
         book_code: BookScope,
         /// Posting period (`YYYY-MM`).
+        posting_period: String,
+    },
+    /// Copilot findings from the period schedules and active signed rules.
+    Copilot {
+        /// Book scope.
+        book_code: BookScope,
+        /// Posting month.
         posting_period: String,
     },
     /// Active and historical `fin_month_close_run` rows.
@@ -110,6 +118,13 @@ pub fn parse_query(key: &str, raw: &str) -> Result<Option<MonthCloseQuery>, Prob
         "fin.month_close_preflight" => {
             let f: PeriodFilter = parse_json(raw, key)?;
             MonthCloseQuery::Preflight {
+                book_code: f.book_code,
+                posting_period: f.posting_period,
+            }
+        }
+        "analytics.month_close_findings" => {
+            let f: PeriodFilter = parse_json(raw, key)?;
+            MonthCloseQuery::Copilot {
                 book_code: f.book_code,
                 posting_period: f.posting_period,
             }

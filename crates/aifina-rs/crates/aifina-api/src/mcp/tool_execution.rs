@@ -11,6 +11,8 @@ use aifina_ports::{CustodyBlobRef, QueryRequest};
 use aifina_store_sqlite::adapters::agent_events::{Evidence, project};
 use serde_json::{Value, json};
 
+pub(super) const CHECKS: &str = "aifina_skd_close_run_month_checks_36";
+pub(super) const WHATIF: &str = "aifina_skd_close_simulate_what_if";
 pub(super) const PREVIEW: &str = "aifina_skd_close_preview_month_close_osv";
 pub(super) const EXPORT: &str = "aifina_skd_close_export_osv_xlsx";
 const RESOURCE: &str = "mcp://aifina/exports/";
@@ -118,9 +120,28 @@ pub(super) async fn report(
     let first = BusinessDate::parse(&format!("{period}-01"))
         .map_err(invalid)?
         .inner();
+    let book = if tool == WHATIF { "MGMT" } else { "RSBU" };
+    let mut filters = json!({"bookCode":book,"currency":stored["currency"],"period":{"start":first.to_string(),"end":first.last_of_month().to_string()}});
+    let view = match tool {
+        CHECKS => {
+            filters = json!({"bookCode":book, "postingPeriod":period});
+            "analytics.month_close_findings"
+        }
+        WHATIF => {
+            filters["scenario"] = args["scenario"].clone();
+            "analytics.whatif_projection"
+        }
+        PREVIEW => {
+            if let Some(postings) = args.get("postings") {
+                filters["postings"] = postings.clone();
+            }
+            "analytics.month_close_osv"
+        }
+        _ => "reports.osv",
+    };
     let query = QueryRequest {
-        view_key: "reports.osv".into(),
-        filters: json!({"bookCode":"RSBU","currency":stored["currency"],"period":{"start":first.to_string(),"end":first.last_of_month().to_string()}}),
+        view_key: view.into(),
+        filters,
         cursor: None,
         limit: 5000,
     };

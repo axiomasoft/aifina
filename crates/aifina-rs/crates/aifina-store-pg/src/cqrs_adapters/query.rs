@@ -41,6 +41,17 @@ impl SemanticQuery for PgSemanticQuery {
         query: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if aifina_store_sqlite::adapters::legal_evidence::query_ability(&query.view_key)
+                .is_some()
+            {
+                return crate::adapters::legal_evidence::query(
+                    &self.router,
+                    ctx,
+                    query,
+                    self.wait_timeout_ms,
+                )
+                .await;
+            }
             if query.view_key == aifina_store_sqlite::adapters::scenario::DIGEST {
                 aifina_tax::adapters::dispatch::authorize(
                     ctx,

@@ -91,6 +91,16 @@ impl PrecheckAuditEngine {
         live: PrecheckFacts,
         assets: &[AssetScheduleInput],
     ) -> PrecheckReport {
+        let facts = Self::merge_sources(schedules, live, assets);
+        Self::evaluate(period, end, max_transit_days, &facts)
+    }
+
+    /// Combine live journal findings with the admitted period schedules.
+    pub fn merge_sources(
+        schedules: &PrecheckFacts,
+        live: PrecheckFacts,
+        assets: &[AssetScheduleInput],
+    ) -> PrecheckFacts {
         let mut facts = schedules.clone();
         facts
             .negative_disallowed_balances
@@ -129,7 +139,7 @@ impl PrecheckAuditEngine {
             &mut facts.missing_object_schedules,
             live.missing_object_schedules,
         );
-        Self::evaluate(period, end, max_transit_days, &facts)
+        facts
     }
 
     /// Evaluates all blocking invariants prior to first close posting.

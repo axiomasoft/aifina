@@ -4953,6 +4953,88 @@ CREATE TABLE IF NOT EXISTS org_categorization_memory (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS org_memory_pattern_uq ON org_categorization_memory (org_id, account_id, party_id, purpose_key, category);
 
+-- Table: kk_legal_doc_r0
+CREATE TABLE IF NOT EXISTS kk_legal_doc_r0 (
+    revision TEXT NOT NULL COLLATE BINARY CHECK (length(revision) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to)) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT NOT NULL COLLATE BINARY CHECK (length(published_at) = 10 AND date(published_at, '+0 days') IS published_at),
+    evidence TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (revision)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS kk_legal_doc_r0_no_replace BEFORE INSERT ON kk_legal_doc_r0 WHEN EXISTS(SELECT 1 FROM kk_legal_doc_r0 WHERE revision=NEW.revision) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE INDEX IF NOT EXISTS ix_legal_doc_period ON kk_legal_doc_r0 (valid_from, published_at, revision);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_doc_r0_upd BEFORE UPDATE ON kk_legal_doc_r0 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_doc_r0_del BEFORE DELETE ON kk_legal_doc_r0 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: kk_legal_norm_r1
+CREATE TABLE IF NOT EXISTS kk_legal_norm_r1 (
+    revision TEXT NOT NULL COLLATE BINARY CHECK (length(revision) BETWEEN 30 AND 31),
+    norm_id TEXT NOT NULL COLLATE BINARY CHECK (length(norm_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to)) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT NOT NULL COLLATE BINARY CHECK (length(published_at) = 10 AND date(published_at, '+0 days') IS published_at),
+    evidence TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (revision, norm_id), FOREIGN KEY (revision) REFERENCES kk_legal_doc_r0 (revision)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS kk_legal_norm_r1_no_replace BEFORE INSERT ON kk_legal_norm_r1 WHEN EXISTS(SELECT 1 FROM kk_legal_norm_r1 WHERE revision=NEW.revision AND norm_id=NEW.norm_id) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE INDEX IF NOT EXISTS ix_legal_norm_period ON kk_legal_norm_r1 (valid_from, published_at, revision);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_norm_r1_upd BEFORE UPDATE ON kk_legal_norm_r1 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_norm_r1_del BEFORE DELETE ON kk_legal_norm_r1 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: kk_legal_toc_r2
+CREATE TABLE IF NOT EXISTS kk_legal_toc_r2 (
+    revision TEXT NOT NULL COLLATE BINARY CHECK (length(revision) BETWEEN 30 AND 31),
+    norm_id TEXT NOT NULL COLLATE BINARY CHECK (length(norm_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to)) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT NOT NULL COLLATE BINARY CHECK (length(published_at) = 10 AND date(published_at, '+0 days') IS published_at),
+    evidence TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (revision, norm_id), FOREIGN KEY (revision,norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS kk_legal_toc_r2_no_replace BEFORE INSERT ON kk_legal_toc_r2 WHEN EXISTS(SELECT 1 FROM kk_legal_toc_r2 WHERE revision=NEW.revision AND norm_id=NEW.norm_id) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE INDEX IF NOT EXISTS ix_legal_toc_period ON kk_legal_toc_r2 (valid_from, published_at, revision);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_toc_r2_upd BEFORE UPDATE ON kk_legal_toc_r2 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_toc_r2_del BEFORE DELETE ON kk_legal_toc_r2 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: kk_legal_cross_ref_edges
+CREATE TABLE IF NOT EXISTS kk_legal_cross_ref_edges (
+    revision TEXT NOT NULL COLLATE BINARY CHECK (length(revision) BETWEEN 30 AND 31),
+    norm_id TEXT NOT NULL COLLATE BINARY CHECK (length(norm_id) BETWEEN 30 AND 31),
+    to_revision TEXT NOT NULL COLLATE BINARY CHECK (length(to_revision) BETWEEN 30 AND 31),
+    to_norm_id TEXT NOT NULL COLLATE BINARY CHECK (length(to_norm_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to)) AND valid_to IS NULL OR valid_from < valid_to),
+    published_at TEXT NOT NULL COLLATE BINARY CHECK (length(published_at) = 10 AND date(published_at, '+0 days') IS published_at),
+    evidence TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (revision, norm_id, to_revision, to_norm_id), FOREIGN KEY (revision,norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id), FOREIGN KEY (to_revision,to_norm_id) REFERENCES kk_legal_norm_r1 (revision,norm_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS kk_legal_cross_ref_edges_no_replace BEFORE INSERT ON kk_legal_cross_ref_edges WHEN EXISTS(SELECT 1 FROM kk_legal_cross_ref_edges WHERE revision=NEW.revision AND norm_id=NEW.norm_id AND to_revision=NEW.to_revision AND to_norm_id=NEW.to_norm_id) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE INDEX IF NOT EXISTS ix_legal_edge_period ON kk_legal_cross_ref_edges (valid_from, published_at, revision);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_cross_ref_edges_upd BEFORE UPDATE ON kk_legal_cross_ref_edges BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_kk_legal_cross_ref_edges_del BEFORE DELETE ON kk_legal_cross_ref_edges BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pty_due_diligence_check
+CREATE TABLE IF NOT EXISTS pty_due_diligence_check (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    request_key TEXT NOT NULL COLLATE BINARY,
+    request_digest TEXT NOT NULL COLLATE BINARY,
+    checked_on TEXT NOT NULL COLLATE BINARY CHECK (length(checked_on) = 10 AND date(checked_on, '+0 days') IS checked_on),
+    fresh_through TEXT NOT NULL COLLATE BINARY CHECK (length(fresh_through) = 10 AND date(fresh_through, '+0 days') IS fresh_through),
+    disposition TEXT NOT NULL COLLATE BINARY CHECK (disposition IN ('Green','Yellow','Red','Incomplete')),
+    score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
+    deal_jcs TEXT NOT NULL COLLATE BINARY,
+    dossier_ref TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id,party_id) REFERENCES party_party (org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS pty_due_diligence_check_no_replace BEFORE INSERT ON pty_due_diligence_check WHEN EXISTS(SELECT 1 FROM pty_due_diligence_check WHERE org_id=NEW.org_id AND id=NEW.id OR (org_id=NEW.org_id AND request_key=NEW.request_key)) BEGIN SELECT RAISE(ABORT,'ERR_WORM_IMMUTABLE'); END;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_diligence_request ON pty_due_diligence_check (org_id, request_key);
+CREATE INDEX IF NOT EXISTS ix_diligence_latest ON pty_due_diligence_check (org_id, party_id, checked_on, id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pty_due_diligence_check_upd BEFORE UPDATE ON pty_due_diligence_check BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pty_due_diligence_check_del BEFORE DELETE ON pty_due_diligence_check BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

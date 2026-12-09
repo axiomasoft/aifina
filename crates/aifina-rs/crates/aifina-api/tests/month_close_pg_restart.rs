@@ -2,6 +2,8 @@
 //! redacted HR PII, EgressPort NPD & bound EFS-1, restricted direction summary, RLS,
 //! DB guards, late replacement fault rollback, concurrency, and real P3.6 upgrade tests.
 
+#[path = "support/copilot_preview.rs"]
+mod copilot_preview;
 #[path = "month_close_pg_restart/licensed_host.rs"]
 mod licensed_host;
 use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
@@ -137,6 +139,7 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     let (http_pool, app) =
         open_http_host_with_owner(pg, DB, &owner, placement, payroll_handler(journal.clone()))
             .await?;
+    copilot_preview::copilot_preview(&app, "owner-session", json!({"bookCode":"RSBU","currency":"RUB","period":{"start":"2026-05-01","end":"2026-05-31"}})).await?;
     payroll_checks::exercise_http_payroll(&app, &pool, &bus, &owner, confirmed, &journal).await?;
     let pre_req = Request::get("/api/v1/ledger/periods/2026-05/preflight?bookCode=RSBU")
         .header("Authorization", "Bearer chief-session")

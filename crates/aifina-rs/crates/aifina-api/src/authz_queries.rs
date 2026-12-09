@@ -149,6 +149,19 @@ impl SemanticQuery for AuthzSemanticQuery {
                 }
             }
 
+            if let Some(ability) =
+                aifina_store_sqlite::adapters::reports::copilot::ability(&query.view_key)
+            {
+                let (_, denial) = self.authz.evaluate_and_record_trace(
+                    ctx,
+                    ability,
+                    &AbacContext::default(),
+                    now_secs,
+                )?;
+                if let Some(e) = denial {
+                    return Err(e);
+                }
+            }
             if query.view_key == "studio.report"
                 || aifina_store_pg::adapters::reports::registered(&query.view_key)
             {

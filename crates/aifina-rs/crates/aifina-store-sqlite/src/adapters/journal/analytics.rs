@@ -50,6 +50,8 @@ pub fn verify_placement(conn: &Connection, org: &str, epoch: i64) -> Result<(), 
 
 /// A validated semantic read sharing placement, contour and audit handling.
 pub enum LedgerRead {
+    /// Organization-wide close checks with the same sensitive-read audit as other reports.
+    Findings(aifina_ledger::adapters::month_close::MonthCloseQuery),
     /// Grouped turnover.
     Turnover(Turnover),
     /// Statutory or management statement.
@@ -58,6 +60,15 @@ pub enum LedgerRead {
 impl LedgerRead {
     /// Compile the family selected by the semantic dispatcher.
     pub fn compile(ctx: &TenantCtx, q: QueryRequest) -> Result<Self, ProblemDetails> {
+        if q.view_key == "analytics.month_close_findings" {
+            if !ctx.read_sensitive || ctx.visible_direction_ids != "*" {
+                return Err(crate::adapters::reports::partial_error());
+            }
+            let raw = aifina_core::canonicalize_jcs_string(&q.filters).map_err(backend)?;
+            let selector = aifina_ledger::adapters::month_close::parse_query(&q.view_key, &raw)?
+                .ok_or_else(|| backend("unknown close view"))?;
+            return Ok(Self::Findings(selector));
+        }
         if crate::adapters::reports::registered(&q.view_key) {
             Ok(Self::Report(Box::new(
                 crate::adapters::reports::Report::compile(ctx, q)?,
@@ -69,6 +80,10 @@ impl LedgerRead {
     /// Read and audit inside the calling transaction.
     pub fn execute(&self, conn: &Connection, ctx: &TenantCtx) -> Result<QueryPage, ProblemDetails> {
         let page = match self {
+            Self::Findings(q) => QueryPage {
+                data: crate::adapters::month_close::query(conn, ctx, q.clone())?,
+                next_cursor: None,
+            },
             Self::Report(p) => crate::adapters::reports::query(conn, ctx, p)?,
             Self::Turnover(p) => return query(conn, ctx, p),
         };

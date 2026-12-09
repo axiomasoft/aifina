@@ -32,9 +32,13 @@ impl MonthCloseInputs {
                 .map(|(key, value)| Ok((key, amount(value)?)))
                 .collect::<Result<_, MoneyError>>()
         };
+        if let Some(schedule) = &self.copilot {
+            schedule.clone().resolve(currency)?;
+        }
         let facts = self.precheck;
         let costs = self.cost_allocation;
         Ok(MonthCloseStageData {
+            copilot: self.copilot,
             precheck: PrecheckFacts {
                 negative_disallowed_balances: amounts(facts.negative_disallowed_balances)?,
                 unclosed_ar_advances: amounts(facts.unclosed_ar_advances)?,

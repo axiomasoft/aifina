@@ -102,6 +102,10 @@ pub(crate) async fn account_screen() -> Response {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/copilot_preview.rs"]
+mod copilot_preview;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{ApiConfig, BearerSession, build_router};
@@ -237,10 +241,10 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn analytics_smoke_report_smoke_http_dispatch_and_canonical_money()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (_dir, app) = seeded_router(|db, org| {
+    fn report_router(
+        statutory: bool,
+    ) -> Result<(tempfile::TempDir, axum::Router), Box<dyn std::error::Error>> {
+        seeded_router(|db, org| {
             db.execute_batch(&cash_and_receivable_accounts(org.as_str(), "EUR"))?;
             let entry = JournalEntryId::generate();
             let mut f = JournalFixture::new(
@@ -251,11 +255,27 @@ mod tests {
                 CASH_VERSION,
                 RECEIVABLE_VERSION,
             );
+            f.statutory = statutory;
             f.amount = 51;
             f.currency = "EUR";
             db.execute_batch(&f.sql()?.complete())?;
             Ok(())
-        })?;
+        })
+    }
+
+    #[tokio::test]
+    async fn copilot_osv_http_preview_preserves_the_ledger()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = report_router(true)?;
+        let filters = json!({"bookCode":"RSBU","currency":"EUR","period":{"start":"2026-03-01","end":"2026-03-31"}});
+        copilot_preview::copilot_preview(&app, "reader", filters).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn analytics_smoke_report_smoke_http_dispatch_and_canonical_money()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = report_router(false)?;
         let body = json!({"viewKey":VIEW,"limit":10,"filters":{"bookCode":"MGMT","currency":"EUR","period":{"start":"2026-03-01","end":"2026-03-31"}}});
         let request = Request::post("/api/v1/analytics/query")
             .header("Authorization", "Bearer reader")

@@ -106,7 +106,18 @@ pub(super) fn page(
                 ),
             );
         }
-        "reports.osv" | "reports.account_osv" | "reports.ledger" => {
+        copilot::PROJECTION | copilot::TAX => {
+            let osv = trial_balance_osv(
+                s,
+                period,
+                AccountingLayer::Bu,
+                SettlementGrain::Party,
+                lines,
+            )
+            .map_err(invalid)?;
+            rows = copilot::project(ctx, p, s, osv.accounts, lines)?;
+        }
+        copilot::CLOSE | "reports.osv" | "reports.account_osv" | "reports.ledger" => {
             let layer = match p.f.layer.as_deref().unwrap_or("BU") {
                 "BU" => AccountingLayer::Bu,
                 "NU" => AccountingLayer::Nu,
@@ -118,10 +129,35 @@ pub(super) fn page(
             };
             let grain = SettlementGrain::Party;
             let secret = session_key(ctx)?;
-            let mut emit = |accounts: Accounts,
+            let mut booked = BTreeMap::new();
+            if key == copilot::CLOSE && p.f.postings.is_empty() {
+                for line in lines.iter().filter(|l| {
+                    origins[&l.line_id].close
+                        && (period.start()..=period.end()).contains(&l.occurred_on)
+                }) {
+                    let minor = i128::from(line.bu.minor);
+                    *booked.entry(&line.account).or_insert(0) += if line.side == LegSide::Debit {
+                        minor
+                    } else {
+                        -minor
+                    };
+                }
+            }
+            let mut emit = |mut accounts: Accounts,
                             window: DateRange,
                             off: bool|
              -> Result<(), ProblemDetails> {
+                let base = if key == copilot::CLOSE && !off {
+                    for account in p.projection_accounts() {
+                        accounts
+                            .entry((account.clone(), Unit::Currency(p.f.currency)))
+                            .or_default();
+                    }
+                    Some(copilot::trial_balance(p, &accounts)?)
+                } else {
+                    None
+                };
+                let preview = base.as_ref().map(|b| copilot::preview(p, b)).transpose()?;
                 for ((id, unit), row) in accounts {
                     if key == "reports.account_osv" && &id != account()? {
                         continue;
@@ -131,6 +167,29 @@ pub(super) fn page(
                     };
                     let money = |n| Money::new(n, c).map_err(invalid);
                     let mut value = json!({"accountId":id,"period":window,"offBalance":off,"openingDr":money(row.opening.dr)?,"openingCr":money(row.opening.cr)?,"turnoverDr":money(row.debit)?,"turnoverCr":money(row.credit)?,"closingDr":money(row.closing.dr)?,"closingCr":money(row.closing.cr)?,"warning":row.closing.warning});
+                    if key == copilot::CLOSE {
+                        value["account"] = json!(id);
+                        let (before, after) = if let (Some(base), Some(preview)) = (&base, &preview)
+                        {
+                            copilot::close_balances(
+                                p,
+                                base,
+                                &booked,
+                                &id,
+                                preview.balance(id.as_str()),
+                            )?
+                        } else {
+                            let net = row
+                                .closing
+                                .dr
+                                .checked_sub(row.closing.cr)
+                                .ok_or_else(|| invalid("closing balance overflow"))?;
+                            let m = aifina_core::WireMoney::new(net, c);
+                            (m, m)
+                        };
+                        value["before"] = json!(before);
+                        value["after"] = json!(after);
+                    }
                     if layer == AccountingLayer::Bu {
                         for (field, side) in [
                             ("debitToken", LegSide::Debit),

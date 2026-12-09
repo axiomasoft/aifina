@@ -108,6 +108,21 @@ impl CommandBus for SqliteLocalCommandBus {
                 user_payload,
             )
             .await?;
+            use aifina_api::copilots::legal_registry as service;
+            use aifina_store_sqlite::adapters::legal_evidence;
+            let diligence = legal_evidence::prepare(
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                self.cas.as_ref(),
+                ctx,
+                &cmd,
+                user_payload,
+                || {
+                    service::configured(crate::adapters::current_local_egress())?
+                        .ok_or_else(service::unavailable)
+                },
+                now_ms,
+            )
+            .await?;
             let prepared_payload = crate::adapters::pre_tx_prepare_payroll(
                 &self.host,
                 self.entitlement_store.as_deref(),
@@ -155,7 +170,18 @@ impl CommandBus for SqliteLocalCommandBus {
 
             let (new_effect_seq, doc_numbers) = {
                 let conn = tx.conn().map_err(write_problem)?;
-                if let Some(result) =
+                if legal_evidence::command_ability(&cmd.command_key).is_some() {
+                    let result = legal_evidence::sqlite(
+                        &tx,
+                        ctx,
+                        &cmd.command_key,
+                        user_payload,
+                        &cmd.idempotency_key,
+                        diligence.as_ref(),
+                    )?;
+                    aggregate_id = super::bfo::aggregate_id(&result)?;
+                    tax_result = Some(result);
+                } else if let Some(result) =
                     self.write_intake(&tx, ctx, &cmd, &payload_jcs, migration.as_ref(), now_ms)?
                 {
                     if let Some(token) = &hitl_lease {

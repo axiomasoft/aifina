@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-authz.workspace = true
 blake3.workspace = true
+sha2.workspace = true
 aifina-tax.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true

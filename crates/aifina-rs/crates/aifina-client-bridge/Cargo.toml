@@ -55,6 +55,10 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+axum.workspace = true
+tower.workspace = true
+lopdf.workspace = true
+zip.workspace = true
 encoding_rs.workspace = true
 tempfile = { workspace = true }
 aifina-testkit = { workspace = true, features = ["migration-archive", "wasm-guest"] }

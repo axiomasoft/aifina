@@ -23,6 +23,8 @@ pub enum StatutoryFormTemplate {
     Rkn179DestructionAct,
     /// Generic tabular report.
     GenericTable,
+    /// Signed counterparty evidence dossier.
+    DueDiligenceDossier,
 }
 
 /// High-level request to render a statutory PDF/A form.

@@ -23,5 +23,8 @@ pub mod security {
 /// Shared request validation, disclosure and wire rows for journal turnover adapters.
 pub mod turnover;
 
+/// Ephemeral ledger scenarios and verified narratives.
+pub mod cfo_whatif;
 pub mod drilldown;
+pub mod month_close;
 pub mod reports;

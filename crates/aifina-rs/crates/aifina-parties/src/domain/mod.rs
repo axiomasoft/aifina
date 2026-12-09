@@ -88,6 +88,8 @@ pub(crate) fn invalid(detail: &str) -> ProblemDetails {
 
 pub mod contracts;
 
+pub mod radar;
+
 #[cfg(test)]
 mod tests {
     use super::*;

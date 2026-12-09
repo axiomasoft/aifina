@@ -68,6 +68,7 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         .filter(|s| matches!(s.name, "imp_row" | "imp_batch" | "cmd_receipt"))
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::agent_tables::tables())
+        .chain(aifina_schema_gen::legal_tables::tables())
     {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
             .map_err(|e| backend(e.to_string()))?;

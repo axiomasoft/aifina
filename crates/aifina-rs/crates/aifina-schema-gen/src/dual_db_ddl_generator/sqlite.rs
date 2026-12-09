@@ -78,6 +78,7 @@ impl DualDbDdlCompiler {
         out.push_str(&format!("    PRIMARY KEY ({})", t.primary_key.join(", ")));
         crate::asset_tables::append_constraints(t.name, &mut out, false);
         out.push_str(crate::agent_tables::foreign_keys(t.name));
+        out.push_str(crate::legal_tables::foreign_keys(t.name));
         crate::migration_tables::append_foreign_keys(t.name, &mut out);
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         crate::primary_doc_tables::append_constraints(t.name, &mut out);
@@ -141,6 +142,7 @@ impl DualDbDdlCompiler {
         }
 
         out.push_str("\n) STRICT;\n");
+        out.push_str(&crate::legal_tables::sqlite_guard(t));
         Ok(out)
     }
 
