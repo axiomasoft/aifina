@@ -280,3 +280,62 @@ pub(crate) async fn apply_cdc_sqlite(
     .await
     .map_err(|e| PgStoreError::Backend(format!("sqlite apply join error: {e}")))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{replay_transaction, restore_snapshot_rows};
+    use crate::migration::row_bucket_key;
+    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
+    use rusqlite::Connection;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn dimension_set_snapshot_replays_into_empty_baseline() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let baseline = include_str!(
+            "../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
+        );
+        let org = "org_01J00000000000000000000001";
+        let dimension = "dim_01K22200000000000000000001";
+        let source = Connection::open_in_memory()?;
+        source.execute_batch(baseline)?;
+        source.execute(
+            "INSERT INTO fin_dimension_set(id,org_id,created_at,canonical_blake3_hex,dims_jcs,dim_count)
+             VALUES(?1,?2,1000,lower(hex(zeroblob(32))),'{}',1)", [dimension, org],
+        )?;
+        source.execute(
+            "INSERT INTO fin_dimension_set_entry(org_id,dimension_set_id,dim_type_code,target_ulid)
+             VALUES(?1,?2,'ITEM','itm_01J00000000000000000000001')",
+            [org, dimension],
+        )?;
+        let read = |db: &Connection| {
+            ["fin_dimension_set", "fin_dimension_set_entry"]
+                .into_iter()
+                .map(|name| {
+                    Ok((
+                        name.to_owned(),
+                        read_sqlite_table_canonical_rows(db, org, name)?,
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>, String>>()
+        };
+        let snapshot = read(&source)?;
+        let mut target = Connection::open_in_memory()?;
+        target.execute_batch(baseline)?;
+        for _ in 0..2 {
+            replay_transaction(&mut target, false, |db| {
+                restore_snapshot_rows(db, org, &snapshot)
+            })?;
+            let actual = read(&target)?;
+            assert_eq!(actual, snapshot);
+            assert_eq!(
+                row_bucket_key(
+                    "fin_dimension_set_entry",
+                    &actual["fin_dimension_set_entry"][0]
+                ),
+                "01K222"
+            );
+        }
+        Ok(())
+    }
+}

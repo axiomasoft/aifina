@@ -8,6 +8,7 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
             pk_cols: vec!["event_id".to_owned()],
             conflict_cols: vec!["event_id".to_owned()],
             bucket_col: "event_id".to_owned(),
+            upserts: Default::default(),
             append_only_do_nothing: false,
             columns: vec![
                 ColMeta {
@@ -58,6 +59,7 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
             pk_cols: vec!["org_id".to_owned(), "id".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "id".to_owned()],
             bucket_col: "id".to_owned(),
+            upserts: Default::default(),
             append_only_do_nothing: false,
             columns: vec![
                 ColMeta {
@@ -108,6 +110,7 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
             pk_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],
             bucket_col: "cmd_id".to_owned(),
+            upserts: Default::default(),
             append_only_do_nothing: false,
             columns: vec![
                 ColMeta {
@@ -173,6 +176,7 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
             pk_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
             conflict_cols: vec!["org_id".to_owned(), "blob_ref".to_owned()],
             bucket_col: "blob_ref".to_owned(),
+            upserts: Default::default(),
             append_only_do_nothing: false,
             columns: vec![
                 ColMeta {
