@@ -83,7 +83,31 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         drop(objects);
         conn.execute_batch("CREATE TABLE period_upgrade_filing AS SELECT * FROM fin_tax_period_lock; DROP TABLE fin_tax_period_lock;").map_err(backend)?;
     }
-    for table in universal_journal_tables::new_tables() {
+    for spec in aifina_schema_gen::baseline_table_specs()
+        .into_iter()
+        .filter(|s| s.name.starts_with("rpt_rollup_"))
+    {
+        if let Some(stripe) = spec.columns.iter().find(|c| c.name == "stripe") {
+            let needs_column: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1) AND NOT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='stripe')",[spec.name],|r| r.get(0)).map_err(backend)?;
+            if needs_column {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {} ADD COLUMN {}",
+                    spec.name,
+                    DualDbDdlCompiler::sqlite_strict_column(stripe)
+                ))
+                .map_err(backend)?;
+            }
+        }
+    }
+    for table in universal_journal_tables::new_tables()
+        .into_iter()
+        .filter(|s| !s.name.starts_with("rpt_rollup_"))
+        .chain(
+            aifina_schema_gen::baseline_table_specs()
+                .into_iter()
+                .filter(|s| s.name.starts_with("rpt_")),
+        )
+    {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
             .map_err(backend)?;
     }
@@ -96,6 +120,10 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
     }
     super::tax_history::restore(conn)?;
     super::recovery::recover(conn)?;
+    conn.execute_batch(include_str!(
+        "../../../sql/universal_journal/queries/backfill_deltas.sql"
+    ))
+    .map_err(backend)?;
     for table in aifina_schema_gen::period_tables::new_tables() {
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
             .map_err(backend)?;

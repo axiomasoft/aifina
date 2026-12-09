@@ -223,6 +223,10 @@ BEGIN
             'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),
             'account_version_id', COALESCE(v_rec->>'account_version_id',v_old_rec->>'account_version_id'),
             'analytic_slice_blake3', COALESCE(v_rec->>'analytic_slice_blake3',v_old_rec->>'analytic_slice_blake3'))::text;
+    ELSIF TG_TABLE_NAME = 'rpt_turnover_bucket' THEN
+        v_pk_jcs := jsonb_build_object('org_id',v_org_id,
+            'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),
+            'account_version_id', COALESCE(v_rec->>'account_version_id',v_old_rec->>'account_version_id'))::text;
     ELSIF TG_TABLE_NAME = 'rpt_rollup_account_day' THEN
         v_pk_jcs := jsonb_build_object('org_id',v_org_id,
             'entry_id', COALESCE(v_rec->>'entry_id',v_old_rec->>'entry_id'),

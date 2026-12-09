@@ -115,6 +115,11 @@ impl<'a> JournalFixture<'a> {
         self.build().map_err(|e| e.to_string())
     }
 
+    /// Unsealed command payload for exercising the production posting pipeline.
+    pub fn posting(&self) -> Result<PostingGroup, Box<dyn std::error::Error>> {
+        Ok(self.snapshot()?.posting)
+    }
+
     fn snapshot(&self) -> Result<SealedGroup, Box<dyn std::error::Error>> {
         let date = BusinessDate::parse(self.date)?;
         let currency = CurrencyCode::parse(self.currency)?;

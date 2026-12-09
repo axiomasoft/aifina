@@ -89,6 +89,8 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -698,6 +700,7 @@ dependencies = [
 name = "aifina-store-pg"
 version = "0.1.0"
 dependencies = [
+ "aifina-analytics",
  "aifina-api",
  "aifina-authz",
  "aifina-core",
@@ -747,6 +750,7 @@ dependencies = [
 name = "aifina-store-sqlite"
 version = "0.1.0"
 dependencies = [
+ "aifina-analytics",
  "aifina-authz",
  "aifina-core",
  "aifina-docs",

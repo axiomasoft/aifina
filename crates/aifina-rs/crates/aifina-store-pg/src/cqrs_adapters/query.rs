@@ -41,6 +41,15 @@ impl SemanticQuery for PgSemanticQuery {
         query: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if query.view_key == crate::adapters::journal::analytics::VIEW {
+                return crate::adapters::journal::analytics::execute(
+                    &self.router,
+                    ctx,
+                    query,
+                    self.wait_timeout_ms,
+                )
+                .await;
+            }
             let explicit_lsn = query
                 .filters
                 .get("minWalLsn")

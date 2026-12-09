@@ -168,6 +168,10 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if q.view_key == aifina_store_sqlite::adapters::journal::analytics::VIEW {
+                return aifina_store_sqlite::adapters::journal::analytics::read(&self.0, ctx, q)
+                    .await;
+            }
             let map_err =
                 |e: aifina_store_sqlite::rusqlite::Error| SqliteOpenError::Backend(e.to_string());
             let tax = aifina_store_sqlite::adapters::tax::query_ability(&q.view_key).is_some();
@@ -275,4 +279,46 @@ pub(crate) fn receipt_data(
         }
     }
     Ok(metadata)
+}
+
+/// Process standalone projections while this verified writer is open.
+pub(crate) fn start_rollups(
+    host: &Arc<SqliteLifecycleHost>,
+    org: &aifina_core::OrgId,
+    authority: &Arc<
+        std::sync::RwLock<aifina_store_sqlite::local_authority_anchor::LocalAuthorityAnchor>,
+    >,
+) {
+    if host.is_read_only() {
+        return;
+    }
+    let host = Arc::downgrade(host);
+    let authority = Arc::downgrade(authority);
+    let org = org.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let (Some(host), Some(authority)) = (host.upgrade(), authority.upgrade()) else {
+                break;
+            };
+            let tx = match host.begin_immediate_write().await {
+                Ok(tx) => tx,
+                Err(SqliteOpenError::Unavailable) => continue,
+                Err(error) => {
+                    tracing::warn!(%error,"standalone rollup writer unavailable");
+                    continue;
+                }
+            };
+            let Ok(anchor) = authority.read() else { break };
+            if anchor.assert_write_allowed().is_err() {
+                break;
+            }
+            if let Err(error) =
+                aifina_store_sqlite::adapters::journal::analytics::compact(&tx, &org)
+                    .and_then(|_| tx.commit())
+            {
+                tracing::warn!(%error,"standalone rollup compaction failed");
+            }
+        }
+    });
 }

@@ -1,0 +1,99 @@
+//! Sealed postings traverse the production native command and semantic query dispatchers.
+use super::journal_host::{envelope, initialize};
+use crate::api::{dispatch_command, query_metadata};
+use aifina_core::{JournalEntryId, OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_store_sqlite::adapters::journal::analytics::{VIEW, compact};
+use aifina_testkit::{
+    document_scenario::Call,
+    journal_fixture::{
+        CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
+    },
+};
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn analytics_smoke_native_post_and_compact() -> Result<(), Box<dyn std::error::Error>> {
+    let (_root, _db, _seal, org, init) = initialize().await?;
+    let host = &init.core.engine.host;
+    let tx = host.begin_immediate_write().await?;
+    let foreign = OrgId::generate();
+    for owner in [&org, &foreign] {
+        tx.conn()?
+            .execute_batch(&cash_and_receivable_accounts(owner.as_str(), "EUR"))?;
+    }
+    let id = JournalEntryId::generate();
+    let mut fixture = JournalFixture::new(
+        foreign.as_str(),
+        "operator",
+        id.as_str(),
+        "2026-03-06",
+        CASH_VERSION,
+        RECEIVABLE_VERSION,
+    );
+    fixture.currency = "EUR";
+    tx.conn()?.execute_batch(&fixture.sql()?.complete())?;
+    tx.commit()?;
+    let post = async |amount, tag: &str| -> Result<(), Box<dyn std::error::Error>> {
+        let id = JournalEntryId::generate();
+        let mut f = JournalFixture::new(
+            org.as_str(),
+            "operator",
+            id.as_str(),
+            "2026-03-06",
+            CASH_VERSION,
+            RECEIVABLE_VERSION,
+        );
+        f.amount = amount;
+        f.currency = "EUR";
+        dispatch_command(
+            &init.core,
+            envelope(
+                &org,
+                Call::new(
+                    "ledger.post_manual_memo",
+                    tag,
+                    serde_json::to_value(f.posting()?)?,
+                ),
+            )?,
+        )
+        .await?;
+        Ok(())
+    };
+    let verify = async |expected: i64| -> Result<(), Box<dyn std::error::Error>> {
+        let filters = json!({"bookCode":"MGMT","period":{"start":"2026-03-01","end":"2026-03-31"},"currency":"EUR","grouping":"cube"});
+        let raw =
+            query_metadata(&init.core, VIEW.into(), canonicalize_jcs_string(&filters)?).await?;
+        let page: Value = serde_json::from_str(&raw)?;
+        let rows = page["rows"].as_array().ok_or("missing rows")?;
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["grpMask"].as_i64())
+                .collect::<Vec<_>>(),
+            [Some(0), Some(0), Some(1), Some(2), Some(2), Some(3)]
+        );
+        let tx = host.begin_immediate_write().await?;
+        let (dr,cr):(i64,i64)=tx.conn()?.query_row("SELECT sum(CASE WHEN side='debit' THEN base_amount_minor ELSE 0 END),sum(CASE WHEN side='credit' THEN base_amount_minor ELSE 0 END) FROM fin_journal_line WHERE org_id=?1 AND book_code='MGMT'",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!((dr, cr), (expected, expected));
+        let direct = json!({"period":null,"accountVersionId":null,"grpMask":3,"turnoverDr":{"minor":dr.to_string(),"currency":"EUR"},"turnoverCr":{"minor":cr.to_string(),"currency":"EUR"}});
+        assert_eq!(
+            canonicalize_jcs_bytes(&direct)?,
+            canonicalize_jcs_bytes(&rows[5])?
+        );
+        Ok(())
+    };
+    post(125, "first-turnover").await?;
+    verify(125).await?;
+    let publish = async || -> Result<usize, Box<dyn std::error::Error>> {
+        let tx = host.begin_immediate_write().await?;
+        let n = compact(&tx, &org)?;
+        tx.commit()?;
+        Ok(n)
+    };
+    assert_eq!(publish().await?, 2);
+    post(25, "second-turnover").await?;
+    verify(150).await?;
+    assert_eq!(publish().await?, 2);
+    assert_eq!(publish().await?, 0);
+    verify(150).await?;
+    Ok(())
+}

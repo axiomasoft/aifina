@@ -8,6 +8,8 @@ mod storno;
 mod tax_history;
 pub use migration::apply_journal_migration;
 
+/// Tenant-scoped SKD turnover reads and background compaction.
+pub mod analytics;
 mod reads;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::journal;

@@ -293,6 +293,10 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::adapters::month_close::router())
         .merge(crate::adapters::metadata::router())
         .merge(crate::routes::tax_regcontent::router())
+        .route(
+            "/api/v1/analytics/query",
+            post(crate::routes::analytics::query),
+        )
         .merge(crate::routes::tax_returns::router())
         .merge(crate::routes::bank_connections::router())
         .merge(crate::routes::bank_payment_orders::router())

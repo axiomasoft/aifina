@@ -121,7 +121,6 @@ fn openapi_healthz() {}
 )]
 #[allow(dead_code)]
 fn openapi_readyz() {}
-
 /// Current organization profile (`GET /api/v1/org/current`).
 #[utoipa::path(
     get,
@@ -266,6 +265,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_connections::connections,
         crate::routes::bank_connections::qr,
         crate::routes::bank_connections::webhook,
+        crate::routes::analytics::query,
         crate::routes::tax_returns::generate_bfo,
         crate::routes::tax_returns::seal_bfo,
         crate::routes::tax_returns::generate,

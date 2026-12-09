@@ -18,3 +18,6 @@ pub mod rollup {
 pub mod security {
     pub mod sealed_contour_projector;
 }
+
+/// Shared request validation, disclosure and wire rows for journal turnover adapters.
+pub mod turnover;

@@ -85,6 +85,8 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "rpt_rollup_account_day",
     "rpt_rollup_analytic_month",
     "rpt_rollup_corr_month",
+    "rpt_bucket_delta",
+    "rpt_turnover_bucket",
     "fin_period_close",
     "fin_period_lock",
     "fin_statutory_policy_version",
@@ -311,6 +313,7 @@ fn catalog_map() -> &'static HashMap<String, MigrationTableMeta> {
                 | "fin_soft_post_admission"
                 | "rpt_rollup_account_day"
                 | "rpt_rollup_analytic_month"
+                | "rpt_turnover_bucket"
                 | "rpt_rollup_corr_month" => "entry_id",
                 "fin_group_anchor" => "posting_group_id",
                 "fin_period_lock" | "fin_tax_period_lock" => "period_id",

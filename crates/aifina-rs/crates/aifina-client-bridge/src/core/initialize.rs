@@ -356,6 +356,7 @@ impl LocalCoreEngine {
         let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;
         let cas = Arc::new(LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?);
         let authority = Arc::new(RwLock::new(anchor));
+        crate::adapters::start_rollups(&host, &org_id, &authority);
         let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
             cas.clone(),
             Arc::clone(&host),

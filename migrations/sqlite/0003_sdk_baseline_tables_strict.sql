@@ -2125,8 +2125,10 @@ CREATE TABLE IF NOT EXISTS rpt_rollup_account_day (
     snapshot_xmin TEXT NOT NULL,
     is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    stripe INTEGER NOT NULL DEFAULT 0 CHECK (stripe BETWEEN 0 AND 15),
     PRIMARY KEY (org_id, entry_id, account_version_id, slice_key)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS rpt_account_day_stripe_idx ON rpt_rollup_account_day (org_id, book_code, period_id, stripe, account_version_id, currency);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_account_day_upd BEFORE UPDATE ON rpt_rollup_account_day BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_account_day_del BEFORE DELETE ON rpt_rollup_account_day BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -2145,8 +2147,10 @@ CREATE TABLE IF NOT EXISTS rpt_rollup_analytic_month (
     snapshot_xmin TEXT NOT NULL,
     is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    stripe INTEGER NOT NULL DEFAULT 0 CHECK (stripe BETWEEN 0 AND 15),
     PRIMARY KEY (org_id, entry_id, account_version_id, analytic_slice_blake3)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS rpt_analytic_month_stripe_idx ON rpt_rollup_analytic_month (org_id, book_code, period_id, stripe, account_version_id, currency);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_analytic_month_upd BEFORE UPDATE ON rpt_rollup_analytic_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_analytic_month_del BEFORE DELETE ON rpt_rollup_analytic_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -2165,8 +2169,10 @@ CREATE TABLE IF NOT EXISTS rpt_rollup_corr_month (
     snapshot_xmin TEXT NOT NULL,
     is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    stripe INTEGER NOT NULL DEFAULT 0 CHECK (stripe BETWEEN 0 AND 15),
     PRIMARY KEY (org_id, entry_id, account_version_id, credit_account_ver_id)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS rpt_corr_month_stripe_idx ON rpt_rollup_corr_month (org_id, book_code, period_id, stripe, account_version_id, currency);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_upd BEFORE UPDATE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_rollup_corr_month_del BEFORE DELETE ON rpt_rollup_corr_month BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -4494,6 +4500,49 @@ CREATE TABLE IF NOT EXISTS fa_lease_state (
     FOREIGN KEY (org_id, id) REFERENCES fa_lease_contract (org_id, id)
 ) STRICT;
 
+-- Table: rpt_bucket_delta
+CREATE TABLE IF NOT EXISTS rpt_bucket_delta (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY,
+    turnover_dr INTEGER NOT NULL,
+    turnover_cr INTEGER NOT NULL,
+    stripe INTEGER NOT NULL CHECK (stripe BETWEEN 0 AND 15),
+    committed_seq INTEGER NOT NULL CHECK (committed_seq > 0),
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS rpt_bucket_delta_source_uq ON rpt_bucket_delta (org_id, source_id);
+CREATE INDEX IF NOT EXISTS rpt_bucket_delta_tail_idx ON rpt_bucket_delta (org_id, stripe, committed_seq);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_bucket_delta_upd BEFORE UPDATE ON rpt_bucket_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_bucket_delta_del BEFORE DELETE ON rpt_bucket_delta BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: rpt_turnover_bucket
+CREATE TABLE IF NOT EXISTS rpt_turnover_bucket (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(entry_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_id TEXT NOT NULL COLLATE BINARY,
+    account_version_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_version_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY,
+    turnover_dr INTEGER NOT NULL,
+    turnover_cr INTEGER NOT NULL,
+    stripe INTEGER NOT NULL CHECK (stripe BETWEEN 0 AND 15),
+    committed_seq INTEGER NOT NULL CHECK (committed_seq > 0),
+    is_sensitive_entry INTEGER NOT NULL CHECK (is_sensitive_entry IN (0, 1)),
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, entry_id, account_version_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS rpt_turnover_period_idx ON rpt_turnover_bucket (org_id, book_code, currency, period_id, stripe);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_turnover_bucket_upd BEFORE UPDATE ON rpt_turnover_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_turnover_bucket_del BEFORE DELETE ON rpt_turnover_bucket BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
@@ -4707,20 +4756,29 @@ CREATE INDEX IF NOT EXISTS rpt_account_day_period_idx ON rpt_rollup_account_day(
 CREATE INDEX IF NOT EXISTS rpt_analytic_month_period_idx ON rpt_rollup_analytic_month(org_id,book_code,period_id,account_version_id);
 CREATE INDEX IF NOT EXISTS rpt_corr_month_period_idx ON rpt_rollup_corr_month(org_id,book_code,period_id,account_version_id);
 
-CREATE TRIGGER IF NOT EXISTS journal_publish_rollups AFTER INSERT ON fin_entry_seal BEGIN
-INSERT INTO rpt_rollup_account_day(org_id,entry_id,book_code,period_id,account_version_id,slice_key,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+DROP TRIGGER IF EXISTS journal_publish_rollups;
+CREATE TRIGGER journal_publish_rollups AFTER INSERT ON fin_entry_seal BEGIN
+INSERT INTO rpt_bucket_delta(org_id,id,source_id,entry_id,book_code,period_id,account_version_id,currency,
+ turnover_dr,turnover_cr,stripe,committed_seq,is_sensitive_entry,direction_id)
+SELECT e.org_id,l.id,l.id,e.id,e.book_code,e.occurred_on,l.account_version_id,e.functional_currency,
+ CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END,
+ CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END,
+ e.sequence % 16,e.sequence,e.is_sensitive_entry,e.direction_id
+FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
+WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id;
+INSERT INTO rpt_rollup_account_day(org_id,entry_id,book_code,period_id,account_version_id,slice_key,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id,stripe)
 SELECT e.org_id,e.id,e.book_code,e.occurred_on,l.account_version_id,'',e.functional_currency,
- CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id,e.sequence % 16
 FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
  WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id;
-INSERT INTO rpt_rollup_analytic_month(org_id,entry_id,book_code,period_id,account_version_id,analytic_slice_blake3,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+INSERT INTO rpt_rollup_analytic_month(org_id,entry_id,book_code,period_id,account_version_id,analytic_slice_blake3,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id,stripe)
 SELECT e.org_id,e.id,e.book_code,e.posting_period,l.account_version_id,l.analytic_slice_blake3,e.functional_currency,
- CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+ CAST(sum(CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),CAST(sum(CASE WHEN l.side='credit' THEN l.base_amount_minor ELSE 0 END) AS INTEGER),e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id,e.sequence % 16
 FROM fin_journal_entry e JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
  WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.account_version_id,l.analytic_slice_blake3;
-INSERT INTO rpt_rollup_corr_month(org_id,entry_id,book_code,period_id,account_version_id,credit_account_ver_id,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id)
+INSERT INTO rpt_rollup_corr_month(org_id,entry_id,book_code,period_id,account_version_id,credit_account_ver_id,currency,turnover_dr,turnover_cr,committed_seq,snapshot_xmin,is_sensitive_entry,direction_id,stripe)
 SELECT e.org_id,e.id,e.book_code,e.posting_period,l.debit_account_ver_id,l.credit_account_ver_id,e.functional_currency,
- CAST(sum(l.base_amount_minor) AS INTEGER),0,e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id
+ CAST(sum(l.base_amount_minor) AS INTEGER),0,e.sequence,CAST(e.sequence AS TEXT),e.is_sensitive_entry,e.direction_id,e.sequence % 16
 FROM fin_journal_entry e JOIN fin_journal_corr_pair l ON l.org_id=e.org_id AND l.entry_id=e.id
  WHERE e.org_id=NEW.org_id AND e.id=NEW.entry_id GROUP BY e.org_id,e.id,l.debit_account_ver_id,l.credit_account_ver_id;
 END;

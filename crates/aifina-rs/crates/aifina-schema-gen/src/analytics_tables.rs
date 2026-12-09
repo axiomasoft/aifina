@@ -34,6 +34,7 @@ pub(crate) fn extend(tables: &mut Vec<TableSpec>) {
         }
     }
     tables.push(bucket_delta());
+    tables.push(turnover_bucket());
 }
 
 /// Incoming signed movements retain source identity and the source's direction/sensitivity scope.
@@ -81,6 +82,23 @@ pub fn bucket_delta() -> TableSpec {
             },
         ],
     }
+}
+
+/// Compacted turnover per sealed entry and account. The key also proves coverage of its lines.
+pub fn turnover_bucket() -> TableSpec {
+    let mut bucket = bucket_delta();
+    bucket.name = "rpt_turnover_bucket";
+    bucket
+        .columns
+        .retain(|c| !matches!(c.name, "id" | "source_id"));
+    bucket.primary_key = vec!["org_id", "entry_id", "account_version_id"];
+    bucket.indexes = vec![IndexSpec {
+        name: "rpt_turnover_period_idx",
+        columns: vec!["org_id", "book_code", "currency", "period_id", "stripe"],
+        unique: false,
+        where_clause: None,
+    }];
+    bucket
 }
 
 #[cfg(test)]

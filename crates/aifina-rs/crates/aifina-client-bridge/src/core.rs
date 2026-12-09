@@ -29,6 +29,8 @@ mod ukep;
 #[path = "../tests/support/journal_host.rs"]
 mod journal_host;
 #[cfg(test)]
+mod analytics_smoke;
+#[cfg(test)]
 mod asset_smoke;
 #[cfg(test)]
 mod bfo_smoke;

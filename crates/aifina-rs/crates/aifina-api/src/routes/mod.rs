@@ -1,5 +1,6 @@
 //! HTTP route modules mounted by `aifina-api`.
 
+pub(crate) mod analytics;
 pub(crate) mod assets;
 pub(crate) mod bank_acquiring;
 pub(crate) mod bank_connections;

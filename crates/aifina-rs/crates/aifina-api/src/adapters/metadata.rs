@@ -40,7 +40,8 @@ pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
         return Some(a);
     }
     match key {
-        "fin.period_lock"
+        aifina_store_pg::adapters::journal::analytics::VIEW
+        | "fin.period_lock"
         | "fin.tax_period_lock"
         | "fin.tax_amended_delta"
         | "fin.vat_register"

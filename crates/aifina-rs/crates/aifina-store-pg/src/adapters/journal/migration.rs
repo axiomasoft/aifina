@@ -30,7 +30,31 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
     .execute(&mut *tx)
     .await
     .map_err(backend)?;
-    for table in universal_journal_tables::new_tables() {
+    for spec in aifina_schema_gen::baseline_table_specs()
+        .into_iter()
+        .filter(|s| s.name.starts_with("rpt_rollup_"))
+    {
+        if let Some(stripe) = spec.columns.iter().find(|c| c.name == "stripe") {
+            let ddl = format!(
+                "ALTER TABLE IF EXISTS public.{} ADD COLUMN IF NOT EXISTS {}",
+                spec.name,
+                DualDbDdlCompiler::pg19_column(stripe)
+            );
+            sqlx::raw_sql(AssertSqlSafe(ddl))
+                .execute(&mut *tx)
+                .await
+                .map_err(backend)?;
+        }
+    }
+    for table in universal_journal_tables::new_tables()
+        .into_iter()
+        .filter(|s| !s.name.starts_with("rpt_rollup_"))
+        .chain(
+            aifina_schema_gen::baseline_table_specs()
+                .into_iter()
+                .filter(|s| s.name.starts_with("rpt_")),
+        )
+    {
         let sql = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)
@@ -51,6 +75,7 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         "fin_group_anchor",
         "fin_journal_corr_pair",
         "fin_journal_sequence",
+        "rpt_bucket_delta",
         "rpt_rollup_account_day",
         "rpt_rollup_analytic_month",
         "rpt_rollup_corr_month",
@@ -69,6 +94,12 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         .map_err(backend)?;
     super::tax_history::restore(&mut tx).await?;
     super::recovery::recover(&mut tx).await?;
+    sqlx::raw_sql(include_str!(
+        "../../../sql/universal_journal/queries/backfill_deltas.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
     for table in aifina_schema_gen::period_tables::new_tables() {
         let ddl = DualDbDdlCompiler::compile_pg19(&table).map_err(backend)?;
         sqlx::raw_sql(AssertSqlSafe(ddl))

@@ -72,6 +72,7 @@ pub fn row_bucket_key(table_name: &str, row: &Value) -> String {
         | "fin_soft_post_admission"
         | "rpt_rollup_account_day"
         | "rpt_rollup_analytic_month"
+        | "rpt_turnover_bucket"
         | "rpt_rollup_corr_month" => row.get("entry_id").and_then(Value::as_str),
         "fin_journal_sequence" => row.get("org_id").and_then(Value::as_str),
         "fin_group_anchor" => row.get("posting_group_id").and_then(Value::as_str),

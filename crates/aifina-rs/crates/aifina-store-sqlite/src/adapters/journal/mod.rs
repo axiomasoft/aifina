@@ -8,6 +8,8 @@ mod storno;
 mod tax_history;
 pub use migration::apply_journal_migration;
 pub(crate) use migration::protect_ceiling;
+/// Tenant-scoped SKD turnover reads and background compaction.
+pub mod analytics;
 mod reads;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::journal;
@@ -100,3 +102,6 @@ pub(crate) async fn commit_document(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod analytics_smoke;

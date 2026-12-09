@@ -166,6 +166,11 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         scheduler_stop,
         DEFAULT_SCHEDULER_SWEEP_INTERVAL,
     );
+    let rollup_handle = aifina_api::workers::rollup_worker::spawn(
+        Arc::clone(&state),
+        default_pod_id,
+        shutdown.http_shutdown_token(),
+    );
     let credit_worker_handle = spawn_credit_lease_recovery_worker(
         Arc::clone(&state),
         credit_stop,
@@ -191,6 +196,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = server_handle.await;
                 let _ = scheduler_handle.await;
                 let _ = credit_worker_handle.await;
+                let _ = rollup_handle.await;
             },
             move || {
                 wasm_for_close.release_idle_pool_memory();

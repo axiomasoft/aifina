@@ -92,11 +92,12 @@ impl LocalCoreEngine {
         };
         scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+        let analytics = key == aifina_store_sqlite::adapters::journal::analytics::VIEW;
         let query = aifina_ports::QueryRequest {
             view_key: key,
             filters: serde_json::from_str(filters).map_err(|e| invalid(e.to_string()))?,
             cursor: None,
-            limit: 1,
+            limit: if analytics { 5000 } else { 1 },
         };
         let page = crate::adapters::NativeSemanticQuery(self.host.clone())
             .execute(&ctx, query)
