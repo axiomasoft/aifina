@@ -82,6 +82,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+aifina-testkit.workspace = true
 tempfile = "3"
 
 [build-dependencies]

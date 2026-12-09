@@ -1,5 +1,6 @@
 //! PostgreSQL 19 transaction-bound month-close repository, migration, and query dispatch.
 
+mod assets_repo;
 mod ledger_facts;
 mod period_bridge;
 mod policy_loader;
@@ -231,6 +232,7 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
     for table in month_close_tables::new_tables()
         .into_iter()
         .chain(payroll_tables::new_tables())
+        .chain(aifina_schema_gen::asset_tables::tables())
     {
         let sql = DualDbDdlCompiler::compile_pg19(&table).map_err(|e| backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(sql))
@@ -239,6 +241,7 @@ pub async fn apply_month_close_migration(pool: &PgPool) -> Result<(), PgStoreErr
             .map_err(|e| backend(e.to_string()))?;
     }
     for guards in [
+        "ALTER TABLE fa_depreciation_entry ADD COLUMN IF NOT EXISTS recorded_at BIGINT;",
         month_close_tables::PG_GUARDS,
         payroll_tables::PG_GUARDS,
         crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL,

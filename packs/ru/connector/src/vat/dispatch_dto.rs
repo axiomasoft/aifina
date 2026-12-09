@@ -217,6 +217,11 @@ pub struct PinnedSettlementClear {
 pub trait RuVatDispatchPort:
     RuVatRepository + crate::vat::settlement_pins::VatSettlementPort
 {
+    /// Stored capital purchase class for this invoice source, when commissioned.
+    async fn asset_purchase_class(
+        &mut self,
+        doc: &DocumentId,
+    ) -> Result<Option<String>, ProblemDetails>;
     /// Loads the active signed `pack.ru.vat.2026` configuration installed in this organization.
     async fn load_active_ru_pack(&mut self) -> Result<RuVatPackConfig, ProblemDetails>;
     /// Commits `tax_event` + `tax_ledger_entry` inside the current TX and returns derived amounts.

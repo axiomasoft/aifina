@@ -16,6 +16,12 @@ use crate::vat::row_codec::{adv_from_row, cap_from_row, invoice_from_row};
 use crate::vat::sql_repo::{Args, SqlRuVatRepo, VatSqlDriver};
 
 impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
+    async fn asset_purchase_class(
+        &mut self,
+        doc: &DocumentId,
+    ) -> Result<Option<String>, ProblemDetails> {
+        self.fetch_opt("SELECT a.asset_class FROM cip_cost_item_08 c JOIN (SELECT org_id,id,document_id FROM doc_line UNION ALL SELECT org_id,id,document_id FROM doc_primary_line) l ON l.org_id=c.org_id AND l.id=c.id JOIN fa_asset a ON a.org_id=c.org_id AND a.id=c.asset_id WHERE c.org_id=$1 AND l.document_id=$2 AND c.no_partial_split ORDER BY c.id LIMIT 1",Args::default().ts(&[self.0.org_id().as_str(),doc.as_str()]).0).await?.map(|r|r.s("asset_class")).transpose()
+    }
     async fn load_active_ru_pack(&mut self) -> Result<RuVatPackConfig, ProblemDetails> {
         load_optional_ru_pack(&mut self.0).await?.ok_or_else(|| {
             err_pd(

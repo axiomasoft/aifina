@@ -5320,6 +5320,132 @@ CREATE TRIGGER trg_worm_ru_tks_demand_archive_item_stmt BEFORE UPDATE OR DELETE 
 DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_archive_item_trunc ON public.ru_tks_demand_archive_item;
 CREATE TRIGGER trg_worm_ru_tks_demand_archive_item_trunc BEFORE TRUNCATE ON public.ru_tks_demand_archive_item FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.fa_asset
+CREATE TABLE IF NOT EXISTS public.fa_asset (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_class TEXT COLLATE "C" NOT NULL CHECK (asset_class IN ('FIXED','INTANGIBLE')),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    disposed_on TEXT COLLATE "C" CHECK ((disposed_on IS NULL OR (axioma.is_valid_iso_date(disposed_on)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    CHECK (substr(id, 1, 4) = 'ast_')
+);
+CALL axioma.install_paired_force_rls('public', 'fa_asset', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_asset_trunc ON public.fa_asset;
+CREATE TRIGGER trg_worm_fa_asset_trunc BEFORE TRUNCATE ON public.fa_asset FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fa_asset_revision
+CREATE TABLE IF NOT EXISTS public.fa_asset_revision (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
+    opening_minor BIGINT NOT NULL,
+    salvage_minor BIGINT NOT NULL,
+    life_months BIGINT NOT NULL CHECK (life_months > 0),
+    method TEXT COLLATE "C" NOT NULL CHECK (method IN ('LINEAR','DIMINISHING','UNITS_OF_PROD')),
+    expected_output NUMERIC(28, 0),
+    nu_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(nu_start)),
+    nu_basis_minor BIGINT NOT NULL,
+    nu_life_months BIGINT NOT NULL CHECK (nu_life_months > 0),
+    nu_amort_bonus_bps BIGINT NOT NULL CHECK (nu_amort_bonus_bps IN (0,1000,3000)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id) REFERENCES fa_asset (org_id, id),
+    UNIQUE (org_id, asset_id, id),
+    FOREIGN KEY (org_id, asset_id, superseded_by_id)
+        REFERENCES fa_asset_revision (org_id, asset_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (superseded_by_id IS NULL OR (superseded_by_id <> id AND superseded_at >= recorded_at)),
+    CHECK (opening_minor >= 0 AND salvage_minor >= 0 AND nu_basis_minor >= 0),
+    CHECK ((method = 'UNITS_OF_PROD') = (expected_output IS NOT NULL)),
+    CHECK (expected_output IS NULL OR substr(CAST(expected_output AS TEXT), 1, 1) BETWEEN '1' AND '9'),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.fa_asset_revision (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_fa_asset_revision_active_slice EXCLUDE USING gist (org_id WITH =, asset_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CALL axioma.install_paired_force_rls('public', 'fa_asset_revision', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_fa_asset_revision_supersede_only ON public.fa_asset_revision;
+CREATE TRIGGER trg_fa_asset_revision_supersede_only BEFORE UPDATE ON public.fa_asset_revision FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_fa_asset_revision_del ON public.fa_asset_revision;
+CREATE TRIGGER trg_worm_fa_asset_revision_del BEFORE DELETE ON public.fa_asset_revision FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_asset_revision_trunc ON public.fa_asset_revision;
+CREATE TRIGGER trg_worm_fa_asset_revision_trunc BEFORE TRUNCATE ON public.fa_asset_revision FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cip_cost_item_08
+CREATE TABLE IF NOT EXISTS public.cip_cost_item_08 (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cost_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(cost_date)),
+    account_code TEXT COLLATE "C" NOT NULL CHECK (account_code LIKE '08.%'),
+    cost_minor BIGINT NOT NULL CHECK (cost_minor > 0),
+    no_partial_split BOOLEAN NOT NULL CHECK (no_partial_split),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id) REFERENCES fa_asset (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'cip_cost_item_08', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cip_cost_item_08 ON public.cip_cost_item_08;
+CREATE TRIGGER trg_worm_cip_cost_item_08 BEFORE UPDATE OR DELETE ON public.cip_cost_item_08 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cip_cost_item_08_stmt ON public.cip_cost_item_08;
+CREATE TRIGGER trg_worm_cip_cost_item_08_stmt BEFORE UPDATE OR DELETE ON public.cip_cost_item_08 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cip_cost_item_08_trunc ON public.cip_cost_item_08;
+CREATE TRIGGER trg_worm_cip_cost_item_08_trunc BEFORE TRUNCATE ON public.cip_cost_item_08 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fa_nu_nonlinear_pool
+CREATE TABLE IF NOT EXISTS public.fa_nu_nonlinear_pool (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    group_code TEXT COLLATE "C" NOT NULL,
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    period_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end)),
+    rate_bps BIGINT NOT NULL CHECK (rate_bps BETWEEN 1 AND 10000),
+    opening_minor BIGINT NOT NULL,
+    charge_minor BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    CHECK (opening_minor >= 0 AND charge_minor BETWEEN 0 AND opening_minor),
+    CHECK (EXTRACT(DAY FROM (axioma.parse_iso_date(period_end) + 1)) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fa_pool_group_period_uq ON public.fa_nu_nonlinear_pool (org_id, group_code, currency_code, period_end);
+CALL axioma.install_paired_force_rls('public', 'fa_nu_nonlinear_pool', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_nu_nonlinear_pool ON public.fa_nu_nonlinear_pool;
+CREATE TRIGGER trg_worm_fa_nu_nonlinear_pool BEFORE UPDATE OR DELETE ON public.fa_nu_nonlinear_pool FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_nu_nonlinear_pool_stmt ON public.fa_nu_nonlinear_pool;
+CREATE TRIGGER trg_worm_fa_nu_nonlinear_pool_stmt BEFORE UPDATE OR DELETE ON public.fa_nu_nonlinear_pool FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_nu_nonlinear_pool_trunc ON public.fa_nu_nonlinear_pool;
+CREATE TRIGGER trg_worm_fa_nu_nonlinear_pool_trunc BEFORE TRUNCATE ON public.fa_nu_nonlinear_pool FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fa_depreciation_entry
+CREATE TABLE IF NOT EXISTS public.fa_depreciation_entry (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    revision_id TEXT COLLATE "C" NOT NULL CHECK (revision_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    recorded_at BIGINT,
+    period_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end)),
+    bu_minor BIGINT NOT NULL,
+    nu_minor BIGINT NOT NULL,
+    closing_nbv_minor BIGINT NOT NULL,
+    closing_nu_minor BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id, revision_id) REFERENCES fa_asset_revision (org_id, asset_id, id),
+    CHECK (bu_minor >= 0 AND nu_minor >= 0 AND closing_nbv_minor >= 0 AND closing_nu_minor >= 0),
+    CHECK (EXTRACT(DAY FROM (axioma.parse_iso_date(period_end) + 1)) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fa_depreciation_asset_period_uq ON public.fa_depreciation_entry (org_id, asset_id, period_end);
+CALL axioma.install_paired_force_rls('public', 'fa_depreciation_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fa_depreciation_entry ON public.fa_depreciation_entry;
+CREATE TRIGGER trg_worm_fa_depreciation_entry BEFORE UPDATE OR DELETE ON public.fa_depreciation_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_depreciation_entry_stmt ON public.fa_depreciation_entry;
+CREATE TRIGGER trg_worm_fa_depreciation_entry_stmt BEFORE UPDATE OR DELETE ON public.fa_depreciation_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_fa_depreciation_entry_trunc ON public.fa_depreciation_entry;
+CREATE TRIGGER trg_worm_fa_depreciation_entry_trunc BEFORE TRUNCATE ON public.fa_depreciation_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

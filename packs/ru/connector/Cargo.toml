@@ -14,6 +14,8 @@ uuid = { version = "1.29.3", features = ["serde"] }
 aifina-pack-ru-bank.workspace = true
 url.workspace = true
 aifina-docs.workspace = true
+aifina-treasury.workspace = true
+aifina-assets.workspace = true
 aifina-authz.workspace = true
 aifina-crypto-gost.workspace = true
 aifina-render.workspace = true

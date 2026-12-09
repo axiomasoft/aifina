@@ -228,6 +228,7 @@ fn openapi_finbridge_wakeup() {}
         version = "1.0.0",
         description = "Canonical OpenAPI 3.1.0 specification (RFC 8785 JCS, Zero-Float MoneyDto, 9-Barrier Tower Pipeline)."
     ),
+    nest((path = "/api/v1", api = crate::routes::assets::AssetApi)),
     paths(
         openapi_healthz,
         openapi_readyz,
@@ -284,8 +285,7 @@ fn openapi_finbridge_wakeup() {}
     components(schemas(
         MoneyDto,
         ProblemDetailsDto,
-        HealthResponseDto,
-        ReadinessResponseDto,
+        HealthResponseDto, ReadinessResponseDto,
         PostManualMemoDto,
         WsTicketResponseDto,
         ExportXlsxRequestDto,

@@ -1,0 +1,94 @@
+//! Month close consumes the same revision and expense calculation as standalone posting.
+use super::*;
+use aifina_assets::depreciation_engine::{Production, depreciate};
+use aifina_core::WireMoney;
+use aifina_ledger::{
+    domain::{
+        month_close::{
+            inputs::{AssetScheduleInput, BalanceNature, DeferredTaxObjectInput, Pbu18Origin},
+            stages_tax::combine_rates,
+        },
+        periods::statutory_policy::PinnedMonthClosePolicy,
+    },
+    ports::month_close::LoadedCloseBundle,
+};
+
+pub(super) async fn charge(
+    db: &mut impl TaxStorePort,
+    r: &Stored,
+    end: BusinessDate,
+    now: i64,
+) -> Result<AssetDepreciationEntry> {
+    let e = depreciate(&r.revision, end, Production::default()).map_err(domain)?;
+    db.execute(
+        "INSERT INTO fa_depreciation_entry(org_id,asset_id,id,revision_id,period_end,bu_minor,nu_minor,
+            closing_nbv_minor,closing_nu_minor,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT(org_id,asset_id,period_end) DO NOTHING",
+        vec![e.key.org_id.as_str().into(), e.key.asset_id.as_str().into(), id("dep")?.to_string().into(),
+            r.id.as_str().into(),end.to_string().into(),e.bu.minor.into(),e.nu.minor.into(),
+            e.closing_nbv.minor.into(),e.closing_nu.minor.into(),now.into()],
+    ).await?;
+    Ok(e)
+}
+/// Freeze asset charges in the statutory close transaction, before the GL stages run.
+pub async fn close_period(
+    db: &mut impl TaxStorePort,
+    org: &OrgId,
+    end: BusinessDate,
+    now: i64,
+) -> Result<()> {
+    db.lock(org.as_str(), "assets.register").await?;
+    for r in revision::effective(db, org, end).await? {
+        charge(db, &r, end, now).await?;
+    }
+    Ok(())
+}
+/// Populate stage 1A and stage 9 from the effective schedules during preview and execution.
+pub async fn load_schedules(
+    db: &mut impl TaxStorePort,
+    org: &OrgId,
+    end: BusinessDate,
+    bundle: &mut LoadedCloseBundle,
+    policy: &PinnedMonthClosePolicy,
+) -> Result<()> {
+    let data = &mut bundle.stage_data;
+    for r in revision::effective(db, org, end).await? {
+        let e = depreciate(&r.revision, end, Production::default()).map_err(domain)?;
+        if e.bu.currency != bundle.functional_currency {
+            return Err(invalid("asset currency differs from ledger"));
+        }
+        let input = e.close_input();
+        data.assets.retain(|a| a.object_id != input.object_id);
+        data.assets.push(AssetScheduleInput {
+            object_id: input.object_id.clone(),
+            kind: input.kind,
+            bu_minor: e.bu.into(),
+            nu_minor: e.nu.into(),
+            schedule_present: true,
+        });
+        if !policy.special_tax_regime {
+            let prev=db.rows("SELECT CAST(closing_nbv_minor-closing_nu_minor AS TEXT) AS td FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND period_end<$3 ORDER BY period_end DESC LIMIT 1",vec![org.as_str().into(),r.revision.key.asset_id.as_str().into(),end.to_string().into()]).await?;
+            let opening = prev
+                .first()
+                .map(|p| field(p, "td")?.parse().map_err(invalid))
+                .transpose()?
+                .unwrap_or(0);
+            data.deferred_tax_objects
+                .retain(|o| o.object_ulid != input.object_id);
+            data.deferred_tax_objects.push(DeferredTaxObjectInput {
+                object_ulid: input.object_id,
+                pbu18_category: "DEPRECIATION".into(),
+                pbu18_origin: Pbu18Origin::Pnl99,
+                object_kind: "FA_ASSET".into(),
+                balance_nature: BalanceNature::Asset,
+                carrying_bu_minor: e.closing_nbv.into(),
+                carrying_nu_minor: e.closing_nu.into(),
+                opening_td_minor: WireMoney::new(opening, e.bu.currency),
+                rate: combine_rates(policy.profit_tax_fb_rate, policy.profit_tax_rb_rate)?,
+                prior_rate: None,
+                source_document_id: None,
+            });
+        }
+    }
+    Ok(())
+}

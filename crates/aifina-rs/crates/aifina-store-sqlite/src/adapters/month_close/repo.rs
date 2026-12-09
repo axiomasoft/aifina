@@ -14,7 +14,7 @@ use aifina_ledger::domain::month_close::inputs::{
     CostPoolLedgerBalances, PnlAndTaxLedgerFacts, PriorDeferredTaxBalance, Vat170Input,
 };
 use aifina_ledger::domain::month_close::stages_tax::{Vat170Plan, Vat170ProportionSnapshot};
-use aifina_ledger::domain::month_close::{CloseRunStatus, CloseStage, QuarterVatTurnover};
+use aifina_ledger::domain::month_close::{CloseStage, QuarterVatTurnover};
 use aifina_ledger::domain::periods::statutory_policy::{
     MonthCloseAccountRoles, OrgClosePolicyElections, PinnedMonthClosePolicy,
 };
@@ -22,7 +22,7 @@ use aifina_ledger::ports::dimensions::DimensionSetRepository;
 use aifina_ledger::ports::month_close::{
     LoadedCloseBundle, MonthCloseInputs, MonthCloseRepository, MonthCloseRunRecord,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::settlement::SqliteSettlementRepository;
@@ -32,9 +32,7 @@ use super::ledger_facts::{
     load_cost_pool_balances, load_pnl_and_tax_facts, load_prior_deferred_balances,
     load_year_end_balances,
 };
-use super::policy_loader::{
-    POLICY_KEY, inputs_key, load_close_bundle, load_org_currency, resolve_policy_from_pack,
-};
+use super::policy_loader::{POLICY_KEY, inputs_key, load_org_currency, resolve_policy_from_pack};
 use super::snapshots::{
     ensure_period_soft_closed, finalize_close_run, persist_deferred_balance_snap,
     persist_deferred_item_snap, persist_vat_170_snapshot, upsert_setting,
@@ -88,76 +86,16 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         book: BookScope,
         period: &str,
     ) -> Result<Option<MonthCloseRunRecord>, ProblemDetails> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT id,is_year_reformation,license_admission_epoch,\
-                        input_fingerprint,superseded_run_id,precheck_36_report_jcs,\
-                        pbu18_rounded_terms_count,pbu18_identity_residual_minor,started_at,completed_at \
-                 FROM fin_month_close_run \
-                 WHERE org_id=?1 AND book_code=?2 AND posting_period=?3 AND status='SUCCEEDED'",
-            )
-            .map_err(db_err)?;
-        let row = stmt
-            .query_row(
-                params![self.ctx.org_id.as_str(), book.as_str(), period],
-                |r| {
-                    Ok((
-                        r.get::<_, String>("id")?,
-                        r.get::<_, i64>("is_year_reformation")?,
-                        r.get::<_, i64>("license_admission_epoch")?,
-                        r.get::<_, String>("input_fingerprint")?,
-                        r.get::<_, Option<String>>("superseded_run_id")?,
-                        r.get::<_, String>("precheck_36_report_jcs")?,
-                        r.get::<_, i64>("pbu18_rounded_terms_count")?,
-                        r.get::<_, i64>("pbu18_identity_residual_minor")?,
-                        r.get::<_, i64>("started_at")?,
-                        r.get::<_, Option<i64>>("completed_at")?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(db_err)?;
-        row.map(|t| {
-            Ok(MonthCloseRunRecord {
-                id: PrefixedUlid::parse(&t.0).map_err(db_err)?,
-                book_code: book,
-                posting_period: period.to_owned(),
-                is_year_reformation: t.1 != 0,
-                license_admission_epoch: t.2,
-                input_fingerprint: t.3,
-                superseded_run_id: t
-                    .4
-                    .map(|s| PrefixedUlid::parse(&s))
-                    .transpose()
-                    .map_err(db_err)?,
-                precheck_36_report_jcs: t.5,
-                pbu18_rounded_terms_count: i32::try_from(t.6).map_err(db_err)?,
-                pbu18_identity_residual_minor: t.7,
-                status: CloseRunStatus::Succeeded,
-                started_at: t.8,
-                completed_at: t.9,
-            })
-        })
-        .transpose()
+        self.active_run(book, period).await
     }
-
     async fn load_month_close_bundle(
         &mut self,
         book: BookScope,
         period: &str,
         end: BusinessDate,
     ) -> Result<LoadedCloseBundle, ProblemDetails> {
-        load_close_bundle(
-            self.conn,
-            self.ctx.org_id.as_str(),
-            book,
-            period,
-            end,
-            self.license_admission_epoch,
-        )
+        self.asset_close_bundle(book, period, end).await
     }
-
     async fn load_cost_pool_ledger_balances(
         &mut self,
         book: BookScope,

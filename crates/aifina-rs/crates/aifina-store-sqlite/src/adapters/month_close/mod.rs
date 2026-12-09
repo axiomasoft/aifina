@@ -1,5 +1,6 @@
 //! SQLite 3.54+ STRICT transaction-bound month-close repository, migration, and query dispatch.
 
+mod assets_repo;
 mod ledger_facts;
 mod period_bridge;
 mod policy_loader;
@@ -136,10 +137,16 @@ pub fn apply_month_close_migration(conn: &Connection) -> Result<(), SqliteOpenEr
     for table in month_close_tables::new_tables()
         .into_iter()
         .chain(payroll_tables::new_tables())
+        .chain(aifina_schema_gen::asset_tables::tables())
     {
         let sql =
             DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(|e| err(e.to_string()))?;
         conn.execute_batch(&sql).map_err(|e| err(e.to_string()))?;
+    }
+    let missing:bool = conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('fa_depreciation_entry') WHERE name='recorded_at')",[],|row|row.get(0)).map_err(|e|err(e.to_string()))?;
+    if missing {
+        conn.execute_batch("ALTER TABLE fa_depreciation_entry ADD COLUMN recorded_at INTEGER")
+            .map_err(|e| err(e.to_string()))?;
     }
     conn.execute_batch(month_close_tables::SQLITE_GUARDS)
         .map_err(|e| err(e.to_string()))?;

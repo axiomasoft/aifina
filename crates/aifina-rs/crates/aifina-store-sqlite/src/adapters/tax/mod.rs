@@ -56,11 +56,12 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::{archive, edo_commands as edo, ocr, ukep};
+use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| assets_repo::command_ability(key))
         .or_else(|| archive::command_ability(key))
         .or_else(|| super::primary_docs::command_ability(key))
         .or_else(|| ukep::command_ability(key))
@@ -72,6 +73,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
+        .or_else(|| assets_repo::query_ability(key))
         .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
         .or_else(|| aifina_docs::storage::query_ability(key))
         .or_else(|| ukep::query_ability(key))
@@ -100,7 +102,11 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if archive::command_ability(key).is_some() {
+    let result = if assets_repo::command_ability(key).is_some() {
+        assets_repo::command(&mut transaction::Transaction(conn), ctx, key, &raw, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite asset write yielded"))??
+    } else if archive::command_ability(key).is_some() {
         archive::command(
             &mut transaction::Transaction(conn),
             ctx,
@@ -181,6 +187,13 @@ pub fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    if assets_repo::query_ability(key).is_some() {
+        let raw = aifina_core::canonicalize_jcs_string(filters)
+            .map_err(aifina_tax::adapters::storage::failure)?;
+        return assets_repo::query(&mut transaction::Transaction(conn), ctx, key, &raw)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite asset read yielded"))?;
+    }
     if key == archive::MANIFEST {
         return archive::query(
             &mut transaction::Transaction(conn),
@@ -247,3 +260,6 @@ pub fn query(
         next_cursor: None,
     })
 }
+
+#[cfg(test)]
+mod asset_quarter_smoke;

@@ -10,8 +10,16 @@ pub(super) fn install(db: &Connection, org: &OrgId, tenant: &TenantId) -> Result
     aifina_store_sqlite::adapters::journal::apply_journal_migration(db)?;
     aifina_store_sqlite::adapters::settlement::apply_settlement_migration(db)?;
     db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,0,'test','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str(),tenant.as_str()])?;
+    accounts(
+        db,
+        org,
+        &["51", "57.03", "91.02", "76.09", "76.02", "90.01.1"],
+    )
+}
+
+pub(super) fn accounts(db: &Connection, org: &OrgId, codes: &[&str]) -> Result<(), Error> {
     for book in ["RSBU", "MGMT"] {
-        for code in ["51", "57.03", "91.02", "76.09", "76.02", "90.01.1"] {
+        for &code in codes {
             let id = aifina_core::AccountId::generate();
             db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,?4,'active','RUB','2026-01-01')",[org.as_str(),id.as_str(),code,book])?;
             db.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active',TRUE,'{}','/','2026-01-01',1)",[org.as_str(),PrefixedUlid::generate("acv")?.as_str(),id.as_str(),code])?;
@@ -75,3 +83,6 @@ async fn acquiring_provisional_final_and_replay() -> Result<(), Error> {
     assert_eq!(db.query_row("SELECT count(*) FROM bnk_acquiring_slip WHERE org_id=?1 AND gross_minor=1000 AND fee_gross_minor=30 AND fee_vat_minor=0",[f.org.as_str()],|r|r.get::<_,i64>(0))?,1);
     Ok(())
 }
+
+#[path = "asset_smoke.rs"]
+mod assets;

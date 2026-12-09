@@ -52,11 +52,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::{archive, edo_commands as edo, ocr, ukep};
+use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| assets_repo::command_ability(key))
         .or_else(|| archive::command_ability(key))
         .or_else(|| super::primary_docs::command_ability(key))
         .or_else(|| ukep::command_ability(key))
@@ -68,6 +69,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
+        .or_else(|| assets_repo::query_ability(key))
         .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
         .or_else(|| aifina_docs::storage::query_ability(key))
         .or_else(|| ukep::query_ability(key))
@@ -98,6 +100,17 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if assets_repo::command_ability(key).is_some() {
+        if crate::current_pg_sandbox_mode() {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "asset accounting requires a live organization",
+            )
+            .with_status(403));
+        }
+        return assets_repo::command(&mut transaction::Transaction(conn), ctx, key, &raw, now)
+            .await;
+    }
     if archive::command_ability(key).is_some() {
         if crate::current_pg_sandbox_mode() {
             return Err(ProblemDetails::from_code(
@@ -181,6 +194,11 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), false)?;
+    if assets_repo::query_ability(key).is_some() {
+        let raw = aifina_core::canonicalize_jcs_string(filters)
+            .map_err(aifina_tax::adapters::storage::failure)?;
+        return assets_repo::query(&mut transaction::Transaction(conn), ctx, key, &raw).await;
+    }
     if key == archive::MANIFEST {
         return archive::query(
             &mut transaction::Transaction(conn),
@@ -263,4 +281,30 @@ pub(crate) fn check_response(key: &str, raw: &str) -> Result<(), ProblemDetails>
         return Err(problem);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn asset_wiring_smoke_pg_dispatch_and_tenant_ddl() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            super::command_ability("assets.revise"),
+            Some("assets.lifecycle.post")
+        );
+        assert_eq!(
+            super::query_ability("assets.card"),
+            Some("assets.card.read")
+        );
+        for table in aifina_schema_gen::asset_tables::tables() {
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+            assert!(ddl.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
+                table.name
+            )));
+            if table.name == "fa_asset_revision" {
+                assert!(ddl.contains("excl_fa_asset_revision_active_slice"));
+            }
+        }
+        Ok(())
+    }
 }

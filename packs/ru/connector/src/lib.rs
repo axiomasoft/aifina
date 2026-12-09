@@ -252,3 +252,6 @@ impl RuVatPackConfig {
 pub mod ocr;
 /// Tenant-scoped split-signature and mandate command handlers.
 pub mod ukep;
+
+/// Asset lifecycle commands and temporal projections for both SQL backends.
+pub mod assets_repo;

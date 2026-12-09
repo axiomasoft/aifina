@@ -513,6 +513,7 @@ dependencies = [
 name = "aifina-pack-ru-connector"
 version = "0.1.0"
 dependencies = [
+ "aifina-assets",
  "aifina-authz",
  "aifina-core",
  "aifina-crypto-gost",
@@ -524,6 +525,7 @@ dependencies = [
  "aifina-ports",
  "aifina-render",
  "aifina-tax",
+ "aifina-treasury",
  "aifina-wasm-host",
  "aifina-xml-xsd",
  "base64 0.22.1",
@@ -748,6 +750,7 @@ dependencies = [
  "aifina-schema-gen",
  "aifina-studio",
  "aifina-tax",
+ "aifina-testkit",
  "aifina-treasury",
  "aifina-wasm-host",
  "android-native-keyring-store",

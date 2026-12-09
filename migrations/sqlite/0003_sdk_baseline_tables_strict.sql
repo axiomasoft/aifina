@@ -4312,6 +4312,109 @@ CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_item_upd BEFO
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_archive_item_del BEFORE DELETE ON ru_tks_demand_archive_item BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS archive_no_replace_ru_tks_demand_archive_item BEFORE INSERT ON ru_tks_demand_archive_item WHEN EXISTS (SELECT 1 FROM ru_tks_demand_archive_item WHERE org_id = NEW.org_id AND id = NEW.id) OR EXISTS (SELECT 1 FROM ru_tks_demand_archive_item WHERE org_id = NEW.org_id AND fns_authority_code = NEW.fns_authority_code AND artifact_sha256 = NEW.artifact_sha256) BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: fa_asset
+CREATE TABLE IF NOT EXISTS fa_asset (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    asset_class TEXT NOT NULL COLLATE BINARY CHECK (asset_class IN ('FIXED','INTANGIBLE')),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    disposed_on TEXT COLLATE BINARY CHECK ((disposed_on IS NULL OR (length(disposed_on) = 10 AND date(disposed_on, '+0 days') IS disposed_on))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    CHECK (substr(id, 1, 4) = 'ast_')
+) STRICT;
+
+-- Table: fa_asset_revision
+CREATE TABLE IF NOT EXISTS fa_asset_revision (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    asset_id TEXT NOT NULL COLLATE BINARY CHECK (length(asset_id) BETWEEN 30 AND 31),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER,
+    opening_minor INTEGER NOT NULL,
+    salvage_minor INTEGER NOT NULL,
+    life_months INTEGER NOT NULL CHECK (life_months > 0),
+    method TEXT NOT NULL COLLATE BINARY CHECK (method IN ('LINEAR','DIMINISHING','UNITS_OF_PROD')),
+    expected_output TEXT COLLATE BINARY CHECK ((expected_output IS NULL OR (instr(hex(expected_output), '00') = 0 AND length(CAST(expected_output AS BLOB)) = length(expected_output) AND (expected_output = '0' OR (length(expected_output) BETWEEN 1 AND 28 AND substr(expected_output, 1, 1) BETWEEN '1' AND '9' AND expected_output NOT GLOB '*[^0-9]*') OR (length(expected_output) BETWEEN 2 AND 29 AND substr(expected_output, 1, 1) = '-' AND substr(expected_output, 2, 1) BETWEEN '1' AND '9' AND substr(expected_output, 2) NOT GLOB '*[^0-9]*'))))),
+    nu_start TEXT NOT NULL COLLATE BINARY CHECK (length(nu_start) = 10 AND date(nu_start, '+0 days') IS nu_start),
+    nu_basis_minor INTEGER NOT NULL,
+    nu_life_months INTEGER NOT NULL CHECK (nu_life_months > 0),
+    nu_amort_bonus_bps INTEGER NOT NULL CHECK (nu_amort_bonus_bps IN (0,1000,3000)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id) REFERENCES fa_asset (org_id, id),
+    UNIQUE (org_id, asset_id, id),
+    FOREIGN KEY (org_id, asset_id, superseded_by_id)
+        REFERENCES fa_asset_revision (org_id, asset_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (superseded_by_id IS NULL OR (superseded_by_id <> id AND superseded_at >= recorded_at)),
+    CHECK (opening_minor >= 0 AND salvage_minor >= 0 AND nu_basis_minor >= 0),
+    CHECK ((method = 'UNITS_OF_PROD') = (expected_output IS NOT NULL)),
+    CHECK (expected_output IS NULL OR substr(CAST(expected_output AS TEXT), 1, 1) BETWEEN '1' AND '9'),
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES fa_asset_revision (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fa_asset_revision_no_overlap BEFORE INSERT ON fa_asset_revision FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fa_asset_revision e WHERE e.org_id = NEW.org_id AND e.asset_id = NEW.asset_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fa_asset_revision_supersede_only BEFORE UPDATE ON fa_asset_revision FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.asset_id IS NOT OLD.asset_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.opening_minor IS NOT OLD.opening_minor OR NEW.salvage_minor IS NOT OLD.salvage_minor OR NEW.life_months IS NOT OLD.life_months OR NEW.method IS NOT OLD.method OR NEW.expected_output IS NOT OLD.expected_output OR NEW.nu_start IS NOT OLD.nu_start OR NEW.nu_basis_minor IS NOT OLD.nu_basis_minor OR NEW.nu_life_months IS NOT OLD.nu_life_months OR NEW.nu_amort_bonus_bps IS NOT OLD.nu_amort_bonus_bps BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_asset_revision_del BEFORE DELETE ON fa_asset_revision BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cip_cost_item_08
+CREATE TABLE IF NOT EXISTS cip_cost_item_08 (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    asset_id TEXT NOT NULL COLLATE BINARY CHECK (length(asset_id) BETWEEN 30 AND 31),
+    cost_date TEXT NOT NULL COLLATE BINARY CHECK (length(cost_date) = 10 AND date(cost_date, '+0 days') IS cost_date),
+    account_code TEXT NOT NULL COLLATE BINARY CHECK (account_code LIKE '08.%'),
+    cost_minor INTEGER NOT NULL CHECK (cost_minor > 0),
+    no_partial_split INTEGER NOT NULL CHECK (no_partial_split IN (0, 1) AND no_partial_split),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id) REFERENCES fa_asset (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cip_cost_item_08_upd BEFORE UPDATE ON cip_cost_item_08 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cip_cost_item_08_del BEFORE DELETE ON cip_cost_item_08 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fa_nu_nonlinear_pool
+CREATE TABLE IF NOT EXISTS fa_nu_nonlinear_pool (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    group_code TEXT NOT NULL COLLATE BINARY,
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    period_end TEXT NOT NULL COLLATE BINARY CHECK (length(period_end) = 10 AND date(period_end, '+0 days') IS period_end),
+    rate_bps INTEGER NOT NULL CHECK (rate_bps BETWEEN 1 AND 10000),
+    opening_minor INTEGER NOT NULL,
+    charge_minor INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    CHECK (opening_minor >= 0 AND charge_minor BETWEEN 0 AND opening_minor),
+    CHECK (strftime('%d', period_end, '+1 day') IS '01')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS fa_pool_group_period_uq ON fa_nu_nonlinear_pool (org_id, group_code, currency_code, period_end);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_nu_nonlinear_pool_upd BEFORE UPDATE ON fa_nu_nonlinear_pool BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_nu_nonlinear_pool_del BEFORE DELETE ON fa_nu_nonlinear_pool BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: fa_depreciation_entry
+CREATE TABLE IF NOT EXISTS fa_depreciation_entry (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    asset_id TEXT NOT NULL COLLATE BINARY CHECK (length(asset_id) BETWEEN 30 AND 31),
+    revision_id TEXT NOT NULL COLLATE BINARY CHECK (length(revision_id) BETWEEN 30 AND 31),
+    recorded_at INTEGER,
+    period_end TEXT NOT NULL COLLATE BINARY CHECK (length(period_end) = 10 AND date(period_end, '+0 days') IS period_end),
+    bu_minor INTEGER NOT NULL,
+    nu_minor INTEGER NOT NULL,
+    closing_nbv_minor INTEGER NOT NULL,
+    closing_nu_minor INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, asset_id, revision_id) REFERENCES fa_asset_revision (org_id, asset_id, id),
+    CHECK (bu_minor >= 0 AND nu_minor >= 0 AND closing_nbv_minor >= 0 AND closing_nu_minor >= 0),
+    CHECK (strftime('%d', period_end, '+1 day') IS '01')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS fa_depreciation_asset_period_uq ON fa_depreciation_entry (org_id, asset_id, period_end);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_depreciation_entry_upd BEFORE UPDATE ON fa_depreciation_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_depreciation_entry_del BEFORE DELETE ON fa_depreciation_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

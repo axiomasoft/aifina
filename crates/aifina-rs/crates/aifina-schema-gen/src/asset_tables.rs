@@ -99,6 +99,7 @@ pub fn tables() -> Vec<TableSpec> {
         vec![
             req("asset_id", Id),
             req("revision_id", Id),
+            opt("recorded_at", Int),
             req("period_end", Date),
             amount("bu_minor"),
             amount("nu_minor"),

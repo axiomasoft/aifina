@@ -30,7 +30,8 @@ fn month_number(date: BusinessDate) -> i32 {
 }
 
 impl AssetRevision {
-    pub(crate) fn validate(&self) -> Result<(), AssetError> {
+    /// Validate a reconstructed or newly commissioned schedule before persistence.
+    pub fn validate(&self) -> Result<(), AssetError> {
         if !self.valid.is_valid() || self.estimate.months == 0 || self.tax.months == 0 {
             return Err(AssetError::Invalid("invalid interval or useful life"));
         }

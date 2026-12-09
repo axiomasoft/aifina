@@ -1,7 +1,7 @@
-use super::book::Line;
 use super::*;
+use super::{asset_quarter::Expense, book::Line};
 use crate::vat::codec::mk_money;
-use aifina_core::{BusinessDate, JournalEntryId, Money, PrefixedUlid, QtyMicro, QtyScaled11};
+use aifina_core::{BusinessDate, JournalEntryId, PrefixedUlid, QtyMicro, QtyScaled11};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -93,14 +93,6 @@ impl Quantities {
         }
         Ok(d)
     }
-}
-#[derive(Deserialize)]
-struct Expense {
-    category: String,
-    root_cost_lot_id: PrefixedUlid,
-    operation_date: BusinessDate,
-    expense_gr5: Money,
-    recognized: Money,
 }
 const SOURCE: &str = include_str!("sql/posted_lot_source.sql");
 const STATE: &str = include_str!("sql/lot_state.sql");
@@ -228,11 +220,16 @@ pub(super) async fn record(
     if cut != forward_cut || (!cut && previous_mode != vat_mode) {
         return Err(invalid("inconsistent lot VAT regime cut"));
     }
+    let linked = if a.expense_category == "FA_QUARTERLY_SHARE" {
+        !db.rows("SELECT c.id FROM cip_cost_item_08 c WHERE c.org_id=$1 AND (c.id=$2 OR EXISTS (SELECT 1 FROM ru_usn_lot_event e WHERE e.org_id=c.org_id AND e.source_line_id=c.id AND e.lot_lattice_id=$3)) LIMIT 1",vec![org.into(),req.source_line_id.as_str().into(),lot_id.as_str().into()]).await?.is_empty()
+    } else {
+        false
+    };
     let row = json!({"category":a.expense_category,"root_cost_lot_id":root,"event_date":date,"is_received_in_stock":received.is_some(),
         "qty_rec_micro":QtyMicro(totals.received),"sold_qty_cum_micro":QtyMicro(totals.sold),"written_off_qty_micro":QtyMicro(totals.shortage),
         "cost_net":money(totals.net)?,"input_vat":money(totals.vat)?,"paid_cum":money(totals.paid)?,"recognized_net":money(recognized_net)?,"recognized_vat":money(recognized_vat)?,
         "vat_kudir_mode":previous_mode,"cut_to_full_credit":cut,"recognized":money(recognized_net)?,"accepted_cost":money(gross)?,
-        "accepted_on":received,"paid_on":paid,"commissioned_on":received,"paid_cost":money(totals.paid.min(gross))?,"useful_life_months":a.useful_life_months,
+        "accepted_on":received,"paid_on":paid,"commissioned_on":received.filter(|_| !linked),"paid_cost":money(totals.paid.min(gross))?,"useful_life_months":a.useful_life_months,
         "pre_transition_asset":a.pre_transition_asset,"transition_on":a.transition_on,"disposed_on":a.disposed_on,"recapture_start_on":received});
     #[derive(Deserialize)]
     #[serde(untagged)]

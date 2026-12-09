@@ -335,22 +335,24 @@ where
         Ok(receipt) => receipt,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    let frozen_jcs = if matches!(
-        logical_cmd,
-        aifina_pack_ru_connector::ocr::INTAKE
-            | aifina_pack_ru_connector::archive::PACKAGE
-            | aifina_pack_ru_connector::archive::SEAL
-            | aifina_pack_ru_bank::treasury_requests::CREATE
-            | aifina_pack_ru_bank::treasury_requests::APPROVE
-            | aifina_pack_ru_bank::treasury_requests::CANCEL
-            | aifina_pack_ru_bank::treasury_requests::SETTLE
-            | aifina_pack_ru_bank::treasury_requests::BATCH
-            | aifina_pack_ru_bank::treasury_requests::MANAGE
-            | aifina_pack_ru_bank::forecast::GENERATE
-            | aifina_pack_ru_bank::acquiring::RECONCILE
-            | aifina_pack_ru_bank::statement::IMPORT
-            | aifina_pack_ru_bank::statement::CATEGORIZE
-    ) {
+    let frozen_jcs = if aifina_pack_ru_connector::assets_repo::command_ability(logical_cmd)
+        .is_some()
+        || matches!(
+            logical_cmd,
+            aifina_pack_ru_connector::ocr::INTAKE
+                | aifina_pack_ru_connector::archive::PACKAGE
+                | aifina_pack_ru_connector::archive::SEAL
+                | aifina_pack_ru_bank::treasury_requests::CREATE
+                | aifina_pack_ru_bank::treasury_requests::APPROVE
+                | aifina_pack_ru_bank::treasury_requests::CANCEL
+                | aifina_pack_ru_bank::treasury_requests::SETTLE
+                | aifina_pack_ru_bank::treasury_requests::BATCH
+                | aifina_pack_ru_bank::treasury_requests::MANAGE
+                | aifina_pack_ru_bank::forecast::GENERATE
+                | aifina_pack_ru_bank::acquiring::RECONCILE
+                | aifina_pack_ru_bank::statement::IMPORT
+                | aifina_pack_ru_bank::statement::CATEGORIZE
+        ) {
         match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,
             meta: orig_env.meta,

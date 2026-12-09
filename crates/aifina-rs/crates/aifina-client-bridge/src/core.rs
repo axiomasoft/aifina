@@ -28,6 +28,8 @@ mod ukep;
 #[path = "../tests/support/journal_host.rs"]
 mod journal_host;
 #[cfg(test)]
+mod asset_smoke;
+#[cfg(test)]
 mod payment_order_smoke;
 #[cfg(test)]
 mod statement_smoke;

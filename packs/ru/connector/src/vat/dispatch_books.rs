@@ -87,6 +87,18 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
     })?;
 
     let req_acc = cmd.title_transfer_date.max(cmd.physical_receipt_date);
+    let doc = existing
+        .as_ref()
+        .map(|(_, _, s)| &s.source_doc_id)
+        .or_else(|| cmd.new_invoice.as_ref().map(|i| &i.source_doc_id))
+        .ok_or_else(|| {
+            err(
+                422,
+                "aifina.validation.invalid_payload",
+                "missing invoice source",
+            )
+        })?;
+    let asset_class = repo.asset_purchase_class(doc).await?;
     let (inv, cap, src, origin) = if let Some((i, c, src)) = existing {
         let orig = add_years_inclusive(c.window_expires_on, -win_years)?;
         (i, c, src, orig)
@@ -129,7 +141,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
             net: src.net,
             vat: src.vat,
             gross: src.gross,
-            no_partial_split: ni.no_partial_split,
+            no_partial_split: ni.no_partial_split || asset_class.is_some(),
             created_at_ms: now_ms,
         };
         let cap = RuVatDeductionCap {
@@ -139,7 +151,7 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
             orig_vat: src.vat,
             cum_deducted: Money::zero(src.vat.currency),
             window_expires_on: add_years_inclusive(req_acc, win_years)?,
-            no_partial_split: ni.no_partial_split,
+            no_partial_split: ni.no_partial_split || asset_class.is_some(),
             updated_at_ms: now_ms,
         };
         repo.insert_invoice(&inv).await?;
@@ -157,13 +169,18 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
         orig_vat: cap.orig_vat,
         cum_deducted: cap.cum_deducted,
         claim: cmd.claim_vat,
-        no_partial_split: cap.no_partial_split || inv.no_partial_split,
+        no_partial_split: cap.no_partial_split || inv.no_partial_split || asset_class.is_some(),
     })?;
 
-    let is_asset = cap.no_partial_split
+    let is_asset = asset_class.is_some()
+        || cap.no_partial_split
         || inv.no_partial_split
         || cmd.origin_kind == DeductionOriginKind::FixedOrIntangibleAsset;
-    let cr_acc = if is_asset && cmd.is_nma {
+    let cr_acc = if is_asset
+        && asset_class
+            .as_deref()
+            .map_or(cmd.is_nma, |class| class == "INTANGIBLE")
+    {
         nma_acc
     } else if is_asset {
         os_acc
