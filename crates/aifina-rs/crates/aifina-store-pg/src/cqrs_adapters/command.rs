@@ -32,10 +32,10 @@ impl CommandBus for PgCommandBus {
                 jiff::Timestamp::now().as_second(),
             )?;
             aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
-            if let Some(ability) = crate::adapters::tax::command_ability(&cmd.command_key)
+            let tax_ability = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
-                .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key))
-            {
+                .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key));
+            if let Some(ability) = tax_ability {
                 aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
             }
             if matches!(
@@ -181,15 +181,14 @@ impl CommandBus for PgCommandBus {
                     current_pg_sandbox_mode(),
                 )
                 .into_owned(),
-                payload_jcs: safe_event_jcs.clone(),
+                payload_jcs: safe_event_jcs,
                 occurred_at_utc_ms: now_ms,
             };
-            let command_key = cmd.command_key.clone();
-            let idemp_key = cmd.idempotency_key.clone();
-            let result_jcs_to_store = safe_event_jcs;
-            let is_metadata =
-                crate::adapters::metadata::command_ability(&command_key, current_pg_sandbox_mode())
-                    .is_some();
+            let is_metadata = crate::adapters::metadata::command_ability(
+                &cmd.command_key,
+                current_pg_sandbox_mode(),
+            )
+            .is_some();
 
             let studio_head = Arc::new(std::sync::Mutex::new(None));
             let write = Arc::new(TxCommand {
@@ -198,8 +197,8 @@ impl CommandBus for PgCommandBus {
                 migration_keyring: self.migration_keyring.clone(),
                 bfo,
                 ctx: ctx.clone(),
-                key: command_key.clone(),
-                idempotency: idemp_key.clone(),
+                key: cmd.command_key.clone(),
+                idempotency: cmd.idempotency_key.clone(),
                 payload: dispatch_payload,
                 now_ms,
                 license: self.entitlement_store.clone(),
@@ -218,7 +217,7 @@ impl CommandBus for PgCommandBus {
                     cached_response_jcs,
                     held_shared_pod_permit,
                     tx_hook,
-                )) = bridge.match_claim(&org_id, &idemp_key)
+                )) = bridge.match_claim(&org_id, &cmd.idempotency_key)
             {
                 let envelope = cached_response_jcs.clone();
                 let tx2_res = self
@@ -227,7 +226,7 @@ impl CommandBus for PgCommandBus {
                         ctx,
                         &self.admission,
                         held_shared_pod_permit,
-                        &idemp_key,
+                        &cmd.idempotency_key,
                         &lease_token,
                         status_code,
                         &cached_response_jcs,
@@ -267,19 +266,15 @@ impl CommandBus for PgCommandBus {
                 }
                 bridge.record_committed(cached_response_jcs.clone(), post_lsn.clone());
                 crate::adapters::tax::check_response(&cmd.command_key, &cached_response_jcs)?;
-                let receipt_id =
-                    CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
-                let mut data: Value = serde_json::from_str(&cached_response_jcs)
-                    .unwrap_or_else(|_| cmd.payload.clone());
-                if !is_metadata && let Value::Object(ref mut map) = data {
-                    map.insert("walLsn".to_owned(), Value::String(post_lsn));
-                }
-                return Ok(CommandReceipt {
-                    cmd_receipt_id: receipt_id,
-                    status_code: u16::try_from(status_code).unwrap_or(201),
-                    data,
-                    idempotency_replayed: false,
-                });
+                return Ok(receipt(
+                    &receipt_id_str,
+                    event_id,
+                    status_code,
+                    &cached_response_jcs,
+                    cmd.payload,
+                    (!is_metadata).then_some(post_lsn),
+                    false,
+                ));
             }
 
             let direct_res = self
@@ -292,25 +287,21 @@ impl CommandBus for PgCommandBus {
                     ctx.read_sensitive,
                     move |tx| {
                         let ev = event.clone();
-                        let oid = org_id.clone();
-                        let ck = command_key.clone();
-                        let ik = idemp_key.clone();
                         let sha = payload_sha256.clone();
-                        let rjcs = result_jcs_to_store.clone();
                         let extra = extra_hook.clone();
                         let write = Arc::clone(&write);
                         Box::pin(async move {
-                            if crate::adapters::tax::command_ability(&ck).is_some()
-                                || crate::adapters::ru_vat::command_ability(&ck).is_some()
-                                || crate::adapters::ru_regimes::command_ability(&ck).is_some()
-                            {
+                            let oid = write.ctx.org_id.as_str();
+                            let ck = write.key.as_str();
+                            let ik = write.idempotency.as_str();
+                            if tax_ability.is_some() {
                                 crate::adapters::tax::verify_org(tx.conn(), &write.ctx).await?;
                             }
                             let claim = claim_idempotency_lease_pg19(
                                 tx.conn(),
-                                &oid,
-                                &ck,
-                                &ik,
+                                oid,
+                                ck,
+                                ik,
                                 &sha,
                                 now_secs,
                                 30,
@@ -340,22 +331,18 @@ impl CommandBus for PgCommandBus {
                                     let stored_result_jcs = match write.execute(tx).await? {
                                         MutationReceipt::Domain(result)
                                         | MutationReceipt::Chart(result) => result,
-                                        MutationReceipt::Metadata => rjcs,
+                                        MutationReceipt::Metadata => ev.payload_jcs.clone(),
                                     };
                                     if let Some(eh) = extra {
                                         eh(tx).await?;
                                     }
                                     enqueue_outbox_event_on_conn(tx.conn(), &ev).await?;
                                     let (status, stored_result_jcs) =
-                                        crate::adapters::tax::response(
-                                            &ck,
-                                            201,
-                                            stored_result_jcs,
-                                        )?;
+                                        crate::adapters::tax::response(ck, 201, stored_result_jcs)?;
                                     let completed_id = complete_cmd_receipt_cas_pg19(
                                         tx.conn(),
-                                        &oid,
-                                        &ik,
+                                        oid,
+                                        ik,
                                         &lease_token,
                                         status,
                                         &stored_result_jcs,
@@ -367,7 +354,7 @@ impl CommandBus for PgCommandBus {
                                             id: completed_id.clone(),
                                             op_kind: "UPSERT".to_owned(),
                                             row_version: 1,
-                                            payload_jcs: ev.payload_jcs.clone(),
+                                            payload_jcs: ev.payload_jcs,
                                         },
                                         ev.occurred_at_utc_ms,
                                     );
@@ -391,23 +378,36 @@ impl CommandBus for PgCommandBus {
                     .persist_cmd_receipt_wal_lsn_best_effort(ctx, &cmd.idempotency_key, &post_lsn)
                     .await;
             }
-            let receipt_id =
-                CommandReceiptId::parse(&receipt_id_str).unwrap_or_else(|_| event_id.clone());
-            let mut data: Value =
-                serde_json::from_str(&stored_jcs).unwrap_or_else(|_| cmd.payload.clone());
-            if !replayed
-                && !is_metadata
-                && let Value::Object(ref mut map) = data
-            {
-                map.insert("walLsn".to_owned(), Value::String(post_lsn));
-            }
-
-            Ok(CommandReceipt {
-                cmd_receipt_id: receipt_id,
-                status_code: u16::try_from(status_code).unwrap_or(201),
-                data,
-                idempotency_replayed: replayed,
-            })
+            Ok(receipt(
+                &receipt_id_str,
+                event_id,
+                status_code,
+                &stored_jcs,
+                cmd.payload,
+                (!replayed && !is_metadata).then_some(post_lsn),
+                replayed,
+            ))
         }))
+    }
+}
+
+fn receipt(
+    id: &str,
+    fallback_id: CommandReceiptId,
+    status: i32,
+    stored: &str,
+    fallback_data: Value,
+    wal_lsn: Option<String>,
+    replayed: bool,
+) -> CommandReceipt {
+    let mut data = serde_json::from_str(stored).unwrap_or(fallback_data);
+    if let (Value::Object(map), Some(lsn)) = (&mut data, wal_lsn) {
+        map.insert("walLsn".into(), Value::String(lsn));
+    }
+    CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::parse(id).unwrap_or(fallback_id),
+        status_code: u16::try_from(status).unwrap_or(201),
+        data,
+        idempotency_replayed: replayed,
     }
 }

@@ -15,16 +15,8 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(backend)?;
     }
     let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
-    let mut sql = aifina_schema_gen::tax_tables::upgrade_sql(false, legacy)
+    let mut sql = aifina_schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
-    sql.push_str(
-        &aifina_schema_gen::regcloud_tables::upgrade_sql(false)
-            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
-    );
-    sql.push_str(
-        &aifina_schema_gen::ru_usn_tables::upgrade_sql(false)
-            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
-    );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
@@ -191,84 +183,76 @@ pub fn query(
     filters: &Value,
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
-    aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
+    query_in_tx(
+        &mut transaction::Transaction(conn),
+        ctx,
+        key,
+        filters,
+        now,
+        true,
+    )
+    .now_or_never()
+    .ok_or_else(|| failure("SQLite query yielded"))?
+}
+
+/// Authorize and execute a read on the local SQLite or routed PostgreSQL transaction.
+pub async fn query_in_tx(
+    tx: &mut impl aifina_pack_ru_bank::statement::StatementStore,
+    ctx: &TenantCtx,
+    key: &str,
+    filters: &Value,
+    now: i64,
+    local: bool,
+) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    authorize(ctx, query_ability(key), local)?;
     if key == bfo::VIEW {
-        return bfo::query(
-            &mut transaction::Transaction(conn),
-            ctx,
-            &canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?,
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite annual statement read yielded"))?;
+        return bfo::query(tx, ctx, &canonicalize_jcs_string(filters).map_err(failure)?).await;
     }
     if assets_repo::query_ability(key).is_some() {
-        let raw = aifina_core::canonicalize_jcs_string(filters)
-            .map_err(aifina_tax::adapters::storage::failure)?;
-        return assets_repo::query(&mut transaction::Transaction(conn), ctx, key, &raw)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite asset read yielded"))?;
+        let raw = aifina_core::canonicalize_jcs_string(filters).map_err(failure)?;
+        return assets_repo::query(tx, ctx, key, &raw).await;
     }
     if key == archive::MANIFEST {
-        return archive::query(
-            &mut transaction::Transaction(conn),
-            ctx,
-            filters["id"].as_str(),
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite archive read yielded"))?;
+        return archive::query(tx, ctx, filters["id"].as_str()).await;
     }
     if key == ocr::GET {
-        return ocr::storage::get(
-            &mut transaction::Transaction(conn),
-            ctx,
-            filters["id"].as_str(),
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite OCR read yielded"))?;
+        return ocr::storage::get(tx, ctx, filters["id"].as_str()).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
         return aifina_pack_ru_connector::primary_print::query(
-            &mut transaction::Transaction(conn),
+            tx,
             ctx,
             key,
             filters["id"].as_str(),
             now,
         )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite query yielded"))?;
+        .await;
     }
     if ukep::query_ability(key).is_some() {
-        return ukep::query(&mut transaction::Transaction(conn), ctx, key, filters, now)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite signing read yielded"))?;
+        return ukep::query(tx, ctx, key, filters, now).await;
     }
     if edo::query_ability(key).is_some() {
-        return edo::envelopes(&mut transaction::Transaction(conn), ctx)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite EDO query yielded"))?;
-    }
-    if bank::query_ability(key).is_some() {
-        let filters =
-            canonicalize_jcs_string(filters).map_err(aifina_tax::adapters::storage::failure)?;
-        let raw = bank::query(&mut transaction::Transaction(conn), ctx, key, &filters)
-            .now_or_never()
-            .ok_or_else(|| failure("asynchronous SQLite read"))??;
-        return Ok(aifina_ports::QueryPage {
-            data: serde_json::from_str(&raw).map_err(aifina_tax::adapters::storage::failure)?,
-            next_cursor: None,
-        });
+        return edo::envelopes(tx, ctx).await;
     }
     let raw = canonicalize_jcs_string(filters).map_err(failure)?;
-    let result = aifina_pack_ru_connector::tks::submission_orchestrator::query(
-        &mut transaction::Transaction(conn),
-        ctx,
-        key,
-        &raw,
-        now,
-        "hex(f.payload)",
-    )
-    .now_or_never()
-    .ok_or_else(|| failure("unexpected asynchronous read"))??;
+    let payload_hex = if local {
+        "hex(f.payload)"
+    } else {
+        "encode(f.payload,'hex')"
+    };
+    let result = if bank::query_ability(key).is_some() {
+        bank::query(tx, ctx, key, &raw).await?
+    } else {
+        aifina_pack_ru_connector::tks::submission_orchestrator::query(
+            tx,
+            ctx,
+            key,
+            &raw,
+            now,
+            payload_hex,
+        )
+        .await?
+    };
     Ok(aifina_ports::QueryPage {
         data: serde_json::from_str(&result).map_err(failure)?,
         next_cursor: None,

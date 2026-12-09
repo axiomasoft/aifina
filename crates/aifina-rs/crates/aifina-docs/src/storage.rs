@@ -179,8 +179,9 @@ pub(crate) async fn save(
             SELECT org,doc,id,n,{quantities},num,den,mode,net,vat,gross FROM batch");
         db.execute(&sql, args).await?;
     }
-    let traces = d.lines.iter().flat_map(|l| {
-        l.traces.iter().enumerate().map(move |(n, t)| {
+    let traces = d.lines.iter().flat_map(|l: &DocPrimaryLine| {
+        (0..l.traces.len()).map(move |n| {
+            let t = &l.traces[n];
             Ok([
                 org.into(),
                 l.id.as_str().into(),

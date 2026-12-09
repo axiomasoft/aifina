@@ -45,28 +45,15 @@ pub(crate) async fn read_sqlite_org_summary(
 ) -> Result<SqliteOrgReadSummary, PgStoreError> {
     tokio::task::spawn_blocking(move || {
         let conn = open_sqlite_migrator_ro(&db_path, dek.as_ref())?;
-        let fence_opt: Option<String> = conn
+        let (fence_opt, outbox_count, doc_count): (Option<String>, i64, i64) = conn
             .query_row(
-                "SELECT write_fence_state FROM core_organization WHERE id = ?1",
-                params![&org_id],
-                |r| r.get(0),
+                "SELECT (SELECT write_fence_state FROM core_organization WHERE id = ?1),
+                        (SELECT count(*) FROM sys_outbox WHERE org_id = ?1),
+                        (SELECT count(*) FROM doc_document WHERE org_id = ?1)",
+                [&org_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .optional()
-            .map_err(|e| PgStoreError::Backend(format!("sqlite read core_organization: {e}")))?;
-        let outbox_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sys_outbox WHERE org_id = ?1",
-                params![&org_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| PgStoreError::Backend(format!("sqlite read sys_outbox: {e}")))?;
-        let doc_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM doc_document WHERE org_id = ?1",
-                params![&org_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| PgStoreError::Backend(format!("sqlite read doc_document: {e}")))?;
+            .map_err(|e| PgStoreError::Backend(format!("sqlite read organization summary: {e}")))?;
         Ok(SqliteOrgReadSummary {
             org_found: fence_opt.is_some(),
             outbox_count,

@@ -16,45 +16,6 @@ pub fn upsert_sqlite_row(
     row: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
-    let mut col_names: Vec<&str> = meta.columns.iter().map(|c| c.name.as_str()).collect();
-    let mut placeholders: Vec<String> = (1..=meta.columns.len()).map(|i| format!("?{i}")).collect();
-    if meta.name == "core_organization" {
-        col_names.push("placement_epoch");
-        col_names.push("write_fence_state");
-        placeholders.push("1".to_owned());
-        placeholders.push("'DRAINING_FREEZE'".to_owned());
-    }
-    let conflict_csv = meta.conflict_cols.join(", ");
-
-    let on_conflict_clause = if meta.append_only_do_nothing {
-        format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
-    } else {
-        let updates: Vec<String> = meta
-            .columns
-            .iter()
-            .filter(|c| {
-                !meta.conflict_cols.contains(&c.name) && c.name != "org_id" && c.name != "id"
-            })
-            .map(|c| format!("{n} = excluded.{n}", n = c.name))
-            .collect();
-        if updates.is_empty() {
-            format!("ON CONFLICT ({conflict_csv}) DO NOTHING")
-        } else {
-            format!(
-                "ON CONFLICT ({conflict_csv}) DO UPDATE SET {}",
-                updates.join(", ")
-            )
-        }
-    };
-
-    let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({}) {}",
-        meta.name,
-        col_names.join(", "),
-        placeholders.join(", "),
-        on_conflict_clause
-    );
-
     let mut params_vec: Vec<SqlValue> = Vec::with_capacity(meta.columns.len());
     for col in &meta.columns {
         let v = match col.ty {
@@ -106,7 +67,7 @@ pub fn upsert_sqlite_row(
         params_vec.push(v);
     }
 
-    conn.execute(&sql, rusqlite::params_from_iter(params_vec))
+    conn.execute(meta.sqlite_upsert(), rusqlite::params_from_iter(params_vec))
         .map_err(|e| PgStoreError::Backend(format!("SQLite upsert `{table_name}` failed: {e}")))?;
     Ok(())
 }
