@@ -383,9 +383,12 @@ impl CommandBus for SqliteLocalCommandBus {
                     .map_err(write_problem)?;
                 for row in rows {
                     let (k, v) = row.map_err(write_problem)?;
-                    docs.insert(k, u64::try_from(v).unwrap_or(0));
+                    docs.insert(k, corrupt_counter(v, "sys_doc_sequence.last_number")?);
                 }
-                (u64::try_from(eff).unwrap_or(0), docs)
+                (
+                    corrupt_counter(eff, "_aifina_authority_state.effect_seq")?,
+                    docs,
+                )
             };
 
             // 6. B2 WRITE-AHEAD AUTHORITY HIGH-WATER MARK:
@@ -446,5 +449,29 @@ impl CommandBus for SqliteLocalCommandBus {
                 idempotency_replayed: false,
             })
         }))
+    }
+}
+
+/// Converts a persisted authority counter. A negative value means the database is corrupt, and
+/// sealing it as `0` would move the authority high-water mark backwards.
+fn corrupt_counter(value: i64, column: &str) -> Result<u64, ProblemDetails> {
+    u64::try_from(value).map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.storage.authority_seal_invalid",
+            format!("negative authority counter {value} in {column}"),
+        )
+        .with_status(423)
+    })
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::corrupt_counter;
+
+    #[test]
+    fn negative_counters_are_rejected_not_reset_to_zero() {
+        assert_eq!(corrupt_counter(7, "effect_seq").ok(), Some(7));
+        let err = corrupt_counter(-1, "effect_seq").err();
+        assert_eq!(err.as_ref().map(|e| e.status), Some(423));
     }
 }
