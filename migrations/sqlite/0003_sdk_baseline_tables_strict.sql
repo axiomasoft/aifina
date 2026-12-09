@@ -4841,6 +4841,8 @@ CREATE TABLE IF NOT EXISTS agt_run (
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     session_id TEXT NOT NULL COLLATE BINARY CHECK (length(session_id) BETWEEN 30 AND 31),
     started_at_ms INTEGER NOT NULL,
+    reserved_microcredits INTEGER NOT NULL DEFAULT 0 CHECK (reserved_microcredits >= 0),
+    captured_microcredits INTEGER NOT NULL DEFAULT 0 CHECK (captured_microcredits >= 0),
     disclosed_tools_count INTEGER NOT NULL CHECK (disclosed_tools_count BETWEEN 0 AND 20),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
@@ -4887,6 +4889,42 @@ CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_agt_events_del BEFORE DELETE ON agt
 CREATE TRIGGER IF NOT EXISTS agt_events_no_replace BEFORE INSERT ON agt_events
 WHEN EXISTS (SELECT 1 FROM agt_events WHERE org_id = NEW.org_id AND id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cllm_metering_records
+CREATE TABLE IF NOT EXISTS cllm_metering_records (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    run_id TEXT NOT NULL COLLATE BINARY CHECK (length(run_id) BETWEEN 30 AND 31),
+    plan_id TEXT NOT NULL COLLATE BINARY CHECK (length(plan_id) BETWEEN 30 AND 31),
+    step INTEGER NOT NULL CHECK (step >= 0),
+    operation_key TEXT NOT NULL COLLATE BINARY,
+    request_fingerprint TEXT NOT NULL COLLATE BINARY CHECK (length(request_fingerprint) = 64),
+    expires_at_ms INTEGER NOT NULL,
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('intent','reserved','sending','observed','settled','released')),
+    decision TEXT NOT NULL COLLATE BINARY CHECK (decision IN ('cloud','local','deterministic')),
+    provider_id TEXT COLLATE BINARY,
+    provider_terms TEXT COLLATE BINARY,
+    tx1_id TEXT COLLATE BINARY CHECK ((tx1_id IS NULL OR (length(tx1_id) BETWEEN 30 AND 31))),
+    billing_month TEXT COLLATE BINARY,
+    usage_jcs TEXT CHECK ((usage_jcs IS NULL OR (json_valid(usage_jcs) = 1))),
+    receipt_id TEXT COLLATE BINARY CHECK ((receipt_id IS NULL OR (length(receipt_id) BETWEEN 30 AND 31))),
+    reserved_microcredits INTEGER NOT NULL CHECK (reserved_microcredits >= 0),
+    captured_microcredits INTEGER NOT NULL DEFAULT 0 CHECK (captured_microcredits BETWEEN 0 AND reserved_microcredits),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS cllm_metering_key_uq ON cllm_metering_records (org_id, operation_key);
+
+-- Table: agt_taint_envelope
+CREATE TABLE IF NOT EXISTS agt_taint_envelope (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    session_id TEXT NOT NULL COLLATE BINARY CHECK (length(session_id) BETWEEN 30 AND 31),
+    pii_surrogate_vault_cipher BLOB NOT NULL CHECK (length(pii_surrogate_vault_cipher) >= 40),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS agt_surrogate_session_uq ON agt_taint_envelope (org_id, session_id);
 
 -- Table: agt_scenario_runs
 CREATE TABLE IF NOT EXISTS agt_scenario_runs (

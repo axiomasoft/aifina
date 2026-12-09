@@ -73,6 +73,10 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     sqlx::raw_sql("ALTER TABLE IF EXISTS agt_session ADD COLUMN IF NOT EXISTS is_tainted BOOLEAN NOT NULL DEFAULT FALSE;").execute(&mut *tx).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
+    sqlx::raw_sql("ALTER TABLE IF EXISTS public.agt_run
+        ADD COLUMN IF NOT EXISTS reserved_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(reserved_microcredits>=0),
+        ADD COLUMN IF NOT EXISTS captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(captured_microcredits>=0)")
+        .execute(&mut *tx).await.map_err(|e| PgStoreError::Backend(e.to_string()))?;
     for table in aifina_schema_gen::migration_tables::tables()
         .into_iter()
         .chain(aifina_schema_gen::agent_tables::tables())

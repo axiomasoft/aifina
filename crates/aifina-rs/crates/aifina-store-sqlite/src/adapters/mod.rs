@@ -1,5 +1,7 @@
 //! Data Plane metadata, CoA/dimensions, and temporal repositories.
 pub mod agent_events;
+pub mod assistant_local;
+pub mod assistant_metering;
 pub mod coa;
 pub mod hitl;
 pub mod journal;

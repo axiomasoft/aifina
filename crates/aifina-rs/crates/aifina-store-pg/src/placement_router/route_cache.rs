@@ -67,6 +67,12 @@ impl PlacementRouter {
             .unwrap_or_default()
     }
 
+    pub(crate) fn cached_org_ids(&self) -> Vec<String> {
+        self.l1_routes
+            .read()
+            .map(|routes| routes.keys().cloned().collect())
+            .unwrap_or_default()
+    }
     /// Seeds or updates an L1 route hint directly (e.g., to test stale-epoch fencing recovery).
     pub fn seed_l1_route(&self, route: PodRoute) {
         if let Ok(mut guard) = self.l1_routes.write() {

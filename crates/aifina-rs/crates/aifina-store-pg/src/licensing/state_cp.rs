@@ -359,20 +359,7 @@ pub(crate) async fn verify_envelope_account_placement(
             .await
             .map_err(|e| e.to_problem_details())?
     } else {
-        let prologue =
-            TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
-                .map_err(|e| e.to_problem_details())?;
-        let mut rtx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(prologue))
-            .await
-            .map_err(|e| e.to_problem_details())?;
-        let res: Option<(String,)> =
-            sqlx::query_as("SELECT tenant_account_id FROM public.core_organization WHERE id = $1")
-                .bind(ctx.org_id.as_str())
-                .fetch_optional(rtx.conn())
-                .await
-                .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
-        let _ = rtx.rollback().await;
-        res.map(|(a,)| a)
+        pod_account(ctx, route).await?
     };
     let Some(verified_account) = placed_account else {
         return Err(ProblemDetails::from_code(
@@ -395,6 +382,25 @@ pub(crate) async fn verify_envelope_account_placement(
         .with_status(403));
     }
     Ok(())
+}
+
+pub(crate) async fn pod_account(
+    ctx: &TenantCtx,
+    route: &PodRoute,
+) -> Result<Option<String>, ProblemDetails> {
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
+        .map_err(|e| e.to_problem_details())?;
+    let mut rtx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(prologue))
+        .await
+        .map_err(|e| e.to_problem_details())?;
+    let res: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT tenant_account_id FROM public.core_organization WHERE id = $1")
+            .bind(ctx.org_id.as_str())
+            .fetch_optional(rtx.conn())
+            .await
+            .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
+    let _ = rtx.rollback().await;
+    Ok(res.and_then(|(a,)| a))
 }
 
 /// Persists `ENVELOPE_CONFLICT_QUARANTINE` onto the target pod (and all registered pods) before returning 409.

@@ -23,6 +23,8 @@ pub fn tables() -> Vec<TableSpec> {
         tbl("agt_run", vec![
             req("session_id", PrefixedUlid),
             req("started_at_ms", UnixEpochMsI64),
+            req("reserved_microcredits", MoneyMinorI64).with_default("0", "0").with_check("reserved_microcredits >= 0"),
+            req("captured_microcredits", MoneyMinorI64).with_default("0", "0").with_check("captured_microcredits >= 0"),
             req("disclosed_tools_count", MoneyMinorI64)
                 .with_check("disclosed_tools_count BETWEEN 0 AND 20"),
         ], mutable, vec![]),
@@ -54,6 +56,7 @@ pub fn tables() -> Vec<TableSpec> {
                 .with_check("octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152"),
         ], AppendOnlyWorm, vec![]),
     ];
+    specs.extend(crate::assistant_metering_tables::tables());
     specs.extend(crate::scenario_tables::tables());
     specs
 }
@@ -62,6 +65,12 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
     match table {
         "agt_session" => ",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id)",
         "agt_run" => ",\n    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)",
+        "cllm_metering_records" => {
+            ",\n    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)"
+        }
+        "agt_taint_envelope" => {
+            ",\n    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)"
+        }
         "agt_confirmation_tokens" => {
             ",\n    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)"
         }
@@ -102,7 +111,7 @@ BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;\n",
 }
 
 #[test]
-fn agent_tables_dual_db_ddl_smoke() {
+fn assistant_metering_and_agent_tables_dual_db_ddl_smoke() {
     use crate::{DualDbDdlCompiler, baseline_table_specs};
     let manifest = baseline_table_specs();
     for compile in [
@@ -114,6 +123,16 @@ fn agent_tables_dual_db_ddl_smoke() {
             let ddl = compile(&t).expect("agent table compiles");
 
             match t.name {
+                "cllm_metering_records" => {
+                    assert!(ddl.contains("FOREIGN KEY (org_id, run_id) REFERENCES agt_run"));
+                    assert!(
+                        ddl.contains("captured_microcredits BETWEEN 0 AND reserved_microcredits")
+                    );
+                    assert!(ddl.contains("(org_id, operation_key)"));
+                }
+                "agt_taint_envelope" => {
+                    assert!(ddl.contains("FOREIGN KEY (org_id, session_id) REFERENCES agt_session"))
+                }
                 "agt_session" => {
                     assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"))
                 }

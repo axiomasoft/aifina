@@ -5,7 +5,6 @@ use super::{
 };
 use crate::api::ProblemDetailsDto;
 use aifina_core::{OrgId, PrefixedUlid};
-use aifina_ports::CommandBus;
 use aifina_store_sqlite::local_authority_anchor::{
     AuthorityAnchorError, AuthoritySealPayload, LocalAuthorityAnchor,
 };
@@ -357,7 +356,7 @@ impl LocalCoreEngine {
         let cas = Arc::new(LocalVaultCasAdapter::new(cas_root, dmk).map_err(problem_from_core)?);
         let authority = Arc::new(RwLock::new(anchor));
         crate::adapters::start_rollups(&host, &org_id, &authority);
-        let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
+        let command_bus = Arc::new(SqliteLocalCommandBus::new(
             super::intake::open_keyring(&seal_dir, &base_dir)?,
             cas.clone(),
             Arc::clone(&host),
@@ -374,6 +373,7 @@ impl LocalCoreEngine {
                 dek,
                 host,
                 authority,
+                session_keys: command_bus.migration_keyring.clone(),
                 command_bus,
                 cas,
             },

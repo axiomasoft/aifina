@@ -22,6 +22,8 @@ pub(crate) use detached_signature::parse_sha1_thumbprint;
 
 pub mod libcades_ffi;
 pub mod mchd_003;
+#[cfg(target_os = "linux")]
+pub mod mlock_rag_dek;
 pub mod pkcs11_bridge;
 
 use aifina_core::{BusinessDate, ProblemDetails};
