@@ -32,7 +32,12 @@ impl RustFileContext {
         // powers, which have no exact integer form. The file must keep floats out of its
         // public contract; that rework is tracked in QUALITY-PROPOSALS.md.
         let is_colour_math = lower.ends_with("aifina-partners/src/oklch_brand_compiler.rs");
-        let is_test_file = !is_canary && (lower.contains("/tests/") || lower.ends_with("_test.rs"));
+        // aifina-testkit is the shared fixture crate: its setup SQL and refused-statement probes
+        // are test code that other crates import instead of compiling it through `#[path]`.
+        let is_test_file = !is_canary
+            && (lower.contains("/tests/")
+                || lower.ends_with("_test.rs")
+                || lower.contains("aifina-testkit/src/"));
         let is_domain_core = CORE_DOMAIN_CRATES.iter().any(|c| lower.contains(c))
             || lower.starts_with("packs/")
             || lower.starts_with("configs/");
