@@ -2,10 +2,50 @@
 
 use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::settlement::{SettlementAccountMap, SettlementBatch, SettlementLeg};
+use aifina_ledger::domain::settlement::{
+    SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
+};
 use sqlx::{PgConnection, Row};
+use std::collections::BTreeMap;
 
+use super::codec::leg_from_row;
 use super::db_err;
+
+/// Attaches legs to `batches` with one round trip instead of one query per batch.
+pub(super) async fn attach_legs(
+    conn: &mut PgConnection,
+    org: &str,
+    batches: Vec<(SettlementBatch, bool)>,
+) -> Result<Vec<SettlementBatchWithLegs>, ProblemDetails> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = batches.iter().map(|(b, _)| b.id.as_str()).collect();
+    let rows = sqlx::query(include_str!(
+        "../../../sql/settlement/queries/select_legs_for_batches.sql"
+    ))
+    .bind(org)
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let mut by_batch: BTreeMap<String, Vec<SettlementLeg>> = BTreeMap::new();
+    for row in &rows {
+        let leg = leg_from_row(row)?;
+        by_batch
+            .entry(leg.batch_id.as_str().to_owned())
+            .or_default()
+            .push(leg);
+    }
+    Ok(batches
+        .into_iter()
+        .map(|(batch, is_unallocated)| SettlementBatchWithLegs {
+            legs: by_batch.remove(batch.id.as_str()).unwrap_or_default(),
+            batch,
+            is_unallocated,
+        })
+        .collect())
+}
 
 pub(super) async fn verify_scope_ownership(
     conn: &mut PgConnection,

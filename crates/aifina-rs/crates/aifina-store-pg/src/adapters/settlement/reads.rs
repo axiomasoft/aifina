@@ -7,12 +7,12 @@ use aifina_ledger::adapters::settlement_queries::{
     SettlementAccountTurnoverRow, SettlementAllocationViewRow, SettlementQuery,
 };
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::settlement::SettlementBatchWithLegs;
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
 
-use super::codec::{batch_from_row, leg_from_row, open_item_from_row};
+use super::codec::{batch_from_row, open_item_from_row};
 use super::db_err;
+use super::repo_helpers::attach_legs;
 
 pub(crate) async fn query(
     conn: &mut PgConnection,
@@ -51,27 +51,11 @@ pub(crate) async fn query(
             .fetch_all(&mut *conn)
             .await
             .map_err(db_err)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let (batch, is_unallocated) = batch_from_row(row)?;
-                let leg_rows = sqlx::query(include_str!(
-                    "../../../sql/settlement/queries/select_batch_legs.sql"
-                ))
-                .bind(org)
-                .bind(batch.id.as_str())
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(db_err)?;
-                let legs = leg_rows
-                    .iter()
-                    .map(leg_from_row)
-                    .collect::<Result<_, _>>()?;
-                out.push(SettlementBatchWithLegs {
-                    batch,
-                    legs,
-                    is_unallocated,
-                });
-            }
+            let batches = rows
+                .iter()
+                .map(batch_from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            let out = attach_legs(&mut *conn, org, batches).await?;
             serde_json::to_value(&out).map_err(db_err)
         }
         SettlementQuery::Allocations(f) => {

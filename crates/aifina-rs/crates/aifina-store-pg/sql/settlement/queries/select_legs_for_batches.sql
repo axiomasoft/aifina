@@ -6,5 +6,5 @@ FROM public.fin_settlement_leg l
 JOIN public.fin_open_item oi ON oi.org_id = l.org_id AND oi.id = l.open_item_id
 JOIN public.fin_settlement_batch b ON b.org_id = l.org_id AND b.id = l.batch_id
 JOIN public.fin_journal_entry e ON e.org_id = b.org_id AND e.id = b.clearing_entry_id
-WHERE l.org_id = $1 AND l.batch_id = $2
-ORDER BY l.leg_no ASC;
+WHERE l.org_id = $1 AND l.batch_id = ANY($2::TEXT[])
+ORDER BY l.batch_id COLLATE "C" ASC, l.leg_no ASC;
