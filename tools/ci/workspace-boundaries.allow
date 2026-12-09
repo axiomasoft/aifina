@@ -21,9 +21,6 @@ R1 aifina-testkit -> aifina-pack-ru-connector
 # R1: the PG adapter reuses SQLite adapter code; the shared part belongs below both.
 R1 aifina-store-pg -> aifina-store-sqlite
 
-# R2: the WASM host knows the tax engine.
-R2 aifina-wasm-host -> aifina-tax
-
 # R8: the AE guest compiles RU guest modules; shared no_std helpers belong in one crate.
 R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/json.rs"]
 R8 packs/ae/wasm/src/lib.rs #[path = "../../../ru/wasm/src/math.rs"]
