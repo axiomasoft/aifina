@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub(super) struct EmbeddedLoopbackMcpHost {
     authz: AuthzRuntime,
     query: AuthzSemanticQuery,
+    assistant: Option<aifina_api::copilots::assistant_provider::AssistantHost>,
     agent: Option<ActorId>,
     session: SessionId,
 }
@@ -48,6 +49,7 @@ impl EmbeddedLoopbackMcpHost {
         Ok(Self {
             authz,
             query,
+            assistant: aifina_api::copilots::assistant_provider::AssistantHost::configured()?,
             agent,
             session,
         })
@@ -81,6 +83,8 @@ impl EmbeddedLoopbackMcpHost {
     fn services<'a>(&'a self, engine: &'a LocalCoreEngine) -> McpServices<'a> {
         McpServices {
             authz: &self.authz,
+            assistant: self.assistant.as_ref(),
+            session_keys: engine.session_keys.clone(),
             semantic_query: &self.query,
             command_bus: engine.command_bus.as_ref(),
             custody: engine.cas.as_ref(),
@@ -128,6 +132,9 @@ impl EmbeddedLoopbackMcpHost {
             }
         }
         let now = jiff::Timestamp::now().as_second();
+        if self.assistant.is_some() {
+            aifina_api::copilots::assistant_provider::recover(&self.services(engine), &ctx).await?;
+        }
         let reply = self
             .services(engine)
             .loopback(&ctx, encoded.as_deref().unwrap_or(raw), now)
@@ -147,12 +154,32 @@ mod tests {
     use aifina_ports::{CustodyBlobRef, FileCustodyPort};
     use serde_json::{Value, json};
     #[tokio::test]
-    async fn mcp_native_report_receipt_and_custody() -> Result<(), Box<dyn std::error::Error>> {
+    async fn assistant_metering_native_report_receipt_and_custody()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (_dir, _db, _seal, org, init) = initialize().await?;
         let engine = &init.core.engine;
         let tx = engine.host.begin_immediate_write().await?;
         tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','US','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;
         tx.commit()?;
+        let ctx = engine.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
+        let mut host = super::EmbeddedLoopbackMcpHost::new(engine, &ctx)?;
+        host.authz
+            .seed_known_pii_names(&org, vec!["person@example.com".into()]);
+        let config = json!({"mode":"cloud","gateway_config":"test","endpoint":"https://provider.invalid","pin":"0".repeat(64),"limits":[1,1,2000,1001,21],"rates":[1,1,1,1,1]});
+        host.assistant = Some(
+            aifina_api::copilots::assistant_provider::AssistantHost::from_config(
+                config.to_string().as_bytes(),
+                |_| {
+                    Ok(Box::new(
+                        aifina_testkit::payroll_egress::ReceiptJournal::default(),
+                    ))
+                },
+            )?,
+        );
+        engine
+            .mcp_host
+            .set(Ok(host))
+            .map_err(|_| "host already installed")?;
         let rpc = async |id: u32,
                          method: &str,
                          params: Value|
@@ -203,6 +230,44 @@ mod tests {
             serde_json::from_str::<Value>(&receipt)?["toolResult"],
             reply["result"]
         );
+        let installed:bool=tx.conn()?.query_row("SELECT EXISTS(SELECT 1 FROM cllm_metering_records m JOIN agt_run r ON (r.org_id,r.id)=(m.org_id,m.run_id) JOIN agt_taint_envelope v ON (v.org_id,v.session_id)=(r.org_id,r.session_id) WHERE m.org_id=?1 AND m.state='settled' AND r.reserved_microcredits=0 AND length(v.pii_surrogate_vault_cipher)>40)",[org.as_str()],|r|r.get(0))?;
+        assert!(installed);
+        tx.commit()?;
+        let changed = rpc(
+            7,
+            "tools/call",
+            json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-04"}}),
+        )
+        .await?;
+        assert_eq!(changed["status"], 409);
+        let req = json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"},"_meta":{"assistant":"cloud"}});
+        // A failure in the send transaction leaves a real, committed reservation to cancel.
+        let tx = engine.host.begin_immediate_write().await?;
+        tx.conn()?.execute_batch("CREATE TRIGGER interrupt_assistant_delivery BEFORE UPDATE OF state ON cllm_metering_records WHEN NEW.state='sending' BEGIN SELECT RAISE(ABORT,'interrupted'); END")?;
+        tx.commit()?;
+        let interrupted = rpc(21, "tools/call", req.clone()).await?;
+        assert!(interrupted["status"].is_number(), "{interrupted}");
+        let mut cancel = req.clone();
+        cancel["_meta"]["cancel"] = json!(true);
+        let released = rpc(21, "tools/call", cancel.clone()).await?;
+        assert_eq!(released["result"]["state"], "released", "{released}");
+        assert_eq!(rpc(21, "tools/call", cancel).await?, released);
+        let tx = engine.host.begin_immediate_write().await?;
+        tx.conn()?
+            .execute_batch("DROP TRIGGER interrupt_assistant_delivery")?;
+        tx.commit()?;
+        let uncertain = rpc(22, "tools/call", req.clone()).await?;
+        assert_eq!(uncertain["status"], 503, "{uncertain}");
+        let tx = engine.host.begin_immediate_write().await?;
+        assert_eq!(tx.conn()?.execute("UPDATE cllm_metering_records SET expires_at_ms=0 WHERE org_id=?1 AND state='sending' AND reserved_microcredits=8",[org.as_str()])?,1);
+        tx.commit()?;
+        let settled = rpc(22, "tools/call", req.clone()).await?;
+        assert_eq!(settled["result"]["isError"], false, "{settled}");
+        assert!(!settled.to_string().contains("person@example.com"));
+        assert_eq!(rpc(22, "tools/call", req).await?, settled);
+        let tx = engine.host.begin_immediate_write().await?;
+        let charged:bool=tx.conn()?.query_row("SELECT EXISTS(SELECT 1 FROM cllm_metering_records m JOIN agt_run r ON (r.org_id,r.id)=(m.org_id,m.run_id) JOIN lic_ai_credit_budget b ON b.org_id=r.org_id WHERE m.org_id=?1 AND m.provider_id='receipt-1' AND m.state='settled' AND r.reserved_microcredits=0 AND r.captured_microcredits=7 AND b.reserved_minor=0 AND b.spent_minor=7)",[org.as_str()],|r|r.get(0))?;
+        assert!(charged);
         tx.commit()?;
         Ok(())
     }

@@ -6,7 +6,6 @@ use super::{
 };
 use crate::api::{KeystoreUnlockCredential, KeystoreUnlockKind, ProblemDetailsDto};
 use aifina_core::OrgId;
-use aifina_ports::CommandBus;
 use aifina_store_sqlite::local_authority_anchor::{InstanceWriteMode, LocalAuthorityAnchor};
 use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
@@ -337,7 +336,7 @@ impl LocalCoreEngine {
         let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;
         let authority = Arc::new(RwLock::new(anchor));
         crate::adapters::start_rollups(&host, &org_id, &authority);
-        let command_bus: Arc<dyn CommandBus> = Arc::new(SqliteLocalCommandBus::new(
+        let command_bus = Arc::new(SqliteLocalCommandBus::new(
             super::intake::open_keyring(&seal_dir, &base_dir)?,
             cas.clone(),
             Arc::clone(&host),
@@ -352,6 +351,7 @@ impl LocalCoreEngine {
             dek,
             host,
             authority,
+            session_keys: command_bus.migration_keyring.clone(),
             command_bus,
             cas,
         })

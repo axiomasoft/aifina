@@ -1,0 +1,13 @@
+profiles:
+  - id: qwen3-cpu
+    runtime: llama.cpp
+    device: cpu
+    model_target: models/qwen3.gguf
+  - id: loqum-voice
+    runtime: loqum
+    device: cpu
+    model_target: models/loqum.bin
+  - id: docling-ocr
+    runtime: docling
+    device: cpu
+    model_target: models/docling.bin

@@ -1,38 +1,22 @@
 //! MCP journal on the caller's routed tenant transaction.
+use super::tax::transaction::Transaction;
 use crate::{PgStoreError, TenantTx};
 use aifina_core::TenantCtx;
 use aifina_ports::QueryPage;
-use aifina_store_sqlite::adapters::agent_events::{self as events, Evidence};
+use aifina_store_sqlite::adapters::{
+    agent_events::{self, Evidence},
+    assistant_metering,
+};
 
 pub(crate) async fn lookup(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
     id: &str,
 ) -> Result<QueryPage, PgStoreError> {
-    let org = ctx.org_id.as_str();
-    let currency = sqlx::query_scalar(events::ORG)
-        .bind(org)
-        .bind(ctx.tenant_id.as_str())
-        .fetch_optional(tx.conn())
+    agent_events::read(&mut Transaction(tx.conn()), ctx, id, true)
         .await
-        .map_err(db)?;
-    let predicate = if id.starts_with("evt_") {
-        "e.id=$2"
-    } else {
-        "(e.metadata::jsonb)->>'request'=$2"
-    };
-    let sql = format!("{}{predicate}", events::READ);
-    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(org)
-        .bind(id)
-        .bind(ctx.session_id.as_str())
-        .bind(ctx.actor_id.as_str())
-        .fetch_optional(tx.conn())
-        .await
-        .map_err(db)?;
-    events::page(currency, row).map_err(PgStoreError::Metadata)
+        .map_err(PgStoreError::Metadata)
 }
-
 fn db(e: sqlx::Error) -> PgStoreError {
     PgStoreError::Backend(e.to_string())
 }
@@ -45,33 +29,14 @@ pub(crate) async fn append(
     let event = Evidence::current(Clone::clone).map_err(PgStoreError::Metadata)?;
     let receipt = event.receipt().map_err(PgStoreError::Metadata)?;
     let org = ctx.org_id.as_str();
-    let session = ctx.session_id.as_str();
-    let actor = ctx.actor_id.as_str();
-    let currency = sqlx::query_scalar(events::ORG)
-        .bind(org)
-        .bind(ctx.tenant_id.as_str())
-        .fetch_optional(tx.conn())
+    let mut db_tx = Transaction(tx.conn());
+    aifina_tax::adapters::dispatch::verify_org(&mut db_tx, ctx)
         .await
-        .map_err(db)?;
-    events::page(currency, None).map_err(PgStoreError::Metadata)?;
-    sqlx::query(events::SESSION)
-        .bind(org)
-        .bind(session)
-        .bind(actor)
-        .bind(now)
-        .execute(tx.conn())
+        .map_err(PgStoreError::Metadata)?;
+    assistant_metering::finish_report(&mut db_tx, ctx, &event)
         .await
-        .map_err(db)?;
-    sqlx::query(events::RUN)
-        .bind(org)
-        .bind(event.id.as_str())
-        .bind(session)
-        .bind(now)
-        .bind(actor)
-        .execute(tx.conn())
-        .await
-        .map_err(db)?;
-    sqlx::query(events::EVENT)
+        .map_err(PgStoreError::Metadata)?;
+    sqlx::query(agent_events::EVENT)
         .bind(org)
         .bind(event.id.as_str())
         .bind(event.tool)

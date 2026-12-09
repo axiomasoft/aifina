@@ -59,8 +59,15 @@ impl AuthzSemanticQuery {
             // M4: Record fiscal-year direction suppression in persistent `StickyPayrollRouter`
             // BEFORE returning at the sample-size guard so a suppressed direction cannot reappear
             // later in the same fiscal year once headcount reaches k >= 3!
-            let buckets = st.sticky_payroll_router.aggregate_summary(&filtered);
+            let (buckets, disclosable) = st.sticky_payroll_router.summary_for_egress(&filtered);
             guard_mcp_payroll_sample(people.len())?;
+            if channel == "mcp_tool" && !disclosable {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "Payroll bucket fails the disclosure threshold",
+                )
+                .with_status(403));
+            }
             let count = i64::try_from(buckets.len()).unwrap_or(i64::MAX);
             Ok((
                 snap,

@@ -5994,6 +5994,8 @@ CREATE TABLE IF NOT EXISTS public.agt_run (
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     session_id TEXT COLLATE "C" NOT NULL CHECK (session_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     started_at_ms BIGINT NOT NULL,
+    reserved_microcredits BIGINT NOT NULL DEFAULT 0 CHECK (reserved_microcredits >= 0),
+    captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK (captured_microcredits >= 0),
     disclosed_tools_count BIGINT NOT NULL CHECK (disclosed_tools_count BETWEEN 0 AND 20),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
@@ -6048,6 +6050,48 @@ DROP TRIGGER IF EXISTS trg_worm_agt_events_stmt ON public.agt_events;
 CREATE TRIGGER trg_worm_agt_events_stmt BEFORE UPDATE OR DELETE ON public.agt_events FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_agt_events_trunc ON public.agt_events;
 CREATE TRIGGER trg_worm_agt_events_trunc BEFORE TRUNCATE ON public.agt_events FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cllm_metering_records
+CREATE TABLE IF NOT EXISTS public.cllm_metering_records (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    plan_id TEXT COLLATE "C" NOT NULL CHECK (plan_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    step BIGINT NOT NULL CHECK (step >= 0),
+    operation_key TEXT COLLATE "C" NOT NULL,
+    request_fingerprint TEXT COLLATE "C" NOT NULL CHECK (length(request_fingerprint) = 64),
+    expires_at_ms BIGINT NOT NULL,
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('intent','reserved','sending','observed','settled','released')),
+    decision TEXT COLLATE "C" NOT NULL CHECK (decision IN ('cloud','local','deterministic')),
+    provider_id TEXT COLLATE "C",
+    provider_terms TEXT COLLATE "C",
+    tx1_id TEXT COLLATE "C" CHECK ((tx1_id IS NULL OR (tx1_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    billing_month TEXT COLLATE "C",
+    usage_jcs TEXT COLLATE "C" CHECK ((usage_jcs IS NULL OR ((usage_jcs::jsonb IS NOT NULL)))),
+    receipt_id TEXT COLLATE "C" CHECK ((receipt_id IS NULL OR (receipt_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    reserved_microcredits BIGINT NOT NULL CHECK (reserved_microcredits >= 0),
+    captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK (captured_microcredits BETWEEN 0 AND reserved_microcredits),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cllm_metering_key_uq ON public.cllm_metering_records (org_id, operation_key);
+CALL axioma.install_paired_force_rls('public', 'cllm_metering_records', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cllm_metering_records_trunc ON public.cllm_metering_records;
+CREATE TRIGGER trg_worm_cllm_metering_records_trunc BEFORE TRUNCATE ON public.cllm_metering_records FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.agt_taint_envelope
+CREATE TABLE IF NOT EXISTS public.agt_taint_envelope (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    session_id TEXT COLLATE "C" NOT NULL CHECK (session_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pii_surrogate_vault_cipher BYTEA NOT NULL CHECK (length(pii_surrogate_vault_cipher) >= 40),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agt_surrogate_session_uq ON public.agt_taint_envelope (org_id, session_id);
+CALL axioma.install_paired_force_rls('public', 'agt_taint_envelope', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_taint_envelope_trunc ON public.agt_taint_envelope;
+CREATE TRIGGER trg_worm_agt_taint_envelope_trunc BEFORE TRUNCATE ON public.agt_taint_envelope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.agt_scenario_runs
 CREATE TABLE IF NOT EXISTS public.agt_scenario_runs (

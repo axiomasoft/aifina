@@ -219,6 +219,13 @@ fn signed_provider_admission_and_paid_period_completion() -> TestResult {
     let local = || AssistantProvider::Local(&shares, &sig);
     assert!(matches!(route(&host, cloud())?, AssistantRoute::Cloud));
     assert!(matches!(route(&host, local())?, AssistantRoute::Local(key) if *key == [7;32]));
+    #[cfg(target_os = "linux")]
+    if let AssistantRoute::Local(secret) = route(&host, local())? {
+        let dek = aifina_crypto_gost::mlock_rag_dek::RagDek::derive(&secret, &[2; 32])?;
+        let sealed =
+            include_bytes!("../../aifina-crypto-gost/tests/fixtures/licensed_shard.xchacha20");
+        assert!(dek.with_shard(&[3; 24], &[2; 32], sealed, |bytes| bytes == [42; 4096])?);
+    }
     let two = &shares[1..3];
     let two_sig = sign(two)?;
     assert_eq!(

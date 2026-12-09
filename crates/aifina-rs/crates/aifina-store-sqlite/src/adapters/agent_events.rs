@@ -1,9 +1,12 @@
 //! Agent evidence committed with its command receipt. Both stores use the same
 //! statements and bind the organization and tenant from the verified context.
+use super::tax::transaction::Transaction;
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
+use aifina_tax::ports::TaxStorePort;
+use futures_util::FutureExt;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -25,6 +28,8 @@ pub struct Evidence {
     pub result: String,
     /// Canonical claim-check and request fingerprint.
     pub metadata: String,
+    /// Session dictionary for the same committed result.
+    pub vault: super::assistant_metering::VaultUpdate,
 }
 
 tokio::task_local! { static OUTPUT: Evidence; }
@@ -99,9 +104,6 @@ pub const SESSION: &str = "INSERT INTO agt_session(org_id,id,actor_id,created_at
 pub const RUN: &str = "INSERT INTO agt_run(org_id,id,session_id,started_at_ms,disclosed_tools_count) SELECT org_id,$2,id,$4,0 FROM agt_session WHERE org_id=$1 AND id=$3 AND actor_id=$5";
 /// Append the immutable arguments, result and claim-check.
 pub const EVENT: &str = "INSERT INTO agt_events(org_id,id,run_id,tool_name,created_at_ms,arguments,result,metadata) VALUES($1,$2,$2,$3,$4,$5,$6,$7)";
-/// Look up one event in the authenticated session for a resource or replay.
-pub const READ: &str = "SELECT e.metadata,e.result FROM agt_events e JOIN agt_run r ON (r.org_id,r.id)=(e.org_id,e.run_id) JOIN agt_session s ON (s.org_id,s.id)=(r.org_id,r.session_id) WHERE e.org_id=$1 AND s.id=$3 AND s.actor_id=$4 AND ";
-
 fn denied() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.auth.permission_denied",
@@ -110,42 +112,61 @@ fn denied() -> ProblemDetails {
     .with_status(403)
 }
 
-/// Package an authorized store lookup.
-pub fn page(
-    currency: Option<String>,
-    row: Option<(String, String)>,
+/// Execute a session-owned projection on the active database transaction.
+pub async fn read(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &str,
+    postgres: bool,
 ) -> Result<QueryPage, ProblemDetails> {
-    let currency = currency.ok_or_else(denied)?;
-    let event = row
-        .map(|(meta, result)| -> Result<_, ProblemDetails> {
-            Ok(
-                json!({"metadata":serde_json::from_str::<Value>(&meta).map_err(failure)?,
-            "result":serde_json::from_str::<Value>(&result).map_err(failure)?}),
-            )
-        })
-        .transpose()?;
+    if id == super::assistant_metering::PENDING {
+        aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
+        return super::assistant_metering::pending(db, ctx).await;
+    }
+    let (meta, cipher) = if postgres {
+        (
+            "(e.metadata::jsonb)",
+            "encode(v.pii_surrogate_vault_cipher,'hex')",
+        )
+    } else {
+        ("e.metadata", "NULLIF(hex(v.pii_surrogate_vault_cipher),'')")
+    };
+    let sql = include_str!("agent_evidence.sql")
+        .replace("{metadata}", meta)
+        .replace("{cipher}", cipher);
+    let run = if id.starts_with("evt_") {
+        id.to_owned()
+    } else {
+        crate::licensing::SqliteEntitlementStore::deterministic_ulid("evt", id)
+    };
+    let args = vec![
+        ctx.org_id.as_str().into(),
+        ctx.tenant_id.as_str().into(),
+        ctx.session_id.as_str().into(),
+        ctx.actor_id.as_str().into(),
+        id.into(),
+        run.into(),
+    ];
+    let row = db.rows(&sql, args).await?.pop().ok_or_else(denied)?;
+    let parse = |s: &String| serde_json::from_str::<Value>(s).map_err(failure);
+    let event = match (row.get("metadata"), row.get("result")) {
+        (Some(m), Some(r)) => json!({"metadata":parse(m)?,"result":parse(r)?}),
+        _ => Value::Null,
+    };
+    let window = row
+        .get("state")
+        .map(|state| json!({"state":state,"evidence":row.get("usage_jcs"),"key":row.get("operation_key"),"fingerprint":row.get("request_fingerprint")}));
     Ok(QueryPage {
-        data: json!({"currency":currency,"event":event}),
+        data: json!({"currency":row["functional_currency"],"event":event,"sessionCipher":row.get("cipher"),"window":window}),
         next_cursor: None,
     })
 }
-
-/// Read the organization's functional currency and a previously committed event.
+/// Native adapter uses the same tenant and session predicates as PostgreSQL.
 pub fn lookup(db: &Connection, ctx: &TenantCtx, id: &str) -> Result<QueryPage, ProblemDetails> {
-    let org = ctx.org_id.as_str();
-    let currency = db
-        .query_row(ORG, [org, ctx.tenant_id.as_str()], |r| r.get(0))
-        .optional()
-        .map_err(failure)?;
-    let predicate = if id.starts_with("evt_") {
-        "e.id=$2"
-    } else {
-        "e.metadata->>'request'=$2"
-    };
-    let event=db.query_row(&format!("{READ}{predicate}"),rusqlite::named_params!{"$1":org,"$2":id,"$3":ctx.session_id.as_str(),"$4":ctx.actor_id.as_str()},|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(failure)?;
-    page(currency, event)
+    read(&mut Transaction(db), ctx, id, false)
+        .now_or_never()
+        .ok_or_else(denied)?
 }
-
 /// Append inside the native command bus's LocalImmediateTx.
 pub fn append(
     tx: &crate::standalone_db_opener::LocalImmediateTx,
@@ -161,15 +182,9 @@ pub fn append(
         .ok_or_else(denied)?;
     Evidence::current(|e| {
         let id = e.id.as_str();
-        let session = ctx.session_id.as_str();
-        let actor = ctx.actor_id.as_str();
-        db.execute(SESSION, params![org, session, actor, now])
-            .map_err(failure)?;
-        db.execute(
-            RUN,
-            rusqlite::named_params! {"$1":org,"$2":id,"$3":session,"$4":now,"$5":actor},
-        )
-        .map_err(failure)?;
+        super::assistant_metering::finish_report(&mut Transaction(db), ctx, e)
+            .now_or_never()
+            .ok_or_else(denied)??;
         db.execute(
             EVENT,
             params![org, id, e.tool, now, e.arguments, e.result, e.metadata],

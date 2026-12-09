@@ -1,0 +1,22 @@
+[Unit]
+Description=AiFina licensed local inference
+After=local-fs.target
+[Service]
+User=aifina
+Group=aifina
+RuntimeDirectory=aifina
+RuntimeDirectoryMode=0700
+UMask=0177
+ExecStart=/opt/aifina/airgap-ai/bin/aifina-local-inference --socket /run/aifina/llm.sock --socket-mode 0600 --profiles /opt/aifina/airgap-ai/profiles/hardware-profiles-qwen3-loqum-docling.yaml
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+LimitCORE=0
+LimitMEMLOCK=64M
+[Install]
+WantedBy=multi-user.target
