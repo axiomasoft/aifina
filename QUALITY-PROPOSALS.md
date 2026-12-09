@@ -236,7 +236,7 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 ## 27. Набор инструментов Rust
 
-В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy.
+В репозитории закреплён `1.99.1`, последняя стабильная версия `1.100.1`. CI берёт версию из `crates/aifina-rs/rust-toolchain.toml`, поэтому переход сводится к правке одного файла и `rust-version` в `[workspace.package]` и `aifina-libsqlite3-sys`, после чего нужен полный прогон clippy. Clippy из `1.100` уже находит два случая `needless_range_loop` в `crates/aifina-licensing/src/gf256_297.rs` (строки 60 и 72), их нужно исправить в той же правке.
 
 ## 28. Шард `api` выполняет тестовые бинарники последовательно
 
