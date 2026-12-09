@@ -300,6 +300,31 @@ jobs:
       # target/wasm32-wasip2/release (aifina-testkit vat_scenario::fixtures).
       - name: Build the RU WASI guest component
         run: cargo build --manifest-path "$MANIFEST" --locked --release --target wasm32-wasip2 -p aifina-pack-ru-wasm
+      # CI is the reference builder for the RU component: the runner path and the
+      # toolchain are fixed, so its bytes are what the publisher key holder signs
+      # (QUALITY-PROPOSALS.md section 21). Only the packs shard publishes them.
+      - name: Publish the RU component digest for release signing
+        if: matrix.shard == 'packs'
+        run: |
+          wasm=crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          pinned=$(jq -r .wasm_module_sha256 packs/ru/atcp/manifest.jcs.json)
+          built=$(sha256sum "$wasm" | cut -d' ' -f1)
+          {
+            echo "### RU WASI component"
+            echo "- built: \`$built\`"
+            echo "- signed pin: \`$pinned\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$built" != "$pinned" ]; then
+            echo "::warning::RU component $built differs from the signed pin $pinned; the release needs re-signing (QUALITY-PROPOSALS.md section 21)"
+          fi
+      - name: Keep the RU component for release signing
+        if: matrix.shard == 'packs'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ru-wasm-component
+          path: crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          retention-days: 7
+          if-no-files-found: error
       # --no-fail-fast runs every test binary of the shard, so one failure does not hide
       # the rest.
       - name: cargo test
