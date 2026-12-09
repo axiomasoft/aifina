@@ -39,6 +39,9 @@ String _formJson(Map<String,Object?> request) {
   return jsonEncode(order(request));
 }
 
+abstract interface class ConfirmationTransport {
+  Future<Map<String,Object?>> confirmation(Map<String,Object?> rpc);
+}
 abstract interface class ManagedFormTransport {
   Future<Map<String,Object?>> formRequest(bool edit, Map<String,Object?> input);
 }
@@ -78,11 +81,13 @@ abstract interface class AifinaTransport {
 }
 
 /// Offline Native Desktop & Mobile transport backed by `flutter_rust_bridge =2.13.0`.
-final class FrbNativeTransport implements AifinaTransport, ManagedFormTransport {
+final class FrbNativeTransport implements AifinaTransport, ManagedFormTransport, ConfirmationTransport {
   FrbNativeTransport(this._invoker);
 
   final NativeRustBridgeInvoker _invoker;
 
+  @override
+  Future<Map<String,Object?>> confirmation(Map<String,Object?> rpc)=>(_invoker as FrbNativeRustBridgeInvoker).readMigration('/mcp/v1',_formJson(rpc));
   @override
   Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) =>
       (_invoker as FrbNativeRustBridgeInvoker).formRequest(edit,_formJson(input));
@@ -178,7 +183,7 @@ typedef HttpJsonExecutor = Future<({int statusCode, Map<String, Object?> body})>
 });
 
 /// Cloud & On-Prem HTTPS + WebSocket transport communicating with `crates/aifina-api`.
-final class HttpWsTransport implements AifinaTransport, ManagedFormTransport {
+final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, ConfirmationTransport {
   HttpWsTransport({
     required Uri baseUri,
     String apiVersion = '2026-10-01',
@@ -240,6 +245,12 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport {
     });
   }
 
+  @override
+  Future<Map<String,Object?>> confirmation(Map<String,Object?> rpc) async {
+    final reply=await _sendJson(method:'POST',path:'/mcp/v1',extraHeaders:{'MCP-Protocol-Version':'2026-07-28','MCP-Method':'tools/call','MCP-Name':'aifina_edo_post_primary_doc'},bodyJson:_formJson(rpc));
+    _throwIfError(reply.statusCode,reply.body);
+    return reply.body;
+  }
   @override
   Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) async {
     final reply=await _sendJson(method:'POST',path:edit?'/api/v1/ui/form-preview':'/api/v1/analytics/grid-window', bodyJson:_formJson(input));

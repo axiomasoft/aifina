@@ -15,6 +15,9 @@ impl PgCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
     ) -> Result<Option<CommandReceipt>, ProblemDetails> {
+        if cmd.command_key == aifina_store_sqlite::adapters::hitl::COMMAND {
+            return self.confirm(ctx, cmd).await.map(Some);
+        }
         if cmd.command_key == "lic.envelope.override" {
             let store = self.entitlement_store.as_ref().ok_or_else(|| {
                 ProblemDetails::from_code(

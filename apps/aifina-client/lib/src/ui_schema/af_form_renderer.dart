@@ -4,13 +4,16 @@ import 'package:aifina_contracts/aifina_contracts.dart';
 
 import '../grid/ax_windowed_grid_source.dart';
 import '../grid/ax_data_grid.dart';
+import '../renderers/af_hitl_approval_drawer.dart';
+import '../transport/aifina_transport.dart' show ConfirmationTransport;
 import '../webview/af_webview_slot.dart';
 
 class AfFormRenderer extends StatefulWidget {
-  const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview});
+  const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview,this.confirmation});
   final UiSchemaV2 schema;
   final GridCall? window, edit;
   final MoneyDto? preview;
+  final ConfirmationTransport? confirmation;
   final Json? initialFilters;
   @override
   State<AfFormRenderer> createState() => _FormState();
@@ -70,6 +73,7 @@ class _FormState extends State<AfFormRenderer> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.schema.title),
+              if(widget.confirmation case final ConfirmationTransport transport) AfHitlApprovalDrawer(transport:transport),
               if (widget.preview != null) Text(widget.preview!.formatDisplay()),
               node(widget.schema.rawJson['root'] as Json),
             ],

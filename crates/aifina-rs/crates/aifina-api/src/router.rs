@@ -226,6 +226,7 @@ pub struct ApiState {
 /// Builds the complete hardened Axum 0.8 router with the strictly ordered 9-Barrier pipeline.
 pub fn build_router(state: Arc<ApiState>) -> Router {
     Router::new()
+        .merge(crate::ax_discovery::routes())
         .route("/healthz", get(handle_healthz))
         .route("/readyz", get(handle_readyz))
         .route("/api/v1/openapi.json", get(handle_openapi_json))

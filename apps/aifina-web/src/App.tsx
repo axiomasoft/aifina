@@ -1,3 +1,4 @@
+import {AfHitlApprovalDrawer} from "./components/AfHitlApprovalDrawer";
 import {useState,type JSX} from 'react';
 import {MigrationWizardSlot} from './routes/MigrationWizardSlot';
 import {AfDualPersonaShell} from './shell/AfDualPersonaShell';
@@ -25,6 +26,7 @@ export interface AppBrandContext {
 
 export function App(props?: { personaApi?:PersonaTransport; readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }): JSX.Element {
   const [migration,setMigration]=useState(false);
+  const [approval,setApproval]=useState(false);
   const [workspace,setWorkspace]=useState(!props?.schema && !props?.transport);
   const sampleAmount = parseMoneyDto({ minor: '1250050', currency: 'RUB' });
   const ctx = props?.brandContext;
@@ -39,6 +41,8 @@ export function App(props?: { personaApi?:PersonaTransport; readonly brandContex
       : resetBrandTokens('light');
   return (
     <main data-af-red-storno={brand.redStorno} data-af-brand-accent={brand.accent}>
+      <button onClick={()=>setApproval(v=>!v)}>{approval?"Close approval":"Review proposal"}</button>
+      {approval && <AfHitlApprovalDrawer/>}
       <button onClick={()=>setMigration(v=>!v)}>{migration?'Close migration':'Migration'}</button>
       {migration?<MigrationWizardSlot/>:<><button onClick={()=>setWorkspace(v=>!v)}>{workspace?'Account card':'Workspace'}</button>
       {workspace?<AfDualPersonaShell api={props?.personaApi??personaTransport}/>:<>

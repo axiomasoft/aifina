@@ -30,6 +30,7 @@ members = [
     "crates/aifina-olap",
     "crates/aifina-ci",
     "crates/aifina-ctx",
+    "crates/aifina-cli",
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
     "crates/aifina-org",

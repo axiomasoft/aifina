@@ -1,0 +1,8 @@
+# AiFina SDK
+
+Use GET /api/v1/openapi.json for HTTP contracts and POST /mcp/v1 for authenticated business tools. Discover these interfaces at /.well-known/api-catalog.
+
+Use the local command `aifina mcp dev` for extension development. It advertises twelve developer tools over standard input and output.
+
+- [Developer guide](/llms-full.txt)
+- [SDK skill](/skills/aifina-sdk/SKILL.md)

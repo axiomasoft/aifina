@@ -129,6 +129,7 @@ dependencies = [
  "axum-range",
  "base64 0.22.1",
  "bytes",
+ "chacha20poly1305",
  "ed25519-dalek",
  "futures-util",
  "getrandom 0.3.4",
@@ -224,6 +225,27 @@ dependencies = [
  "toml",
  "walkdir",
  "zeroize",
+]
+
+[[package]]
+name = "aifina-cli"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-wasm-host",
+ "hex",
+ "jsonschema",
+ "rmcp",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "walkdir",
+ "wasmparser 0.228.0",
+ "wit-parser 0.247.0",
 ]
 
 [[package]]

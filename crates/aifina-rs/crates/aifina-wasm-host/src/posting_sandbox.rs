@@ -109,7 +109,7 @@ impl<'a> PostingSandbox<'a> {
             &mut Store<HostStoreState>,
             &wit::DocEvent,
         ) -> wasmtime::Result<Result<R, wit::PostingError>>,
-    ) -> Result<R, HookFailure> {
+    ) -> Result<(R, u64, u64), HookFailure> {
         let class = WorkloadClass::MicroHook;
         let mut store = create_sandboxed_store(
             self.runtime.hook_engine(),
@@ -170,7 +170,12 @@ impl<'a> PostingSandbox<'a> {
         if Instant::now() >= deadline {
             return Err(HookFailure::Epoch);
         }
-        result.map_err(|e| HookFailure::Domain(e.hint))
+        let remaining = store.get_fuel().map_err(|e| map_error(e, &store, budget))?;
+        Ok((
+            result.map_err(|e| HookFailure::Domain(e.hint))?,
+            budget.saturating_sub(remaining),
+            store.data().limiter.peak_kib(),
+        ))
     }
 
     /// Check the document before staging base journal lines.
@@ -178,11 +183,19 @@ impl<'a> PostingSandbox<'a> {
         self.call(input, |guest, store, event| {
             guest.call_before_post(store, event)
         })
+        .map(|_| ())
     }
 
     /// Collect typed additions to validate against the immutable base lines.
     pub fn on_post(&self, input: &PostingEvent<'_>) -> Result<PostingDelta, HookFailure> {
-        let delta = self.call(input, |guest, store, event| {
+        self.on_post_profiled(input).map(|(delta, _, _)| delta)
+    }
+    /// Execute on-post and report the consumed Wasmtime fuel and peak linear memory in KiB.
+    pub fn on_post_profiled(
+        &self,
+        input: &PostingEvent<'_>,
+    ) -> Result<(PostingDelta, u64, u64), HookFailure> {
+        let (delta, fuel, memory) = self.call(input, |guest, store, event| {
             guest.call_on_post(store, event)
         })?;
         let money = |v: wit::Money| {
@@ -201,7 +214,7 @@ impl<'a> PostingSandbox<'a> {
                 credit: money(line.credit)?,
             });
         }
-        Ok(PostingDelta { lines })
+        Ok((PostingDelta { lines }, fuel, memory))
     }
 }
 

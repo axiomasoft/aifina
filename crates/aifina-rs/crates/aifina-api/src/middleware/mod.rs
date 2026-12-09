@@ -126,6 +126,13 @@ pub(crate) fn current_epoch_secs(state: &ApiState) -> i64 {
 
 fn is_public_route(path: &str) -> bool {
     path == "/healthz"
+        || matches!(
+            path,
+            "/llms.txt"
+                | "/llms-full.txt"
+                | "/skills/aifina-sdk/SKILL.md"
+                | "/.well-known/api-catalog"
+        )
         || path == "/readyz"
         || path == "/ws/v1/intents"
         || path == "/api/v1/openapi.json"

@@ -5966,6 +5966,7 @@ CREATE TABLE IF NOT EXISTS public.agt_session (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_tainted BOOLEAN NOT NULL DEFAULT FALSE,
     created_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id)
@@ -5973,6 +5974,11 @@ CREATE TABLE IF NOT EXISTS public.agt_session (
 CALL axioma.install_paired_force_rls('public', 'agt_session', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_agt_session_trunc ON public.agt_session;
 CREATE TRIGGER trg_worm_agt_session_trunc BEFORE TRUNCATE ON public.agt_session FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER agt_session_taint BEFORE UPDATE ON public.agt_session
+FOR EACH ROW WHEN ((OLD.is_tainted AND NOT NEW.is_tainted) OR NEW.id <> OLD.id OR NEW.org_id <> OLD.org_id OR NEW.actor_id <> OLD.actor_id)
+EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER agt_session_delete BEFORE DELETE ON public.agt_session
+FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.agt_run
 CREATE TABLE IF NOT EXISTS public.agt_run (
@@ -5988,18 +5994,44 @@ CALL axioma.install_paired_force_rls('public', 'agt_run', 'org_id', NULL, NULL, 
 DROP TRIGGER IF EXISTS trg_worm_agt_run_trunc ON public.agt_run;
 CREATE TRIGGER trg_worm_agt_run_trunc BEFORE TRUNCATE ON public.agt_run FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.agt_confirmation_tokens
+CREATE TABLE IF NOT EXISTS public.agt_confirmation_tokens (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    plan_id TEXT COLLATE "C" NOT NULL CHECK (plan_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    revision BIGINT NOT NULL CHECK (revision BETWEEN 1 AND 4294967295),
+    initiator_actor_id TEXT COLLATE "C" NOT NULL CHECK (initiator_actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    plan_sha256 BYTEA NOT NULL CHECK (length(plan_sha256) = 32),
+    token_digest BYTEA NOT NULL CHECK (length(token_digest) = 32),
+    expires_at_ms BIGINT NOT NULL,
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'committed', 'rejected', 'superseded', 'expired')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_digest ON public.agt_confirmation_tokens (org_id, token_digest);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_revision ON public.agt_confirmation_tokens (org_id, plan_id, revision);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agt_confirmation_run ON public.agt_confirmation_tokens (org_id, run_id, id);
+CALL axioma.install_paired_force_rls('public', 'agt_confirmation_tokens', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_confirmation_tokens_trunc ON public.agt_confirmation_tokens;
+CREATE TRIGGER trg_worm_agt_confirmation_tokens_trunc BEFORE TRUNCATE ON public.agt_confirmation_tokens FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.agt_events
 CREATE TABLE IF NOT EXISTS public.agt_events (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     tool_name TEXT COLLATE "C" NOT NULL,
+    confirmation_id TEXT COLLATE "C" CHECK ((confirmation_id IS NULL OR (confirmation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    hitl_decision TEXT COLLATE "C" CHECK (hitl_decision IN ('approve', 'reject', 'edit_and_commit')),
     created_at_ms BIGINT NOT NULL,
     arguments TEXT COLLATE "C" NOT NULL CHECK ((arguments::jsonb IS NOT NULL) AND octet_length(arguments) <= 262144),
     result TEXT COLLATE "C" CHECK ((result IS NULL OR ((result::jsonb IS NOT NULL))) AND octet_length(result) <= 1048576),
     metadata TEXT COLLATE "C" NOT NULL CHECK ((metadata::jsonb IS NOT NULL) AND octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152),
     PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id),
+    FOREIGN KEY (org_id, run_id, confirmation_id) REFERENCES agt_confirmation_tokens (org_id, run_id, id),
+    CHECK ((confirmation_id IS NULL) = (hitl_decision IS NULL))
 );
 CALL axioma.install_paired_force_rls('public', 'agt_events', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_agt_events ON public.agt_events;

@@ -264,7 +264,13 @@ pub(crate) async fn complete_sqlite_atomic_write_tx2(
     status_code: i32,
     result_jcs: String,
     event: OutboxEvent,
+    ctx: aifina_core::TenantCtx,
 ) -> Result<String, PgStoreError> {
+    use aifina_store_sqlite::adapters::hitl;
+    let action = (event.topic == hitl::COMMAND)
+        .then(hitl::Action::current)
+        .transpose()
+        .map_err(PgStoreError::Metadata)?;
     let dek_c = clone_dek(dek);
     tokio::task::spawn_blocking(move || {
         let guarded = open_sqlite_migrator(&db_path, dek_c.as_ref())?;
@@ -273,6 +279,7 @@ pub(crate) async fn complete_sqlite_atomic_write_tx2(
             .map_err(|e| map_sqlite_write_err(e, "sqlite tx2 begin"))?;
         let res = (|| -> Result<String, PgStoreError> {
             let now_ms = jiff::Timestamp::now().as_millisecond();
+            if let Some(action)=&action{hitl::sqlite(conn,&ctx,action,&idempotency_key,now_ms).map_err(PgStoreError::Metadata)?;}
             conn.execute(
                 "INSERT INTO sys_outbox
                      (event_id, org_id, topic, payload_jcs, status, occurred_at_ms, created_at_ms, tx_xid)
@@ -298,7 +305,7 @@ pub(crate) async fn complete_sqlite_atomic_write_tx2(
                      WHERE org_id = ?1
                        AND idempotency_key = ?2
                        AND lease_token = ?3
-                       AND status IN ('IN_PROGRESS', 'COMMITTING')
+                       AND status IN ('IN_PROGRESS', 'COMMITTING') AND (?7=0 OR lease_until_epoch_secs>?8)
                      RETURNING id",
                     params![
                         &org_id,
@@ -306,7 +313,7 @@ pub(crate) async fn complete_sqlite_atomic_write_tx2(
                         &lease_token,
                         i64::from(status_code),
                         &result_jcs,
-                        now_ms
+                        now_ms, action.is_some(),now_ms/1000
                     ],
                     |r| r.get(0),
                 )

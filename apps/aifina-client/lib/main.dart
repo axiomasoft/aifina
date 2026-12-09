@@ -228,6 +228,7 @@ final class _AifinaAppState extends State<AifinaApp> {
       final forms=widget.session.formTransport;
       final account = AfFormRenderer(
           schema: schema,
+          confirmation: forms is ConfirmationTransport ? forms as ConfirmationTransport : null,
           preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
           window: forms==null?null:(q)=>forms.formRequest(false,q),
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
