@@ -10,6 +10,9 @@ inputs:
   components:
     description: Extra rustup components, space separated (for example "clippy").
     default: ""
+  targets:
+    description: Extra rustup targets, space separated (for example "wasm32-wasip2").
+    default: ""
   cache-key:
     description: Cargo cache key; jobs that compile the same crate set share it. Empty skips the cache.
     default: ""
@@ -24,12 +27,14 @@ runs:
       shell: bash
       env:
         COMPONENTS: ${{ inputs.components }}
+        TARGETS: ${{ inputs.targets }}
       run: |
         set -euo pipefail
         channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/aifina-rs/rust-toolchain.toml)
         [[ -n "$channel" ]] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
         args=(--profile minimal)
         for component in $COMPONENTS; do args+=(--component "$component"); done
+        for target in $TARGETS; do args+=(--target "$target"); done
         rustup toolchain install "$channel" "${args[@]}"
         rustup default "$channel"
         rustc --version --verbose
