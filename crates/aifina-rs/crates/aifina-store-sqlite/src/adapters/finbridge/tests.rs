@@ -99,11 +99,11 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
     let (payment, payment_sig, payment_raw) = signed_fact(&owner, 0)?;
     let payment_ref = &payment.details().source_fact_ref;
     let (credit, credit_sig, credit_raw) = signed_fact(&owner, 3)?;
-    let (payment_entry, payment_group, _) = sealed_posting(conn, &owner)?;
-    let (_, credit_group, _) = sealed_posting(conn, &owner)?;
+    let (payment_entry, recognition_group, recognition_line) = sealed_posting(conn, &owner)?;
+    let (fx_entry, fx_group, fx_line) = sealed_posting(conn, &owner)?;
     for (f, header, body, posted_group) in [
-        (&payment, payment_sig, payment_raw, payment_group),
-        (&credit, credit_sig, credit_raw, credit_group),
+        (&payment, payment_sig, payment_raw, &recognition_group),
+        (&credit, credit_sig, credit_raw, &fx_group),
     ] {
         let delivery = Delivery {
             cursor: f.details().cursor_seq,
@@ -119,10 +119,9 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
             vat_rule: receipt.vat_rule.clone(),
         };
         store
-            .insert_receipt(&stream, f, &related, &posted_group, 10)
+            .insert_receipt(&stream, f, &related, posted_group, 10)
             .await?;
     }
-    store.record_line(reference, &line, None, cursor, 1).await?;
     store
         .insert_balance(
             BalanceKind::Invoice,
@@ -184,35 +183,43 @@ async fn scoped_storage_survives_reopen_with_original_evidence_and_live_balances
             .await
             .is_err()
     );
-    let (_, recognition_group, recognition_line) = sealed_posting(conn, &owner)?;
-    assert!(
-        store
-            .record_line(reference, &recognition_line, None, cursor, 3)
-            .await
-            .is_err()
-    );
+    store
+        .record_recognition(reference, start, "NU", &recognition_group, money(1))
+        .await?;
+    reject_line_claims(&mut store, cursor, &[(reference, &recognition_line, None)]).await?;
     store
         .record_recognition(reference, start, "MGMT", &recognition_group, money(1))
         .await?;
-    assert!(
-        store
-            .record_line(payment_ref, &recognition_line, None, cursor, 3)
-            .await
-            .is_err()
-    );
+    // The credit owns the FX entry's group, and the invoice recognizes in that group.
+    store
+        .record_recognition(reference, end, "MGMT", &fx_group, money(1))
+        .await?;
+    let unrelated_fx = revaluation(conn, &owner, &party, &contract, &payment_entry, &fx_entry)?;
+    let linked_fx = revaluation(conn, &owner, &party, &contract, &entry, &fx_entry)?;
+    let (other_entry, _, _) = sealed_posting(conn, &owner)?;
+    let other_fx = revaluation(conn, &owner, &party, &contract, &fx_entry, &other_entry)?;
+    let credit_ref = credit.details().source_fact_ref.as_str();
+    reject_line_claims(
+        &mut store,
+        credit.details().cursor_seq,
+        &[
+            (payment_ref, &line, None),
+            (reference, &line, Some(&other_fx)),
+            (payment_ref, &recognition_line, None),
+            (reference, &recognition_line, Some(&other_fx)),
+            (credit_ref, &fx_line, Some(&unrelated_fx)),
+            (credit_ref, &fx_line, None),
+            (credit_ref, &fx_line, Some(&other_fx)),
+            (payment_ref, &fx_line, None),
+            (reference, &fx_line, None),
+            (reference, &fx_line, Some(&unrelated_fx)),
+        ],
+    )
+    .await?;
+    store.record_line(reference, &line, None, cursor, 1).await?;
     store
         .record_line(reference, &recognition_line, None, cursor, 3)
         .await?;
-
-    let (fx_entry, fx_group, fx_line) = sealed_posting(conn, &owner)?;
-    let unrelated_fx = revaluation(conn, &owner, &party, &contract, &payment_entry, &fx_entry)?;
-    assert!(
-        store
-            .record_line(reference, &fx_line, Some(&unrelated_fx), cursor, 3)
-            .await
-            .is_err()
-    );
-    let linked_fx = revaluation(conn, &owner, &party, &contract, &entry, &fx_entry)?;
     store
         .record_line(reference, &fx_line, Some(&linked_fx), cursor, 3)
         .await?;

@@ -1,4 +1,4 @@
-use super::{BTreeMap, StreamBinding, TestResult};
+use super::{BTreeMap, FinBridgeStore, StreamBinding, TaxStorePort, TestResult};
 use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
 use aifina_core::*;
 use aifina_testkit::journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION};
@@ -49,6 +49,20 @@ pub(super) fn signed_fact(
 }
 pub(super) fn money(n: i64) -> Money {
     Money::new(n, CurrencyCode::RUB).unwrap()
+}
+pub(super) async fn reject_line_claims(
+    store: &mut FinBridgeStore<impl TaxStorePort>,
+    cursor: i64,
+    claims: &[(&str, &str, Option<&str>)],
+) -> TestResult {
+    for &(fact, line, fx) in claims {
+        assert!(
+            store.record_line(fact, line, fx, cursor, 3).await.is_err(),
+            "accepted claim for {fact} on {line} with FX {fx:?}"
+        );
+        assert!(store.provenance(fact, cursor, 3).await?.is_empty());
+    }
+    Ok(())
 }
 pub(super) fn binding() -> StreamBinding<'static> {
     StreamBinding {
