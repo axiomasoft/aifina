@@ -5,6 +5,7 @@ mod cash;
 mod lot;
 mod onboarding;
 mod vat_cut;
+pub use cash::{SelectedCash, commit_selected_cash};
 pub use vat_cut::UsnStore;
 
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
@@ -142,7 +143,9 @@ pub async fn command(
         }
         "tax.commit" => {
             dispatch::verify_org(db, ctx).await?;
-            if let Some(result) = cash::commit(db, host, ctx, parse(payload)?, idem, now).await? {
+            if let Some(result) =
+                cash::commit(db, host, ctx, parse(payload)?, None, idem, now).await?
+            {
                 return Ok(result);
             }
         }
