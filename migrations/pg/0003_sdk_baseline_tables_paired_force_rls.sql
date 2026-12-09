@@ -5965,6 +5965,54 @@ CREATE POLICY imp_tenant_scope ON public.imp_doc_sync_state AS RESTRICTIVE FOR A
 DROP TRIGGER IF EXISTS trg_worm_imp_doc_sync_state_trunc ON public.imp_doc_sync_state;
 CREATE TRIGGER trg_worm_imp_doc_sync_state_trunc BEFORE TRUNCATE ON public.imp_doc_sync_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.agt_session
+CREATE TABLE IF NOT EXISTS public.agt_session (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+);
+CALL axioma.install_paired_force_rls('public', 'agt_session', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_session_trunc ON public.agt_session;
+CREATE TRIGGER trg_worm_agt_session_trunc BEFORE TRUNCATE ON public.agt_session FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.agt_run
+CREATE TABLE IF NOT EXISTS public.agt_run (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    session_id TEXT COLLATE "C" NOT NULL CHECK (session_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    started_at_ms BIGINT NOT NULL,
+    disclosed_tools_count BIGINT NOT NULL CHECK (disclosed_tools_count BETWEEN 0 AND 20),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, session_id) REFERENCES agt_session (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'agt_run', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_run_trunc ON public.agt_run;
+CREATE TRIGGER trg_worm_agt_run_trunc BEFORE TRUNCATE ON public.agt_run FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.agt_events
+CREATE TABLE IF NOT EXISTS public.agt_events (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    run_id TEXT COLLATE "C" NOT NULL CHECK (run_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tool_name TEXT COLLATE "C" NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    arguments TEXT COLLATE "C" NOT NULL CHECK ((arguments::jsonb IS NOT NULL) AND octet_length(arguments) <= 262144),
+    result TEXT COLLATE "C" CHECK ((result IS NULL OR ((result::jsonb IS NOT NULL))) AND octet_length(result) <= 1048576),
+    metadata TEXT COLLATE "C" NOT NULL CHECK ((metadata::jsonb IS NOT NULL) AND octet_length(arguments) + COALESCE(octet_length(result), 0) + octet_length(metadata) <= 2097152),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, run_id) REFERENCES agt_run (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'agt_events', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_agt_events ON public.agt_events;
+CREATE TRIGGER trg_worm_agt_events BEFORE UPDATE OR DELETE ON public.agt_events FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_agt_events_stmt ON public.agt_events;
+CREATE TRIGGER trg_worm_agt_events_stmt BEFORE UPDATE OR DELETE ON public.agt_events FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_agt_events_trunc ON public.agt_events;
+CREATE TRIGGER trg_worm_agt_events_trunc BEFORE TRUNCATE ON public.agt_events FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
