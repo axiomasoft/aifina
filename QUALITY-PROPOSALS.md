@@ -68,6 +68,8 @@
 
 ## 10. Платформенные крейты зависят от бухгалтерских
 
+**Частично реализовано.** Шаг 1 — в `dc9b845`: `aifina-treasury` считает `OwnerLiquidity` (`forecast/owner_liquidity.rs`), `aifina-studio` строит кокпит из нейтральной `CashOutlook`, а связывание делает `packs/ru/connector/bank`. Treasury остался у studio только dev-зависимостью теста. Шаг 2 — в `7ea8543`: IPC несёт непрозрачный `Extension { kind, params }` для зарегистрированных `WorkerExtension`, `decode_archive` возвращает нейтральный `DecodedPack`. Обработчик миграции и боевой бинарник `aifina-parser-worker` перенесены в новый компоновочный крейт `aifina-parser-worker`, у песочницы остался общий `aifina-parser-sandbox-probe` для тестов изоляции. Шаг 3 (`wasm-host → tax`) пока не сделан. Ниже оставлено исходное описание.
+
 По `specs/v2/01` (8-уровневый DAG) и разделу Future Extraction Boundary в `00-ARCHITECTURE-OVERRIDE.md` платформенный слой (`studio`, `parser-sandbox`, `wasm-host`) не должен зависеть от `ledger`, `tax`, `treasury`, `migration`. Сейчас есть три таких ребра:
 
 - `aifina-studio → aifina-treasury`: только `src/personas/owner_cockpit_schema.rs` (прогноз кассового разрыва `CashGapForecastEngine`) и один тест.
@@ -128,6 +130,8 @@
 2. Вынести `json.rs` и `math.rs` в `packs/common/wasm` (`no_std`), от которого зависят оба пакета.
 
 ## 15. Устаревшие Dart-заготовки противоречат архитектурному оверрайду
+
+**Реализовано** в `bfe013e` по решению владельца. Удалены 15 перечисленных ниже заготовок (в исходном тексте ошибочно указано 14), у `configs/payroll` — только `pubspec.yaml` и `lib/`. Живых ссылок из pubspec, CI, скриптов и документации не было. Такая же заготовка `packs/ru/pubspec.yaml` с `lib/` в список не входила и оставлена до отдельного решения. Ниже оставлено исходное описание.
 
 14 `pubspec.yaml` из начального каркаса P1.1 (`apps/aifina-cli`, `aifina-server`, `aifina-launcher`, `aifina-dev-mcp`, `aifina-web-embed`, `control-plane`, `regcloud-publisher`, `configs/{construction,holding,marketplaces,payroll,trade}`, `packages/{aifina_copilots,aifina_mcp_catalog,aifina_seams}`) содержат по одному пустому `library;`. Они зависят от Dart-пакета `aifina_ports` (его больше нет) и от `../../../packages/erp-sdk` и `billium` за пределами репозитория. `00-ARCHITECTURE-OVERRIDE.md` прямо запрещает серверный Dart, `packages/aifina_ports` на Dart и `erp-sdk` как runtime-зависимость. Корневого Dart workspace нет, поэтому `resolution: workspace` в них не работает, а пути на `erp-sdk` и `billium` в этом репозитории не разрешаются.
 
