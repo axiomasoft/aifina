@@ -141,6 +141,8 @@
 
 ## 16. Дубли проводных DTO между `aifina-api` и `aifina-client-bridge`
 
+**Реализовано** в `bb7fc62` в той части, где дубль настоящий. `MoneyDto` с преобразованиями в `Money` и обратно теперь один, в `aifina_ports::wire`. `utoipa::ToSchema` подключается флагом `openapi`, его включает только `aifina-api`, документ OpenAPI не изменился. В мосте объявление с `#[frb]` осталось, потому что кодогенерация FRB создаёт Dart только для типов своего крейта, но преобразование и проверка идут через общий DTO. Тесты закрепляют одинаковый JCS у `MoneyDto`, его копии в мосте и `aifina_core::WireMoney`. `ProblemDetailsDto` и `IntentEvent` оказались не дублями: HTTP-конверт RFC 9457 (`category`, `retryable`) и ошибка моста (`hint`, `instance`), событие WS и событие FRB содержат разные поля по замыслу, поэтому они оставлены на месте. Ниже оставлено исходное описание.
+
 `MoneyDto`, `ProblemDetailsDto` и `IntentEvent` объявлены в обоих крейтах отдельно (`aifina-api/src/openapi.rs` и `aifina-api/src/ws/mod.rs`, `aifina-client-bridge/src/api.rs`). Формат `{ "minor": "...", "currency": "..." }` закреплён в `AGENTS.md` как единый для JSON, JCS и FRB. Две копии могут разойтись (в API `rename_all = "camelCase"`, в мосте атрибута нет, сейчас это совпадает только потому, что поля из одного слова).
 
 Предложение: держать проводные DTO в одном месте (`aifina-ports::wire` или `aifina-core::wire`), а `utoipa::ToSchema` и `#[frb]` навешивать в крейтах-потребителях через newtype или `cfg_attr` за feature-флагами `openapi` и `frb`. Добавить тест на одинаковый JCS обеих сериализаций.
