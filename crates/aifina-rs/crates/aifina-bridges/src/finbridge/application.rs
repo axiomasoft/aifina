@@ -1,3 +1,5 @@
+mod admission;
+pub use admission::{AdmittedDelivery, DeliveryRecord, SubscriptionSource};
 mod posting;
 pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelope};
 
@@ -45,11 +47,21 @@ impl FactValidator {
         raw: &[u8],
         signature: &str,
     ) -> Result<ValidatedFact, FactError> {
+        let wire = adapters::signed_json(source, raw, signature)?;
+        self.decode_authenticated(source, wire, false)
+    }
+
+    fn decode_authenticated(
+        &self,
+        source: &TrustedSource,
+        wire: Value,
+        delivery: bool,
+    ) -> Result<ValidatedFact, FactError> {
         let adapters::Envelope {
             mut wire,
             details,
             canonical_bytes,
-        } = adapters::authenticate(&self.schema, source, raw, signature)?;
+        } = adapters::decode(&self.schema, source, wire, delivery)?;
         let object = wire
             .as_object_mut()
             .ok_or_else(|| FactError::Contract("expected an envelope object".into()))?;

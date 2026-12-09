@@ -9,6 +9,7 @@ pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::
 mod fixtures;
 mod lineage;
 mod recovery;
+mod turnover;
 use fixtures::*;
 
 #[tokio::test]

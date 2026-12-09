@@ -29,7 +29,19 @@ pub(super) fn signed_fact(
     c: &TenantCtx,
     index: usize,
 ) -> TestResult<(ValidatedFact, &'static str, &'static str)> {
-    let source = TrustedSource {
+    let mut lines = include_str!("../../../../../aifina-bridges/src/finbridge/signed_facts.txt")
+        .lines()
+        .skip(3 * index);
+    let sig = lines.next().unwrap();
+    let raw = lines.nth(1).unwrap();
+    Ok((
+        FactValidator::new()?.validate(&donor(c), raw.as_bytes(), sig)?,
+        sig,
+        raw,
+    ))
+}
+pub(super) fn donor(c: &TenantCtx) -> TrustedSource {
+    TrustedSource {
         org_id: c.org_id.clone(),
         installation_ref: "inst_cloud_ru1".into(),
         environment: "prod".into(),
@@ -38,17 +50,7 @@ pub(super) fn signed_fact(
             "billing".into(),
             ed25519_dalek::SigningKey::from_bytes(&[13; 32]).verifying_key(),
         )]),
-    };
-    let mut lines = include_str!("../../../../../aifina-bridges/src/finbridge/signed_facts.txt")
-        .lines()
-        .skip(3 * index);
-    let sig = lines.next().unwrap();
-    let raw = lines.nth(1).unwrap();
-    Ok((
-        FactValidator::new()?.validate(&source, raw.as_bytes(), sig)?,
-        sig,
-        raw,
-    ))
+    }
 }
 pub(super) fn money(n: i64) -> Money {
     Money::new(n, CurrencyCode::RUB).unwrap()

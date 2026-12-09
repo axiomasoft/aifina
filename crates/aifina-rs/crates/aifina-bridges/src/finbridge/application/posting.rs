@@ -92,6 +92,10 @@ pub fn project(
         return Err(ProjectionError::Scope);
     }
     let details = fact.details();
+    details.ledger_money()?;
+    for advance in &details.settled_advance_refs {
+        aifina_core::Money::new(advance.settled_gross_minor, details.money.currency)?;
+    }
     if let Some(receipt) = tx.applied(&details.source_fact_ref)? {
         if receipt.economic_digest != fact.economic_content_sha256() {
             return Ok(Quarantine(PayloadConflictSameFactRef));

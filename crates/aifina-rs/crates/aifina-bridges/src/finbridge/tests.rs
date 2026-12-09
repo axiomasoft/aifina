@@ -406,6 +406,7 @@ fn rejects_invalid_link_channel_period_and_bigint_fields() {
 }
 
 mod accounting;
+mod admission;
 mod decisions;
 mod reconciliation;
 mod snapshot;
