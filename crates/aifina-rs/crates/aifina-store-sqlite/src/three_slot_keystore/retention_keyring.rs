@@ -4,7 +4,7 @@ use super::*;
 // External Retention Keyring Port Adapter (152-FZ Crypto-Shredding Outside DB & Backups)
 // ============================================================================
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct RetentionKeyringDocument {
     format_version: String,
     buckets: BTreeMap<String, String>,
@@ -44,7 +44,6 @@ fn keyring_entry_matches_subject_slot(canonical_key: &str, slot: &SubjectKeySlot
 /// without affecting any other subject sharing the same quarterly bucket.
 pub struct FileExternalRetentionKeyring {
     keyring_path: PathBuf,
-    lock: std::sync::Mutex<()>,
 }
 
 impl FileExternalRetentionKeyring {
@@ -66,10 +65,7 @@ impl FileExternalRetentionKeyring {
         if canon_parent.starts_with(&canon_db) {
             return Err(KeystoreError::RetentionKeyringInsideDbDir);
         }
-        Ok(Self {
-            keyring_path,
-            lock: std::sync::Mutex::new(()),
-        })
+        Ok(Self { keyring_path })
     }
 
     /// Returns the filesystem path of the external retention keyring file.
@@ -125,17 +121,32 @@ impl FileExternalRetentionKeyring {
         Ok(Zeroizing::new(pt))
     }
 
+    // Lock a stable sibling: saving replaces the document inode. Opening a separate
+    // handle for each operation serializes both threads and other server processes.
+    fn lock_document(&self) -> Result<File, RetentionKeyringError> {
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.keyring_path.with_added_extension("lock"))
+            .map_err(keyring_io)?;
+        lock.lock().map_err(keyring_io)?;
+        Ok(lock)
+    }
+
     fn load_doc(&self) -> Result<RetentionKeyringDocument, RetentionKeyringError> {
-        if !self.keyring_path.exists() {
-            return Ok(RetentionKeyringDocument {
-                format_version: "aifina.retention-keyring.v1".to_owned(),
-                buckets: BTreeMap::new(),
-                subject_slots: BTreeMap::new(),
-                revoked_slots: BTreeSet::new(),
-            });
-        }
-        let bytes =
-            fs::read(&self.keyring_path).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
+        let bytes = match fs::read(&self.keyring_path) {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(RetentionKeyringDocument {
+                    format_version: "aifina.retention-keyring.v1".to_owned(),
+                    buckets: BTreeMap::new(),
+                    subject_slots: BTreeMap::new(),
+                    revoked_slots: BTreeSet::new(),
+                });
+            }
+            Err(e) => return Err(keyring_io(e)),
+        };
         serde_json::from_slice(&bytes).map_err(|_| RetentionKeyringError::CorruptedPayload)
     }
 
@@ -144,34 +155,27 @@ impl FileExternalRetentionKeyring {
         let jcs = Zeroizing::new(
             canonicalize_jcs_bytes(doc).map_err(|e| RetentionKeyringError::Io(e.to_string()))?,
         );
-        let tmp = self.keyring_path.with_extension("keyring.tmp");
-        {
-            let mut f = File::create(&tmp).map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-            }
-            f.write_all(&jcs)
-                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-            f.sync_all()
-                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-        }
-        fs::rename(&tmp, &self.keyring_path)
-            .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-        // A revocation must survive power loss: without syncing the directory entry the old
-        // keyring, still holding a shredded key, could reappear after a crash.
+        let parent = self
+            .keyring_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(keyring_io)?;
+        tmp.write_all(&jcs).map_err(keyring_io)?;
+        tmp.as_file().sync_all().map_err(keyring_io)?;
+        tmp.persist(&self.keyring_path)
+            .map_err(|e| keyring_io(e.error))?;
+        // A revocation must survive power loss as well as an ordinary restart.
         #[cfg(unix)]
-        if let Some(parent) = self.keyring_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            File::open(parent)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| RetentionKeyringError::Io(e.to_string()))?;
-        }
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(keyring_io)?;
         Ok(())
     }
+}
+
+fn keyring_io(e: std::io::Error) -> RetentionKeyringError {
+    RetentionKeyringError::Io(e.to_string())
 }
 
 fn map_keyring_err(err: RetentionKeyringError) -> KeystoreError {
@@ -219,9 +223,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         &self,
         bucket_id: &str,
     ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let mut doc = self.load_doc()?;
         if let Some(hex_key) = doc.buckets.get(bucket_id) {
             return decode_key_32(hex_key);
@@ -239,9 +241,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         &self,
         bucket_id: &str,
     ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let doc = self.load_doc()?;
         let hex_key = doc
             .buckets
@@ -251,9 +251,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
     }
 
     fn shred_bucket(&self, bucket_id: &str) -> Result<(), RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let mut doc = self.load_doc()?;
         let _ = doc.buckets.remove(bucket_id);
         self.save_doc(&doc)
@@ -263,9 +261,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         &self,
         slot: &SubjectKeySlotRef,
     ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let mut doc = self.load_doc()?;
         let canonical = slot.canonical_id();
         let identity = slot.subject_slot_identity();
@@ -306,9 +302,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         &self,
         slot: &SubjectKeySlotRef,
     ) -> Result<Zeroizing<[u8; 32]>, RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let doc = self.load_doc()?;
         let canonical = slot.canonical_id();
         let identity = slot.subject_slot_identity();
@@ -330,9 +324,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
     }
 
     fn revoke_subject_slot(&self, slot: &SubjectKeySlotRef) -> Result<(), RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let mut doc = self.load_doc()?;
         let canonical = slot.canonical_id();
         let identity = slot.subject_slot_identity();
@@ -359,9 +351,7 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
         &self,
         slot: &SubjectKeySlotRef,
     ) -> Result<bool, RetentionKeyringError> {
-        let _g = self.lock.lock().map_err(|_| {
-            RetentionKeyringError::Io("retention keyring mutex poisoned".to_owned())
-        })?;
+        let _guard = self.lock_document()?;
         let doc = self.load_doc()?;
         Ok(doc.revoked_slots.contains(&slot.canonical_id())
             || doc.revoked_slots.contains(&slot.subject_slot_identity()))
@@ -371,6 +361,36 @@ impl ExternalRetentionKeyringPort for FileExternalRetentionKeyring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_keyrings_preserve_concurrent_bucket_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let path = dir.path().join("retention.keyring");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|id| {
+                    let keyring =
+                        FileExternalRetentionKeyring::open_outside_db_dir(path.clone(), &db)
+                            .unwrap();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let bucket = format!("bucket-{id}");
+                        barrier.wait();
+                        let key = keyring.get_or_create_bucket_key(&bucket).unwrap();
+                        (bucket, key)
+                    })
+                })
+                .collect();
+            let reader =
+                FileExternalRetentionKeyring::open_outside_db_dir(path.clone(), &db).unwrap();
+            for caller in callers {
+                let (bucket, key) = caller.join().unwrap();
+                assert_eq!(*reader.get_bucket_key(&bucket).unwrap(), *key);
+            }
+        });
+    }
 
     #[test]
     fn saved_keyring_is_private_and_leaves_no_temp_file() {

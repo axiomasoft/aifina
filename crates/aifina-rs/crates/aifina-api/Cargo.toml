@@ -56,12 +56,13 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 zeroize = { workspace = true }
 
+tempfile.workspace = true
+
 [dev-dependencies]
 zip.workspace = true
 aifina-xml-xsd.workspace = true
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-tempfile = { workspace = true }
 aifina-testkit = { workspace = true, features = ["pg"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }

@@ -205,64 +205,69 @@ pub fn load_or_init_external_signing_key(
     path: &Path,
     create_if_missing: bool,
 ) -> Result<SigningKey, PiiVaultError> {
-    if path.exists() {
-        let raw = Zeroizing::new(fs::read(path).map_err(|e| {
+    if create_if_missing
+        && !path
+            .try_exists()
+            .map_err(|e| PiiVaultError::Storage(e.to_string()))?
+    {
+        initialize_signing_key(path)?;
+    }
+    let raw = Zeroizing::new(fs::read(path).map_err(|e| {
+        PiiVaultError::Storage(format!(
+            "failed to read external signing key '{}': {e}",
+            path.display()
+        ))
+    })?);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if raw.len() == 32 {
+        seed.copy_from_slice(&raw);
+    } else {
+        let trimmed = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_owned());
+        let decoded = Zeroizing::new(hex::decode(trimmed.as_str()).map_err(|_| {
             PiiVaultError::Storage(format!(
-                "failed to read external signing key '{}': {e}",
+                "external signing key '{}' must be 32 raw bytes or 64 hex chars",
                 path.display()
             ))
         })?);
-        let mut seed = Zeroizing::new([0u8; 32]);
-        if raw.len() == 32 {
-            seed.copy_from_slice(&raw);
-        } else {
-            let trimmed = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_owned());
-            let decoded = Zeroizing::new(hex::decode(trimmed.as_str()).map_err(|_| {
-                PiiVaultError::Storage(format!(
-                    "external signing key '{}' must be 32 raw bytes or 64 hex chars",
-                    path.display()
-                ))
-            })?);
-            if decoded.len() != 32 {
-                return Err(PiiVaultError::Storage(format!(
-                    "external signing key '{}' decoded length != 32",
-                    path.display()
-                )));
-            }
-            seed.copy_from_slice(&decoded);
+        if decoded.len() != 32 {
+            return Err(PiiVaultError::Storage(format!(
+                "external signing key '{}' decoded length != 32",
+                path.display()
+            )));
         }
-        return Ok(SigningKey::from_bytes(&seed));
+        seed.copy_from_slice(&decoded);
     }
+    Ok(SigningKey::from_bytes(&seed))
+}
 
-    if !create_if_missing {
-        return Err(PiiVaultError::Storage(format!(
-            "external signing key '{}' is missing",
-            path.display()
-        )));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-    }
+fn initialize_signing_key(path: &Path) -> Result<(), PiiVaultError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let storage = |e: std::io::Error| {
+        PiiVaultError::Storage(format!("initialize signing key '{}': {e}", path.display()))
+    };
+    fs::create_dir_all(parent).map_err(storage)?;
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(seed.as_mut())
         .map_err(|e| PiiVaultError::Crypto(format!("CSPRNG key init failed: {e}")))?;
     let hex_seed = Zeroizing::new(hex::encode(seed.as_slice()));
-    let tmp = path.with_extension("key.tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        }
-        f.write_all(hex_seed.as_bytes())
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-        f.sync_all()
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
+    // The temp file is private from creation. Concurrent initializers must all read
+    // the same published key before issuing signatures against persistent WORM history.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(storage)?;
+    tmp.write_all(hex_seed.as_bytes()).map_err(storage)?;
+    tmp.as_file().sync_all().map_err(storage)?;
+    match tmp.persist_noclobber(path) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(storage(e.error)),
     }
-    fs::rename(&tmp, path).map_err(|e| PiiVaultError::Storage(e.to_string()))?;
-    Ok(SigningKey::from_bytes(&seed))
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(storage)?;
+    Ok(())
 }
 
 impl PiiVaultRuntime {
@@ -421,6 +426,32 @@ fn persist_mandates_atomic_jcs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_signing_key_initialization_publishes_one_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("signer.key");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        load_or_init_external_signing_key(&path, true).map(|sk| sk.verifying_key())
+                    })
+                })
+                .collect();
+            for caller in callers {
+                let key = caller.join().map_err(|_| "key initializer panicked")??;
+                assert_eq!(
+                    key,
+                    load_or_init_external_signing_key(&path, false)?.verifying_key()
+                );
+            }
+            Ok(())
+        })
+    }
 
     fn poison<T: Send>(mutex: &Mutex<T>) {
         std::thread::scope(|scope| {

@@ -13,6 +13,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+tempfile.workspace = true
 aifina-parser-sandbox.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 reqwest = {workspace=true, features=["rustls-tls-webpki-roots"]}
@@ -83,7 +84,6 @@ jni = { workspace = true }
 
 [dev-dependencies]
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
-tempfile = { workspace = true }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 

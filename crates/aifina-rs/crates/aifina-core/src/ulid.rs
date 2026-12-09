@@ -11,30 +11,28 @@ use thiserror::Error;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 struct MonotonicUlidState {
-    last_ms: u64,
+    last_ms: Option<u64>,
     last_hi: u16,
     last_lo: u64,
-    seed_counter: u64,
 }
 
 impl MonotonicUlidState {
     const fn new() -> Self {
         Self {
-            last_ms: 0,
+            last_ms: None,
             last_hi: 0,
             last_lo: 0,
-            seed_counter: 1,
         }
     }
 
     /// Returns the next `(timestamp, rand_hi, rand_lo)` triple. A new millisecond draws fresh
     /// OS entropy so replicas sharing a PID (containers run as PID 1) and start time cannot emit
     /// the same IDs; within one millisecond the 80-bit part is incremented for monotonicity.
-    fn advance(&mut self, now_ms: u64) -> (u64, u16, u64) {
-        if now_ms > self.last_ms {
-            self.last_ms = now_ms;
-            self.seed_counter = self.seed_counter.wrapping_add(1);
-            let (hi, lo) = fresh_entropy().unwrap_or_else(|| self.fallback_entropy(now_ms));
+    fn advance(&mut self, now_ms: u64) -> Result<(u64, u16, u64), UlidError> {
+        let mut timestamp = self.last_ms.unwrap_or(now_ms);
+        if self.last_ms.is_none_or(|last| now_ms > last) {
+            let (hi, lo) = fresh_entropy()?;
+            timestamp = now_ms;
             // Keep the top bit clear so at least 2^79 monotonic increments fit in one millisecond.
             self.last_hi = hi & 0x7FFF;
             self.last_lo = lo;
@@ -45,32 +43,20 @@ impl MonotonicUlidState {
                 let (next_hi, hi_carry) = self.last_hi.overflowing_add(1);
                 self.last_hi = next_hi;
                 if hi_carry {
-                    self.last_ms = self.last_ms.saturating_add(1) & 0x0000_FFFF_FFFF_FFFF;
+                    timestamp = timestamp.saturating_add(1) & 0x0000_FFFF_FFFF_FFFF;
                 }
             }
         }
-        (self.last_ms, self.last_hi, self.last_lo)
-    }
-
-    /// Deterministic mix used only when the OS CSPRNG is unavailable. It keeps generation
-    /// infallible (typed IDs expose `generate() -> Self`); ordering within the process still holds.
-    fn fallback_entropy(&self, now_ms: u64) -> (u16, u64) {
-        let pid = u64::from(std::process::id());
-        let lo = self
-            .seed_counter
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(pid.rotate_left(17))
-            ^ now_ms.rotate_left(31);
-        let hi = u16::try_from((self.seed_counter >> 48) ^ (pid & 0xFFFF)).unwrap_or(u16::MAX);
-        (hi, lo)
+        self.last_ms = Some(timestamp);
+        Ok((timestamp, self.last_hi, self.last_lo))
     }
 }
 
-fn fresh_entropy() -> Option<(u16, u64)> {
+fn fresh_entropy() -> Result<(u16, u64), UlidError> {
     let mut buf = [0u8; 10];
-    getrandom::fill(&mut buf).ok()?;
+    getrandom::fill(&mut buf).map_err(|_| UlidError::EntropyUnavailable)?;
     let [h0, h1, l0, l1, l2, l3, l4, l5, l6, l7] = buf;
-    Some((
+    Ok((
         u16::from_le_bytes([h0, h1]),
         u64::from_le_bytes([l0, l1, l2, l3, l4, l5, l6, l7]),
     ))
@@ -81,6 +67,10 @@ static MONO_STATE: Mutex<MonotonicUlidState> = Mutex::new(MonotonicUlidState::ne
 /// Errors returned when constructing or parsing a [`PrefixedUlid`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum UlidError {
+    /// The OS could not seed a globally unique identifier.
+    #[error("OS entropy unavailable for ULID generation")]
+    EntropyUnavailable,
+
     /// Invalid prefix format (must be 3-4 lowercase ASCII letters).
     #[error("invalid ULID prefix `{0}`: must be 3..=4 lowercase ASCII letters")]
     InvalidPrefix(String),
@@ -189,12 +179,12 @@ impl PrefixedUlid {
         if !is_valid_prefix(prefix) {
             return Err(UlidError::InvalidPrefix(prefix.to_owned()));
         }
-        Ok(Self::generate_valid(prefix))
+        Self::generate_valid(prefix)
     }
 
     /// Generation for a prefix the caller has already validated (typed IDs check theirs at
-    /// compile time), so no error path or placeholder ID is needed.
-    fn generate_valid(prefix: &str) -> Self {
+    /// compile time). OS entropy failures propagate before the state advances.
+    fn generate_valid(prefix: &str) -> Result<Self, UlidError> {
         debug_assert!(is_valid_prefix(prefix));
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -204,9 +194,9 @@ impl PrefixedUlid {
         let (ts_ms, rand_hi, rand_lo) = MONO_STATE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .advance(now_ms);
+            .advance(now_ms)?;
 
-        Self::from_valid_parts(prefix, ts_ms, rand_hi, rand_lo)
+        Ok(Self::from_valid_parts(prefix, ts_ms, rand_hi, rand_lo))
     }
 
     fn from_valid_parts(prefix: &str, timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
@@ -297,9 +287,13 @@ macro_rules! define_typed_id {
             }
 
             /// Generates a new monotonic identifier with this type's prefix.
+            ///
+            /// # Panics
+            /// If the OS cannot supply entropy for a fresh timestamp.
             #[must_use]
+            #[expect(clippy::expect_used, reason = "typed generate is infallible; duplicate financial IDs are unsafe")]
             pub fn generate() -> Self {
-                Self(PrefixedUlid::generate_valid(Self::PREFIX))
+                Self(PrefixedUlid::generate_valid(Self::PREFIX).expect("OS entropy required for a typed ULID"))
             }
 
             /// Constructs a deterministic identifier from explicit parts.
@@ -464,11 +458,11 @@ mod tests {
     }
 
     #[test]
-    fn independent_generators_in_same_millisecond_do_not_collide() {
+    fn independent_generators_in_same_millisecond_do_not_collide() -> Result<(), UlidError> {
         // Two replicas with the same PID, start time and counter must still diverge.
         let now_ms = 1_767_225_600_000;
-        let a = MonotonicUlidState::new().advance(now_ms);
-        let b = MonotonicUlidState::new().advance(now_ms);
+        let a = MonotonicUlidState::new().advance(now_ms)?;
+        let b = MonotonicUlidState::new().advance(now_ms)?;
         assert_eq!(a.0, b.0);
         assert_ne!(
             (a.1, a.2),
@@ -476,6 +470,7 @@ mod tests {
             "entropy must come from the OS CSPRNG"
         );
         assert!(a.1 <= 0x7FFF && b.1 <= 0x7FFF);
+        Ok(())
     }
 
     #[test]
