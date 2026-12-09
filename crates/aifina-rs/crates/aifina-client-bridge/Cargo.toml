@@ -56,6 +56,9 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+axum.workspace = true
+tower.workspace = true
+lopdf.workspace = true
 rust_xlsxwriter.workspace = true
 zip.workspace = true
 wit-parser="0.263"

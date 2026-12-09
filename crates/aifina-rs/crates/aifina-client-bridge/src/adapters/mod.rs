@@ -31,7 +31,7 @@ where
     SCOPED_LOCAL_EGRESS.scope(egress, fut)
 }
 
-fn current_local_egress() -> Option<Arc<dyn EgressPort>> {
+pub(crate) fn current_local_egress() -> Option<Arc<dyn EgressPort>> {
     SCOPED_LOCAL_EGRESS.try_with(Arc::clone).ok()
 }
 
@@ -202,6 +202,20 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            use aifina_store_sqlite::adapters::legal_evidence;
+            if legal_evidence::query_ability(&q.view_key).is_some() {
+                let ctx = ctx.clone();
+                return self
+                    .0
+                    .with_reader(move |conn| {
+                        let tx = conn
+                            .unchecked_transaction()
+                            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+                        Ok(legal_evidence::read(&tx, &ctx, q))
+                    })
+                    .await
+                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
+            }
             if q.view_key == aifina_store_sqlite::adapters::scenario::DIGEST {
                 let ctx = ctx.clone();
                 let raw = aifina_core::canonicalize_jcs_string(&q.filters)

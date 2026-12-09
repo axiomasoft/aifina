@@ -35,6 +35,7 @@ pub mod bank_tables;
 mod coa_dimensions_tables;
 pub mod edo_tables;
 pub mod lease_tables;
+pub mod legal_tables;
 mod metadata_tables;
 
 pub use coa_dimensions_tables::is_coa_dimensions_table;

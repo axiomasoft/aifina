@@ -1,5 +1,6 @@
 //! Dated legal retrieval over imported, signed revisions. No provider or store I/O.
 mod r0_substring_guard;
+pub mod sources;
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +12,7 @@ use aifina_core::{BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, UlidEr
 use r0_substring_guard::{reject, verified_card};
 
 /// Effective interval and publication date shared by all retrieval layers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LegalPeriod {
     /// First effective business date.
     pub valid_from: BusinessDate,
@@ -41,7 +42,7 @@ impl LegalAsOf {
 }
 
 /// Supplied by the trusted signed-source importer. The digest covers the entire raw UTF-8 revision.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SignedRevision {
     /// Identifier of this immutable revision.
     pub revision: DocumentId,
@@ -58,7 +59,7 @@ pub struct SignedRevision {
 }
 
 /// Stable norm identity qualified by its exact document revision.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct NormKey {
     /// Revision containing this instance of the norm.
     pub revision: DocumentId,
@@ -81,7 +82,7 @@ impl NormKey {
 }
 
 /// R1 extract bound to scalar offsets in its source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LegalNorm {
     /// Identity of the extract.
     pub key: NormKey,
@@ -96,7 +97,7 @@ pub struct LegalNorm {
 }
 
 /// Dated table-of-contents entry for one norm.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LegalHeading {
     /// Norm described by this entry.
     pub key: NormKey,
@@ -107,7 +108,7 @@ pub struct LegalHeading {
 }
 
 /// A directed cross-reference between revision-qualified norms.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LegalEdge {
     /// Citing norm.
     pub from: NormKey,

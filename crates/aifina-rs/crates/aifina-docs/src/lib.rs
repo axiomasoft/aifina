@@ -194,3 +194,5 @@ mod tests {
         assert!(PrimaryDocRecorder::check_cash_limit(money(9_000_001), money(1_000_000)).is_err());
     }
 }
+
+pub mod legal_rag;

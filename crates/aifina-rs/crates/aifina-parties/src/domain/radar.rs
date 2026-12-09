@@ -1,12 +1,12 @@
 //! Counterparty evidence and the deterministic posting decision.
 use aifina_core::{BusinessDate, Money, OrgId, PartyId, WireMoney, jcs_sha256_hex};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod tests;
 
 /// Source artifact and its inclusive evidence freshness window.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RegistryExtract {
     /// Immutable artifact locator.
     pub source_ref: String,
@@ -19,7 +19,7 @@ pub struct RegistryExtract {
 }
 
 /// Availability and provenance of a mandatory feature.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Evidence<T> {
     /// The registry supplied no usable observation.
     Unavailable,
@@ -48,7 +48,7 @@ impl<T> Evidence<T> {
 }
 
 /// Registration facts used by the unconditional veto rules.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RegistryStatus {
     /// Registration has ended.
     pub terminated: bool,
@@ -67,7 +67,7 @@ pub struct RegistryStatus {
 }
 
 /// Pack-normalized compliance classification.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum ComplianceRisk {
     /// No compliance penalty.
     Low,
@@ -78,7 +78,7 @@ pub enum ComplianceRisk {
 }
 
 /// Pack-normalized restriction on the counterparty account.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum AccountBlock {
     /// The registry confirmed no restriction.
     None,
@@ -89,7 +89,7 @@ pub enum AccountBlock {
 }
 
 /// None means the source positively confirmed there was no change.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RecentChanges {
     /// Elapsed days since the most recent director change.
     pub days_since_director_change: Option<u32>,
@@ -98,7 +98,7 @@ pub struct RecentChanges {
 }
 
 /// Mandatory evidence for a single scoped counterparty check.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RegistryManifest {
     /// Owning organization.
     pub org: OrgId,
@@ -140,7 +140,7 @@ pub struct DealContext {
 }
 
 /// Triggered deductions followed by overriding vetoes in stable rule order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RadarReason {
     /// Registered for fewer than six months.
     YoungParty,
@@ -169,7 +169,7 @@ pub enum RadarReason {
 }
 
 /// Posting outcome after freshness, scope and veto checks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RadarDisposition {
     /// Completed positive check.
     Green,

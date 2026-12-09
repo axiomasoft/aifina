@@ -189,7 +189,15 @@ pub(super) const DOMAIN: &[ToolArgument] = &[required(
         "skd_close",
     ]),
 )];
-pub(super) const SEARCH: &[ToolArgument] = &[required("query", Text)];
+pub(super) const SEARCH: &[ToolArgument] = &[
+    required("query", Text),
+    required("economic_date", Date),
+    ToolArgument {
+        name: "knowledge_date",
+        kind: Date,
+        required: false,
+    },
+];
 pub(super) const DEAL: &[ToolArgument] = &[required("dealUuid", Text)];
 
 pub(super) const POST_DOC: &[ToolArgument] = &[

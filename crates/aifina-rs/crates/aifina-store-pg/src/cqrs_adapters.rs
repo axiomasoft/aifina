@@ -193,6 +193,7 @@ pub struct PgCommandBus {
     pre_admitted_shared: bool,
     entitlement_store: Option<Arc<PgEntitlementStore>>,
     migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
+    registry: Option<Arc<aifina_pack_ru_connector::art54_1_ru_registries::RegistryHost>>,
     payroll_handler: Option<Arc<dyn PayrollCommandHandler>>,
 }
 
@@ -206,6 +207,7 @@ impl PgCommandBus {
             pre_admitted_shared: false,
             entitlement_store: None,
             migration_keyring: None,
+            registry: None,
             payroll_handler: None,
         }
     }
@@ -224,6 +226,7 @@ impl PgCommandBus {
             pre_admitted_shared: true,
             entitlement_store: None,
             migration_keyring: None,
+            registry: None,
             payroll_handler: None,
         }
     }
@@ -233,6 +236,15 @@ impl PgCommandBus {
     #[must_use]
     pub fn with_entitlement_store(mut self, store: Arc<PgEntitlementStore>) -> Self {
         self.entitlement_store = Some(store);
+        self
+    }
+
+    /// Use the configured registry for evidence refreshes.
+    pub fn with_registry(
+        mut self,
+        registry: Option<Arc<aifina_pack_ru_connector::art54_1_ru_registries::RegistryHost>>,
+    ) -> Self {
+        self.registry = registry;
         self
     }
 
