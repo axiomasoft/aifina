@@ -278,9 +278,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck
 
-  # Tests wait for rustfmt only. Clippy, cargo-deny and the aifina-ci gates are lints that
-  # do not change whether a test result is valid; they run in parallel with the shards and
-  # CI gate still requires them. Waiting for clippy put its ~2.5 minutes on the critical path.
+  # CI gate requires both clippy and the shards, so they can run in parallel.
   rust-test:
     name: test (rust ${{ matrix.shard }})
     needs: [changes, rust-fmt]

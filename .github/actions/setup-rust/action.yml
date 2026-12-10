@@ -70,11 +70,7 @@ runs:
       with:
         workspaces: crates/aifina-rs -> target
         shared-key: ${{ inputs.cache-key }}
-        # Only main writes caches. Branches and pull requests restore main's entries, so
-        # they can neither poison them nor push them out of the 10 GB repository quota
-        # (a second set for improve/ci-quality took usage to 11.2 GB on 2026-12-09).
+        # Reserve Cargo cache writes for main to avoid per-branch copies.
         save-if: ${{ github.ref == 'refs/heads/main' }}
-        # A red test shard still leaves a fully built target dir; without this the shard
-        # that fails (for example on the unsigned RU component pin) never saves and
-        # recompiles every dependency on each run.
+        # Reuse compiled dependencies even when a later test or lint fails.
         cache-on-failure: "true"
