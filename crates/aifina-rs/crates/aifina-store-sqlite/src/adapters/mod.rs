@@ -15,6 +15,9 @@ pub mod onec_import;
 pub mod payroll;
 pub mod periods;
 pub mod primary_docs;
+pub mod procurement;
+#[cfg(test)]
+mod procurement_smoke;
 /// RU OSNO 25%, AUSN 8%/20%, PSN, tourist & corporate property CQRS adapters, Stage 8 WASM, and migrations.
 pub mod ru_regimes;
 pub mod ru_tks;

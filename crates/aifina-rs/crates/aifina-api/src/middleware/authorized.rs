@@ -49,7 +49,7 @@ pub(super) async fn dispatch(
         ) {
             return jcs_problem_response(&e);
         }
-    } else if mutating {
+    } else if mutating && path != crate::routes::procurement::PATH {
         let raw_key = request
             .headers()
             .get("Idempotency-Key")

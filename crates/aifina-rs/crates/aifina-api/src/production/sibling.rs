@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct SiblingHost {
     pub(crate) policy: aifina_bridges::sibling::SiblingPolicy,
+    pub(crate) procurement: crate::routes::procurement::Host,
     pub(crate) attendance: crate::routes::attendance::Host,
     pub(crate) catering: super::catering::Host,
     placements: Vec<Placement>,
@@ -55,6 +56,11 @@ impl ApiState {
         &mut self,
         cp: &aifina_store_pg::PgPool,
     ) -> Result<(), ProblemDetails> {
+        if let Some(path) = std::env::var_os("AIFINA_PROCUREMENT_CONFIG") {
+            self.sibling
+                .procurement
+                .configure(&std::fs::read(path).map_err(unavailable)?)?;
+        }
         if let Some(path) = std::env::var_os("AIFINA_CATERING_CONFIG") {
             self.sibling
                 .catering

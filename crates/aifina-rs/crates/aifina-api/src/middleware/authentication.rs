@@ -55,7 +55,8 @@ pub(super) async fn authenticate_and_verify_persona(
 > {
     if path.starts_with("/api/v1/metadata/commands/")
         && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
-        && aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(&key)
+        && (aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(&key)
+            || key == aifina_store_sqlite::adapters::procurement::COMMAND)
     {
         return Err(aifina_bridges::sibling::denied());
     }
@@ -63,8 +64,14 @@ pub(super) async fn authenticate_and_verify_persona(
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
         let catering = path.starts_with(crate::routes::catering::PREFIX);
-        if catering || (parts.method == Method::POST && path == crate::routes::attendance::PATH) {
-            let host = if catering {
+        let procurement = parts.method == Method::POST && path == crate::routes::procurement::PATH;
+        if procurement
+            || catering
+            || (parts.method == Method::POST && path == crate::routes::attendance::PATH)
+        {
+            let host = if procurement {
+                &state.sibling.procurement.bindings
+            } else if catering {
                 &state.sibling.catering.bindings
             } else {
                 &state.sibling.attendance
@@ -79,6 +86,12 @@ pub(super) async fn authenticate_and_verify_persona(
                 now_secs,
             )?;
             let (ctx, system) = host.context(state, &kid, correlation_id, now_secs)?;
+            if procurement {
+                parts.extensions.insert(crate::routes::procurement::admit(
+                    state, &ctx, &kid, system, raw_body, now_secs,
+                )?);
+                return Ok((ctx, None));
+            }
             if catering {
                 parts.extensions.insert(
                     crate::production::catering::admit(state, &ctx, kid, path, raw_body, now_secs)

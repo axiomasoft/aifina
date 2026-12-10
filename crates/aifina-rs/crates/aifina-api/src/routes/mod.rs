@@ -24,6 +24,9 @@ pub mod partner;
 pub mod personas;
 pub mod pii_vault;
 pub(crate) mod primary_docs;
+pub(crate) mod procurement;
+#[cfg(test)]
+mod procurement_smoke;
 pub(crate) mod scenario;
 pub(crate) mod sibling_deals;
 pub(crate) mod sibling_saga;
