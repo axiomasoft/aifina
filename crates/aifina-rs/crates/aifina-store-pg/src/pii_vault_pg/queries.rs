@@ -90,7 +90,10 @@ pub(super) async fn load_subject_state_in_conn(
         .bind(subject_id)
         .fetch_one(&mut *conn)
         .await
-        .map_err(map_sqlx_pii_err)?;
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => PiiVaultError::SubjectNotFound(e.to_string()),
+            other => map_sqlx_pii_err(other),
+        })?;
 
     let pending_slot: Option<String> = row.try_get(10).map_err(map_sqlx_pii_err)?;
     let subj = SubjectRecord {

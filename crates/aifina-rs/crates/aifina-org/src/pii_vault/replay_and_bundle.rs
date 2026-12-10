@@ -24,9 +24,10 @@ use sha2::{Digest, Sha256};
 
 use crate::pii_vault::envelope_crypto::PiiEnvelopeCrypto;
 use crate::pii_vault::store_port::PiiVaultStore;
+use crate::pii_vault::vault_orchestrator::revoke_subject_keys;
 use crate::pii_vault::{
-    BlindIndexRecord, DestructionActRecord, DestructionSlot, KeySlot, PiiVaultError,
-    RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
+    BlindIndexRecord, DestructionActRecord, PiiVaultError, RetentionHoldRecord, SubjectRecord,
+    VaultCipherRecord, VaultKeyRecord,
 };
 
 /// Durable write-ahead external WORM destruction history sink invoked strictly BEFORE
@@ -361,27 +362,18 @@ pub async fn reapply_post_cutoff_destruction_acts<S: PiiVaultStore>(
         }
         report.verified_acts_scanned += 1;
 
-        // Also ensure external keyring slot(s) are permanently revoked!
-        if let Ok((_subj, keys, _ciphers, _holds)) = store
+        let keys = match store
             .load_subject_state(org_id, &entry.act.subject_id)
             .await
         {
-            for k in &keys {
-                let should_revoke = match entry.act.destroyed_slot {
-                    DestructionSlot::OptOperationalDek => k.key_slot == KeySlot::OptOperationalDek,
-                    DestructionSlot::AllSubjectKeys => true,
-                };
-                if should_revoke {
-                    let slot_ref = SubjectKeySlotRef::new(
-                        &k.org_id,
-                        &k.retention_bucket_id,
-                        &k.subject_id,
-                        k.key_slot.as_sql(),
-                    );
-                    keyring.revoke_subject_slot(&slot_ref)?;
-                }
+            Ok((_, keys, _, _)) => keys,
+            Err(PiiVaultError::SubjectNotFound(_)) => {
+                report.already_applied_count += 1;
+                continue;
             }
-        }
+            Err(err) => return Err(err),
+        };
+        revoke_subject_keys(keyring, &keys, entry.act.destroyed_slot)?;
 
         let mutated = store
             .replay_verified_destruction_act(&entry.act, &entry.journal_payload_jcs)

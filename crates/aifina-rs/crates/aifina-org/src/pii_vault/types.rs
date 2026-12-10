@@ -330,6 +330,10 @@ pub enum PiiVaultError {
     #[error("RKN-179 evidence verification failed: {0}")]
     EvidenceVerification(String),
 
+    /// The subject is absent from the queried organization or restored snapshot.
+    #[error("vault storage or audit failure: {0}")]
+    SubjectNotFound(String),
+
     /// Audit read or storage backend failure (fail-closed).
     #[error("vault storage or audit failure: {0}")]
     Storage(String),
@@ -370,7 +374,10 @@ impl PiiVaultError {
             Self::WormHistoryUnverifiable(msg) => {
                 ProblemDetails::from_code("aifina.sys.fenced_reconciliation", msg.clone())
             }
-            Self::Crypto(msg) | Self::EvidenceVerification(msg) | Self::Storage(msg) => {
+            Self::Crypto(msg)
+            | Self::EvidenceVerification(msg)
+            | Self::Storage(msg)
+            | Self::SubjectNotFound(msg) => {
                 ProblemDetails::from_code("aifina.infra.upstream_unavailable", msg.clone())
             }
             Self::Keyring(err) => ProblemDetails::from_code(

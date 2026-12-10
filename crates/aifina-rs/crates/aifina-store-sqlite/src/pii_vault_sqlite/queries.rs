@@ -148,7 +148,10 @@ pub(super) fn query_subject_state(
                 })
             },
         )
-        .map_err(map_sqlite_err)?;
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => PiiVaultError::SubjectNotFound(e.to_string()),
+            other => map_sqlite_err(other),
+        })?;
 
     let mut stmt = conn
         .prepare(

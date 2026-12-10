@@ -270,15 +270,7 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
 
         // Phase 2: Irreversible external key revocation (idempotent across retries).
         if op_state.stage == DestructionOpStage::Fenced {
-            for k in target_keys(&keys, op_state.target_slot) {
-                let slot_ref = SubjectKeySlotRef::new(
-                    &k.org_id,
-                    &k.retention_bucket_id,
-                    &k.subject_id,
-                    k.key_slot.as_sql(),
-                );
-                self.keyring.revoke_subject_slot(&slot_ref)?;
-            }
+            revoke_subject_keys(self.keyring.as_ref(), &keys, op_state.target_slot)?;
             op_state.stage = DestructionOpStage::KeyringRevoked;
             let state_json = canonicalize_jcs_string(&op_state)
                 .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
@@ -408,21 +400,38 @@ impl<S: PiiVaultStore> PiiDestructionOrchestrator<S> {
     }
 }
 
-fn target_keys(keys: &[VaultKeyRecord], slot: DestructionSlot) -> Vec<&VaultKeyRecord> {
-    match slot {
-        DestructionSlot::OptOperationalDek => keys
-            .iter()
-            .filter(|k| k.key_slot == KeySlot::OptOperationalDek)
-            .collect(),
-        DestructionSlot::AllSubjectKeys => keys.iter().collect(),
+/// Idempotently revokes the external keyring slots covered by a destruction request or signed act.
+pub fn revoke_subject_keys(
+    keyring: &dyn ExternalRetentionKeyringPort,
+    keys: &[VaultKeyRecord],
+    scope: DestructionSlot,
+) -> Result<(), PiiVaultError> {
+    for key in target_keys(keys, scope) {
+        keyring.revoke_subject_slot(&SubjectKeySlotRef::new(
+            &key.org_id,
+            &key.retention_bucket_id,
+            &key.subject_id,
+            key.key_slot.as_sql(),
+        ))?;
     }
+    Ok(())
+}
+
+fn target_keys(
+    keys: &[VaultKeyRecord],
+    slot: DestructionSlot,
+) -> impl Iterator<Item = &VaultKeyRecord> {
+    keys.iter().filter(move |key| match slot {
+        DestructionSlot::OptOperationalDek => key.key_slot == KeySlot::OptOperationalDek,
+        DestructionSlot::AllSubjectKeys => true,
+    })
 }
 
 fn compute_scope_key_digest(
     keys: &[VaultKeyRecord],
     slot: DestructionSlot,
 ) -> Result<String, PiiVaultError> {
-    let targeted = target_keys(keys, slot);
+    let targeted: Vec<_> = target_keys(keys, slot).collect();
     if targeted.is_empty() {
         return Err(PiiVaultError::Storage(
             "subject has no DEK rows for destruction scope".to_owned(),
