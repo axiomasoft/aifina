@@ -71,6 +71,25 @@ impl PiiVaultRuntime {
         ctx: &TenantCtx,
         required_cutoff_utc_ms: i64,
     ) -> Result<ReplayReport, PiiVaultError> {
+        let org_id = ctx.org_id.as_str();
+        match self.store_for_ctx(ctx)? {
+            ResolvedPiiVaultStore::Sqlite(store) => {
+                self.replay_worm_history(store.as_ref(), org_id, required_cutoff_utc_ms)
+                    .await
+            }
+            ResolvedPiiVaultStore::Pg(store) => {
+                self.replay_worm_history(store.as_ref(), org_id, required_cutoff_utc_ms)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn replay_worm_history<S: PiiVaultStore>(
+        &self,
+        store: &S,
+        org_id: &str,
+        required_cutoff_utc_ms: i64,
+    ) -> Result<ReplayReport, PiiVaultError> {
         let (path, vk) = {
             let g = self
                 .worm_history
@@ -86,31 +105,15 @@ impl PiiVaultRuntime {
         };
 
         let history = SignedWormActHistory::load_from_file(&path)?;
-        let keyring = self.keyring();
-        match self.store_for_ctx(ctx)? {
-            ResolvedPiiVaultStore::Sqlite(s) => {
-                reapply_post_cutoff_destruction_acts(
-                    s.as_ref(),
-                    keyring.as_ref(),
-                    ctx.org_id.as_str(),
-                    required_cutoff_utc_ms,
-                    Some(&history),
-                    &vk,
-                )
-                .await
-            }
-            ResolvedPiiVaultStore::Pg(p) => {
-                reapply_post_cutoff_destruction_acts(
-                    p.as_ref(),
-                    keyring.as_ref(),
-                    ctx.org_id.as_str(),
-                    required_cutoff_utc_ms,
-                    Some(&history),
-                    &vk,
-                )
-                .await
-            }
-        }
+        reapply_post_cutoff_destruction_acts(
+            store,
+            self.keyring().as_ref(),
+            org_id,
+            required_cutoff_utc_ms,
+            Some(&history),
+            &vk,
+        )
+        .await
     }
 
     /// Configures a persistent JSON file for Ed25519-signed [`ScheduledRetentionMandate`] records

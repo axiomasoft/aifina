@@ -1,16 +1,29 @@
 use super::{ApiState, AuthorityDrDepsTuple};
-use crate::pii_vault_runtime::ResolvedPiiVaultStore;
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
+use aifina_org::pii_vault::PiiVaultError;
 use aifina_store_pg::{
-    AuthorityDrContext, ExternalAuthorityAnchor, ExternalEffectGatewayPort, ResumableCasStore,
-    RuntimeAuthorityGuard, RuntimeAuthorityTokenV1,
+    AuthorityDrContext, ExternalAuthorityAnchor, ExternalEffectGatewayPort, PgPiiVaultStore,
+    ResumableCasStore, RuntimeAuthorityGuard, RuntimeAuthorityTokenV1,
 };
 use ed25519_dalek::VerifyingKey;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+#[derive(Default)]
+pub(super) struct BootAuthority {
+    verified: HashSet<(String, String, i64)>,
+    fences: HashMap<String, String>,
+}
+
+impl BootAuthority {
+    pub(super) fn is_verified(&self, org_id: &str, pod_id: &str, epoch: i64) -> bool {
+        self.verified
+            .contains(&(org_id.to_owned(), pod_id.to_owned(), epoch))
+    }
+}
 
 impl ApiState {
     /// Enables or disables mandatory fail-closed authority boot admission on mutating requests.
@@ -29,18 +42,20 @@ impl ApiState {
     /// admission (or signed DR promotion). Scoped strictly to pod and placement epoch so any move
     /// to another pod or epoch requires fresh external-anchor verification.
     pub fn mark_org_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) {
-        if let Ok(mut g) = self.boot_verified_orgs.lock() {
-            g.insert((org_id.to_owned(), pod_id.to_owned(), placement_epoch));
+        if let Ok(mut g) = self.boot_authority.lock()
+            && !g.fences.contains_key(org_id)
+        {
+            g.verified
+                .insert((org_id.to_owned(), pod_id.to_owned(), placement_epoch));
         }
     }
 
     /// Returns whether `(org_id, pod_id, placement_epoch)` has passed boot authority admission.
     #[must_use]
     pub fn is_org_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) -> bool {
-        self.boot_verified_orgs
+        self.boot_authority
             .lock()
-            .ok()
-            .is_some_and(|g| g.contains(&(org_id.to_owned(), pod_id.to_owned(), placement_epoch)))
+            .is_ok_and(|g| g.is_verified(org_id, pod_id, placement_epoch))
     }
 
     /// Configures an external authority anchor for boot admission verification.
@@ -107,27 +122,74 @@ impl ApiState {
 
     /// Marks `org_id` as authority-fenced so ordinary HTTP mutations return `423 aifina.sys.fenced_reconciliation`.
     pub fn mark_org_authority_fenced(&self, org_id: &str, reason: &str) {
-        if let Ok(mut g) = self.boot_verified_orgs.lock() {
-            g.retain(|(o, _, _)| o != org_id);
-        }
-        if let Ok(mut g) = self.authority_fenced_orgs.lock() {
-            g.insert(org_id.to_owned(), reason.to_owned());
-        }
+        let mut state = self
+            .boot_authority
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.verified.retain(|(o, _, _)| o != org_id);
+        state.fences.insert(org_id.to_owned(), reason.to_owned());
     }
 
-    /// Clears authority fence on `org_id` after `ClaimDisasterRecoveryWriterCommand` succeeds.
+    /// Clears the reconciliation fence for this organization.
     pub fn clear_org_authority_fence(&self, org_id: &str) {
-        if let Ok(mut g) = self.authority_fenced_orgs.lock() {
-            g.remove(org_id);
+        if let Ok(mut state) = self.boot_authority.lock() {
+            state.fences.remove(org_id);
         }
     }
 
     /// Returns whether `org_id` is fenced for authority reconciliation (`423`).
     pub async fn is_org_authority_fenced(&self, org_id: &str) -> bool {
-        self.authority_fenced_orgs
+        self.boot_authority
             .lock()
-            .ok()
-            .is_some_and(|g| g.contains_key(org_id))
+            .map_or(true, |g| g.fences.contains_key(org_id))
+    }
+
+    fn fence_boot_admission(&self, org_id: &str, reason: impl Into<String>) -> ProblemDetails {
+        let reason = reason.into();
+        self.mark_org_authority_fenced(org_id, &reason);
+        ProblemDetails::from_code("aifina.sys.fenced_reconciliation", reason)
+    }
+
+    fn admit_verified_placement(
+        &self,
+        org_id: &str,
+        pod_id: &str,
+        epoch: i64,
+    ) -> Result<(), ProblemDetails> {
+        let mut state = self.boot_authority.lock().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.sys.fenced_reconciliation",
+                "boot authority cache lock poisoned",
+            )
+        })?;
+        state.fences.remove(org_id);
+        state
+            .verified
+            .insert((org_id.to_owned(), pod_id.to_owned(), epoch));
+        Ok(())
+    }
+
+    async fn admit_after_pii_check(
+        &self,
+        org_id: &str,
+        pod_id: &str,
+        epoch: i64,
+        vault: Result<Option<PgPiiVaultStore>, PiiVaultError>,
+    ) -> Result<(), ProblemDetails> {
+        let fence = |err| {
+            self.fence_boot_admission(
+                org_id,
+                format!("pre-traffic PII WORM destruction check failed: {err}"),
+            )
+        };
+        if let Some(store) = vault.map_err(fence)? {
+            // Use the DB's last destruction timestamp as the cutoff on an ordinary restart.
+            self.pii_vault
+                .replay_worm_history(&store, org_id, 0)
+                .await
+                .map_err(fence)?;
+        }
+        self.admit_verified_placement(org_id, pod_id, epoch)
     }
 
     /// Verifies runtime worker boot admission strictly before starting egress workers or serving.
@@ -140,42 +202,36 @@ impl ApiState {
         token_opt: Option<&RuntimeAuthorityTokenV1>,
         now_utc_ms: i64,
     ) -> Result<(), ProblemDetails> {
-        let Some(anchor) = self.authority_anchor() else {
-            let reason = "external authority anchor not configured; fail-closed boot fence";
-            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
-            return Err(ProblemDetails::from_code(
-                "aifina.sys.fenced_reconciliation",
-                reason,
-            ));
-        };
-        let Some(router) = &self.placement_router else {
-            let reason = "placement router not configured for boot authority verification";
-            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
-            return Err(ProblemDetails::from_code(
-                "aifina.sys.fenced_reconciliation",
-                reason,
-            ));
-        };
-        let route = router.resolve(ctx.org_id.as_str()).await.map_err(|e| {
-            self.mark_org_authority_fenced(ctx.org_id.as_str(), &e.to_string());
-            e.to_problem_details()
+        let org_id = ctx.org_id.as_str();
+        let anchor = self.authority_anchor().ok_or_else(|| {
+            self.fence_boot_admission(
+                org_id,
+                "external authority anchor not configured; fail-closed boot fence",
+            )
         })?;
-        let Some(pool) = router.rw_pool_for_pod(&route.pod_id) else {
-            let reason = "pod rw pool unavailable during boot admission check";
-            self.mark_org_authority_fenced(ctx.org_id.as_str(), reason);
-            return Err(ProblemDetails::from_code(
-                "aifina.sys.fenced_reconciliation",
-                reason,
-            ));
-        };
+        let router = self.placement_router.as_ref().ok_or_else(|| {
+            self.fence_boot_admission(
+                org_id,
+                "placement router not configured for boot authority verification",
+            )
+        })?;
+        let route = router
+            .resolve(org_id)
+            .await
+            .map_err(|e| self.fence_boot_admission(org_id, e.to_string()))?;
+        let pool = router.rw_pool_for_pod(&route.pod_id).ok_or_else(|| {
+            self.fence_boot_admission(
+                org_id,
+                "pod rw pool unavailable during boot admission check",
+            )
+        })?;
         let keys = self
             .authority_trusted_keys
             .lock()
-            .ok()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+            .map_err(|_| self.fence_boot_admission(org_id, "authority trusted keys lock poisoned"))?
+            .clone();
         let effective_epoch = route.placement_epoch.max(placement_epoch);
-        match RuntimeAuthorityGuard::verify_boot_admission(
+        RuntimeAuthorityGuard::verify_boot_admission(
             &pool,
             ctx,
             effective_epoch,
@@ -185,44 +241,16 @@ impl ApiState {
             now_utc_ms,
         )
         .await
-        {
-            Ok(_) => {
-                // Blocker 6 root invariant: Before opening PG traffic / after PITR, verify
-                // surviving external WORM destruction history against the DB's last committed
-                // destruction timestamp (NOT future wall-clock boot time, so ordinary restarts
-                // pass with intact pre-restart WORM history!) and replay ALL surviving acts for
-                // every org whose database hosts `public.pii_vault_subject` (fail-closed!).
-                if let Ok(ResolvedPiiVaultStore::Pg(pg_store)) = self.pii_vault.store_for_ctx(ctx)
-                    && pg_store
-                        .has_pii_vault_schema(ctx.org_id.as_str())
-                        .await
-                        .map_err(|e| e.to_problem_details())?
-                    && let Err(err) = self
-                        .pii_vault
-                        .verify_and_replay_worm_history_for_org(ctx, 0)
-                        .await
-                {
-                    let reason =
-                        format!("pre-traffic PII WORM destruction replay failed closed: {err}");
-                    self.mark_org_authority_fenced(ctx.org_id.as_str(), &reason);
-                    return Err(ProblemDetails::from_code(
-                        "aifina.sys.fenced_reconciliation",
-                        reason,
-                    ));
-                }
-                self.clear_org_authority_fence(ctx.org_id.as_str());
-                self.mark_org_boot_verified(
-                    ctx.org_id.as_str(),
-                    &route.pod_id,
-                    route.placement_epoch,
-                );
-                Ok(())
-            }
-            Err(err) => {
-                self.mark_org_authority_fenced(ctx.org_id.as_str(), &err.to_string());
-                Err(err.to_problem_details())
-            }
-        }
+        .map_err(|err| {
+            self.mark_org_authority_fenced(org_id, &err.to_string());
+            err.to_problem_details()
+        })?;
+        let vault = self
+            .pii_vault
+            .pg_store_with_vault_schema(ctx, &route.pod_id, route.placement_epoch)
+            .await;
+        self.admit_after_pii_check(org_id, &route.pod_id, route.placement_epoch, vault)
+            .await
     }
 
     /// Unconditionally verifies boot authority admission for every organization hosted on `pod_id`
@@ -262,22 +290,101 @@ impl ApiState {
                     format!("invalid CP org_id `{org_raw}` at boot: {e}"),
                 )
             })?;
-            let boot_ctx = TenantCtx {
-                tenant_id,
-                org_id,
-                actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
-                actor_kind: ActorKind::Service,
-                session_id: SessionId::from_parts(1_700_000_000_000, 0, 1),
-                active_role_id: "sys.worker".to_owned(),
-                policy_epoch: 1,
-                staff_epoch: 1,
-                correlation_id: CommandReceiptId::generate(),
-                visible_direction_ids: "*".to_owned(),
-                read_sensitive: false,
-            };
+            let boot_ctx = worker_context(tenant_id, org_id);
             self.verify_authority_boot_admission(&boot_ctx, *epoch, None, now_utc_ms)
                 .await?;
         }
         Ok(orgs.len())
+    }
+}
+
+fn worker_context(tenant_id: TenantId, org_id: OrgId) -> TenantCtx {
+    TenantCtx {
+        tenant_id,
+        org_id,
+        actor_id: ActorId::from_parts(1_700_000_000_000, 0, 1),
+        actor_kind: ActorKind::Service,
+        session_id: SessionId::from_parts(1_700_000_000_000, 0, 1),
+        active_role_id: "sys.worker".to_owned(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "*".to_owned(),
+        read_sensitive: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApiConfig;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn pii_evidence_errors_fence_previously_verified_placements() {
+        let state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        let ctx = worker_context(
+            state.default_tenant_id.clone(),
+            state.default_org_id.clone(),
+        );
+        let org = ctx.org_id.as_str();
+        let other_org = OrgId::from_parts(1_700_000_000_000, 0, 2);
+        state.mark_org_boot_verified(other_org.as_str(), "pod-a", 1);
+
+        let wrong_backend = state
+            .pii_vault
+            .pg_store_with_vault_schema(&ctx, "pod-a", 1)
+            .await;
+        let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
+        pool.close().await;
+        let pg = Arc::new(PgPiiVaultStore::new(
+            pool,
+            ctx.tenant_id.as_str(),
+            ctx.actor_id.as_str(),
+            &ctx.active_role_id,
+            1,
+        ));
+        state.pii_vault.configure_pg_store(Arc::clone(&pg));
+        let schema_failure = state
+            .pii_vault
+            .pg_store_with_vault_schema(&ctx, "pod-a", 1)
+            .await;
+        let wrong_epoch = state
+            .pii_vault
+            .pg_store_with_vault_schema(&ctx, "pod-a", 2)
+            .await;
+        assert!(matches!(&wrong_epoch, Err(PiiVaultError::Storage(msg)) if msg.contains("epoch")));
+        let replay_store = pg
+            .for_boot_placement(org, "pod-a", 1)
+            .await
+            .expect("static placement");
+
+        for vault in [
+            wrong_backend,
+            schema_failure,
+            wrong_epoch,
+            Ok(Some(replay_store)),
+        ] {
+            // A successful schema probe returning no vault needs no WORM file.
+            state
+                .admit_after_pii_check(org, "pod-a", 1, Ok(None))
+                .await
+                .expect("no vault schema");
+            assert!(state.is_org_boot_verified(org, "pod-a", 1));
+            assert!(!state.is_org_authority_fenced(org).await);
+            state.mark_org_boot_verified(org, "pod-b", 2);
+
+            let problem = state
+                .admit_after_pii_check(org, "pod-a", 1, vault)
+                .await
+                .expect_err("PII evidence unavailable");
+            assert_eq!(problem.code, "aifina.sys.fenced_reconciliation");
+            assert_eq!(problem.status, 423);
+            assert!(state.is_org_authority_fenced(org).await);
+            assert!(!state.is_org_boot_verified(org, "pod-a", 1));
+            assert!(!state.is_org_boot_verified(org, "pod-b", 2));
+            assert!(state.is_org_boot_verified(other_org.as_str(), "pod-a", 1));
+        }
     }
 }

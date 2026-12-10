@@ -229,12 +229,10 @@ impl PiiVaultRuntime {
     /// Returns `true` iff this runtime is backed by PostgreSQL (static or routed).
     #[must_use]
     pub fn is_pg_backed(&self) -> bool {
-        self.store.lock().ok().is_some_and(|g| {
-            matches!(
-                *g,
-                ServerPiiVaultStore::Pg(_) | ServerPiiVaultStore::PgRouted(_)
-            )
-        })
+        matches!(
+            *lock_ignoring_poison(&self.store),
+            ServerPiiVaultStore::Pg(_) | ServerPiiVaultStore::PgRouted(_)
+        )
     }
 
     /// Opens and configures a persistent external [`FileExternalRetentionKeyring`] residing
@@ -289,6 +287,17 @@ mod tests {
             assert!(joined.is_err());
         });
         assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn poisoned_pg_store_refuses_resolution_without_switching_backends() {
+        let runtime = PiiVaultRuntime::new_pg_routed(Arc::new(PlacementRouter::new_empty()));
+        poison(&runtime.store);
+        assert!(runtime.is_pg_backed());
+        assert!(matches!(
+            runtime.current_store(),
+            Err(PiiVaultError::Storage(_))
+        ));
     }
 
     #[test]

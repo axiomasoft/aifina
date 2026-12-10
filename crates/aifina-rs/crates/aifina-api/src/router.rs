@@ -47,7 +47,7 @@ use axum::Router;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get, head, post};
 use ed25519_dalek::VerifyingKey;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
@@ -218,8 +218,7 @@ pub struct ApiState {
     /// Resumable 1 MiB CAS upload & RFC 9110 Range download store (`P2.3`).
     pub cas_store: Arc<ResumableCasStore>,
     authority_enforcement_enabled: Arc<AtomicBool>,
-    boot_verified_orgs: Arc<Mutex<HashSet<(String, String, i64)>>>,
-    authority_fenced_orgs: Mutex<HashMap<String, String>>,
+    boot_authority: Arc<Mutex<authority::BootAuthority>>,
     authority_anchor: Mutex<Option<Arc<dyn ExternalAuthorityAnchor>>>,
     #[allow(clippy::type_complexity)]
     authority_dr_deps: Mutex<Option<AuthorityDrDepsTuple>>,

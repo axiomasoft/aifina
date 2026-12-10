@@ -30,6 +30,24 @@ impl PiiVaultRuntime {
         }
     }
 
+    /// Locates the PostgreSQL vault whose destruction history must be checked before admission.
+    pub(crate) async fn pg_store_with_vault_schema(
+        &self,
+        ctx: &TenantCtx,
+        pod_id: &str,
+        epoch: i64,
+    ) -> Result<Option<PgPiiVaultStore>, PiiVaultError> {
+        let ResolvedPiiVaultStore::Pg(store) = self.store_for_ctx(ctx)? else {
+            return Err(PiiVaultError::Storage(
+                "PostgreSQL authority placement has no PostgreSQL PII store".to_owned(),
+            ));
+        };
+        let org_id = ctx.org_id.as_str();
+        let store = store.for_boot_placement(org_id, pod_id, epoch).await?;
+        let present = store.has_pii_vault_schema(org_id).await?;
+        Ok(present.then_some(store))
+    }
+
     /// Ensures `org_id` exists in standalone SQLite `core_organization` for FK satisfaction.
     pub fn ensure_sqlite_org_seeded(&self, org_id: &str) -> Result<(), PiiVaultError> {
         let ServerPiiVaultStore::Sqlite(sqlite) = self.current_store()? else {
@@ -108,7 +126,7 @@ impl PiiVaultRuntime {
             .lock()
             .map_err(|_| PiiVaultError::Storage("worm history lock poisoned".to_owned()))?
             .is_some();
-        if self.is_pg_backed() && !has_worm {
+        if !has_worm && !matches!(self.current_store()?, ServerPiiVaultStore::Sqlite(_)) {
             return Err(PiiVaultError::WormHistoryUnverifiable(
                 "production PostgreSQL destruction requires configured external WORM history file"
                     .to_owned(),
