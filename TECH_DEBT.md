@@ -293,3 +293,5 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 - [PASS-2] P9.5a · `aifina-bridges/src/airesto/shift.rs`, `packs/ru/connector/src/catering/`, `aifina-schema-gen/src/catering_tables.rs` · Card §6.1–6.4 tracks dual-store restart/concurrent replay, generated fiscal and annual boundary cases, bank settlement vectors, FIFO/AVCO integration and externally signed regional wage and inventory policy.
 
 - [PASS-2] P9.6a §6.1–6.3. Exercise signed procurement ingress, both transactional stores, upgrade and replay races, partial allocations, manual incident resolution and month close across the 44/223/275 account matrix.
+
+- [PASS-2] P10.2a §6.1–6.2 · `aifina-schema-gen/src/stock_tables/reconciliation.rs:1`, `aifina-stock/src/shortage.rs:1`, `aifina-ledger/src/application/periods/cost_adjustment/signed.rs:1`. Verify populated SQLite3MC/PG19 upgrade, restart, replay, concurrency and tenant isolation. Exercise multi-parent returns, write-offs, short covers and tax-period corrections against the stock golden vectors after writer integration.

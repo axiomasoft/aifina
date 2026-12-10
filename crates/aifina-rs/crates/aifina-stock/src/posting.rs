@@ -39,7 +39,7 @@ pub struct Posting {
 }
 
 impl Posting {
-    fn movement(&self, pool: &Pool, qty: QtyMicro) -> Movement {
+    pub(crate) fn movement(&self, pool: &Pool, qty: QtyMicro) -> Movement {
         Movement {
             id: self.id.clone(),
             basis: self.basis.clone(),
@@ -83,7 +83,7 @@ pub struct PostingPlan {
 }
 
 impl LockedItem {
-    fn pool_total(&self, pool: &Pool, method: Method) -> Result<Balance, StockError> {
+    pub(crate) fn pool_total(&self, pool: &Pool, method: Method) -> Result<Balance, StockError> {
         if self.org != pool.position.org || self.item != pool.position.item || self.last_lot_seq < 0
         {
             return Err(StockError::Invalid("pool outside locked item"));

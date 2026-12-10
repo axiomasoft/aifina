@@ -170,3 +170,104 @@ fn avco_conserves_pool() -> Result<(), StockError> {
     assert!(last.updated.iter().all(|l| l.balance == balance(0, 0, 0)));
     Ok(())
 }
+
+#[test]
+fn partial_short_cover() -> Result<(), StockError> {
+    let (mut item, pool) = warehouse();
+    let method = Method::Fifo;
+    receive(&mut item, &pool, method, 1, balance(2, 200, 17))?;
+    let date = item.lots[0].origin.date;
+    let take = balance(12, 0, 0).qty;
+    assert_eq!(
+        item.issue(&pool, method, take, &posting(2))
+            .expect_err("ordinary shortage"),
+        StockError::Insufficient
+    );
+    assert!(
+        item.issue_with_shortage(&pool, method, take, &posting(2), date, |_| None)
+            .is_err()
+    );
+    let (issue, short) =
+        item.issue_with_shortage(&pool, method, take, &posting(2), date, |qty| {
+            assert_eq!(qty, balance(10, 0, 0).qty);
+            Some(balance(10, 1001, 0).cost)
+        })?;
+    assert_eq!(issue.movements.len(), 1);
+    assert_eq!(issue.movements[0].qty.0, -take.0);
+    assert_eq!(issue.updated[0].balance, balance(0, 0, 0));
+    item.lots = issue.updated;
+    let mut short = short.expect("uncovered sale");
+    assert_eq!(
+        (short.qty, short.provisional.minor),
+        (balance(10, 0, 0).qty, 1001)
+    );
+    let other = Pool {
+        account: AccountId::from_parts(1, 0, 2),
+        ..pool.clone()
+    };
+    for (n, target, units, minor, released, delta) in [
+        (3, &other, 1, 105, 0, 0),
+        (4, &pool, 3, 330, 300, 30),
+        (5, &pool, 7, 770, 701, 69),
+    ] {
+        let balance_in = balance(units, minor, 2);
+        let lot = StockId::from_parts(1, 0, n);
+        let receipt = Receipt {
+            lot: lot.clone(),
+            posting: posting(n),
+            date,
+            trace: None,
+            opening_lot: None,
+            balance: balance_in,
+        };
+        let (plan, covers) =
+            item.receive_covering(target, method, receipt, std::slice::from_ref(&short))?;
+        assert_eq!(plan.movements.len(), 1);
+        assert_eq!(plan.movements[0].qty, balance_in.qty);
+        if target == &other {
+            assert!(covers.is_empty());
+            assert_eq!(plan.created[0].balance, balance_in);
+        } else {
+            assert_eq!(covers.len(), 1);
+            let cover = covers.into_iter().next().expect("cover");
+            assert_eq!(cover.root, lot);
+            assert_eq!(cover.actual, balance_in);
+            assert_eq!((cover.released.minor, cover.delta.minor), (released, delta));
+            assert_eq!(plan.updated[0].balance, balance(0, 0, 0));
+            short = cover.remaining;
+        }
+        item.last_lot_seq = plan.created[0].seq;
+        item.lots.extend(if target != &other {
+            plan.updated
+        } else {
+            plan.created
+        });
+    }
+    assert_eq!((short.qty.0, short.provisional.minor), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn stocktake_sequence_bounds() -> Result<(), StockError> {
+    let (_, pool) = warehouse();
+    let mut other = pool.clone();
+    other.position.warehouse = id("rec", 4);
+    let moves = [
+        (1, &pool, 20),
+        (2, &pool, -3),
+        (3, &other, -9),
+        (4, &pool, 2),
+        (5, &pool, -2),
+    ]
+    .map(|(seq, p, q)| (seq, posting(1).movement(p, QtyMicro(q))));
+    let count = stocktake::reconcile(
+        &pool.position,
+        1,
+        4,
+        QtyMicro(18),
+        QtyMicro(20),
+        moves.iter().map(|(seq, m)| (*seq, m)),
+    )?;
+    assert_eq!((count.adjusted.0, count.variance.0), (19, -1));
+    Ok(())
+}
