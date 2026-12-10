@@ -113,6 +113,11 @@ impl<D: JournalTx> FinBridgeStore<D> {
         additional: &[SealedGroup],
         now: i64,
     ) -> Result<()> {
+        if let Settlement::Credit(source) = settlement {
+            return self
+                .credit_register(ctx, p, source, primary, additional, now)
+                .await;
+        }
         if matches!(settlement, Settlement::Other) {
             return Ok(());
         }

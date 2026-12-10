@@ -10,6 +10,15 @@ use aifina_core::{DocumentId, Money, PartyId};
 
 pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
     use FactType::*;
+    if kind == CreditNoteIssued {
+        for ability in [
+            Some("ledger.entry.post"),
+            Some("ledger.entry.reverse"),
+            aifina_pack_ru_connector::vat::dispatch::command_ability("ru.vat.purchase_book.claim"),
+        ] {
+            aifina_tax::adapters::dispatch::authorize(ctx, ability, false)?;
+        }
+    }
     if matches!(
         kind,
         WriteOffRecorded | ExposureOverRefund | ExposureOverCapture | ExposureDiscrepancy
@@ -54,7 +63,11 @@ pub(super) enum Position {
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
-    async fn check_source_visibility(&mut self, ctx: &TenantCtx, entry: &str) -> Result<()> {
+    pub(super) async fn check_source_visibility(
+        &mut self,
+        ctx: &TenantCtx,
+        entry: &str,
+    ) -> Result<()> {
         if ctx.visible_direction_ids == "*" && ctx.read_sensitive {
             return Ok(());
         }

@@ -49,6 +49,17 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let mut linked = Vec::new();
         let (proof, replay): (SignedDelivery, _) = match key {
             service::INGEST => (serde_json::from_str(raw).map_err(invalid)?, None),
+            service::RECOGNIZE => {
+                let stream = self.lock_stream(&source).await?;
+                return self
+                    .recognize(
+                        ctx,
+                        &stream,
+                        serde_json::from_str(raw).map_err(invalid)?,
+                        now,
+                    )
+                    .await;
+            }
             service::REPLAY => {
                 let stream = self.lock_stream(&source).await?;
                 let Replay { opening, .. } = serde_json::from_str(raw).map_err(invalid)?;
@@ -218,23 +229,6 @@ impl<D: JournalTx> FinBridgeStore<D> {
             ProjectionDecision::Planned(mut plan) => {
                 let f = fact.ok_or_else(|| invalid("opaque posting"))?;
                 let kind = f.details().fact_type;
-                use FactType::*;
-                if !matches!(
-                    kind,
-                    PaymentCaptured
-                        | WriteOffRecorded
-                        | ExposureOverCapture
-                        | ExposureDiscrepancy
-                        | ExposureOverRefund
-                        | InvoiceIssued
-                        | AllocationApplied
-                        | AllocationReversed
-                        | RefundSucceeded
-                ) {
-                    return Err(invalid(format!(
-                        "required register writer unavailable for {kind:?}"
-                    )));
-                }
                 let settlement = self
                     .prepare_settlement(ctx, f, &mut plan, &source, now)
                     .await?;
@@ -244,14 +238,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 });
                 let other = self.prepare_exposure(ctx, f, &mut plan, &source).await?;
                 let (group, mut additional) = self
-                    .post_fact(
-                        ctx,
-                        &plan,
-                        f,
-                        settlement.original_entry(),
-                        discrepancy_key.as_deref(),
-                        now,
-                    )
+                    .post_fact(ctx, &plan, f, &settlement, discrepancy_key.as_deref(), now)
                     .await?;
                 self.apply_exposure(ctx, &plan, other, &group, &mut additional, now)
                     .await?;
@@ -314,7 +301,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         ctx: &TenantCtx,
         plan: &PostingPlan,
         f: &ValidatedFact,
-        original_entry: Option<&aifina_core::JournalEntryId>,
+        settlement: &settlement::Settlement,
         discrepancy_key: Option<&str>,
         now: i64,
     ) -> Result<(SealedGroup, Vec<SealedGroup>)> {
@@ -323,6 +310,11 @@ impl<D: JournalTx> FinBridgeStore<D> {
             if live.lock_epoch != period.lock_epoch || live.state != period.state {
                 return Err(invalid("period epoch changed"));
             }
+        }
+        if f.details().fact_type == FactType::CreditNoteIssued
+            && plan.movements.iter().any(|m| m.is_red_storno)
+        {
+            return self.credit_storno(ctx, plan, now).await;
         }
         let split = matches!(
             f.details().fact_type,
@@ -340,31 +332,8 @@ impl<D: JournalTx> FinBridgeStore<D> {
         } else {
             (plan.movements.as_slice(), &[][..])
         };
-        let management_accounts = self
-            .rows(
-                include_str!("../../../sql/finbridge/management_accounts.sql"),
-                [],
-            )
-            .await?
-            .into_iter()
-            .map(|r| (r["statutory"].clone(), r["management"].clone()))
-            .collect();
-        let mut direction = None;
-        let mut article = None;
-        if let Some(doc) = &plan.dimensions.legal_document {
-            let r=settlement::unique(self.rows("SELECT h.direction_id,CAST(h.ext AS TEXT) AS ext FROM doc_header h JOIN core_organization o ON o.id=h.org_id WHERE (o.tenant_account_id=$1 OR (o.tenant_account_id IS NULL AND substr(o.id,5)=substr($1,5))) AND h.org_id=$2 AND h.id=$3",[doc.as_str().into()]).await?,"journal source document")?;
-            direction = r
-                .get("direction_id")
-                .map(|v| PrefixedUlid::parse_with_prefix("dir", v))
-                .transpose()
-                .map_err(invalid)?;
-            let ext: serde_json::Value = serde_json::from_str(&r["ext"]).map_err(invalid)?;
-            article = ext["articleId"]
-                .as_str()
-                .map(|v| PrefixedUlid::parse_with_prefix("art", v))
-                .transpose()
-                .map_err(invalid)?;
-        }
+        let (management_accounts, direction, article) =
+            self.journal_dimensions(&plan.dimensions).await?;
         let event = JournalEvent {
             management_accounts: &management_accounts,
             direction,
@@ -373,10 +342,16 @@ impl<D: JournalTx> FinBridgeStore<D> {
             economic: f.details().economic_date,
             dims: &plan.dimensions,
             movements: ordinary,
+            valuation: match settlement {
+                settlement::Settlement::Credit(source) if source.recognized_expense.minor > 0 => {
+                    journal::RevenueValuation::CreditExpense(source.recognized_expense)
+                }
+                _ => journal::RevenueValuation::None,
+            },
             currency: f.details().money.currency,
         };
         let key = &plan.source_fact_ref;
-        let primary = if let Some(entry) = original_entry {
+        let primary = if let Some(entry) = settlement.original_entry() {
             let cmd = aifina_ledger::application::red_storno_service::ReverseCommand {
                 entry_id: entry.clone(),
                 occurred_on: plan.posting_date,

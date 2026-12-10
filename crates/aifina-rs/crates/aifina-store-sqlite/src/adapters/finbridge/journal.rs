@@ -75,6 +75,13 @@ pub trait JournalTx: aifina_pack_ru_connector::usn::UsnStore {
     ) -> impl Future<Output = Result<SealedGroup>> + Send;
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RevenueValuation {
+    None,
+    Recognition,
+    CreditExpense(Money),
+}
+
 /// Resolved dimensions and postings emitted by a single economic event.
 pub struct JournalEvent<'a> {
     /// Book date.
@@ -89,12 +96,50 @@ pub struct JournalEvent<'a> {
     pub direction: Option<PrefixedUlid>,
     /// Article attributed by the registered local document.
     pub article: Option<PrefixedUlid>,
+    pub(super) valuation: RevenueValuation,
     /// Independent movement pairs.
     pub movements: &'a [Movement],
     /// Verified organization functional currency.
     pub currency: aifina_core::CurrencyCode,
 }
 
+impl<D: JournalTx> FinBridgeStore<D> {
+    pub(super) async fn journal_dimensions(
+        &mut self,
+        dims: &PostingDimensions,
+    ) -> Result<(
+        BTreeMap<String, String>,
+        Option<PrefixedUlid>,
+        Option<PrefixedUlid>,
+    )> {
+        let management_accounts = self
+            .rows(
+                include_str!("../../../sql/finbridge/management_accounts.sql"),
+                [],
+            )
+            .await?
+            .into_iter()
+            .map(|r| (r["statutory"].clone(), r["management"].clone()))
+            .collect();
+        let mut direction = None;
+        let mut article = None;
+        if let Some(doc) = &dims.legal_document {
+            let r=settlement::unique(self.rows("SELECT h.direction_id,CAST(h.ext AS TEXT) AS ext FROM doc_header h JOIN core_organization o ON o.id=h.org_id WHERE (o.tenant_account_id=$1 OR (o.tenant_account_id IS NULL AND substr(o.id,5)=substr($1,5))) AND h.org_id=$2 AND h.id=$3",[doc.as_str().into()]).await?,"journal source document")?;
+            direction = r
+                .get("direction_id")
+                .map(|v| PrefixedUlid::parse_with_prefix("dir", v))
+                .transpose()
+                .map_err(invalid)?;
+            let ext: serde_json::Value = serde_json::from_str(&r["ext"]).map_err(invalid)?;
+            article = ext["articleId"]
+                .as_str()
+                .map(|v| PrefixedUlid::parse_with_prefix("art", v))
+                .transpose()
+                .map_err(invalid)?;
+        }
+        Ok((management_accounts, direction, article))
+    }
+}
 impl JournalEvent<'_> {
     /// Construct both emissions from the temporal CoA on this transaction.
     pub async fn group(
@@ -115,7 +160,16 @@ impl JournalEvent<'_> {
                 if pair.amount.currency != self.currency {
                     return Err(invalid("missing functional currency conversion"));
                 }
-                let nu = Money::zero(self.currency);
+                let zero = Money::zero(self.currency);
+                let (nu_debit, nu_credit) = match (book, self.valuation) {
+                    (BookScope::Rsbu, RevenueValuation::Recognition) => (pair.amount, pair.amount),
+                    (BookScope::Rsbu, RevenueValuation::CreditExpense(net))
+                        if pair.debit == "91.02" =>
+                    {
+                        (net, zero)
+                    }
+                    _ => (zero, zero),
+                };
                 let debit = u16::try_from(lines.len() + 1).map_err(invalid)?;
                 for (side, code) in [(LegSide::Debit, pair.debit), (LegSide::Credit, pair.credit)] {
                     let code = if book == BookScope::Mgmt {
@@ -152,7 +206,11 @@ impl JournalEvent<'_> {
                             hot_slots: hot,
                             extra_dims: Default::default(),
                         },
-                        nu_amount: nu,
+                        nu_amount: if side == LegSide::Debit {
+                            nu_debit
+                        } else {
+                            nu_credit
+                        },
                         qty_micro: QtyMicro(0),
                         dimension_set_id: None,
                         pbu18_origin: None,
@@ -164,7 +222,7 @@ impl JournalEvent<'_> {
                     debit_line_no: debit,
                     credit_line_no: debit + 1,
                     base_amount: pair.amount,
-                    nu_amount: nu,
+                    nu_amount: nu_debit,
                 });
             }
             entries.push(JournalEntry {
@@ -180,7 +238,8 @@ impl JournalEvent<'_> {
             doc_signed_on: self.economic,
             occurred_on: self.date,
             edo_received_on: None,
-            tax_period_nu: None,
+            tax_period_nu: (!matches!(self.valuation, RevenueValuation::None))
+                .then(|| self.date.to_string()[..7].into()),
             vat_period: None,
             vat_sheet_kind: None,
             functional_currency: self.currency,

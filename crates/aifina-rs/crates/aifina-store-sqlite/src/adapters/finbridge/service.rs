@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub const INGEST: &str = "finbridge.ingest";
 /// Re-evaluate the exact stored opening.
 pub const REPLAY: &str = "finbridge.replay";
+/// Post one due installment from the stored invoice schedule.
+pub const RECOGNIZE: &str = "finbridge.recognize";
 /// Scoped point-in-time effects and stream progress.
 pub const LOOKUP: &str = "finbridge.effects";
 
@@ -116,6 +118,9 @@ impl Service {
         {
             return Err(denied());
         }
+        if key == RECOGNIZE {
+            aifina_tax::adapters::dispatch::authorize(ctx, Some("ledger.entry.post"), false)?;
+        }
         let ability = if key == LOOKUP {
             "seams.finbridge.read"
         } else {
@@ -143,7 +148,7 @@ impl Service {
         key: &str,
         payload: Value,
     ) -> Result<CommandReceipt> {
-        if !matches!(key, INGEST | REPLAY) {
+        if !matches!(key, INGEST | REPLAY | RECOGNIZE) {
             return Err(denied());
         }
         self.check(ctx, key)?;
@@ -221,7 +226,7 @@ impl Service {
 
 /// Establish the capability before command receipt lookup (also on replay).
 pub fn authorize(ctx: &TenantCtx, key: &str) -> Result<()> {
-    if matches!(key, INGEST | REPLAY | LOOKUP) {
+    if matches!(key, INGEST | REPLAY | RECOGNIZE | LOOKUP) {
         current(ctx, key)?;
     }
     Ok(())

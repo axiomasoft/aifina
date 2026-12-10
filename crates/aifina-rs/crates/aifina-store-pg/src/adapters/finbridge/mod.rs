@@ -36,8 +36,10 @@ pub async fn storage<'a>(
 
 pub(crate) fn authorize(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
     use aifina_store_sqlite::adapters::finbridge::service;
-    if matches!(key, service::LOOKUP | service::INGEST | service::REPLAY)
-        && crate::cqrs_adapters::current_pg_sandbox_mode()
+    if matches!(
+        key,
+        service::LOOKUP | service::INGEST | service::REPLAY | service::RECOGNIZE
+    ) && crate::cqrs_adapters::current_pg_sandbox_mode()
     {
         return Err(aifina_store_sqlite::adapters::hitl::denied());
     }

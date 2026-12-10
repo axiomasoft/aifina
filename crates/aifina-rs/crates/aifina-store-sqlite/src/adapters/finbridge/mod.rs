@@ -15,6 +15,8 @@ mod apply;
 mod receipts;
 pub use apply::write_local;
 mod claims;
+mod credit;
+mod recognition;
 mod refund_cash;
 mod settlement;
 mod settlement_balances;

@@ -55,7 +55,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 .await?,
                 "original sealed advance VAT pair",
             )?;
-            let cmd = partial_vat_reversal(p, &row, delta.vat)?;
+            let cmd = partial_pair_reversal(p, &row, delta.vat, &row["vat_period"])?;
             additional.push(
                 self.db
                     .reverse(ctx, cmd, &format!("{}:advance-vat", p.source_fact_ref), now)
@@ -151,36 +151,47 @@ impl<D: JournalTx> FinBridgeStore<D> {
         Ok(())
     }
 }
-fn partial_vat_reversal(p: &PostingPlan, row: &Row, vat: Money) -> Result<ReverseCommand> {
+pub(super) fn partial_pair_reversal(
+    p: &PostingPlan,
+    row: &Row,
+    amount: Money,
+    vat_period: &str,
+) -> Result<ReverseCommand> {
     let original: SealedGroup = serde_json::from_str(&row["payload"]).map_err(invalid)?;
     let debit = row["debit"].parse::<u16>().map_err(invalid)?;
     let credit = row["credit"].parse::<u16>().map_err(invalid)?;
     let mut parts = Vec::new();
     for mut entry in original.posting.entries {
-        if !entry
+        let pair = entry
             .pairs
             .iter()
-            .any(|pair| pair.debit_line_no == debit && pair.credit_line_no == credit)
-        {
-            return Err(invalid("missing original advance VAT correspondence"));
-        }
+            .find(|pair| pair.debit_line_no == debit && pair.credit_line_no == credit)
+            .ok_or_else(|| invalid("missing original reversal correspondence"))?;
+        let nu = if pair.nu_amount == pair.base_amount {
+            amount
+        } else if pair.nu_amount.minor == 0 {
+            Money::zero(amount.currency)
+        } else {
+            return Err(invalid("unsupported partial tax valuation"));
+        };
         let mut lines = Vec::new();
         for n in [debit, credit] {
             let mut line = n
                 .checked_sub(1)
                 .and_then(|i| entry.lines.get(usize::from(i)))
                 .cloned()
-                .ok_or_else(|| invalid("missing original advance VAT line"))?;
-            line.leg.amount = vat;
-            line.leg.base_amount = vat;
+                .ok_or_else(|| invalid("missing original reversal line"))?;
+            line.leg.amount = amount;
+            line.leg.base_amount = amount;
+            line.nu_amount = nu;
             lines.push(line);
         }
         entry.lines = lines;
         entry.pairs = vec![JournalPair {
             debit_line_no: 1,
             credit_line_no: 2,
-            base_amount: vat,
-            nu_amount: Money::zero(vat.currency),
+            base_amount: amount,
+            nu_amount: nu,
         }];
         parts.push(PartialEmission {
             entry,
@@ -194,7 +205,7 @@ fn partial_vat_reversal(p: &PostingPlan, row: &Row, vat: Money) -> Result<Revers
         mode: None,
         partial: Some(parts),
         tax_period_nu: None,
-        vat_period: Some(row["vat_period"].clone()),
+        vat_period: Some(vat_period.into()),
         vat_sheet_kind: Some("main".into()),
     })
 }

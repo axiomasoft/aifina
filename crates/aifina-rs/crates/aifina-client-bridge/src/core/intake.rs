@@ -76,7 +76,7 @@ impl SqliteLocalCommandBus {
         let key = cmd.command_key.as_str();
         use aifina_store_sqlite::adapters::finbridge::{self, service};
         use aifina_store_sqlite::adapters::hitl;
-        if matches!(key, service::INGEST | service::REPLAY) {
+        if matches!(key, service::INGEST | service::REPLAY | service::RECOGNIZE) {
             return finbridge::write_local(tx, ctx, key, raw, now).map(Some);
         }
         if aifina_store_sqlite::adapters::scenario::command(key) {

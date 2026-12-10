@@ -57,7 +57,10 @@ impl TxCommand {
             None => None,
         };
         use aifina_store_sqlite::adapters::finbridge::service;
-        if matches!(key.as_str(), service::INGEST | service::REPLAY) {
+        if matches!(
+            key.as_str(),
+            service::INGEST | service::REPLAY | service::RECOGNIZE
+        ) {
             return crate::adapters::finbridge::write(tx, ctx, key, payload, *now_ms)
                 .await
                 .map(MutationReceipt::Domain);

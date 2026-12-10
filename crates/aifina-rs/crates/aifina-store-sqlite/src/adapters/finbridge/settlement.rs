@@ -26,6 +26,7 @@ pub(super) struct Advance {
 }
 
 pub(super) enum Settlement {
+    Credit(super::credit::CreditSource),
     Other,
     Invoice {
         unit: TaxId,
@@ -159,10 +160,17 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let gross = d.ledger_money().map_err(invalid)?;
         use FactType::*;
         let ability = match d.fact_type {
+            CreditNoteIssued => {
+                return self
+                    .prepare_credit(ctx, f, p, now)
+                    .await
+                    .map(Settlement::Credit);
+            }
             AllocationReversed => "settlement.batch.unallocate",
             InvoiceIssued => "settlement.invoice.post",
             AllocationApplied | RefundSucceeded => "settlement.payment.post",
-            _ => return Ok(Settlement::Other),
+            PaymentCaptured | WriteOffRecorded | ExposureOverRefund | ExposureOverCapture
+            | ExposureDiscrepancy => return Ok(Settlement::Other),
         };
         for ability in [
             aifina_ledger::adapters::settlement::ability(ability),

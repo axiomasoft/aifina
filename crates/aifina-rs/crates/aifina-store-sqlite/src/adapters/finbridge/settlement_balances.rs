@@ -9,6 +9,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         p: &PostingPlan,
     ) -> Result<()> {
         let reference = p.source_fact_ref.as_str();
+        if f.details().fact_type == FactType::CreditNoteIssued {
+            return self.credit_balance(f, p).await;
+        }
         if let Some(b) = &p.invoice_balance {
             self.insert_balance(BalanceKind::Invoice, reference, reference, b.gross, b.vat)
                 .await?;

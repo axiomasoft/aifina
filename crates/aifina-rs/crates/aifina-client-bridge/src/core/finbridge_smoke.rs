@@ -1,6 +1,8 @@
 //! Exercise internal service admission on the actual encrypted native command and read ports.
 #[path = "finbridge_capture_checks.rs"]
 mod capture_checks;
+#[path = "finbridge_credit_smoke.rs"]
+mod credit_checks;
 #[path = "finbridge_exposure_smoke.rs"]
 mod exposure_checks;
 #[path = "finbridge_settlement_smoke.rs"]

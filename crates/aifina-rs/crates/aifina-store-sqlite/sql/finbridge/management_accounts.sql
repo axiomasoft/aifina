@@ -17,6 +17,8 @@ WHERE s.org_id=$2 AND s.book_scope='RSBU'
                      WHERE m.org_id=$2 AND m.book_scope='MGMT' AND m.role_code='MGMT_AR')),
            ('76.02',(SELECT m.account_code FROM fin_settlement_account_role m
                      WHERE m.org_id=$2 AND m.book_scope='MGMT' AND m.role_code='MGMT_AR')),
+           ('91.01',(SELECT m.account_code FROM fin_settlement_account_role m
+                     WHERE m.org_id=$2 AND m.book_scope='MGMT' AND m.role_code='MGMT_REVENUE')),
            ('90.03',(SELECT m.account_code FROM fin_settlement_account_role m
                      WHERE m.org_id=$2 AND m.book_scope='MGMT' AND m.role_code='MGMT_REVENUE'))
 )

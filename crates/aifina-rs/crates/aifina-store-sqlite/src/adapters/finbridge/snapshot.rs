@@ -191,9 +191,20 @@ impl<D: JournalTx> FinBridgeStore<D> {
         if d.fact_type == FactType::CreditNoteIssued
             && let Some(OriginalEffect::Invoice { period, .. }) = &s.original
             && period.state == PeriodLockState::HardClosed
-            && period.dates.end() >= date
         {
-            posting_date = period.dates.end().checked_add_days(1).map_err(invalid)?;
+            // Period epochs in the live ledger are monthly. Skip all closed months,
+            // including the rest of a closed quarter, under the same transaction.
+            let earliest = date.max(period.dates.end().checked_add_days(1).map_err(invalid)?);
+            let row = settlement::unique(
+                self.rows(
+                    include_str!("../../../sql/finbridge/credit_target_period.sql"),
+                    [earliest.to_string()[..7].into()],
+                )
+                .await?,
+                "open credit period",
+            )?;
+            posting_date = earliest
+                .max(BusinessDate::parse(&format!("{}-01", row["period_id"])).map_err(invalid)?);
         }
         let target_period = self.period(posting_date).await?;
         let lot_ref = match d.fact_type {

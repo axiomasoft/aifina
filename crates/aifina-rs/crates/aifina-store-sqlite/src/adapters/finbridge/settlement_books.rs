@@ -24,6 +24,12 @@ pub(super) enum BookOperation<'a> {
         payments: &'a [PaymentLink],
         obligation: &'a JournalEntryId,
     },
+    Credit {
+        unit: &'a TaxId,
+        shipment: &'a TaxId,
+        number: &'a str,
+        date: aifina_core::BusinessDate,
+    },
     Change {
         advance: &'a Advance,
         shipment: Option<&'a TaxId>,
@@ -55,7 +61,7 @@ impl SettlementRegister<'_> {
             .ok_or_else(|| invalid("missing VAT plan"))?;
 
         let unit = match &self.op {
-            BookOperation::Shipment { unit, .. } => unit,
+            BookOperation::Shipment { unit, .. } | BookOperation::Credit { unit, .. } => unit,
             BookOperation::Change { advance, .. } => &advance.unit,
         };
         let mut repo = SqlRuVatRepo(super::advance_register::PostedDriver {
@@ -85,6 +91,12 @@ impl SettlementRegister<'_> {
         )?;
         pack.require_kvo(book.kvo)?;
         match self.op {
+            BookOperation::Credit {
+                unit,
+                shipment,
+                number,
+                date,
+            } => self.ukd(&mut repo, unit, shipment, number, date, now).await,
             BookOperation::Shipment {
                 unit,
                 number,
@@ -295,7 +307,7 @@ impl SettlementRegister<'_> {
         }
     }
 
-    fn rate(
+    pub(super) fn rate(
         &self,
         kind: &str,
         row: &TaxId,
