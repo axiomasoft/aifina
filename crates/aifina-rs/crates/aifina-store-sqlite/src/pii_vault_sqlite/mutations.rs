@@ -133,6 +133,21 @@ pub(super) fn apply_destruction_in_sqlite_tx(
                 params![act.org_id, act.subject_id],
             )
             .map_err(map_sqlite_err)?;
+            let has_hr: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='hr_pii_vault'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(map_sqlite_err)?;
+            if has_hr > 0 {
+                tx.execute(
+                    "UPDATE hr_pii_vault SET operational_pii_ciphertext = NULL, updated_at = ?3 \
+                     WHERE org_id = ?1 AND subject_id = ?2",
+                    params![act.org_id, act.subject_id, destroyed_at_ms],
+                )
+                .map_err(map_sqlite_err)?;
+            }
         }
         DestructionSlot::AllSubjectKeys => {
             tx.execute(
@@ -237,6 +252,66 @@ pub(super) fn apply_destruction_in_sqlite_tx(
             )
             .map_err(map_sqlite_err)?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_hr_destruction_hold(
+    tx: &Transaction<'_>,
+    org_id: &str,
+    subject_id: &str,
+    today_utc_iso: &str,
+) -> Result<(), PiiVaultError> {
+    let has = |t: &str| {
+        tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            [t],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(map_sqlite_err)
+    };
+    if has("hr_pii_vault")? == 0 {
+        return Ok(());
+    }
+    let Some(vid) = rusqlite::OptionalExtension::optional(tx.query_row(
+        "SELECT id FROM hr_pii_vault WHERE org_id=?1 AND subject_id=?2",
+        params![org_id, subject_id],
+        |r| r.get::<_, String>(0),
+    ))
+    .map_err(map_sqlite_err)?
+    else {
+        return Ok(());
+    };
+    let open: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM hr_employment e JOIN hr_person p ON p.org_id=e.org_id AND p.id=e.person_id \
+         WHERE p.org_id=?1 AND p.hr_pii_vault_id=?2 AND e.terminated_on IS NULL",
+        params![org_id, vid], |r| r.get(0)).map_err(map_sqlite_err)?;
+    if open > 0 {
+        return Err(PiiVaultError::LegalHoldLocked(
+            "active HR employment prevents operational PII destruction".into(),
+        ));
+    }
+    let keys: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pii_vault_key WHERE org_id=?1 AND subject_id=?2",
+            params![org_id, subject_id],
+            |r| r.get(0),
+        )
+        .map_err(map_sqlite_err)?;
+    if keys < 2 {
+        return Err(PiiVaultError::EvidenceVerification(
+            "HR vault subject lacks bound external subject keys".into(),
+        ));
+    }
+    if has("hr_pay_period_tranche")? > 0
+        && let Some(payout) = tx.query_row(
+            "SELECT MAX(t.cash_date) FROM hr_pay_period_tranche t \
+             JOIN hr_employment e ON e.org_id=t.org_id AND e.id=t.employment_id \
+             JOIN hr_person p ON p.org_id=e.org_id AND p.id=e.person_id WHERE p.org_id=?1 AND p.hr_pii_vault_id=?2",
+            params![org_id, vid], |r| r.get::<_, Option<String>>(0),
+        ).map_err(map_sqlite_err)?
+    {
+        crate::adapters::payroll::settlement::check_payout_tax_hold(&payout, today_utc_iso)?;
     }
     Ok(())
 }

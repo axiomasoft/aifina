@@ -148,7 +148,24 @@ pub(super) async fn execute_mutation(
 ) -> Result<PayrollRepoReceipt, ProblemDetails> {
     let org = repo.ctx.org_id.as_str();
     match m {
-        PayrollRepoMutation::InsertVaultAndPerson(v, p) => {
+        PayrollRepoMutation::InsertVaultAndPerson(mut v, p) => {
+            let (bundle, op, arch) = super::settlement::prepare_hr_subject_bundle(
+                repo.keyring,
+                &repo.ctx.org_id,
+                v.subject_id.as_str(),
+                repo.hire_pii.as_ref(),
+                now_ms,
+            )?;
+            crate::pii_vault_pg::mutations::insert_bundle_in_pg(
+                repo.conn,
+                &bundle.subject,
+                &bundle.keys,
+                &bundle.ciphers,
+                &bundle.blind_indexes,
+            )
+            .await
+            .map_err(db_err)?;
+            (v.operational_pii_ciphertext, v.statutory_archive_ciphertext) = (op, arch);
             sqlx::query(
                 "INSERT INTO public.hr_pii_vault (id,org_id,subject_id,snils_hmac_sha256_hex,\
                  inn_hmac_sha256_hex,operational_pii_ciphertext,statutory_archive_ciphertext,\
@@ -306,6 +323,61 @@ pub(super) async fn execute_mutation(
                 .execute(&mut *repo.conn)
                 .await
                 .map_err(db_err)?;
+            let open_cnt: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM public.hr_employment e \
+                 WHERE e.org_id=$1 AND e.person_id=(SELECT person_id FROM public.hr_employment WHERE org_id=$1 AND id=$2) \
+                   AND e.terminated_on IS NULL",
+            )
+            .bind(org)
+            .bind(eid.as_str())
+            .fetch_one(&mut *repo.conn)
+            .await
+            .map_err(db_err)?;
+            if open_cnt == 0 {
+                let pack_jcs: Option<String> = sqlx::query_scalar(
+                    "SELECT pack_data_jcs FROM public.tax_pack_install \
+                     WHERE tenant_id=$1 AND org_id=$2 AND status='ACTIVE' AND installed_at_ms<=$3 \
+                       AND pack_data_jcs LIKE '%payroll_retention%' LIMIT 1",
+                )
+                .bind(repo.ctx.tenant_id.as_str())
+                .bind(org)
+                .bind(now_ms)
+                .fetch_optional(&mut *repo.conn)
+                .await
+                .ok()
+                .flatten();
+                let (lock_state, basis, until) =
+                    super::settlement::resolve_termination_retention(pack_jcs.as_deref(), term)?;
+                let vault_sub: Option<(String, String)> = sqlx::query_as(
+                    "SELECT v.id, v.subject_id FROM public.hr_pii_vault v \
+                     JOIN public.hr_person p ON p.org_id=v.org_id AND p.hr_pii_vault_id=v.id \
+                     JOIN public.hr_employment e ON e.org_id=p.org_id AND e.person_id=p.id \
+                     WHERE e.org_id=$1 AND e.id=$2",
+                )
+                .bind(org)
+                .bind(eid.as_str())
+                .fetch_optional(&mut *repo.conn)
+                .await
+                .map_err(db_err)?;
+                if let Some((vid, sid)) = vault_sub {
+                    sqlx::query("UPDATE public.hr_pii_vault SET archive_lock_state=$3, updated_at=$4 WHERE org_id=$1 AND id=$2")
+                        .bind(org).bind(&vid).bind(&lock_state).bind(now_ms)
+                        .execute(&mut *repo.conn).await.map_err(db_err)?;
+                    let _ = sqlx::query(
+                        "UPDATE public.pii_vault_subject SET vault_status='RESTRICTED_LEGAL_HOLD', \
+                         max_retention_basis=$3, effective_retain_until=CASE \
+                         WHEN effective_retain_until IS NULL OR effective_retain_until<$4 THEN $4 \
+                         ELSE effective_retain_until END \
+                         WHERE org_id=$1 AND id=$2 AND vault_status<>'CRYPTO_SHREDDED'",
+                    )
+                    .bind(org)
+                    .bind(&sid)
+                    .bind(basis.as_sql())
+                    .bind(&until)
+                    .execute(&mut *repo.conn)
+                    .await;
+                }
+            }
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::InsertPayRegisterRow(r) => {

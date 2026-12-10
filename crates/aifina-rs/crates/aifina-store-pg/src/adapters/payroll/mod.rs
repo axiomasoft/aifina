@@ -2,7 +2,9 @@
 
 mod adjustment;
 pub(crate) mod delivery;
-pub(crate) use aifina_store_sqlite::adapters::payroll::{accrual, benefit_case as case, benefits};
+pub(crate) use aifina_store_sqlite::adapters::payroll::{
+    accrual, benefit_case as case, benefits, settlement,
+};
 pub mod delivery_claim;
 mod mutations;
 pub mod reads;
@@ -44,6 +46,10 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         || detail.contains("excl_pay_calc_active_time_overlap")
         || detail.contains("ERR_PAY_PERIOD_CLOSED")
         || detail.contains("ERR_PAY_REGISTER_IMMUTABLE")
+        || detail.contains("pay_gl_subledger_link_reg_leg_uq")
+        || detail.contains("pay_garnishment_order_writ_uq")
+        || detail.contains("pay_fssp_log_order_tranche_uq")
+        || detail.contains("pay_bank_salary_reg_tranche_code_uq")
     {
         ("aifina.payroll.conflict", 409)
     } else if detail.contains("ERR_PAY_M1_RETRO_FORBIDDEN")
@@ -60,7 +66,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-pub use aifina_ports::ports::payroll::command_ability;
+pub use settlement::command_ability;
 
 /// Dispatches an HR / payroll command inside PG TX2 via the host-injected [`PayrollCommandHandler`].
 pub async fn dispatch(
@@ -71,6 +77,24 @@ pub async fn dispatch(
     payload: &Value,
     idempotency: &str,
     now_ms: i64,
+) -> Result<Option<String>, ProblemDetails> {
+    dispatch_with_keyring(handler, conn, ctx, key, payload, idempotency, now_ms, None).await
+}
+
+/// Dispatches an HR / payroll command inside PG TX2 with optional external retention keyring custody.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "TX2 dispatcher carries handler, PG conn, tenant ctx, command envelope, and external keyring"
+)]
+pub async fn dispatch_with_keyring(
+    handler: Option<&dyn PayrollCommandHandler>,
+    conn: &mut PgConnection,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+    keyring: Option<&dyn aifina_ports::ExternalRetentionKeyringPort>,
 ) -> Result<Option<String>, ProblemDetails> {
     if command_ability(key).is_none() {
         return Ok(None);
@@ -84,12 +108,15 @@ pub async fn dispatch(
     };
     let req_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
+    let hire_pii = settlement::extract_hire_pii(key, payload)?;
     let mut repo = PgPayrollRepo {
         conn,
         ctx,
         req_hash,
         idempotency,
         group_seq: 0,
+        keyring,
+        hire_pii,
     };
     if key == accrual::POST {
         aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
@@ -100,11 +127,25 @@ pub async fn dispatch(
         let work: BoxFuture<'_, _> = Box::pin(case::run(&mut repo, ctx, h, key, payload, now_ms));
         return work.await.map(Some);
     }
+    if settlement::handles(key, payload) {
+        let work: BoxFuture<'_, _> =
+            Box::pin(settlement::run(&mut repo, ctx, key, payload, now_ms));
+        return work.await.map(|(r, _)| Some(r));
+    }
     if payroll_adjustment::handles(key, payload) {
         let adjustment: BoxFuture<'_, _> = Box::pin(payroll_adjustment::run(
             &mut repo, ctx, h, key, payload, now_ms,
         ));
-        return adjustment.await.map(|(r, _)| Some(r));
+        let (res, rec) = adjustment.await?;
+        let res = if key == "payroll.tranche.post" {
+            let work: BoxFuture<'_, _> = Box::pin(settlement::apply_tranche_garnishment(
+                &mut repo, ctx, payload, res, rec, now_ms,
+            ));
+            work.await?
+        } else {
+            res
+        };
+        return Ok(Some(res));
     }
     h.dispatch_async(ctx, &mut repo, key, &raw, now_ms).await
 }
@@ -115,6 +156,8 @@ pub(super) struct PgPayrollRepo<'a> {
     pub(super) req_hash: String,
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
+    pub(super) keyring: Option<&'a dyn aifina_ports::ExternalRetentionKeyringPort>,
+    pub(super) hire_pii: Option<settlement::HirePiiInput>,
 }
 
 fn emp_from_row(r: &sqlx::postgres::PgRow) -> Result<HrEmploymentRecord, ProblemDetails> {

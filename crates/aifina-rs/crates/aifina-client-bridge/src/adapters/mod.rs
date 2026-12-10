@@ -277,7 +277,10 @@ impl SemanticQuery for NativeSemanticQuery {
             {
                 let (ctx_c, key, filters) = (ctx.clone(), q.view_key.clone(), q.filters.clone());
                 let now_ms = jiff::Timestamp::now().as_millisecond();
-                if key == "hr.pii_vault.reveal" {
+                if matches!(
+                    key.as_str(),
+                    "hr.pii_vault.reveal" | "payroll.register.read"
+                ) {
                     let tx = self.0.begin_immediate_write().await.map_err(|e| {
                         ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
                     })?;

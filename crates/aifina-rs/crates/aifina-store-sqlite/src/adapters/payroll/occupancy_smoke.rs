@@ -57,6 +57,8 @@ async fn write(
         req_hash: String::new(),
         idempotency: "order",
         group_seq: 0,
+        keyring: None,
+        hire_pii: None,
     }
     .mutate(mutation, 42)?;
     tx.commit().map_err(db_err)

@@ -262,6 +262,7 @@ impl PiiVaultStore for SqlitePiiVaultStore {
                 )));
             }
             let open_holds = holds.iter().filter(|h| h.released_at.is_none()).count();
+            mutations::check_hr_destruction_hold(tx, org_id, subject_id, today_utc_iso)?;
             if slot == DestructionSlot::AllSubjectKeys {
                 check_full_shred_eligibility(&subj, open_holds, today_utc_iso)?;
                 // Major 1 invariant: enforce SOD-10 strictly BEFORE committing the read fence!
