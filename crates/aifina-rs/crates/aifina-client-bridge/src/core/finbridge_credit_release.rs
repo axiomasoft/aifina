@@ -1,5 +1,9 @@
 //! Sign test releases with explicit historical rounding and monotonic TUF metadata.
-use super::*;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 use aifina_testkit::tax_bundle::{Release, envelope};
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};

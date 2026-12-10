@@ -41,15 +41,18 @@ impl Database for SqliteLifecycleHost {
 
 #[tokio::test]
 async fn signed_bus_accounting_matrix_osno() -> Result<()> {
-    native(false).await
+    for case in matrix::OSNO_CASES {
+        native(case).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
 async fn signed_bus_accounting_matrix_usn() -> Result<()> {
-    native(true).await
+    native(matrix::Case::Usn).await
 }
 
-async fn native(usn: bool) -> Result<()> {
+async fn native(case: matrix::Case) -> Result<()> {
     let (_dir, _, _, org, init) = initialize().await?;
     let engine = &init.core.engine;
     let ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
@@ -59,7 +62,7 @@ async fn native(usn: bool) -> Result<()> {
         engine.command_bus.as_ref(),
         &NativeSemanticQuery(engine.host.clone()),
         ctx,
-        usn,
+        case,
     )
     .await
 }

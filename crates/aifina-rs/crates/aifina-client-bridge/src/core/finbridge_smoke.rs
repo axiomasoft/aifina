@@ -7,6 +7,8 @@ mod credit_checks;
 mod exposure_checks;
 #[path = "finbridge_matrix_native.rs"]
 mod matrix_native;
+#[path = "finbridge_credit_release.rs"]
+mod release;
 #[path = "finbridge_settlement_smoke.rs"]
 mod settlement_checks;
 use super::journal_host::initialize;

@@ -7,6 +7,8 @@ use aifina_core::{ActorKind, CommandReceiptId, DocumentId, PrefixedUlid, TenantC
 use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use aifina_store_sqlite::adapters::finbridge::service::{RECOGNIZE, REPLAY};
 use aifina_testkit::vat_scenario::fixtures::*;
+#[path = "finbridge_matrix_credit.rs"]
+mod credit;
 #[path = "finbridge_matrix_evidence.rs"]
 mod evidence;
 #[path = "finbridge_matrix_facts.rs"]
@@ -47,12 +49,31 @@ async fn owner(bus: &dyn CommandBus, ctx: &TenantCtx, op: &str, payload: Value) 
     Ok(bus.dispatch(&ctx, command).await?.data)
 }
 
-async fn seed<D: Database>(db: &D, bus: &dyn CommandBus, ctx: &TenantCtx, usn: bool) -> Result {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Case {
+    Osno,
+    Usn,
+    ClosedQuarter,
+}
+
+/// The discrepancy scenario leaves an April bank gap, so its books must stay open.
+pub(super) const OSNO_CASES: [Case; 2] = [Case::Osno, Case::ClosedQuarter];
+
+async fn seed<D: Database>(
+    db: &D,
+    bus: &dyn CommandBus,
+    ctx: &TenantCtx,
+    case: Case,
+    signed_at: i64,
+) -> Result<String> {
     let org = &ctx.org_id;
-    let release = build_ru_vat_release(jiff::Timestamp::now().as_second())?;
+    let mut release = build_ru_vat_release(signed_at)?;
+    if case == Case::ClosedQuarter {
+        super::release::configure(&mut release, "HALF_EVEN", 1)?;
+    }
     db.execute(&seed_ru_vat_sql(org, &release, D::PG)?).await?;
     configure(bus, ctx).await?;
-    if usn {
+    if case == Case::Usn {
         db.execute(&aifina_testkit::usn_scenario::seed(org)?.0)
             .await?;
     }
@@ -81,31 +102,38 @@ async fn seed<D: Database>(db: &D, bus: &dyn CommandBus, ctx: &TenantCtx, usn: b
         let link = PrefixedUlid::generate("ext")?;
         db.execute(&format!("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES('{link}','{org}','BILLIUM','{kind}','{external}','{id}',1)")).await?;
     }
-    for month in ["2025-12", "2026-04"] {
+    let months: &[&str] = match case {
+        Case::Osno => &["2025-12", "2026-04"],
+        Case::Usn => &["2025-12", "2026-04", "2026-05", "2026-06"],
+        Case::ClosedQuarter => &["2026-04", "2026-05", "2026-06", "2026-07"],
+    };
+    for month in months {
         db.execute(&format!("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES('{org}','RSBU','{month}','OPEN',1,'books',1)")).await?;
     }
-    db.execute(&format!(
-        include_str!("finbridge_capture_bank.sql"),
-        org = org,
-        digest = "b".repeat(64),
-        gross = 1
-    ))
-    .await?;
-    db.execute(include_str!("finbridge_matrix_bank.sql"))
+    if case != Case::ClosedQuarter {
+        db.execute(&format!(
+            include_str!("finbridge_capture_bank.sql"),
+            org = org,
+            digest = "b".repeat(64),
+            gross = 1
+        ))
         .await?;
-    let accounts = [("007","off_balance","off_balance"),("76.19","balance","active_passive")].map(|(code,class,kind)|json!({"code":code,"bookScope":"SHARED","accountClass":class,"accountKind":kind,"nameI18n":{"en":code},"parentCode":null,"isPostable":true,"disallowNegativeBalance":false,"isTaxTracked":false,"fxRevalMode":"none","deferredTaxCategory":"excluded","subkontoSchema":{"requiredDims":[],"turnoversOnly":false},"reportingRole":"none"}));
-    let profile = canonicalize_jcs_string(
-        &json!({"profileId":"finbridge_observation","profileVersion":1,"defaultBookScope":"SHARED","accounts":accounts}),
-    )?;
-    owner(
-        bus,
-        ctx,
-        "coa.profile.bootstrap",
-        json!({"profileJcs":profile,"effectiveOn":"2026-01-01","currency":"RUB"}),
-    )
-    .await?;
+        db.execute(include_str!("finbridge_matrix_bank.sql"))
+            .await?;
+        let accounts = [("007","off_balance","off_balance"),("76.19","balance","active_passive")].map(|(code,class,kind)|json!({"code":code,"bookScope":"SHARED","accountClass":class,"accountKind":kind,"nameI18n":{"en":code},"parentCode":null,"isPostable":true,"disallowNegativeBalance":false,"isTaxTracked":false,"fxRevalMode":"none","deferredTaxCategory":"excluded","subkontoSchema":{"requiredDims":[],"turnoversOnly":false},"reportingRole":"none"}));
+        let profile = canonicalize_jcs_string(
+            &json!({"profileId":"finbridge_observation","profileVersion":1,"defaultBookScope":"SHARED","accounts":accounts}),
+        )?;
+        owner(
+            bus,
+            ctx,
+            "coa.profile.bootstrap",
+            json!({"profileJcs":profile,"effectiveOn":"2026-01-01","currency":"RUB"}),
+        )
+        .await?;
+    }
     owner(bus, ctx, "tax.install_pack", release.request).await?;
-    let preset = if usn {
+    let preset = if case == Case::Usn {
         "ru_usn_vat_general"
     } else {
         "ru_osno_vat_22"
@@ -114,12 +142,12 @@ async fn seed<D: Database>(db: &D, bus: &dyn CommandBus, ctx: &TenantCtx, usn: b
         ("2026-Q2", "2026-04-01", "2026-06-30"),
         ("2025-Q4", "2025-10-01", "2025-12-31"),
     ] {
-        if usn && period == "2025-Q4" {
+        if case != Case::Osno && period == "2025-Q4" {
             continue;
         }
         owner(bus,ctx,"tax.provision_filing_unit",json!({"packCode":"pack.ru.vat.2026","preset":preset,"period":period,"start":start,"end":end})).await?;
     }
-    Ok(())
+    Ok(release.digest)
 }
 
 pub(super) async fn exercise<D: Database>(
@@ -127,15 +155,16 @@ pub(super) async fn exercise<D: Database>(
     bus: &dyn CommandBus,
     read: &dyn SemanticQuery,
     mut ctx: TenantCtx,
-    usn: bool,
+    case: Case,
 ) -> Result {
-    seed(db, bus, &ctx, usn).await?;
+    let signed_at = jiff::Timestamp::now().as_second();
+    let original_pack = seed(db, bus, &ctx, case, signed_at).await?;
     let owner = ctx.clone();
     ctx.actor_kind = ActorKind::Service;
     ctx.active_role_id = "chief_accountant".into();
     let key = SigningKey::from_bytes(&[13; 32]);
     let mut svc = service(&ctx, &key);
-    Arc::get_mut(&mut svc).unwrap().simplified_tax = usn;
+    Arc::get_mut(&mut svc).unwrap().simplified_tax = case == Case::Usn;
     let mut m = Matrix {
         db,
         bus,
@@ -147,11 +176,16 @@ pub(super) async fn exercise<D: Database>(
         after: 0,
         version: 0,
     };
+    if case == Case::ClosedQuarter {
+        return m.closed_quarter(signed_at, &original_pack).await;
+    }
     m.admission().await?;
     m.settlements().await?;
     m.conflicts().await?;
     m.maximum().await?;
-    if !usn {
+    if case == Case::Usn {
+        m.partial_recognition(signed_at, &original_pack).await?;
+    } else {
         m.historical().await?;
     }
     Ok(())
@@ -241,6 +275,48 @@ impl<D: Database> Matrix<'_, D> {
         self.postings(&reference, pairs).await?;
         Ok(reference)
     }
+    async fn replay_split(&mut self, reference: &str, replay: Value) -> Result {
+        assert_eq!(source(&replay), reference);
+        let cursor = self.after;
+        let version = self.version;
+        let cutoff = json!({"sourceFactRef":reference, "cursor":cursor, "effectVersion":version});
+        let before = self.inspect(cutoff.clone()).await?["lines"].clone();
+        let membership = format!(
+            "SELECT m.posting_group_id FROM finbridge_inbox_fact f
+            JOIN finbridge_fact_posting_group m USING (tenant_id,org_id,source_fact_ref)
+            WHERE f.tenant_id='{}' AND f.org_id='{}' AND f.source_fact_ref='{reference}'
+            AND f.cursor_seq={cursor} ORDER BY m.posting_group_id",
+            self.ctx.tenant_id, self.ctx.org_id
+        );
+        let groups = self.db.rows(&membership).await?;
+        assert_eq!(groups.len(), 2);
+        assert_ne!(groups[0], groups[1]);
+        let primary_sql = format!(
+            "SELECT posting_group_id FROM finbridge_inbox_fact
+            WHERE source_fact_ref='{reference}' AND cursor_seq={cursor}"
+        );
+        let primary = self.db.rows(&primary_sql).await?;
+        assert_eq!(primary.len(), 1);
+        assert!(groups.contains(&primary[0]));
+        let mut visible: Vec<_> = before
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line["posting_group_id"].as_str().unwrap())
+            .collect();
+        visible.sort_unstable();
+        visible.dedup();
+        assert_eq!(visible, groups);
+        let accounting = self.accounting_state().await?;
+        self.deliver(&replay, "DUPLICATE").await?;
+        assert_eq!((self.after, self.version), (cursor + 1, version + 1));
+        assert_eq!(self.accounting_state().await?, accounting);
+        assert_eq!(self.db.rows(&primary_sql).await?, primary);
+        assert_eq!(self.db.rows(&membership).await?, groups);
+        assert_eq!(self.inspect(cutoff).await?["lines"], before);
+        Ok(())
+    }
+
     async fn postings(&self, reference: &str, pairs: &[(&str, &str, i64)]) -> Result {
         let sql =
             include_str!("finbridge_exposure_pairs.sql").replace("?1", &format!("'{reference}'"));

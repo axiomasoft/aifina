@@ -85,12 +85,23 @@ impl<D: Database> Matrix<'_, D> {
         self.db.expect(&format!("WITH ukd(n,orig,g,v,base,tax,period,day) AS ({sql}) SELECT n||'/'||orig||'/'||g||'/'||v||'/'||base||'/'||tax||'/'||period||'/'||day FROM ukd"),&[expected]).await?;
         self.db.expect(&format!("SELECT CAST(count(*) AS TEXT) FROM finbridge_inbox_fact c JOIN finbridge_inbox_fact i ON i.vat_rule_jcs=c.vat_rule_jcs AND i.org_id=c.org_id WHERE c.source_fact_ref='{credit}' AND i.source_fact_ref='{invoice}'"), &["1"]).await
     }
-    pub(super) async fn registers(&self, ship: &str) -> Result {
+    pub(super) async fn registers(
+        &self,
+        ship: &str,
+        zero_allocation: &str,
+        positive_allocation: &str,
+    ) -> Result {
         self.db.expect("SELECT (SELECT count(*) FROM ru_vat_sales_book)||'/'||(SELECT count(*) FROM ru_vat_purchase_book)||'/'||(SELECT count(*) FROM ru_vat_book_line_rate)||'/'||(SELECT count(*) FROM ru_vat_invoice)", &["5/2/7/4"]).await?;
         self.db
             .expect(
-                include_str!("finbridge_matrix_books.sql"),
+                &include_str!("finbridge_matrix_books.sql")
+                    .replace("?1", self.ctx.tenant_id.as_str())
+                    .replace("?2", self.ctx.org_id.as_str())
+                    .replace("?3", zero_allocation)
+                    .replace("?4", positive_allocation),
                 &[
+                    "ALLOCATION/POSITIVE/122/22/SHIP-1 от 2026-04-05",
+                    "ALLOCATION/ZERO/1/0/no deduction",
                     "PURCHASE/18/CN-1/56/46/10/22",
                     "PURCHASE/22/FB-2/122/100/22/22/122",
                     "SALES/01/SHIP-1/123/101/22/22",
@@ -171,11 +182,14 @@ impl<D: Database> Matrix<'_, D> {
             .await?;
         let ordinary_threshold = self.threshold().await?;
 
-        let capture = self.fact(0, |f| {
-            change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J9");
-            f["money"]["amount"] = json!("9999999999999.99");
-            f["billiumLegalDocId"] = json!("9007199254741211");
-        });
+        let split = |m: &Self| {
+            m.fact(0, |f| {
+                change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J9");
+                f["money"]["amount"] = json!("9999999999999.99");
+                f["billiumLegalDocId"] = json!("9007199254741211");
+            })
+        };
+        let capture = split(self);
         self.stale(&capture,"fin_journal_entry","UPDATE fin_period_lock SET lock_status='SOFT_CLOSED',lock_epoch=lock_epoch+1 WHERE org_id=NEW.org_id AND period_id='2026-04' AND book_code='RSBU' AND lock_status='OPEN'","period").await?;
         let before = self.state().await?;
         for (op, table, predicate) in [
@@ -233,6 +247,7 @@ impl<D: Database> Matrix<'_, D> {
         )
         .await?;
         self.db.expect(&format!("SELECT CAST(count(*) AS TEXT) FROM finbridge_fact_posting_group WHERE source_fact_ref='{reference}'"),&["2"]).await?;
+        self.replay_split(&reference, split(self)).await?;
         let (ordinary_income, maximum_income) = if self.svc.simplified_tax {
             (6_000_000, 819_672_131_147_540)
         } else {
@@ -381,6 +396,22 @@ impl<D: Database> Matrix<'_, D> {
         } else {
             "local_cmd_receipt"
         };
+        let mut state = self.accounting_state().await?;
+        for table in [
+            "finbridge_stream",
+            "finbridge_delivery",
+            if D::PG {
+                "sys_outbox"
+            } else {
+                "_aifina_authority_state"
+            },
+            receipt,
+        ] {
+            state.push((table, self.db.snapshot(table).await?));
+        }
+        Ok(state)
+    }
+    pub(super) async fn accounting_state(&self) -> Result<Vec<(&'static str, Vec<String>)>> {
         let mut state = Vec::new();
         for table in [
             "fin_period_lock",
@@ -399,9 +430,7 @@ impl<D: Database> Matrix<'_, D> {
             "fin_open_item",
             "fin_settlement_batch",
             "fin_settlement_leg",
-            "finbridge_stream",
             "finbridge_economic_identity",
-            "finbridge_delivery",
             "finbridge_quarantine",
             "finbridge_inbox_fact",
             "finbridge_fact_posting_group",
@@ -423,12 +452,6 @@ impl<D: Database> Matrix<'_, D> {
             "ru_vat_deduction_cap",
             "ru_vat_advance_ledger",
             "ru_vat_advance_clear",
-            if D::PG {
-                "sys_outbox"
-            } else {
-                "_aifina_authority_state"
-            },
-            receipt,
         ] {
             state.push((table, self.db.snapshot(table).await?));
         }

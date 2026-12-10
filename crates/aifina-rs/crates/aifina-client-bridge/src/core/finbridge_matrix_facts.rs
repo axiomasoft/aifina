@@ -196,7 +196,8 @@ impl<D: Database> Matrix<'_, D> {
         self.post(write, &[("91.02", "62.01", 67), ("007", "000.OB", 67)])
             .await?;
         self.discrepancy(&tiny).await?;
-        self.registers(&ship).await
+        self.registers(&ship, &allocations[0], &allocations[1])
+            .await
     }
 
     async fn recognize(&mut self, ship: &str) -> Result {
@@ -206,21 +207,10 @@ impl<D: Database> Matrix<'_, D> {
                 &["2026-04-30/55"],
             )
             .await?;
-        let previous = self
-            .inspect(json!({"sourceFactRef":ship,"cursor":self.after,"effectVersion":self.version}))
-            .await?;
-        for outcome in ["RECOGNIZED", "NO_PENDING_INSTALLMENT"] {
-            let r=self.command(RECOGNIZE,json!({"invoice":ship,"date":"2026-04-30","attempt":CommandReceiptId::generate()})).await?;
-            assert_eq!(r.data["outcome"], outcome);
-        }
-        assert_eq!(
-            self.inspect(
-                json!({"sourceFactRef":ship,"cursor":self.after,"effectVersion":self.version})
-            )
-            .await?["lines"],
-            previous["lines"]
-        );
-        self.version += 1;
+        let cutoff = json!({"sourceFactRef":ship,"cursor":self.after,"effectVersion":self.version});
+        let previous = self.inspect(cutoff.clone()).await?;
+        self.recognize_once(ship, "2026-04-30").await?;
+        assert_eq!(self.inspect(cutoff).await?["lines"], previous["lines"]);
         self.db
             .expect(
                 include_str!("finbridge_matrix_recognition.sql"),

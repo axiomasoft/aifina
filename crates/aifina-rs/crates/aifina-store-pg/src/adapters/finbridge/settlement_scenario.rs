@@ -185,8 +185,14 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
 
 async fn host() -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
     let owner = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_OWNER_DSN")?).await?;
-    let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
     metadata_database::apply_dp_ddl(&owner).await?;
+    org_host(owner).await
+}
+
+async fn org_host(
+    owner: PgPool,
+) -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
+    let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
     let ctx = TenantCtx {
         org_id: aifina_core::OrgId::generate(),
         tenant_id: aifina_core::TenantId::generate(),
@@ -228,6 +234,8 @@ async fn host() -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanti
 
 #[path = "../../../../aifina-client-bridge/src/core/finbridge_matrix.rs"]
 mod matrix;
+#[path = "../../../../aifina-client-bridge/src/core/finbridge_credit_release.rs"]
+mod release;
 
 impl matrix::Database for PgPool {
     const PG: bool = true;
@@ -254,12 +262,15 @@ impl matrix::Database for PgPool {
 #[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_osno() -> TestResult {
     let (db, ctx, bus, query) = host().await?;
-    matrix::exercise(&db, &bus, &query, ctx, false).await
+    let [accounting, closed_quarter] = matrix::OSNO_CASES;
+    matrix::exercise(&db, &bus, &query, ctx, accounting).await?;
+    let (db, ctx, bus, query) = org_host(db).await?;
+    matrix::exercise(&db, &bus, &query, ctx, closed_quarter).await
 }
 
 #[tokio::test]
 #[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_usn() -> TestResult {
     let (db, ctx, bus, query) = host().await?;
-    matrix::exercise(&db, &bus, &query, ctx, true).await
+    matrix::exercise(&db, &bus, &query, ctx, matrix::Case::Usn).await
 }

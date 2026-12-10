@@ -5,8 +5,6 @@ use aifina_store_sqlite::{
 };
 use aifina_testkit::vat_scenario::fixtures::*;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-#[path = "finbridge_credit_release.rs"]
-mod release;
 
 fn residual(tx: &LocalImmediateTx, invoice: &str) -> TestResult<(i64, i64)> {
     Ok(tx.conn()?.query_row("SELECT gross_minor,vat_minor FROM finbridge_balance WHERE source_fact_ref=?1 AND balance_kind='INVOICE'",[invoice],|r|r.try_into())?)
