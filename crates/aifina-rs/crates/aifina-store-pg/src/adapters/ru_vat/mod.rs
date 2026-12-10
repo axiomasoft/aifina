@@ -34,6 +34,18 @@ pub async fn command(
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
+    if key == "ru.vat.advance.clear"
+        && let Some(doc) = payload["sourceDocId"].as_str()
+        && sqlx::query_scalar::<_, bool>(aifina_store_sqlite::adapters::finbridge::ISSUED_SHIPMENT)
+            .bind(ctx.tenant_id.as_str())
+            .bind(ctx.org_id.as_str())
+            .bind(doc)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(map_db_error)?
+    {
+        return Err(aifina_store_sqlite::adapters::finbridge::issued_shipment_conflict());
+    }
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
     let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(conn, ctx, idempotency));
     aifina_pack_ru_connector::vat::dispatch::dispatch(

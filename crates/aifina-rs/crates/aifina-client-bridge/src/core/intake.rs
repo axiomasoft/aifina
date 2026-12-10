@@ -74,7 +74,11 @@ impl SqliteLocalCommandBus {
         now: i64,
     ) -> Result<Option<String>, ProblemDetails> {
         let key = cmd.command_key.as_str();
+        use aifina_store_sqlite::adapters::finbridge::{self, service};
         use aifina_store_sqlite::adapters::hitl;
+        if service::mutation(key) {
+            return finbridge::write_local(tx, ctx, key, raw, now).map(Some);
+        }
         if aifina_store_sqlite::adapters::scenario::command(key) {
             return aifina_store_sqlite::adapters::scenario::sqlite(
                 tx,
@@ -136,7 +140,9 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    aifina_store_sqlite::adapters::finbridge::service::authorize(ctx, key)?;
     if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(key)
+        .or_else(|| (key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
         .or_else(|| aifina_store_sqlite::adapters::legal_evidence::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::tax::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(key))

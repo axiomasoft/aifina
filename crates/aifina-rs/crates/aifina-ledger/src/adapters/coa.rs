@@ -29,6 +29,9 @@ pub const DEFAULT_MAX_PROFILE_ACCOUNTS: usize = 2048;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BootstrapCoaProfileCommand {
+    /// Require the exact installed stock v2 predecessor for a guarded extension.
+    #[serde(default)]
+    pub require_stock_v2: bool,
     /// Canonical RFC 8785 JCS JSON string of the declarative CoA profile.
     pub profile_jcs: String,
     /// Functional currency assigned to newly created `fin_account` identities.
@@ -163,6 +166,7 @@ pub async fn dispatch<R: CoaRepository + DimensionSetRepository>(
             let cmd: BootstrapCoaProfileCommand = decode(payload_json)?;
             let config = CoaLoaderConfig::new(DEFAULT_MAX_PROFILE_ACCOUNTS)?;
             let res = CoaProfileLoader::new(repo, &config)
+                .require_stock_v2(cmd.require_stock_v2)
                 .bootstrap_organization_coa(
                     ctx,
                     &cmd.profile_jcs,

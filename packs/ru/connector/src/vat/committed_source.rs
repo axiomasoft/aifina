@@ -53,6 +53,7 @@ impl CommittedTaxSource {
             reporting_period: row.s("reporting_period")?,
             net,
             vat,
+            reporting_basis: quote.basis.reporting_amount,
             reporting_vat,
             rounding: policy.map(|(_, _, _, rounding)| rounding),
             gross,
@@ -77,5 +78,58 @@ impl CommittedTaxSource {
             take,
             rounding,
         )
+    }
+}
+
+impl CommittedTaxSource {
+    pub(super) fn verify_rounded_quote(
+        &self,
+        row: &SqlRow,
+        pin: &aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate,
+        reporting_gross: i64,
+    ) -> Result<(), ProblemDetails> {
+        use aifina_tax::domain::{
+            entry_kind::EntryKind,
+            quote::{Quote, Rule, rule_hash},
+        };
+        use serde::de::IgnoredAny;
+        use std::collections::BTreeMap;
+        let (_, _, rules, quote): (IgnoredAny, IgnoredAny, BTreeMap<TaxId, Rule>, Quote) =
+            serde_json::from_str(row.text("context_snapshot_jcs")?).map_err(map_db_error)?;
+        let rule = rules
+            .iter()
+            .find(|(id, _)| id.as_str() == pin.rule_version_id.as_str())
+            .map(|(_, r)| r)
+            .ok_or_else(|| map_db_error("capture rule version absent"))?;
+        let installed: Rule = serde_json::from_str(row.text("rule_jcs")?).map_err(map_db_error)?;
+        if rule_hash([rule])? != rule_hash([&installed])?
+            || total(
+                self.reporting_basis.currency,
+                quote.legs.iter().map(|l| l.reporting_base),
+            )? != self.reporting_basis
+            || rule.entry_kind != EntryKind::TaxAdvance
+            || rule.rate_num <= 0
+            || rule.rate_num.checked_add(100) != Some(rule.rate_den)
+            || rule.rule_code != row.text("tax_code")?
+            || rule.rate_num != pin.rate.num()
+            || rule.rate_den != pin.rate.den()
+            || rule.rounding_mode != pin.rounding
+            || rule_hash(rules.values())? != quote.rule_snapshot_hash
+            || quote.rule_snapshot_hash != row.text("rule_snapshot_hash")?
+            || quote.basis.amount != self.gross
+            || quote.basis.reporting_amount.minor != reporting_gross
+            || quote.legs.is_empty()
+            || quote.legs.iter().any(|leg| {
+                leg.rule_id.as_str() != pin.rule_version_id.as_str()
+                    || leg.entry_kind != rule.entry_kind
+                    || leg.tax.minor != 0
+                    || leg.reporting_tax.minor != 0
+            })
+        {
+            return Err(super::rounded_advance::mismatch(
+                "committed quote does not prove a rounded taxable advance",
+            ));
+        }
+        Ok(())
     }
 }

@@ -247,6 +247,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
+    let mut finbridge_triggers = String::new();
     for spec in baseline_table_specs() {
         if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
             continue;
@@ -280,6 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             spec.primary_key.clone()
         };
+        let start = full.len();
         if is_core_org {
             emit_core_org_admission_triggers(&mut full, &cols);
         } else {
@@ -294,6 +296,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             spec.rls.shared_nullable_org,
             is_core_org,
         );
+        if spec.name.starts_with("finbridge_") {
+            finbridge_triggers.push_str(&full[start..]);
+        }
     }
 
     for extra in EXTRA_TABLES {
@@ -312,6 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    fs::write(out_dir.join("finbridge_cdc.sql"), finbridge_triggers)?;
     fs::write(out_dir.join("sqlite_p23_full.sql"), full)?;
     Ok(())
 }

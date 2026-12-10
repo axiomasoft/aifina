@@ -3960,14 +3960,15 @@ CREATE TABLE IF NOT EXISTS public.ru_vat_advance_ledger (
     open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
-    orig_vat_minor BIGINT NOT NULL CHECK (orig_vat_minor > 0),
+    orig_vat_minor BIGINT NOT NULL,
     open_vat_minor BIGINT NOT NULL CHECK (open_vat_minor >= 0),
     updated_at_ms BIGINT NOT NULL,
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, vat_invoice_id) REFERENCES ru_vat_invoice (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, open_item_id) REFERENCES fin_open_item (org_id, id) ON DELETE RESTRICT,
-    CHECK (open_vat_minor <= orig_vat_minor)
+    CHECK (open_vat_minor <= orig_vat_minor),
+    CONSTRAINT ru_vat_advance_original_check CHECK (orig_vat_minor > 0 OR (orig_vat_minor = 0 AND ledger_kind = 'RECEIVED_76AV' AND open_item_id IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_ledger_inv_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, vat_invoice_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ru_vat_advance_item_uq ON public.ru_vat_advance_ledger (org_id, ledger_kind, open_item_id) WHERE (open_item_id IS NOT NULL);
@@ -6288,6 +6289,336 @@ DROP TRIGGER IF EXISTS trg_worm_pty_due_diligence_check_stmt ON public.pty_due_d
 CREATE TRIGGER trg_worm_pty_due_diligence_check_stmt BEFORE UPDATE OR DELETE ON public.pty_due_diligence_check FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_pty_due_diligence_check_trunc ON public.pty_due_diligence_check;
 CREATE TRIGGER trg_worm_pty_due_diligence_check_trunc BEFORE TRUNCATE ON public.pty_due_diligence_check FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_stream
+CREATE TABLE IF NOT EXISTS public.finbridge_stream (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_ref TEXT COLLATE "C" NOT NULL,
+    installation_ref TEXT COLLATE "C" NOT NULL,
+    environment TEXT COLLATE "C" NOT NULL,
+    seller_ref TEXT COLLATE "C" NOT NULL,
+    subscriber_ref TEXT COLLATE "C" NOT NULL,
+    processed_cursor BIGINT NOT NULL CHECK (processed_cursor >= 0),
+    pending_ack_cursor BIGINT NOT NULL CHECK (pending_ack_cursor BETWEEN confirmed_ack_cursor AND processed_cursor),
+    confirmed_ack_cursor BIGINT NOT NULL CHECK (confirmed_ack_cursor >= 0),
+    ack_receipt_jcs TEXT COLLATE "C" CHECK ((ack_receipt_jcs IS NULL OR ((ack_receipt_jcs::jsonb IS NOT NULL))) AND (confirmed_ack_cursor = 0 OR ack_receipt_jcs IS NOT NULL)),
+    effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_stream_owner ON public.finbridge_stream (tenant_id, org_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_subscription ON public.finbridge_stream (tenant_id, org_id, tenant_ref, installation_ref, environment, seller_ref, subscriber_ref);
+CALL axioma.install_paired_force_rls('public', 'finbridge_stream', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_stream;
+CREATE POLICY imp_tenant_scope ON public.finbridge_stream AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_stream_trunc ON public.finbridge_stream;
+CREATE TRIGGER trg_worm_finbridge_stream_trunc BEFORE TRUNCATE ON public.finbridge_stream FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_economic_identity
+CREATE TABLE IF NOT EXISTS public.finbridge_economic_identity (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    economic_content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(economic_content_sha256) = 71 AND substr(economic_content_sha256,1,7) = 'sha256:'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_economic ON public.finbridge_economic_identity (org_id, source_fact_ref, economic_content_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_identity_owner ON public.finbridge_economic_identity (tenant_id, org_id, source_fact_ref, economic_content_sha256);
+CALL axioma.install_paired_force_rls('public', 'finbridge_economic_identity', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_economic_identity;
+CREATE POLICY imp_tenant_scope ON public.finbridge_economic_identity AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity BEFORE UPDATE OR DELETE ON public.finbridge_economic_identity FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity_stmt ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity_stmt BEFORE UPDATE OR DELETE ON public.finbridge_economic_identity FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_economic_identity_trunc ON public.finbridge_economic_identity;
+CREATE TRIGGER trg_worm_finbridge_economic_identity_trunc BEFORE TRUNCATE ON public.finbridge_economic_identity FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_quarantine
+CREATE TABLE IF NOT EXISTS public.finbridge_quarantine (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    stream_id TEXT COLLATE "C" NOT NULL CHECK (stream_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cursor_seq BIGINT NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT COLLATE "C",
+    economic_content_sha256 TEXT COLLATE "C" CHECK (economic_content_sha256 IS NULL OR (length(economic_content_sha256)=71 AND substr(economic_content_sha256,1,7)='sha256:' AND source_fact_ref IS NOT NULL)),
+    raw_bytes_sha256 TEXT COLLATE "C" CHECK ((raw_bytes_sha256 IS NULL) <> (economic_content_sha256 IS NULL) AND (raw_bytes_sha256 IS NULL OR length(raw_bytes_sha256)=64)),
+    raw_envelope_jcs TEXT COLLATE "C" NOT NULL CHECK ((raw_envelope_jcs::jsonb IS NOT NULL)),
+    signature_evidence_jcs TEXT COLLATE "C" NOT NULL CHECK ((signature_evidence_jcs::jsonb IS NOT NULL)),
+    quarantine_reason_code TEXT COLLATE "C" NOT NULL CHECK (quarantine_reason_code IN ('UNKNOWN_SCHEMA_VERSION','MISSING_ORIGINAL_FACT_REF','DIGEST_MISMATCH','UNMAPPED_ORG','PAYLOAD_CONFLICT_SAME_FACT_REF','VAT_HINT_MISMATCH')),
+    currency TEXT COLLATE "C",
+    ar_delta_minor BIGINT,
+    cash_delta_minor BIGINT,
+    delta_basis_jcs TEXT COLLATE "C" CHECK ((delta_basis_jcs IS NULL OR ((delta_basis_jcs::jsonb IS NOT NULL)))),
+    opened_at_utc_ms BIGINT NOT NULL,
+    effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
+    resolved_at_utc_ms BIGINT,
+    resolved_version BIGINT,
+    resolved_cursor BIGINT,
+    status TEXT COLLATE "C" NOT NULL CHECK ((status='OPEN' AND resolved_at_utc_ms IS NULL AND resolved_version IS NULL AND resolved_cursor IS NULL) OR (status='REPLAYED_RESOLVED' AND resolved_at_utc_ms IS NOT NULL AND resolved_version IS NOT NULL AND resolved_version > effect_version AND resolved_cursor IS NOT NULL AND resolved_cursor >= cursor_seq)),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CONSTRAINT fk_finbridge_economic_identity FOREIGN KEY (tenant_id,org_id,source_fact_ref,economic_content_sha256) REFERENCES finbridge_economic_identity(tenant_id,org_id,source_fact_ref,economic_content_sha256)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_active ON public.finbridge_quarantine (tenant_id, org_id, stream_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL AND status = 'OPEN');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_quarantine_stream_id ON public.finbridge_quarantine (tenant_id, org_id, stream_id, id);
+CREATE INDEX IF NOT EXISTS idx_finbridge_quarantine_open ON public.finbridge_quarantine (tenant_id, org_id, stream_id, cursor_seq) WHERE (status = 'OPEN');
+CALL axioma.install_paired_force_rls('public', 'finbridge_quarantine', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_quarantine;
+CREATE POLICY imp_tenant_scope ON public.finbridge_quarantine AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_quarantine_trunc ON public.finbridge_quarantine;
+CREATE TRIGGER trg_worm_finbridge_quarantine_trunc BEFORE TRUNCATE ON public.finbridge_quarantine FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER trg_finbridge_opening_update BEFORE UPDATE ON public.finbridge_quarantine FOR EACH ROW WHEN (OLD.status <> 'OPEN' OR NEW.status <> 'REPLAYED_RESOLVED' OR NEW.id IS DISTINCT FROM OLD.id OR NEW.org_id IS DISTINCT FROM OLD.org_id OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR NEW.stream_id IS DISTINCT FROM OLD.stream_id OR NEW.cursor_seq IS DISTINCT FROM OLD.cursor_seq OR NEW.source_fact_ref IS DISTINCT FROM OLD.source_fact_ref OR NEW.economic_content_sha256 IS DISTINCT FROM OLD.economic_content_sha256 OR NEW.raw_bytes_sha256 IS DISTINCT FROM OLD.raw_bytes_sha256 OR NEW.raw_envelope_jcs IS DISTINCT FROM OLD.raw_envelope_jcs OR NEW.signature_evidence_jcs IS DISTINCT FROM OLD.signature_evidence_jcs OR NEW.quarantine_reason_code IS DISTINCT FROM OLD.quarantine_reason_code OR NEW.currency IS DISTINCT FROM OLD.currency OR NEW.ar_delta_minor IS DISTINCT FROM OLD.ar_delta_minor OR NEW.cash_delta_minor IS DISTINCT FROM OLD.cash_delta_minor OR NEW.delta_basis_jcs IS DISTINCT FROM OLD.delta_basis_jcs OR NEW.opened_at_utc_ms IS DISTINCT FROM OLD.opened_at_utc_ms OR NEW.effect_version IS DISTINCT FROM OLD.effect_version) EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE OR REPLACE TRIGGER trg_finbridge_opening_delete BEFORE DELETE ON public.finbridge_quarantine FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_delivery
+CREATE TABLE IF NOT EXISTS public.finbridge_delivery (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    stream_id TEXT COLLATE "C" NOT NULL CHECK (stream_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cursor_seq BIGINT NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT COLLATE "C",
+    raw_envelope_jcs TEXT COLLATE "C" NOT NULL CHECK ((raw_envelope_jcs::jsonb IS NOT NULL)),
+    signature_evidence_jcs TEXT COLLATE "C" NOT NULL CHECK ((signature_evidence_jcs::jsonb IS NOT NULL)),
+    quarantine_id TEXT COLLATE "C" CHECK ((quarantine_id IS NULL OR (quarantine_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    outcome TEXT COLLATE "C" NOT NULL CHECK (outcome IN ('POSTED','DUPLICATE','QUARANTINED') AND (outcome='QUARANTINED')=(quarantine_id IS NOT NULL) AND (source_fact_ref IS NOT NULL OR outcome='QUARANTINED')),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,quarantine_id) REFERENCES finbridge_quarantine(tenant_id,org_id,stream_id,id)
+);
+CREATE INDEX IF NOT EXISTS idx_finbridge_delivery_opening ON public.finbridge_delivery (tenant_id, org_id, stream_id, quarantine_id, cursor_seq) WHERE (quarantine_id IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_cursor ON public.finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_delivery_ref ON public.finbridge_delivery (tenant_id, org_id, stream_id, cursor_seq, source_fact_ref);
+CALL axioma.install_paired_force_rls('public', 'finbridge_delivery', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_delivery;
+CREATE POLICY imp_tenant_scope ON public.finbridge_delivery AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_delivery ON public.finbridge_delivery;
+CREATE TRIGGER trg_worm_finbridge_delivery BEFORE UPDATE OR DELETE ON public.finbridge_delivery FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_delivery_stmt ON public.finbridge_delivery;
+CREATE TRIGGER trg_worm_finbridge_delivery_stmt BEFORE UPDATE OR DELETE ON public.finbridge_delivery FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_delivery_trunc ON public.finbridge_delivery;
+CREATE TRIGGER trg_worm_finbridge_delivery_trunc BEFORE TRUNCATE ON public.finbridge_delivery FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_inbox_fact
+CREATE TABLE IF NOT EXISTS public.finbridge_inbox_fact (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    stream_id TEXT COLLATE "C" NOT NULL CHECK (stream_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cursor_seq BIGINT NOT NULL CHECK (cursor_seq >= 0),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    economic_content_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(economic_content_sha256) = 71 AND substr(economic_content_sha256,1,7) = 'sha256:'),
+    spec_revision TEXT COLLATE "C" NOT NULL CHECK (spec_revision IN ('2026-10','2026-12','2027-01')),
+    fact_kind TEXT COLLATE "C" NOT NULL CHECK (fact_kind IN ('payment.captured','refund.succeeded','invoice.issued','credit_note.issued','write_off.recorded','allocation.applied','allocation.reversed','exposure.over_refund','exposure.over_capture','exposure.discrepancy')),
+    schema_version TEXT COLLATE "C" NOT NULL,
+    payload_jcs TEXT COLLATE "C" NOT NULL CHECK ((payload_jcs::jsonb IS NOT NULL)),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    posting_group_id TEXT COLLATE "C" CHECK ((posting_group_id IS NULL OR (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    processing_state TEXT COLLATE "C" NOT NULL CHECK (processing_state IN ('RECEIVED','POSTED_GL','QUARANTINED') AND (processing_state <> 'POSTED_GL' OR posting_group_id IS NOT NULL)),
+    received_at_utc_ms BIGINT NOT NULL,
+    vat_rule_jcs TEXT COLLATE "C" NOT NULL CHECK ((vat_rule_jcs::jsonb IS NOT NULL)),
+    hint_codes_jcs TEXT COLLATE "C" NOT NULL CHECK ((hint_codes_jcs::jsonb IS NOT NULL)),
+    advance_vat_hints_jcs TEXT COLLATE "C" NOT NULL CHECK ((advance_vat_hints_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), FOREIGN KEY (tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) REFERENCES finbridge_delivery(tenant_id,org_id,stream_id,cursor_seq,source_fact_ref) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_fact_ref ON public.finbridge_inbox_fact (org_id, source_fact_ref);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_scoped_ref ON public.finbridge_inbox_fact (tenant_id, org_id, source_fact_ref);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_fact_currency ON public.finbridge_inbox_fact (tenant_id, org_id, source_fact_ref, currency);
+CALL axioma.install_paired_force_rls('public', 'finbridge_inbox_fact', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_inbox_fact;
+CREATE POLICY imp_tenant_scope ON public.finbridge_inbox_fact AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_inbox_fact ON public.finbridge_inbox_fact;
+CREATE TRIGGER trg_worm_finbridge_inbox_fact BEFORE UPDATE OR DELETE ON public.finbridge_inbox_fact FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_inbox_fact_stmt ON public.finbridge_inbox_fact;
+CREATE TRIGGER trg_worm_finbridge_inbox_fact_stmt BEFORE UPDATE OR DELETE ON public.finbridge_inbox_fact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_inbox_fact_trunc ON public.finbridge_inbox_fact;
+CREATE TRIGGER trg_worm_finbridge_inbox_fact_trunc BEFORE TRUNCATE ON public.finbridge_inbox_fact FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_fact_posting_group
+CREATE TABLE IF NOT EXISTS public.finbridge_fact_posting_group (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    posting_group_id TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_group_owner ON public.finbridge_fact_posting_group (org_id, posting_group_id);
+CALL axioma.install_paired_force_rls('public', 'finbridge_fact_posting_group', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_fact_posting_group;
+CREATE POLICY imp_tenant_scope ON public.finbridge_fact_posting_group AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group BEFORE UPDATE OR DELETE ON public.finbridge_fact_posting_group FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group_stmt ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group_stmt BEFORE UPDATE OR DELETE ON public.finbridge_fact_posting_group FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_fact_posting_group_trunc ON public.finbridge_fact_posting_group;
+CREATE TRIGGER trg_worm_finbridge_fact_posting_group_trunc BEFORE TRUNCATE ON public.finbridge_fact_posting_group FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_balance
+CREATE TABLE IF NOT EXISTS public.finbridge_balance (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    balance_kind TEXT COLLATE "C" NOT NULL CHECK (balance_kind IN ('INVOICE','LOT','ALLOCATION')),
+    basis_ref TEXT COLLATE "C" NOT NULL,
+    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN 0 AND 999999999999999),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor BETWEEN 0 AND gross_minor),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency), FOREIGN KEY (tenant_id,org_id,basis_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_balance ON public.finbridge_balance (tenant_id, org_id, source_fact_ref, balance_kind);
+CALL axioma.install_paired_force_rls('public', 'finbridge_balance', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_balance;
+CREATE POLICY imp_tenant_scope ON public.finbridge_balance AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_balance_trunc ON public.finbridge_balance;
+CREATE TRIGGER trg_worm_finbridge_balance_trunc BEFORE TRUNCATE ON public.finbridge_balance FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_deferred_rev_schedule
+CREATE TABLE IF NOT EXISTS public.finbridge_deferred_rev_schedule (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    buyer_party_id TEXT COLLATE "C" NOT NULL CHECK (buyer_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    service_start_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(service_start_date)),
+    service_end_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(service_end_date) AND service_start_date <= service_end_date),
+    total_net_minor BIGINT NOT NULL,
+    recognized_net_minor BIGINT NOT NULL CHECK (recognized_net_minor BETWEEN 0 AND total_net_minor),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('ACTIVE','COMPLETED','CANCELLED_STORNO')),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,currency) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref,currency), FOREIGN KEY (org_id,buyer_party_id) REFERENCES party_party(org_id,id), FOREIGN KEY (org_id,contract_id) REFERENCES cat_contract(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_schedule ON public.finbridge_deferred_rev_schedule (tenant_id, org_id, source_fact_ref);
+CALL axioma.install_paired_force_rls('public', 'finbridge_deferred_rev_schedule', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_deferred_rev_schedule;
+CREATE POLICY imp_tenant_scope ON public.finbridge_deferred_rev_schedule AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_deferred_rev_schedule_trunc ON public.finbridge_deferred_rev_schedule;
+CREATE TRIGGER trg_worm_finbridge_deferred_rev_schedule_trunc BEFORE TRUNCATE ON public.finbridge_deferred_rev_schedule FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_installment
+CREATE TABLE IF NOT EXISTS public.finbridge_installment (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    recognition_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(recognition_date)),
+    pending_minor BIGINT NOT NULL CHECK (pending_minor >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_deferred_rev_schedule(tenant_id,org_id,source_fact_ref)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_installment ON public.finbridge_installment (tenant_id, org_id, source_fact_ref, recognition_date);
+CALL axioma.install_paired_force_rls('public', 'finbridge_installment', 'org_id', NULL, NULL, false, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_installment;
+CREATE POLICY imp_tenant_scope ON public.finbridge_installment AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_installment_trunc ON public.finbridge_installment;
+CREATE TRIGGER trg_worm_finbridge_installment_trunc BEFORE TRUNCATE ON public.finbridge_installment FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_schedule_adjustment
+CREATE TABLE IF NOT EXISTS public.finbridge_schedule_adjustment (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    recognition_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(recognition_date)),
+    adjustment_ref TEXT COLLATE "C" NOT NULL,
+    reduction_minor BIGINT NOT NULL CHECK (reduction_minor >= 0),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,recognition_date) REFERENCES finbridge_installment(tenant_id,org_id,source_fact_ref,recognition_date), FOREIGN KEY (tenant_id,org_id,adjustment_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_schedule_adjustment ON public.finbridge_schedule_adjustment (tenant_id, org_id, source_fact_ref, adjustment_ref, recognition_date);
+CALL axioma.install_paired_force_rls('public', 'finbridge_schedule_adjustment', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_schedule_adjustment;
+CREATE POLICY imp_tenant_scope ON public.finbridge_schedule_adjustment AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_schedule_adjustment ON public.finbridge_schedule_adjustment;
+CREATE TRIGGER trg_worm_finbridge_schedule_adjustment BEFORE UPDATE OR DELETE ON public.finbridge_schedule_adjustment FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_schedule_adjustment_stmt ON public.finbridge_schedule_adjustment;
+CREATE TRIGGER trg_worm_finbridge_schedule_adjustment_stmt BEFORE UPDATE OR DELETE ON public.finbridge_schedule_adjustment FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_schedule_adjustment_trunc ON public.finbridge_schedule_adjustment;
+CREATE TRIGGER trg_worm_finbridge_schedule_adjustment_trunc BEFORE TRUNCATE ON public.finbridge_schedule_adjustment FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_recognition
+CREATE TABLE IF NOT EXISTS public.finbridge_recognition (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    recognition_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(recognition_date)),
+    book_code TEXT COLLATE "C" NOT NULL CHECK (book_code IN ('RSBU','NU','MGMT')),
+    recognized_minor BIGINT NOT NULL,
+    posting_group_id TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref,recognition_date) REFERENCES finbridge_installment(tenant_id,org_id,source_fact_ref,recognition_date), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_recognition ON public.finbridge_recognition (tenant_id, org_id, source_fact_ref, recognition_date, book_code);
+CALL axioma.install_paired_force_rls('public', 'finbridge_recognition', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_recognition;
+CREATE POLICY imp_tenant_scope ON public.finbridge_recognition AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_recognition ON public.finbridge_recognition;
+CREATE TRIGGER trg_worm_finbridge_recognition BEFORE UPDATE OR DELETE ON public.finbridge_recognition FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_recognition_stmt ON public.finbridge_recognition;
+CREATE TRIGGER trg_worm_finbridge_recognition_stmt BEFORE UPDATE OR DELETE ON public.finbridge_recognition FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_recognition_trunc ON public.finbridge_recognition;
+CREATE TRIGGER trg_worm_finbridge_recognition_trunc BEFORE TRUNCATE ON public.finbridge_recognition FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_posting_provenance
+CREATE TABLE IF NOT EXISTS public.finbridge_posting_provenance (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_fact_ref TEXT COLLATE "C" NOT NULL,
+    cursor_seq BIGINT NOT NULL CHECK (cursor_seq >= 0),
+    effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
+    posting_group_id TEXT COLLATE "C" NOT NULL CHECK (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    entry_id TEXT COLLATE "C" NOT NULL CHECK (entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    line_id TEXT COLLATE "C" NOT NULL CHECK (line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    open_item_id TEXT COLLATE "C" CHECK ((open_item_id IS NULL OR (open_item_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    fx_revaluation_id TEXT COLLATE "C" CHECK ((fx_revaluation_id IS NULL OR (fx_revaluation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,source_fact_ref) REFERENCES finbridge_inbox_fact(tenant_id,org_id,source_fact_ref), FOREIGN KEY (org_id,posting_group_id) REFERENCES fin_posting_group(org_id,id), FOREIGN KEY (org_id,entry_id,posting_group_id) REFERENCES fin_journal_entry(org_id,id,posting_group_id), FOREIGN KEY (org_id,line_id) REFERENCES fin_journal_line(org_id,id), FOREIGN KEY (org_id,open_item_id) REFERENCES fin_open_item(org_id,id), FOREIGN KEY (org_id,fx_revaluation_id) REFERENCES fin_fx_revaluation(org_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_posted_line ON public.finbridge_posting_provenance (org_id, line_id);
+CALL axioma.install_paired_force_rls('public', 'finbridge_posting_provenance', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_posting_provenance;
+CREATE POLICY imp_tenant_scope ON public.finbridge_posting_provenance AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_posting_provenance ON public.finbridge_posting_provenance;
+CREATE TRIGGER trg_worm_finbridge_posting_provenance BEFORE UPDATE OR DELETE ON public.finbridge_posting_provenance FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_posting_provenance_stmt ON public.finbridge_posting_provenance;
+CREATE TRIGGER trg_worm_finbridge_posting_provenance_stmt BEFORE UPDATE OR DELETE ON public.finbridge_posting_provenance FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_posting_provenance_trunc ON public.finbridge_posting_provenance;
+CREATE TRIGGER trg_worm_finbridge_posting_provenance_trunc BEFORE TRUNCATE ON public.finbridge_posting_provenance FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.finbridge_acc62_recon
+CREATE TABLE IF NOT EXISTS public.finbridge_acc62_recon (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$' AND substr(id,1,4) = 'ext_'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    stream_id TEXT COLLATE "C" NOT NULL CHECK (stream_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cursor_seq BIGINT NOT NULL CHECK (cursor_seq >= 0),
+    effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    signed_checkpoint_jcs TEXT COLLATE "C" NOT NULL CHECK ((signed_checkpoint_jcs::jsonb IS NOT NULL)),
+    billium_exposure_minor BIGINT NOT NULL,
+    billium_open_ar_minor BIGINT NOT NULL,
+    gl_saldo_dt_6201_minor BIGINT NOT NULL,
+    gl_net_fx_reval_6201_minor BIGINT NOT NULL,
+    quarantine_ar_delta_minor BIGINT NOT NULL,
+    delta_6201_minor BIGINT NOT NULL,
+    billium_unapplied_cash_minor BIGINT NOT NULL,
+    gl_saldo_kt_6202_minor BIGINT NOT NULL,
+    quarantine_cash_delta_minor BIGINT NOT NULL,
+    delta_6202_minor BIGINT NOT NULL,
+    is_zero_delta_verified BOOLEAN NOT NULL CHECK (is_zero_delta_verified = (delta_6201_minor = 0 AND delta_6202_minor = 0)),
+    checked_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CHECK ((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_open_ar_minor / 1000000) - (gl_saldo_dt_6201_minor / 1000000) + (gl_net_fx_reval_6201_minor / 1000000) - (quarantine_ar_delta_minor / 1000000) - (delta_6201_minor / 1000000)) = -((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) / 1000000)), CHECK ((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_unapplied_cash_minor / 1000000) - (gl_saldo_kt_6202_minor / 1000000) - (quarantine_cash_delta_minor / 1000000) - (delta_6202_minor / 1000000)) = -((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) / 1000000))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_checkpoint ON public.finbridge_acc62_recon (tenant_id, org_id, stream_id, currency, cursor_seq, effect_version);
+CALL axioma.install_paired_force_rls('public', 'finbridge_acc62_recon', 'org_id', NULL, NULL, true, false, false);
+DROP POLICY IF EXISTS imp_tenant_scope ON public.finbridge_acc62_recon;
+CREATE POLICY imp_tenant_scope ON public.finbridge_acc62_recon AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT current_setting('axioma.tenant_id', true))) WITH CHECK (tenant_id = (SELECT current_setting('axioma.tenant_id', true)));
+DROP TRIGGER IF EXISTS trg_worm_finbridge_acc62_recon ON public.finbridge_acc62_recon;
+CREATE TRIGGER trg_worm_finbridge_acc62_recon BEFORE UPDATE OR DELETE ON public.finbridge_acc62_recon FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_acc62_recon_stmt ON public.finbridge_acc62_recon;
+CREATE TRIGGER trg_worm_finbridge_acc62_recon_stmt BEFORE UPDATE OR DELETE ON public.finbridge_acc62_recon FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_finbridge_acc62_recon_trunc ON public.finbridge_acc62_recon;
+CREATE TRIGGER trg_worm_finbridge_acc62_recon_trunc BEFORE TRUNCATE ON public.finbridge_acc62_recon FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

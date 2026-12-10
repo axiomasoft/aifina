@@ -84,7 +84,7 @@ pub(crate) async fn commit_document(
     group: aifina_ledger::domain::journal::PostingGroup,
     key: &str,
     now: i64,
-) -> Result<(), ProblemDetails> {
+) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
     if conn.is_autocommit() {
         return Err(db("journal write requires an active receipt transaction"));
     }
@@ -99,8 +99,7 @@ pub(crate) async fn commit_document(
     aifina_ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
         &mut repo, group, now,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 #[cfg(test)]

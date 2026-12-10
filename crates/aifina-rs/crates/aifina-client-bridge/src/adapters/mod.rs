@@ -202,6 +202,10 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            use aifina_store_sqlite::adapters::finbridge;
+            if q.view_key == finbridge::service::LOOKUP {
+                return finbridge::read_local(&self.0, ctx, q.filters).await;
+            }
             use aifina_store_sqlite::adapters::legal_evidence;
             if legal_evidence::query_ability(&q.view_key).is_some() {
                 let ctx = ctx.clone();

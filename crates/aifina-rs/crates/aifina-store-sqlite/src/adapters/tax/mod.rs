@@ -261,3 +261,5 @@ pub async fn query_in_tx(
 
 #[cfg(test)]
 mod asset_quarter_smoke;
+#[cfg(test)]
+mod selected_cash_tests;

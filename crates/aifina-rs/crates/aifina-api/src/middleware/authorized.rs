@@ -37,6 +37,13 @@ pub(super) async fn dispatch(
 
         let command_key = format!("{} {}", method.as_str(), route_template);
         let mut route_params = extract_route_params(&route_template, path);
+        if path == crate::workers::finbridge::PATH {
+            route_params.extend([
+                ("actor".into(), tenant_ctx.actor_id.to_string()),
+                ("role".into(), tenant_ctx.active_role_id.clone()),
+                ("policy".into(), tenant_ctx.policy_epoch.to_string()),
+            ]);
+        }
         if is_export_route(path) && ctx.parsed_body.get("viewKey").is_some() {
             let scoped =
                 match crate::authz_queries::report_context(&state.authz, tenant_ctx, now_secs) {

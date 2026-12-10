@@ -9,6 +9,7 @@ use aifina_core::{
 use aifina_ledger::domain::settlement::TaxPeriodLockState;
 use serde_json::{Value, json};
 
+use super::settlement_pins::{AdvanceEvidence, AdvancePosition};
 use crate::ports::{RuVatInvoiceKind, RuVatSheetKind};
 use crate::vat::advance_book_planner::{AdvanceOpenBookInput, plan_advance_open_books};
 use crate::vat::advance_clearing::handle_advance_clear;
@@ -174,12 +175,14 @@ async fn handle_advance_open<R: RuVatDispatchPort>(
             &src,
             &cmd.buyer_party_id,
             &cmd.contract_id,
-            pack.coa_code("vat_advance_received")?,
-            cmd.open_item_id.as_ref(),
+            AdvanceEvidence::VatDebit(
+                pack.coa_code("vat_advance_received")?,
+                cmd.open_item_id.as_ref(),
+            ),
         )
         .await?;
-    let (open_item_id, gl_id) = if let Some((id, entry)) = position {
-        (Some(id), entry)
+    let position = if let Some(pin) = position {
+        pin
     } else {
         let leg = gl_leg(
             pack.coa_code("vat_advance_received")?,
@@ -187,21 +190,37 @@ async fn handle_advance_open<R: RuVatDispatchPort>(
             src.vat,
             src.reporting_vat,
             Some(cmd.buyer_party_id.clone()),
-            Some(cmd.contract_id),
+            Some(cmd.contract_id.clone()),
         );
         let post = VatGlPosting {
-            document_id: cmd.source_doc_id,
+            document_id: cmd.source_doc_id.clone(),
             economic_date: src.economic_date,
             vat_period: period.clone(),
             vat_sheet_kind: RuVatSheetKind::Main,
             legs: vec![leg],
             description: format!("Advance VAT {} ({period})", cmd.number),
         };
-        (None, repo.post_vat_gl_entry(&post, now_ms).await?)
+        AdvancePosition::VatDebit(None, repo.post_vat_gl_entry(&post, now_ms).await?)
+    };
+    write_advance_books(repo, org_id, cmd, &pack, &src, position, now_ms).await
+}
+
+pub(super) async fn write_advance_books<R: RuVatDispatchPort>(
+    repo: &mut R,
+    org_id: &OrgId,
+    cmd: OpenAdvanceVatCommand,
+    pack: &crate::ports::RuVatPackConfig,
+    src: &super::dispatch_dto::CommittedTaxSource,
+    position: AdvancePosition,
+    now_ms: i64,
+) -> Result<Value, ProblemDetails> {
+    let (open_item_id, gl_id, payment_docs) = match position {
+        AdvancePosition::VatDebit(item, entry) => (item, entry, None),
+        AdvancePosition::RoundedCash(item, entry, doc) => (Some(item), entry, Some(doc.jcs()?)),
     };
     let alloc = cmd.allocation_key.unwrap_or_else(|| "__DIRECT__".into());
-    let plan = plan_advance_open_books(
-        &pack,
+    let mut plan = plan_advance_open_books(
+        pack,
         AdvanceOpenBookInput {
             org_id: org_id.clone(),
             filing_unit_id: cmd.filing_unit_id,
@@ -223,6 +242,9 @@ async fn handle_advance_open<R: RuVatDispatchPort>(
             now_ms,
         },
     )?;
+    if let Some(docs) = payment_docs {
+        plan.invoice.line_5_payment_docs_jcs = docs;
+    }
     repo.insert_invoice(&plan.invoice).await?;
     repo.insert_sales_book_row(&plan.sales_row).await?;
     repo.insert_book_line_rates(std::slice::from_ref(&plan.rate_row))
@@ -232,7 +254,7 @@ async fn handle_advance_open<R: RuVatDispatchPort>(
         "aggregateId": plan.invoice.id, "invoiceId": plan.invoice.id,
         "taxEventId": src.tax_event_id, "sourceEntryId": gl_id,
         "salesBookRowId": plan.sales_row.id, "advanceLedgerId": plan.ledger_row.id,
-        "vatPeriod": period, "invoiceDate": src.economic_date, "vatRateCode": src.vat_rate_code,
+        "vatPeriod": plan.sales_row.vat_period, "invoiceDate": src.economic_date, "vatRateCode": src.vat_rate_code,
         "gross": plan.invoice.gross, "vat": plan.invoice.vat, "openVat": plan.ledger_row.open_vat,
     }))
 }

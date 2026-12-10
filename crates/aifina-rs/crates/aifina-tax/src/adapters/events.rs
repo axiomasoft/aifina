@@ -93,11 +93,14 @@ pub async fn commit(
     )
     .await?;
     for leg in &q.legs {
-        let entry = TaxId::generate();
         let account = res
             .posting_accounts
             .get(&leg.rule_id)
             .ok_or_else(|| missing("rule has no effective posting account"))?;
+        if leg.tax.minor == 0 && leg.reporting_tax.minor == 0 {
+            continue;
+        }
+        let entry = TaxId::generate();
         insert(
             db,
             "tax_ledger_entry",

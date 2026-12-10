@@ -51,6 +51,7 @@ members = [
     # --- Layer 2B: Platform Modules ---
     "crates/aifina-licensing",
     "crates/aifina-partners",
+    "crates/aifina-bridges",
     "crates/aifina-migration",
 
     # --- Layer 8: Industry Configurations & Country Packs ---
@@ -130,6 +131,7 @@ aifina-ci             = { path = "crates/aifina-ci", default-features = false }
 aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
 aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
 aifina-partners       = { path = "crates/aifina-partners", default-features = false }
+aifina-bridges        = { path = "crates/aifina-bridges", default-features = false }
 aifina-migration      = { path = "crates/aifina-migration", default-features = false }
 
 aifina-parties        = { path = "crates/aifina-parties", default-features = false }
