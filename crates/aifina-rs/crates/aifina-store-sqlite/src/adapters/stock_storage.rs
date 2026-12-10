@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, fmt::Display, str::FromStr};
 
 type Row = BTreeMap<String, String>;
 
-fn field<T: FromStr>(row: &Row, name: &str) -> Result<T, ProblemDetails>
+pub(super) fn field<T: FromStr>(row: &Row, name: &str) -> Result<T, ProblemDetails>
 where
     T::Err: Display,
 {
@@ -23,18 +23,20 @@ where
         .map_err(invalid)
 }
 
-async fn one(
+pub(super) async fn one(
     tx: &mut impl TaxStorePort,
     sql: &str,
     args: Vec<Param>,
 ) -> Result<Row, ProblemDetails> {
-    tx.rows(sql, args)
-        .await?
-        .pop()
-        .ok_or_else(|| invalid("stock reference outside scope"))
+    let mut rows = tx.rows(sql, args).await?;
+    if rows.len() > 1 {
+        return Err(invalid("ambiguous stock reference").with_status(422));
+    }
+    rows.pop()
+        .ok_or_else(|| invalid("stock reference outside scope").with_status(422))
 }
 
-fn custody_key(value: Custody) -> &'static str {
+pub(super) fn custody_key(value: Custody) -> &'static str {
     match value {
         Custody::Own => "OWN",
         Custody::InTransitAgent => "IN_TRANSIT_AGENT",
@@ -133,7 +135,7 @@ pub async fn lock_item(
     })
 }
 
-fn dimensions(p: &Position) -> Vec<Param> {
+pub(super) fn dimensions(p: &Position) -> Vec<Param> {
     vec![
         p.org.as_str().into(),
         p.item.as_str().into(),
@@ -197,6 +199,12 @@ pub async fn apply(tx: &mut impl TaxStorePort, plan: &PostingPlan) -> Result<(),
         ]);
         tx.execute("INSERT INTO inv_stock_movement(org_id,item_id,item_variant_id,warehouse_id,custody,id,basis_id,qty_micro)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",args).await?;
+        tx.execute(
+            "INSERT INTO inv_movement_sequence(org_id,id,movement_id,seq)
+            SELECT $1,$2,$2,COALESCE(MAX(seq),0)+1 FROM inv_movement_sequence WHERE org_id=$1",
+            vec![org.into(), movement.id.as_str().into()],
+        )
+        .await?;
     }
     for lot in &plan.created {
         insert_lot(tx, lot).await?;

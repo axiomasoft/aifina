@@ -28,6 +28,10 @@ mod schema_upgrade;
 pub mod settlement;
 pub mod sibling;
 pub mod stock;
+mod stock_reconciliation;
+mod stock_reconciliation_rows;
+#[cfg(test)]
+mod stock_reconciliation_tests;
 pub mod stock_storage;
 #[cfg(test)]
 mod stock_tests;

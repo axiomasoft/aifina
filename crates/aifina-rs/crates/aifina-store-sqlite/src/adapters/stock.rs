@@ -1,6 +1,7 @@
 //! Transactional warehouse command and balance handlers shared by both stores.
 use super::{
     metadata::invalid,
+    stock_reconciliation as reconcile, stock_reconciliation_rows as rows,
     stock_storage::{available, custody, item, method, new_id, opening, pool, warehouse},
 };
 use aifina_core::{
@@ -25,11 +26,16 @@ pub const BALANCE: &str = "inventory.balance";
 
 /// Ability required by all three warehouse postings.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    matches!(
-        key,
-        "inventory.receive" | "inventory.issue" | "inventory.transfer"
-    )
-    .then_some("inventory.movement.post")
+    use aifina_config_trade::stocktake;
+    match key {
+        "inventory.issue" | "inventory.receive" | "inventory.transfer" => {
+            Some("inventory.movement.post")
+        }
+        "inventory.match_invoice" | "inventory.adjust_cost" => Some("ledger.entry.post"),
+        "inventory.stocktake.open" | stocktake::RECORD => Some(stocktake::RECORD),
+        stocktake::APPROVE => Some(stocktake::APPROVE),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -71,7 +77,7 @@ enum Input {
     },
 }
 
-fn problem(error: StockError) -> ProblemDetails {
+pub(super) fn problem(error: StockError) -> ProblemDetails {
     let code = match error {
         StockError::ValuationLocked => "aifina.inventory.valuation_locked_by_stock",
         StockError::Insufficient => "aifina.inventory.insufficient_stock",
@@ -88,14 +94,49 @@ pub struct Posted {
     deltas: Vec<(Resource, i64)>,
 }
 
+use aifina_ledger::{
+    application::periods::cost_adjustment::{CostAdjustmentReceipt, PostCostAdjustmentCommand},
+    domain::periods::vat_lineage_types::LotLineageGraph,
+};
+use aifina_migration::opening::OpeningStore;
+/// Inputs already scoped to the current stock lock.
+pub type Adjustment = (
+    PostCostAdjustmentCommand,
+    LotLineageGraph,
+    std::collections::BTreeMap<String, Money>,
+);
+/// Ledger result for a signed adjustment, including the zero-delta case.
+pub type Allocation = Result<Option<CostAdjustmentReceipt>, ProblemDetails>;
+/// Additional ledger operation needed on a stock transaction.
+#[expect(async_fn_in_trait, reason = "transaction-local period router")]
+pub trait StockWriter: OpeningStore + StockPostingPort<Error = ProblemDetails> {
+    /// Seal the current graph using the writer's existing ledger repository.
+    async fn allocate(&mut self, run: &Execution<'_>, work: Adjustment) -> Allocation;
+}
+/// Authenticated transaction context and ledger receipt binding.
+pub struct Execution<'a> {
+    /// Verified organization and identity.
+    pub ctx: &'a TenantCtx,
+    /// Receipt idempotency key.
+    pub key: &'a str,
+    /// Canonical request digest.
+    pub hash: String,
+    /// Transaction timestamp.
+    pub now: i64,
+}
 /// Plan and apply one posting under the organization lock.
 pub async fn post(
-    tx: &mut (impl TaxStorePort + StockPostingPort<Error = ProblemDetails>),
-    ctx: &TenantCtx,
+    tx: &mut impl StockWriter,
+    run: &Execution<'_>,
     key: &str,
     raw: &str,
 ) -> Result<Posted, ProblemDetails> {
+    let ctx = run.ctx;
     verify_org(tx, ctx).await?;
+    if command_ability(key) != Some("inventory.movement.post") {
+        tx.lock(ctx.org_id.as_str(), "inventory.stock").await?;
+        return reconcile::command(tx, run, key, raw).await;
+    }
     let cmd: Command = serde_json::from_str(raw).map_err(invalid)?;
     let org = &ctx.org_id;
     let item = item(tx, org, &cmd.item_variant_id).await?;
@@ -114,11 +155,15 @@ pub async fn post(
         basis: cmd.basis_id,
     };
     let movement = posting.id.clone();
+    let policy = rows::settings(tx, org).await?;
+    let mut effects = reconcile::Effects::default();
     let plan = match (key, cmd.movement) {
         ("inventory.receive", Input::Opening { opening_lot_id }) => {
             let (warehouse, receipt) = opening(tx, ctx, &item, opening_lot_id, posting).await?;
             let source = pool(tx, position(warehouse), cmd.account_id).await?;
-            locked.receive(&source, valuation, receipt)
+            effects
+                .receive(tx, &locked, &source, valuation, receipt)
+                .await
         }
         (
             "inventory.receive",
@@ -144,7 +189,9 @@ pub async fn post(
                     reserve: reserve.unwrap_or(Money::zero(source.currency)),
                 },
             };
-            locked.receive(&source, valuation, receipt)
+            effects
+                .receive(tx, &locked, &source, valuation, receipt)
+                .await
         }
         (
             "inventory.issue",
@@ -154,7 +201,22 @@ pub async fn post(
             },
         ) => {
             let source = pool(tx, position(warehouse_id), cmd.account_id).await?;
-            locked.issue(&source, valuation, qty_micro, &posting)
+            let result = if policy.inventory.short_unit_cost.is_some() {
+                let doc = rows::ground(tx, org, &posting.basis).await?;
+                let (plan, short) = locked
+                    .issue_with_shortage(&source, valuation, qty_micro, &posting, doc.date, |q| {
+                        policy.inventory.estimate(q)
+                    })
+                    .map_err(problem)?;
+                effects.short = short;
+                Ok(plan)
+            } else {
+                locked
+                    .issue(&source, valuation, qty_micro, &posting)
+                    .map_err(problem)
+            };
+            effects.pool = Some(source);
+            result
         }
         (
             "inventory.transfer",
@@ -173,20 +235,37 @@ pub async fn post(
             }
             let account = to_account_id.unwrap_or_else(|| source.account.clone());
             let destination = pool(tx, destination, account).await?;
-            locked.transfer(
-                (&source, &destination),
-                valuation,
-                qty_micro,
-                &posting,
-                new_id("mov")?,
-                StockId::generate,
-            )
+            locked
+                .transfer(
+                    (&source, &destination),
+                    valuation,
+                    qty_micro,
+                    &posting,
+                    new_id("mov")?,
+                    StockId::generate,
+                )
+                .map_err(problem)
         }
         _ => return Err(invalid("movement fields do not match command")),
-    }
-    .map_err(problem)?;
+    }?;
     tx.apply(&plan).await?;
-    let deltas = aggregate(plan.movements.iter().map(|m| {
+    let excluded = effects
+        .persist(tx, run, &plan, &policy.inventory, key)
+        .await?;
+    physical(movement, plan, excluded)
+}
+
+impl Posted {
+    pub(super) fn receipt(id: PrefixedUlid) -> Result<Self, ProblemDetails> {
+        physical(id, aifina_stock::PostingPlan::default(), 0)
+    }
+}
+pub(super) fn physical(
+    movement: PrefixedUlid,
+    plan: aifina_stock::PostingPlan,
+    excluded: i64,
+) -> Result<Posted, ProblemDetails> {
+    let mut deltas = aggregate(plan.movements.iter().map(|m| {
         (
             Resource {
                 scope_kind: ScopeKind::StockSku,
@@ -196,6 +275,11 @@ pub async fn post(
             m.qty,
         )
     }))?;
+    if let Some((_, qty)) = deltas.first_mut() {
+        *qty = qty
+            .checked_add(excluded)
+            .ok_or_else(|| invalid("availability overflow"))?;
+    }
     Ok(Posted {
         movement,
         movements: plan.movements.into_iter().map(|m| m.id).collect(),
@@ -212,7 +296,9 @@ impl Posted {
         key: &str,
     ) -> Result<(), ProblemDetails> {
         for (resource, delta) in &self.deltas {
-            repo.adjust(resource, *delta, key).await?;
+            if *delta != 0 {
+                repo.adjust(resource, *delta, key).await?;
+            }
         }
         Ok(())
     }
@@ -224,6 +310,9 @@ impl Posted {
         org: &OrgId,
         now: i64,
     ) -> Result<String, ProblemDetails> {
+        if self.movements.is_empty() {
+            return canonicalize_jcs_string(&json!({"aggregateId":self.movement})).map_err(failure);
+        }
         let mut changes = Vec::new();
         for (resource, delta) in self.deltas {
             let qty = available(tx, org, &resource.warehouse_id, &resource.item_variant_id).await?;

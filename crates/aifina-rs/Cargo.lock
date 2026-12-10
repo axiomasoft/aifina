@@ -316,6 +316,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-config-trade"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "serde",
+]
+
+[[package]]
 name = "aifina-core"
 version = "0.1.0"
 dependencies = [
@@ -789,6 +799,7 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -845,7 +856,9 @@ dependencies = [
  "aifina-analytics",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-client-bridge",
  "aifina-config-payroll",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
