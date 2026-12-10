@@ -9,12 +9,12 @@ use aifina_ledger::adapters::settlement_queries::{
     SettlementQuery, trim_page,
 };
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::settlement::SettlementBatchWithLegs;
 use aifina_ports::QueryPage;
 use rusqlite::Connection;
 
-use super::codec::{batch_from_row, leg_from_row, open_item_from_row};
+use super::codec::{batch_from_row, open_item_from_row};
 use super::db_err;
+use super::repo_helpers::attach_legs;
 
 macro_rules! queries_sql {
     ($($name:ident = $head:literal $(+ $tail:literal)+;)*) => {$(
@@ -132,28 +132,7 @@ pub(crate) fn query(
             let next_cursor = trim_page(&mut parsed, f.page_size, |(b, _)| {
                 CreatedCursor::new(b.created_at_ms, b.id.clone())
             });
-            let mut out = Vec::with_capacity(parsed.len());
-            let mut leg_stmt = conn
-                .prepare_cached(include_str!(
-                    "../../../sql/settlement/queries/select_batch_legs.sql"
-                ))
-                .map_err(db_err)?;
-            for (batch, is_unallocated) in parsed {
-                let lrows = leg_stmt
-                    .query_map(rusqlite::params![org, batch.id.as_str()], |r| {
-                        Ok(leg_from_row(r))
-                    })
-                    .map_err(db_err)?;
-                let mut legs = Vec::new();
-                for lr in lrows {
-                    legs.push(lr.map_err(db_err)??);
-                }
-                out.push(SettlementBatchWithLegs {
-                    batch,
-                    legs,
-                    is_unallocated,
-                });
-            }
+            let out = attach_legs(conn, org, parsed)?;
             page(&out, next_cursor)
         }
         SettlementQuery::Allocations(f) => {

@@ -1,6 +1,6 @@
 //! Application service for idempotent `BLAKE3` dimension set interning (`fin_dimension_set`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::num::NonZeroUsize;
 
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
@@ -9,6 +9,7 @@ use crate::domain::dimensions::{
     DimensionRegistry, ExtraDimTypeCode, InternedDimensionSet, MAX_EXTRA_DIMENSIONS,
     canonicalize_extra_dimensions, verify_conflict_bytes_match,
 };
+use crate::domain::journal::PostingGroup;
 use crate::ports::dimensions::DimensionSetRepository;
 
 /// Operational dimension interning configuration (`1..=16`).
@@ -125,4 +126,32 @@ impl<'a, R: DimensionSetRepository> Blake3DimensionSetService<'a, R> {
         let typed = DimensionRegistry::validate_raw_extra_pairs(pairs)?;
         self.intern_dimension_set(ctx, &typed, now_ms).await
     }
+}
+
+/// Check a posting against persisted sets in line order, reading each ID once in the caller's TX.
+pub async fn verify_posting_dimensions(
+    repo: &mut impl DimensionSetRepository,
+    ctx: &TenantCtx,
+    posting: &PostingGroup,
+    storage_error: impl FnOnce(&'static str) -> ProblemDetails,
+) -> Result<(), ProblemDetails> {
+    let mut sets = BTreeMap::new();
+    for line in posting.entries.iter().flat_map(|entry| &entry.lines) {
+        if let Some(id) = &line.dimension_set_id {
+            let stored = match sets.entry(id) {
+                Entry::Occupied(hit) => hit.into_mut(),
+                Entry::Vacant(slot) => slot.insert(
+                    repo.get_dimension_set(ctx, id)
+                        .await?
+                        .map(|set| set.entries),
+                ),
+            };
+            if stored.as_ref() != Some(&line.leg.extra_dims) {
+                return Err(storage_error("dimension set does not match line"));
+            }
+        } else if !line.leg.extra_dims.is_empty() {
+            return Err(storage_error("missing dimension set"));
+        }
+    }
+    Ok(())
 }

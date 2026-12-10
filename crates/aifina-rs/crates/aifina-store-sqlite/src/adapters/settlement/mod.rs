@@ -128,3 +128,6 @@ pub fn dispatch(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod read_tests;
