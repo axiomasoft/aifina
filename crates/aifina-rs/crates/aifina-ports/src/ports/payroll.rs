@@ -11,10 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
+mod abilities;
+pub use abilities::{command_ability, query_ability};
+
 /// Transaction-local inputs and effects for payroll calculations.
 pub mod adjustment;
 mod delivery;
+mod repository;
 pub use delivery::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation};
+pub use repository::{AsyncRepoAdapter, PayrollRepo, SyncRepoAdapter};
 
 /// HR commands whose verification or delivery uses an external provider.
 #[must_use]

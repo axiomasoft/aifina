@@ -154,7 +154,12 @@ fn setup(
         "payroll.tranche.post",
         &tranche(emp, JUNE, "2026-06-30", salary, "FINAL_H2"),
     )?;
-    db.execute("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES(?1,'RSBU','2026-06','HARD_CLOSED',1,'owner',1)",[org])?;
+    for status in ["SOFT_CLOSED", "HARD_CLOSED"] {
+        db.execute(
+            "UPDATE fin_period_lock SET lock_status=?2,lock_epoch=lock_epoch+1,updated_by='owner',updated_at=1 WHERE org_id=?1 AND book_code='RSBU' AND period_id='2026-06'",
+            params![org, status],
+        )?;
+    }
     Ok((emp.into(), req, base))
 }
 fn expect_count(db: &Connection, sql: &str, expected: i64) -> Result<(), Error> {
@@ -168,9 +173,27 @@ fn scalar(db: &Connection, sql: &str) -> rusqlite::Result<i64> {
 #[tokio::test]
 async fn late_revision_posts_once() -> Result<(), Error> {
     let (_dir, host, mut ctx) = fixture().await?;
+    let direction_id = ctx.visible_direction_ids.clone();
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let (emp, req, base) = setup(db, &mut ctx, 10_000_000)?;
+    let initial_effects = scalar(db, "SELECT count(*) FROM sync_outbox")?;
+    tx.commit()?;
+
+    let tx = host.begin_immediate_write().await?;
+    command(tx.conn()?, &ctx, "payroll.retro.recalculate", &req)?;
+    drop(tx);
+
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    expect_count(
+        db,
+        "SELECT count(*) FROM pay_calc_register WHERE is_retro_delta",
+        0,
+    )?;
+    expect_count(db, "SELECT count(*) FROM pay_time_claim_day", 0)?;
+    expect_count(db, "SELECT count(*) FROM pay_revision_result", 0)?;
+    expect_count(db, "SELECT count(*) FROM sync_outbox", initial_effects)?;
     let correction = command(db, &ctx, "payroll.retro.recalculate", &req)?;
     assert_eq!(correction["packSha256"], "a".repeat(64));
     let delta:(String,i64,i64)=db.query_row("SELECT displaces_entry_id,amount_minor,worked_days_milli FROM pay_calc_register WHERE in_period_month='2026-07' AND for_period_month='2026-06' AND is_retro_delta",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -197,7 +220,7 @@ async fn late_revision_posts_once() -> Result<(), Error> {
     )?;
     let leave = id("ext");
     db.execute("INSERT INTO seam_attendance_inbox(org_id,id,external_batch_uuid,period_month,half_month_scope,revision_no,mode,digest_sha256_hex,outcome,received_at_utc_ms) VALUES(?1,?2,?2,'2026-07','FULL_MONTH',1,'RAW_TIMESHEET_T13',?3,'APPLIED',4)",params![ctx.org_id.as_str(),leave,"c".repeat(64)])?;
-    db.execute("INSERT INTO pay_timesheet_t13(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,work_date,revision_no,code,hours_scaled_2) VALUES(?1,?2,?3,?4,?5,1,'2026-07-01',1,'ДО',0)",params![ctx.org_id.as_str(),id("ext"),leave,emp,ctx.visible_direction_ids])?;
+    db.execute("INSERT INTO pay_timesheet_t13(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,work_date,revision_no,code,hours_scaled_2) VALUES(?1,?2,?3,?4,?5,1,'2026-07-01',1,'ДО',0)",params![ctx.org_id.as_str(),id("ext"),leave,emp,direction_id])?;
     let mut payout = tranche(&emp, JULY, "2026-07-31", 0, "FINAL_H2");
     payout["groundId"] = req["revisionId"].clone();
     let r = command(db, &ctx, "payroll.tranche.post", &payout)?;

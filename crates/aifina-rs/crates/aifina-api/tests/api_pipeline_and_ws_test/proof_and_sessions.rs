@@ -4,8 +4,7 @@ mod jcs_response;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_jcs_500()
--> Result<(), String> {
+async fn human_proof_sibling_org_epoch_ws_revocation_and_jcs_failure() -> Result<(), String> {
     let srv = spawn_test_server(ApiConfig::default()).await?;
     let human_auth = format!("Bearer {}", srv.human_token);
     let svc_auth = format!("Bearer {}", srv.service_token);

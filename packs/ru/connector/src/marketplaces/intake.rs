@@ -72,15 +72,21 @@ impl Intake<'_> {
         let book = async |format, bytes: &[u8]| {
             let stored = archive(bytes, "application/octet-stream").await?;
             let sheets = self.sandbox.workbook_rows(format, self.quota, bytes)?;
-            stage(sheet_lines(cabinet, report, sheets)?, Complete, stored).await
+            let mut parsed = sheet_lines(cabinet, report, sheets)?;
+            for item in &mut parsed {
+                if item.marketplace_buyout.is_none() && item.buyer_segment == "EAEU_BUYOUT_MP" {
+                    item.marketplace_buyout = Some(true);
+                }
+            }
+            stage(parsed, Complete, stored).await
         };
         if let Some((format, bytes)) = manual {
             return book(format, bytes).await;
         }
-        let lines = |rows: &[Value]| {
+        let lines = |rows: &[Value]| -> Result<Vec<_>> {
             rows.iter()
-                .map(|r| line(cabinet, report, r.clone(), None))
-                .collect::<Result<Vec<_>>>()
+                .map(|r| line(cabinet, report, normalize_row(report, r.clone())?, None))
+                .collect()
         };
         match (&cabinet.profile, &cursor) {
             (Profile::Wb, Start | List(_)) => {
@@ -96,6 +102,14 @@ impl Intake<'_> {
                     let code = field(head, "currency")?;
                     require(matches!(kind, "1" | "2"), "invalid report type")?;
                     require(code == currency.as_str(), "unexpected currency")?;
+                    if kind == "2" {
+                        let ok = report
+                            .default_segment
+                            .as_deref()
+                            .is_none_or(|s| s == "EAEU_BUYOUT_MP");
+                        require(ok, "conflicting buyout default segment")?;
+                        report.default_segment = Some("EAEU_BUYOUT_MP".into());
+                    }
                     let control = |k| amount(field(head, k)?, currency);
                     report.controls = Controls {
                         for_pay: control("forPaySum")?,
@@ -191,4 +205,38 @@ impl Intake<'_> {
 }
 fn array(v: &Value) -> Result<&Vec<Value>> {
     v.as_array().ok_or_else(|| invalid("expected report array"))
+}
+
+pub(super) fn normalize_row(report: &Report, mut row: Value) -> Result<Value> {
+    require(row.is_object(), "expected report row")?;
+    let ccy = report.controls.for_pay.currency;
+    const ALIASES: &str = "retailAmount:buyerPaid saleAmount:buyerPaid b2bBuyerInn:buyerTaxId buyerInn:buyerTaxId buyoutDate:redemptionDate rrDt:economicDate updNumber:documentRef actNumber:documentRef mpCoinvestPoints:redeemedPoints";
+    for pair in ALIASES.split_whitespace() {
+        if let Some((src, dst)) = pair.split_once(':')
+            && row.get(dst).is_none_or(Value::is_null)
+            && let Some(v) = row.get(src).cloned()
+        {
+            row[dst] = v;
+        }
+    }
+    const MONEY: &str =
+        "buyerPaid reward servicesBeforeDiscount servicesAfterDiscount redeemedPoints";
+    for key in MONEY.split_whitespace() {
+        if let Some(raw) = row.get(key).and_then(Value::as_str) {
+            row[key] = json!(aifina_core::Money::try_from(amount(raw, ccy)?).map_err(invalid)?);
+        }
+    }
+    let buyout = report.default_segment.as_deref() == Some("EAEU_BUYOUT_MP")
+        || row.get("buyerSegment").and_then(Value::as_str) == Some("EAEU_BUYOUT_MP");
+    if row.get("marketplaceBuyout").is_none_or(Value::is_null) && buyout {
+        row["marketplaceBuyout"] = json!(true);
+    }
+    Ok(row)
+}
+
+/// Normalize one raw vendor JSON line using cabinet rules and report currency.
+pub fn normalize_line(cabinet: &Cabinet, report: &Report, row_json: &str) -> Result<ReportLine> {
+    let raw: &serde_json::value::RawValue = serde_json::from_str(row_json).map_err(invalid)?;
+    let row = normalize_row(report, source_json(raw, 0)?)?;
+    line(cabinet, report, row, None)
 }

@@ -213,7 +213,7 @@ async fn advance_uses_receipt_cash_account_without_changing_settlement_defaults(
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let defaults: SettlementAccountMap =
-        serde_json::from_str(include_str!("finbridge/tests/settlement_accounts.json"))?;
+        serde_json::from_str(aifina_testkit::finbridge::inputs::SETTLEMENT_ACCOUNTS)?;
     for (_, book, code) in defaults.as_role_bindings() {
         db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,?4,'active','RUB',?5)",
             (ORG, aifina_core::AccountId::generate().as_str(), code, book.as_str(), DAY))?;

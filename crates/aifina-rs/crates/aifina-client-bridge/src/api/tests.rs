@@ -56,7 +56,15 @@ fn money_dto_rejects_floats_and_roundtrips_canonical_i64() -> Result<(), String>
     assert_eq!(money.minor, -999_999_999_999_999);
     assert_eq!(MoneyDto::from(money), valid);
 
-    for bad in ["", "12.50", "1e5", "0125", "-0", "99999999999999999999"] {
+    for bad in [
+        "",
+        "+1",
+        "12.50",
+        "1e5",
+        "0125",
+        "-0",
+        "99999999999999999999",
+    ] {
         let err = Money::try_from(MoneyDto {
             minor: bad.to_owned(),
             currency: "RUB".to_owned(),

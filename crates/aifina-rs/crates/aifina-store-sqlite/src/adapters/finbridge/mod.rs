@@ -126,3 +126,6 @@ mod tests;
 
 #[cfg(test)]
 mod upgrade_tests;
+
+#[cfg(feature = "finbridge-test-fixtures")]
+pub mod fixtures;

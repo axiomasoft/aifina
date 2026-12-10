@@ -24,3 +24,6 @@ pub use ports::{AppliedReceipt, PostingReadPort};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "finbridge-test-fixtures")]
+pub mod fixtures;

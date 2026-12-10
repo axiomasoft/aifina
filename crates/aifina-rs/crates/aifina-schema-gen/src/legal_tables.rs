@@ -5,7 +5,7 @@ use crate::{
     },
     MutabilityPolicy::AppendOnlyWorm,
     RlsConfig, TableSpec,
-    ru_vat_tables::{ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{ix, opt, req, tbl, uq},
 };
 
 /// Parent-first evidence catalog.

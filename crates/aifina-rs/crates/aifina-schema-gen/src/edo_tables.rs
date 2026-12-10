@@ -5,7 +5,7 @@ use crate::{
         SignedJcsText as Jcs, UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{ix, opt, req, tbl, uq},
 };
 
 const CURSOR: &str = "doc_edo_sync_cursor";

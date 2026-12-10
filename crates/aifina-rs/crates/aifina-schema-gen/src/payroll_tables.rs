@@ -3,18 +3,12 @@
 
 use crate::{
     ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy as Policy, RlsConfig, TableSpec,
+    dual_db_ddl_generator::{ix, opt, req as col},
 };
 use T::{
     BoolFlag as Bool, BusinessDate as Date, CanonicalText as Text, DigestBlob as Blob,
     MoneyMinorI64 as Minor, PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
 };
-
-const fn col(n: &'static str, t: T) -> C {
-    C::not_null(n, t)
-}
-const fn opt(n: &'static str, t: T) -> C {
-    C::nullable(n, t)
-}
 
 mod attendance;
 #[cfg(test)]
@@ -108,6 +102,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: true,
                 where_clause: Some("inn_blind_idx IS NOT NULL"),
             },
+            ix("hr_person_created_idx", vec!["org_id", "created_at", "id"]),
         ],
     };
 
@@ -164,12 +159,19 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: mut_no_del,
         rls: dir_rls,
-        indexes: vec![IndexSpec {
-            name: "hr_employment_org_id_person_uq",
-            columns: vec!["org_id", "id", "person_id"],
-            unique: true,
-            where_clause: None,
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "hr_employment_org_id_person_uq",
+                columns: vec!["org_id", "id", "person_id"],
+                unique: true,
+                where_clause: None,
+            },
+            ix("hr_employment_hired_idx", vec!["org_id", "hired_on", "id"]),
+            ix(
+                "hr_employment_person_hired_idx",
+                vec!["org_id", "person_id", "hired_on", "id"],
+            ),
+        ],
     };
 
     let efs1 = TableSpec {
@@ -195,12 +197,19 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: mut_no_del,
         rls: RlsConfig::tenant(),
-        indexes: vec![IndexSpec {
-            name: "hr_efs1_signed_event_uq",
-            columns: vec!["org_id", "signed_event_id", "employment_id", "event_code"],
-            unique: true,
-            where_clause: None,
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "hr_efs1_signed_event_uq",
+                columns: vec!["org_id", "signed_event_id", "employment_id", "event_code"],
+                unique: true,
+                where_clause: None,
+            },
+            ix("hr_efs1_created_idx", vec!["org_id", "created_at", "id"]),
+            ix(
+                "hr_efs1_employment_created_idx",
+                vec!["org_id", "employment_id", "created_at", "id"],
+            ),
+        ],
     };
 
     let mut pay_rls = RlsConfig::tenant();
@@ -265,6 +274,11 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: false,
                 where_clause: None,
             },
+            ix("pay_calc_created_idx", vec!["org_id", "created_at", "id"]),
+            ix(
+                "pay_calc_month_created_idx",
+                vec!["org_id", "in_period_month", "created_at", "id"],
+            ),
         ],
     };
 

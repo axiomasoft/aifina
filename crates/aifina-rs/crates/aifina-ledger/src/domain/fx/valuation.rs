@@ -4,7 +4,7 @@
 use aifina_core::{BusinessDate, Money, ProblemDetails, RoundingMode};
 
 use crate::domain::coa::{BookScope, FxRevalMode, LegSide};
-use crate::domain::settlement::TelescopicVatAllocator;
+use crate::domain::settlement::{FxSettlementMode, OpenItemKind, TelescopicVatAllocator};
 
 use super::{
     ContractFxRule, ContractUeCalculator, ExchangeQuote, FxClauseMode, FxPolicySnapshot,
@@ -21,6 +21,20 @@ pub enum PositionNature {
 }
 
 impl PositionNature {
+    /// Classifies an open item for gain and loss postings.
+    pub(crate) const fn for_open_item(kind: OpenItemKind) -> Self {
+        match kind {
+            OpenItemKind::ArInvoice
+            | OpenItemKind::ApAdvance
+            | OpenItemKind::ApDebitMemo
+            | OpenItemKind::ApOverpayment => Self::Asset,
+            OpenItemKind::ApBill
+            | OpenItemKind::ArAdvance
+            | OpenItemKind::ArCreditMemo
+            | OpenItemKind::ArOverpayment => Self::Liability,
+        }
+    }
+
     /// Returns `(position_side, counterpart_is_gain)` for a signed base `delta`.
     #[must_use]
     pub const fn posting_sides(self, delta: i64) -> (LegSide, bool) {
@@ -91,6 +105,21 @@ impl RevalPlan {
 pub struct MultimodeFxValuation;
 
 impl MultimodeFxValuation {
+    /// Resolves the valuation mode of an open item under its contract and account policy.
+    pub(crate) fn open_item_mode(
+        account: FxRevalMode,
+        settlement: FxSettlementMode,
+        clause: FxClauseMode,
+    ) -> FxRevalMode {
+        if settlement == FxSettlementMode::UeContractRate {
+            FxRevalMode::ContractDriven
+        } else if account == FxRevalMode::ContractDriven && clause == FxClauseMode::None {
+            FxRevalMode::None
+        } else {
+            account
+        }
+    }
+
     /// Resolves effective quote applying any contractual FX clause.
     pub fn effective_quote(
         base_quote: &ExchangeQuote,

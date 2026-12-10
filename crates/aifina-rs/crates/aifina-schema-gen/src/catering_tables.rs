@@ -6,7 +6,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 const SHIFT: &str = "resto_shift_report";
 const KITCHEN: &str = "resto_kitchen_consumption_doc";

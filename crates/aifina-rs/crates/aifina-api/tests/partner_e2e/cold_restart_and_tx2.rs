@@ -37,7 +37,8 @@ async fn count_pod_effects(pod_su: &sqlx::PgPool, org_id: &str) -> Result<(i64, 
 }
 
 #[tokio::test]
-async fn p27_cold_restart_direct_command_bus_dual_control_bg_and_tx2_guard() -> Result<(), String> {
+async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_and_tx2()
+-> Result<(), String> {
     let cluster = PgPartnerCluster::start("cold_tx2").await?;
     let (rep_a, addr_a, cancel_a) = cluster.boot_production_replica().await?;
     let (rep_b, addr_b, cancel_b) = cluster.boot_production_replica().await?;

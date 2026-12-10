@@ -29,6 +29,7 @@ pub async fn deliver(
     endpoint: &OperatorEndpoint,
     egress: &dyn EgressPort,
 ) -> Result<(), ProblemDetails> {
+    endpoint.validate()?;
     let response = match store.claim(org, key).await? {
         Claim::Complete => return Ok(()),
         Claim::Lookup => egress

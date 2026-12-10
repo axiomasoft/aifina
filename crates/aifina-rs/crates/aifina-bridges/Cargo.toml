@@ -8,8 +8,11 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+finbridge-test-fixtures = []
+
 [dependencies]
-uuid = { version = "=1.29.3", features = ["serde"] }
+uuid.workspace = true
 aifina-core.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 aifina-ports.workspace = true

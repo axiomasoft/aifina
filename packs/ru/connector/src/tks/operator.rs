@@ -72,22 +72,14 @@ impl<S> TksOperator<'_, S> {
         body: Value,
     ) -> Result<T, ProblemDetails> {
         self.org(org)?;
-        let (code, endpoint) = self
-            .operators
-            .astral
-            .as_ref()
-            .map_or(("KONTUR_EXTERN", &self.operators.kontur), |e| {
-                ("ASTRAL_PLATFORM", e)
-            });
-        let resp = delivery::send(
-            self.egress,
+        let (code, endpoint) = self.operators.selected();
+        let request = endpoint.request(
             org,
             &jcs_sha256_hex(&body).map_err(invalid)?,
             code,
-            endpoint,
             canonicalize_jcs_bytes(&body).map_err(invalid)?,
-        )
-        .await?;
+        )?;
+        let resp = self.egress.send_signed_or_pinned_request(&request).await?;
         if !(200..300).contains(&resp.status_code) {
             return Err(invalid("operator query failed"));
         }

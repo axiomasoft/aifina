@@ -161,7 +161,7 @@ fn test_cross_platform_sandbox_profiles_hardened() -> Result<(), String> {
 }
 
 #[test]
-fn test_r3_m4_desktop_schema_dir_argv_cli_and_live_worker_lookup() -> Result<(), String> {
+fn desktop_worker_uses_the_configured_schema_directory() -> Result<(), String> {
     // 1. macOS Seatbelt argv passes BOTH `-D SCHEMA_DIR=...` AND worker `--schema-dir ...`.
     let custom_dir = std::path::Path::new("/opt/aifina/custom-schemas");
     let sb_argv = build_seatbelt_argv(
@@ -277,8 +277,7 @@ fn test_r3_m4_desktop_schema_dir_argv_cli_and_live_worker_lookup() -> Result<(),
 
 #[cfg(target_os = "linux")]
 #[test]
-fn test_r3_b4_spoofed_ordinary_fs_cgroup_dir_rejected_without_creating_files() -> Result<(), String>
-{
+fn ordinary_filesystem_cgroup_directory_is_rejected_without_creating_files() -> Result<(), String> {
     let spoof_dir =
         std::env::temp_dir().join(format!("aifina-r3-b4-spoof-cg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&spoof_dir);

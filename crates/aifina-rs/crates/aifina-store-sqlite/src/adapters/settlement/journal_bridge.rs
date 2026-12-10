@@ -4,6 +4,7 @@ use aifina_core::{
     AccountId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
+use aifina_ledger::application::intern_dimension_set::verify_posting_dimensions;
 use aifina_ledger::domain::coa::{AccountVersion, BookScope, CoaProfileRecord, NewAccountIdentity};
 use aifina_ledger::domain::dimensions::{
     CanonicalDimensionSet, ExtraDimTypeCode, HotSlotCode, InternedDimensionSet,
@@ -222,22 +223,13 @@ impl JournalRepository for SqliteSettlementRepository<'_> {
     async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), ProblemDetails> {
         let org = self.ctx.org_id.as_str();
         let id = group.id.as_str();
-        let mut coa = SqliteCoaRepository::new(self.conn);
-        for entry in &group.posting.entries {
-            for line in &entry.lines {
-                if let Some(set_id) = &line.dimension_set_id {
-                    if !coa
-                        .get_dimension_set(self.ctx, set_id)
-                        .await?
-                        .is_some_and(|s| s.entries == line.leg.extra_dims)
-                    {
-                        return Err(db_err("dimension set does not match line"));
-                    }
-                } else if !line.leg.extra_dims.is_empty() {
-                    return Err(db_err("missing dimension set"));
-                }
-            }
-        }
+        verify_posting_dimensions(
+            &mut SqliteCoaRepository::new(self.conn),
+            self.ctx,
+            &group.posting,
+            db_err,
+        )
+        .await?;
         let seq: i64 = self
             .conn
             .query_row(

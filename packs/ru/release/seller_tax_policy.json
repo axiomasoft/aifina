@@ -1,0 +1,72 @@
+{
+  "seller_tax_roles": {
+    "default": {
+      "sales_revenue": "sales_revenue",
+      "sales_vat": "sales_vat",
+      "vat_payable": "vat_payable",
+      "vat_input_services": "vat_input_overhead",
+      "buyer_receivable": "buyer_receivable",
+      "selling_expense": "selling_expense",
+      "supplier_payable": "supplier_payable",
+      "other_income": "other_income",
+      "other_expense": "other_expense",
+      "cogs": "cogs",
+      "settlement_clearing": "76.09",
+      "goods_in_transit": "45.01",
+      "loss_shortage": "94",
+      "loss_claim": "76.02"
+    }
+  },
+  "seller_tax_entries": {
+    "default": {
+      "sale_vat": "TAX_OUTPUT",
+      "reward_comp_vat": "TAX_OUTPUT",
+      "reward_upd_expense": "UPD_EXPENSE",
+      "points_service_upd": "UPD_EXPENSE",
+      "points_premium_income": "POINTS_PREMIUM_INCOME",
+      "points_premium_vat": "TAX_OUTPUT",
+      "penalty_expense": "NON_DEDUCTIBLE_PENALTY",
+      "loss_compensation": "LOSS_COMPENSATION",
+      "return_vat": "TAX_INPUT",
+      "kvo_retail": "26",
+      "kvo_upd": "01",
+      "kvo_return_retail": "17",
+      "kvo_return_upd": "18"
+    }
+  },
+  "seller_tax_rates": {
+    "default": {
+      "22/122": "ru.vat.22_122.advance",
+      "22": "ru.vat.22_122.advance",
+      "10/110": "ru.vat.10_110.advance",
+      "10": "ru.vat.10_110.advance",
+      "7/107": "ru.vat.7_107.advance",
+      "7": "ru.vat.7_107.advance",
+      "5/105": "ru.vat.5_105.advance",
+      "5": "ru.vat.5_105.advance",
+      "20/120": "ru.vat.20_120.advance.pre2026",
+      "20": "ru.vat.20_120.advance.pre2026",
+      "0": "ru.vat.0.export",
+      "WITHOUT_VAT": "ru.vat.0.export"
+    }
+  },
+  "seller_tax_wb": {
+    "policy": {
+      "netting_periods": "REPORT_WEEKLY MONTHLY_UPD_TRUEUP",
+      "default_netting_period": "MONTHLY_UPD_TRUEUP",
+      "rounding_mode": "HALF_UP",
+      "comp_basis": "ONE_SIDED_CERTIFICATE_26",
+      "upd_basis": "CLOSING_UPD"
+    }
+  },
+  "seller_tax_ozon": {
+    "policy": {
+      "points_offset_until": "2026-11-30",
+      "direct_discount_from": "2026-12-01",
+      "premium_policies": "EXEMPT PRICE_LINKED_ART162",
+      "default_premium_policy": "EXEMPT",
+      "rounding_mode": "HALF_UP",
+      "act_basis": "POINTS_PREMIUM_ACT"
+    }
+  }
+}

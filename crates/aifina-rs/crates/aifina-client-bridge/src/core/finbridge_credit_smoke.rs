@@ -325,7 +325,7 @@ async fn exercise(
             if index == 1 { (2, 1 - vat) } else { (0, 0) }
         );
         let register: (String, String, i64, i64, i64, i64, String, String) = tx.conn()?.query_row(
-            include_str!("finbridge_credit_register.sql"),
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_REGISTER,
             [reference.as_str(), if archival { "20" } else { "22" }],
             |r| r.try_into(),
         )?;
@@ -399,7 +399,7 @@ async fn exercise(
         }
         let mut actual = tx
             .conn()?
-            .prepare(include_str!("finbridge_exposure_pairs.sql"))?
+            .prepare(aifina_store_sqlite::adapters::finbridge::fixtures::sql::EXPOSURE_PAIRS)?
             .query_map([&reference], |r| r.try_into())?
             .collect::<Result<Vec<(String, String, String, i64)>, _>>()?;
         actual.sort();
@@ -444,7 +444,7 @@ async fn exercise(
         }
         let tx = engine.host.begin_immediate_write().await?;
         let totals: (i64, i64, i64, i64, i64, i64, i64) = tx.conn()?.query_row(
-            include_str!("finbridge_credit_totals.sql"),
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::CREDIT_TOTALS,
             [&invoice],
             |r| r.try_into(),
         )?;

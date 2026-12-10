@@ -1,88 +1,22 @@
 //! Outbound ports for settlement allocation and advance VAT coordination.
-//!
-//! Pure trait definitions (`#![forbid(unsafe_code)]`, 0 SQL, 0 driver/runtime types).
+
+mod advance_vat;
+
+pub use crate::domain::settlement::BatchVatClearingRecipient;
+pub use advance_vat::AdvanceVatCoordinatorPort;
 
 use aifina_core::{
-    BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PartyId, PrefixedUlid,
-    ProblemDetails, RoundingMode,
+    BusinessDate, CurrencyCode, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails,
 };
 
 use crate::domain::coa::BookScope;
 use crate::domain::settlement::{
-    AdvanceVatBasis, AdvanceVatPostingPlan, OpenItem, PeriodLockState, SettlementAccountMap,
-    SettlementBatch, SettlementBatchWithLegs, SettlementLeg, SettlementSide, TaxPeriodLockState,
-    VatSheetKind,
+    OpenItem, PeriodLockState, SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs,
+    SettlementLeg, TaxPeriodLockState, VatSheetKind,
 };
 use crate::ports::coa::CoaRepository;
 use crate::ports::dimensions::DimensionSetRepository;
 use crate::ports::journal::JournalRepository;
-
-/// One recipient obligation participating in a multi-recipient advance clearing batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BatchVatClearingRecipient<'a> {
-    /// Deterministic recipient open-item ID (used for keyed Hamilton byte-order tie-break).
-    pub recipient_id: &'a str,
-    /// Principal settled for this recipient.
-    pub settle_amount: Money,
-    /// Effective posting date for this recipient's VAT entry.
-    pub occurred_on: BusinessDate,
-    /// VAT tax period (`YYYY-Qn`).
-    pub vat_period: String,
-    /// VAT register sheet kind.
-    pub vat_sheet_kind: VatSheetKind,
-}
-
-/// Pure coordinator port decoupling core settlement clearing from jurisdiction tax packs.
-///
-/// Implemented in P3.4 by [`crate::domain::settlement::PinnedAdvanceVatCoordinator`] over stored
-/// advance bases, and implemented in P4.2 by `aifina-tax` + country `.atcp` packs.
-pub trait AdvanceVatCoordinatorPort {
-    /// Computes opening advance VAT and GL delta plan when an economic advance is created.
-    fn on_advance_opened(
-        &self,
-        side: SettlementSide,
-        advance_amount: Money,
-        occurred_on: BusinessDate,
-        basis: Option<&AdvanceVatBasis>,
-        accounts: &SettlementAccountMap,
-    ) -> Result<AdvanceVatPostingPlan, ProblemDetails>;
-
-    /// Computes telescopic VAT deduction (AR) or restoration (AP) when an advance is cleared.
-    #[allow(clippy::too_many_arguments)]
-    fn on_advance_cleared(
-        &self,
-        advance: &OpenItem,
-        settle_amount: Money,
-        occurred_on: BusinessDate,
-        vat_period: String,
-        vat_sheet_kind: VatSheetKind,
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
-    ) -> Result<AdvanceVatPostingPlan, ProblemDetails>;
-
-    /// Computes multi-recipient VAT deductions/restorations from a single advance using keyed
-    /// Hamilton largest-remainder allocation `(remainder DESC, weight DESC, recipient_id ASC)`.
-    fn on_advance_cleared_batch(
-        &self,
-        advance: &OpenItem,
-        recipients: &[BatchVatClearingRecipient<'_>],
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
-    ) -> Result<Vec<AdvanceVatPostingPlan>, ProblemDetails>;
-
-    /// Computes red storno of an earlier advance VAT posting during open-period `retro_reclass`.
-    #[allow(clippy::too_many_arguments)]
-    fn on_advance_reclassified_storno(
-        &self,
-        advance: &OpenItem,
-        reclass_amount: Money,
-        occurred_on: BusinessDate,
-        vat_period: String,
-        vat_sheet_kind: VatSheetKind,
-        rounding: RoundingMode,
-        accounts: &SettlementAccountMap,
-    ) -> Result<AdvanceVatPostingPlan, ProblemDetails>;
-}
 
 /// Filter for reading open items or active batches within one contract scope.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,6 +11,9 @@ pub use change_capture::recompute_dirty_buckets;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use aifina_store_sqlite::migration_cdc::{
+    read_sqlite_table_bucket_rows, read_sqlite_table_canonical_rows,
+};
 use serde_json::Value;
 use sqlx::PgPool;
 use zeroize::Zeroizing;
@@ -27,7 +30,7 @@ use crate::migration::snapshot_and_cdc_sqlite::{
     import_snapshot_sqlite, load_digest_state_sqlite, open_sqlite_migrator_ro, poll_cdc_sqlite,
     seed_digest_state_sqlite,
 };
-use crate::migration::table_io::{MIGRATION_TABLE_DAG, read_pg_table_canonical_rows, table_meta};
+use crate::migration::table_io::{MIGRATION_TABLE_DAG, read_pg_table_rows, table_meta};
 use crate::pool_factory::PgStoreError;
 use crate::tenant_tx::{TenantTx, TenantTxPrologue};
 
@@ -154,7 +157,21 @@ pub async fn build_verifiers_from_endpoint(
     org_id: &str,
     epoch: i64,
 ) -> Result<BTreeMap<String, TableMerkleVerifier>, PgStoreError> {
-    let tables: BTreeMap<String, Vec<Value>> = match ep {
+    let tables = MIGRATION_TABLE_DAG
+        .iter()
+        .map(|&table| (table.to_owned(), None))
+        .collect();
+    read_table_verifiers(ep, tenant_id, org_id, epoch, tables).await
+}
+
+async fn read_table_verifiers(
+    ep: &MigrationEndpoint,
+    tenant_id: &str,
+    org_id: &str,
+    epoch: i64,
+    tables: Vec<(String, Option<Vec<String>>)>,
+) -> Result<BTreeMap<String, TableMerkleVerifier>, PgStoreError> {
+    match ep {
         MigrationEndpoint::Pg { migrator_pool } => {
             let mut ttx = TenantTx::begin(
                 migrator_pool,
@@ -162,42 +179,50 @@ pub async fn build_verifiers_from_endpoint(
             )
             .await?;
             let mut out = BTreeMap::new();
-            for &tbl in MIGRATION_TABLE_DAG {
-                let rows = read_pg_table_canonical_rows(ttx.conn(), org_id, tbl, None).await?;
-                out.insert(tbl.to_owned(), rows);
+            for (table, buckets) in tables {
+                let rows =
+                    read_pg_table_rows(ttx.conn(), org_id, &table, buckets.as_deref()).await?;
+                let verifier =
+                    precompute_table_buckets(&table, &rows).map_err(PgStoreError::Backend)?;
+                out.insert(table, verifier);
             }
             ttx.commit().await?;
-            out
+            Ok(out)
         }
         MigrationEndpoint::Sqlite { db_path, dek } => {
             let path = db_path.clone();
             let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
             let org = org_id.to_owned();
             tokio::task::spawn_blocking(move || {
-                let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                let mut conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
                 let mut out = BTreeMap::new();
-                for &tbl in MIGRATION_TABLE_DAG {
-                    let rows =
-                        aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows(
-                            &conn, &org, tbl,
-                        )
-                        .map_err(PgStoreError::Backend)?;
-                    out.insert(tbl.to_owned(), rows);
+                for (table, buckets) in tables {
+                    let rows = match buckets {
+                        Some(keys) => read_sqlite_table_bucket_rows(
+                            &tx,
+                            &org,
+                            &table,
+                            &table_meta(&table)?.bucket_col,
+                            &keys,
+                        ),
+                        None => read_sqlite_table_canonical_rows(&tx, &org, &table),
+                    }
+                    .map_err(PgStoreError::Backend)?;
+                    let verifier =
+                        precompute_table_buckets(&table, &rows).map_err(PgStoreError::Backend)?;
+                    out.insert(table, verifier);
                 }
+                tx.commit()
+                    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
                 Ok::<_, PgStoreError>(out)
             })
             .await
-            .map_err(|e| PgStoreError::Backend(format!("sqlite full verify join error: {e}")))??
+            .map_err(|e| PgStoreError::Backend(format!("sqlite verifier read join error: {e}")))?
         }
-    };
-
-    let mut verifiers = BTreeMap::new();
-    for &tbl in MIGRATION_TABLE_DAG {
-        let rows = tables.get(tbl).map(Vec::as_slice).unwrap_or(&[]);
-        let v = precompute_table_buckets(tbl, rows).map_err(PgStoreError::Backend)?;
-        verifiers.insert(tbl.to_owned(), v);
     }
-    Ok(verifiers)
 }
 
 /// Exports a single consistent snapshot along with every `cdc_seq` already visible inside
@@ -213,7 +238,7 @@ pub async fn export_consistent_snapshot_with_boundary(
             export_snapshot_pg(migrator_pool, tenant_id, org_id, source_epoch).await?
         }
         MigrationEndpoint::Sqlite { db_path, dek } => {
-            let (cov, raw_tables, seq) =
+            let ((cov, raw_tables), seq) =
                 export_snapshot_sqlite(db_path, dek.as_ref(), org_id).await?;
             let mut map = BTreeMap::new();
             for (tbl, rows) in raw_tables {

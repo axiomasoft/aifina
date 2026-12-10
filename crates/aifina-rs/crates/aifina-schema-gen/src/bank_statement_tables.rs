@@ -5,7 +5,7 @@ use crate::{
         PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq, uqw},
+    dual_db_ddl_generator::{opt, req, tbl, uq, uqw},
 };
 
 const IMPORT: &str = "bnk_statement_import";

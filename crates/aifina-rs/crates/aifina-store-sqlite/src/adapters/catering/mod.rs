@@ -151,7 +151,7 @@ pub async fn decision(
         next_cursor: None,
     })
 }
-#[cfg(test)]
-mod fixtures;
+#[cfg(any(test, feature = "sibling-test-fixtures"))]
+pub mod fixtures;
 #[cfg(test)]
 mod smoke;

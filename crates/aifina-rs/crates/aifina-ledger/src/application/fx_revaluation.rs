@@ -1,36 +1,19 @@
-//! Multi-mode FX revaluation Stage 2, settlement FX hook, and WORM fact reversal service.
+//! Execute spot and month-end revaluations inside the admitted transaction.
 
-use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails};
+mod policy;
+mod targets;
+
+use aifina_core::ProblemDetails;
 
 use crate::application::fx_conversion::SpotRevalInput;
 use crate::application::fx_posting::{EntryCtx, FactCtx, push_unique};
-use crate::application::settlement_gl::resolve_code;
-use crate::domain::coa::{AccountVersion, BookScope, FxRevalMode};
+use crate::domain::coa::{BookScope, FxRevalMode};
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::{
-    ContractFxRule, ContractUeCalculator, ExchangeQuote, FxClauseMode, FxRevalTrigger,
-    MultimodeFxValuation, PositionNature, fx_error, gen_fx_id,
+    FxClauseMode, FxRevalTrigger, MultimodeFxValuation, PositionNature, fx_error,
 };
-use crate::domain::settlement::{
-    ContractAdvisoryLock, ContractLockKey, FxSettlementMode, OpenItem, OpenItemKind,
-    PeriodLockState,
-};
-use crate::ports::fx::{
-    ConfigureFxPolicyCommand, FxRevaluationReceipt, FxValuationRepository, PinnedFxConfig,
-    RunFxRevaluationCommand, UpsertContractFxRuleCommand,
-};
-
-/// Indices of `(account code, currency)` lock keys in canonical byte order, duplicates dropped.
-/// Every transaction that takes several spot-account locks must use this order.
-fn spot_lock_order(keys: &[(&str, &str)]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    order.sort_by(|&a, &b| {
-        (keys[a].0.as_bytes(), keys[a].1.as_bytes())
-            .cmp(&(keys[b].0.as_bytes(), keys[b].1.as_bytes()))
-    });
-    order.dedup_by(|a, b| keys[*a] == keys[*b]);
-    order
-}
+use crate::domain::settlement::PeriodLockState;
+use crate::ports::fx::{FxRevaluationReceipt, FxValuationRepository, RunFxRevaluationCommand};
 
 /// Application service orchestrating Stage 2 revaluation, settlement FX hooks, and conversions.
 pub struct FxRevaluationService<'a, R> {
@@ -41,64 +24,6 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
     /// Binds a transaction-scoped FX repository.
     pub fn new(repo: &'a mut R) -> Self {
         Self { repo }
-    }
-
-    /// Validates and persists the org's pinned FX policy and FX/UE CoA bindings.
-    pub async fn configure_policy(
-        &mut self,
-        cmd: ConfigureFxPolicyCommand,
-        now_ms: i64,
-    ) -> Result<PrefixedUlid, ProblemDetails> {
-        cmd.config.policy.validate()?;
-        let (p, a) = (&cmd.config.policy, &cmd.config.accounts);
-        let rsbu = [
-            &p.fx_gain_account_code,
-            &p.fx_loss_account_code,
-            &p.oci_equity_account_code,
-            &p.fx_transit_account_code,
-            &a.fx_cash_code,
-            &a.fx_ar_code,
-            &a.fx_ar_advance_code,
-            &a.fx_ap_code,
-            &a.fx_ap_advance_code,
-            &a.ue_ar_code,
-            &a.ue_ar_advance_code,
-            &a.ue_ap_code,
-            &a.ue_ap_advance_code,
-        ];
-        let mgmt = [
-            &p.mgmt_fx_gain_account_code,
-            &p.mgmt_fx_loss_account_code,
-            &p.mgmt_fx_transit_account_code,
-        ];
-        for (book, code) in rsbu
-            .into_iter()
-            .map(|c| (BookScope::Rsbu, c))
-            .chain(mgmt.into_iter().map(|c| (BookScope::Mgmt, c)))
-        {
-            if !resolve_code(self.repo, book, code, cmd.effective_on, now_ms)
-                .await?
-                .is_postable
-            {
-                return Err(fx_error(
-                    "aifina.ledger.invalid_fx_policy",
-                    format!("non-postable `{code}`"),
-                    422,
-                ));
-            }
-        }
-        self.repo.save_fx_config(&cmd.config, now_ms).await?;
-        gen_fx_id("fxp")
-    }
-
-    /// Validates and persists a versioned contractual FX rule (`fin_contract_fx_rule`).
-    pub async fn upsert_contract_rule(
-        &mut self,
-        cmd: UpsertContractFxRuleCommand,
-        now_ms: i64,
-    ) -> Result<PrefixedUlid, ProblemDetails> {
-        cmd.rule.validate()?;
-        self.repo.save_contract_fx_rule(&cmd.rule, now_ms).await
     }
 
     /// Executes Stage 2 month-end or spot FX revaluation inside the caller's admitted TX.
@@ -130,96 +55,8 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
             .or_else(|| cmd.source_id.clone())
             .unwrap_or_else(|| format!("fx:{}:{}", cmd.book_code.as_str(), cmd.eval_date));
 
-        let mut spot_avs = Vec::with_capacity(cmd.spot_targets.len());
-        for t in &cmd.spot_targets {
-            let av = resolve_code(
-                self.repo,
-                cmd.book_code,
-                &t.account_code,
-                cmd.eval_date,
-                now_ms,
-            )
-            .await?;
-            if av.fx_reval_mode == FxRevalMode::NonMonetaryHistorical {
-                return Err(fx_error(
-                    "aifina.ledger.non_monetary_reval_forbidden",
-                    "ERR_NON_MONETARY_REVAL_FORBIDDEN",
-                    422,
-                ));
-            }
-            spot_avs.push(av);
-        }
-        // Lock all spot accounts in one canonical order before touching any balance. Two runs
-        // naming the same accounts in different orders would otherwise take the locks crosswise
-        // and deadlock.
-        let lock_keys: Vec<(&str, &str)> = cmd
-            .spot_targets
-            .iter()
-            .zip(&spot_avs)
-            .map(|(t, av)| (av.code.as_str(), t.currency.as_str()))
-            .collect();
-        for idx in spot_lock_order(&lock_keys) {
-            let (t, av) = (&cmd.spot_targets[idx], &spot_avs[idx]);
-            self.repo
-                .lock_spot_account(cmd.book_code, &av.code, t.currency)
-                .await?;
-        }
-        for (t, av) in cmd.spot_targets.iter().zip(&spot_avs) {
-            self.repo
-                .load_spot_account_balance(cmd.book_code, &av.code, t.currency, cmd.eval_date)
-                .await?
-                .validate_functional_currency(cmd.functional_currency, &av.code)?;
-        }
-
-        let mut locked_items = Vec::new();
-        if cmd.include_open_items {
-            let pre = self
-                .repo
-                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
-                .await?;
-            let keys: Vec<_> = pre
-                .iter()
-                .map(|b| ContractLockKey {
-                    org_id: b.item.org_id.clone(),
-                    party_id: b.item.party_id.clone(),
-                    contract_id: b.item.contract_id.clone(),
-                })
-                .collect();
-            if !keys.is_empty() {
-                self.repo
-                    .lock_contracts(&ContractAdvisoryLock::ordered_keys(&keys))
-                    .await?;
-            }
-            locked_items = self
-                .repo
-                .load_open_items_for_reval(cmd.book_code, cmd.eval_date)
-                .await?;
-            for b in &locked_items {
-                if b.item.item_kind.is_advance()
-                    || matches!(
-                        b.account_version.fx_reval_mode,
-                        FxRevalMode::None | FxRevalMode::NonMonetaryHistorical
-                    )
-                {
-                    continue;
-                }
-                if b.item.open_bu_base.currency != cmd.functional_currency
-                    || b.item.open_nu_base.currency != cmd.functional_currency
-                {
-                    return Err(fx_error(
-                        "aifina.ledger.functional_currency_mismatch",
-                        format!(
-                            "open item `{}` carried in `{}`/`{}`, cannot revalue into `{}`",
-                            b.item.id,
-                            b.item.open_bu_base.currency,
-                            b.item.open_nu_base.currency,
-                            cmd.functional_currency
-                        ),
-                        422,
-                    ));
-                }
-            }
-        }
+        let spot_avs = self.lock_spot_targets(&cmd, now_ms).await?;
+        let locked_items = self.lock_open_items(&cmd).await?;
 
         let mut reversed_count = 0usize;
         if cmd.trigger == FxRevalTrigger::MonthEndStage2 {
@@ -313,7 +150,11 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                     .repo
                     .load_contract_fx_rule(&b.item.contract_id, cmd.eval_date, now_ms)
                     .await?;
-                let mode = effective_mode(&b.account_version, &b.item, &rule);
+                let mode = MultimodeFxValuation::open_item_mode(
+                    b.account_version.fx_reval_mode,
+                    b.item.fx_settlement_mode,
+                    rule.clause_mode,
+                );
                 if mode == FxRevalMode::ContractDriven
                     && rule.clause_mode == FxClauseMode::FixedRate
                 {
@@ -355,7 +196,7 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
                         &EntryCtx {
                             book: cmd.book_code,
                             pos_av: &b.account_version,
-                            nature: item_nature(b.item.item_kind),
+                            nature: PositionNature::for_open_item(b.item.item_kind),
                             f_ccy: b.item.currency,
                             func_ccy: cmd.functional_currency,
                             eval_date: cmd.eval_date,
@@ -391,109 +232,5 @@ impl<'a, R: FxValuationRepository> FxRevaluationService<'a, R> {
             revaluation_ids: reval_ids,
             entry_ids,
         })
-    }
-
-    pub(crate) async fn require_fx_config(&mut self) -> Result<PinnedFxConfig, ProblemDetails> {
-        self.repo.load_fx_config().await?.ok_or_else(|| {
-            fx_error(
-                "aifina.ledger.missing_fx_policy",
-                "ERR_MISSING_FX_POLICY",
-                422,
-            )
-        })
-    }
-
-    /// Loads the unadjusted base quote (shifted date or fixed rate) before clause modifiers.
-    pub(crate) async fn load_base_quote_for_rule(
-        &mut self,
-        from: CurrencyCode,
-        to: CurrencyCode,
-        eval_date: BusinessDate,
-        rule: &ContractFxRule,
-    ) -> Result<ExchangeQuote, ProblemDetails> {
-        if rule.clause_mode == FxClauseMode::FixedRate {
-            rule.validate()?;
-            return Ok(ExchangeQuote {
-                rate_ref: format!("fixed:{}", rule.contract_id),
-                currency_from: from,
-                currency_to: to,
-                rate_date: eval_date,
-                rate_nano: rule.fixed_rate_nano.unwrap_or(0),
-                unit_scale: 1,
-                e_fx: self.repo.load_currency_exponent(from).await?,
-                e_func: self.repo.load_currency_exponent(to).await?,
-                source: "CONTRACT_FIXED".into(),
-            });
-        }
-        let lookup = ContractUeCalculator::quote_lookup_date(eval_date, rule.rate_date_shift_days)?;
-        self.repo.load_exchange_quote(from, to, lookup).await
-    }
-
-    /// Resolves effective quote applying any contractual FX clause exactly once.
-    pub(crate) async fn resolve_quote_for_rule(
-        &mut self,
-        from: CurrencyCode,
-        to: CurrencyCode,
-        eval_date: BusinessDate,
-        rule: &ContractFxRule,
-    ) -> Result<ExchangeQuote, ProblemDetails> {
-        let base = self
-            .load_base_quote_for_rule(from, to, eval_date, rule)
-            .await?;
-        MultimodeFxValuation::effective_quote(&base, Some(rule))
-    }
-}
-
-pub(crate) fn item_nature(k: OpenItemKind) -> PositionNature {
-    match k {
-        OpenItemKind::ArInvoice
-        | OpenItemKind::ApAdvance
-        | OpenItemKind::ApDebitMemo
-        | OpenItemKind::ApOverpayment => PositionNature::Asset,
-        OpenItemKind::ApBill
-        | OpenItemKind::ArAdvance
-        | OpenItemKind::ArCreditMemo
-        | OpenItemKind::ArOverpayment => PositionNature::Liability,
-    }
-}
-
-pub(crate) fn effective_mode(
-    av: &AccountVersion,
-    item: &OpenItem,
-    rule: &ContractFxRule,
-) -> FxRevalMode {
-    if item.fx_settlement_mode == FxSettlementMode::UeContractRate {
-        FxRevalMode::ContractDriven
-    } else if av.fx_reval_mode == FxRevalMode::ContractDriven
-        && rule.clause_mode == FxClauseMode::None
-    {
-        FxRevalMode::None
-    } else {
-        av.fx_reval_mode
-    }
-}
-
-#[cfg(test)]
-mod lock_order_tests {
-    use super::spot_lock_order;
-
-    #[test]
-    fn spot_locks_are_taken_in_one_order_whatever_the_request_order() {
-        let a = [("60.01", "USD"), ("52", "EUR"), ("60.01", "EUR")];
-        let b = [("60.01", "EUR"), ("60.01", "USD"), ("52", "EUR")];
-        let sorted = |keys: &[(&str, &str)]| -> Vec<(String, String)> {
-            spot_lock_order(keys)
-                .into_iter()
-                .map(|i| (keys[i].0.to_owned(), keys[i].1.to_owned()))
-                .collect()
-        };
-        assert_eq!(sorted(&a), sorted(&b));
-        assert_eq!(sorted(&a)[0].0, "52");
-    }
-
-    #[test]
-    fn a_repeated_account_is_locked_once() {
-        let keys = [("52", "USD"), ("52", "USD"), ("51", "USD")];
-        assert_eq!(spot_lock_order(&keys).len(), 2);
     }
 }

@@ -16,6 +16,8 @@
 mod authority_files;
 mod bfo;
 mod command;
+mod command_envelope;
+mod documents;
 mod finbridge_archive;
 mod initialize;
 mod intake;
@@ -24,11 +26,11 @@ mod lifecycle;
 #[path = "mcp_loopback.rs"]
 mod mcp_loopback;
 mod open;
-mod operations;
 mod persona;
 mod receipts;
 mod tks_approval;
 mod ukep;
+mod views;
 #[cfg(test)]
 #[macro_use]
 #[path = "../tests/support/journal_host.rs"]
@@ -61,7 +63,9 @@ mod tks_smoke;
 mod treasury_smoke;
 
 use crate::api::ProblemDetailsDto;
-use aifina_core::{OrgId, ProblemDetails};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
+};
 use aifina_ports::CommandBus;
 use aifina_store_sqlite::local_authority_anchor::LocalAuthorityAnchor;
 use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
@@ -208,6 +212,60 @@ pub(crate) struct LocalCoreEngine {
 }
 
 impl LocalCoreEngine {
+    fn local_tenant_context(
+        &self,
+        correlation_id: CommandReceiptId,
+    ) -> Result<TenantCtx, ProblemDetailsDto> {
+        let org_suffix = &self.org_id.as_str()[4..];
+        let tenant_id =
+            TenantId::parse(&format!("{}_{org_suffix}", TenantId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_tenant_id",
+                    "aifina.core.invalid_tenant_id",
+                    "Tenant Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let actor_id =
+            ActorId::parse(&format!("{}_{org_suffix}", ActorId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_actor_id",
+                    "aifina.core.invalid_actor_id",
+                    "Actor Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let session_id =
+            SessionId::parse(&format!("{}_{org_suffix}", SessionId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_session_id",
+                    "aifina.core.invalid_session_id",
+                    "Session Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+
+        Ok(TenantCtx {
+            tenant_id,
+            org_id: self.org_id.clone(),
+            actor_id,
+            actor_kind: ActorKind::Human,
+            session_id,
+            active_role_id: "standalone_owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) async fn test_set_clock_anchor_hwm(&self, hwm_secs: i64) -> Result<(), String> {
         let tx = self

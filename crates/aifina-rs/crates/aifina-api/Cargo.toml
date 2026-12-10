@@ -62,10 +62,11 @@ zip.workspace = true
 aifina-xml-xsd.workspace = true
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-aifina-testkit = { workspace = true, features = ["pg"] }
+aifina-testkit.workspace = true
+aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
-aifina-store-sqlite = { workspace = true }
+aifina-store-sqlite = { workspace = true, features = ["sibling-test-fixtures"] }
 rusqlite = { workspace = true }
 sqlx = { workspace = true }
 tokio-tungstenite = { workspace = true }

@@ -180,16 +180,3 @@ pub(super) async fn seed_receipt(
                 fact.details().spec_revision,envelope,group,canonicalize_jcs_string(&rule)?,r#"["original"]"#])?;
     Ok(fact)
 }
-
-// Admission and CDC triggers are emitted in table order by the production build.
-pub(super) fn predecessor_cdc(db: &Connection) -> rusqlite::Result<String> {
-    let cdc =
-        crate::adapters::schema_upgrade::predecessor_recon_cdc(db, crate::PRE_ATTENDANCE_CDC_SQL)?;
-    let start = cdc
-        .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_fact_posting_group_write_admission_ins")
-        .unwrap();
-    let end = cdc
-        .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_balance_write_admission_ins")
-        .unwrap();
-    Ok(format!("{}{}", &cdc[..start], &cdc[end..]))
-}

@@ -1,5 +1,8 @@
 //! Single-source tax catalog, calculation and filing tables.
-use crate::{ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy, RlsConfig, TableSpec};
+use crate::{
+    ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy, RlsConfig, TableSpec,
+    dual_db_ddl_generator::{index, opt, req},
+};
 use T::{
     BoolFlag as Flag, BusinessDate as Date, CanonicalText as Text, DigestBlob as Blob,
     MoneyMinorI64 as Minor, PrefixedUlid as Id, SearchableJson as Json, SignedJcsText as Jcs,
@@ -20,25 +23,6 @@ pub fn catalog_upgrade_sql(
 /// Named projections of sealed financial differences, period entries and prior filing evidence.
 pub const PERIOD_INPUTS: &str = include_str!("../sql/tax_period_inputs.sql");
 
-const fn req(name: &'static str, ty: T) -> C {
-    C::not_null(name, ty)
-}
-const fn opt(name: &'static str, ty: T) -> C {
-    C::nullable(name, ty)
-}
-fn index(
-    name: &'static str,
-    columns: Vec<&'static str>,
-    unique: bool,
-    where_clause: Option<&'static str>,
-) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique,
-        where_clause,
-    }
-}
 #[path = "tax_catalog.rs"]
 mod tax_catalog;
 #[path = "tax_events.rs"]

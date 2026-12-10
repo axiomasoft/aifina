@@ -5,7 +5,7 @@ use crate::{
         UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const SNAP: &str = "trs_cash_forecast_snap";

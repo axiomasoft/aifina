@@ -4,6 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "test-support"))]
+extern crate self as aifina_store_pg;
+#[cfg(any(test, feature = "test-support"))]
+pub mod metadata_database;
+
 pub mod authority;
 pub mod authz_pg;
 pub mod control_plane;

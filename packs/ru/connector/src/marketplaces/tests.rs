@@ -139,3 +139,100 @@ async fn custody_and_line_identity() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn points_at_redemption_date() -> Result<()> {
+    use ed25519_dalek::{Signer, SigningKey};
+    let mut candidate = crate::release_candidate::prepare_release("2026.10.0", vec![])?;
+    let oz = &candidate.parse()?.1.catalog_attrs["seller_tax_ozon"]["policy"];
+    assert_eq!(oz["points_offset_until"], "2026-11-30");
+    assert_eq!(oz["direct_discount_from"], "2026-12-01");
+    let signer = SigningKey::from_bytes(&[7u8; 32]);
+    let pubkey = hex::encode(signer.verifying_key().to_bytes());
+    assert!(InstalledSellerTaxPack::from_signed_archive(&candidate, &pubkey).is_err());
+
+    candidate.signature = signer.sign(&candidate.manifest).to_bytes().to_vec();
+    let pack = InstalledSellerTaxPack::from_signed_archive(&candidate, &pubkey)?;
+
+    let mut broken = candidate;
+    let key = "catalogs/catalog_attributes.json";
+    let mut attrs: Value = serde_json::from_slice(&broken.files[key]).map_err(invalid)?;
+    attrs.as_object_mut().expect("a").remove("seller_tax_ozon");
+    let raw = canonicalize_jcs_bytes(&attrs).map_err(invalid)?;
+    let mut mf: Value = serde_json::from_slice(&broken.manifest).map_err(invalid)?;
+    for f in mf["files"].as_array_mut().expect("files") {
+        if f["path"] == key {
+            f["sha256"] = json!(hex::encode(Sha256::digest(&raw)));
+            f["size_bytes"] = json!(raw.len());
+        }
+    }
+    broken.files.insert(key.into(), raw);
+    broken.manifest = canonicalize_jcs_bytes(&mf).map_err(invalid)?;
+    broken.signature = signer.sign(&broken.manifest).to_bytes().to_vec();
+    assert!(InstalledSellerTaxPack::from_signed_archive(&broken, &pubkey).is_err());
+
+    let cabinet = Cabinet {
+        org: OrgId::from_parts(0, 0, 1),
+        id: PrefixedUlid::generate("cab").map_err(invalid)?,
+        tls_pin: "ab".repeat(32),
+        profile: Profile::Ozon,
+        next_at: 0,
+        columns: Default::default(),
+        operations: Default::default(),
+    };
+    let z = json!({"currency":"RUB","minor":"0"});
+    let report: Report = serde_json::from_value(json!({"id":"dec-2026","dates":{"start":"2026-12-01","end":"2026-12-31"},"controls":{"forPay":z,"bankPayout":z}})).map_err(invalid)?;
+    let norm = |row: Value| normalize_line(&cabinet, &report, &row.to_string());
+    let nov30 = norm(
+        json!({"buyerSegment":"B2C_KVO26","qtyMicro":"1000000","netForPay":"445000.00","operationType":"SALE","accrualDate":"2026-12-01","accrualId":"nov30","postingNumber":"p-1","ozonSku":"sku-1","accrualTypeId":"1","economicDate":"2026-12-05","redemptionDate":"2026-11-30","buyerPaid":"500000.00","servicesBeforeDiscount":"90000.00","redeemedPoints":"35000.00","vatRateCode":"22/122"}),
+    )?;
+    let dec01 = norm(
+        json!({"buyerSegment":"B2C_KVO26","qtyMicro":"1000000","netForPay":"112000.00","operationType":"SALE","accrualDate":"2026-12-01","accrualId":"dec01","postingNumber":"p-2","ozonSku":"sku-2","accrualTypeId":"1","economicDate":"2026-12-05","redemptionDate":"2026-12-01","buyerPaid":"122000.00","servicesAfterDiscount":"10000.00","redeemedPoints":"0.00","vatRateCode":"22/122"}),
+    )?;
+    let req = SellerTaxRequest {
+        currency: CurrencyCode::RUB,
+        input_vat_deductible: true,
+        marketplace_inn: "7704217370".into(),
+        wb_netting_period: None,
+        ozon_premium_policy: None,
+        lines: vec![nov30.clone(), dec01.clone()],
+        wb_reward: None,
+    };
+    let deltas = pack.run_native(&req)?;
+    assert_eq!(deltas.len(), 4);
+    let meta = |d: &SellerTaxDelta| serde_json::from_str::<Value>(&d.metadata_json).expect("meta");
+    let find = |fp: &str, k: &str| {
+        deltas
+            .iter()
+            .find(|d| meta(d)["fingerprint"] == fp && meta(d)["base_kind"] == k)
+            .expect("d")
+    };
+    assert_eq!(find(&nov30.fingerprint, "SALE").base_minor, 50_000_000);
+    let n = find(&nov30.fingerprint, "OZON_SERVICES_UPD");
+    let nm = meta(n);
+    assert_eq!(
+        (n.base_minor, nm["upd_expense_minor"].as_str()),
+        (5_500_000, Some("5500000"))
+    );
+    assert_eq!(
+        (nm["points_income_minor"].as_str(), nm["regime"].as_str()),
+        (Some("0"), Some("POINTS_OFFSET"))
+    );
+    let d = find(&dec01.fingerprint, "OZON_SERVICES_UPD");
+    let dm = meta(d);
+    assert_eq!(
+        (d.base_minor, dm["points_income_minor"].as_str()),
+        (1_000_000, Some("0"))
+    );
+    assert_eq!(dm["regime"], "DIRECT_DISCOUNT");
+    let mut bad = dec01;
+    bad.redeemed_points = Some(aifina_core::Money::new(100, CurrencyCode::RUB).map_err(invalid)?);
+    assert!(
+        pack.run_native(&SellerTaxRequest {
+            lines: vec![bad],
+            ..req
+        })
+        .is_err()
+    );
+    Ok(())
+}

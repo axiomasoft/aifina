@@ -4,7 +4,7 @@ use crate::{
         BoolFlag, BusinessDate, CanonicalText as Text, MoneyMinorI64 as Minor, PrefixedUlid as Id,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const BATCH: &str = "bnk_acquiring_batch";

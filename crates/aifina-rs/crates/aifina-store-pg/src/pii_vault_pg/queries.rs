@@ -40,21 +40,6 @@ fn parse_vault_status(s: &str) -> VaultStatus {
     }
 }
 
-fn parse_retention_basis(s: &str) -> RetentionBasis {
-    match s {
-        "PDN_CONSENT_3Y" => RetentionBasis::PdnConsent3y,
-        "FZ402_NK_5Y" => RetentionBasis::Fz402Nk5y,
-        "PRI236_INS_6Y" => RetentionBasis::Pri236Ins6y,
-        "NK_LOSS_15Y" => RetentionBasis::NkLoss15y,
-        "NK283_LOSS_CARRYFORWARD" => RetentionBasis::Nk283LossCarryforward,
-        "FIXED_ASSET_5Y_POST_EXIT" => RetentionBasis::FixedAsset5yPostExit,
-        "TAX_AUDIT_ART89_93_HOLD" => RetentionBasis::TaxAuditArt8993Hold,
-        "FZ125_HR_50Y" => RetentionBasis::Fz125Hr50y,
-        "FZ125_HR_75Y" => RetentionBasis::Fz125Hr75y,
-        _ => RetentionBasis::Candidate30d,
-    }
-}
-
 fn parse_hold_basis(s: &str) -> HoldBasis {
     match s {
         "NK283_LOSS_CARRYFORWARD" => HoldBasis::Nk283LossCarryforward,
@@ -105,7 +90,10 @@ pub(super) async fn load_subject_state_in_conn(
         .bind(subject_id)
         .fetch_one(&mut *conn)
         .await
-        .map_err(map_sqlx_pii_err)?;
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => PiiVaultError::SubjectNotFound(e.to_string()),
+            other => map_sqlx_pii_err(other),
+        })?;
 
     let pending_slot: Option<String> = row.try_get(10).map_err(map_sqlx_pii_err)?;
     let subj = SubjectRecord {
@@ -116,9 +104,7 @@ pub(super) async fn load_subject_state_in_conn(
             &row.try_get::<String, _>(3).map_err(map_sqlx_pii_err)?,
         ),
         vault_status: parse_vault_status(&row.try_get::<String, _>(4).map_err(map_sqlx_pii_err)?),
-        max_retention_basis: parse_retention_basis(
-            &row.try_get::<String, _>(5).map_err(map_sqlx_pii_err)?,
-        ),
+        max_retention_basis: RetentionBasis::from_sql(row.try_get(5).map_err(map_sqlx_pii_err)?)?,
         effective_retain_until: row.try_get(6).map_err(map_sqlx_pii_err)?,
         active_fz402_hold: row.try_get(7).map_err(map_sqlx_pii_err)?,
         litigation_hold: row.try_get(8).map_err(map_sqlx_pii_err)?,

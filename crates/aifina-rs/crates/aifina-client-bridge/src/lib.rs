@@ -21,7 +21,7 @@ pub(crate) mod core;
 mod frb_generated;
 mod grid_session;
 #[cfg(test)]
-mod p26_r2_tests;
+mod offline_license_integrity_tests;
 pub mod runtime;
 
 /// Crate identifier.

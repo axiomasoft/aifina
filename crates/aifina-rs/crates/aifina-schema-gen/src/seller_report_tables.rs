@@ -6,7 +6,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const ACCOUNT: &str = "mkt_seller_account";

@@ -70,9 +70,7 @@ impl RustFileContext {
             is_strict_domain,
             is_tax_or_country_banned,
             is_api_or_bridge,
-            // Shared PG bootstrap fixture initializes the same schemas as store tests.
-            allows_sql_client: is_store_crate
-                || rel == "crates/aifina-rs/crates/aifina-testkit/src/metadata_database.rs",
+            allows_sql_client: is_store_crate,
             is_analytics_crate,
             is_wasm_host,
             is_studio,

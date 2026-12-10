@@ -5,7 +5,7 @@ use crate::{
     LogicalType::{BusinessDate, CanonicalText, PrefixedUlid, UnixEpochMsI64},
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     SchemaGenError, TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 /// Upgrade artifact emitted for each database dialect.

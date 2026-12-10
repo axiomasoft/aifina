@@ -399,21 +399,19 @@ pub(crate) async fn handle_claim_dr_writer(
 
     match state.command_bus.dispatch(&pctx.tenant_ctx, env).await {
         Ok(receipt) => {
-            state.clear_org_authority_fence(pctx.tenant_ctx.org_id.as_str());
-            if let Some(router) = &state.placement_router
-                && let Ok(route) = router.resolve(pctx.tenant_ctx.org_id.as_str()).await
-            {
-                state.mark_org_boot_verified(
-                    pctx.tenant_ctx.org_id.as_str(),
-                    &route.pod_id,
-                    route.placement_epoch,
-                );
+            let epoch = pctx.rls_prologue.placement_epoch;
+            if state.placement_router.is_some() || state.is_authority_enforcement_enabled() {
+                let now_ms = crate::middleware::current_epoch_secs(&state).saturating_mul(1000);
+                if let Err(problem) = state
+                    .verify_authority_boot_admission(&pctx.tenant_ctx, epoch, None, now_ms)
+                    .await
+                {
+                    // The claim is committed. Return its receipt while the failed check fences traffic.
+                    tracing::warn!(org_id, code = %problem.code, "Promoted writer remains fenced");
+                }
             } else {
-                state.mark_org_boot_verified(
-                    pctx.tenant_ctx.org_id.as_str(),
-                    "",
-                    pctx.rls_prologue.placement_epoch,
-                );
+                state.clear_org_authority_fence(&org_id);
+                state.mark_org_boot_verified(&org_id, "", epoch);
             }
             jcs_json_response(StatusCode::OK, &receipt.data, &[])
         }

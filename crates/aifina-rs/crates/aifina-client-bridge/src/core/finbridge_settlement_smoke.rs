@@ -38,7 +38,7 @@ pub(super) async fn lifecycle(
     let tx = engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let org = ctx.org_id.as_str();
-    let docs = documents(mixed);
+    let docs = documents(mixed)?;
     let ship = &docs[0].0;
     for (doc, (kind, num, external, day, amount, vat)) in &docs {
         db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,?3,?4,1,?5,'POSTED','RUB',?6,?7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,?8,?9,?10)",(doc.as_str(),org,kind,num,day,amount,vat,BUYER_PARTY,BUYER_CONTRACT,"dir_01J00000000000000000000002"))?;
@@ -46,7 +46,7 @@ pub(super) async fn lifecycle(
     }
     if service.simplified_tax {
         db.execute_batch(include_str!("finbridge_settlement_cash_setup.sql"))?;
-        db.execute_batch(include_str!("finbridge_july_cash.sql"))?;
+        db.execute_batch(aifina_store_sqlite::adapters::finbridge::fixtures::sql::JULY_CASH)?;
     }
     let tiny = source(&delivery(signer, 0, |_| {}));
     assert_eq!(position(&tx, &tiny)?, (1, 1, 0, 0));

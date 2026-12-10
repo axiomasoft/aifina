@@ -7,7 +7,7 @@ use crate::{
     MutabilityPolicy::AppendOnlyWorm,
     TableSpec,
     asset_tables::currency,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const CONTRACT: &str = "fa_lease_contract";

@@ -2,8 +2,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 #[test]
-fn test_r2_regression_cgroup_fail_closed_and_large_spreadsheet_body_over_64kib()
--> Result<(), String> {
+fn cgroup_delegation_is_required_and_spreadsheet_bodies_over_64kib_parse() -> Result<(), String> {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_aifina-parser-sandbox-probe"));
     let quota = default_quota();
 

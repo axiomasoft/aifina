@@ -14,7 +14,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{ix, opt, req, tbl},
+    dual_db_ddl_generator::{ix, opt, req, tbl},
 };
 
 const STATE: &str = "inv_cost_lot_state";

@@ -13,7 +13,7 @@ use aifina_testkit::{
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "settlement_pg_restart/direct_rls_and_upgrade.rs"]
 mod direct_rls_and_upgrade;
 #[path = "settlement_pg_restart/fx.rs"]

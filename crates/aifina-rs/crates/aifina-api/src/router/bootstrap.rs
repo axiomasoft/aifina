@@ -1,5 +1,6 @@
 use super::{
     ApiConfig, ApiState,
+    authority::BootAuthority,
     defaults::{DefaultInMemoryCommandBus, DefaultInMemorySemanticQuery, InMemoryFileCustody},
 };
 use crate::authz_cqrs::AuthzCommandBus;
@@ -19,7 +20,7 @@ use aifina_store_pg::{
     WorkerPool,
 };
 use arc_swap::ArcSwap;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -132,8 +133,7 @@ impl ApiState {
                 }),
             ),
             authority_enforcement_enabled: Arc::new(AtomicBool::new(false)),
-            boot_verified_orgs: Arc::new(Mutex::new(HashSet::new())),
-            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            boot_authority: Arc::default(),
             authority_anchor: Mutex::new(None),
             authority_dr_deps: Mutex::new(None),
             authority_trusted_keys: Mutex::new(BTreeMap::new()),
@@ -162,18 +162,16 @@ impl ApiState {
         let clock_override = Arc::new(AtomicI64::new(-1));
         let clock_fn = make_clock_fn(Arc::clone(&clock_override));
         let authority_enforcement_enabled = Arc::new(AtomicBool::new(false));
-        let boot_verified_orgs: Arc<Mutex<HashSet<(String, String, i64)>>> =
-            Arc::new(Mutex::new(HashSet::new()));
+        let boot_authority: Arc<Mutex<BootAuthority>> = Arc::default();
         let enforced_flag = Arc::clone(&authority_enforcement_enabled);
-        let verified_set = Arc::clone(&boot_verified_orgs);
+        let authority = Arc::clone(&boot_authority);
         placement_router.set_boot_verified_predicate(Arc::new(move |org, pod, epoch| {
             if !enforced_flag.load(Ordering::Acquire) {
                 return true;
             }
-            verified_set
+            authority
                 .lock()
-                .ok()
-                .is_some_and(|g| g.contains(&(org.to_owned(), pod.to_owned(), epoch)))
+                .is_ok_and(|g| g.is_verified(org, pod, epoch))
         }));
         let custody: Arc<dyn FileCustodyPort> = Arc::new(PgFileCustody::new(
             Arc::clone(&placement_router),
@@ -285,8 +283,7 @@ impl ApiState {
                 }),
             ),
             authority_enforcement_enabled,
-            boot_verified_orgs,
-            authority_fenced_orgs: Mutex::new(HashMap::new()),
+            boot_authority,
             authority_anchor: Mutex::new(None),
             authority_dr_deps: Mutex::new(None),
             authority_trusted_keys: Mutex::new(BTreeMap::new()),

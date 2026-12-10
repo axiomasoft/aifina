@@ -1,14 +1,26 @@
-use crate::standalone_db_opener::SqliteOpenError;
+use crate::{
+    SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL as CDC_DDL, standalone_db_opener::SqliteOpenError,
+};
 use rusqlite::Connection;
 
-pub(super) fn install_cdc_if_enabled(conn: &Connection, triggers: &str) -> rusqlite::Result<()> {
+const CDC_TABLES: &[(&str, std::ops::Range<usize>)] =
+    include!(concat!(env!("OUT_DIR"), "/sqlite_cdc_ranges.rs"));
+
+pub(super) fn install_cdc_if_enabled(
+    conn: &Connection,
+    tables: impl IntoIterator<Item = &'static str>,
+) -> rusqlite::Result<()> {
     let enabled: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
         [],
         |row| row.get(0),
     )?;
     if enabled {
-        conn.execute_batch(triggers)?;
+        for name in tables {
+            if let Some((_, range)) = CDC_TABLES.iter().find(|(table, _)| *table == name) {
+                conn.execute_batch(&CDC_DDL[range.clone()])?;
+            }
+        }
     }
     Ok(())
 }
@@ -87,17 +99,24 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch("ALTER TABLE agt_events RENAME TO agt_events_legacy;")
             .map_err(|e| backend(e.to_string()))?;
     }
-    for spec in aifina_schema_gen::baseline_table_specs()
+    // The stock invoice link creates its composite unique index on the document line.
+    let tables: Vec<_> = aifina_schema_gen::baseline_table_specs()
         .into_iter()
-        .filter(|s| matches!(s.name, "imp_row" | "imp_batch" | "cmd_receipt" | "doc_line"))
+        .filter(|s| {
+            matches!(
+                s.name,
+                "doc_header" | "doc_line" | "imp_row" | "imp_batch" | "cmd_receipt"
+            )
+        })
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::stock_tables::tables())
         .chain(aifina_schema_gen::agent_tables::tables())
         .chain(aifina_schema_gen::legal_tables::tables())
         .chain(aifina_schema_gen::catering_tables::tables())
         .chain(aifina_schema_gen::seller_report_tables::tables())
-    {
-        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
+        .collect();
+    for spec in &tables {
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)
             .map_err(|e| backend(e.to_string()))?;
         if legacy && spec.name == "agt_events" {
             let old = "id,org_id,run_id,tool_name,created_at_ms,arguments,result,metadata";
@@ -106,11 +125,8 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch(&ddl)
             .map_err(|e| backend(e.to_string()))?;
     }
-    install_cdc_if_enabled(
-        conn,
-        include_str!(concat!(env!("OUT_DIR"), "/resto_cdc.sql")),
-    )
-    .map_err(|e| backend(e.to_string()))?;
+    install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
+        .map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)
         .map_err(|e| backend(e.to_string()))
 }
@@ -162,15 +178,28 @@ pub(super) fn installed_column(
     )
 }
 
-/// Generate predecessor test triggers against the columns in the archived schema.
+/// Install admission and capture on the tables and column names present in a deployed fixture.
 #[cfg(test)]
-pub(super) fn predecessor_recon_cdc(conn: &Connection, cdc: &str) -> rusqlite::Result<String> {
-    let mut cdc = cdc.to_owned();
-    for column in aifina_schema_gen::finbridge_tables::RECON_BALANCE_COLUMNS {
-        let installed = installed_column(conn, "finbridge_acc62_recon", column)?;
-        cdc = cdc.replace(column, &installed);
+pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&CDC_DDL[..CDC_TABLES[0].1.start])?;
+    let mut installed =
+        conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)")?;
+    for (name, range) in CDC_TABLES {
+        if !installed.query_row([name], |r| r.get::<_, bool>(0))? {
+            continue;
+        }
+        let sql = &CDC_DDL[range.clone()];
+        if *name == "finbridge_acc62_recon" {
+            let mut sql = sql.to_owned();
+            for column in aifina_schema_gen::finbridge_tables::RECON_BALANCE_COLUMNS {
+                sql = sql.replace(column, &installed_column(conn, name, column)?);
+            }
+            conn.execute_batch(&sql)?;
+        } else {
+            conn.execute_batch(sql)?;
+        }
     }
-    Ok(cdc)
+    Ok(())
 }
 
 #[test]

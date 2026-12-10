@@ -19,7 +19,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn p27_real_pg_500orgs_radar_p95_zero_pod_sql_and_subsecond_revoke() -> Result<(), String> {
+async fn radar_500_orgs_p95_zero_pod_sql_and_subsecond_revocation() -> Result<(), String> {
     let cluster = PgPartnerCluster::start_with_statement_stats("radar500").await?;
     let (rep_a, addr_a, cancel_a) = cluster.boot_production_replica().await?;
     let (rep_b, addr_b, cancel_b) = cluster.boot_production_replica().await?;

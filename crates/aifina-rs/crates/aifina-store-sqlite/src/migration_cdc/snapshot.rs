@@ -10,30 +10,44 @@ pub fn export_sqlite_snapshot_with_boundary(
     org_id: &str,
     tables: &[&str],
 ) -> Result<SqliteSnapshotWithBoundary, String> {
-    conn.execute_batch("BEGIN DEFERRED;")
+    export_snapshot(conn, org_id, tables, |_| Ok(())).map(|(snapshot, ())| snapshot)
+}
+
+/// Exports the organization sync cursor from the same WAL snapshot as the rows and CDC boundary.
+pub fn export_sqlite_snapshot_with_sync_seq(
+    conn: &Connection,
+    org_id: &str,
+    tables: &[&str],
+) -> Result<(SqliteSnapshotWithBoundary, i64), String> {
+    export_snapshot(conn, org_id, tables, |tx| {
+        tx.query_row(
+            "SELECT COALESCE((SELECT last_commit_seq FROM sys_tenant_sync_seq WHERE org_id = ?1), 0)",
+            [org_id],
+            |r| r.get(0),
+        )
+    })
+}
+
+fn export_snapshot<T>(
+    conn: &Connection,
+    org_id: &str,
+    tables: &[&str],
+    read_cursor: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
+) -> Result<(SqliteSnapshotWithBoundary, T), String> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
         .map_err(|e| format!("BEGIN DEFERRED snapshot failed: {e}"))?;
-    let res = (|| -> Result<SqliteSnapshotWithBoundary, String> {
-        let mut covered = BTreeSet::new();
-        {
-            let mut stmt = conn
-                .prepare("SELECT cdc_seq FROM sys_migration_cdc_log WHERE org_id = ?1")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![org_id], |r| r.get::<_, i64>(0))
-                .map_err(|e| e.to_string())?;
-            for r in rows {
-                covered.insert(r.map_err(|e| e.to_string())?);
-            }
-        }
-        let mut table_rows = Vec::with_capacity(tables.len());
-        for &tbl in tables {
-            let rows = read_sqlite_table_canonical_rows(conn, org_id, tbl)?;
-            table_rows.push((tbl.to_owned(), rows));
-        }
-        Ok((covered, table_rows))
-    })();
-    let _ = conn.execute_batch("COMMIT;");
-    res
+    let covered = tx
+        .prepare("SELECT cdc_seq FROM sys_migration_cdc_log WHERE org_id = ?1")
+        .and_then(|mut stmt| stmt.query_map([org_id], |r| r.get(0))?.collect())
+        .map_err(|e| e.to_string())?;
+    let mut table_rows = Vec::with_capacity(tables.len());
+    for &table in tables {
+        let rows = read_sqlite_table_canonical_rows(&tx, org_id, table)?;
+        table_rows.push((table.to_owned(), rows));
+    }
+    let cursor = read_cursor(&tx).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(((covered, table_rows), cursor))
 }
 
 fn sqlite_table_select_and_bools(table_name: &str) -> Result<(String, HashSet<String>), String> {
@@ -148,10 +162,39 @@ pub fn read_sqlite_table_canonical_rows(
     table_name: &str,
 ) -> Result<Vec<Value>, String> {
     let (sql, bool_cols) = sqlite_table_select_and_bools(table_name)?;
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    canonical_rows(conn, table_name, &sql, &bool_cols, [org_id])
+}
+
+/// Reads only the requested Merkle buckets, using the migration catalog's bucket column.
+pub fn read_sqlite_table_bucket_rows(
+    conn: &Connection,
+    org_id: &str,
+    table_name: &str,
+    bucket_column: &str,
+    buckets: &[String],
+) -> Result<Vec<Value>, String> {
+    let (select, bool_cols) = sqlite_table_select_and_bools(table_name)?;
+    let column = bucket_column.replace('"', "\"\"");
+    let sql = format!(
+        "SELECT t.* FROM ({select}) t
+         WHERE COALESCE(substr(t.\"{column}\", instr(t.\"{column}\", '_') + 1, 6), '000000')
+               IN (SELECT value FROM json_each(?2))"
+    );
+    let keys = serde_json::to_string(buckets).map_err(|e| e.to_string())?;
+    canonical_rows(conn, table_name, &sql, &bool_cols, [org_id, &keys])
+}
+
+fn canonical_rows(
+    conn: &Connection,
+    table_name: &str,
+    sql: &str,
+    bool_cols: &HashSet<String>,
+    bindings: impl rusqlite::Params,
+) -> Result<Vec<Value>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let col_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let mut out = Vec::new();
-    let mut rows = stmt.query(params![org_id]).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(bindings).map_err(|e| e.to_string())?;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let mut obj = Map::new();
         for (idx, col) in col_names.iter().enumerate() {
@@ -182,4 +225,74 @@ pub fn read_sqlite_table_canonical_rows(
         out.push(row);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::functions::FunctionFlags;
+
+    #[test]
+    fn sync_cursor_and_exported_rows_share_the_cdc_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let file = tempfile::NamedTempFile::new()?;
+        let db = Connection::open(file.path())?;
+        let writer = Connection::open(file.path())?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA trusted_schema = ON;
+             CREATE TABLE sys_tenant_sync_seq(org_id TEXT PRIMARY KEY, last_commit_seq INTEGER);
+             INSERT INTO sys_tenant_sync_seq VALUES ('source', 17), ('sibling', 40);
+             CREATE VIEW sys_migration_cdc_log AS
+                 SELECT org_id, advance_writer(last_commit_seq) AS cdc_seq FROM sys_tenant_sync_seq;
+             CREATE VIEW sys_outbox AS SELECT org_id, 'evt' AS event_id, 'sync' AS topic,
+                 '{}' AS payload_jcs, 'PENDING' AS status, last_commit_seq AS occurred_at_ms,
+                 0 AS created_at_ms, 0 AS tx_xid FROM sys_tenant_sync_seq;",
+        )?;
+        db.create_scalar_function(
+            "advance_writer",
+            1,
+            FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                writer.execute(
+                    "UPDATE sys_tenant_sync_seq SET last_commit_seq = 18 WHERE org_id = 'source'",
+                    [],
+                )?;
+                ctx.get::<i64>(0)
+            },
+        )?;
+
+        let ((covered, tables), seq) =
+            export_sqlite_snapshot_with_sync_seq(&db, "source", &["sys_outbox"])?;
+        assert_eq!(covered, BTreeSet::from([17]));
+        assert_eq!(tables[0].1.len(), 1);
+        assert_eq!(tables[0].1[0]["occurred_at_ms"], "17");
+        assert_eq!(seq, 17);
+        let latest: i64 = db.query_row(
+            "SELECT last_commit_seq FROM sys_tenant_sync_seq WHERE org_id = 'source'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(latest, 18);
+        let (_, empty_seq) = export_sqlite_snapshot_with_sync_seq(&db, "absent", &[])?;
+        assert_eq!(empty_seq, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn boundary_only_export_works_without_a_sync_cursor_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE sys_migration_cdc_log(org_id TEXT, cdc_seq INTEGER);
+                          INSERT INTO sys_migration_cdc_log VALUES ('source', 8);",
+        )?;
+        assert_eq!(
+            export_sqlite_snapshot_with_boundary(&db, "source", &[])?,
+            (BTreeSet::from([8]), vec![])
+        );
+        assert!(export_sqlite_snapshot_with_sync_seq(&db, "source", &[]).is_err());
+        assert!(db.is_autocommit());
+        Ok(())
+    }
 }

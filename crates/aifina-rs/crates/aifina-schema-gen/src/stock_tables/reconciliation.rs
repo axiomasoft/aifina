@@ -1,5 +1,5 @@
 use super::*;
-use crate::{LogicalType::SignedJcsText, MutabilityPolicy, ru_vat_tables::uq};
+use crate::{LogicalType::SignedJcsText, MutabilityPolicy, dual_db_ddl_generator::uq};
 
 pub(super) const SHORT: &str = "inv_short_position";
 const COVER: &str = "inv_short_position_cover";

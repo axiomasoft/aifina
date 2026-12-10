@@ -7,7 +7,7 @@ use crate::{
     },
     MutabilityPolicy::{self, AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq, uqw},
+    dual_db_ddl_generator::{opt, req, tbl, uq, uqw},
 };
 
 const RUN: &str = "imp_migration_run";

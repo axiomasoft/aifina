@@ -14,6 +14,7 @@ pub mod marketplaces;
 pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
+pub mod payroll_adjustment;
 pub mod payroll_attendance;
 pub mod payroll_settlement;
 pub mod payroll_tax;

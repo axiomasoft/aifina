@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 static PACK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Effects = (i64, i64, i64, i64, String, Option<i64>);
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const CAPTURE: &str = include_str!("../finbridge/tests/subledger_facts.txt");
+const CAPTURE: &str = aifina_bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS;
 const MAX_SIG: &str = "ed25519;kid=billing;sig=9SKPH7wjhtC3A03USgDPtTmtxP_2MlvtKjhHD0GRwhXv_gzSpUB7QaUbXjYCeoGkG9bxo1Dn-SbQU2WT6xDpDQ";
 const NUMBER: &str = "ADV-10401";
 const VAT_DR: &str = "acv_01J00000000000000000000076";

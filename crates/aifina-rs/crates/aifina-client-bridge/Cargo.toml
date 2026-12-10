@@ -62,7 +62,7 @@ lopdf.workspace = true
 zip.workspace = true
 encoding_rs.workspace = true
 tempfile = { workspace = true }
-aifina-testkit = { workspace = true, features = ["migration-archive", "wasm-guest"] }
+aifina-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest"] }
 
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
 # audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.

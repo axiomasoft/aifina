@@ -6,7 +6,7 @@ use crate::{
         QtyScaled11 as Scaled, UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{ix, opt, req, tbl, uq},
 };
 
 const HEADER: &str = "doc_primary_header";

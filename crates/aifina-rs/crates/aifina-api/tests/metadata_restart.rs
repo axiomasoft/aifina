@@ -12,7 +12,7 @@ use aifina_testkit::{
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "metadata_restart/http.rs"]
 mod http;
 #[path = "metadata_restart/http_host.rs"]

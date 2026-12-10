@@ -1,36 +1,12 @@
 //! Typed CQRS command adapter for multi-mode FX revaluation and conversion operations.
 
-use aifina_core::{
-    BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, canonicalize_jcs_string,
-    scan_json_strict,
-};
-use serde::{Deserialize, Serialize};
+use aifina_core::{PrefixedUlid, ProblemDetails, canonicalize_jcs_string, scan_json_strict};
+use serde::Serialize;
 
 use crate::application::fx_revaluation::FxRevaluationService;
-use crate::domain::coa::BookScope;
 use crate::domain::fx::fx_error;
+pub use crate::ports::fx::FxRevaluationQueryFilter;
 use crate::ports::fx::FxValuationRepository;
-
-/// Filter payload for `fin.fx_revaluations` semantic query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FxRevaluationQueryFilter {
-    /// Optional accounting book (`RSBU` or `MGMT`).
-    #[serde(default)]
-    pub book_code: Option<BookScope>,
-    /// Optional open item ID.
-    #[serde(default)]
-    pub open_item_id: Option<PrefixedUlid>,
-    /// Optional Stage 2 close run ID.
-    #[serde(default)]
-    pub close_run_id: Option<PrefixedUlid>,
-    /// Optional foreign currency code.
-    #[serde(default)]
-    pub currency: Option<CurrencyCode>,
-    /// Optional valuation date.
-    #[serde(default)]
-    pub eval_date: Option<BusinessDate>,
-}
 
 /// Authorization capability required by each registered FX command.
 #[must_use]

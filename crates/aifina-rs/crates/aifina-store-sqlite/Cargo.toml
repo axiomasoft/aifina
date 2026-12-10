@@ -11,7 +11,8 @@ publish.workspace = true
 [features]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
-finbridge-test-fixtures = []
+finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
+sibling-test-fixtures = []
 
 [dependencies]
 aifina-config-marketplaces.workspace = true
@@ -32,7 +33,7 @@ aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
 aifina-tax-host.workspace = true
 aifina-ledger.workspace = true
-aifina-stock = { path = "../aifina-stock" }
+aifina-stock.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true
 futures-util.workspace = true
@@ -90,10 +91,11 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 encoding_rs.workspace = true
 aifina-client-bridge = { path = "../aifina-client-bridge", default-features = false }
 aifina-config-payroll.workspace = true
-aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 

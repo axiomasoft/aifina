@@ -2,7 +2,7 @@
 //!
 //! The OpenAPI schema derive is behind the `openapi` feature so the port layer stays free of
 //! HTTP dependencies for every other consumer.
-use aifina_core::{CurrencyCode, Money};
+use aifina_core::{CurrencyCode, Money, money::validate_canonical_int_string};
 use serde::{Deserialize, Serialize};
 
 /// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
@@ -23,15 +23,8 @@ impl TryFrom<MoneyDto> for Money {
 
     /// Accept only a canonical decimal `i64` string, a valid ISO 4217 code and the GL range.
     fn try_from(dto: MoneyDto) -> Result<Self, Self::Error> {
-        if dto.minor.is_empty()
-            || dto.minor.contains('.')
-            || dto.minor.contains('e')
-            || dto.minor.contains('E')
-            || (dto.minor.starts_with('0') && dto.minor.len() > 1)
-            || dto.minor.starts_with("-0")
-        {
-            return Err("aifina.core.non_canonical_money_string".to_owned());
-        }
+        validate_canonical_int_string(&dto.minor)
+            .map_err(|_| "aifina.core.non_canonical_money_string".to_owned())?;
         let minor = dto
             .minor
             .parse::<i64>()

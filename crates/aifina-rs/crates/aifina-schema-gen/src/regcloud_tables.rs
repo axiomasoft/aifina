@@ -7,7 +7,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{req, tbl, uq},
+    dual_db_ddl_generator::{req, tbl, uq},
 };
 
 const CURSOR: &str = "regcloud_source_cursor";

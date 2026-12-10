@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod support;
+
 #[path = "online_mode_migration_cutover/fixtures.rs"]
 mod fixtures;
 

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
+use aifina_store_sqlite::migration_cdc::SqliteSnapshotWithBoundary;
 use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SyncProfile, open_hardened_connection,
 };
@@ -341,32 +342,22 @@ pub(crate) async fn enable_cdc_sqlite(
     .map_err(|e| PgStoreError::Backend(format!("sqlite cdc join error: {e}")))?
 }
 
-#[allow(clippy::type_complexity)]
 pub(crate) async fn export_snapshot_sqlite(
     db_path: &Path,
     dek: Option<&Zeroizing<[u8; 32]>>,
     org_id: &str,
-) -> Result<(BTreeSet<i64>, Vec<(String, Vec<Value>)>, i64), PgStoreError> {
+) -> Result<(SqliteSnapshotWithBoundary, i64), PgStoreError> {
     let path: PathBuf = db_path.to_path_buf();
     let dek_c = clone_dek(dek);
     let org = org_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-        let (cov, raw) =
-            aifina_store_sqlite::migration_cdc::export_sqlite_snapshot_with_boundary(
-                &conn,
-                &org,
-                MIGRATION_TABLE_DAG,
-            )
-            .map_err(PgStoreError::Backend)?;
-        let seq: i64 = conn
-            .query_row(
-                "SELECT COALESCE((SELECT last_commit_seq FROM sys_tenant_sync_seq WHERE org_id = ?1), 0)",
-                rusqlite::params![&org],
-                |r| r.get(0),
-            )
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-        Ok((cov, raw, seq))
+        aifina_store_sqlite::migration_cdc::export_sqlite_snapshot_with_sync_seq(
+            &conn,
+            &org,
+            MIGRATION_TABLE_DAG,
+        )
+        .map_err(PgStoreError::Backend)
     })
     .await
     .map_err(|e| PgStoreError::Backend(format!("sqlite snapshot join error: {e}")))?

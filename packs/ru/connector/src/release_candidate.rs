@@ -83,6 +83,9 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
         serde_json::from_str(include_str!("../../release/procurement_policy.json"))
             .map_err(bad_pack)?;
     let payroll = payroll_attributes(include_str!("../../release/payroll_components.json"))?;
+    let seller_tax: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../release/seller_tax_policy.json"))
+            .map_err(bad_pack)?;
     let districts: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_str(include_str!(
         "../../atcp/baseline/federal_rk_sn_districts.json"
     ))
@@ -103,7 +106,12 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
         norms.insert(district, row);
     }
     attrs["payroll_districts"] = json!(norms);
-    for (name, value) in policy.into_iter().chain(procurement).chain(payroll) {
+    for (name, value) in policy
+        .into_iter()
+        .chain(procurement)
+        .chain(payroll)
+        .chain(seller_tax)
+    {
         attrs[name] = value;
     }
     archive.files.insert(

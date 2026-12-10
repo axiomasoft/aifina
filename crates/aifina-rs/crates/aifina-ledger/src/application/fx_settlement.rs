@@ -7,7 +7,7 @@ use aifina_core::{
 };
 
 use crate::application::fx_posting::{EntryCtx, FactCtx};
-use crate::application::fx_revaluation::{FxRevaluationService, effective_mode, item_nature};
+use crate::application::fx_revaluation::FxRevaluationService;
 use crate::application::settlement_allocation_engine::{
     SettlementAllocationEngine, apply_fx_accounts,
 };
@@ -17,7 +17,8 @@ use crate::application::settlement_payment_clearing::split_measure;
 use crate::domain::coa::BookScope;
 use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::{
-    ContractUeCalculator, FxRateResolver, FxRevalTrigger, MultimodeFxValuation, RevalPlan,
+    ContractUeCalculator, FxRateResolver, FxRevalTrigger, MultimodeFxValuation, PositionNature,
+    RevalPlan,
 };
 use crate::domain::settlement::{
     FxSettlementMode, OpenItem, OpenItemKind, SettlementMatcher, SettlementScopeKey,
@@ -227,7 +228,11 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
             .repo
             .load_contract_fx_rule(&item.contract_id, eval_date, now_ms)
             .await?;
-        let mode = effective_mode(&b.account_version, item, &rule);
+        let mode = MultimodeFxValuation::open_item_mode(
+            b.account_version.fx_reval_mode,
+            item.fx_settlement_mode,
+            rule.clause_mode,
+        );
         let base_quote = self
             .load_base_quote_for_rule(item.currency, func_ccy, eval_date, &rule)
             .await?;
@@ -261,7 +266,7 @@ impl<R: FxValuationRepository> FxRevaluationService<'_, R> {
                     &EntryCtx {
                         book: item.book_code,
                         pos_av: &b.account_version,
-                        nature: item_nature(item.item_kind),
+                        nature: PositionNature::for_open_item(item.item_kind),
                         f_ccy: item.currency,
                         func_ccy,
                         eval_date,

@@ -1,0 +1,228 @@
+use super::{LocalCoreEngine, problem_from_core};
+use crate::api::{CommandEnvelopeDto, CommandReceiptDto, ProblemDetailsDto};
+use aifina_core::{CommandReceiptId, ProblemDetails, scan_json_strict};
+use serde_json::Value;
+
+const ENVELOPE_MARKER: &str = "__aifina_cmd_envelope_v1";
+
+/// Extract the DTO envelope or accept the original unwrapped CommandBus payload.
+pub(super) fn unpack(payload: &Value) -> Result<(Option<u64>, &Value), ProblemDetails> {
+    if payload.get(ENVELOPE_MARKER) == Some(&Value::Bool(true))
+        && let Some(inner) = payload.get("payload")
+    {
+        let version = match payload.get("expectedVersion") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.core.invalid_expected_version",
+                    "expectedVersion must be a non-negative integer",
+                )
+                .with_status(400)
+            })?),
+        };
+        Ok((version, inner))
+    } else {
+        Ok((
+            payload.get("_expectedVersion").and_then(Value::as_u64),
+            payload,
+        ))
+    }
+}
+
+/// Reserve one signed SQLite version for the committed receipt.
+pub(super) fn stored_version(version: Option<u64>) -> Result<Option<i64>, ProblemDetails> {
+    version
+        .map(|v| {
+            i64::try_from(v)
+                .ok()
+                .filter(|n| *n < i64::MAX)
+                .ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.core.invalid_expected_version",
+                        format!("expected_version {v} exceeds supported signed 64-bit range"),
+                    )
+                    .with_status(400)
+                })
+        })
+        .transpose()
+}
+
+impl LocalCoreEngine {
+    pub(crate) async fn dispatch_command(
+        &self,
+        envelope: CommandEnvelopeDto,
+    ) -> Result<CommandReceiptDto, ProblemDetailsDto> {
+        if envelope.org_id != self.org_id.as_str() {
+            return Err(ProblemDetailsDto::from_parts(
+                403,
+                "urn:aifina:problem:auth:org_mismatch",
+                "aifina.auth.org_mismatch",
+                "Organization Boundary Mismatch",
+                format!(
+                    "envelope org_id '{}' does not match open core org '{}'",
+                    envelope.org_id,
+                    self.org_id.as_str()
+                ),
+                None,
+            ));
+        }
+
+        // Strict Zero-Float lexical scan on incoming JCS payload before parsing JSON.
+        scan_json_strict(envelope.payload_jcs.as_bytes()).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                400,
+                "urn:aifina:problem:core:invalid_payload",
+                "aifina.core.invalid_payload",
+                "Invalid Command Payload",
+                e.to_string(),
+                Some("Submit canonical RFC 8785 JCS without floating-point literals.".to_owned()),
+            )
+        })?;
+
+        let payload_val: serde_json::Value =
+            serde_json::from_str(&envelope.payload_jcs).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    400,
+                    "urn:aifina:problem:core:invalid_payload",
+                    "aifina.core.invalid_payload",
+                    "Invalid JSON Payload",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let wrapped_payload = serde_json::json!({
+            (ENVELOPE_MARKER): true,
+            "expectedVersion": envelope.expected_version,
+            "payload": payload_val,
+        });
+
+        let correlation_id = CommandReceiptId::parse(&envelope.cmd_id).map_err(|e| {
+            ProblemDetailsDto::from_parts(
+                400,
+                "urn:aifina:problem:core:invalid_cmd_id",
+                "aifina.core.invalid_cmd_id",
+                "Invalid Command ID",
+                e.to_string(),
+                Some("Supply a valid prefixed ULID cmd_01J...".to_owned()),
+            )
+        })?;
+
+        let ctx = self.local_tenant_context(correlation_id)?;
+
+        if envelope.command_type == "lic.envelope.override" {
+            let proof_ok = envelope.actor_proof.as_ref().is_some_and(|p| {
+                !p.challenge_id.trim().is_empty() && !p.signature_b64.trim().is_empty()
+            });
+            if !proof_ok {
+                return Err(ProblemDetailsDto::from_parts(
+                    403,
+                    "urn:aifina:problem:authz:human-proof-required",
+                    "aifina.authz.human_proof_required",
+                    "HumanActorProof Required",
+                    "lic.envelope.override requires a verified HumanActorProof".to_owned(),
+                    None,
+                ));
+            }
+        }
+
+        let approval = if envelope.command_type
+            == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
+        {
+            Some(
+                super::tks_approval::verify(&ctx, &envelope, &payload_val)
+                    .map_err(problem_from_core)?,
+            )
+        } else {
+            None
+        };
+        let draft_approval = if envelope.command_type == aifina_pack_ru_bank::storage::DRAFT {
+            let approval = super::tks_approval::payment(&ctx, &envelope, &payload_val)
+                .map_err(problem_from_core)?;
+            if crate::BANK_CONNECTOR.try_with(|_| ()).is_err() {
+                return Err(problem_from_core(
+                    ProblemDetails::from_code(
+                        "aifina.bank.unavailable",
+                        "native bank gateway unavailable",
+                    )
+                    .with_status(503),
+                ));
+            }
+            Some(approval)
+        } else {
+            None
+        };
+        let prediction = if envelope.command_type == aifina_pack_ru_bank::statement::CATEGORIZE
+            && let Some(id) = payload_val["txId"].as_str().and_then(|s| s.parse().ok())
+        {
+            aifina_pack_ru_bank::statement::model::Prediction::request(
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                &ctx,
+                &id,
+            )
+            .await
+        } else {
+            None
+        };
+        let dispatch = self.dispatch_with_signing(&ctx, &envelope, &payload_val, wrapped_payload);
+        let run = async {
+            let receipt = match approval {
+                Some(a) => a.run(dispatch).await,
+                None => match prediction {
+                    Some(prediction) => prediction.run(dispatch).await,
+                    None => dispatch.await,
+                },
+            }
+            .map_err(problem_from_core)?;
+
+            self.deliver_after_commit(&ctx, &envelope)
+                .await
+                .map_err(problem_from_core)?;
+            Ok::<_, ProblemDetailsDto>(receipt)
+        };
+        let receipt = aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
+            .scope(draft_approval, run)
+            .await?;
+        Ok(CommandReceiptDto {
+            cmd_receipt_id: receipt.cmd_receipt_id.as_str().to_owned(),
+            aggregate_id: receipt.data["aggregateId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            new_version: receipt.data["newVersion"].as_u64().unwrap_or(0),
+            idempotency_replayed: receipt.idempotency_replayed,
+            committed_at_utc_ms: receipt.data["committedAtUtcMs"].as_i64().unwrap_or(0),
+        })
+    }
+
+    async fn deliver_after_commit(
+        &self,
+        ctx: &aifina_core::TenantCtx,
+        envelope: &CommandEnvelopeDto,
+    ) -> Result<(), ProblemDetails> {
+        if aifina_pack_ru_connector::edo_commands::command_ability(&envelope.command_type).is_some()
+        {
+            self.deliver_edo(ctx, &envelope.idempotency_key).await?;
+        }
+        if matches!(
+            envelope.command_type.as_str(),
+            aifina_pack_ru_bank::storage::QR
+                | aifina_pack_ru_bank::statement::SYNC
+                | aifina_pack_ru_bank::storage::DRAFT
+        ) && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
+        {
+            let store = aifina_store_sqlite::treasury::SqliteBankStore(
+                self.host.clone(),
+                self.authority.clone(),
+            );
+            aifina_pack_ru_bank::proxyma::deliver(
+                &store,
+                proxy.as_ref(),
+                ctx,
+                &envelope.idempotency_key,
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+}

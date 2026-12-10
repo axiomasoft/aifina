@@ -9,19 +9,24 @@
 //! RKN Order 179 signer registry (0 hardcoded signing keys, 0 hardcoded operator details, 0
 //! fabricated certificate references).
 
-mod store;
-
+mod evidence_files;
 mod retention;
 mod signers;
+mod store;
 mod subjects;
+
+pub use evidence_files::load_or_init_external_signing_key;
+use evidence_files::{
+    ExternalWormHistoryConfig, FileWormDestructionHistorySink, evidence_file_exists,
+};
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use aifina_core::{ActorId, OrgId, TenantCtx, canonicalize_jcs_bytes};
+use aifina_core::{ActorId, OrgId, TenantCtx};
+use aifina_org::adapters::evidence_files::persist_mandates_atomic_jcs;
 use aifina_org::pii_vault::{
     BlindIndexFieldKind, CreateSubjectInput, DestructionActRecord,
     InMemoryExternalRetentionKeyring, PiiEnvelopeCrypto, PiiVaultError, PiiVaultService,
@@ -130,53 +135,6 @@ pub struct Rkn179SignerConfigEntry {
     pub signing_key_path: PathBuf,
 }
 
-/// Persistent external WORM destruction history file configuration (stored outside DB & backups).
-struct ExternalWormHistoryConfig {
-    path: PathBuf,
-    signing_key: SigningKey,
-}
-
-/// Write-ahead external WORM destruction history sink invoked strictly BEFORE Phase 4 DB commit
-/// inside [`aifina_org::pii_vault::PiiDestructionOrchestrator`] (`Blocker 6`).
-struct FileWormDestructionHistorySink {
-    config: Arc<Mutex<Option<ExternalWormHistoryConfig>>>,
-}
-
-impl WormDestructionHistorySink for FileWormDestructionHistorySink {
-    fn append_and_fsync_act(
-        &self,
-        act: &DestructionActRecord,
-        journal_payload_jcs: &str,
-        verified_through_utc_ms: i64,
-    ) -> Result<(), PiiVaultError> {
-        let g = self
-            .config
-            .lock()
-            .map_err(|_| PiiVaultError::Storage("worm history lock poisoned".to_owned()))?;
-        let Some(cfg) = g.as_ref() else {
-            return Err(PiiVaultError::WormHistoryUnverifiable(
-                "external WORM destruction history file is not configured".to_owned(),
-            ));
-        };
-        let updated = if cfg.path.exists() {
-            let existing = SignedWormActHistory::load_from_file(&cfg.path)?;
-            existing.append_act_and_sign(
-                act.clone(),
-                journal_payload_jcs.to_owned(),
-                verified_through_utc_ms,
-                &cfg.signing_key,
-            )?
-        } else {
-            SignedWormActHistory::build_signed(
-                verified_through_utc_ms,
-                &[(act.clone(), journal_payload_jcs.to_owned())],
-                &cfg.signing_key,
-            )?
-        };
-        updated.save_atomic_jcs(&cfg.path)
-    }
-}
-
 /// Live PII Vault runtime attached to [`crate::router::ApiState`].
 pub struct PiiVaultRuntime {
     store: Mutex<ServerPiiVaultStore>,
@@ -197,77 +155,6 @@ fn generate_ephemeral_signing_key() -> SigningKey {
         std::process::abort();
     }
     SigningKey::from_bytes(&seed)
-}
-
-/// Loads a persistent 32-byte Ed25519 signing key seed from `path` (64-char hex or raw 32 bytes),
-/// or creates one atomically with `0o600` permissions if `create_if_missing` is `true`.
-pub fn load_or_init_external_signing_key(
-    path: &Path,
-    create_if_missing: bool,
-) -> Result<SigningKey, PiiVaultError> {
-    if create_if_missing
-        && !path
-            .try_exists()
-            .map_err(|e| PiiVaultError::Storage(e.to_string()))?
-    {
-        initialize_signing_key(path)?;
-    }
-    let raw = Zeroizing::new(fs::read(path).map_err(|e| {
-        PiiVaultError::Storage(format!(
-            "failed to read external signing key '{}': {e}",
-            path.display()
-        ))
-    })?);
-    let mut seed = Zeroizing::new([0u8; 32]);
-    if raw.len() == 32 {
-        seed.copy_from_slice(&raw);
-    } else {
-        let trimmed = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_owned());
-        let decoded = Zeroizing::new(hex::decode(trimmed.as_str()).map_err(|_| {
-            PiiVaultError::Storage(format!(
-                "external signing key '{}' must be 32 raw bytes or 64 hex chars",
-                path.display()
-            ))
-        })?);
-        if decoded.len() != 32 {
-            return Err(PiiVaultError::Storage(format!(
-                "external signing key '{}' decoded length != 32",
-                path.display()
-            )));
-        }
-        seed.copy_from_slice(&decoded);
-    }
-    Ok(SigningKey::from_bytes(&seed))
-}
-
-fn initialize_signing_key(path: &Path) -> Result<(), PiiVaultError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let storage = |e: std::io::Error| {
-        PiiVaultError::Storage(format!("initialize signing key '{}': {e}", path.display()))
-    };
-    fs::create_dir_all(parent).map_err(storage)?;
-    let mut seed = Zeroizing::new([0u8; 32]);
-    getrandom::fill(seed.as_mut())
-        .map_err(|e| PiiVaultError::Crypto(format!("CSPRNG key init failed: {e}")))?;
-    let hex_seed = Zeroizing::new(hex::encode(seed.as_slice()));
-    // The temp file is private from creation. Concurrent initializers must all read
-    // the same published key before issuing signatures against persistent WORM history.
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(storage)?;
-    tmp.write_all(hex_seed.as_bytes()).map_err(storage)?;
-    tmp.as_file().sync_all().map_err(storage)?;
-    match tmp.persist_noclobber(path) {
-        Ok(_) => {}
-        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(storage(e.error)),
-    }
-    #[cfg(unix)]
-    fs::File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(storage)?;
-    Ok(())
 }
 
 impl PiiVaultRuntime {
@@ -342,12 +229,10 @@ impl PiiVaultRuntime {
     /// Returns `true` iff this runtime is backed by PostgreSQL (static or routed).
     #[must_use]
     pub fn is_pg_backed(&self) -> bool {
-        self.store.lock().ok().is_some_and(|g| {
-            matches!(
-                *g,
-                ServerPiiVaultStore::Pg(_) | ServerPiiVaultStore::PgRouted(_)
-            )
-        })
+        matches!(
+            *lock_ignoring_poison(&self.store),
+            ServerPiiVaultStore::Pg(_) | ServerPiiVaultStore::PgRouted(_)
+        )
     }
 
     /// Opens and configures a persistent external [`FileExternalRetentionKeyring`] residing
@@ -387,71 +272,9 @@ fn lock_ignoring_poison<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn persist_mandates_atomic_jcs(
-    path: &Path,
-    mandates: &[ScheduledRetentionMandate],
-) -> Result<(), PiiVaultError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| {
-            PiiVaultError::Storage(format!("create retention mandates parent dir: {e}"))
-        })?;
-    }
-    let jcs = canonicalize_jcs_bytes(mandates)
-        .map_err(|e| PiiVaultError::Storage(format!("retention mandates JCS encode: {e}")))?;
-    let tmp = path.with_extension("mandates.tmp");
-    {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| PiiVaultError::Storage(format!("create retention mandates tmp: {e}")))?;
-        f.write_all(&jcs)
-            .map_err(|e| PiiVaultError::Storage(format!("write retention mandates tmp: {e}")))?;
-        f.sync_all()
-            .map_err(|e| PiiVaultError::Storage(format!("fsync retention mandates tmp: {e}")))?;
-    }
-    fs::rename(&tmp, path)
-        .map_err(|e| PiiVaultError::Storage(format!("rename retention mandates tmp: {e}")))?;
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Ok(dir) = fs::File::open(parent)
-    {
-        dir.sync_all().map_err(|e| {
-            PiiVaultError::Storage(format!("fsync retention mandates parent dir: {e}"))
-        })?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn concurrent_signing_key_initialization_publishes_one_key()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("signer.key");
-        let barrier = std::sync::Barrier::new(8);
-        std::thread::scope(|scope| {
-            let callers: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        barrier.wait();
-                        load_or_init_external_signing_key(&path, true).map(|sk| sk.verifying_key())
-                    })
-                })
-                .collect();
-            for caller in callers {
-                let key = caller.join().map_err(|_| "key initializer panicked")??;
-                assert_eq!(
-                    key,
-                    load_or_init_external_signing_key(&path, false)?.verifying_key()
-                );
-            }
-            Ok(())
-        })
-    }
 
     fn poison<T: Send>(mutex: &Mutex<T>) {
         std::thread::scope(|scope| {
@@ -464,6 +287,17 @@ mod tests {
             assert!(joined.is_err());
         });
         assert!(mutex.is_poisoned());
+    }
+
+    #[test]
+    fn poisoned_pg_store_refuses_resolution_without_switching_backends() {
+        let runtime = PiiVaultRuntime::new_pg_routed(Arc::new(PlacementRouter::new_empty()));
+        poison(&runtime.store);
+        assert!(runtime.is_pg_backed());
+        assert!(matches!(
+            runtime.current_store(),
+            Err(PiiVaultError::Storage(_))
+        ));
     }
 
     #[test]
