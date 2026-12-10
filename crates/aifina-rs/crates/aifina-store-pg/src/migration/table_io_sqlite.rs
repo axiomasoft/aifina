@@ -16,8 +16,61 @@ pub fn upsert_sqlite_row(
     row: &Value,
 ) -> Result<(), PgStoreError> {
     let meta = table_meta(table_name)?;
+    // Migration already holds the writer. Standalone calls need the same boundary
+    // around the pre-image read and the changed-column update.
+    let tx = conn
+        .is_autocommit()
+        .then(|| {
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        })
+        .transpose()
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let writer = tx.as_deref().unwrap_or(conn);
+    let previous = if !meta.append_only_do_nothing
+        && let Some(org) = s_opt(row, &meta.org_col)
+    {
+        fetch_sqlite_row_by_pk(writer, &org, table_name, row)?
+    } else {
+        None
+    };
+    write_sqlite_row(writer, table_name, row, previous.as_ref())?;
+    if let Some(tx) = tx {
+        tx.commit()
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_sqlite_row(
+    conn: &rusqlite::Connection,
+    table_name: &str,
+    row: &Value,
+    previous: Option<&Value>,
+) -> Result<(), PgStoreError> {
+    let meta = table_meta(table_name)?;
+    let mut keys = Vec::new();
+    let mut updates = Vec::new();
     let mut params_vec: Vec<SqlValue> = Vec::with_capacity(meta.columns.len());
     for col in &meta.columns {
+        if let Some(previous) = previous {
+            let differs = previous.get(&col.name) != row.get(&col.name);
+            let fields =
+                if col.name == meta.org_col || col.name == "id" || meta.pk_cols.contains(&col.name)
+                {
+                    if differs {
+                        return Err(PgStoreError::CutoverAborted(format!(
+                            "changed SQLite replay key {table_name}.{}",
+                            col.name
+                        )));
+                    }
+                    &mut keys
+                } else if differs {
+                    &mut updates
+                } else {
+                    continue;
+                };
+            fields.push(format!("{} = ?{}", col.name, params_vec.len() + 1));
+        }
         let v = match col.ty {
             ColBindType::Bytea => {
                 binary_value(row, &col.name, col.nullable)?.map_or(SqlValue::Null, SqlValue::Blob)
@@ -67,8 +120,29 @@ pub fn upsert_sqlite_row(
         params_vec.push(v);
     }
 
-    conn.execute(meta.sqlite_upsert(), rusqlite::params_from_iter(params_vec))
-        .map_err(|e| PgStoreError::Backend(format!("SQLite upsert `{table_name}` failed: {e}")))?;
+    // UPDATE OF origin guards fire even if an unchanged value is assigned to itself.
+    let update;
+    let sql = if previous.is_some() {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        update = format!(
+            "UPDATE {table_name} SET {} WHERE {}",
+            updates.join(", "),
+            keys.join(" AND ")
+        );
+        &update
+    } else {
+        meta.sqlite_upsert()
+    };
+    let written = conn
+        .execute(sql, rusqlite::params_from_iter(params_vec))
+        .map_err(|e| PgStoreError::Backend(format!("SQLite write `{table_name}` failed: {e}")))?;
+    if previous.is_some() && written != 1 {
+        return Err(PgStoreError::CutoverAborted(format!(
+            "missing SQLite row during {table_name} replay"
+        )));
+    }
     Ok(())
 }
 
