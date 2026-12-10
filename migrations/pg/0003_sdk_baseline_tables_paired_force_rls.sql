@@ -7715,6 +7715,121 @@ CREATE POLICY imp_tenant_scope ON public.resto_catering_149_status AS RESTRICTIV
 DROP TRIGGER IF EXISTS trg_worm_resto_catering_149_status_trunc ON public.resto_catering_149_status;
 CREATE TRIGGER trg_worm_resto_catering_149_status_trunc BEFORE TRUNCATE ON public.resto_catering_149_status FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.mkt_seller_account
+CREATE TABLE IF NOT EXISTS public.mkt_seller_account (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    profile TEXT COLLATE "C" NOT NULL,
+    external_cabinet_id TEXT COLLATE "C" NOT NULL,
+    credential_ref TEXT COLLATE "C" NOT NULL,
+    source_verifying_key TEXT COLLATE "C" NOT NULL,
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payer_identifier TEXT COLLATE "C" NOT NULL CHECK (length(trim(payer_identifier)) > 0),
+    fbo_warehouse_id TEXT COLLATE "C" CHECK ((fbo_warehouse_id IS NULL OR (fbo_warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    fbs_warehouse_id TEXT COLLATE "C" CHECK ((fbs_warehouse_id IS NULL OR (fbs_warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    calendar_jcs TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((calendar_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id),
+    FOREIGN KEY (org_id, fbo_warehouse_id) REFERENCES cst_record (org_id, id),
+    FOREIGN KEY (org_id, fbs_warehouse_id) REFERENCES cst_record (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_cabinet_external_uq ON public.mkt_seller_account (org_id, profile, external_cabinet_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_cabinet_contract_uq ON public.mkt_seller_account (org_id, contract_id);
+CALL axioma.install_paired_force_rls('public', 'mkt_seller_account', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_seller_account_trunc ON public.mkt_seller_account;
+CREATE TRIGGER trg_worm_mkt_seller_account_trunc BEFORE TRUNCATE ON public.mkt_seller_account FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.mkt_seller_report
+CREATE TABLE IF NOT EXISTS public.mkt_seller_report (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_cabinet_id TEXT COLLATE "C" NOT NULL CHECK (seller_cabinet_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_report_id TEXT COLLATE "C" NOT NULL,
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_start)),
+    period_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(period_end) AND period_end >= period_start),
+    payout_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(payout_due_on)),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    control_for_pay_minor BIGINT NOT NULL,
+    bank_payout_minor BIGINT NOT NULL,
+    calculated_lines_net_minor BIGINT NOT NULL,
+    reconciliation_delta_minor BIGINT NOT NULL,
+    posting_status TEXT COLLATE "C" NOT NULL CHECK (posting_status IN ('INGESTED','POSTED','BLOCKED_DELTA_MISMATCH')),
+    diagnostic_jcs TEXT COLLATE "C" CHECK ((diagnostic_jcs IS NULL OR ((diagnostic_jcs::jsonb IS NOT NULL)))),
+    custody_ref TEXT COLLATE "C" NOT NULL,
+    page_cursor TEXT COLLATE "C" NOT NULL,
+    batch_index BIGINT NOT NULL,
+    next_cursor TEXT COLLATE "C",
+    page_acknowledged BOOLEAN NOT NULL,
+    complete BOOLEAN NOT NULL,
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id) REFERENCES mkt_seller_account (org_id, id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    CHECK (reconciliation_delta_minor = control_for_pay_minor - calculated_lines_net_minor),
+    CHECK (posting_status <> 'POSTED' OR reconciliation_delta_minor = 0),
+    CHECK ((posting_status = 'POSTED') = (journal_entry_id IS NOT NULL)),
+    CHECK (posting_status <> 'POSTED' OR complete)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_external_uq ON public.mkt_seller_report (org_id, seller_cabinet_id, external_report_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_document_uq ON public.mkt_seller_report (org_id, document_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_cabinet_uq ON public.mkt_seller_report (org_id, seller_cabinet_id, id);
+CALL axioma.install_paired_force_rls('public', 'mkt_seller_report', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_seller_report_trunc ON public.mkt_seller_report;
+CREATE TRIGGER trg_worm_mkt_seller_report_trunc BEFORE TRUNCATE ON public.mkt_seller_report FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.mkt_seller_report_line
+CREATE TABLE IF NOT EXISTS public.mkt_seller_report_line (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_cabinet_id TEXT COLLATE "C" NOT NULL CHECK (seller_cabinet_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    report_id TEXT COLLATE "C" NOT NULL CHECK (report_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    line_fingerprint_blake3 TEXT COLLATE "C" NOT NULL CHECK (length(line_fingerprint_blake3) = 64),
+    op_kind TEXT COLLATE "C" NOT NULL,
+    qty_micro BIGINT NOT NULL,
+    net_for_pay_minor BIGINT NOT NULL,
+    origin_line_id TEXT COLLATE "C" CHECK ((origin_line_id IS NULL OR (origin_line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    origin_missing_reason TEXT COLLATE "C",
+    economic_facts_jcs TEXT COLLATE "C" NOT NULL CHECK ((economic_facts_jcs::jsonb IS NOT NULL)),
+    payment_status TEXT COLLATE "C",
+    bank_order_date TEXT COLLATE "C" CHECK ((bank_order_date IS NULL OR (axioma.is_valid_iso_date(bank_order_date)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+    CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, id);
+CALL axioma.install_paired_force_rls('public', 'mkt_seller_report_line', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_seller_report_line_trunc ON public.mkt_seller_report_line;
+CREATE TRIGGER trg_worm_mkt_seller_report_line_trunc BEFORE TRUNCATE ON public.mkt_seller_report_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.mkt_payout_reconciliation
+CREATE TABLE IF NOT EXISTS public.mkt_payout_reconciliation (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_cabinet_id TEXT COLLATE "C" NOT NULL CHECK (seller_cabinet_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    report_id TEXT COLLATE "C" NOT NULL CHECK (report_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    bank_statement_row_id TEXT COLLATE "C" NOT NULL CHECK (bank_statement_row_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    journal_entry_id TEXT COLLATE "C" NOT NULL CHECK (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, bank_statement_row_id) REFERENCES bnk_statement_tx (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_row_uq ON public.mkt_payout_reconciliation (org_id, bank_statement_row_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_journal_uq ON public.mkt_payout_reconciliation (org_id, journal_entry_id);
+CALL axioma.install_paired_force_rls('public', 'mkt_payout_reconciliation', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_payout_reconciliation ON public.mkt_payout_reconciliation;
+CREATE TRIGGER trg_worm_mkt_payout_reconciliation BEFORE UPDATE OR DELETE ON public.mkt_payout_reconciliation FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_mkt_payout_reconciliation_stmt ON public.mkt_payout_reconciliation;
+CREATE TRIGGER trg_worm_mkt_payout_reconciliation_stmt BEFORE UPDATE OR DELETE ON public.mkt_payout_reconciliation FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_mkt_payout_reconciliation_trunc ON public.mkt_payout_reconciliation;
+CREATE TRIGGER trg_worm_mkt_payout_reconciliation_trunc BEFORE TRUNCATE ON public.mkt_payout_reconciliation FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
