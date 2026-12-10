@@ -19,6 +19,8 @@ use futures_util::FutureExt;
 
 /// Engine-local operations on the connection already held by the command bus.
 pub trait JournalTx: aifina_pack_ru_connector::usn::UsnStore {
+    /// Dialect expression from the statement reconciler for the bank account’s dedicated GL account.
+    const BANK_LEDGER_ACCOUNT: &'static str;
     /// Row lock retained until the receipt transaction commits.
     const SHARE_ROW_LOCK: &'static str;
     /// Acquire transaction resources in the same namespace as settlement.
@@ -188,6 +190,8 @@ impl JournalEvent<'_> {
     }
 }
 impl JournalTx for Transaction<'_> {
+    const BANK_LEDGER_ACCOUNT: &'static str =
+        <Self as aifina_pack_ru_bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
     const SHARE_ROW_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
     fn serialize(&mut self, _: &[String]) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(super::super::settlement::locks::verify_writer_lock(self.0))

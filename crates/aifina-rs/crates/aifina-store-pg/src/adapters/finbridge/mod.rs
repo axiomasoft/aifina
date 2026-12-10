@@ -49,6 +49,8 @@ fn verify_principal(tx: &TenantTx<'_>, ctx: &TenantCtx) -> Result<(), ProblemDet
     if bound.tenant_id != ctx.tenant_id.as_str()
         || bound.org_id != ctx.org_id.as_str()
         || bound.actor_id != ctx.actor_id.as_str()
+        || bound.visible_direction_ids != ctx.visible_direction_ids
+        || bound.read_sensitive != ctx.read_sensitive
         || bound.sandbox
         || bound.active_persona != crate::canonicalize_active_persona(&ctx.active_role_id)
     {

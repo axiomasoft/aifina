@@ -1,4 +1,6 @@
 use super::*;
+#[path = "finbridge_discrepancy_smoke.rs"]
+mod discrepancy;
 use crate::core::LocalCoreEngine;
 use aifina_core::{DocumentId, PrefixedUlid, TenantCtx};
 use aifina_ports::CommandEnvelope;
@@ -242,7 +244,7 @@ pub(super) async fn exercise(
     s.check(&reference, &[("76.02", "62.02", "M.AR", "M.ADV_IN", 50000)])
         .await?;
     write_off(&mut s).await?;
-    discrepancies(&mut s).await
+    discrepancy::exercise(&mut s).await
 }
 
 async fn memo(
@@ -251,6 +253,7 @@ async fn memo(
     day: &str,
     amount: i64,
     books: [[&str; 2]; 2],
+    article: Option<&str>,
 ) -> Result<String> {
     let tx = s.engine.host.begin_immediate_write().await?;
     let mut posting:Value=serde_json::from_str(&tx.conn()?.query_row("SELECT g.payload FROM fin_posting_group g JOIN finbridge_inbox_fact f ON f.posting_group_id=g.id WHERE f.source_fact_ref=?1",[reference],|r|r.get::<_,String>(0))?)?;
@@ -269,6 +272,9 @@ async fn memo(
                 |r| r.get(0),
             )?;
             let leg = &mut entry["lines"][i]["leg"];
+            if let Some(article) = article {
+                leg["hotSlots"]["articleId"] = json!(article);
+            }
             leg["accountVersionId"] = json!(id);
             leg["amount"]["minor"] = json!(amount.to_string());
             leg["baseAmount"]["minor"] = json!(amount.to_string());
@@ -316,14 +322,34 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
     let first = source(&write(s, false));
     let opening = s.apply(write(s, false), "QUARANTINED").await?;
     s.apply(invoice(s), "POSTED").await?;
-    memo(
-        s,
-        &invoice_ref,
-        "2026-04-05",
-        610_000,
-        [["91.02", "63.01"], ["M.OPEX", "M.AR"]],
+    let confidential = PrefixedUlid::generate("art")?;
+    s.owner(
+        "org.article.create",
+        json!({"id":confidential,"name":"Reserve","articleKind":"PNL_REV",
+        "nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":true}),
     )
     .await?;
+    for (amount, article) in [(410_000, None), (200_000, Some(confidential.as_str()))] {
+        memo(
+            s,
+            &invoice_ref,
+            "2026-04-05",
+            amount,
+            [["91.02", "63.01"], ["M.OPEX", "M.AR"]],
+            article,
+        )
+        .await?;
+    }
+    let tx = s.engine.host.begin_immediate_write().await?;
+    let reserves: (i64, i64) = tx.conn()?.query_row(
+        "SELECT SUM(CASE WHEN l.is_sensitive_entry THEN l.amount_minor ELSE 0 END),
+                SUM(CASE WHEN NOT l.is_sensitive_entry THEN l.amount_minor ELSE 0 END)
+         FROM fin_journal_line l JOIN fin_account_version a ON a.id=l.account_version_id AND a.org_id=l.org_id
+         JOIN fin_journal_entry j ON j.org_id=l.org_id AND l.entry_id=j.id
+         WHERE j.document_id=?1 AND j.book_code='RSBU' AND a.code='63.01' AND l.side='credit'",
+        [doc.as_str()], |r| r.try_into())?;
+    assert_eq!(reserves, (200_000, 410_000));
+    tx.commit()?;
     let replay = json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]});
     let error = s
         .service
@@ -351,6 +377,28 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
         json!({"profileJcs":profile,"effectiveOn":"2026-01-01","currency":"RUB"}),
     )
     .await?;
+    let before = state(&s.engine.host.begin_immediate_write().await?)?;
+    for (directions, sensitive) in [("*", false), ("dir_01J00000000000000000000002", true)] {
+        let mut restricted = s.ctx.clone();
+        restricted.visible_direction_ids = directions.into();
+        restricted.read_sensitive = sensitive;
+        let replay =
+            json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]});
+        let err = s
+            .service
+            .dispatch(s.engine.command_bus.as_ref(), &restricted, REPLAY, replay)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 403);
+        assert!(
+            err.detail.contains("complete invoice reserve history"),
+            "{err:?}"
+        );
+        assert_eq!(
+            state(&s.engine.host.begin_immediate_write().await?)?,
+            before
+        );
+    }
     for expected in ["POSTED", "ALREADY_RESOLVED"] {
         let replay =
             json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]});
@@ -398,72 +446,5 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
         0
     );
     tx.commit()?;
-    Ok(())
-}
-
-async fn discrepancies(s: &mut Scenario<'_>) -> Result {
-    for (excess, day) in [(false, "2026-04-12"), (true, "2026-04-13")] {
-        let aggregate = if excess {
-            "exp_01JEF966K6L7M8N9P0Q1R2S3TC"
-        } else {
-            "exp_01JEF966K6L7M8N9P0Q1R2S3TB"
-        };
-        let fact = |s: &Scenario<'_>| {
-            s.fact(9, |f| {
-                change_identity(f, aggregate);
-                f["economicDate"] = json!(day);
-                f["money"]["amount"] = json!("1.00");
-            })
-        };
-        let e = s.dispatch(fact(s)).await.unwrap_err();
-        assert!(e.detail.contains("independent bank discrepancy"), "{e:?}");
-        let books = if excess {
-            [["51", "62.01"], ["M.CASH", "M.AR"]]
-        } else {
-            [["62.01", "51"], ["M.AR", "M.CASH"]]
-        };
-        let payment = source(&delivery(s.key, 0, |_| {}));
-        let entry = memo(s, &payment, day, 100, books).await?;
-        let tx = s.engine.host.begin_immediate_write().await?;
-        let id = PrefixedUlid::generate("bnk")?;
-        let balance = PrefixedUlid::generate("bnk")?;
-        tx.conn()?.execute(
-            include_str!("finbridge_discrepancy_fixture.sql"),
-            (id.as_str(), day, excess, aggregate, "1".repeat(64), &entry),
-        )?;
-        tx.conn()?.execute("INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
-            VALUES(?1,?2,'bnk_01J00000000000000000000002',?3,'RUB',100,?4,?5,?6,100,0,?7,'GAP_DETECTED')",
-            (s.ctx.org_id.as_str(),balance.as_str(),day,if excess{100}else{0},if excess{0}else{100},if excess{200}else{0},if excess{100}else{-100}))?;
-        tx.commit()?;
-        let payload = fact(s);
-        let reference = source(&payload);
-        s.denied_direction(&payload).await?;
-        s.rollback(payload.clone()).await?;
-        s.apply(payload, "POSTED").await?;
-        s.apply(fact(s), "DUPLICATE").await?;
-        let pair = if excess {
-            ("62.02", "76.19", "M.ADV_IN", "76.19", 100)
-        } else {
-            ("76.19", "62.01", "76.19", "M.AR", 100)
-        };
-        s.check(&reference, &[pair]).await?;
-        let again = s.fact(9, |f| {
-            f["revision"] = json!(2);
-            change_identity(f, aggregate);
-            f["economicDate"] = json!(day);
-            f["money"]["amount"] = json!("1.00");
-        });
-        assert!(
-            s.dispatch(again)
-                .await
-                .unwrap_err()
-                .detail
-                .contains("already posted")
-        );
-        let tx = s.engine.host.begin_immediate_write().await?;
-        let count:i64=tx.conn()?.query_row("SELECT COUNT(*) FROM fin_journal_entry j JOIN finbridge_inbox_fact f ON f.org_id=j.org_id AND f.posting_group_id=j.posting_group_id WHERE f.source_fact_ref=?1 AND j.idempotency_key=?2",
-            (&reference,format!("finbridge:discrepancy:{balance}:{id}")),|r|r.get(0))?;
-        assert_eq!(count, 2);
-    }
     Ok(())
 }

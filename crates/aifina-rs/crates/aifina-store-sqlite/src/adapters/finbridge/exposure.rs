@@ -17,6 +17,14 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
         let authorize =
             |ability| aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false);
         authorize("ledger.entry.post")?;
+        // RLS can hide entire reserve postings on an otherwise visible invoice.
+        if kind == WriteOffRecorded && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive) {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "write-off requires visibility of the complete invoice reserve history",
+            )
+            .with_status(403));
+        }
         if kind == ExposureDiscrepancy {
             authorize("bank.statement.read")?;
         }
@@ -91,6 +99,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let sql = format!(
             "{}{lock}",
             include_str!("../../../sql/finbridge/discrepancy_source.sql")
+                .replace("/* mapped ledger account */", D::BANK_LEDGER_ACCOUNT)
         );
         let row = unique(
             self.rows(
@@ -99,19 +108,38 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     d.aggregate_ref.as_str().into(),
                     d.economic_date.to_string().into(),
                     d.money.currency.as_str().into(),
-                    d.ledger_money().map_err(invalid)?.minor.into(),
+                    d.original_fact_ref.as_deref().unwrap_or("").into(),
                     buyer.as_str().into(),
                     contract
                         .ok_or_else(|| invalid("missing bank discrepancy contract"))?
                         .as_str()
                         .into(),
-                    d.original_fact_ref.as_deref().unwrap_or("").into(),
                 ],
             )
             .await?,
             "independent bank discrepancy",
         )?;
         self.check_source_visibility(ctx, &row["entry"]).await?;
+        let minor = |key: &str| row[key].parse::<i64>().map_err(invalid);
+        let delta = minor("bank_minor")?
+            .checked_sub(minor("posted_minor")?)
+            .ok_or_else(|| invalid("bank discrepancy overflow"))?;
+        let variance = minor("variance")?;
+        let amount = d.ledger_money().map_err(invalid)?.minor;
+        if delta == 0
+            || delta.checked_abs() != Some(amount)
+            || delta.signum() != variance.signum()
+            || delta.unsigned_abs() > variance.unsigned_abs()
+        {
+            return Err(invalid(
+                "unsubstantiated bank discrepancy amount or direction",
+            ));
+        }
+        let direction = if delta > 0 {
+            EvidenceDirection::Excess
+        } else {
+            EvidenceDirection::Shortage
+        };
         let basis = format!("finbridge:discrepancy:{}:", row["balance_id"]);
         self.db.lock(self.scope.org_id.as_str(), &basis).await?;
         let used = self
@@ -123,14 +151,12 @@ impl<D: JournalTx> FinBridgeStore<D> {
         if !used.is_empty() {
             return Err(invalid("bank discrepancy already posted"));
         }
-        let direction = match row["direction"].as_str() {
-            "shortage" => EvidenceDirection::Shortage,
-            "excess" => EvidenceDirection::Excess,
-            _ => return Err(invalid("unknown bank discrepancy direction")),
-        };
         Ok((
             direction,
-            format!("{basis}{}", row["statement_id"]),
+            format!(
+                "{basis}{}:{}:{}",
+                row["statement_id"], row["entry"], row["cash_line"]
+            ),
             DocumentId::parse(&row["document"]).map_err(invalid)?,
         ))
     }

@@ -7,6 +7,8 @@ use aifina_store_sqlite::adapters::finbridge::{
 };
 
 impl JournalTx for Transaction<'_> {
+    const BANK_LEDGER_ACCOUNT: &'static str =
+        <Self as aifina_pack_ru_bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
     const SHARE_ROW_LOCK: &'static str = " FOR SHARE OF l";
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
