@@ -47,6 +47,13 @@ pub enum WorkerRequest {
         /// Maximum ZIP compression ratio allowed.
         max_zip_ratio: u32,
     },
+    /// Decode one bounded workbook into position-preserving rows.
+    ParseTabularBatch {
+        /// Expected uploaded container.
+        format: crate::tabular_batch::WorkbookFormat,
+        /// Caller ceilings, clamped to the worker hard limits.
+        quota: aifina_ports::SandboxQuota,
+    },
     /// Normalize acquiring evidence inside the isolated parser.
     ParseAcquiring {
         /// CSV or workbook grammar.

@@ -26,6 +26,8 @@ cel.workspace = true
 aifina-bridges.workspace = true
 aifina-core.workspace = true
 aifina-config-payroll.workspace = true
+aifina-config-marketplaces.workspace = true
+blake3.workspace = true
 aifina-config-trade.workspace = true
 aifina-ledger.workspace = true
 aifina-pack-ru-wasm.workspace = true
@@ -37,7 +39,7 @@ quick-xml.workspace = true
 hex.workspace = true
 jiff.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 
 zip.workspace = true

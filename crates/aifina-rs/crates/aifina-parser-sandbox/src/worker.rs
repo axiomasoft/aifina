@@ -221,13 +221,18 @@ fn err_response(code: &str, mut detail: String) -> (WorkerResponse, Vec<u8>) {
     )
 }
 
-fn dispatch_worker_request(
+pub(crate) fn dispatch_worker_request(
     req: WorkerRequest,
     body: &[u8],
     schema_dir: &Path,
     extensions: &[&dyn WorkerExtension],
 ) -> (WorkerResponse, Vec<u8>) {
     match req {
+        WorkerRequest::ParseTabularBatch { format, quota } => {
+            crate::tabular_batch::response(format, &quota, body).unwrap_or_else(|e| {
+                err_response("aifina.parser.tabular_bomb_rejected", e.to_string())
+            })
+        }
         WorkerRequest::DecodeRaster => crate::ocr_raster::decode(body)
             .unwrap_or_else(|e| err_response("aifina.validation.invalid_payload", e)),
         WorkerRequest::ParseAcquiring { format, quota } => {

@@ -13,6 +13,7 @@ pub mod bwrap_runner;
 pub mod ipc;
 pub mod seatbelt_runner;
 pub mod seccomp;
+pub mod tabular_batch;
 pub mod win_appcontainer_runner;
 pub mod worker;
 
