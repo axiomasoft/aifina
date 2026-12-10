@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct SiblingHost {
+    pub(crate) attendance: crate::routes::attendance::Host,
     placements: Vec<Placement>,
     pub(crate) sqlite: Option<Arc<SqliteLifecycleHost>>,
 }
@@ -37,10 +38,8 @@ impl ApiState {
         }
         validate(&placements)?;
         sqlite::check_registry(&host).await?;
-        self.sibling = SiblingHost {
-            placements,
-            sqlite: Some(host),
-        };
+        self.sibling.placements = placements;
+        self.sibling.sqlite = Some(host);
         Ok(())
     }
 
@@ -48,6 +47,11 @@ impl ApiState {
         &mut self,
         cp: &aifina_store_pg::PgPool,
     ) -> Result<(), ProblemDetails> {
+        if let Some(path) = std::env::var_os("AIFINA_ATTENDANCE_CONFIG") {
+            self.sibling
+                .attendance
+                .configure(&std::fs::read(path).map_err(unavailable)?)?;
+        }
         let Some(path) = std::env::var_os("AIFINA_FLEXCRM_CONFIG") else {
             return Ok(());
         };

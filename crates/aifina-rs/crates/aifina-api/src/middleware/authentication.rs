@@ -53,9 +53,34 @@ pub(super) async fn authenticate_and_verify_persona(
     ),
     ProblemDetails,
 > {
+    if path.starts_with("/api/v1/metadata/commands/")
+        && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
+        && aifina_store_sqlite::adapters::flexcrm::attendance::ability(&key).is_some()
+    {
+        return Err(aifina_bridges::flexcrm::denied());
+    }
     let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
+        if parts.method == Method::POST && path == crate::routes::attendance::PATH {
+            let host = &state.sibling.attendance;
+            let kid = verify_axioma_wire_signature(
+                headers,
+                parts.method.as_str(),
+                parts.uri.path_and_query().map_or(path, |q| q.as_str()),
+                raw_body,
+                &host.keys,
+                &state.jti_replay_store,
+                now_secs,
+            )?;
+            let ctx = host.context(state, &kid, correlation_id, now_secs)?;
+            parts.extensions.insert(
+                aifina_store_sqlite::adapters::flexcrm::attendance::Admission::signed(
+                    &ctx, raw_body,
+                )?,
+            );
+            return Ok((ctx, None));
+        }
         if path.starts_with("/api/v1/seams/flexcrm/") {
             let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
             parts.extensions.insert(subject);

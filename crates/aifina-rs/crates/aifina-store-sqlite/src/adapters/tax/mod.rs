@@ -59,6 +59,7 @@ use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, u
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE || key == deal::CREATE)
         .then_some("doc.primary.draft")
+        .or_else(|| super::flexcrm::attendance::ability(key))
         .or_else(|| bfo::ability(key))
         .or_else(|| assets_repo::command_ability(key))
         .or_else(|| archive::command_ability(key))
@@ -100,6 +101,9 @@ pub fn command(
 ) -> Result<String, ProblemDetails> {
     if conn.is_autocommit() {
         return Err(failure("active transaction required"));
+    }
+    if super::flexcrm::attendance::ability(key).is_some() {
+        return Err(aifina_bridges::flexcrm::denied());
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;

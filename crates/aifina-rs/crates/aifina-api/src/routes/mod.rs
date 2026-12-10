@@ -2,6 +2,9 @@
 
 pub(crate) mod analytics;
 pub(crate) mod assets;
+pub(crate) mod attendance;
+#[cfg(test)]
+mod attendance_smoke;
 pub(crate) mod bank_acquiring;
 pub(crate) mod bank_connections;
 pub(crate) mod bank_payment_orders;

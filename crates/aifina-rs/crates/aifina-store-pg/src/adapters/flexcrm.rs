@@ -1,4 +1,5 @@
 //! Read scoped identity on the primary and claim launch credentials on the shared control plane.
+pub mod attendance;
 use crate::{PlacementRouter, TenantPrologueCtx, begin_read_tx};
 use aifina_bridges::flexcrm::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, denied, replayed, unavailable,

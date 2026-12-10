@@ -1,4 +1,8 @@
 //! Standalone sibling admission on the host's persistent writer.
+pub mod attendance;
+#[cfg(test)]
+mod attendance_smoke;
+pub mod attendance_sql;
 use crate::standalone_db_opener::SqliteLifecycleHost;
 use aifina_bridges::flexcrm::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, replayed, unavailable,

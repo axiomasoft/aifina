@@ -26,7 +26,15 @@ pub(super) async fn dispatch(
         .get::<aifina_bridges::flexcrm::saga::Subject>()
         .cloned()
         .filter(|_| path == "/mcp/v1" || flexcrm_saga::command(path).is_some());
-    if let Some(cmd) = flexcrm_saga::command(path) {
+    if let Some(signed) = request
+        .extensions()
+        .get::<aifina_store_sqlite::adapters::flexcrm::attendance::Admission>()
+    {
+        if let Err(e) = crate::routes::attendance::check(&state, tenant_ctx, signed, now_secs).await
+        {
+            return jcs_problem_response(&e);
+        }
+    } else if let Some(cmd) = flexcrm_saga::command(path) {
         if let Err(e) = flexcrm_saga::check(
             &state,
             tenant_ctx,

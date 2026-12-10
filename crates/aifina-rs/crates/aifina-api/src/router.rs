@@ -280,6 +280,10 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(handle_finbridge_wakeup),
         )
         .route(
+            crate::routes::attendance::PATH,
+            post(crate::routes::attendance::import),
+        )
+        .route(
             crate::routes::flexcrm::PATH,
             get(crate::routes::flexcrm::list).post(crate::routes::flexcrm::create),
         )

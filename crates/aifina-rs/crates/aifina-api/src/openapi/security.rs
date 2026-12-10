@@ -46,6 +46,8 @@ fn security_requirements(path: &str) -> Value {
     };
     if crate::middleware::is_public_route(path) {
         json!([])
+    } else if path == crate::routes::attendance::PATH {
+        json!([by(&[SCHEME_WIRE])])
     } else if path.starts_with("/api/v1/seams/flexcrm/") {
         json!([by(&[SCHEME_SIBLING])])
     } else if path.starts_with("/api/v1/seams/") {

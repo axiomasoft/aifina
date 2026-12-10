@@ -69,6 +69,9 @@ pub async fn command(
     idempotency: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    if aifina_store_sqlite::adapters::flexcrm::attendance::ability(key).is_some() {
+        return Err(aifina_bridges::flexcrm::denied());
+    }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
     if key == deal::CREATE {
