@@ -37,6 +37,18 @@ pub fn command(
         return Err(db_err("active transaction required"));
     }
     aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
+    if key == "ru.vat.advance.clear"
+        && let Some(doc) = payload["sourceDocId"].as_str()
+        && conn
+            .query_row(
+                super::finbridge::ISSUED_SHIPMENT,
+                [ctx.tenant_id.as_str(), ctx.org_id.as_str(), doc],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+    {
+        return Err(super::finbridge::issued_shipment_conflict());
+    }
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(conn, ctx, idempotency));
     let res = aifina_pack_ru_connector::vat::dispatch::dispatch(

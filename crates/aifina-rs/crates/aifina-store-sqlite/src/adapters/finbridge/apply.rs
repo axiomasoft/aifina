@@ -125,6 +125,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let decision = if let Some(f) = fact {
             let s = self.snapshot(&source, f, now).await?;
             let decision = match &proof {
+                _ if s.missing_payment => Ok(ProjectionDecision::Quarantine(
+                    QuarantineReason::MissingOriginalFactRef,
+                )),
                 SignedDelivery::Single {
                     body, signature, ..
                 } => project_envelope(
@@ -157,8 +160,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 {
                     return Err(invalid("opening member has different economic identity"));
                 }
-                if let ProjectionDecision::Quarantine(reason) =
-                    project(other, &s).map_err(invalid)?
+                if !s.missing_payment
+                    && let ProjectionDecision::Quarantine(reason) =
+                        project(other, &s).map_err(invalid)?
                 {
                     return outcome(
                         opening
@@ -206,19 +210,31 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     .await?;
                 ("QUARANTINED", q.clone(), Some(q))
             }
-            ProjectionDecision::Planned(plan) => {
+            ProjectionDecision::Planned(mut plan) => {
                 let f = fact.ok_or_else(|| invalid("opaque posting"))?;
                 let kind = f.details().fact_type;
+                use FactType::*;
                 if !matches!(
                     kind,
-                    FactType::PaymentCaptured | FactType::ExposureOverRefund
-                ) || (kind != FactType::PaymentCaptured && plan.income.is_some())
-                {
+                    PaymentCaptured
+                        | ExposureOverRefund
+                        | InvoiceIssued
+                        | AllocationApplied
+                        | AllocationReversed
+                        | RefundSucceeded
+                ) {
                     return Err(invalid(format!(
                         "required register writer unavailable for {kind:?}"
                     )));
                 }
-                let (group, additional) = self.post_fact(ctx, &plan, f, now).await?;
+                let settlement = self
+                    .prepare_settlement(ctx, f, &mut plan, &source, now)
+                    .await?;
+                let (group, additional) = self
+                    .post_fact(ctx, &plan, f, settlement.original_entry(), now)
+                    .await?;
+                self.settle(ctx, f, &plan, &settlement, &group, &additional, now)
+                    .await?;
                 let receipt = AppliedReceipt::from(plan.as_ref());
                 let capture = if kind == FactType::PaymentCaptured {
                     Some(
@@ -242,16 +258,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 {
                     return Err(invalid("persisted advance differs from register receipt"));
                 }
-                if let Some(lot) = &plan.lot {
-                    self.insert_balance(
-                        BalanceKind::Lot,
-                        &plan.source_fact_ref,
-                        &lot.payment_ref,
-                        lot.gross,
-                        lot.vat,
-                    )
-                    .await?;
-                }
+                self.settlement_balances(f, &plan).await?;
                 for sealed in std::iter::once(&group).chain(&additional) {
                     self.link_group(&plan.source_fact_ref, sealed, cutoff, version)
                         .await?;
@@ -285,6 +292,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         ctx: &TenantCtx,
         plan: &PostingPlan,
         f: &ValidatedFact,
+        original_entry: Option<&aifina_core::JournalEntryId>,
         now: i64,
     ) -> Result<(SealedGroup, Vec<SealedGroup>)> {
         for period in std::iter::once(&plan.target_period).chain(plan.original_period.as_ref()) {
@@ -293,19 +301,49 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 return Err(invalid("period epoch changed"));
             }
         }
-        let split = f.details().fact_type == FactType::PaymentCaptured
-            && plan
-                .movements
-                .iter()
-                .map(|m| i128::from(m.amount.minor))
-                .sum::<i128>()
-                > i128::from(aifina_core::MAX_GL_MINOR);
+        let split = matches!(
+            f.details().fact_type,
+            FactType::AllocationApplied | FactType::AllocationReversed
+        ) || plan
+            .movements
+            .iter()
+            .map(|m| i128::from(m.amount.minor))
+            .sum::<i128>()
+            > i128::from(aifina_core::MAX_GL_MINOR);
         let (ordinary, extra) = if split {
             plan.movements.split_at(1)
         } else {
             (plan.movements.as_slice(), &[][..])
         };
+        let management_accounts = self
+            .rows(
+                include_str!("../../../sql/finbridge/management_accounts.sql"),
+                [],
+            )
+            .await?
+            .into_iter()
+            .map(|r| (r["statutory"].clone(), r["management"].clone()))
+            .collect();
+        let mut direction = None;
+        let mut article = None;
+        if let Some(doc) = &plan.dimensions.legal_document {
+            let r=settlement::unique(self.rows("SELECT h.direction_id,CAST(h.ext AS TEXT) AS ext FROM doc_header h JOIN core_organization o ON o.id=h.org_id WHERE (o.tenant_account_id=$1 OR (o.tenant_account_id IS NULL AND substr(o.id,5)=substr($1,5))) AND h.org_id=$2 AND h.id=$3",[doc.as_str().into()]).await?,"journal source document")?;
+            direction = r
+                .get("direction_id")
+                .map(|v| PrefixedUlid::parse_with_prefix("dir", v))
+                .transpose()
+                .map_err(invalid)?;
+            let ext: serde_json::Value = serde_json::from_str(&r["ext"]).map_err(invalid)?;
+            article = ext["articleId"]
+                .as_str()
+                .map(|v| PrefixedUlid::parse_with_prefix("art", v))
+                .transpose()
+                .map_err(invalid)?;
+        }
         let event = JournalEvent {
+            management_accounts: &management_accounts,
+            direction,
+            article,
             date: plan.posting_date,
             economic: f.details().economic_date,
             dims: &plan.dimensions,
@@ -313,7 +351,21 @@ impl<D: JournalTx> FinBridgeStore<D> {
             currency: f.details().money.currency,
         };
         let key = &plan.source_fact_ref;
-        let primary = self.db.post(ctx, &event, key, now).await?;
+        let primary = if let Some(entry) = original_entry {
+            let cmd = aifina_ledger::application::red_storno_service::ReverseCommand {
+                entry_id: entry.clone(),
+                occurred_on: plan.posting_date,
+                reason: key.clone(),
+                mode: None,
+                partial: None,
+                tax_period_nu: None,
+                vat_period: None,
+                vat_sheet_kind: None,
+            };
+            self.db.reverse(ctx, cmd, key, now).await?
+        } else {
+            self.db.post(ctx, &event, key, now).await?
+        };
         let mut additional = Vec::new();
         if !extra.is_empty() {
             additional.push(

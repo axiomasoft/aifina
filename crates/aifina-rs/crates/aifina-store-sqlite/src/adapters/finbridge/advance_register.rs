@@ -31,9 +31,12 @@ impl AdvanceRegister<'_> {
         now: i64,
         standalone: bool,
     ) -> Result<RegisteredAdvance> {
-        let mut repo = SqlRuVatRepo(CaptureDriver {
+        let mut repo = SqlRuVatRepo(PostedDriver {
             inner: driver,
-            register: self,
+            unit: self.capture.unit,
+            document: self.document,
+            reference: self.reference(),
+            event: self.cash_event.as_ref(),
             now,
         });
         if let Some(body) = &self.positive_request {
@@ -54,13 +57,16 @@ impl AdvanceRegister<'_> {
     }
 }
 
-struct CaptureDriver<'a, D> {
-    inner: D,
-    register: &'a AdvanceRegister<'a>,
-    now: i64,
+pub(super) struct PostedDriver<'a, D> {
+    pub inner: D,
+    pub unit: &'a TaxId,
+    pub document: &'a DocumentId,
+    pub reference: &'a str,
+    pub event: Option<&'a TaxId>,
+    pub now: i64,
 }
 
-impl<D: VatSqlDriver> VatSqlDriver for CaptureDriver<'_, D> {
+impl<D: VatSqlDriver> VatSqlDriver for PostedDriver<'_, D> {
     fn org_id(&self) -> &OrgId {
         self.inner.org_id()
     }
@@ -84,14 +90,14 @@ impl<D: VatSqlDriver> VatSqlDriver for CaptureDriver<'_, D> {
         key: &str,
         now: i64,
     ) -> Result<TaxId> {
-        if let Some(event) = &self.register.cash_event {
-            if unit != self.register.capture.unit
-                || doc != self.register.document
+        if let Some(event) = self.event {
+            if unit != self.unit
+                || doc != self.document
                 || period.is_some()
-                || key != format!("{}:tax", self.register.reference())
+                || key != format!("{}:tax", self.reference)
                 || self.now != now
             {
-                return Err(invalid("cash and VAT event scopes differ"));
+                return Err(invalid("posted document and VAT event scopes differ"));
             }
             return Ok(event.clone());
         }
@@ -106,7 +112,7 @@ impl<D: VatSqlDriver> VatSqlDriver for CaptureDriver<'_, D> {
         _: i64,
     ) -> Result<JournalEntryId> {
         Err(invalid(
-            "capture requires the VAT position from its sealed journal",
+            "register requires the position from its sealed journal",
         ))
     }
 }

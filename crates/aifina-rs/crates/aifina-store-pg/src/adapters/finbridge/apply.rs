@@ -2,12 +2,46 @@ use super::*;
 use crate::adapters::{coa::PgCoaRepository, tax::transaction::Transaction};
 use aifina_ledger::domain::journal::sealed::SealedGroup;
 use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
-use aifina_store_sqlite::adapters::finbridge::{AdvanceRegister, JournalEvent, JournalTx};
+use aifina_store_sqlite::adapters::finbridge::{
+    AdvanceRegister, JournalEvent, JournalTx, SettlementRegister,
+};
 
 impl JournalTx for Transaction<'_> {
     const SHARE_ROW_LOCK: &'static str = " FOR SHARE OF l";
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
+    }
+    async fn settlement_books(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &SettlementRegister<'_>,
+        now: i64,
+    ) -> std::result::Result<(), aifina_core::ProblemDetails> {
+        let driver =
+            crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, register.reference());
+        register.write(driver, ctx, now).await
+    }
+    async fn reverse(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> std::result::Result<SealedGroup, aifina_core::ProblemDetails> {
+        let mut repo = crate::adapters::journal::Repository {
+            conn: self.0,
+            ctx,
+            now,
+            soft_override: false,
+            request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(|e| {
+                aifina_core::ProblemDetails::from_code("aifina.finbridge.storage", e.to_string())
+            })?,
+            key,
+        };
+        aifina_ledger::application::red_storno_service::RedStornoService::reverse(
+            &mut repo, cmd, now,
+        )
+        .await
     }
     const STANDALONE: bool = false;
     async fn register_advance(

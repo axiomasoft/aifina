@@ -8,7 +8,7 @@ use aifina_pack_ru_connector::{
 };
 use serde_json::json;
 
-fn statutory_entry(group: &SealedGroup) -> Result<&JournalEntryId> {
+pub(super) fn statutory_entry(group: &SealedGroup) -> Result<&JournalEntryId> {
     group
         .posting
         .entries

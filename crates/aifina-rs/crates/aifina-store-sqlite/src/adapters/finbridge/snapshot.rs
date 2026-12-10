@@ -11,6 +11,7 @@ pub(super) struct Snapshot {
     pub(super) receipt: Option<AppliedReceipt>,
     pub original: Option<OriginalEffect>,
     pub state: Option<PostingState>,
+    pub(super) missing_payment: bool,
     advances: BTreeMap<(String, BusinessDate, Option<String>), VatRule>,
 }
 impl UnitOfWork for Snapshot {
@@ -94,6 +95,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             receipt: self.receipt(&d.source_fact_ref).await?,
             original: None,
             state: None,
+            missing_payment: false,
             advances: BTreeMap::new(),
         };
         if s.receipt.is_some() {
@@ -183,7 +185,8 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .ok_or_else(|| invalid("dimensions outside posting scope"))?;
         let currency = CurrencyCode::parse(&r["functional_currency"]).map_err(invalid)?;
         let mut posting_date = date;
-        if let Some(OriginalEffect::Invoice { period, .. }) = &s.original
+        if d.fact_type == FactType::CreditNoteIssued
+            && let Some(OriginalEffect::Invoice { period, .. }) = &s.original
             && period.state == PeriodLockState::HardClosed
             && period.dates.end() >= date
         {
@@ -202,9 +205,19 @@ impl<D: JournalTx> FinBridgeStore<D> {
             Some(r) => self.lot_balance(BalanceKind::Lot, r).await?,
             None => None,
         };
+        if d.fact_type == FactType::AllocationApplied
+            && lot.is_none()
+            && let Some(reference) = lot_ref
+        {
+            if self.receipt(reference).await?.is_some() {
+                return Err(invalid("referenced fact has no advance lot"));
+            }
+            s.missing_payment = true;
+            return Ok(s);
+        }
         let vat = match (&s.original, &lot) {
-            (Some(OriginalEffect::Invoice { vat, .. }), _) => vat.clone(),
             (Some(OriginalEffect::Allocation(l)), _) | (_, Some(l)) => l.rule.clone(),
+            (Some(OriginalEffect::Invoice { vat, .. }), _) => vat.clone(),
             _ => {
                 let (code, hints) = service
                     .vat_rules
@@ -246,8 +259,19 @@ impl<D: JournalTx> FinBridgeStore<D> {
             _ => return Err(invalid("ambiguous bank evidence")),
         };
         for a in &d.settled_advance_refs {
-            let matches=self.rows("SELECT f.source_fact_ref FROM finbridge_inbox_fact f JOIN fin_posting_group g ON g.org_id=f.org_id AND g.id=f.posting_group_id JOIN doc_header h ON h.org_id=f.org_id AND h.id=g.source_document_id WHERE f.tenant_id=$1 AND f.org_id=$2 AND f.fact_kind='payment.captured' AND h.number=$3 AND CAST(h.economic_date AS TEXT)=$4 AND ($5='' OR f.source_fact_ref=$5) AND h.party_id=$6",
-                [a.doc_no.as_str().into(),a.doc_date.to_string().into(),a.source_fact_ref.as_deref().unwrap_or("").into(),buyer.as_str().into()]).await?;
+            let matches = self
+                .rows(
+                    include_str!("../../../sql/finbridge/settlement_advance.sql"),
+                    [
+                        a.source_fact_ref.as_deref().unwrap_or("").into(),
+                        a.doc_no.as_str().into(),
+                        a.doc_date.to_string().into(),
+                        buyer.as_str().into(),
+                        contract.as_ref().map_or("", |c| c.as_str()).into(),
+                        d.money.currency.as_str().into(),
+                    ],
+                )
+                .await?;
             if let [r] = matches.as_slice()
                 && let Some(receipt) = self.receipt(&r["source_fact_ref"]).await?
             {

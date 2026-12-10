@@ -1,5 +1,7 @@
 //! Server entry point for the shared FinBridge storage operations.
 mod apply;
+#[cfg(test)]
+mod settlement_scenario;
 pub(crate) use apply::write;
 pub(crate) mod migration;
 use crate::TenantTx;

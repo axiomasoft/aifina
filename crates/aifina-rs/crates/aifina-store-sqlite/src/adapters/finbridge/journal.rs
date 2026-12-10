@@ -18,7 +18,7 @@ use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
 use futures_util::FutureExt;
 
 /// Engine-local operations on the connection already held by the command bus.
-pub trait JournalTx: TaxStorePort {
+pub trait JournalTx: aifina_pack_ru_connector::usn::UsnStore {
     /// Row lock retained until the receipt transaction commits.
     const SHARE_ROW_LOCK: &'static str;
     /// Acquire transaction resources in the same namespace as settlement.
@@ -41,6 +41,21 @@ pub trait JournalTx: TaxStorePort {
         key: &str,
         now: i64,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// Persist the statutory effects against the journals sealed by this fact.
+    fn settlement_books(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &SettlementRegister<'_>,
+        now: i64,
+    ) -> impl Future<Output = Result<()>> + Send;
+    /// Reverse a verified original group with its real line identities.
+    fn reverse(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<SealedGroup>> + Send;
     /// Resolve actual account versions and emit the journal on the caller's connection.
     fn post(
         &mut self,
@@ -59,6 +74,12 @@ pub struct JournalEvent<'a> {
     pub economic: BusinessDate,
     /// Validated local party, contract and document.
     pub dims: &'a PostingDimensions,
+    /// Management counterparts configured through the settlement account-role command.
+    pub management_accounts: &'a BTreeMap<String, String>,
+    /// Source document accounting dimensions.
+    pub direction: Option<PrefixedUlid>,
+    /// Article attributed by the registered local document.
+    pub article: Option<PrefixedUlid>,
     /// Independent movement pairs.
     pub movements: &'a [Movement],
     /// Verified organization functional currency.
@@ -88,6 +109,13 @@ impl JournalEvent<'_> {
                 let nu = Money::zero(self.currency);
                 let debit = u16::try_from(lines.len() + 1).map_err(invalid)?;
                 for (side, code) in [(LegSide::Debit, pair.debit), (LegSide::Credit, pair.credit)] {
+                    let code = if book == BookScope::Mgmt {
+                        self.management_accounts
+                            .get(code)
+                            .map_or(code, String::as_str)
+                    } else {
+                        code
+                    };
                     let scoped = repo.resolve_account_by_code(ctx, book, code, slice).await?;
                     let av = match scoped {
                         Some(version) => Some(version),
@@ -102,6 +130,8 @@ impl JournalEvent<'_> {
                     let hot = HotDimensionSlots {
                         party_id: Some(self.dims.buyer.clone()),
                         contract_id: self.dims.contract.clone(),
+                        direction_id: self.direction.clone(),
+                        article_id: self.article.clone(),
                         ..Default::default()
                     };
                     lines.push(JournalLine {
@@ -154,6 +184,52 @@ impl JournalTx for Transaction<'_> {
     const SHARE_ROW_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
     fn serialize(&mut self, _: &[String]) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(super::super::settlement::locks::verify_writer_lock(self.0))
+    }
+    fn settlement_books(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &SettlementRegister<'_>,
+        now: i64,
+    ) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready((|| {
+            let driver = crate::adapters::ru_vat::SqliteVatDriver::with_ctx(
+                self.0,
+                ctx,
+                register.reference(),
+            );
+            register
+                .write(driver, ctx, now)
+                .now_or_never()
+                .ok_or_else(|| invalid("SQLite settlement books yielded"))?
+        })())
+    }
+    fn reverse(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<SealedGroup>> + Send {
+        std::future::ready((|| {
+            let mut repo = crate::adapters::journal::Repository {
+                conn: self.0,
+                ctx,
+                now,
+                soft_override: false,
+                request_hash: aifina_core::jcs_sha256_hex(&cmd).map_err(|e| {
+                    aifina_core::ProblemDetails::from_code(
+                        "aifina.finbridge.storage",
+                        e.to_string(),
+                    )
+                })?,
+                key,
+            };
+            aifina_ledger::application::red_storno_service::RedStornoService::reverse(
+                &mut repo, cmd, now,
+            )
+            .now_or_never()
+            .ok_or_else(|| invalid("SQLite reversal yielded"))?
+        })())
     }
     const STANDALONE: bool = true;
     fn register_advance(

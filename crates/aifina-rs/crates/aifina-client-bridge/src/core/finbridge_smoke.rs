@@ -1,6 +1,8 @@
 //! Exercise internal service admission on the actual encrypted native command and read ports.
 #[path = "finbridge_capture_checks.rs"]
 mod capture_checks;
+#[path = "finbridge_settlement_smoke.rs"]
+mod settlement_checks;
 use super::journal_host::initialize;
 use crate::adapters::NativeSemanticQuery;
 use aifina_core::{ActorKind, CommandReceiptId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
@@ -12,28 +14,9 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-fn delivery(key: &SigningKey, after: i64, edit: impl FnOnce(&mut Value)) -> Value {
-    signed_fact(key, after, 0, edit)
-}
-
-fn signed_fact(key: &SigningKey, after: i64, index: usize, edit: impl FnOnce(&mut Value)) -> Value {
-    let line = include_str!("../../../aifina-bridges/src/finbridge/signed_facts.txt")
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .nth(index)
-        .unwrap();
-    let mut body: Value = serde_json::from_str(line).unwrap();
-    body.as_object_mut().unwrap().remove("digest");
-    edit(&mut body);
-    body["digest"] = json!(format!("sha256:{}", jcs_sha256_hex(&body).unwrap()));
-    signed_payload(key, after, &body)
-}
-
-fn signed_payload(key: &SigningKey, after: i64, body: &Value) -> Value {
-    let body = canonicalize_jcs_string(body).unwrap();
-    let sig = URL_SAFE_NO_PAD.encode(key.sign(body.as_bytes()).to_bytes());
-    json!({"kind":"single","after":after,"body":body,"signature":format!("ed25519;kid=billing;sig={sig}")})
-}
+#[path = "../../../aifina-store-sqlite/src/adapters/finbridge/tests/settlement_inputs.rs"]
+mod inputs;
+use inputs::*;
 
 #[tokio::test]
 async fn authenticated_native_delivery_quarantine_replay_and_refusal()
@@ -172,30 +155,6 @@ async fn authenticated_native_delivery_quarantine_replay_and_refusal()
     assert_eq!(latest["processed"], won);
     assert_eq!(latest["effectVersion"], "2");
     Ok(())
-}
-
-fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<Service> {
-    Arc::new(Service {
-        actor: ctx.actor_id.clone(),
-        role: ctx.active_role_id.clone(),
-        vat_rules: BTreeMap::from([(
-            "STANDARD_TAXABLE".into(),
-            ("ru.vat.22_122.advance".into(), vec!["VAT_22_122".into()]),
-        )]),
-        simplified_tax: false,
-        source: SubscriptionSource {
-            tenant_id: ctx.tenant_id.clone(),
-            tenant_ref: "tenant".into(),
-            subscriber_ref: "accounting".into(),
-            source: TrustedSource {
-                org_id: ctx.org_id.clone(),
-                installation_ref: "inst_cloud_ru1".into(),
-                environment: "prod".into(),
-                seller_ref: "seller_example_ooo".into(),
-                keys: BTreeMap::from([("billing".into(), signer.verifying_key())]),
-            },
-        },
-    })
 }
 
 #[tokio::test]
@@ -384,7 +343,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         assert_eq!(result.data["outcome"], "POSTED");
         let tx = engine.host.begin_immediate_write().await?;
         capture_checks::registers(&tx, &doc, gross, tax, groups, usn)?;
-        if tax == 0 {
+        if tax == 0 && usn {
             tx.conn()?.execute(
                 "UPDATE tax_pack_install SET status='SUPERSEDED' WHERE status='ACTIVE'",
                 [],
@@ -421,6 +380,17 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
             capture_checks::cash(&tx, &doc, gross - tax, before_threshold)?;
         }
         tx.commit()?;
+        if tax == 0 {
+            if usn {
+                let tx = engine.host.begin_immediate_write().await?;
+                tx.conn()?.execute(
+                    "UPDATE tax_pack_install SET status='ACTIVE' WHERE status='SUPERSEDED'",
+                    [],
+                )?;
+                tx.commit()?;
+            }
+            settlement_checks::lifecycle(engine, &ctx, &service, &signer, usn).await?;
+        }
         if !orphan.is_null() {
             for outcome in ["POSTED", "ALREADY_RESOLVED"] {
                 let replay = json!({"opening":orphan,"attempt":CommandReceiptId::generate()});

@@ -13,6 +13,22 @@ mod apply;
 mod receipts;
 pub use apply::write_local;
 mod claims;
+mod refund_cash;
+mod settlement;
+mod settlement_balances;
+mod settlement_books;
+mod settlement_effects;
+pub use settlement_books::SettlementRegister;
+/// Checks whether the signed invoice writer already issued the shipment in this scope.
+pub const ISSUED_SHIPMENT: &str = include_str!("../../../sql/finbridge/issued_shipment.sql");
+/// Reissuing an already posted signed shipment would duplicate its sales-book entry.
+pub fn issued_shipment_conflict() -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.tax.duplicate_record",
+        "FinBridge shipment already issued",
+    )
+    .with_status(409)
+}
 mod read;
 mod snapshot;
 pub use read::read_local;
