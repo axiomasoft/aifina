@@ -253,10 +253,10 @@ async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Err
     if acquiring {
         acquiring::install(db, &org, &tenant)?;
     } else {
-        db.execute_batch("CREATE TABLE core_organization(id TEXT PRIMARY KEY,tenant_account_id TEXT) STRICT;
+        db.execute_batch("CREATE TABLE core_organization(id TEXT PRIMARY KEY,tenant_account_id TEXT,settings TEXT NOT NULL DEFAULT '{}') STRICT;
         CREATE TABLE sync_outbox(org_id TEXT,id TEXT,created_at INTEGER,idempotency_key TEXT,item_type TEXT,aggregate_id TEXT,logical_version INTEGER,payload TEXT,policy TEXT,status TEXT,attempt_count INTEGER) STRICT;")?;
         db.execute(
-            "INSERT INTO core_organization VALUES(?1,?2)",
+            "INSERT INTO core_organization(id,tenant_account_id) VALUES(?1,?2)",
             [org.as_str(), tenant.as_str()],
         )?;
     }

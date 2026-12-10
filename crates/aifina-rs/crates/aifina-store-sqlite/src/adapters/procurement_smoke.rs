@@ -201,3 +201,47 @@ async fn procurement_statement_holds_close() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn advance_uses_receipt_cash_account_without_changing_settlement_defaults()
+-> Result<(), Error> {
+    use aifina_ledger::{
+        domain::settlement::SettlementAccountMap, ports::settlement::SettlementRepository,
+    };
+    use aifina_pack_ru_connector::procurement::ProcurementTransaction;
+    let (_dir, host, ctx) = fixture().await?;
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    let defaults: SettlementAccountMap =
+        serde_json::from_str(include_str!("finbridge/tests/settlement_accounts.json"))?;
+    for (_, book, code) in defaults.as_role_bindings() {
+        db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,?4,'active','RUB',?5)",
+            (ORG, aifina_core::AccountId::generate().as_str(), code, book.as_str(), DAY))?;
+    }
+    let mut repo =
+        super::procurement::local_repository(&tx, &ctx, 1000, "digest", "advance-receipt")?;
+    repo.save_settlement_account_map(&defaults, 1000).await?;
+    let mut expected = defaults.clone();
+    expected.statutory_cash_code = "55.04".into();
+    let scoped = repo
+        .settlement_for_account(&expected.statutory_cash_code)
+        .load_settlement_account_map()
+        .await?;
+    assert_eq!(scoped, Some(expected));
+    assert_eq!(repo.load_settlement_account_map().await?, Some(defaults));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsigned_procurement_command_is_denied_on_the_native_writer() -> Result<(), Error> {
+    let (_dir, host, ctx) = fixture().await?;
+    let tx = host.begin_immediate_write().await?;
+    let key = super::procurement::COMMAND;
+    assert_eq!(tax::command_ability(key), Some("doc.primary.post"));
+    let error = command(tx.conn()?, &ctx, key, json!({})).expect_err("signed admission required");
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "aifina.auth.permission_denied")
+    );
+    Ok(())
+}

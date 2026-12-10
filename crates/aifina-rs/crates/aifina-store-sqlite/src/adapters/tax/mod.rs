@@ -34,6 +34,11 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    super::schema_upgrade::install_cdc_if_enabled(
+        conn,
+        include_str!(concat!(env!("OUT_DIR"), "/procurement_cdc.sql")),
+    )
+    .map_err(backend)?;
     super::schema_upgrade::rename_prefixed_column(conn, "auth_jti_seen", "sibling_policy_epoch")
         .map_err(backend)?;
     let authority:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ru_tks_demand') WHERE name='fns_authority_code')",[],|row|row.get(0)).map_err(backend)?;
@@ -104,9 +109,7 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(failure("active transaction required"));
     }
-    if super::sibling::requires_signed_wire_admission(key) {
-        return Err(aifina_bridges::sibling::denied());
-    }
+    super::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
     let result = if key == deal::CREATE {

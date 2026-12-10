@@ -26,6 +26,7 @@ pub(crate) struct PgSettlementRepository<'a> {
     pub(crate) now_ms: i64,
     pub(crate) request_hash: String,
     pub(crate) idempotency_key: &'a str,
+    pub(crate) statutory_cash_override: Option<String>,
     pub(super) group_seq: u32,
     pub(crate) active_close_run_id: Option<PrefixedUlid>,
     pub(crate) license_admission_epoch: Option<i64>,
@@ -55,6 +56,7 @@ impl<'a> PgSettlementRepository<'a> {
             now_ms,
             request_hash,
             idempotency_key,
+            statutory_cash_override: None,
             group_seq: 0,
             active_close_run_id: None,
             license_admission_epoch: None,
@@ -344,7 +346,13 @@ impl SettlementRepository for PgSettlementRepository<'_> {
         &mut self,
     ) -> Result<Option<aifina_ledger::domain::settlement::SettlementAccountMap>, ProblemDetails>
     {
-        super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str()).await
+        let mut accounts =
+            super::repo_helpers::load_settlement_account_map(self.conn, self.ctx.org_id.as_str())
+                .await?;
+        if let (Some(accounts), Some(code)) = (&mut accounts, &self.statutory_cash_override) {
+            accounts.statutory_cash_code.clone_from(code);
+        }
+        Ok(accounts)
     }
 
     async fn save_settlement_account_map(

@@ -140,6 +140,7 @@ impl SqliteLocalCommandBus {
 }
 
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
     aifina_store_sqlite::adapters::finbridge::service::authorize(ctx, key)?;
     if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(key)
         .or_else(|| (key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))

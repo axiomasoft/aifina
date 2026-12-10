@@ -26,11 +26,16 @@ pub struct SeamCommandSpec {
     pub key: &'static str,
     /// Capability checked by the dispatcher.
     pub ability: &'static str,
-    /// Requires a verified attendance envelope.
+    /// Requires a verified wire envelope.
     pub requires_signed_wire_admission: bool,
 }
 /// Registered command policies for both storage adapters.
 pub const COMMANDS: &[SeamCommandSpec] = &[
+    SeamCommandSpec {
+        key: super::procurement::COMMAND,
+        ability: "doc.primary.post",
+        requires_signed_wire_admission: true,
+    },
     super::catering::policy(super::catering::SHIFT),
     super::catering::policy(super::catering::KITCHEN),
     super::catering::policy(super::catering::INVENTORY),
@@ -80,6 +85,13 @@ pub fn requires_signed_wire_admission(key: &str) -> bool {
     POLICY
         .command(key)
         .is_some_and(|p| p.requires_signed_wire_admission)
+}
+/// Reject signed-only commands before generic dispatch or receipt replay.
+pub fn admit_unsigned_command(key: &str) -> Result<(), ProblemDetails> {
+    if requires_signed_wire_admission(key) {
+        return Err(aifina_bridges::sibling::denied());
+    }
+    Ok(())
 }
 /// Required capability for a registered deal projection.
 pub fn query_ability(key: &str) -> Option<&'static str> {

@@ -21,14 +21,16 @@ impl ProcurementTransaction for PgSettlementRepository<'_> {
     fn data(&mut self) -> impl TaxStorePort {
         Transaction(self.conn)
     }
-    fn settlement_for_account(&mut self, _cash_code: &str) -> impl SettlementRepository {
-        PgSettlementRepository::new(
+    fn settlement_for_account(&mut self, cash_code: &str) -> impl SettlementRepository {
+        let mut repo = PgSettlementRepository::new(
             self.conn,
             self.ctx,
             self.now_ms,
             self.request_hash.clone(),
             self.idempotency_key,
-        )
+        );
+        repo.statutory_cash_override = Some(cash_code.to_owned());
+        repo
     }
     fn vat_books(&mut self) -> impl RuVatDispatchPort {
         SqlRuVatRepo(PgVatDriver::with_ctx(

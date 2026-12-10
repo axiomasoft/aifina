@@ -38,6 +38,7 @@ pub const SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str = concat!(
     )),
     include_str!(concat!(env!("OUT_DIR"), "/attendance_cdc.sql")),
     include_str!(concat!(env!("OUT_DIR"), "/resto_cdc.sql")),
+    include_str!(concat!(env!("OUT_DIR"), "/procurement_cdc.sql")),
 );
 
 #[cfg(test)]

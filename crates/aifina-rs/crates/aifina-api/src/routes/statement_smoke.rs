@@ -8,9 +8,6 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
     let db = tx.conn()?;
     install_journal_tables(db)?;
     let gl = aifina_core::AccountId::generate();
-    db.execute_batch(
-        "ALTER TABLE core_organization ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'",
-    )?;
     db.execute(
         "UPDATE core_organization SET settings=?1 WHERE id=?2",
         [

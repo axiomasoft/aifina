@@ -69,9 +69,7 @@ pub async fn command(
     idempotency: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    if aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(key) {
-        return Err(aifina_bridges::sibling::denied());
-    }
+    aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
     if key == deal::CREATE {

@@ -52,6 +52,9 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
             "seam_attendance_inbox",
             "pay_timesheet_t13",
             "pay_retro_recalc_queue",
+            "procurement_contract",
+            "procurement_event_log",
+            "treasury_shield_incident",
         ] {
             let triggers = |db: &Connection| -> rusqlite::Result<Vec<String>> {
                 db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1 ORDER BY name")?

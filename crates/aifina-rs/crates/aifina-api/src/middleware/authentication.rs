@@ -55,10 +55,8 @@ pub(super) async fn authenticate_and_verify_persona(
 > {
     if path.starts_with("/api/v1/metadata/commands/")
         && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
-        && (aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(&key)
-            || key == aifina_store_sqlite::adapters::procurement::COMMAND)
     {
-        return Err(aifina_bridges::sibling::denied());
+        aifina_store_sqlite::adapters::sibling::admit_unsigned_command(&key)?;
     }
     let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
