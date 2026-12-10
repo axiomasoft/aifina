@@ -23,6 +23,7 @@ use crate::partner_runtime::{load_partner_assertion_keys, spawn_pg_partner_inval
 use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_key};
 use crate::router::{ApiConfig, ApiState};
 
+pub(crate) mod catering;
 mod config;
 pub(crate) mod sibling;
 pub use config::PgServerConfig;

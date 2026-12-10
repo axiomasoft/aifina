@@ -62,8 +62,13 @@ pub(super) async fn authenticate_and_verify_persona(
     let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
-        if parts.method == Method::POST && path == crate::routes::attendance::PATH {
-            let host = &state.sibling.attendance;
+        let catering = path.starts_with(crate::routes::catering::PREFIX);
+        if catering || (parts.method == Method::POST && path == crate::routes::attendance::PATH) {
+            let host = if catering {
+                &state.sibling.catering.bindings
+            } else {
+                &state.sibling.attendance
+            };
             let kid = verify_axioma_wire_signature(
                 headers,
                 parts.method.as_str(),
@@ -74,6 +79,13 @@ pub(super) async fn authenticate_and_verify_persona(
                 now_secs,
             )?;
             let (ctx, system) = host.context(state, &kid, correlation_id, now_secs)?;
+            if catering {
+                parts.extensions.insert(
+                    crate::production::catering::admit(state, &ctx, kid, path, raw_body, now_secs)
+                        .await?,
+                );
+                return Ok((ctx, None));
+            }
             parts.extensions.insert(
                 aifina_store_sqlite::adapters::sibling::attendance::Admission::signed(
                     &ctx, system, raw_body,

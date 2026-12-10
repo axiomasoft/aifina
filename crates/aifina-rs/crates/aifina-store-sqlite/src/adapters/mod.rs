@@ -2,6 +2,7 @@
 pub mod agent_events;
 pub mod assistant_local;
 pub mod assistant_metering;
+pub mod catering;
 pub mod coa;
 pub mod finbridge;
 pub mod hitl;

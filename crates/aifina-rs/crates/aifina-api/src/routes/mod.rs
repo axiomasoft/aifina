@@ -12,6 +12,9 @@ pub(crate) mod bank_runtime;
 #[cfg(test)]
 mod bank_smoke;
 pub(crate) mod bank_statements;
+pub(crate) mod catering;
+#[cfg(test)]
+mod catering_smoke;
 pub(crate) mod edo;
 pub mod entitlements;
 pub(crate) mod leases;

@@ -227,6 +227,9 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if key == super::catering::DELTA {
+        return super::catering::decision(tx, ctx, filters).await;
+    }
     if matches!(key, deal::LIST | deal::BIND) {
         return super::sibling::deals::query(tx, ctx, key, filters, now).await;
     }

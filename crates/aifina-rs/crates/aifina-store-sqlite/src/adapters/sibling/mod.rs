@@ -31,6 +31,9 @@ pub struct SeamCommandSpec {
 }
 /// Registered command policies for both storage adapters.
 pub const COMMANDS: &[SeamCommandSpec] = &[
+    super::catering::policy(super::catering::SHIFT),
+    super::catering::policy(super::catering::KITCHEN),
+    super::catering::policy(super::catering::INVENTORY),
     SeamCommandSpec {
         key: aifina_bridges::sibling::deal::CREATE,
         ability: "doc.primary.draft",
@@ -57,6 +60,7 @@ pub struct SeamCommandPolicy {
 const POLICY: SeamCommandPolicy = SeamCommandPolicy {
     commands: COMMANDS,
     queries: &[
+        (super::catering::DELTA, "tax.register.read"),
         (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
         (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
     ],

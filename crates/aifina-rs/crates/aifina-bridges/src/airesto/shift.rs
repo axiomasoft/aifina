@@ -98,7 +98,7 @@ pub fn project(
     zone: &OrgTimeZone,
     currency: CurrencyCode,
 ) -> Result<Shift, ProblemDetails> {
-    let v = envelope(raw, "airesto.shift_close.v1")?;
+    let v = envelope(raw, crate::shift_close::SHIFT_SCHEMA)?;
     let closed: Timestamp = decode(&v["closedAt"])?;
     let tz = jiff::tz::TimeZone::get(zone.as_str()).map_err(invalid)?;
     let local = |ts: Timestamp| {

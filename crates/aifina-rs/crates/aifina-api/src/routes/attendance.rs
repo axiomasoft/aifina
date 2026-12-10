@@ -44,7 +44,7 @@ struct Binding {
 pub(crate) struct Host {
     pub(crate) keys: HashMap<String, VerifyingKey>,
     bindings: HashMap<String, Binding>,
-    local: Option<(Arc<SqliteLifecycleHost>, SqliteEntitlementStore)>,
+    pub(crate) local: Option<(Arc<SqliteLifecycleHost>, SqliteEntitlementStore)>,
 }
 impl Host {
     pub(crate) fn configure(&mut self, raw: &[u8]) -> Result<()> {
@@ -116,6 +116,9 @@ pub(crate) async fn check(
     signed: &Admission,
     now: i64,
 ) -> Result<()> {
+    if signed.is_catering() {
+        return Ok(());
+    } // The wire verifier also admitted the slot and custody.
     let ability =
         aifina_store_sqlite::adapters::sibling::command_ability(signed.key()).ok_or_else(denied)?;
     if let Some(p) = s
@@ -153,8 +156,19 @@ impl CommandBus for LocalWriter<'_> {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt>> {
         Box::pin(async move {
+            let catering = self.2.is_catering();
+            if catering {
+                self.2.check(ctx, &cmd)?;
+            }
+            let missing = || {
+                if catering {
+                    crate::production::catering::missing_slot()
+                } else {
+                    attendance::missing_slot()
+                }
+            };
             let tx = self.0.begin_immediate_write().await.map_err(unavailable)?;
-            if self.2.key() == attendance::RAW {
+            if catering || self.2.key() == attendance::RAW {
                 let license = self.1.enforce_command_on_conn(
                     tx.conn().map_err(unavailable)?,
                     ctx.org_id.as_str(),
@@ -164,12 +178,12 @@ impl CommandBus for LocalWriter<'_> {
                 );
                 match license {
                     Ok(Some(_)) => {}
-                    Ok(None) => return Err(attendance::missing_slot()),
+                    Ok(None) => return Err(missing()),
                     Err(SqliteLicenseReject::Problem(p))
                         if p.code == "aifina.license.slot_not_entitled"
                             || p.detail.starts_with("no verified .axlic") =>
                     {
-                        return Err(attendance::missing_slot());
+                        return Err(missing());
                     }
                     Err(SqliteLicenseReject::Problem(p)) => return Err(p),
                     Err(SqliteLicenseReject::Tamper {
@@ -192,8 +206,12 @@ impl CommandBus for LocalWriter<'_> {
                     }
                 }
             }
-            let receipt =
-                attendance::local_write(&tx, ctx, &cmd, self.2, self.3.saturating_mul(1000))?;
+            let write = if catering {
+                aifina_store_sqlite::adapters::catering::local_write
+            } else {
+                attendance::local_write
+            };
+            let receipt = write(&tx, ctx, &cmd, self.2, self.3.saturating_mul(1000))?;
             tx.commit().map_err(unavailable)?;
             Ok(receipt)
         })
@@ -227,9 +245,12 @@ pub(crate) async fn import(
             .dispatch(&c.tenant_ctx, cmd)
             .await
         } else {
-            let (host, license) = s
-                .sibling
-                .attendance
+            let store = if a.is_catering() {
+                &s.sibling.catering.bindings
+            } else {
+                &s.sibling.attendance
+            };
+            let (host, license) = store
                 .local
                 .as_ref()
                 .ok_or_else(|| unavailable("missing attendance writer"))?;
@@ -240,6 +261,7 @@ pub(crate) async fn import(
     }
     .await;
     match result {
+        Ok(r) if a.is_catering() => super::sibling_deals::command_response(&c.tenant_ctx, r),
         Ok(r) => jcs_json_response(
             StatusCode::OK,
             &r,

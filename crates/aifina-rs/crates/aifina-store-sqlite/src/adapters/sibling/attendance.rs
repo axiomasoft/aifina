@@ -41,10 +41,10 @@ pub fn missing_slot() -> ProblemDetails {
 /// Evidence derived from the signed body before downstream middleware processes it.
 #[derive(Clone)]
 pub struct Admission {
-    external_system: aifina_org::ExternalSystemCode,
-    ctx: TenantCtx,
-    key: &'static str,
-    digest: String,
+    pub(crate) external_system: String,
+    pub(crate) ctx: TenantCtx,
+    pub(crate) key: &'static str,
+    pub(crate) digest: String,
 }
 impl Admission {
     /// Immutable command selected by the signed mode.
@@ -62,7 +62,9 @@ impl Admission {
         };
         Ok(Self {
             external_system: aifina_org::ExternalSystemCode::parse(external_system)
-                .map_err(invalid)?,
+                .map_err(invalid)?
+                .as_str()
+                .to_owned(),
             ctx: ctx.clone(),
             digest: envelope.digest().into(),
             key,

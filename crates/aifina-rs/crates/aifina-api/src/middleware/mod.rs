@@ -161,6 +161,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
             crate::routes::migration::REPORT | crate::routes::migration::DIFF
         )
         && path != "/api/v1/reports/query"
+        && !path.starts_with(crate::routes::catering::PREFIX)
         && !path.starts_with("/api/v1/cas/uploads")
         && path != "/api/v1/sync/push"
         && path != "/api/v1/authority/claim-dr-writer"

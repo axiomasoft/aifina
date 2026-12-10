@@ -1,10 +1,16 @@
 //! Fiscal evidence projected from restaurant shift closures.
+pub use crate::airesto::{
+    kitchen::{Consumption, Line, parse as parse_consumption},
+    shift::project,
+};
+/// Wire discriminator for a fiscal closure.
+pub const SHIFT_SCHEMA: &str = "airesto.shift_close.v1";
 use aifina_core::{BusinessDate, CurrencyCode, ExtensionId, money::decimal_i64};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Positive original sale classification.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SaleKind {
     /// Restaurant production.
@@ -13,7 +19,7 @@ pub enum SaleKind {
     RetailResale,
 }
 /// Means of refund.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Tender {
     /// Cash drawer.
@@ -24,7 +30,7 @@ pub enum Tender {
     Sbp,
 }
 /// Refund evidence with both supported RRN spellings normalized.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Refund {
     /// Original fiscal receipt.
@@ -42,7 +48,7 @@ pub struct Refund {
     pub gross_minor: i64,
 }
 /// Positive electronic payment, optionally linked to a source fiscal document.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "camelCase")]
 pub struct Slip {
     /// Fiscal identity when the register supplies an aggregate closure.
@@ -55,7 +61,7 @@ pub struct Slip {
     pub reference: Network,
 }
 /// Tender-specific references used by the acquiring registry.
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(
     tag = "kind",
     rename_all = "UPPERCASE",
@@ -77,6 +83,7 @@ pub enum Network {
     },
 }
 /// Fiscal evidence allocated to exactly one economic day.
+#[derive(Serialize)]
 pub struct Receipt {
     /// Fiscal ID for detailed shifts.
     pub id: Option<ExtensionId>,

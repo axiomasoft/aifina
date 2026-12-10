@@ -66,6 +66,9 @@ impl CommandBus for AttendanceWriter<'_> {
             if crate::current_pg_sandbox_mode() {
                 return Err(aifina_bridges::sibling::denied());
             }
+            if self.admission.is_catering() {
+                self.admission.check(ctx, &cmd)?;
+            }
             let digest =
                 jcs_sha256_hex(&cmd.payload).map_err(aifina_bridges::sibling::deal::invalid)?;
             let route = self
@@ -89,14 +92,19 @@ impl CommandBus for AttendanceWriter<'_> {
                     let mut tx = begin_write_tx(&route.rw_pool, &prologue)
                         .await
                         .map_err(|e| e.to_problem_details())?;
-                    let mut repo = PgSettlementRepository::new(
-                        tx.conn(),
-                        &ctx,
-                        now,
-                        digest,
-                        &cmd.idempotency_key,
-                    );
-                    let receipt = write(&mut repo, &admission, &cmd, now).await?;
+                    let receipt = if admission.is_catering() {
+                        crate::adapters::catering::apply(tx.conn(), &ctx, &cmd, &admission, now)
+                            .await?
+                    } else {
+                        let mut repo = PgSettlementRepository::new(
+                            tx.conn(),
+                            &ctx,
+                            now,
+                            digest,
+                            &cmd.idempotency_key,
+                        );
+                        write(&mut repo, &admission, &cmd, now).await?
+                    };
                     tx.commit().await.map_err(|e| e.to_problem_details())?;
                     Ok(receipt)
                 })

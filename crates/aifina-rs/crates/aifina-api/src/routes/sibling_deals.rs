@@ -5,10 +5,7 @@ use crate::{
     router::dispatch_idempotent_command,
     wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
 };
-use aifina_bridges::sibling::{
-    deal::{self, CreatedInvoice},
-    uuid_v7,
-};
+use aifina_bridges::sibling::{deal, uuid_v7};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::adapters::sibling::deals::{LocalCommand, LocalDeals};
@@ -147,26 +144,34 @@ pub(crate) async fn create(
     };
     receipt_response(&c.tenant_ctx, receipt)
 }
-pub(crate) fn receipt_response(ctx: &TenantCtx, receipt: aifina_ports::CommandReceipt) -> Response {
-    let invoice = match serde_json::from_value(receipt.data["invoiceId"].clone()) {
-        Ok(invoice_id) => CreatedInvoice {
-            invoice_id,
-            cmd_receipt_id: receipt.cmd_receipt_id,
-        },
+pub(crate) fn receipt_response(
+    ctx: &TenantCtx,
+    mut receipt: aifina_ports::CommandReceipt,
+) -> Response {
+    let invoice = match serde_json::from_value::<aifina_core::DocumentId>(
+        receipt.data["invoiceId"].clone(),
+    ) {
+        Ok(id) => id,
         Err(e) => return jcs_problem_response(&aifina_bridges::sibling::unavailable(e)),
     };
+    receipt.data = json!({"invoiceId":invoice});
+    command_response(ctx, receipt)
+}
+pub(crate) fn command_response(ctx: &TenantCtx, receipt: aifina_ports::CommandReceipt) -> Response {
+    let status =
+        StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let env = SuccessEnvelope {
-        data: json!({"invoiceId":invoice.invoice_id}),
+        data: receipt.data,
         meta: ResponseMeta {
-            request_id: invoice.cmd_receipt_id.to_string(),
-            cmd_receipt_id: Some(invoice.cmd_receipt_id.to_string()),
+            request_id: receipt.cmd_receipt_id.to_string(),
+            cmd_receipt_id: Some(receipt.cmd_receipt_id.to_string()),
             policy_epoch: ctx.policy_epoch,
             idempotency_replayed: false,
             next_cursor: None,
         },
     };
     jcs_json_response(
-        StatusCode::CREATED,
+        status,
         &env,
         &[(
             "X-Idempotency-Replayed",

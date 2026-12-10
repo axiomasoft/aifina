@@ -20,6 +20,8 @@ pub struct JournalMapping {
     tax_only: Vec<Posting>,
     #[serde(skip)]
     currency: Option<aifina_core::CurrencyCode>,
+    #[serde(skip)]
+    valued: Vec<(String, String, Money, Money)>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,6 +35,18 @@ impl JournalMapping {
     pub fn with_tax_postings(currency: aifina_core::CurrencyCode, tax_only: Vec<Posting>) -> Self {
         Self {
             tax_only,
+            currency: Some(currency),
+            ..Self::default()
+        }
+    }
+
+    /// Map an event with independently recognized financial and statutory tax amounts.
+    pub fn from_valuations(
+        entries: Vec<(String, String, Money, Money)>,
+        currency: aifina_core::CurrencyCode,
+    ) -> Self {
+        Self {
+            valued: entries,
             currency: Some(currency),
             ..Self::default()
         }
@@ -93,15 +107,19 @@ pub async fn group(
     for &book in bridge.books() {
         let mut lines = Vec::new();
         let mut pairs = Vec::new();
-        let financial = legs.iter().map(|p| (p, p.amount, zero));
+        let financial = legs.iter().map(|p| (p.debit, p.credit, p.amount, zero));
         let tax = mapping
             .tax_only
             .iter()
             .filter(|_| book == BookScope::Rsbu)
-            .map(|p| (p, zero, p.amount));
-        for (p, base, nu) in financial.chain(tax) {
+            .map(|p| (p.debit, p.credit, zero, p.amount));
+        let valued = mapping.valued.iter().filter_map(|(dr, cr, base, nu)| {
+            let nu = if book == BookScope::Rsbu { *nu } else { zero };
+            (base.minor != 0 || nu.minor != 0).then_some((dr.as_str(), cr.as_str(), *base, nu))
+        });
+        for (dr, cr, base, nu) in financial.chain(tax).chain(valued) {
             let debit_line_no = u16::try_from(lines.len() + 1).map_err(invalid)?;
-            for (code, side) in [(p.debit, LegSide::Debit), (p.credit, LegSide::Credit)] {
+            for (code, side) in [(dr, LegSide::Debit), (cr, LegSide::Credit)] {
                 let mapped = mapping
                     .accounts
                     .get(book.as_str())
@@ -157,7 +175,9 @@ pub async fn group(
         doc_signed_on: date,
         edo_received_on: None,
         occurred_on: date,
-        tax_period_nu: (!mapping.tax_only.is_empty()).then(|| date.to_string()[..7].to_owned()),
+        tax_period_nu: (!mapping.tax_only.is_empty()
+            || mapping.valued.iter().any(|e| e.3.minor != 0))
+        .then(|| date.to_string()[..7].to_owned()),
         vat_period: None,
         vat_sheet_kind: None,
         functional_currency: currency,

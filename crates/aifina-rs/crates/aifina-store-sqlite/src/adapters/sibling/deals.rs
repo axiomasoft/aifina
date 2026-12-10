@@ -208,7 +208,10 @@ impl SemanticQuery for LocalDeals<'_> {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
-            if !matches!(q.view_key.as_str(), deal::BIND | deal::LIST) {
+            if !matches!(
+                q.view_key.as_str(),
+                deal::BIND | deal::LIST | crate::adapters::catering::DELTA
+            ) {
                 return Err(hidden());
             }
             let tx = self.0.begin_immediate_write().await.map_err(failure)?;

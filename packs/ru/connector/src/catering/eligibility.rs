@@ -21,6 +21,10 @@ pub struct Policy {
     wage: i64,
 }
 impl Policy {
+    /// Inclusive limit on recognized income before a switch.
+    pub fn usn_limit(&self) -> i64 {
+        self.usn
+    }
     /// Resolve exactly one rule for the prior wage year in the signed territory.
     pub fn resolve(
         manifest: &Manifest,
@@ -79,6 +83,18 @@ pub async fn load_policy(
     date: BusinessDate,
     region: &str,
 ) -> Result<Option<Policy>, ProblemDetails> {
+    Ok(load_release(store, tenant, org, date, region)
+        .await?
+        .map(|(policy, _)| policy))
+}
+/// Return the selected posting data alongside its resolved annual thresholds.
+pub async fn load_release(
+    store: &mut impl TaxStorePort,
+    tenant: &TenantId,
+    org: &OrgId,
+    date: BusinessDate,
+    region: &str,
+) -> Result<Option<(Policy, PackData)>, ProblemDetails> {
     let rows=store.rows("SELECT i.manifest_jcs,i.pack_data_jcs,i.content_sha256 FROM tax_pack_install i JOIN tax_jurisdiction j ON j.id=i.jurisdiction_id WHERE i.tenant_id=$1 AND i.org_id=$2 AND i.status='ACTIVE' AND j.iso_code='RU'",vec![tenant.as_str().into(),org.as_str().into()]).await?;
     let mut selected = None;
     for row in rows {
@@ -94,7 +110,7 @@ pub async fn load_policy(
             if selected.is_some() {
                 return Ok(None);
             }
-            selected = Some(policy);
+            selected = Some((policy, data));
         }
     }
     Ok(selected)

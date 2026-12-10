@@ -136,6 +136,9 @@ pub fn classify_command_operation(command_key: &str) -> OperationLicenseClass {
         | "tax.regcontent.download"
         | "statutory.submit_report"
         | "tax.declaration.sign_submit" => OperationLicenseClass::PlaneBCloudDownloadOrTks,
+        k if k.starts_with("catering.") => OperationLicenseClass::SlotScopedMutation {
+            required_slot: "conf:resto",
+        },
         k if k.starts_with("construction.") || k.starts_with("seams.construction.") => {
             OperationLicenseClass::SlotScopedMutation {
                 required_slot: "conf:construction",

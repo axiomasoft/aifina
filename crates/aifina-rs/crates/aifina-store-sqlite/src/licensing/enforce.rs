@@ -30,6 +30,36 @@ pub(crate) struct LoadedSqliteScope {
 }
 
 impl SqliteEntitlementStore {
+    /// Verify the bound signed license and its current slot on a reader before reserving a writer.
+    pub fn check_slot_on_conn(
+        &self,
+        conn: &Connection,
+        org: &str,
+        slot: &'static str,
+        now: i64,
+    ) -> Result<bool, ProblemDetails> {
+        let problem = |e| match e {
+            SqliteLicenseReject::Problem(p) | SqliteLicenseReject::Tamper { problem: p, .. } => p,
+        };
+        let Some(scope) = Self::load_scope_on_conn(conn, org).map_err(problem)? else {
+            return Ok(false);
+        };
+        let evaluation = self.evaluate_loaded(&scope, now).map_err(problem)?;
+        match EntitlementStateMachine::check_operation_admission(
+            &evaluation,
+            OperationLicenseClass::SlotScopedMutation {
+                required_slot: slot,
+            },
+            None,
+            false,
+            None,
+            1,
+        ) {
+            Ok(()) => Ok(true),
+            Err(p) if p.code == "aifina.license.slot_not_entitled" => Ok(false),
+            Err(p) => Err(p),
+        }
+    }
     /// Enforces licensing, clock anchor, pair consistency, and slots inside an open SQLite TX.
     /// Resolves statutory completion accounting periods strictly from authoritative SQLite tables.
     /// Returns the admitted license envelope sequence (`license_admission_epoch`) when bound.
