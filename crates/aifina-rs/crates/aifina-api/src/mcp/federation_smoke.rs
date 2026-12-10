@@ -4,7 +4,7 @@ use crate::{
     wire::{sibling_host, sibling_test_token},
 };
 use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
-use aifina_bridges::flexcrm::Placement;
+use aifina_bridges::sibling::Placement;
 use aifina_core::canonicalize_jcs_bytes;
 use axum::{body::to_bytes, http::Request};
 use tower::ServiceExt;
@@ -23,7 +23,7 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
     assert_eq!(descriptors.len(), 6);
     assert_eq!(
         canonicalize_jcs_bytes(&descriptors)?,
-        include_bytes!("../../../../../../contracts/seams/flexcrm_pinned_mcp_tools.jcs.json")
+        include_bytes!("../../../../../../contracts/seams/sibling_pinned_mcp_tools.jcs.json")
             .as_slice()
     );
     for d in &descriptors {
@@ -46,7 +46,7 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
     let mut s = ApiState::new(Default::default(), Default::default());
     let (_dir, host) = sibling_host::configure(&mut s).await?;
     let mut placements: Vec<Placement> =
-        serde_json::from_str(include_str!("../../tests/fixtures/flexcrm/placements.json"))?;
+        serde_json::from_str(include_str!("../../tests/fixtures/sibling/placements.json"))?;
     let p = &mut placements[0];
     let actor = &mut p.principals[0];
     actor.persona = PersonaId::ExternalAuditor.as_str().into();
@@ -76,7 +76,7 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
         let body =
             json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"name":name,"arguments":args}});
         let req = Request::post("/mcp/v1")
-            .header("X-Flex-Sibling-Token", token)
+            .header("X-Sibling-Token", token)
             .header("MCP-Protocol-Version", stateless_handler::CURRENT)
             .header("Mcp-Method", method)
             .header("Mcp-Name", name)

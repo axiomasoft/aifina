@@ -26,7 +26,7 @@ async fn upgrade(conflict: bool) -> TestResult {
     assert!(!ddl.contains(GROUP));
     let deployed = Connection::open_in_memory()?;
     deployed.execute_batch(&ddl)?;
-    deployed.execute_batch(&installed::predecessor_cdc())?;
+    deployed.execute_batch(&installed::predecessor_cdc(&deployed)?)?;
     crate::encrypted_vacuum_backup::create_encrypted_vacuum_snapshot(
         &deployed,
         &path,

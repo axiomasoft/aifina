@@ -231,7 +231,7 @@ export class AifinaApiClient {
   async request(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set('AiFina-Version', this.apiVersion);
-    if (this.getSiblingToken) headers.set('X-Flex-Sibling-Token', await this.getSiblingToken());
+    if (this.getSiblingToken) headers.set('X-Sibling-Token', await this.getSiblingToken());
     const res = await fetchWithTimeout(this.baseUrl + path, { ...init, headers,
       credentials: this.getSiblingToken ? 'omit' : 'include' });
     if (!res.ok) throw new Error(`HTTP_${res.status}`);

@@ -14,10 +14,6 @@ mod bank_smoke;
 pub(crate) mod bank_statements;
 pub(crate) mod edo;
 pub mod entitlements;
-pub(crate) mod flexcrm;
-pub(crate) mod flexcrm_saga;
-#[cfg(test)]
-mod flexcrm_smoke;
 pub(crate) mod leases;
 pub(crate) mod migration;
 pub(crate) mod migration_ingest;
@@ -26,6 +22,10 @@ pub mod personas;
 pub mod pii_vault;
 pub(crate) mod primary_docs;
 pub(crate) mod scenario;
+pub(crate) mod sibling_deals;
+pub(crate) mod sibling_saga;
+#[cfg(test)]
+mod sibling_smoke;
 pub(crate) mod tax_regcontent;
 pub(crate) mod tax_returns;
 mod tks_worker;

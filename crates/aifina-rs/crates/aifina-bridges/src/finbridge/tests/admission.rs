@@ -4,6 +4,7 @@ use snapshot::{owner, wire};
 #[test]
 fn signed_page_binds_every_position_and_subscriber_before_releasing_members() {
     let source = SubscriptionSource {
+        profile: crate::finbridge::billium::profile(),
         tenant_id: owner().tenant_id,
         tenant_ref: "tenant".into(),
         subscriber_ref: "accounting".into(),
@@ -91,6 +92,7 @@ fn authenticated_refusal_requires_the_entire_order_and_exact_container_framing()
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest, Sha256};
     let route = SubscriptionSource {
+        profile: crate::finbridge::billium::profile(),
         tenant_id: owner().tenant_id,
         tenant_ref: "tenant".into(),
         subscriber_ref: "accounting".into(),

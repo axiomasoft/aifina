@@ -95,7 +95,9 @@ fn populated(baseline: &str, cdc: &str, old_snapshot: bool) -> TestResult<Connec
     ))?;
     tx.commit()?;
     db.execute_batch(&baseline[guards_at..])?;
-    db.execute_batch(cdc)?;
+    db.execute_batch(&crate::adapters::schema_upgrade::predecessor_recon_cdc(
+        &db, cdc,
+    )?)?;
     seed_sqlite_org_authority_and_epoch(&db, fixtures::P41_ORG_ID, 1, "local", "local", 1, 1000)?;
     db.execute("UPDATE sys_org_local_epoch SET cdc_capture_on=1", [])?;
     db.execute(

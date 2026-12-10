@@ -1,91 +1,58 @@
-//! FlexCRM launch admission and deal projections.
-pub mod advance_lock;
+//! Isolated FlexCRM sibling profile.
+use crate::sibling::SiblingPolicy;
+/// External identity namespace.
+pub const EXTERNAL_SYSTEM: &str = "FLEXCRM";
+/// Trusted launch issuer.
+pub const ISSUER: &str = "urn:axioma:flexcrm";
+/// Historical header understood by external adapters.
+pub const LEGACY_TOKEN_HEADER: &str = "X-Flex-Sibling-Token";
+/// Launch policy for this integration.
+pub fn policy() -> SiblingPolicy {
+    SiblingPolicy {
+        allowed_issuers: vec![ISSUER.to_owned()],
+        ..SiblingPolicy::default()
+    }
+}
+
 #[cfg(test)]
-mod advance_lock_smoke;
-pub mod attendance;
-pub mod deal;
-pub mod saga;
-mod sibling;
-use aifina_core::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, TenantId};
-use serde::Deserialize;
-pub use sibling::*;
+mod tests {
+    use super::*;
+    use crate::sibling::{SiblingJwsHeader, verify};
+    use aifina_core::canonicalize_jcs_bytes;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
 
-/// Malformed or unverifiable credential.
-pub fn invalid(detail: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.auth.unauthenticated", detail.to_string())
-}
-/// Identity or staff assignment cannot authorize admission.
-pub fn denied() -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.auth.permission_denied",
-        "no unique active sibling authority",
-    )
-}
-/// Translate a backend failure to a retryable service error.
-pub fn unavailable(detail: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.infra.upstream_unavailable", detail.to_string())
-        .with_status(503)
-}
-/// A matching JTI still has an active claim.
-pub fn replayed() -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.auth.sibling_token_replayed",
-        "sibling JTI already consumed",
-    )
-}
-
-/// Trusted deployment scope for resolving external links on the local primary.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Placement {
-    /// External account UUIDv7.
-    pub account_id: String,
-    /// External company UUIDv7.
-    pub company_id: String,
-    /// Owner of the organization.
-    pub tenant_id: TenantId,
-    /// Locally placed organization.
-    pub org_id: OrgId,
-    /// Operator-approved staff generation and persona mappings for this placement.
-    pub principals: Vec<Principal>,
-}
-
-/// A successful return includes a committed JTI claim.
-pub trait SiblingAdmission {
-    /// Bind verified claims to current authority and durably consume the JTI.
-    fn admit(
-        &self,
-        launch: VerifiedLaunch,
-        now_ms: i64,
-        correlation: CommandReceiptId,
-    ) -> impl Future<Output = Result<TenantCtx, ProblemDetails>> + Send;
-}
-
-/// Duration of a committed claim from server admission time.
-pub const RETENTION_MS: i64 = 60_000;
-
-/// Trusted binding between a sibling role and an assigned local persona.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Principal {
-    /// Local user resolved through the subject link.
-    pub actor_id: ActorId,
-    /// Local classification prevents changing an AI assignment into a human.
-    pub actor_kind: aifina_core::ActorKind,
-    /// Exact role asserted by the sibling.
-    pub role: String,
-    /// Local persona to check against live role assignments.
-    pub persona: String,
-    /// Generation when the local staff binding was approved.
-    pub staff_epoch: u64,
-}
-
-/// Correlated audit fields written in the replay transaction.
-pub struct Claim<'a> {
-    /// Signed token identifier.
-    pub jti: &'a str,
-    /// Signed CRM observation.
-    pub crm_policy_epoch: u64,
-    /// Server-generated request correlation.
-    pub correlation_id: &'a CommandReceiptId,
+    #[test]
+    fn legacy_epoch_is_admitted_by_the_configured_issuer_policy() {
+        let header = SiblingJwsHeader {
+            alg: "EdDSA".into(),
+            crv: "Ed25519".into(),
+            kid: "launch".into(),
+            typ: "axioma.sibling+jwt".into(),
+        };
+        let claims = json!({
+            "iss": ISSUER, "aud": "urn:axioma:aifina", "jti": "launch-one", "iat": 100, "exp": 145,
+            "account_id": "01963a80-7c10-7000-8000-112233445566",
+            "company_id": "01963a80-7c10-7000-8000-aabbccddeeff",
+            "subject_id": "01963a80-7c10-7000-8000-998877665544",
+            "active_role_id": "auditor", "actor_kind": "human", "crm_policy_epoch": 17,
+            "aifina_policy_epoch": 1
+        });
+        let encode = |bytes| URL_SAFE_NO_PAD.encode(bytes);
+        let payload = format!(
+            "{}.{}",
+            encode(canonicalize_jcs_bytes(&header).unwrap()),
+            encode(canonicalize_jcs_bytes(&claims).unwrap())
+        );
+        let signer = SigningKey::from_bytes(&[9; 32]);
+        let token = format!(
+            "{payload}.{}",
+            URL_SAFE_NO_PAD.encode(signer.sign(payload.as_bytes()).to_bytes())
+        );
+        let keys = [("launch".into(), signer.verifying_key())].into();
+        assert!(verify(&token, &keys, &SiblingPolicy::default(), 110).is_err());
+        let launch = verify(&token, &keys, &policy(), 110).unwrap();
+        assert_eq!(launch.claims().sibling_policy_epoch, 17);
+    }
 }

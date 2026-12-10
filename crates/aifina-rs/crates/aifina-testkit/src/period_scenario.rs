@@ -151,7 +151,7 @@ pub async fn exercise_statutory_and_adjustments(
         dispatch(Call::new(
             "org.identity.register",
             &format!("p-{kind}"),
-            json!({"id": id("lnk")?, "externalSystem": "FLEXCRM", "entityKind": kind, "externalId": format!("P-{kind}"), "internalId": target, "validFrom": 1000}),
+            json!({"id": id("lnk")?, "externalSystem": "EXT_CRM", "entityKind": kind, "externalId": format!("P-{kind}"), "internalId": target, "validFrom": 1000}),
         ))
         .await?;
         dims.push(json!({"dimTypeCode": kind, "targetUlid": target}));

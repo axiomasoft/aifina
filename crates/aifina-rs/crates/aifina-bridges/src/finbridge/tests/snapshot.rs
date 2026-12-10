@@ -84,7 +84,7 @@ impl Snapshot {
                     .as_ref()
                     .map(|_| PrefixedUlid::parse("cnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()),
                 legal_document: d
-                    .billium_legal_doc_id
+                    .external_legal_doc_id
                     .as_ref()
                     .map(|_| DocumentId::parse("doc_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap()),
             },

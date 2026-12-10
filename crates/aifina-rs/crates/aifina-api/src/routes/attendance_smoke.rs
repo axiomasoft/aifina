@@ -1,4 +1,4 @@
-#[path = "../../../aifina-store-sqlite/src/adapters/flexcrm/attendance_smoke.rs"]
+#[path = "../../../aifina-store-sqlite/src/adapters/sibling/attendance_smoke.rs"]
 mod fixtures;
 use super::attendance::PATH;
 use crate::{

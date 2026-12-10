@@ -1,13 +1,13 @@
-//! FlexCRM facades over the session's verified CQRS bindings.
+//! Sibling facades over the session's verified CQRS bindings.
 use super::{McpServices, budget_problem, pagination::JcsBudget};
-use crate::routes::flexcrm_saga;
-use aifina_bridges::flexcrm::{
+use crate::routes::sibling_saga;
+use aifina_bridges::sibling::{
     deal::invalid,
     saga::{ClosingRequest, Step},
 };
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery, scenario::Direction};
-use aifina_store_sqlite::adapters::{legal_evidence::SUMMARY, scenario::flexcrm as saga};
+use aifina_store_sqlite::adapters::{legal_evidence::SUMMARY, scenario::sibling as saga};
 use serde_json::{Value, json};
 
 pub(super) fn denied() -> ProblemDetails {
@@ -44,7 +44,7 @@ pub(super) async fn call(
             let run = crate::idempotency::validate_idempotency_key(key)?;
             let step = Step {
                 run_id: run.into(),
-                scenario_id: "flexcrm_closing_request".into(),
+                scenario_id: "sibling_closing_request".into(),
                 step_id: "closing_request".into(),
                 steps: vec!["closing_request".into()],
                 payload: serde_json::from_value::<ClosingRequest>(args).map_err(invalid)?,
@@ -54,7 +54,7 @@ pub(super) async fn call(
                 idempotency_key: step.key(Direction::Execute)?,
                 payload: json!(step),
             };
-            return flexcrm_saga::write(s.command_bus, ctx, cmd, now)
+            return sibling_saga::write(s.command_bus, ctx, cmd, now)
                 .await
                 .map(|r| r.data);
         }
@@ -66,7 +66,7 @@ pub(super) async fn call(
         limit: 50,
         cursor: None,
     };
-    let page = if let Some(host) = flexcrm_saga::local() {
+    let page = if let Some(host) = sibling_saga::local() {
         saga::LocalSaga(&host, now.saturating_mul(1000))
             .execute(ctx, q)
             .await?

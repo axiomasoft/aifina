@@ -22,7 +22,7 @@
    - Never add `serverpod`, `build_runner`, `freezed`, `json_serializable`, `duckdb` (on M1), `serde_jcs 0.1`, or hand-rolled infra >250 LOC without ADR.
 5. **Reuse First, Universal Core & Clean Naming:**
    - **Reuse First:** Never hand-roll crypto primitives, CAdES, XSD validators, or XLSX/PDF writers (>250 LOC infra requires ADR). Use `CryptoProvider` (КриптоПро/СКЗИ + `cryptoki >= 0.12.1` + RustCrypto), `libxml2` in `aifina-parser-sandbox`, `rust_xlsxwriter >= 0.105`, `calamine >= 0.39`, `Typst 0.15.1`, `Wasmtime =51.0.1`.
-   - **Universal Core:** Core modules are 100% jurisdiction-agnostic (`0` country tokens in `crates/aifina-tax`); store tax rules as signed `.atcp` data packs and isolate country WASM/connectors in `packs/<iso>`.
+   - **Universal & Clean Core:** Core modules are 100% jurisdiction-agnostic (`0` country tokens in `crates/aifina-tax`) and **100% product-agnostic (`0` hardcoded external project names/hacks like `flexcrm`, `airesto`, `agelto` inside core crates `aifina-core`/`aifina-ports`/`aifina-api`/`aifina-store-*`/`aifina-ledger`/etc.)**. Core exposes generic, config-driven contracts/ports/hooks only; store tax rules as signed `.atcp` data packs, isolate country WASM/connectors in `packs/<iso>`, and keep external ecosystem integrations strictly in dedicated bridge/package boundaries (`aifina-bridges` / external crates like `billium-rust`) without leaking project names into core.
    - **Clean Acyclic SDK Naming:** 9 Core (`org`, `parties`, `ledger`, `tax`, `stock`, `assets`, `treasury`, `docs`, `analytics`) + 5 Platform (`studio`, `licensing`, `partners`, `bridges`, `migration`).
 6. **Verification:**
    - Context slicer: `aifina-ctx` (`crates/aifina-ctx`, replacing `tools/ctx/bin/ctx.dart` in `P1.7`)

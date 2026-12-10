@@ -27,13 +27,13 @@ pub use rls_manifest::{
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
 pub mod agent_tables;
-pub mod airesto_tables;
 pub mod analytics_tables;
 pub mod archive_tables;
 pub mod asset_tables;
 mod assistant_metering_tables;
 pub mod bank_statement_tables;
 pub mod bank_tables;
+pub mod catering_tables;
 mod coa_dimensions_tables;
 pub mod edo_tables;
 pub mod finbridge_tables;
@@ -165,4 +165,4 @@ mod studio_tests {
     }
 }
 
-pub mod flexcrm;
+pub mod sibling_replay;

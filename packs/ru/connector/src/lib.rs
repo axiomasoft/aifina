@@ -21,7 +21,7 @@ pub mod universal_message_cutoff_policy;
 pub mod universal_messages_us;
 pub mod upd_503_ukd_502;
 
-pub mod airesto;
+pub mod catering;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
 /// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.

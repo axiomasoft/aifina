@@ -20,22 +20,26 @@ pub(super) async fn dispatch(
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
     let mut matching_preserved_claim: Option<ActiveIdempotencyClaim> = None;
 
-    use crate::routes::flexcrm_saga;
+    use crate::routes::sibling_saga;
     let sibling = request
         .extensions()
-        .get::<aifina_bridges::flexcrm::saga::Subject>()
+        .get::<aifina_bridges::sibling::saga::Subject>()
         .cloned()
-        .filter(|_| path == "/mcp/v1" || flexcrm_saga::command(path).is_some());
+        .filter(|_| {
+            path == "/mcp/v1"
+                || route_template == crate::routes::sibling_deals::PATH
+                || sibling_saga::command(path).is_some()
+        });
     if let Some(signed) = request
         .extensions()
-        .get::<aifina_store_sqlite::adapters::flexcrm::attendance::Admission>()
+        .get::<aifina_store_sqlite::adapters::sibling::attendance::Admission>()
     {
         if let Err(e) = crate::routes::attendance::check(&state, tenant_ctx, signed, now_secs).await
         {
             return jcs_problem_response(&e);
         }
-    } else if let Some(cmd) = flexcrm_saga::command(path) {
-        if let Err(e) = flexcrm_saga::check(
+    } else if let Some(cmd) = sibling_saga::command(path) {
+        if let Err(e) = sibling_saga::check(
             &state,
             tenant_ctx,
             &ctx.parsed_body,
@@ -63,6 +67,9 @@ pub(super) async fn dispatch(
 
         let command_key = format!("{} {}", method.as_str(), route_template);
         let mut route_params = extract_route_params(&route_template, path);
+        if let Some(subject) = &sibling {
+            route_params.insert("externalSystem".into(), subject.external_system.clone());
+        }
         if path == crate::workers::finbridge::PATH {
             route_params.extend([
                 ("actor".into(), tenant_ctx.actor_id.to_string()),
@@ -164,21 +171,21 @@ pub(super) async fn dispatch(
                     return resp;
                 }
             }
-        } else if route_template == crate::routes::flexcrm::PATH {
+        } else if route_template == crate::routes::sibling_deals::PATH {
             if let Some(host) = state.sibling.sqlite.as_deref() {
-                let store = aifina_store_sqlite::adapters::flexcrm::deals::LocalDeals(
+                let store = aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
                     host,
                     now_secs.saturating_mul(1000),
                 );
                 match store.replay(tenant_ctx, &idemp_key, &fingerprint).await {
                     Ok(Some(receipt)) => {
-                        return crate::routes::flexcrm::receipt_response(tenant_ctx, receipt);
+                        return crate::routes::sibling_deals::receipt_response(tenant_ctx, receipt);
                     }
                     Err(p) => return jcs_problem_response(&p),
                     Ok(None) => {}
                 }
             }
-            local_receipt = Some(crate::routes::flexcrm::LocalReceipt {
+            local_receipt = Some(crate::routes::sibling_deals::LocalReceipt {
                 key: idemp_key,
                 fingerprint,
             });
@@ -440,7 +447,7 @@ pub(super) async fn dispatch(
         }
     });
     match sibling {
-        Some(subject) => flexcrm_saga::scope(subject, host, dispatch).await,
+        Some(subject) => sibling_saga::scope(subject, host, dispatch).await,
         None => dispatch.await,
     }
 }

@@ -12,7 +12,7 @@ pub(super) fn signed_fact(
     index: usize,
     edit: impl FnOnce(&mut Value),
 ) -> Value {
-    let line = include_str!("../../../../../aifina-bridges/src/finbridge/signed_facts.txt")
+    let line = include_str!("subledger_facts.txt")
         .lines()
         .filter(|line| line.starts_with('{'))
         .nth(index)
@@ -35,7 +35,7 @@ pub(super) fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<
         admission: aifina_store_sqlite::adapters::finbridge::service::Admission::historical_fixture(
         ),
         checkpoint_route: Some(super::CheckpointRoute {
-            origin: "https://billium.test".into(),
+            origin: "https://subledger.test".into(),
             pin: "ab".repeat(32),
             kid: "billing".into(),
             key: SigningKey::from_bytes(&[1; 32]).verifying_key(),
@@ -64,6 +64,9 @@ pub(super) fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<
         )]),
         simplified_tax: false,
         source: SubscriptionSource {
+            profile:
+                aifina_store_sqlite::adapters::finbridge::service::FinBridgeProducerProfile::generic(
+                ),
             tenant_id: ctx.tenant_id.clone(),
             tenant_ref: "tenant".into(),
             subscriber_ref: "accounting".into(),
@@ -105,7 +108,7 @@ pub(super) fn second_capture(signer: &SigningKey, after: i64) -> Value {
         change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J1");
         f["money"]["amount"] = json!("1.22");
         f["settlementChannel"] = json!("card_acquiring");
-        f["billiumLegalDocId"] = json!("9007199254741206");
+        f["externalLegalDocId"] = json!("9007199254741206");
         f["economicDate"] = json!("2026-04-03");
         f["cursorSeq"] = json!("10403");
     })

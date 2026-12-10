@@ -14,6 +14,12 @@ fn forward_sql() -> Result<String, SchemaGenError> {
         }
         sql.push_str(&DualDbDdlCompiler::compile_pg19(&spec)?);
     }
+    for column in finbridge_tables::RECON_BALANCE_COLUMNS {
+        sql.push_str(&super::super::schema_upgrade::rename_prefixed_column(
+            "public.finbridge_acc62_recon",
+            column,
+        ));
+    }
     sql.push_str(&format!(
         include_str!("../../../sql/finbridge/recover_posting_groups.sql"),
         missing = include_str!(

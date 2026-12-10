@@ -295,7 +295,7 @@ impl<D: Database> Matrix<'_, D> {
             change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9JA");
             f["money"]["amount"] = json!("0.04");
             f["economicDate"] = json!("2025-12-15");
-            f["billiumLegalDocId"] = json!("9007199254741212");
+            f["externalLegalDocId"] = json!("9007199254741212");
             f["taxContext"]["vatRateCode"] = json!("VAT_20_120_ARCHIVE_2025");
         });
         let adv = self
@@ -304,7 +304,7 @@ impl<D: Database> Matrix<'_, D> {
         let invoice=self.fact(2,|f|{
             change_identity(f,"inv_01JEF904A2B3C4D5E6F7G8H9JA");
             f["money"]["amount"]=json!("0.04");f["economicDate"]=json!("2025-12-15");
-            f["billiumLegalDocId"]=json!("9007199254741213");f["taxContext"]["vatRateCode"]=json!("VAT_20_ARCHIVE_2025");
+            f["externalLegalDocId"]=json!("9007199254741213");f["taxContext"]["vatRateCode"]=json!("VAT_20_ARCHIVE_2025");
             f["advancePaymentRefs"]=json!([adv]); f["settledAdvanceRefs"]=json!([{"docDate":"2025-12-15","docNo":"ADV-20","sourceFactRef":adv,"settledGrossMinor":"4","vatRateCode":"VAT_20_120_ARCHIVE_2025"}]);
             f["revenueRecognitionPolicy"]=json!("IMMEDIATE_ON_ISSUE"); f["servicePeriod"]=Value::Null;
         });
@@ -356,7 +356,7 @@ impl<D: Database> Matrix<'_, D> {
                 change_identity(f, aggregate);
                 f["originalFactRef"] = json!(ship);
                 f["money"]["amount"] = json!("0.02");
-                f["billiumLegalDocId"] = json!(document);
+                f["externalLegalDocId"] = json!(document);
                 f["taxContext"]["vatRateCode"] = json!("VAT_20_ARCHIVE_2025");
             });
             let mut pairs = vec![("91.02", "62.01", 2)];

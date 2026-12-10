@@ -1,5 +1,8 @@
-//! Billium accounting facts authenticated against a caller's trusted source.
+//! FinBridge accounting facts authenticated against a caller's trusted source.
 
+pub mod billium;
+mod profile;
+pub use profile::FinBridgeProducerProfile;
 mod adapters;
 mod application;
 mod domain;

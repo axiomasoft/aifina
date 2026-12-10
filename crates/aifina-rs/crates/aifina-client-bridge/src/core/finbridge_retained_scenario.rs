@@ -5,7 +5,7 @@ use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_store_sqlite::adapters::finbridge::service::{INGEST, SignedCollection};
 use std::sync::Arc;
 pub(super) fn range(svc: &Service, after: i64, facts: &[Value]) -> Value {
-    let mut page = json!(svc.source.envelope("billium.accounting.page.v1"));
+    let mut page = json!(svc.source.envelope("finbridge.accounting.page.v1"));
     page["limit"] = json!(3);
     page["count"] = json!(facts.len());
     page["afterCursor"] = json!(after.to_string());

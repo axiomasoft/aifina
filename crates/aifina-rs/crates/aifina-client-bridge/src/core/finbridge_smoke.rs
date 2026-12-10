@@ -264,7 +264,7 @@ async fn capture_cases(
             ("contract", "contract_saas_2026_0042", BUYER_CONTRACT),
             ("document", "9007199254741205", doc.as_str()),
         ] {
-            db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM',?3,?4,?5,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,external,internal))?;
+            db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER',?3,?4,?5,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,external,internal))?;
         }
         db.execute("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES(?1,'RSBU','2026-04',?2,1,'books',1)",[org.as_str(),period])?;
         tx.commit()?;

@@ -1,6 +1,7 @@
 //! Register external identifiers without accepting tenant or actor from the payload.
 use crate::{
-    ExtIdentityAlias, ExtIdentityLink, ports::IdentityRepository, tenancy_hierarchy::ExternalSystem,
+    ExtIdentityAlias, ExtIdentityLink, ports::IdentityRepository,
+    tenancy_hierarchy::ExternalSystemCode,
 };
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use serde::Deserialize;
@@ -11,7 +12,7 @@ pub struct Registration {
     /// Mapping ID.
     pub id: PrefixedUlid,
     /// External registry.
-    pub external_system: ExternalSystem,
+    pub external_system: ExternalSystemCode,
     /// Source entity type.
     pub entity_kind: String,
     /// Source identity.
@@ -32,7 +33,7 @@ pub struct Alias {
     /// Redirect ID.
     pub id: PrefixedUlid,
     /// Source system.
-    pub external_system: ExternalSystem,
+    pub external_system: ExternalSystemCode,
     /// Source category.
     pub entity_kind: String,
     /// Retired external identity.

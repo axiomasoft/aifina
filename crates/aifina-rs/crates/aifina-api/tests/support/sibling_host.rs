@@ -1,8 +1,8 @@
 //! Persistent sibling host used by the HTTP and admission tests.
 use super::ApiState;
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
-use aifina_bridges::flexcrm::Placement;
-use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, flexcrm::replay_schema};
+use aifina_bridges::sibling::Placement;
+use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, sibling_replay::replay_schema};
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -24,10 +24,12 @@ pub(crate) async fn configure(
     }
     aifina_store_sqlite::adapters::tax::migrate(db)?;
     db.execute_batch(&replay_schema(false)?)?;
-    db.execute_batch(include_str!("../fixtures/flexcrm/identities.sql"))?;
+    db.execute_batch(
+        &include_str!("../fixtures/sibling/identities.sql").replace("'SIBLING'", "'EXT_DEALS'"),
+    )?;
     tx.commit()?;
     let placements: Vec<Placement> =
-        serde_json::from_str(include_str!("../fixtures/flexcrm/placements.json"))?;
+        serde_json::from_str(include_str!("../fixtures/sibling/placements.json"))?;
     for scope in &placements {
         state.authz.grant_role(
             UserRoleAssignment {

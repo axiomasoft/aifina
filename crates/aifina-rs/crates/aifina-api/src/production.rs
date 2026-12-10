@@ -24,7 +24,7 @@ use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_ke
 use crate::router::{ApiConfig, ApiState};
 
 mod config;
-pub(crate) mod flexcrm;
+pub(crate) mod sibling;
 pub use config::PgServerConfig;
 use config::load_verifying_key_ring;
 

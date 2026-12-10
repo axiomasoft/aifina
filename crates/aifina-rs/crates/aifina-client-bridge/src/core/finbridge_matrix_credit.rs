@@ -33,7 +33,7 @@ impl<D: Database> Matrix<'_, D> {
                 ("inv_01JEF904A2B3C4D5E6F7G8H9JD", "9007199254741314")
             };
             change_identity(f, aggregate);
-            f["billiumLegalDocId"] = json!(doc);
+            f["externalLegalDocId"] = json!(doc);
             f["money"]["amount"] = json!("0.04");
             f["advancePaymentRefs"] = json!([]);
             f["settledAdvanceRefs"] = json!([]);
@@ -60,7 +60,7 @@ impl<D: Database> Matrix<'_, D> {
     fn two_minor_credit(&self, ship: &str, aggregate: &str, doc: &str, date: &str) -> Value {
         self.fact(3, |f| {
             change_identity(f, aggregate);
-            f["billiumLegalDocId"] = json!(doc);
+            f["externalLegalDocId"] = json!(doc);
             f["originalFactRef"] = json!(ship);
             f["money"]["amount"] = json!("0.02");
             f["economicDate"] = json!(date);

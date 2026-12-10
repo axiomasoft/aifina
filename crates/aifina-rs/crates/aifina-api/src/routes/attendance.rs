@@ -5,15 +5,15 @@ use crate::{
     middleware::{PipelineRequestContext, current_epoch_secs},
     wire::{jcs_json_response, jcs_problem_response},
 };
-use aifina_bridges::flexcrm::{deal::invalid, denied, unavailable};
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     scan_json_strict,
 };
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EntitlementPort};
-use aifina_store_pg::adapters::flexcrm::attendance::AttendanceWriter;
+use aifina_store_pg::adapters::sibling::attendance::AttendanceWriter;
 use aifina_store_sqlite::{
-    adapters::flexcrm::attendance::{self, Admission},
+    adapters::sibling::attendance::{self, Admission},
     licensing::{SqliteEntitlementStore, state::SqliteLicenseReject},
     standalone_db_opener::SqliteLifecycleHost,
 };
@@ -25,12 +25,14 @@ use axum::{
 use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
-pub(crate) const PATH: &str = "/api/v1/seams/flexcrm/attendance/batches";
+pub(crate) const PATH: &str = "/api/v1/seams/attendance/batches";
 type Result<T> = std::result::Result<T, ProblemDetails>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Binding {
+    #[serde(default = "aifina_bridges::sibling::default_external_system")]
+    external_system: String,
     key: String,
     actor_id: ActorId,
     tenant_id: TenantId,
@@ -67,7 +69,7 @@ impl Host {
         kid: &str,
         correlation_id: CommandReceiptId,
         now: i64,
-    ) -> Result<TenantCtx> {
+    ) -> Result<(TenantCtx, &str)> {
         let b = self.bindings.get(kid).ok_or_else(|| {
             ProblemDetails::from_code("aifina.auth.unauthenticated", "unbound signing key")
         })?;
@@ -87,7 +89,7 @@ impl Host {
         let snapshot = s.authz.compile_snapshot_for_ctx(&ctx, now)?;
         ctx.visible_direction_ids = snapshot.direction_scope.join(",");
         ctx.read_sensitive = snapshot.read_sensitive;
-        Ok(ctx)
+        Ok((ctx, &b.external_system))
     }
 }
 impl ApiState {
@@ -114,7 +116,8 @@ pub(crate) async fn check(
     signed: &Admission,
     now: i64,
 ) -> Result<()> {
-    let ability = attendance::ability(signed.key()).ok_or_else(denied)?;
+    let ability =
+        aifina_store_sqlite::adapters::sibling::command_ability(signed.key()).ok_or_else(denied)?;
     if let Some(p) = s
         .authz
         .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?
@@ -196,7 +199,7 @@ impl CommandBus for LocalWriter<'_> {
         })
     }
 }
-#[utoipa::path(post,path="/api/v1/seams/flexcrm/attendance/batches",tag="flexcrm",security(("wireSignature"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="attendance.payroll_batch.v1"),responses((status=200,description="Accepted payroll revision or original receipt"),(status=401,description="Invalid wire signature"),(status=402,description="Missing payroll configuration"),(status=403,description="Payroll ability denied"),(status=409,description="Conflicting revision"),(status=422,description="Invalid attendance batch")))]
+#[utoipa::path(post,path="/api/v1/seams/attendance/batches",tag="sibling",security(("wireSignature"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="attendance.payroll_batch.v1"),responses((status=200,description="Accepted payroll revision or original receipt"),(status=401,description="Invalid wire signature"),(status=402,description="Missing payroll configuration"),(status=403,description="Payroll ability denied"),(status=409,description="Conflicting revision"),(status=422,description="Invalid attendance batch")))]
 pub(crate) async fn import(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

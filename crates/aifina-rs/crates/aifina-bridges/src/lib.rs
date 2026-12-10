@@ -5,3 +5,5 @@ pub mod airesto;
 pub mod finbridge;
 
 pub mod flexcrm;
+pub mod shift_close;
+pub mod sibling;

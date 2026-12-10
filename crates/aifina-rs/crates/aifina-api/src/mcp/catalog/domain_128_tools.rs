@@ -207,7 +207,7 @@ pub(super) const TOOLS: [ToolDefinition<'static>; 128] = [
     declaration(Business(98), "aifina.payroll.stage_hiring_order", 1, "hr.order.manage", DOC_ID,
         "Черновик приёма на работу и события подраздела 1.1 `ЕФС-1`"),
     declaration(Business(99), "aifina.payroll.import_timesheet_t13", 1, "payroll.run.calculate", BLOB,
-        "Загрузка табеля Т-13 (вручную или из `FlexCRM Attendance`)"),
+        "Загрузка табеля Т-13 (вручную или из внешнего коннектора учёта времени)"),
     declaration(Business(100), "aifina.payroll.calc_advance_first_half", 1, "payroll.run.calculate", PERIOD,
         "Расчёт зарплаты за первую половину месяца с удержанием НДФЛ"),
     declaration(Business(101), "aifina.payroll.calc_monthly_payroll", 1, "payroll.run.calculate", PERIOD,

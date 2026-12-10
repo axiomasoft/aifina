@@ -14,7 +14,7 @@ function button(label: string, action: () => void) {
 }
 
 export class DealInvoices extends HTMLElement {
-  static observedAttributes = ['deal-uuid'];
+  static observedAttributes = ['deal-uuid', 'seam-base-path'];
   readonly #root = this.attachShadow({mode: 'open'});
   readonly #list = document.createElement('ul');
   readonly #notice = document.createElement('output');
@@ -67,7 +67,12 @@ export class DealInvoices extends HTMLElement {
     if (!this.#provider) throw new Error('Sibling token provider required');
     return new AifinaApiClient('', undefined, this.#provider);
   }
-  private get path() { return '/api/v1/seams/flexcrm/deals/' + encodeURIComponent(this.dealUuid) + '/invoices'; }
+  get seamBasePath() { return this.getAttribute('seam-base-path') ?? '/api/v1/seams/sibling'; }
+  private get path() {
+    const base = this.seamBasePath.replace(/\/+$/, '');
+    if (!/^\/(?!\/)/.test(base) || /[\\?#\s]/.test(base)) throw new Error('Expected a local seam base path');
+    return `${base}/deals/${encodeURIComponent(this.dealUuid)}/invoices`;
+  }
   private emit(name: string, detail: object) {
     this.dispatchEvent(new CustomEvent('aifina:' + name, {detail, bubbles:true, composed:true}));
   }

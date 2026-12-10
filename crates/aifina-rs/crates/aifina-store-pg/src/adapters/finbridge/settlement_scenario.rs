@@ -32,6 +32,7 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
         .execute(&owner)
         .await?;
     configure(&bus, &ctx).await?;
+    let signer = SigningKey::from_bytes(&[13; 32]);
     let mut links = vec![
         (
             "counterparty",
@@ -61,9 +62,6 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
         sqlx::query("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES($1,$2,1,$3,$4,1,$5,'POSTED','RUB',$6,$7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,$8,$9,'dir_01J00000000000000000000002')").bind(&doc).bind(&org).bind(kind).bind(num).bind(day).bind(amount).bind(vat).bind(BUYER_PARTY).bind(BUYER_CONTRACT).execute(&owner).await?;
         links.push(("document", ext, doc));
     }
-    for (kind, external, id) in links {
-        sqlx::query("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES($1,$2,'BILLIUM',$3,$4,$5,1)").bind(PrefixedUlid::generate("ext")?.to_string()).bind(&org).bind(kind).bind(external).bind(id).execute(&owner).await?;
-    }
     sqlx::query("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES($1,'RSBU','2026-04','OPEN',1,'books',1)").bind(&org).execute(&owner).await?;
     for (op, payload) in [
         ("tax.install_pack", release.request),
@@ -85,8 +83,10 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     }
     ctx.actor_kind = ActorKind::Service;
     ctx.active_role_id = "chief_accountant".into();
-    let signer = SigningKey::from_bytes(&[13; 32]);
     let service = service(&ctx, &signer);
+    for (kind, external, id) in links {
+        sqlx::query("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES($1,$2,$6,$3,$4,$5,1)").bind(PrefixedUlid::generate("ext")?.to_string()).bind(&org).bind(kind).bind(external).bind(id).bind(service.source.external_system()).execute(&owner).await?;
+    }
     let send = async |payload: Value, expected: &str| -> TestResult {
         let mut request = ctx.clone();
         request.correlation_id = aifina_core::CommandReceiptId::generate();

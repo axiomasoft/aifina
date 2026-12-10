@@ -29,11 +29,11 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     assert_eq!(st_unsigned_fb, StatusCode::UNAUTHORIZED);
     assert_eq!(srv.command_dispatches.load(Ordering::SeqCst), 0);
 
-    // Unsigned FlexCRM seam MUST also reject Bearer auth (401)!
+    // Unsigned Sibling seam MUST also reject Bearer auth (401)!
     let (st_unsigned_crm, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
         &[("Authorization", &human_auth)],
         Vec::new(),
     )
@@ -183,14 +183,14 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let org_b = OrgId::parse("org_01J0000000000000000000000B").map_err(|e| e.to_string())?;
     srv.state.set_policy_epoch(&org_b, 5); // default org is still epoch 1!
     let base_claims = SiblingJwsClaims {
-        iss: "urn:axioma:flexcrm".to_owned(),
+        iss: "urn:axioma:sibling".to_owned(),
         aud: "urn:axioma:aifina".to_owned(),
         account_id: "ten_01J00000000000000000000001".to_owned(),
         company_id: org_b.to_string(),
         subject_id: srv.actor_id.to_string(),
         actor_kind: "human".to_owned(),
         active_role_id: "role_chief_accountant".to_owned(),
-        crm_policy_epoch: 1,
+        sibling_policy_epoch: 1,
         aifina_policy_epoch: 1, // matches default org (1), STALE for org_b (5)!
         jti: "jti-orgb-stale-001".to_owned(),
         iat: now,
@@ -200,8 +200,8 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let (st_orgb_stale, _, b_orgb_stale) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
-        &[("X-Flex-Sibling-Token", &stale_orgb_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+        &[("X-Sibling-Token", &stale_orgb_jws)],
         Vec::new(),
     )
     .await?;
@@ -219,8 +219,8 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let (st_orgb_ok, _, b_orgb_ok) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
-        &[("X-Flex-Sibling-Token", &fresh_orgb_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+        &[("X-Sibling-Token", &fresh_orgb_jws)],
         Vec::new(),
     )
     .await?;
@@ -247,8 +247,8 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
         let (st_bad_id, _, _) = http_request(
             srv.addr,
             Method::GET,
-            "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
-            &[("X-Flex-Sibling-Token", &bad_jws)],
+            "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+            &[("X-Sibling-Token", &bad_jws)],
             Vec::new(),
         )
         .await?;

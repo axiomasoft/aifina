@@ -1,53 +1,44 @@
 use super::*;
 
-/// Supported external systems in `ext_identity_link` (`DDL 02 §1.1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ExternalSystem {
-    /// FlexCRM sibling.
-    Flexcrm,
-    /// Billium sibling.
-    Billium,
-    /// Vaulter storage.
-    Vaulter,
-    /// Tariffler billing.
-    Tariffler,
-    /// AiResto sibling.
-    Airesto,
-    /// Agelto sibling.
-    Agelto,
-    /// Diadoc EDO.
-    Diadoc,
-    /// Saby EDO.
-    Saby,
-    /// Legacy ERP migration.
-    OnecMigration,
-    /// Marketplace WB.
-    WbApi,
-    /// Marketplace Ozon.
-    OzonApi,
-    /// Marketplace YM.
-    YmApi,
-}
+/// Operator-defined, portable external identity namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ExternalSystemCode(String);
 
-impl ExternalSystem {
-    /// Canonical SQL enum string representation.
-    #[must_use]
-    pub const fn as_sql_str(self) -> &'static str {
-        match self {
-            Self::Flexcrm => "FLEXCRM",
-            Self::Billium => "BILLIUM",
-            Self::Vaulter => "VAULTER",
-            Self::Tariffler => "TARIFFLER",
-            Self::Airesto => "AIRESTO",
-            Self::Agelto => "AGELTO",
-            Self::Diadoc => "DIADOC",
-            Self::Saby => "SABY",
-            Self::OnecMigration => "ONEC_MIGRATION",
-            Self::WbApi => "WB_API",
-            Self::OzonApi => "OZON_API",
-            Self::YmApi => "YM_API",
+impl ExternalSystemCode {
+    /// Accept 2–32 uppercase ASCII letters, digits or underscores, starting with a letter.
+    pub fn parse(raw: &str) -> Result<Self, OrgDomainError> {
+        if (2..=32).contains(&raw.len())
+            && raw.as_bytes()[0].is_ascii_uppercase()
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            Ok(Self(raw.to_owned()))
+        } else {
+            Err(OrgDomainError::InvalidField(
+                "invalid external system code".into(),
+            ))
         }
+    }
+    /// Canonical external code.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// Value bound in identity queries.
+    pub fn as_sql_str(&self) -> &str {
+        self.as_str()
+    }
+}
+impl TryFrom<String> for ExternalSystemCode {
+    type Error = OrgDomainError;
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        Self::parse(&raw)
+    }
+}
+impl From<ExternalSystemCode> for String {
+    fn from(code: ExternalSystemCode) -> Self {
+        code.0
     }
 }
 
@@ -60,7 +51,7 @@ pub struct ExtIdentityLink {
     /// Owning organization (`org_...`).
     pub org_id: OrgId,
     /// External source system.
-    pub external_system: ExternalSystem,
+    pub external_system: ExternalSystemCode,
     /// Logical entity kind (e.g. `"counterparty"`, `"contract"`).
     pub entity_kind: String,
     /// External string identifier (e.g. UUIDv7 string or external code).
@@ -150,7 +141,7 @@ pub struct ExtIdentityAlias {
     /// Owning organization (`org_...`).
     pub org_id: OrgId,
     /// External source system.
-    pub external_system: ExternalSystem,
+    pub external_system: ExternalSystemCode,
     /// Logical entity kind.
     pub entity_kind: String,
     /// Retired/merged external identifier.
@@ -182,7 +173,7 @@ pub fn resolve_temporal_identity_across_merges(
     links: &[ExtIdentityLink],
     aliases: &[ExtIdentityAlias],
     org_id: &OrgId,
-    system: ExternalSystem,
+    system: &ExternalSystemCode,
     entity_kind: &str,
     external_id: &str,
     at_utc_ms: i64,
@@ -191,7 +182,7 @@ pub fn resolve_temporal_identity_across_merges(
     let mut matched: Option<&ExtIdentityLink> = None;
     for link in links {
         if &link.org_id == org_id
-            && link.external_system == system
+            && link.external_system == *system
             && link.entity_kind == entity_kind
             && link.external_id == external_id
             && link.is_active_at(at_utc_ms)
@@ -212,7 +203,7 @@ pub fn resolve_temporal_identity_across_merges(
     // 2. Follow merge redirection in `ext_identity_alias` when `at_utc_ms >= merged_at`.
     if let Some(alias) = aliases.iter().find(|a| {
         &a.org_id == org_id
-            && a.external_system == system
+            && a.external_system == *system
             && a.entity_kind == entity_kind
             && a.alias_external_id == external_id
             && at_utc_ms >= a.merged_at_utc_ms
@@ -221,4 +212,19 @@ pub fn resolve_temporal_identity_across_merges(
     }
 
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn external_system_code_validates_on_parse_and_deserialization() {
+        for raw in ["", "A", "lower", "A B", "1A", "A-B", &"X".repeat(33)] {
+            assert!(ExternalSystemCode::parse(raw).is_err());
+            assert!(serde_json::from_value::<ExternalSystemCode>(serde_json::json!(raw)).is_err());
+        }
+        for raw in ["AB", "EXT_9", &"A".repeat(32)] {
+            assert_eq!(ExternalSystemCode::parse(raw).unwrap().as_str(), raw);
+        }
+    }
 }

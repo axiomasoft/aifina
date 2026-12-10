@@ -1,4 +1,10 @@
 //! Durable FinBridge receipts, delivery evidence and accounting state.
+/// Reconciliation balances whose column namespace changed on installed stores.
+pub const RECON_BALANCE_COLUMNS: [&str; 3] = [
+    "subledger_exposure_minor",
+    "subledger_open_ar_minor",
+    "subledger_unapplied_cash_minor",
+];
 mod accounting;
 use crate::{
     ColumnSpec, IndexSpec,

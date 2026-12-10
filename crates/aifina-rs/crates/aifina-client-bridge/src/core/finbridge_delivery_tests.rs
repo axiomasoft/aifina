@@ -2,7 +2,7 @@
 use super::{matrix_native::Database, *};
 use aifina_api::{
     ApiConfig, ApiState,
-    workers::finbridge::{BilliumTransport, Subscription},
+    workers::finbridge::{FinBridgeTransport, Subscription},
 };
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{
@@ -37,9 +37,9 @@ impl EgressPort for Gateway {
                 .pop_front()
                 .expect("unexpected egress");
             assert_eq!(r.method, method);
-            assert_eq!(r.connector_key, "billium");
+            assert_eq!(r.connector_key, "subledger");
             assert_eq!(r.tls_pin_sha256, Some("ab".repeat(32)));
-            assert_eq!(r.target_uri, format!("https://billium.test{target}"));
+            assert_eq!(r.target_uri, format!("https://subledger.test{target}"));
             let bytes = canonicalize_jcs_string(&wire).unwrap();
             let expected = signed_payload(&SigningKey::from_bytes(&[1; 32]), 0, &wire);
             assert_eq!(r.headers["x-axioma-wire-signature"], expected["signature"]);
@@ -68,14 +68,14 @@ impl Gateway {
     ) {
         let (method, target, wire, reply) = if let Some(facts) = facts {
             let target = format!("/api/v1/aifina/facts?afterCursor={after}&limit=3");
-            let mut wire = json!(svc.source.envelope("billium.accounting.request.v1"));
+            let mut wire = json!(svc.source.request_envelope());
             wire["method"] = json!("GET");
             wire["target"] = json!(target);
             let mut page = range(svc, after, facts);
             page["facts"] = json!(facts);
             (EgressHttpMethod::Get, target, wire, Some(page))
         } else {
-            let mut ack = json!(svc.source.envelope("billium.accounting.ack.v1"));
+            let mut ack = json!(svc.source.ack_envelope());
             ack["ackedCursorSeq"] = json!(after.to_string());
             (
                 EgressHttpMethod::Post,
@@ -112,7 +112,7 @@ fn archive(svc: &Service, key: &SigningKey, facts: &[Value]) -> SignedCollection
         .map(|f| format!("{}\n", canonicalize_jcs_string(f).unwrap()))
         .collect();
     let mut manifest = range(svc, 0, facts);
-    manifest["schema"] = json!("billium.accounting.archive.v1");
+    manifest["schema"] = json!("finbridge.accounting.archive.v1");
     manifest["sha256"] = json!(format!("sha256:{:x}", Sha256::digest(body.as_bytes())));
     let signed = signed_payload(key, 0, &manifest);
     SignedCollection {
@@ -158,8 +158,8 @@ fn host(
         .extend(svc.source.source.keys.clone());
     state.command_bus = engine.command_bus.clone();
     state.semantic_query = Arc::new(NativeSemanticQuery(engine.host.clone()));
-    let transport = BilliumTransport::new(
-        "https://billium.test",
+    let transport = FinBridgeTransport::new(
+        "https://subledger.test",
         "ab".repeat(32),
         "billing".into(),
         SigningKey::from_bytes(&[1; 32]),
@@ -170,7 +170,7 @@ fn host(
     Ok((state, sub))
 }
 fn receipt(svc: &Service, cursor: i64) -> Value {
-    let mut reply = json!(svc.source.envelope("billium.accounting.ack_receipt.v1"));
+    let mut reply = json!(svc.source.ack_receipt_envelope());
     reply["ackedCursorSeq"] = json!(cursor.to_string());
     reply
 }
@@ -394,10 +394,10 @@ async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() 
         "2"
     );
     let target = SignedCheckpoint::target(2, CurrencyCode::RUB);
-    let mut request = json!(svc.source.envelope("billium.accounting.request.v1"));
+    let mut request = json!(svc.source.request_envelope());
     request["method"] = json!("GET");
     request["target"] = json!(target);
-    let mut ck = json!({"atCursorSeq":"2","currency":"RUB","schema":"billium.reconciliation.subledger_balance.v1","openReceivablesMinor":"0","unappliedCashMinor":"10000000","openExposuresMinor":"0"});
+    let mut ck = json!({"atCursorSeq":"2","currency":"RUB","schema":"finbridge.reconciliation.subledger_balance.v1","openReceivablesMinor":"0","unappliedCashMinor":"10000000","openExposuresMinor":"0"});
     ck["digest"] = json!(format!("sha256:{}", jcs_sha256_hex(&ck)?));
     let signed = signed_payload(&signer, 0, &ck);
     let response = EgressResponse {

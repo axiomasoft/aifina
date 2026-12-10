@@ -17,16 +17,22 @@ use super::{
     domain::{FactError, ValidatedFact},
 };
 
-/// Offline validator for the registered `billium.accounting.fact.v1` schema.
+/// Offline validator for the provisioned FinBridge fact schema.
 pub struct FactValidator {
     schema: Validator,
+    profile: super::FinBridgeProducerProfile,
 }
 
 impl FactValidator {
     /// Compile the embedded Draft 2020-12 schema once per validator.
     pub fn new() -> Result<Self, FactError> {
+        Self::for_profile(&super::FinBridgeProducerProfile::generic())
+    }
+    /// Compile the fact contract for a provisioned producer.
+    pub fn for_profile(profile: &super::FinBridgeProducerProfile) -> Result<Self, FactError> {
         Ok(Self {
-            schema: adapters::schema()?,
+            profile: profile.clone(),
+            schema: adapters::schema(&profile.fact_schema_prefix)?,
         })
     }
 
@@ -66,7 +72,13 @@ impl FactValidator {
             mut wire,
             details,
             canonical_bytes,
-        } = adapters::decode(&self.schema, source, wire, delivery)?;
+        } = adapters::decode(
+            &self.schema,
+            &self.profile.fact_schema_prefix,
+            source,
+            wire,
+            delivery,
+        )?;
         let object = wire
             .as_object_mut()
             .ok_or_else(|| FactError::Contract("expected an envelope object".into()))?;
@@ -88,8 +100,15 @@ impl FactValidator {
         if hash(&identity)? != details.source_fact_ref {
             return Err(FactError::Identity);
         }
-        let economic_content_sha256 = economic_digest(identity, &wire, details.money)?;
+        let economic_content_sha256 = economic_digest(
+            identity,
+            &wire,
+            details.money,
+            &self.profile.legal_doc_digest_field,
+            &details.external_legal_doc_id,
+        )?;
         Ok(ValidatedFact {
+            external_system: self.profile.external_system.clone(),
             org_id: source.org_id.clone(),
             details,
             canonical_bytes,
@@ -116,10 +135,12 @@ fn economic_digest(
     mut projection: Value,
     wire: &Value,
     money: WireMoney,
+    document_field: &str,
+    document: &Option<String>,
 ) -> Result<String, FactError> {
+    projection[document_field] = json!(document);
     for field in [
         "buyerPartyRef",
-        "billiumLegalDocId",
         "contractRef",
         "originalFactRef",
         "economicDate",

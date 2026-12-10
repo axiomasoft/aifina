@@ -1,4 +1,4 @@
-//! Canonical FlexCRM facade declarations from S03.04.
+//! Canonical Sibling facade declarations from S03.04.
 use super::{ToolDefinition, ToolId::Federation, arguments::*, declaration};
 
 #[rustfmt::skip]

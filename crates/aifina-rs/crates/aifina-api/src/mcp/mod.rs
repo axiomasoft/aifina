@@ -362,7 +362,7 @@ async fn dispatch(
                         .and_then(Value::as_str)
                         .unwrap_or("org.current")
                         .to_owned();
-                    use aifina_store_sqlite::adapters::scenario::flexcrm::{ACTS, SETTLEMENT};
+                    use aifina_store_sqlite::adapters::scenario::sibling::{ACTS, SETTLEMENT};
                     if matches!(
                         view.as_str(),
                         SETTLEMENT | ACTS | aifina_store_sqlite::adapters::legal_evidence::SUMMARY

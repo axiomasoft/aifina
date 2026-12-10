@@ -243,7 +243,7 @@ async fn postgres_hierarchy() -> Result<(), String> {
         set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
         sqlx::query(
                 "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, 100, 200, $4, 100)",
+                 VALUES ($1, $2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', $3, 100, 200, $4, 100)",
             )
             .bind(link_old_id.as_str())
             .bind(org_a.as_str())
@@ -254,7 +254,7 @@ async fn postgres_hierarchy() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         sqlx::query(
                 "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-new', $3, 200, NULL, NULL, 200)",
+                 VALUES ($1, $2, 'EXT_CRM', 'counterparty', 'crm-uuid-new', $3, 200, NULL, NULL, 200)",
             )
             .bind(link_new_id.as_str())
             .bind(org_a.as_str())
@@ -264,7 +264,7 @@ async fn postgres_hierarchy() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         sqlx::query(
                 "INSERT INTO public.ext_identity_alias (id, org_id, external_system, entity_kind, alias_external_id, canonical_link_id, canonical_internal_ulid, merged_at, created_at)
-                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, $4, 200, 200)",
+                 VALUES ($1, $2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', $3, $4, 200, 200)",
             )
             .bind(alias_id.as_str())
             .bind(org_a.as_str())
@@ -282,7 +282,7 @@ async fn postgres_hierarchy() -> Result<(), String> {
         set_pg_org_gucs(&mut tx, ten_id.as_str(), org_a.as_str(), actor_id).await?;
         let pg_overlap = sqlx::query(
                 "INSERT INTO public.ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-                 VALUES ($1, $2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', $3, 150, 250, NULL, 150)",
+                 VALUES ($1, $2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', $3, 150, 250, NULL, 150)",
             )
             .bind(link_overlap_id.as_str())
             .bind(org_a.as_str())
@@ -302,10 +302,10 @@ async fn postgres_hierarchy() -> Result<(), String> {
         let row = sqlx::query(
                 "SELECT COALESCE(
                     (SELECT internal_ulid FROM public.ext_identity_link
-                     WHERE org_id = $1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                     WHERE org_id = $1 AND external_system = 'EXT_CRM' AND entity_kind = 'counterparty'
                        AND external_id = 'crm-uuid-old' AND valid_from <= $2 AND (valid_to IS NULL OR $2 < valid_to)),
                     (SELECT canonical_internal_ulid FROM public.ext_identity_alias
-                     WHERE org_id = $1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                     WHERE org_id = $1 AND external_system = 'EXT_CRM' AND entity_kind = 'counterparty'
                        AND alias_external_id = 'crm-uuid-old' AND $2 >= merged_at)
                  ) AS resolved",
             )

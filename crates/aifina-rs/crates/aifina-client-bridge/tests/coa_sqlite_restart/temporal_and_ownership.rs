@@ -63,7 +63,7 @@ pub(super) async fn seed_dim_targets(
             idem,
             &json!({
                 "id": PrefixedUlid::generate("lnk").map_err(|e| e.to_string())?,
-                "externalSystem": "FLEXCRM",
+                "externalSystem": "EXT_CRM",
                 "entityKind": kind,
                 "externalId": ext,
                 "externalBigintId": null,

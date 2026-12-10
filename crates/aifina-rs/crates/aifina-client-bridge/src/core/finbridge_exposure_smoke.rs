@@ -316,7 +316,7 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
     let tx = s.engine.host.begin_immediate_write().await?;
     tx.conn()?.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id)
     VALUES(?1,?2,1,'vat_shipment_22','WO-INVOICE',1,'2026-04-05','POSTED','RUB',1000000,220000,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,?3,?4,'dir_01J00000000000000000000002')",(doc.as_str(),s.ctx.org_id.as_str(),BUYER_PARTY,BUYER_CONTRACT))?;
-    tx.conn()?.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM','document','9007199254741299',?3,1)",(PrefixedUlid::generate("ext")?.as_str(),s.ctx.org_id.as_str(),doc.as_str()))?;
+    tx.conn()?.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER','document','9007199254741299',?3,1)",(PrefixedUlid::generate("ext")?.as_str(),s.ctx.org_id.as_str(),doc.as_str()))?;
     tx.commit()?;
     let invoice = |s: &Scenario<'_>| {
         s.fact(2, |f| {

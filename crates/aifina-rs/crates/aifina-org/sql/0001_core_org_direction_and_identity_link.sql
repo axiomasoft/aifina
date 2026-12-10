@@ -196,10 +196,7 @@ CREATE TABLE IF NOT EXISTS public.ext_identity_link (
     org_id                  TEXT COLLATE "C" NOT NULL
         REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT COLLATE "C" NOT NULL
-        CHECK (external_system IN (
-            'FLEXCRM', 'BILLIUM', 'VAULTER', 'TARIFFLER', 'AIRESTO', 'AGELTO',
-            'DIADOC', 'SABY', 'ONEC_MIGRATION', 'WB_API', 'OZON_API', 'YM_API'
-        )),
+        CHECK (external_system ~ '^[A-Z][A-Z0-9_]{1,31}$'),
     entity_kind             TEXT COLLATE "C" NOT NULL,
     external_id             TEXT COLLATE "C" NOT NULL,
     external_bigint_id      BIGINT,
@@ -256,10 +253,7 @@ CREATE TABLE IF NOT EXISTS public.ext_identity_alias (
     org_id                  TEXT COLLATE "C" NOT NULL
         REFERENCES public.core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT COLLATE "C" NOT NULL
-        CHECK (external_system IN (
-            'FLEXCRM', 'BILLIUM', 'VAULTER', 'TARIFFLER', 'AIRESTO', 'AGELTO',
-            'DIADOC', 'SABY', 'ONEC_MIGRATION', 'WB_API', 'OZON_API', 'YM_API'
-        )),
+        CHECK (external_system ~ '^[A-Z][A-Z0-9_]{1,31}$'),
     entity_kind             TEXT COLLATE "C" NOT NULL,
     alias_external_id       TEXT COLLATE "C" NOT NULL,
     canonical_link_id       TEXT COLLATE "C" NOT NULL,

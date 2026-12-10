@@ -70,7 +70,7 @@ impl DualDbDdlCompiler {
         out.push_str(crate::agent_tables::foreign_keys(t.name));
         out.push_str(crate::legal_tables::foreign_keys(t.name));
         crate::finbridge_tables::append_constraints(t, &mut out);
-        crate::airesto_tables::constraints(t.name, &mut out);
+        crate::catering_tables::constraints(t.name, &mut out);
         crate::migration_tables::append_foreign_keys(t.name, &mut out);
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         crate::primary_doc_tables::append_constraints(t.name, &mut out);

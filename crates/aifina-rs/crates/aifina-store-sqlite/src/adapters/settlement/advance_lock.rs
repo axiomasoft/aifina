@@ -1,8 +1,8 @@
-//! FlexCRM payment projection on the same connection as the posted journal and receipt.
+//! Sibling payment projection on the same connection as the posted journal and receipt.
 use super::{SqliteSettlementRepository, db_err};
-use crate::adapters::flexcrm::identity;
+use crate::adapters::sibling::identity;
 use crate::adapters::tax::transaction::Transaction;
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     advance_lock::{AdvanceLock, PostedAdvance, TOPIC, project},
     deal::invalid,
     unavailable,
@@ -23,20 +23,20 @@ const FACTS: &str = "WITH item AS (
  WHERE i.org_id=$1 AND i.id=$2 AND i.source_entry_id=$3 AND i.item_kind='AR_ADVANCE'
  AND i.book_code='RSBU' AND i.fx_settlement_mode='ADVANCE_HISTORICAL_LOCKED' AND i.currency=c.currency AND i.currency<>'RUB'
 ), active AS (
- SELECT l.* FROM ext_identity_link l WHERE org_id=$1 AND external_system='FLEXCRM'
+ SELECT l.* FROM ext_identity_link l WHERE org_id=$1 AND entity_kind IN ('deal','contract','deal_document')
  AND COALESCE(valid_from,created_at)<=$4 AND (valid_to IS NULL OR valid_to>$4)
 ), contracts AS (
- SELECT l.external_id FROM active l JOIN item i ON i.contract_id=l.internal_id WHERE l.entity_kind IN ('deal','contract')
+ SELECT l.external_system,l.external_id FROM active l JOIN item i ON i.contract_id=l.internal_id WHERE l.entity_kind IN ('deal','contract')
 ), invoices AS (
- SELECT l.external_id,d.id,d.party_id,d.contract_id,d.status FROM active l JOIN doc_header d
+ SELECT l.external_system,l.external_id,d.id,d.party_id,d.contract_id,d.status FROM active l JOIN doc_header d
  ON d.org_id=l.org_id AND d.id=l.internal_id JOIN item i ON d.contract_id=i.contract_id
- OR (d.contract_id IS NULL AND EXISTS (SELECT 1 FROM contracts c WHERE l.external_id=c.external_id || '/' || d.id))
+ OR (d.contract_id IS NULL AND EXISTS (SELECT 1 FROM contracts c WHERE l.external_system=c.external_system AND l.external_id=c.external_id || '/' || d.id))
  WHERE l.entity_kind='deal_document'
 ), linked AS (
- SELECT d.*,c.external_id AS binding FROM invoices d LEFT JOIN contracts c ON TRUE
- UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,external_id FROM contracts WHERE NOT EXISTS (SELECT 1 FROM invoices)
+ SELECT d.*,c.external_id AS binding FROM invoices d LEFT JOIN contracts c ON c.external_system=d.external_system
+ UNION ALL SELECT c.external_system,NULL,NULL,NULL,NULL,NULL,c.external_id FROM contracts c WHERE NOT EXISTS (SELECT 1 FROM invoices d WHERE c.external_system=d.external_system)
 )
-SELECT i.source_entry_id AS entry_id,i.contract_id,i.economic_date AS payment_date,i.currency AS peg,
+SELECT d.external_system,i.source_entry_id AS entry_id,i.contract_id,i.economic_date AS payment_date,i.currency AS peg,
  CAST(i.orig_bu_base_minor AS TEXT) AS rub,CAST(i.orig_amount_minor AS TEXT) AS covered,d.id AS invoice_id,
  CASE WHEN d.status='POSTED' AND (d.party_id=i.party_id OR (d.binding IS NOT NULL AND d.party_id IS NULL))
  AND d.external_id=substr(d.external_id,1,36) || '/' || d.id AND (d.binding IS NULL OR d.binding=substr(d.external_id,1,36))
@@ -90,7 +90,7 @@ pub async fn posted(
         [row] => serde_json::from_value(serde_json::json!(row))
             .map(Some)
             .map_err(invalid),
-        _ => Err(invalid("ambiguous FlexCRM payment or VAT invoice")),
+        _ => Err(invalid("ambiguous Sibling payment or VAT invoice")),
     }
 }
 
@@ -102,11 +102,12 @@ pub fn bind_deal(
     at: i64,
 ) -> Result<(), ProblemDetails> {
     let [link] = rows.as_slice() else {
-        return Err(invalid("missing or ambiguous FlexCRM deal identity"));
+        return Err(invalid("missing or ambiguous Sibling deal identity"));
     };
     let canonical = link.1.clone();
     // The shared resolver consumes only the verified organization from placement.
-    let scope = aifina_bridges::flexcrm::Placement {
+    let scope = aifina_bridges::sibling::Placement {
+        external_system: advance.external_system.clone(),
         org_id: ctx.org_id.clone(),
         tenant_id: ctx.tenant_id.clone(),
         account_id: String::new(),
@@ -120,8 +121,8 @@ pub fn bind_deal(
 
 /// Load the server's 32-byte Ed25519 seed only when a linked payment needs signing.
 pub fn signing_key() -> Result<SigningKey, ProblemDetails> {
-    let missing = || unavailable("FlexCRM outbox signing key unavailable");
-    let path = std::env::var_os("AIFINA_FLEXCRM_SIGNING_KEY_PATH").ok_or_else(missing)?;
+    let missing = || unavailable("Sibling outbox signing key unavailable");
+    let path = std::env::var_os("AIFINA_SIBLING_SIGNING_KEY_PATH").ok_or_else(missing)?;
     let bytes = Zeroizing::new(std::fs::read(path).map_err(|_| missing())?);
     Ok(SigningKey::from_bytes(
         bytes.as_slice().try_into().map_err(|_| missing())?,
@@ -153,7 +154,7 @@ pub fn page(
     after: i64,
     pending_only: bool,
 ) -> Result<Vec<(i64, String)>, ProblemDetails> {
-    aifina_bridges::flexcrm::uuid_v7(deal)?;
+    aifina_bridges::sibling::uuid_v7(deal)?;
     let args = rusqlite::named_params! {
         "$1":ctx.org_id.as_str(), "$2":ctx.tenant_id.as_str(), "$3":deal, "$4":TOPIC,
         "$5":after, "$6":ctx.visible_direction_ids, "$7":ctx.read_sensitive, "$8":pending_only
@@ -202,7 +203,14 @@ pub(super) async fn write(
     let at = advance.payment_date.to_utc_midnight_ms().map_err(invalid)?;
     let ctx = repo.ctx;
     let (org, tenant) = (ctx.org_id.as_str(), ctx.tenant_id.as_str());
-    let args = params![org, "deal", &advance.deal, at, "FLEXCRM", tenant];
+    let args = params![
+        org,
+        "deal",
+        &advance.deal,
+        at,
+        advance.external_system.as_str(),
+        tenant
+    ];
     let rows = select(repo.conn, identity::LINK_SQL, args).map_err(db_err)?;
     bind_deal(ctx, &mut advance, rows, at)?;
     let event = project(repo, advance, repo.now_ms).await?;
@@ -296,7 +304,7 @@ async fn advance_lock_outbox_atomic() -> Result<(), Box<dyn std::error::Error>> 
         db.execute_batch(&payment.sql().map_err(db_err)?.complete())
             .map_err(db_err)?;
         let mut repo = SqliteSettlementRepository::new(db, &ctx, 1, hash.clone(), "payment");
-        let facts=serde_json::from_value(serde_json::json!({"entry_id":entry,"contract_id":contract,"invoice_id":invoice,
+        let facts=serde_json::from_value(serde_json::json!({"external_system":"SIBLING","entry_id":entry,"contract_id":contract,"invoice_id":invoice,
             "deal":deal,"payment_date":"2026-03-10","rub":"45000000","vat":"8114754","covered":"500000","peg":"USD","number":"АВ-418"})).map_err(invalid)?;
         let event = project(&mut repo, facts, 1).await?;
         record(&repo, &result, &event, || {

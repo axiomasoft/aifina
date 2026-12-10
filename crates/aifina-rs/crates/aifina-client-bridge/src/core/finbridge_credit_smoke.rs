@@ -145,7 +145,7 @@ async fn exercise(
         links.push(("document", external, doc.to_string()));
     }
     for (kind, id, local) in links {
-        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM',?3,?4,?5,1)",(PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,id,local))?;
+        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER',?3,?4,?5,1)",(PrefixedUlid::generate("ext")?.as_str(),org.as_str(),kind,id,local))?;
     }
     for month in ["2025-12", "2026-04", "2026-05", "2026-06", "2026-07"] {
         db.execute("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES(?1,'RSBU',?2,'OPEN',1,'books',1)",[org.as_str(),month])?;
@@ -271,7 +271,7 @@ async fn exercise(
             if index == 2 {
                 f["economicDate"] = json!(second_date);
                 change_identity(f, "cn_01JEF960K6L7M8N9P0Q1R2S3T6");
-                f["billiumLegalDocId"] = json!("9007199254741301");
+                f["externalLegalDocId"] = json!("9007199254741301");
             }
         })
     };

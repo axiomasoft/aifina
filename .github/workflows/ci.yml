@@ -278,12 +278,10 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck
 
-  # Tests wait for the compile-level gate (rustfmt, clippy) only: the aifina-ci invariant
-  # gates and cargo-deny are policy checks that do not change whether a test is valid, and
-  # CI gate still requires them.
+  # CI gate requires both clippy and the shards, so they can run in parallel.
   rust-test:
     name: test (rust ${{ matrix.shard }})
-    needs: [changes, rust-fmt, clippy]
+    needs: [changes, rust-fmt]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 60

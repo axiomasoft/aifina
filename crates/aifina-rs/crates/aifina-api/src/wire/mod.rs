@@ -1,5 +1,5 @@
 //! Canonical RFC 8785 JCS HTTP wire responses, RFC 9457 Problem Details, lexical JSON scanner,
-//! recursive Boundary-Free Payload Law, `X-Flex-Sibling-Token` (Ed25519 JWS 45s + JTI replay),
+//! recursive Boundary-Free Payload Law, `X-Sibling-Token` (Ed25519 JWS 45s + JTI replay),
 //! and `X-Axioma-Wire-Signature` (Ed25519 over method, target, timestamp, nonce and JCS body).
 
 #[cfg(test)]
@@ -38,15 +38,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Verify the original internal-ID contract for callers supplying their own epoch and replay guard.
-pub fn verify_flex_sibling_token(
+pub fn verify_sibling_token(
     compact_jws: &str,
     verifying_keys: &HashMap<String, VerifyingKey>,
     replay_store: &JtiReplayStore,
     policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
     now_epoch_secs: i64,
 ) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
-    use aifina_bridges::flexcrm::{Identity, invalid, verify};
-    let verified = verify(compact_jws, verifying_keys, now_epoch_secs)?;
+    use aifina_bridges::sibling::{Identity, invalid, verify};
+    let verified = verify(
+        compact_jws,
+        verifying_keys,
+        &aifina_bridges::sibling::SiblingPolicy::default(),
+        now_epoch_secs,
+    )?;
     let Identity::Local(tenant_id, org_id, actor_id) = verified.identity() else {
         return Err(invalid("external identity requires sibling admission"));
     };
@@ -55,8 +60,8 @@ pub fn verify_flex_sibling_token(
     replay_store
         .check_and_insert(&claims.jti, now_epoch_secs)
         .map_err(|e| match e.status {
-            401 => aifina_bridges::flexcrm::replayed(),
-            _ => aifina_bridges::flexcrm::unavailable(e.detail),
+            401 => aifina_bridges::sibling::replayed(),
+            _ => aifina_bridges::sibling::unavailable(e.detail),
         })?;
     Ok(VerifiedSiblingIdentity {
         tenant_id: tenant_id.clone(),

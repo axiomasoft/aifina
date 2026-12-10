@@ -47,7 +47,13 @@ impl PostingReadPort for Snapshot {
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
-    async fn alias(&mut self, kind: &str, id: &str, date: BusinessDate) -> Result<String> {
+    async fn alias(
+        &mut self,
+        system: &str,
+        kind: &str,
+        id: &str,
+        date: BusinessDate,
+    ) -> Result<String> {
         let rows = self
             .rows(
                 include_str!("../../../sql/finbridge/resolve_identity.sql"),
@@ -55,6 +61,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     kind.into(),
                     id.into(),
                     date.to_utc_midnight_ms().map_err(invalid)?.into(),
+                    system.into(),
                 ],
             )
             .await?;
@@ -173,19 +180,38 @@ impl<D: JournalTx> FinBridgeStore<D> {
             return Ok(s);
         }
         let date = d.economic_date;
-        let buyer = PartyId::parse(&self.alias("counterparty", &d.buyer_party_ref, date).await?)
-            .map_err(invalid)?;
+        let buyer = PartyId::parse(
+            &self
+                .alias(
+                    service.source.external_system(),
+                    "counterparty",
+                    &d.buyer_party_ref,
+                    date,
+                )
+                .await?,
+        )
+        .map_err(invalid)?;
         let contract = match &d.contract_ref {
             Some(v) => Some(
-                PrefixedUlid::parse_with_prefix("cnt", &self.alias("contract", v, date).await?)
-                    .map_err(invalid)?,
+                PrefixedUlid::parse_with_prefix(
+                    "cnt",
+                    &self
+                        .alias(service.source.external_system(), "contract", v, date)
+                        .await?,
+                )
+                .map_err(invalid)?,
             ),
             None => None,
         };
-        let legal_document = match &d.billium_legal_doc_id {
-            Some(v) => {
-                Some(DocumentId::parse(&self.alias("document", v, date).await?).map_err(invalid)?)
-            }
+        let legal_document = match &d.external_legal_doc_id {
+            Some(v) => Some(
+                DocumentId::parse(
+                    &self
+                        .alias(service.source.external_system(), "document", v, date)
+                        .await?,
+                )
+                .map_err(invalid)?,
+            ),
             None => None,
         };
         if let Some(id) = &contract {

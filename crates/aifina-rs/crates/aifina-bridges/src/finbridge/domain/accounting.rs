@@ -252,7 +252,7 @@ pub(in crate::finbridge) fn plan(
             .contract
             .as_ref()
             .is_some_and(|id| id.prefix() != "cnt")
-        || d.billium_legal_doc_id.is_some() != state.dimensions.legal_document.is_some()
+        || d.external_legal_doc_id.is_some() != state.dimensions.legal_document.is_some()
     {
         return Err(State("incomplete external identity mapping"));
     }

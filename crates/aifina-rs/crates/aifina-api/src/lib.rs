@@ -77,7 +77,7 @@ pub use wire::{
     JtiReplayStore, ResponseMeta, SiblingJwsClaims, SiblingJwsHeader, SuccessEnvelope,
     VerifiedSiblingIdentity, WIRE_SIGNATURE_MAX_SKEW_SECS, WireSignatureInput,
     check_boundary_free_json, check_boundary_free_query, jcs_json_response, jcs_problem_response,
-    parse_json_body_strict, verify_axioma_wire_signature, verify_flex_sibling_token,
+    parse_json_body_strict, verify_axioma_wire_signature, verify_sibling_token,
 };
 pub use ws::{
     IntentEvent, WS_CLOSE_GOING_AWAY, WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED,

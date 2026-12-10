@@ -18,7 +18,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     let mut sql = aifina_schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     sql.push_str(
-        &aifina_schema_gen::flexcrm::replay_schema(false)
+        &aifina_schema_gen::sibling_replay::replay_schema(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
@@ -34,6 +34,8 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    super::schema_upgrade::rename_prefixed_column(conn, "auth_jti_seen", "sibling_policy_epoch")
+        .map_err(backend)?;
     let authority:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ru_tks_demand') WHERE name='fns_authority_code')",[],|row|row.get(0)).map_err(backend)?;
     if !authority {
         conn.execute_batch("ALTER TABLE ru_tks_demand ADD COLUMN fns_authority_code TEXT CHECK(length(fns_authority_code)=4)").map_err(backend)?;
@@ -51,15 +53,15 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 }
 
 pub(crate) mod transaction;
-use aifina_bridges::flexcrm::deal;
+use aifina_bridges::sibling::deal;
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::INTAKE || key == deal::CREATE)
+    (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
-        .or_else(|| super::flexcrm::attendance::ability(key))
+        .or_else(|| super::sibling::command_ability(key))
         .or_else(|| bfo::ability(key))
         .or_else(|| assets_repo::command_ability(key))
         .or_else(|| archive::command_ability(key))
@@ -71,9 +73,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::GET || key == deal::LIST)
+    (key == ocr::GET)
         .then_some("doc.primary.read")
-        .or_else(|| (key == deal::BIND).then_some("doc.primary.draft"))
+        .or_else(|| super::sibling::query_ability(key))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
         .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
@@ -102,8 +104,8 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(failure("active transaction required"));
     }
-    if super::flexcrm::attendance::ability(key).is_some() {
-        return Err(aifina_bridges::flexcrm::denied());
+    if super::sibling::requires_signed_wire_admission(key) {
+        return Err(aifina_bridges::sibling::denied());
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
@@ -114,7 +116,7 @@ pub fn command(
             now,
             sandbox: false,
         };
-        super::flexcrm::deals::create(&mut repo, ctx, payload, idempotency, now)
+        super::sibling::deals::create(&mut repo, ctx, payload, idempotency, now)
             .now_or_never()
             .ok_or_else(|| failure("SQLite deal write yielded"))??
     } else if bfo::ability(key).is_some() {
@@ -226,7 +228,7 @@ pub async fn query_in_tx(
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
     if matches!(key, deal::LIST | deal::BIND) {
-        return super::flexcrm::deals::query(tx, ctx, key, filters, now).await;
+        return super::sibling::deals::query(tx, ctx, key, filters, now).await;
     }
     if key == bfo::VIEW {
         return bfo::query(tx, ctx, &canonicalize_jcs_string(filters).map_err(failure)?).await;

@@ -35,8 +35,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     .map_err(service::admission_error)?;
                 if stored["tenantId"] != self.scope.tenant_id.as_str()
                     || stored["orgId"] != self.scope.org_id.as_str()
-                    || stored["subscription"]
-                        != json!(source.source.envelope("billium.accounting.request.v1"))
+                    || stored["subscription"] != json!(source.source.request_envelope())
                     || (proof.cursor, proof.version, proof.currency) != (cursor, version, currency)
                     || row["authenticated"] != "1"
                     || row["delta_6201"] != "0"

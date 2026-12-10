@@ -43,7 +43,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 pub(crate) mod transaction;
-use aifina_bridges::flexcrm::deal;
+use aifina_bridges::sibling::deal;
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
@@ -69,8 +69,8 @@ pub async fn command(
     idempotency: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    if aifina_store_sqlite::adapters::flexcrm::attendance::ability(key).is_some() {
-        return Err(aifina_bridges::flexcrm::denied());
+    if aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(key) {
+        return Err(aifina_bridges::sibling::denied());
     }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
@@ -84,7 +84,7 @@ pub async fn command(
             now,
             sandbox: false,
         };
-        return aifina_store_sqlite::adapters::flexcrm::deals::create(
+        return aifina_store_sqlite::adapters::sibling::deals::create(
             &mut repo,
             ctx,
             payload,

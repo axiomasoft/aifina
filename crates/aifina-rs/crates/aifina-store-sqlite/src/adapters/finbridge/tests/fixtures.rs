@@ -29,11 +29,9 @@ pub(super) fn signed_fact(
     c: &TenantCtx,
     index: usize,
 ) -> TestResult<(ValidatedFact, &'static str, &'static str)> {
-    let mut lines = include_str!("../../../../../aifina-bridges/src/finbridge/signed_facts.txt")
-        .lines()
-        .skip(3 * index);
+    let mut lines = include_str!("subledger_facts.txt").lines().skip(2 * index);
     let sig = lines.next().unwrap();
-    let raw = lines.nth(1).unwrap();
+    let raw = lines.next().unwrap();
     Ok((
         FactValidator::new()?.validate(&donor(c), raw.as_bytes(), sig)?,
         sig,

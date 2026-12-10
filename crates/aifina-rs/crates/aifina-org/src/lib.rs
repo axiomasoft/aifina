@@ -7,8 +7,8 @@ pub mod pii_vault;
 pub mod tenancy_hierarchy;
 
 pub use tenancy_hierarchy::{
-    CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystem, OrgDomainError, OrgKind,
-    RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,
+    CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
+    OrgKind, RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,
     reject_binary_uuid_as_prefixed_ulid, resolve_temporal_identity_across_merges,
     validate_non_overlapping_links,
 };

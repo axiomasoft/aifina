@@ -15,7 +15,7 @@ impl PgCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
     ) -> Result<Option<CommandReceipt>, ProblemDetails> {
-        if aifina_store_sqlite::adapters::scenario::flexcrm::direction(&cmd.command_key).is_some() {
+        if aifina_store_sqlite::adapters::scenario::sibling::direction(&cmd.command_key).is_some() {
             let context = ctx.clone();
             let command = cmd.clone();
             return self

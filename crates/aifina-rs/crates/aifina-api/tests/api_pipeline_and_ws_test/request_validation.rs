@@ -160,18 +160,18 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let j_ai: Value = serde_json::from_slice(&b_ai).map_err(|e| e.to_string())?;
     assert_eq!(j_ai["code"], json!("aifina.auth.ai_execution_forbidden"));
 
-    // 5. X-Flex-Sibling-Token (Ed25519 JWS <= 45s + JTI replay + policy_epoch)
+    // 5. X-Sibling-Token (Ed25519 JWS <= 45s + JTI replay + policy_epoch)
     let now = 1_775_100_000i64;
     srv.state.set_clock_override_epoch_secs(Some(now));
     let claims = SiblingJwsClaims {
-        iss: "urn:axioma:flexcrm".to_owned(),
+        iss: "urn:axioma:sibling".to_owned(),
         aud: "urn:axioma:aifina".to_owned(),
         account_id: "ten_01J00000000000000000000001".to_owned(),
         company_id: srv.org_id.to_string(),
         subject_id: srv.actor_id.to_string(),
         actor_kind: "human".to_owned(),
         active_role_id: "role_chief_accountant".to_owned(),
-        crm_policy_epoch: 1,
+        sibling_policy_epoch: 1,
         aifina_policy_epoch: 1,
         jti: "jti-unique-001".to_owned(),
         iat: now,
@@ -181,8 +181,8 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_sib_ok, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
-        &[("X-Flex-Sibling-Token", &good_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
+        &[("X-Sibling-Token", &good_jws)],
         Vec::new(),
     )
     .await?;
@@ -192,8 +192,8 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_sib_rep, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
-        &[("X-Flex-Sibling-Token", &good_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
+        &[("X-Sibling-Token", &good_jws)],
         Vec::new(),
     )
     .await?;
@@ -207,8 +207,8 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_stale, _, b_stale) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
-        &[("X-Flex-Sibling-Token", &stale_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
+        &[("X-Sibling-Token", &stale_jws)],
         Vec::new(),
     )
     .await?;
@@ -224,8 +224,8 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_ttl, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
-        &[("X-Flex-Sibling-Token", &bad_ttl_jws)],
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
+        &[("X-Sibling-Token", &bad_ttl_jws)],
         Vec::new(),
     )
     .await?;

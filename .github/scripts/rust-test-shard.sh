@@ -12,9 +12,8 @@ declare -A SHARDS=(
   [domain]="aifina-core aifina-ports aifina-authz aifina-ledger aifina-tax aifina-treasury
     aifina-assets aifina-analytics aifina-parties aifina-docs aifina-studio aifina-licensing
     aifina-partners aifina-migration aifina-olap aifina-render aifina-crypto-gost
-    aifina-xml-xsd aifina-schema-gen aifina-ci aifina-ctx aifina-wasm-host aifina-tax-host
-    aifina-testkit
-    libsqlite3-sys"
+    aifina-xml-xsd aifina-schema-gen aifina-ci aifina-ctx aifina-qualification aifina-wasm-host
+    aifina-tax-host aifina-bridges aifina-testkit libsqlite3-sys"
   [storage]="aifina-store-pg aifina-store-sqlite aifina-org aifina-config-payroll
     aifina-client-bridge aifina-launcher aifina-cli"
   [api]="aifina-api aifina-server"

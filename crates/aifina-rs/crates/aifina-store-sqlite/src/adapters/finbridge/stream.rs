@@ -2,7 +2,7 @@ use super::*;
 
 /// Stable donor subscription identity. Signing keys can rotate independently.
 pub struct StreamBinding<'a> {
-    /// Billium tenant.
+    /// FinBridge tenant.
     pub tenant_ref: &'a str,
     /// Donor installation.
     pub installation: &'a str,

@@ -159,7 +159,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
     assert!(
             sq.execute(
                 "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, created_at)
-                 VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'ext-nul', ?3, 1, 1)",
+                 VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'ext-nul', ?3, 1, 1)",
                 [
                     "ext_01J00000000000000000000099\0junk",
                     org_a.as_str(),
@@ -172,7 +172,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
     assert!(
             sq.execute(
                 "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, created_at)
-                 VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'ext-nul-2', ?3, 1, 1)",
+                 VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'ext-nul-2', ?3, 1, 1)",
                 [
                     "ext_01J00000000000000000000097",
                     org_a.as_str(),
@@ -275,13 +275,13 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
     // Temporal identity + merge alias lookup
     sq.execute(
             "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-new', ?3, 200, NULL, NULL, 200)",
+             VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'crm-uuid-new', ?3, 200, NULL, NULL, 200)",
             [link_new_id.as_str(), org_a.as_str(), pty_canonical.as_str()],
         )
         .map_err(|e| e.to_string())?;
     sq.execute(
             "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, 100, 200, ?4, 100)",
+             VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', ?3, 100, 200, ?4, 100)",
             [link_old_id.as_str(), org_a.as_str(), pty_canonical.as_str(), link_new_id.as_str()],
         )
         .map_err(|e| e.to_string())?;
@@ -289,7 +289,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
     // Major 9: Overlapping validity window for SAME external_id MUST be rejected in SQLite!
     let sq_overlap = sq.execute(
             "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, 150, 250, NULL, 150)",
+             VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', ?3, 150, 250, NULL, 150)",
             [link_overlap_id.as_str(), org_a.as_str(), pty_conflict.as_str()],
         );
     assert!(
@@ -299,7 +299,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
     // Non-overlapping adjacent window [200, 300) for same external_id is valid (and unique active still enforced)
     let sq_open_superseded = sq.execute(
             "INSERT INTO ext_identity_link (id, org_id, external_system, entity_kind, external_id, internal_ulid, valid_from, valid_to, superseded_by_link_id, created_at)
-             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-open-sup', ?3, 100, NULL, ?4, 100)",
+             VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'crm-uuid-open-sup', ?3, 100, NULL, ?4, 100)",
             [link_overlap_id.as_str(), org_a.as_str(), pty_conflict.as_str(), link_new_id.as_str()],
         );
     assert!(
@@ -309,7 +309,7 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
 
     sq.execute(
             "INSERT INTO ext_identity_alias (id, org_id, external_system, entity_kind, alias_external_id, canonical_link_id, canonical_internal_ulid, merged_at, created_at)
-             VALUES (?1, ?2, 'FLEXCRM', 'counterparty', 'crm-uuid-old', ?3, ?4, 200, 200)",
+             VALUES (?1, ?2, 'EXT_CRM', 'counterparty', 'crm-uuid-old', ?3, ?4, 200, 200)",
             [alias_id.as_str(), org_a.as_str(), link_new_id.as_str(), pty_canonical.as_str()],
         )
         .map_err(|e| e.to_string())?;
@@ -318,10 +318,10 @@ fn sqlite_strict_hierarchy() -> Result<(), String> {
             .query_row(
                 "SELECT COALESCE(
                     (SELECT internal_ulid FROM ext_identity_link
-                     WHERE org_id = ?1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                     WHERE org_id = ?1 AND external_system = 'EXT_CRM' AND entity_kind = 'counterparty'
                        AND external_id = 'crm-uuid-old' AND valid_from <= ?2 AND (valid_to IS NULL OR ?2 < valid_to)),
                     (SELECT canonical_internal_ulid FROM ext_identity_alias
-                     WHERE org_id = ?1 AND external_system = 'FLEXCRM' AND entity_kind = 'counterparty'
+                     WHERE org_id = ?1 AND external_system = 'EXT_CRM' AND entity_kind = 'counterparty'
                        AND alias_external_id = 'crm-uuid-old' AND ?2 >= merged_at)
                  )",
                 aifina_store_sqlite::rusqlite::params![org_a.as_str(), 250i64],

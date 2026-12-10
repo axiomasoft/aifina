@@ -17,7 +17,7 @@ it('refreshes sibling credentials and delivers confirmed invoice, settlement and
   let status = '', count = 0;
   const token = async () => 'launch-' + ++count;
   const fetch = vi.fn(async (path:string, init:RequestInit) => {
-    tokens.push(new Headers(init.headers).get('X-Flex-Sibling-Token') ?? '');
+    tokens.push(new Headers(init.headers).get('X-Sibling-Token') ?? '');
     if (path.includes(oldDeal)) return new Promise<Response>(resolve => { releaseOld = resolve; });
     if (path.endsWith('grid-window')) return Response.json({rows:[],pinnedFooterRows:[],queryEpoch:1,pinnedWatermark:'1',cursor:null});
     if (path.endsWith('form-preview')) {
@@ -46,6 +46,10 @@ it('refreshes sibling credentials and delivers confirmed invoice, settlement and
     host.addEventListener('aifina:invoice-created',created); host.addEventListener('aifina:payment-settled',settled);
     document.body.append(slot); slot.append(host); host.append(el);
     await vi.waitFor(()=>expect(el.shadowRoot?.textContent).toContain('Счетов пока нет'));
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/seams/sibling/deals/' + deal + '/invoices');
+    el.setAttribute('seam-base-path', '/custom/seam/');
+    await vi.waitFor(()=>expect(fetch.mock.calls.at(-1)?.[0]).toBe('/custom/seam/deals/' + deal + '/invoices'));
+    await vi.waitFor(()=>expect(el.shadowRoot!.querySelector('button')!.disabled).toBe(false));
     el.shadowRoot!.querySelector('button')!.click();
     await vi.waitFor(()=>expect(el.shadowRoot?.textContent).toContain('DRAFT'));
     expect(created).not.toHaveBeenCalled();

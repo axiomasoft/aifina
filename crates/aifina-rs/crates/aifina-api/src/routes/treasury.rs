@@ -145,8 +145,8 @@ pub(crate) async fn admit(
     body: &mut Value,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    if template == super::flexcrm::PATH {
-        return super::flexcrm::admit(state, ctx, method, path, body, now).await;
+    if template == super::sibling_deals::PATH {
+        return super::sibling_deals::admit(state, ctx, method, path, body, now).await;
     }
     super::assets::admit(state, ctx, method, template, path, body, now)?;
     super::primary_docs::admit(state, ctx, template, path, body, now)?;

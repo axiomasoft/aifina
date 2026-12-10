@@ -4,7 +4,7 @@ pub mod shift;
 #[cfg(test)]
 mod smoke;
 
-use crate::flexcrm::deal::invalid;
+use crate::sibling::deal::invalid;
 use aifina_core::{ProblemDetails, scan_json_strict};
 use serde::de::DeserializeOwned;
 use serde_json::Value;

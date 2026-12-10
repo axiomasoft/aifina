@@ -4,7 +4,6 @@ pub mod assistant_local;
 pub mod assistant_metering;
 pub mod coa;
 pub mod finbridge;
-pub mod flexcrm;
 pub mod hitl;
 pub mod journal;
 mod lease;
@@ -23,6 +22,7 @@ pub mod ru_vat;
 pub mod scenario;
 mod schema_upgrade;
 pub mod settlement;
+pub mod sibling;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;

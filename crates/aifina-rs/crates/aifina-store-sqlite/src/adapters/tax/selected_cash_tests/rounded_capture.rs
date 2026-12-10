@@ -23,7 +23,7 @@ fn signed_cent(org: &OrgId) -> TestResult<ValidatedFact> {
             ed25519_dalek::SigningKey::from_bytes(&[13; 32]).verifying_key(),
         )]),
     };
-    let mut wire: Value = serde_json::from_str(CAPTURE.lines().nth(2).unwrap())?;
+    let mut wire: Value = serde_json::from_str(CAPTURE.lines().nth(1).unwrap())?;
     wire["money"]["amount"] = json!("0.01");
     wire.as_object_mut().unwrap().remove("digest");
     wire["digest"] = json!(format!("sha256:{}", jcs_sha256_hex(&wire)?));
@@ -31,7 +31,7 @@ fn signed_cent(org: &OrgId) -> TestResult<ValidatedFact> {
 }
 
 // Signature over the complete donor fixture with amount 0.01 and its recomputed digest.
-const CENT_SIGNATURE: &str = "ed25519;kid=billing;sig=9Io0wlAZWna8TFKTTBHZzNebuyxkH52uU8JTQnRDrXXq_9FkN51AeT3cXO8hEHwbocN-gh678f5_sjsSL392Dg";
+const CENT_SIGNATURE: &str = "ed25519;kid=billing;sig=SPJ4uxvAaTqIvXI5X8aPT_7-JfZCGp3DqDnYRu9Jv48ahGJVQabheqBulPReEyXMQknFkv8emBkx64fHadoHCg";
 
 struct Capture {
     case: Case,
@@ -129,7 +129,7 @@ impl Capture {
         for (kind, external, internal) in [
             (
                 "document",
-                f.billium_legal_doc_id.as_deref().unwrap(),
+                f.external_legal_doc_id.as_deref().unwrap(),
                 doc.as_str(),
             ),
             (
@@ -140,7 +140,7 @@ impl Capture {
             ("counterparty", &f.buyer_party_ref, BUYER_PARTY),
         ] {
             db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id)
-                VALUES(?1,?2,0,'BILLIUM',?3,?4,?5)",params![PrefixedUlid::generate("ext")?.as_str(),org.as_str(),external,kind,internal])?;
+                VALUES(?1,?2,0,'SUBLEDGER',?3,?4,?5)",params![PrefixedUlid::generate("ext")?.as_str(),org.as_str(),external,kind,internal])?;
         }
         let accounts =
             aifina_testkit::journal_fixture::cash_and_receivable_accounts(org.as_str(), "RUB");
