@@ -133,6 +133,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "pay_sedo_eln_case",
     "pay_sedo_message_log",
     "pay_vacation_reserve_9601_snap",
+    "pay_earnings_posting",
     // Primary documents and signed EDO envelopes depend on the document header and HR vault.
     "doc_primary_header",
     "doc_primary_line",

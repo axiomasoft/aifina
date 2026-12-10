@@ -4,6 +4,8 @@ use aifina_core::{CurrencyCode, DateRange, Money, WireMoney};
 use aifina_ports::ports::payroll::HrEmploymentRecord;
 
 /// Closed medical certificate, including prior days of the same insured event.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SickCase {
     /// Cause from the certificate.
     pub cause: String,

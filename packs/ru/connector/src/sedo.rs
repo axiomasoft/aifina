@@ -67,6 +67,11 @@ pub struct Transition {
     closed: Option<PrefixedUlid>,
 }
 impl Transition {
+    /// Case whose first certificate closure must post in the transition transaction.
+    pub fn closed_case(&self) -> Option<&PrefixedUlid> {
+        self.closed.as_ref()
+    }
+
     /// Produce the one employer expense at certificate closure.
     pub fn employer_plan(
         &self,

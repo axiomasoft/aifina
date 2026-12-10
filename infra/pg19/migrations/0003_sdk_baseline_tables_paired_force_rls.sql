@@ -3638,6 +3638,28 @@ CREATE TRIGGER trg_worm_pay_vacation_reserve_9601_snap_stmt BEFORE UPDATE OR DEL
 DROP TRIGGER IF EXISTS trg_worm_pay_vacation_reserve_9601_snap_trunc ON public.pay_vacation_reserve_9601_snap;
 CREATE TRIGGER trg_worm_pay_vacation_reserve_9601_snap_trunc BEFORE TRUNCATE ON public.pay_vacation_reserve_9601_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.pay_earnings_posting
+CREATE TABLE IF NOT EXISTS public.pay_earnings_posting (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(source_sha256)=64),
+    result_jcs TEXT COLLATE "C" NOT NULL CHECK ((result_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'pay_earnings_posting', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_earnings_posting ON public.pay_earnings_posting;
+CREATE TRIGGER trg_worm_pay_earnings_posting BEFORE UPDATE OR DELETE ON public.pay_earnings_posting FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_earnings_posting_stmt ON public.pay_earnings_posting;
+CREATE TRIGGER trg_worm_pay_earnings_posting_stmt BEFORE UPDATE OR DELETE ON public.pay_earnings_posting FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_earnings_posting_trunc ON public.pay_earnings_posting;
+CREATE TRIGGER trg_worm_pay_earnings_posting_trunc BEFORE TRUNCATE ON public.pay_earnings_posting FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

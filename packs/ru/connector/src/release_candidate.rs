@@ -39,7 +39,7 @@ pub fn classified_rules() -> Result<Vec<u8>, ProblemDetails> {
 }
 
 fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetails> {
-    let groups: BTreeMap<String, Value> = serde_json::from_str(raw).map_err(bad_pack)?;
+    let mut groups: BTreeMap<String, Value> = serde_json::from_str(raw).map_err(bad_pack)?;
     for key in ["payroll_components", "payroll_events", "payroll_payment"] {
         if groups
             .get(key)
@@ -49,6 +49,16 @@ fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetai
             return Err(bad_pack(format!("missing payroll rule group {key}")));
         }
     }
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../atcp/baseline/payroll_catalog.json"))
+            .map_err(bad_pack)?;
+    groups.insert(
+        "earnings_tariffs".into(),
+        json!({"2026": {
+            "amounts": baseline["amounts"].to_string(),
+            "rates": baseline["contribution_rates"].to_string(),
+        }}),
+    );
     Ok(groups)
 }
 

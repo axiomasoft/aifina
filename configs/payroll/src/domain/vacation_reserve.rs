@@ -18,34 +18,44 @@ pub struct ReserveBasis {
     pub current: (Money, Money),
 }
 impl ReserveBasis {
-    pub(crate) fn targets(
-        &self,
-        daily: Money,
-        mode: RoundingMode,
-    ) -> Result<VacationReserveInput<Money>> {
-        let c = daily.currency;
-        let value = scale(daily.minor, self.remaining_milli, 1000, mode)?;
+    /// Insurance and injury on a new amount at the current cumulative base.
+    pub fn contributions(&self, gross: Money, mode: RoundingMode) -> Result<(i64, i64)> {
+        let c = gross.currency;
+        let value = minor(gross, c)?;
         let charge = |v, r: RationalRate| scale(v, r.num(), r.den(), mode);
         let base = minor(self.ytd, c)?;
         let mut left = value;
         let mut last = 0;
-        let mut book = sum(value, charge(value, self.rates.1)?)?;
+        let mut insurance = 0;
         for (end, rate) in &self.bands {
             let end = minor(*end, c)?;
             require(end > last, "unordered contribution tiers")?;
             let slice = left.min((end - last.max(base)).max(0));
-            book = sum(book, charge(slice, *rate)?)?;
+            insurance = sum(insurance, charge(slice, *rate)?)?;
             left -= slice;
             last = end;
         }
-        book = sum(book, charge(left, self.rates.0)?)?;
+        Ok((
+            sum(insurance, charge(left, self.rates.0)?)?,
+            charge(value, self.rates.1)?,
+        ))
+    }
+
+    /// Value the remaining entitlement after this posting consumed the available reserve.
+    pub fn targets(&self, daily: Money, mode: RoundingMode) -> Result<VacationReserveInput<Money>> {
+        let c = daily.currency;
+        let value = scale(daily.minor, self.remaining_milli, 1000, mode)?;
+        let (insurance, injury) =
+            self.contributions(Money::new(value, c).map_err(invalid)?, mode)?;
+        let book = sum(sum(value, insurance)?, injury)?;
         let money = |v| Money::new(v, c).map_err(invalid);
         let current = minor(self.current.1, c)?;
         minor(self.current.0, c)?;
         let tax = match self.tax {
-            Some((pay, rate, limit)) => {
-                sum(current, charge(minor(pay, c)?, rate)?.min(minor(limit, c)?))?
-            }
+            Some((pay, rate, limit)) => sum(
+                current,
+                scale(minor(pay, c)?, rate.num(), rate.den(), mode)?.min(minor(limit, c)?),
+            )?,
             None => 0,
         };
         Ok(VacationReserveInput {
