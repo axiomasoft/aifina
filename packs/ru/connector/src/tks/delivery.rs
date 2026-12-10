@@ -193,7 +193,7 @@ pub async fn deliver(
         .await?;
     Ok(())
 }
-pub(super) async fn send(
+pub(crate) async fn send(
     egress: &dyn EgressPort,
     org: &OrgId,
     key: &str,

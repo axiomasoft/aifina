@@ -2806,6 +2806,94 @@ CREATE TABLE IF NOT EXISTS hr_pay_period_tranche (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_pay_period_tranche_upd BEFORE UPDATE ON hr_pay_period_tranche BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_pay_period_tranche_del BEFORE DELETE ON hr_pay_period_tranche BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: hr_leave_working_year_ledger
+CREATE TABLE IF NOT EXISTS hr_leave_working_year_ledger (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    year_start TEXT NOT NULL COLLATE BINARY CHECK (length(year_start) = 10 AND date(year_start, '+0 days') IS year_start),
+    year_end TEXT NOT NULL COLLATE BINARY CHECK (length(year_end) = 10 AND date(year_end, '+0 days') IS year_end AND year_end > year_start),
+    earned_days_milli INTEGER NOT NULL,
+    used_days_milli INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS hr_leave_working_year_source_uq ON hr_leave_working_year_ledger (org_id, employment_id, year_start, source_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_leave_working_year_ledger_upd BEFORE UPDATE ON hr_leave_working_year_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_leave_working_year_ledger_del BEFORE DELETE ON hr_leave_working_year_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_sedo_eln_case
+CREATE TABLE IF NOT EXISTS pay_sedo_eln_case (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    external_eln_id TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY,
+    certified INTEGER NOT NULL CHECK (certified IN (0, 1)),
+    awaiting_earnings INTEGER NOT NULL CHECK (awaiting_earnings IN (0, 1)),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    deadline TEXT COLLATE BINARY CHECK ((deadline IS NULL OR (length(deadline) = 10 AND date(deadline, '+0 days') IS deadline))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_eln_external_uq ON pay_sedo_eln_case (org_id, external_eln_id);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_sedo_case_scope_uq ON pay_sedo_eln_case (org_id, id, employment_id, direction_id);
+
+-- Table: pay_sedo_message_log
+CREATE TABLE IF NOT EXISTS pay_sedo_message_log (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    case_id TEXT NOT NULL COLLATE BINARY CHECK (length(case_id) BETWEEN 30 AND 31),
+    external_message_id TEXT NOT NULL COLLATE BINARY,
+    message_type TEXT NOT NULL COLLATE BINARY,
+    digest TEXT NOT NULL COLLATE BINARY CHECK (length(digest)=64),
+    received_at INTEGER NOT NULL,
+    custody_ref TEXT NOT NULL COLLATE BINARY,
+    effect_key TEXT COLLATE BINARY CHECK ((effect_key IS NULL OR (length(effect_key) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, case_id, employment_id, direction_id) REFERENCES pay_sedo_eln_case (org_id, id, employment_id, direction_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_message_uq ON pay_sedo_message_log (org_id, external_message_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_sedo_message_log_upd BEFORE UPDATE ON pay_sedo_message_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_sedo_message_log_del BEFORE DELETE ON pay_sedo_message_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_vacation_reserve_9601_snap
+CREATE TABLE IF NOT EXISTS pay_vacation_reserve_9601_snap (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    period_month TEXT NOT NULL COLLATE BINARY CHECK (length(period_month)=7),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency)=3),
+    current_bu_minor INTEGER NOT NULL,
+    current_nu_minor INTEGER NOT NULL,
+    target_bu_minor INTEGER NOT NULL,
+    target_nu_minor INTEGER NOT NULL,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_reserve_revision_uq ON pay_vacation_reserve_9601_snap (org_id, employment_id, period_month, revision);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_vacation_reserve_9601_snap_upd BEFORE UPDATE ON pay_vacation_reserve_9601_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_vacation_reserve_9601_snap_del BEFORE DELETE ON pay_vacation_reserve_9601_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

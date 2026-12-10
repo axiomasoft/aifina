@@ -19,6 +19,7 @@ const fn opt(n: &'static str, t: T) -> C {
 mod attendance;
 #[cfg(test)]
 mod attendance_smoke;
+mod benefits;
 mod evidence;
 mod occupancy;
 #[cfg(test)]
@@ -278,6 +279,7 @@ pub fn new_tables() -> Vec<TableSpec> {
     ];
     tables.extend(attendance::tables());
     tables.extend(retro::tables());
+    tables.extend(benefits::tables());
     tables
 }
 
@@ -314,6 +316,7 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
         ),
+        name if benefits::NAMES.contains(&name) => benefits::foreign_keys(name),
         name if retro::NAMES.contains(&name) => retro::foreign_keys(name),
         _ => attendance::foreign_keys(table),
     }
@@ -348,7 +351,7 @@ pub const SQLITE_GUARDS: &str = concat!(
 /// Returns true iff `name` is an HR or payroll table.
 #[must_use]
 pub fn is_payroll_table(name: &str) -> bool {
-    if retro::NAMES.contains(&name) {
+    if retro::NAMES.contains(&name) || benefits::NAMES.contains(&name) {
         return true;
     }
     matches!(

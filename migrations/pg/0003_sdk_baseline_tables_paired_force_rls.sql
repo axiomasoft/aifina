@@ -3532,6 +3532,112 @@ CREATE TRIGGER trg_worm_hr_pay_period_tranche_stmt BEFORE UPDATE OR DELETE ON pu
 DROP TRIGGER IF EXISTS trg_worm_hr_pay_period_tranche_trunc ON public.hr_pay_period_tranche;
 CREATE TRIGGER trg_worm_hr_pay_period_tranche_trunc BEFORE TRUNCATE ON public.hr_pay_period_tranche FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.hr_leave_working_year_ledger
+CREATE TABLE IF NOT EXISTS public.hr_leave_working_year_ledger (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    year_start TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(year_start)),
+    year_end TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(year_end) AND year_end > year_start),
+    earned_days_milli BIGINT NOT NULL,
+    used_days_milli BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS hr_leave_working_year_source_uq ON public.hr_leave_working_year_ledger (org_id, employment_id, year_start, source_id);
+CALL axioma.install_paired_force_rls('public', 'hr_leave_working_year_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_leave_working_year_ledger ON public.hr_leave_working_year_ledger;
+CREATE TRIGGER trg_worm_hr_leave_working_year_ledger BEFORE UPDATE OR DELETE ON public.hr_leave_working_year_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_leave_working_year_ledger_stmt ON public.hr_leave_working_year_ledger;
+CREATE TRIGGER trg_worm_hr_leave_working_year_ledger_stmt BEFORE UPDATE OR DELETE ON public.hr_leave_working_year_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_leave_working_year_ledger_trunc ON public.hr_leave_working_year_ledger;
+CREATE TRIGGER trg_worm_hr_leave_working_year_ledger_trunc BEFORE TRUNCATE ON public.hr_leave_working_year_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_sedo_eln_case
+CREATE TABLE IF NOT EXISTS public.pay_sedo_eln_case (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_eln_id TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL,
+    certified BOOLEAN NOT NULL,
+    awaiting_earnings BOOLEAN NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    deadline TEXT COLLATE "C" CHECK ((deadline IS NULL OR (axioma.is_valid_iso_date(deadline)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_eln_external_uq ON public.pay_sedo_eln_case (org_id, external_eln_id);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_sedo_case_scope_uq ON public.pay_sedo_eln_case (org_id, id, employment_id, direction_id);
+CALL axioma.install_paired_force_rls('public', 'pay_sedo_eln_case', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_sedo_eln_case_trunc ON public.pay_sedo_eln_case;
+CREATE TRIGGER trg_worm_pay_sedo_eln_case_trunc BEFORE TRUNCATE ON public.pay_sedo_eln_case FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_sedo_message_log
+CREATE TABLE IF NOT EXISTS public.pay_sedo_message_log (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    case_id TEXT COLLATE "C" NOT NULL CHECK (case_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_message_id TEXT COLLATE "C" NOT NULL,
+    message_type TEXT COLLATE "C" NOT NULL,
+    digest TEXT COLLATE "C" NOT NULL CHECK (length(digest)=64),
+    received_at BIGINT NOT NULL,
+    custody_ref TEXT COLLATE "C" NOT NULL,
+    effect_key TEXT COLLATE "C" CHECK ((effect_key IS NULL OR (effect_key ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, case_id, employment_id, direction_id) REFERENCES pay_sedo_eln_case (org_id, id, employment_id, direction_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_message_uq ON public.pay_sedo_message_log (org_id, external_message_id);
+CALL axioma.install_paired_force_rls('public', 'pay_sedo_message_log', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_sedo_message_log ON public.pay_sedo_message_log;
+CREATE TRIGGER trg_worm_pay_sedo_message_log BEFORE UPDATE OR DELETE ON public.pay_sedo_message_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_sedo_message_log_stmt ON public.pay_sedo_message_log;
+CREATE TRIGGER trg_worm_pay_sedo_message_log_stmt BEFORE UPDATE OR DELETE ON public.pay_sedo_message_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_sedo_message_log_trunc ON public.pay_sedo_message_log;
+CREATE TRIGGER trg_worm_pay_sedo_message_log_trunc BEFORE TRUNCATE ON public.pay_sedo_message_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_vacation_reserve_9601_snap
+CREATE TABLE IF NOT EXISTS public.pay_vacation_reserve_9601_snap (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_month TEXT COLLATE "C" NOT NULL CHECK (length(period_month)=7),
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency)=3),
+    current_bu_minor BIGINT NOT NULL,
+    current_nu_minor BIGINT NOT NULL,
+    target_bu_minor BIGINT NOT NULL,
+    target_nu_minor BIGINT NOT NULL,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_reserve_revision_uq ON public.pay_vacation_reserve_9601_snap (org_id, employment_id, period_month, revision);
+CALL axioma.install_paired_force_rls('public', 'pay_vacation_reserve_9601_snap', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_vacation_reserve_9601_snap ON public.pay_vacation_reserve_9601_snap;
+CREATE TRIGGER trg_worm_pay_vacation_reserve_9601_snap BEFORE UPDATE OR DELETE ON public.pay_vacation_reserve_9601_snap FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_vacation_reserve_9601_snap_stmt ON public.pay_vacation_reserve_9601_snap;
+CREATE TRIGGER trg_worm_pay_vacation_reserve_9601_snap_stmt BEFORE UPDATE OR DELETE ON public.pay_vacation_reserve_9601_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_vacation_reserve_9601_snap_trunc ON public.pay_vacation_reserve_9601_snap;
+CREATE TRIGGER trg_worm_pay_vacation_reserve_9601_snap_trunc BEFORE TRUNCATE ON public.pay_vacation_reserve_9601_snap FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
