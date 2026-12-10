@@ -3,9 +3,13 @@
 
 #[cfg(test)]
 mod adjustment_smoke;
+pub(crate) mod average_earnings;
 pub(crate) mod displacement;
+pub(crate) mod employer_benefit;
+pub(crate) mod leave_year;
 pub(crate) mod retro;
 pub(crate) mod tranche;
+pub(crate) mod vacation_reserve;
 
 pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {
     payroll_err("aifina.payroll.invalid_adjustment", detail.to_string(), 422)

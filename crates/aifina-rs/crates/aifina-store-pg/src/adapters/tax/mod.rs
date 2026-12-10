@@ -49,6 +49,7 @@ use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
+use aifina_store_sqlite::adapters::tax::stock_command;
 pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
 use aifina_store_sqlite::adapters::{stock, stock_storage};
 
@@ -77,17 +78,15 @@ pub async fn command(
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
     if stock::command_ability(key).is_some() {
         stock_live()?;
-        let posted = stock::post(&mut transaction::Transaction(conn), ctx, key, &raw).await?;
-        let mut repo = super::metadata::Repository {
-            conn,
+        let run = stock::Execution {
             ctx,
+            key: idempotency,
             now,
-            sandbox: false,
+            hash: aifina_core::jcs_sha256_hex(payload)
+                .map_err(aifina_tax::adapters::storage::failure)?,
         };
-        posted.adjust(&mut repo, idempotency).await?;
-        return posted
-            .finish(&mut transaction::Transaction(conn), &ctx.org_id, now)
-            .await;
+        let mut tx = transaction::Transaction(conn);
+        return stock_command(&mut tx, &run, key, payload, &raw).await;
     }
     if key == deal::CREATE {
         if crate::current_pg_sandbox_mode() {
@@ -204,7 +203,7 @@ pub async fn query(
     filters: &Value,
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
-    if key == stock::BALANCE {
+    if key.starts_with("inventory.") {
         stock_live()?;
     }
     aifina_store_sqlite::adapters::tax::query_in_tx(
@@ -256,6 +255,42 @@ fn stock_live() -> Result<(), ProblemDetails> {
     Ok(())
 }
 
+use super::periods::routing::PgPeriodRoutingRepo as RoutingRepo;
+use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
+
+impl stock::StockWriter for transaction::Transaction<'_> {
+    async fn adjust(
+        &mut self,
+        run: &stock::Execution<'_>,
+        posted: &stock::Posted,
+    ) -> Result<(), ProblemDetails> {
+        let stock::Execution { ctx, now, .. } = *run;
+        let mut repo = super::metadata::Repository {
+            conn: self.0,
+            ctx,
+            now,
+            sandbox: false,
+        };
+        posted.adjust(&mut repo, run.key).await
+    }
+    async fn transfer_journal(
+        &mut self,
+        run: &stock::Execution<'_>,
+        group: aifina_ledger::domain::journal::PostingGroup,
+    ) -> Result<(), ProblemDetails> {
+        super::journal::commit_document(self.0, run.ctx, group, run.key, run.now)
+            .await
+            .map(|_| ())
+    }
+    async fn allocate(
+        &mut self,
+        run: &stock::Execution<'_>,
+        (cmd, graph, costs): stock::Adjustment,
+    ) -> stock::Allocation {
+        let mut repo = RoutingRepo::new(self.0, run.ctx, run.now, run.hash.clone(), run.key);
+        post_cost_adjustment_graph(&mut repo, cmd, graph, &costs, run.now).await
+    }
+}
 impl StockPostingPort for transaction::Transaction<'_> {
     type Error = ProblemDetails;
     async fn lock_item(

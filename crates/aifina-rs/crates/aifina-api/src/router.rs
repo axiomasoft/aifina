@@ -348,6 +348,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         )
         .merge(crate::routes::edo::router())
         .merge(crate::routes::ukep::router())
+        .merge(crate::routes::statutory_delivery::router())
         .merge(crate::routes::assets::router())
         .merge(crate::routes::ui_schema::router())
         .merge(crate::routes::studio::router())

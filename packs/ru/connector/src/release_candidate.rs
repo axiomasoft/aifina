@@ -14,6 +14,9 @@ use crate::{BUNDLED_MANIFEST_JCS, BUNDLED_VAT_RULES_JSON, bad_pack, bundled_arch
 
 #[cfg(test)]
 mod payroll_smoke;
+mod payroll_tax;
+#[cfg(test)]
+mod payroll_tax_smoke;
 
 const RULE_ENTRY_KINDS: &str = include_str!("../../release/rule_entry_kinds.json");
 const RULES_PATH: &str = "rules/rules.json";
@@ -39,7 +42,7 @@ pub fn classified_rules() -> Result<Vec<u8>, ProblemDetails> {
 }
 
 fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetails> {
-    let groups: BTreeMap<String, Value> = serde_json::from_str(raw).map_err(bad_pack)?;
+    let mut groups: BTreeMap<String, Value> = serde_json::from_str(raw).map_err(bad_pack)?;
     for key in ["payroll_components", "payroll_events", "payroll_payment"] {
         if groups
             .get(key)
@@ -49,6 +52,17 @@ fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetai
             return Err(bad_pack(format!("missing payroll rule group {key}")));
         }
     }
+    let baseline: Value =
+        serde_json::from_str(include_str!("../../atcp/baseline/payroll_catalog.json"))
+            .map_err(bad_pack)?;
+    groups.insert(
+        "earnings_tariffs".into(),
+        json!({"2026": {
+            "amounts": baseline["amounts"].to_string(),
+            "rates": baseline["contribution_rates"].to_string(),
+        }}),
+    );
+    payroll_tax::project(&mut groups, &baseline)?;
     Ok(groups)
 }
 

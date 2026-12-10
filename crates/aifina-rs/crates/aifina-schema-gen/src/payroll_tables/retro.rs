@@ -8,7 +8,7 @@ pub(super) const NAMES: [&str; 5] = [
     "hr_pay_period_tranche",
 ];
 
-fn table(
+pub(super) fn table(
     name: &'static str,
     extra: Vec<C>,
     mutable: bool,

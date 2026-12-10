@@ -224,14 +224,20 @@ where
     }
 }
 
+pub(crate) async fn send(
+    egress: &dyn EgressPort,
+    org: &OrgId,
+    key: &str,
+    provider: &str,
+    endpoint: &OperatorEndpoint,
+    body: Vec<u8>,
+) -> Result<EgressResponse, ProblemDetails> {
+    let request = endpoint.request(org, key, provider, body)?;
+    egress.send_signed_or_pinned_request(&request).await
+}
+
 impl OperatorEndpoint {
-    pub(super) fn request(
-        &self,
-        org: &OrgId,
-        key: &str,
-        provider: &str,
-        body: Vec<u8>,
-    ) -> Result<EgressRequest, ProblemDetails> {
+    pub(crate) fn validate(&self) -> Result<(), ProblemDetails> {
         let syntax_violation = Cell::new(false);
         let valid_url = url::Url::options()
             .syntax_violation_callback(Some(&|_| syntax_violation.set(true)))
@@ -245,6 +251,17 @@ impl OperatorEndpoint {
         {
             return Err(invalid("invalid pinned operator endpoint"));
         }
+        Ok(())
+    }
+
+    pub(crate) fn request(
+        &self,
+        org: &OrgId,
+        key: &str,
+        provider: &str,
+        body: Vec<u8>,
+    ) -> Result<EgressRequest, ProblemDetails> {
+        self.validate()?;
         Ok(EgressRequest {
             org_id: org.clone(),
             connector_key: provider.into(),

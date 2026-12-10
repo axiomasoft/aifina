@@ -94,7 +94,19 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         period: &str,
         end: BusinessDate,
     ) -> Result<LoadedCloseBundle, ProblemDetails> {
-        self.asset_close_bundle(book, period, end).await
+        let mut bundle = self.asset_close_bundle(book, period, end).await?;
+        if book == BookScope::Rsbu {
+            let policy = self.resolve_month_close_policy(book, end).await?;
+            crate::adapters::payroll::benefits::load_reserves(
+                &mut crate::adapters::tax::transaction::Transaction(self.conn),
+                self.ctx,
+                period,
+                &mut bundle,
+                &policy,
+            )
+            .await?;
+        }
+        Ok(bundle)
     }
     async fn load_cost_pool_ledger_balances(
         &mut self,

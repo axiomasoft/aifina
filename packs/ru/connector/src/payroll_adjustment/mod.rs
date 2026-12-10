@@ -248,7 +248,7 @@ fn denied() -> ProblemDetails {
 
 /// The host verifies the envelope on admission. Bind the mode to the same org's
 /// activated envelope and its paired, monotonically versioned verification records.
-async fn require_slot(repo: &mut impl AdjustmentTransaction, org: &str) -> Result<()> {
+pub async fn require_slot(repo: &mut impl AdjustmentTransaction, org: &str) -> Result<()> {
     let rows = repo
         .data()
         .rows(

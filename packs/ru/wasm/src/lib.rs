@@ -35,11 +35,13 @@ pub mod local_taxes {
 }
 /// Corporate profit tax (`25%` / IT `5%`), PBU 18/02 No. 121n, and Appendix 5 branch allocator.
 pub mod osno;
+mod payroll;
 /// Patent tax system (`PSN 6%`) and asymmetric `USN + PSN` cross-limit engine.
 pub mod psn {
     /// Day-prorated patent calculation and `20M -> 15M -> 10M` cross-limit evaluator.
     pub mod patent_and_cross_limit;
 }
+pub mod rnpt_tax_router;
 mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
@@ -53,6 +55,7 @@ use crate::math::PackErr;
 /// Execute one country procedure against a host-prefetched snapshot (native or WIT).
 pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOut>, PackErr> {
     match code {
+        "ru.traceability.route" => rnpt_tax_router::run(snapshot),
         "RU_USN_THRESHOLD_EVAL"
         | "RU_USN_TAX_AND_IP_CALC"
         | "RU_USN_KUDIR_LATTICE"
@@ -61,6 +64,8 @@ pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOu
         | "RU_OSNO_PBU18_121N"
         | "ru.cit.pbu18_balance_method"
         | "RU_OSNO_BRANCH_APP5" => osno::run(code, snapshot),
+        "RU_PAYROLL_CASH_WITHHOLDING" => payroll::cash_withholding::run(snapshot),
+        "RU_PAYROLL_MONTHLY_CONTRIBUTIONS" => payroll::monthly_contributions::run(snapshot),
         "RU_AUSN_MONTHLY" => ausn::monthly_settlement::run_ausn_monthly(snapshot),
         "RU_PSN_CROSS_LIMIT" => psn::patent_and_cross_limit::run_psn_cross_limit(snapshot),
         "RU_TOURIST_TAX" => local_taxes::tourist_and_property::run_tourist_tax(snapshot),

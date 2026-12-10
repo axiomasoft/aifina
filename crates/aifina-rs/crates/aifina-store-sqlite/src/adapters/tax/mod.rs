@@ -88,7 +88,15 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
-        .or_else(|| (key == stock::BALANCE).then_some("inventory.stock.read"))
+        .or_else(|| {
+            (matches!(
+                key,
+                stock::BALANCE
+                    | super::stock_traceability::GET
+                    | aifina_config_trade::stocktake::GET
+            ))
+            .then_some("inventory.stock.read")
+        })
         .or_else(|| super::sibling::query_ability(key))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
@@ -105,7 +113,7 @@ pub use aifina_tax::adapters::dispatch::authorize;
 use aifina_tax::adapters::storage::failure;
 pub use bank::check_receipt;
 use futures_util::FutureExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 /// Dispatch inside the caller's LocalImmediateTx.
 pub fn command(
     conn: &Connection,
@@ -122,18 +130,14 @@ pub fn command(
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
     let result = if stock::command_ability(key).is_some() {
-        immediate(async {
-            let mut tx = transaction::Transaction(conn);
-            let posted = stock::post(&mut tx, ctx, key, &raw).await?;
-            let mut repo = super::metadata::Repository {
-                conn,
-                ctx,
-                now,
-                sandbox: false,
-            };
-            posted.adjust(&mut repo, idempotency).await?;
-            posted.finish(&mut tx, &ctx.org_id, now).await
-        })?
+        let run = stock::Execution {
+            ctx,
+            key: idempotency,
+            now,
+            hash: aifina_core::jcs_sha256_hex(payload).map_err(failure)?,
+        };
+        let mut tx = transaction::Transaction(conn);
+        immediate(stock_command(&mut tx, &run, key, payload, &raw))?
     } else if key == deal::CREATE {
         let mut repo = super::metadata::Repository {
             conn,
@@ -252,8 +256,20 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if key == super::stock_traceability::GET {
+        verify_org(tx, ctx).await?;
+        let id = trade::identity(filters["sgtin"].as_str().unwrap_or_default())?;
+        let r=one(tx,"SELECT u.kiz_state,u.withdrawal_sla_date,u.cost_lot_id,u.warehouse_id,l.root_lot_id,b.id AS batch_id,b.rnpt FROM inv_marking_unit u JOIN inv_cost_lot_state l ON l.org_id=u.org_id AND l.id=u.cost_lot_id LEFT JOIN inv_customs_batch b ON b.org_id=l.org_id AND b.root_lot_id=l.root_lot_id WHERE u.org_id=$1 AND u.kiz_sgtin=$2",vec![ctx.org_id.as_str().into(),id.into()]).await?;
+        return Ok(aifina_ports::QueryPage {
+            data: json!({"state":r["kiz_state"],"deadline":r.get("withdrawal_sla_date"),"warehouseId":r["warehouse_id"],"lotId":r["cost_lot_id"],"rootLotId":r["root_lot_id"],"batchId":r.get("batch_id"),"rnpt":r.get("rnpt")}),
+            next_cursor: None,
+        });
+    }
     if key == stock::BALANCE {
         return stock::query(tx, ctx, filters).await;
+    }
+    if key == aifina_config_trade::stocktake::GET {
+        return super::stock_reconciliation::query(tx, ctx, filters).await;
     }
     if key == super::catering::DELTA {
         return super::catering::decision(tx, ctx, filters).await;
@@ -320,6 +336,42 @@ fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T,
     f.now_or_never()
         .ok_or_else(|| failure("SQLite stock operation yielded"))?
 }
+use super::periods::routing::SqlitePeriodRoutingRepo as RoutingRepo;
+use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
+
+impl stock::StockWriter for transaction::Transaction<'_> {
+    async fn adjust(
+        &mut self,
+        run: &stock::Execution<'_>,
+        posted: &stock::Posted,
+    ) -> Result<(), ProblemDetails> {
+        let stock::Execution { ctx, now, .. } = *run;
+        let mut repo = super::metadata::Repository {
+            conn: self.0,
+            ctx,
+            now,
+            sandbox: false,
+        };
+        posted.adjust(&mut repo, run.key).await
+    }
+    async fn transfer_journal(
+        &mut self,
+        run: &stock::Execution<'_>,
+        group: aifina_ledger::domain::journal::PostingGroup,
+    ) -> Result<(), ProblemDetails> {
+        super::journal::commit_document(self.0, run.ctx, group, run.key, run.now)
+            .await
+            .map(|_| ())
+    }
+    async fn allocate(
+        &mut self,
+        run: &stock::Execution<'_>,
+        (cmd, graph, costs): stock::Adjustment,
+    ) -> stock::Allocation {
+        let mut repo = RoutingRepo::new(self.0, run.ctx, run.now, run.hash.clone(), run.key);
+        post_cost_adjustment_graph(&mut repo, cmd, graph, &costs, run.now).await
+    }
+}
 impl StockPostingPort for transaction::Transaction<'_> {
     type Error = ProblemDetails;
     fn lock_item(
@@ -341,3 +393,87 @@ impl StockPostingPort for transaction::Transaction<'_> {
 mod asset_quarter_smoke;
 #[cfg(test)]
 mod selected_cash_tests;
+
+use super::{
+    hitl::invalid,
+    stock_reconciliation::conflict,
+    stock_reconciliation_rows::Result as TraceResult,
+    stock_storage::one,
+    stock_traceability_rows::{self as trace_rows, Source},
+};
+use aifina_core::Money;
+use aifina_pack_ru_connector::trade_traceability::{self as trade, Profile};
+use aifina_tax::adapters::dispatch::verify_org;
+use stock::{Execution, StockWriter};
+
+/// Post one warehouse command and its source-line receipt on either transaction adapter.
+pub async fn stock_command<T: StockWriter>(
+    db: &mut T,
+    run: &Execution<'_>,
+    key: &str,
+    payload: &Value,
+    raw: &str,
+) -> TraceResult<String> {
+    let ctx = run.ctx;
+    let org = &ctx.org_id;
+    let source = payload
+        .pointer("/traceability/lineId")
+        .zip(payload.get("basisId"))
+        .map(|(line, doc)| {
+            let seed = canonicalize_jcs_string(&(org, key, doc, line)).map_err(invalid)?;
+            use crate::licensing::SqliteEntitlementStore;
+            PrefixedUlid::parse(&SqliteEntitlementStore::deterministic_ulid("evt", &seed))
+                .map_err(invalid)
+        })
+        .transpose()?;
+    if let Some(id) = &source {
+        verify_org(db, ctx).await?;
+        db.lock(org.as_str(), "inventory.stock").await?;
+        let sql = "SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND event_id=$2 AND topic='StockTracePosted'";
+        let args = vec![org.as_str().into(), id.as_str().into()];
+        if let Some(row) = db.rows(sql, args).await?.first() {
+            let saved: Value = serde_json::from_str(&row["payload_jcs"]).map_err(invalid)?;
+            if saved["hash"] != run.hash {
+                return Err(conflict("source line already posted with different facts"));
+            }
+            return canonicalize_jcs_string(&saved["receipt"]).map_err(invalid);
+        }
+    }
+    let posted = stock::post(db, run, key, raw).await?;
+    db.adjust(run, &posted).await?;
+    let result = posted.finish(db, org, run.now).await?;
+    if let Some(id) = source {
+        let receipt: Value = serde_json::from_str(&result).map_err(invalid)?;
+        let data = json!({"hash":run.hash,"receipt":receipt});
+        trace_rows::event(db, run, &id, "StockTracePosted", &data).await?;
+    }
+    Ok(result)
+}
+impl Source {
+    pub(super) async fn journal(
+        &self,
+        db: &mut impl StockWriter,
+        run: &Execution<'_>,
+        plan: &PostingPlan,
+        p: &Profile,
+    ) -> TraceResult<()> {
+        let mut costs = plan.consumptions.iter().map(|c| c.released.cost);
+        let amount = costs
+            .try_fold(Money::zero(self.net.currency), Money::checked_add)
+            .map_err(invalid)?;
+        let zero = Money::zero(amount.currency);
+        let mut entries = Vec::new();
+        for (index, book) in ["RSBU", "MGMT"].into_iter().enumerate() {
+            let mut lines = Vec::new();
+            for (role, side) in p.transfer_roles()?.into_iter().zip(["debit", "credit"]) {
+                let row=one(db,"SELECT v.id FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id WHERE a.org_id=$1 AND a.code=$2 AND a.book_scope=$3 AND a.currency=$4 AND v.valid_from<=$5 AND (v.valid_to IS NULL OR v.valid_to>$5) AND v.recorded_at<=$6 AND (v.superseded_at IS NULL OR v.superseded_at>$6)",
+                    vec![run.ctx.org_id.as_str().into(),role[index].as_str().into(),book.into(),amount.currency.as_str().into(),self.date.to_string().into(),run.now.into()]).await?;
+                lines.push(json!({"leg":{"accountVersionId":row["id"],"side":side,"amount":amount,"baseAmount":amount},"nuAmount":zero,"qtyMicro":"0"}));
+            }
+            entries.push(json!({"bookCode":book,"lines":lines,"pairs":[{"debitLineNo":1,"creditLineNo":2,"baseAmount":amount,"nuAmount":zero}]}));
+        }
+        let group = json!({"documentId":self.doc,"economicDate":self.date,"docSignedOn":self.date,"occurredOn":self.date,"functionalCurrency":amount.currency,"reconBridgeCode":"IDENTICAL","entries":entries});
+        db.transfer_journal(run, serde_json::from_value(group).map_err(invalid)?)
+            .await
+    }
+}

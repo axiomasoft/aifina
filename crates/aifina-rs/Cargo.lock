@@ -298,21 +298,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-config-marketplaces"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "blake3",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "aifina-config-payroll"
 version = "0.1.0"
 dependencies = [
  "aifina-authz",
  "aifina-core",
+ "aifina-ledger",
  "aifina-org",
  "aifina-ports",
  "futures-util",
  "hex",
  "hmac 0.12.1",
+ "jiff 0.2.46",
  "quick-xml 0.41.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+]
+
+[[package]]
+name = "aifina-config-trade"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ledger",
+ "serde",
 ]
 
 [[package]]
@@ -583,6 +609,9 @@ dependencies = [
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-marketplaces",
+ "aifina-config-payroll",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
@@ -598,6 +627,7 @@ dependencies = [
  "aifina-wasm-host",
  "aifina-xml-xsd",
  "base64 0.23.1",
+ "blake3",
  "cel",
  "ed25519-dalek",
  "encoding_rs",
@@ -790,6 +820,7 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -846,7 +877,9 @@ dependencies = [
  "aifina-analytics",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-client-bridge",
  "aifina-config-payroll",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
@@ -874,6 +907,7 @@ dependencies = [
  "blake3",
  "chacha20poly1305",
  "ed25519-dalek",
+ "encoding_rs",
  "futures-util",
  "getrandom 0.4.3",
  "hex",

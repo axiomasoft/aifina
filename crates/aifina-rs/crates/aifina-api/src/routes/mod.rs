@@ -32,6 +32,7 @@ pub(crate) mod sibling_deals;
 pub(crate) mod sibling_saga;
 #[cfg(test)]
 mod sibling_smoke;
+pub(crate) mod statutory_delivery;
 pub(crate) mod tax_regcontent;
 pub(crate) mod tax_returns;
 mod tks_worker;

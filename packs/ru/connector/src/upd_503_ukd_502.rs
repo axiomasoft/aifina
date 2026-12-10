@@ -11,6 +11,9 @@ use quick_xml::{
 use serde::Deserialize;
 use std::fmt::Write;
 
+mod traceability;
+pub use traceability::agent_title;
+
 const SELLER_SCHEMA: &str = "ON_NSCHFDOPPR_1_997_01_05_03_05";
 pub(super) fn invalid(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()).with_status(422)
@@ -60,6 +63,8 @@ pub(super) struct SellerTitle {
     signer_name: String,
     #[serde(default)]
     pub(super) transfer_only: bool,
+    #[serde(default)]
+    agent_transfer: bool,
     payment: Option<Payment>,
 }
 #[derive(Deserialize)]
@@ -223,7 +228,12 @@ pub(super) fn upd(
         &[("КодОКВ", "643"), ("НаимОКВ", "Российский рубль")],
         true,
     )?;
-    if !t.transfer_only {
+    if t.agent_transfer {
+        if !t.transfer_only {
+            return Err(invalid("agent transfer requires transfer-only title"));
+        }
+        x.element("ДопСвФХЖ1", &[("СпОбстФДОП", "00005")], true)?;
+    } else if !t.transfer_only {
         x.advances(&doc.advance_invoices, t.igk.as_deref())?;
     }
     x.close("СвСчФакт")?;
@@ -231,6 +241,7 @@ pub(super) fn upd(
     let (mut net, mut gross, mut vat) = (String::new(), String::new(), String::new());
     for (i, l) in doc.lines.iter().enumerate() {
         let rate = match (l.vat_rate.num(), l.vat_rate.den()) {
+            _ if t.agent_transfer => "без НДС".into(),
             (n, 100) => format!("{n}%"),
             (n, d) if n.checked_add(100) == Some(d) => format!("{n}/{d}"),
             _ => return Err(invalid("unsupported UPD VAT fraction")),
@@ -245,6 +256,9 @@ pub(super) fn upd(
             ],
             false,
         )?;
+        if t.agent_transfer {
+            x.marks(l)?;
+        }
         x.vat("СумНал", decimal(&mut vat, l.totals.vat.minor))?;
         x.close("СведТов")?;
     }

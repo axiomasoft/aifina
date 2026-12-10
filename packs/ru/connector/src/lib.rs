@@ -10,6 +10,7 @@ pub mod edo_commands;
 pub mod edo_sync_worker;
 mod gis_epd_adapter;
 pub mod law_watch;
+pub mod marketplaces;
 pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
@@ -19,17 +20,20 @@ pub mod primary_print;
 pub mod procurement;
 pub mod saby_4tuple_adapter;
 pub mod tax_demand_93nk_responder;
+pub mod trade_traceability;
 pub mod universal_message_cutoff_policy;
 pub mod universal_messages_us;
 pub mod upd_503_ukd_502;
 
 pub mod catering;
+pub mod earnings;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
 /// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.
 pub mod regimes;
 /// Candidate generation for the external RU publisher.
 pub mod release_candidate;
+pub mod sedo;
 /// Statutory submission envelopes and demand responses.
 pub mod tks;
 /// Simplified-tax book and onboarding coordinators.

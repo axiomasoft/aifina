@@ -1,0 +1,19 @@
+[package]
+name = "aifina-config-trade"
+workspace = "../../../../crates/aifina-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aifina-authz.workspace = true
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
