@@ -2697,6 +2697,115 @@ CREATE TABLE IF NOT EXISTS pay_retro_recalc_queue (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS pay_retro_employee_uq ON pay_retro_recalc_queue (org_id, inbox_id, employment_id);
 
+-- Table: pay_revision_result
+CREATE TABLE IF NOT EXISTS pay_revision_result (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    request_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(request_sha256)=64),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    result_jcs TEXT NOT NULL CHECK (json_valid(result_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES pay_retro_recalc_queue (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_revision_result_upd BEFORE UPDATE ON pay_revision_result BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_revision_result_del BEFORE DELETE ON pay_revision_result BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_time_claim_day
+CREATE TABLE IF NOT EXISTS pay_time_claim_day (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    work_date TEXT NOT NULL COLLATE BINARY CHECK (length(work_date) = 10 AND date(work_date, '+0 days') IS work_date),
+    revision_id TEXT NOT NULL COLLATE BINARY CHECK (length(revision_id) BETWEEN 30 AND 31),
+    intervals_jcs TEXT NOT NULL CHECK (json_valid(intervals_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, revision_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_claim_day_uq ON pay_time_claim_day (org_id, employment_id, work_date);
+
+-- Table: pay_retro_advance_balance
+CREATE TABLE IF NOT EXISTS pay_retro_advance_balance (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    ground_id TEXT NOT NULL COLLATE BINARY CHECK (length(ground_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY,
+    balance_minor INTEGER NOT NULL CHECK (balance_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_retro_balance_uq ON pay_retro_advance_balance (org_id, employment_id, ground_id, currency);
+
+-- Table: pay_employee_kedo_consent
+CREATE TABLE IF NOT EXISTS pay_employee_kedo_consent (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    ground_id TEXT NOT NULL COLLATE BINARY CHECK (length(ground_id) BETWEEN 30 AND 31),
+    kind TEXT NOT NULL COLLATE BINARY,
+    verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+    revoked INTEGER NOT NULL CHECK (revoked IN (0, 1)),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT NOT NULL COLLATE BINARY CHECK (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to AND valid_to >= valid_from),
+    currency TEXT NOT NULL COLLATE BINARY,
+    authorized_minor INTEGER NOT NULL,
+    used_minor INTEGER NOT NULL DEFAULT 0 CHECK (used_minor BETWEEN 0 AND authorized_minor),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+) STRICT;
+
+-- Table: hr_pay_period_tranche
+CREATE TABLE IF NOT EXISTS hr_pay_period_tranche (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    kind TEXT NOT NULL COLLATE BINARY CHECK (kind IN ('ADVANCE_H1','FINAL_H2','INTER_CYCLE')),
+    accrual_month TEXT NOT NULL COLLATE BINARY,
+    cash_date TEXT NOT NULL COLLATE BINARY CHECK (length(cash_date) = 10 AND date(cash_date, '+0 days') IS cash_date),
+    currency TEXT NOT NULL COLLATE BINARY,
+    actual_minor INTEGER NOT NULL,
+    net_minor INTEGER NOT NULL,
+    offset_minor INTEGER NOT NULL,
+    ground_id TEXT COLLATE BINARY CHECK ((ground_id IS NULL OR (length(ground_id) BETWEEN 30 AND 31))),
+    consent_id TEXT COLLATE BINARY CHECK ((consent_id IS NULL OR (length(consent_id) BETWEEN 30 AND 31))),
+    posted_entry_id TEXT COLLATE BINARY CHECK ((posted_entry_id IS NULL OR (length(posted_entry_id) BETWEEN 30 AND 31))),
+    cash_bases_jcs TEXT NOT NULL CHECK (json_valid(cash_bases_jcs) = 1),
+    carry_jcs TEXT NOT NULL CHECK (json_valid(carry_jcs) = 1),
+    request_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(request_sha256)=64),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256)=64),
+    result_jcs TEXT NOT NULL CHECK (json_valid(result_jcs) = 1),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id),
+    FOREIGN KEY (org_id, consent_id) REFERENCES pay_employee_kedo_consent (org_id, id),
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_pay_period_tranche_upd BEFORE UPDATE ON hr_pay_period_tranche BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_pay_period_tranche_del BEFORE DELETE ON hr_pay_period_tranche BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

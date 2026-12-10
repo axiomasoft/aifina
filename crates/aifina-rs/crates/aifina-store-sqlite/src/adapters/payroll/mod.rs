@@ -1,5 +1,8 @@
 //! SQLite 3.54+ STRICT dependency-inverted `DynSyncPayrollRepo` implementation for `configs/payroll`.
 
+mod adjustment;
+#[cfg(test)]
+mod adjustment_smoke;
 mod calendar;
 #[cfg(test)]
 pub(crate) mod calendar_smoke;
@@ -8,6 +11,8 @@ mod mutations;
 #[cfg(test)]
 mod occupancy_smoke;
 pub mod reads;
+#[path = "../../../../aifina-store-pg/src/adapters/payroll/adjustment.rs"]
+mod tranche;
 
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
@@ -65,9 +70,11 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | "hr.order.terminate"
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.run.post" | "payroll.npd.confirm_receipt" | "payroll.zup.import_reflection" => {
-            Some("payroll.run.post")
-        }
+        "payroll.retro.recalculate"
+        | "payroll.tranche.post"
+        | "payroll.run.post"
+        | "payroll.npd.confirm_receipt"
+        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
         _ => None,
     }
 }
@@ -104,8 +111,16 @@ pub fn dispatch(
         idempotency,
         group_seq: 0,
     };
-    let out = h.dispatch_sync(ctx, &mut repo, key, &raw, now_ms)?;
-    if let Some(res) = &out {
+    use futures_util::FutureExt;
+    let (out, record) = if adjustment::handles(key, payload) {
+        let (result, record) = adjustment::run(&mut repo, h, key, payload, now_ms)
+            .now_or_never()
+            .ok_or_else(|| db_err("SQLite payroll operation yielded"))??;
+        (Some(result), record)
+    } else {
+        (h.dispatch_sync(ctx, &mut repo, key, &raw, now_ms)?, true)
+    };
+    if record && let Some(res) = &out {
         conn.execute(
             include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
             params![
@@ -123,6 +138,8 @@ pub fn dispatch(
     Ok(out)
 }
 
+use SqlitePayrollRepo as Writer;
+
 pub(super) struct SqlitePayrollRepo<'a> {
     pub(super) conn: &'a Connection,
     pub(super) ctx: &'a TenantCtx,
@@ -130,6 +147,9 @@ pub(super) struct SqlitePayrollRepo<'a> {
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
 }
+
+use crate::adapters::finbridge::lock_close;
+use std::future::ready as resolve;
 
 fn emp_from_row(r: &Row<'_>) -> Result<HrEmploymentRecord, ProblemDetails> {
     Ok(HrEmploymentRecord {
