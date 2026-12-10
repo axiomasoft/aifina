@@ -7,4 +7,4 @@ INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start
 INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,
     provider_tx_id,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
   VALUES('{org}','bnk_01J00000000000000000000004','bnk_01J00000000000000000000002','bnk_01J00000000000000000000003',
-    '2026-04-02',{gross},'RUB',1,'pay_01JEF901A2B3C4D5E6F7G8H9J0',0,'{digest}',0,'capture','POSTED_SETTLED','Buyer','','Advance');
+    '2026-04-02',{gross},'RUB',TRUE,'pay_01JEF901A2B3C4D5E6F7G8H9J0',FALSE,'{digest}',0,'capture','POSTED_SETTLED','Buyer','','Advance');

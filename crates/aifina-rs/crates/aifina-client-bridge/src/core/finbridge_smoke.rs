@@ -5,6 +5,8 @@ mod capture_checks;
 mod credit_checks;
 #[path = "finbridge_exposure_smoke.rs"]
 mod exposure_checks;
+#[path = "finbridge_matrix_native.rs"]
+mod matrix_native;
 #[path = "finbridge_settlement_smoke.rs"]
 mod settlement_checks;
 use super::journal_host::initialize;

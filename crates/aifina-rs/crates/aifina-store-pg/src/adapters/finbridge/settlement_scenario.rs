@@ -24,49 +24,12 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[tokio::test]
 #[ignore = "PASS-2 requires a fresh PG19 database with cluster roles and separate owner/runtime DSNs"]
 async fn signed_settlement_through_pg_command_bus() -> TestResult {
-    let owner = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_OWNER_DSN")?).await?;
-    let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
-    metadata_database::apply_dp_ddl(&owner).await?;
-    let mut ctx = TenantCtx {
-        org_id: aifina_core::OrgId::generate(),
-        tenant_id: aifina_core::TenantId::generate(),
-        actor_id: aifina_core::ActorId::generate(),
-        actor_kind: ActorKind::Human,
-        session_id: aifina_core::SessionId::generate(),
-        active_role_id: "owner".into(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: aifina_core::CommandReceiptId::generate(),
-        visible_direction_ids: "*".into(),
-        read_sensitive: true,
-    };
+    let (owner, mut ctx, bus, _) = host().await?;
     let org = ctx.org_id.to_string();
-    metadata_database::seed_pg_org_and_accounts(
-        &owner,
-        ctx.tenant_id.as_str(),
-        &org,
-        1,
-        "ACTIVE",
-        false,
-    )
-    .await?;
     let release = build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     sqlx::raw_sql(AssertSqlSafe(seed_ru_vat_sql(&ctx.org_id, &release, true)?))
         .execute(&owner)
         .await?;
-    let router = Arc::new(PlacementRouter::new_empty());
-    router.register_pod_pools("settle", runtime.clone(), runtime.clone());
-    router.seed_l1_route(PodRoute {
-        org_id: org.clone(),
-        pod_id: "settle".into(),
-        db_name: "settle".into(),
-        tier_kind: PodTierKind::DedicatedDb,
-        placement_epoch: 1,
-        freeze_state: PlacementFreezeState::Active,
-        rw_pool: runtime.clone(),
-        ro_pool: runtime,
-    });
-    let bus = PgCommandBus::new(router, Arc::new(PerOrgTokenBucket::new()));
     configure(&bus, &ctx).await?;
     let mut links = vec![
         (
@@ -218,4 +181,85 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     .await?;
     assert_eq!(corrections, 1);
     Ok(())
+}
+
+async fn host() -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
+    let owner = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_OWNER_DSN")?).await?;
+    let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
+    metadata_database::apply_dp_ddl(&owner).await?;
+    let ctx = TenantCtx {
+        org_id: aifina_core::OrgId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
+        actor_id: aifina_core::ActorId::generate(),
+        actor_kind: ActorKind::Human,
+        session_id: aifina_core::SessionId::generate(),
+        active_role_id: "owner".into(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: aifina_core::CommandReceiptId::generate(),
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+    };
+    let org = ctx.org_id.to_string();
+    metadata_database::seed_pg_org_and_accounts(
+        &owner,
+        ctx.tenant_id.as_str(),
+        &org,
+        1,
+        "ACTIVE",
+        false,
+    )
+    .await?;
+    let router = Arc::new(PlacementRouter::new_empty());
+    router.register_pod_pools("settle", runtime.clone(), runtime.clone());
+    router.seed_l1_route(PodRoute {
+        org_id: org.clone(),
+        pod_id: "settle".into(),
+        db_name: "settle".into(),
+        tier_kind: PodTierKind::DedicatedDb,
+        placement_epoch: 1,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: runtime.clone(),
+        ro_pool: runtime,
+    });
+    let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
+    Ok((owner, ctx, bus, crate::PgSemanticQuery::new(router)))
+}
+
+#[path = "../../../../aifina-client-bridge/src/core/finbridge_matrix.rs"]
+mod matrix;
+
+impl matrix::Database for PgPool {
+    const PG: bool = true;
+    async fn execute(&self, sql: &str) -> TestResult {
+        sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+            .execute(self)
+            .await?;
+        Ok(())
+    }
+    async fn rows(&self, sql: &str) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_all(self)
+            .await?)
+    }
+    async fn snapshot(&self, table: &str) -> TestResult<Vec<String>> {
+        self.rows(&format!(
+            "SELECT to_jsonb(t)::text FROM {table} t ORDER BY 1"
+        ))
+        .await
+    }
+}
+
+#[tokio::test]
+#[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
+async fn signed_bus_accounting_matrix_osno() -> TestResult {
+    let (db, ctx, bus, query) = host().await?;
+    matrix::exercise(&db, &bus, &query, ctx, false).await
+}
+
+#[tokio::test]
+#[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
+async fn signed_bus_accounting_matrix_usn() -> TestResult {
+    let (db, ctx, bus, query) = host().await?;
+    matrix::exercise(&db, &bus, &query, ctx, true).await
 }
