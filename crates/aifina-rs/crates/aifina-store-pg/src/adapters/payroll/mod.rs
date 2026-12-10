@@ -18,8 +18,22 @@ use sqlx::{PgConnection, Row};
 
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();
-    let (code, status) = if detail.contains("ERR_HR_SLOT_FTE_EXCEEDED")
-        || detail.contains("hr_efs1_signed_event_uq")
+    if detail.contains("ERR_HR_SLOT_FTE_EXCEEDED") {
+        let mut problem = ProblemDetails::from_code(
+            "aifina.hr.staffing_fte_exceeded",
+            "The assignment exceeds the available staffing capacity.",
+        )
+        .with_status(409)
+        .with_hint("Reduce the FTE fraction or choose an interval with available capacity.");
+        problem.problem_type = "urn:aifina:problem:hr:staffing_fte_exceeded".into();
+        problem.category = aifina_core::ProblemKind::ConflictFailure
+            .as_category()
+            .into();
+        return problem;
+    }
+    let (code, status) = if detail.contains("excl_hr_position_occupancy_active_slice") {
+        ("aifina.hr.temporal_overlap", 409)
+    } else if detail.contains("hr_efs1_signed_event_uq")
         || detail.contains("hr_person_snils_uq")
         || detail.contains("hr_person_inn_dedup_uq")
         || detail.contains("pay_calc_import_key_uq")

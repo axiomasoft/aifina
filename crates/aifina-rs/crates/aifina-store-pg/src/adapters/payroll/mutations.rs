@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use aifina_core::{
     Money, PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
-    domain::temporal::TemporalSlice,
+    domain::temporal::{TemporalSlice, ValidInterval},
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
@@ -183,6 +183,14 @@ pub(super) async fn execute_mutation(
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::InsertEmploymentAndEfs1(e, f) => {
+            let slot_direction: Option<String> = if let Some(slot) = &e.staffing_slot_id {
+                Some(sqlx::query_scalar(
+                    "SELECT direction_id FROM public.hr_staffing_slot WHERE org_id=$1 AND id=$2 FOR UPDATE",
+                ).bind(org).bind(slot.as_str()).fetch_optional(&mut *repo.conn).await.map_err(db_err)?
+                    .ok_or_else(|| db_err("ERR_HR_SLOT_NOT_FOUND"))?)
+            } else {
+                None
+            };
             sqlx::query(
                 "INSERT INTO public.hr_employment (id,org_id,person_id,staffing_slot_id,direction_id,\
                  employment_kind,fte_fraction_bps,rk_statutory_bps,sn_statutory_bps,\
@@ -191,10 +199,39 @@ pub(super) async fn execute_mutation(
             )
             .bind(e.id.as_str()).bind(org).bind(e.person_id.as_str())
             .bind(e.staffing_slot_id.as_ref().map(PrefixedUlid::as_str))
-            .bind(e.direction_id.as_str()).bind(&e.employment_kind).bind(e.fte_fraction_bps)
+            .bind(slot_direction.as_deref().unwrap_or(e.direction_id.as_str())).bind(&e.employment_kind).bind(e.fte_fraction_bps)
             .bind(e.rk_statutory_bps).bind(e.sn_statutory_bps).bind(e.is_executive_secret)
             .bind(e.hired_on.to_string()).bind(e.terminated_on.map(|d| d.to_string())).bind(now_ms)
             .execute(&mut *repo.conn).await.map_err(db_err)?;
+            if let (Some(slot), Some(direction)) = (&e.staffing_slot_id, slot_direction) {
+                let id = PrefixedUlid::generate("occ").map_err(db_err)?;
+                let interval = ValidInterval {
+                    valid_from: e.hired_on,
+                    valid_to: e.terminated_on,
+                };
+                // A same-day exit has no current version. A self-link records its retirement.
+                let empty = interval.valid_to == Some(interval.valid_from);
+                sqlx::query(
+                    "INSERT INTO public.hr_position_occupancy
+                        (org_id,id,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                         valid_from,valid_to,recorded_at,superseded_by_id,superseded_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                )
+                .bind(org)
+                .bind(id.as_str())
+                .bind(e.id.as_str())
+                .bind(slot.as_str())
+                .bind(direction)
+                .bind(e.fte_fraction_bps)
+                .bind(interval.valid_from.to_string())
+                .bind(interval.valid_to.filter(|_| !empty).map(|d| d.to_string()))
+                .bind(now_ms)
+                .bind(empty.then_some(id.as_str()))
+                .bind(empty.then_some(now_ms))
+                .execute(&mut *repo.conn)
+                .await
+                .map_err(db_err)?;
+            }
             sqlx::query(
                 "INSERT INTO public.hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
                  event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
@@ -208,12 +245,37 @@ pub(super) async fn execute_mutation(
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::TerminateEmploymentAndEfs1(eid, term, f) => {
+            let changed = sqlx::query("UPDATE public.hr_employment SET terminated_on=$3
+                 WHERE org_id=$1 AND id=$2 AND terminated_on IS NULL
+                   AND (staffing_slot_id IS NULL OR EXISTS (
+                        SELECT 1 FROM public.hr_staffing_slot s WHERE s.org_id=$1 AND s.id=hr_employment.staffing_slot_id FOR UPDATE))")
+            .bind(org).bind(eid.as_str()).bind(term.to_string()).execute(&mut *repo.conn).await.map_err(db_err)?.rows_affected();
+            if changed != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.hr.employment_not_open",
+                    "No authorized open employment matches this order.",
+                )
+                .with_status(409));
+            }
+            let successor = PrefixedUlid::generate("occ").map_err(db_err)?;
+            // The deferred self-FK allows retiring the current version before inserting its successor.
+            sqlx::query("UPDATE public.hr_position_occupancy
+                 SET superseded_at=$3, superseded_by_id=CASE WHEN valid_from=$4 THEN id ELSE $5 END
+                 WHERE org_id=$1 AND employment_id=$2 AND valid_to IS NULL AND superseded_by_id IS NULL")
+            .bind(org).bind(eid.as_str()).bind(now_ms).bind(term.to_string()).bind(successor.as_str()).execute(&mut *repo.conn).await.map_err(db_err)?;
             sqlx::query(
-                "UPDATE public.hr_employment SET terminated_on=$3 WHERE org_id=$1 AND id=$2",
+                "INSERT INTO public.hr_position_occupancy
+                    (org_id,id,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                     valid_from,valid_to,recorded_at)
+                 SELECT org_id,$3,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                        valid_from,$4,$5 FROM public.hr_position_occupancy
+                 WHERE org_id=$1 AND employment_id=$2 AND superseded_by_id=$3",
             )
             .bind(org)
             .bind(eid.as_str())
+            .bind(successor.as_str())
             .bind(term.to_string())
+            .bind(now_ms)
             .execute(&mut *repo.conn)
             .await
             .map_err(db_err)?;

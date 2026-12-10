@@ -2,6 +2,8 @@
 
 pub mod delivery;
 mod mutations;
+#[cfg(test)]
+mod occupancy_smoke;
 pub mod reads;
 
 use aifina_core::{
@@ -17,8 +19,22 @@ use serde_json::Value;
 
 pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();
-    let (code, status) = if detail.contains("ERR_HR_SLOT_FTE_EXCEEDED")
-        || detail.contains("ERR_PAY_TIME_OVERLAP")
+    if detail.contains("ERR_HR_SLOT_FTE_EXCEEDED") {
+        let mut problem = ProblemDetails::from_code(
+            "aifina.hr.staffing_fte_exceeded",
+            "The assignment exceeds the available staffing capacity.",
+        )
+        .with_status(409)
+        .with_hint("Reduce the FTE fraction or choose an interval with available capacity.");
+        problem.problem_type = "urn:aifina:problem:hr:staffing_fte_exceeded".into();
+        problem.category = aifina_core::ProblemKind::ConflictFailure
+            .as_category()
+            .into();
+        return problem;
+    }
+    let (code, status) = if detail.contains("ERR_TEMPORAL_OVERLAP") {
+        ("aifina.hr.temporal_overlap", 409)
+    } else if detail.contains("ERR_PAY_TIME_OVERLAP")
         || detail.contains("ERR_PAY_PERIOD_CLOSED")
         || detail.contains("ERR_PAY_REGISTER_IMMUTABLE")
         || detail.contains("UNIQUE constraint failed")
