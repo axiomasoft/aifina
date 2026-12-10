@@ -1,4 +1,7 @@
 //! FlexCRM launch admission and deal projections.
+pub mod advance_lock;
+#[cfg(test)]
+mod advance_lock_smoke;
 pub mod deal;
 mod sibling;
 use aifina_core::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, TenantId};

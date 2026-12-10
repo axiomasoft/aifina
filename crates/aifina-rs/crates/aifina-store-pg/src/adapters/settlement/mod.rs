@@ -1,5 +1,6 @@
 //! PostgreSQL 19 transaction-bound settlement repository, advisory locking, migration, and queries.
 
+pub mod advance_lock;
 mod codec;
 mod fx;
 mod journal_bridge;
@@ -116,12 +117,18 @@ pub async fn dispatch(
     let ru_coord =
         crate::adapters::ru_vat::load_optional_ru_coordinator(conn, ctx.org_id.as_str()).await?;
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency);
-    if let Some(ref vat) = ru_coord {
+    let result = if let Some(ref vat) = ru_coord {
         settlement::dispatch_with_fx_and_coordinator(&mut repo, vat, key, &raw_jcs, now_ms, config)
             .await
     } else {
         settlement::dispatch_with_fx(&mut repo, key, &raw_jcs, now_ms, config).await
+    }?;
+    if key == "settlement.payment.post"
+        && let Some(raw) = &result
+    {
+        advance_lock::write(&mut repo, &raw_jcs, raw).await?;
     }
+    Ok(result)
 }
 
 #[cfg(test)]
