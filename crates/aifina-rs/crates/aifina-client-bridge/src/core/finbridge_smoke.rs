@@ -162,10 +162,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::journal_host::envelope;
     use crate::api::dispatch_command;
-    use aifina_testkit::{
-        document_scenario::Call, journal_fixture::cash_and_receivable_accounts,
-        vat_scenario::fixtures::*,
-    };
+    use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::*};
     const ORDINARY: (&str, i64, i64, i64) = ("73200.00", 7_320_000, 1_320_000, 1);
     const MAXIMUM: (&str, i64, i64, i64) = (
         "9999999999999.99",
@@ -174,14 +171,15 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         2,
     );
     const TINY: (&str, i64, i64, i64) = ("0.01", 1, 0, 1);
-    for ((wire, gross, tax, groups), period, usn) in [
-        (TINY, "OPEN", false),
-        (ORDINARY, "HARD_CLOSED", false),
-        (ORDINARY, "OPEN", false),
-        (MAXIMUM, "OPEN", false),
-        (ORDINARY, "OPEN", true),
-        (MAXIMUM, "OPEN", true),
-        (TINY, "OPEN", true),
+    for ((wire, gross, tax, groups), period, usn, mixed) in [
+        (TINY, "OPEN", false, false),
+        (ORDINARY, "HARD_CLOSED", false, false),
+        (ORDINARY, "OPEN", false, false),
+        (MAXIMUM, "OPEN", false, false),
+        (ORDINARY, "OPEN", true, true),
+        (MAXIMUM, "OPEN", true, true),
+        (TINY, "OPEN", true, true),
+        (TINY, "OPEN", false, true),
     ] {
         let (_dir, dir, seal, org, init) = initialize().await?;
         let engine = &init.core.engine;
@@ -191,25 +189,15 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         let db = tx.conn()?;
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str(),ctx.tenant_id.as_str()])?;
         db.execute_batch(&seed_ru_vat_sql(&org, &release, false)?)?;
+        tx.commit()?;
+        configure(engine.command_bus.as_ref(), &ctx).await?;
+        let tx = engine.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
         let doc = aifina_core::DocumentId::generate();
-        db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id) VALUES(?1,?2,1,'vat_advance_22','FB-1',1,'2026-04-02','POSTED','RUB',?3,?4,'finbridge','{}',1,'operator',1,?5,?6)",(doc.as_str(),org.as_str(),gross,tax,BUYER_PARTY,BUYER_CONTRACT))?;
-        let a = cash_and_receivable_accounts(org.as_str(), "RUB");
-        db.execute_batch(&a.replace("'62'", "'62.02'"))?;
-        db.execute_batch(
-            &a.replace("000051", "000076")
-                .replace("000062", "000068")
-                .replace("'51'", "'76.АВ'")
-                .replace("'62'", "'68.02'"),
-        )?;
-        db.execute_batch(
-            &a.replace("000051", "000075")
-                .replace("000062", "000077")
-                .replace("'51'", "'76.02'")
-                .replace("'62'", "'76.09'"),
-        )?;
+        db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,'vat_advance_22','FB-1',1,'2026-04-02','POSTED','RUB',?3,?4,'finbridge','{}',1,'operator',1,?5,?6,'dir_01J00000000000000000000002')",(doc.as_str(),org.as_str(),gross,tax,BUYER_PARTY,BUYER_CONTRACT))?;
         let preset = if usn {
             let (seed, _) = aifina_testkit::usn_scenario::seed(&org)?;
-            db.execute_batch(seed.strip_prefix(&a).unwrap())?;
+            db.execute_batch(&seed)?;
             db.execute_batch(&format!(
                 include_str!("finbridge_capture_bank.sql"),
                 org = org,
@@ -389,7 +377,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
                 )?;
                 tx.commit()?;
             }
-            settlement_checks::lifecycle(engine, &ctx, &service, &signer, usn).await?;
+            settlement_checks::lifecycle(engine, &ctx, &service, &signer, mixed).await?;
         }
         if !orphan.is_null() {
             for outcome in ["POSTED", "ALREADY_RESOLVED"] {

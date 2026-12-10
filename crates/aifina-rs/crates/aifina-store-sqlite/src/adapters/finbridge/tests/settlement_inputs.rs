@@ -92,6 +92,7 @@ pub(super) fn second_capture(signer: &SigningKey, after: i64) -> Value {
 pub(super) fn invoice_fact(
     signer: &SigningKey,
     mixed: bool,
+    deferred: bool,
     refs: &[Value],
     after: i64,
     changed: bool,
@@ -103,7 +104,7 @@ pub(super) fn invoice_fact(
             json!(refs.iter().map(|r| &r["sourceFactRef"]).collect::<Vec<_>>());
         f["taxContext"]["vatRateCode"] = json!("VAT_22");
         f["money"]["amount"] = json!(if mixed { "1.23" } else { "0.01" });
-        if !mixed {
+        if !deferred {
             f["revenueRecognitionPolicy"] = json!("IMMEDIATE_ON_ISSUE");
             f["servicePeriod"] = Value::Null;
         }
@@ -178,12 +179,14 @@ pub(super) async fn configure(
         include_str!("../../../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
     let management = include_str!("../../../../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
     let roles = json!({"effectiveOn":"2026-01-01","accounts":accounts});
+    let article = json!({"id":"art_01J00000000000000000000002","name":"Services","articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false});
     let direction = json!({"id":"dir_01J00000000000000000000002","name":"Services"});
     for (key, payload) in [
         ("coa.profile.bootstrap", profile(statutory)),
         ("coa.profile.bootstrap", profile(management)),
         ("settlement.accounts.configure", roles),
         ("org.direction.create", direction),
+        ("org.article.create", article),
     ] {
         let mut request = ctx.clone();
         request.correlation_id = aifina_core::CommandReceiptId::generate();

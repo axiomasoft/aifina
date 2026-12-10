@@ -1,8 +1,8 @@
-WITH expected(side,code,minor) AS (
-    VALUES ('debit','51',?1), ('credit','62.02',?1), ('debit','76.АВ',?2), ('credit','68.02',?2)
+WITH expected(side,statutory,management,minor) AS (
+    VALUES ('debit','51','M.CASH',?1), ('credit','62.02','M.ADV_IN',?1), ('debit','76.АВ','M.VAT_REC',?2), ('credit','68.02','M.VAT_PAY',?2)
 ), books(code) AS (VALUES ('RSBU'),('MGMT'))
 SELECT count(*) FROM (
-    SELECT books.code,expected.side,expected.code,expected.minor FROM books CROSS JOIN expected WHERE expected.minor>0
+    SELECT books.code,expected.side,CASE books.code WHEN 'RSBU' THEN expected.statutory ELSE expected.management END,expected.minor FROM books CROSS JOIN expected WHERE expected.minor>0
     EXCEPT
     SELECT e.book_code,l.side,v.code,l.amount_minor
     FROM finbridge_inbox_fact f
@@ -16,6 +16,6 @@ SELECT count(*) FROM (
     JOIN ru_vat_book_line_rate rate ON rate.org_id=b.org_id AND rate.sales_book_id=b.id
     WHERE f.fact_kind='payment.captured' AND f.cursor_seq=10401 AND p.cursor_seq=f.cursor_seq
       AND p.effect_version=?3 AND l.currency='RUB' AND b.source_entry_id=COALESCE(i.vat_entry_id,i.source_entry_id) AND rate.vat_rate_code='22/122'
-      AND (v.code NOT IN ('51','62.02') OR e.posting_group_id=f.posting_group_id)
+      AND (v.code NOT IN ('51','62.02','M.CASH','M.ADV_IN') OR e.posting_group_id=f.posting_group_id)
       AND (e.book_code<>'RSBU' OR e.id=CASE WHEN v.code IN ('51','62.02') THEN i.source_entry_id ELSE i.vat_entry_id END)
 )

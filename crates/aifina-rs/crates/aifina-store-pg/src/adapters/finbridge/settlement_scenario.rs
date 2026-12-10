@@ -10,9 +10,7 @@ use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_sqlite::adapters::finbridge::service::{
     INGEST, Service, SubscriptionSource, TrustedSource,
 };
-use aifina_testkit::{
-    journal_fixture::cash_and_receivable_accounts, metadata_database, vat_scenario::fixtures::*,
-};
+use aifina_testkit::{metadata_database, vat_scenario::fixtures::*};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
@@ -56,23 +54,20 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     sqlx::raw_sql(AssertSqlSafe(seed_ru_vat_sql(&ctx.org_id, &release, true)?))
         .execute(&owner)
         .await?;
-    let ac = cash_and_receivable_accounts(&org, "RUB");
-    for (n, m, dr, cr) in [
-        ("000051", "000062", "51", "62.02"),
-        ("000076", "000068", "76.АВ", "68.02"),
-        ("000081", "000082", "62.01", "90.01.1"),
-        ("000083", "000084", "98.01", "90.03"),
-        ("000085", "000086", "57.03", "76.19"),
-    ] {
-        sqlx::raw_sql(AssertSqlSafe(
-            ac.replace("000051", n)
-                .replace("000062", m)
-                .replace("'51'", &format!("'{dr}'"))
-                .replace("'62'", &format!("'{cr}'")),
-        ))
-        .execute(&owner)
-        .await?;
-    }
+    let router = Arc::new(PlacementRouter::new_empty());
+    router.register_pod_pools("settle", runtime.clone(), runtime.clone());
+    router.seed_l1_route(PodRoute {
+        org_id: org.clone(),
+        pod_id: "settle".into(),
+        db_name: "settle".into(),
+        tier_kind: PodTierKind::DedicatedDb,
+        placement_epoch: 1,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: runtime.clone(),
+        ro_pool: runtime,
+    });
+    let bus = PgCommandBus::new(router, Arc::new(PerOrgTokenBucket::new()));
+    configure(&bus, &ctx).await?;
     let mut links = vec![
         (
             "counterparty",
@@ -99,26 +94,13 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     ));
     for (doc, (kind, num, ext, day, amount, vat)) in docs {
         let doc = doc.to_string();
-        sqlx::query("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES($1,$2,1,$3,$4,1,$5,'POSTED','RUB',$6,$7,'finbridge','{}',1,'operator',1,$8,$9,'dir_01J00000000000000000000002')").bind(&doc).bind(&org).bind(kind).bind(num).bind(day).bind(amount).bind(vat).bind(BUYER_PARTY).bind(BUYER_CONTRACT).execute(&owner).await?;
+        sqlx::query("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES($1,$2,1,$3,$4,1,$5,'POSTED','RUB',$6,$7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,$8,$9,'dir_01J00000000000000000000002')").bind(&doc).bind(&org).bind(kind).bind(num).bind(day).bind(amount).bind(vat).bind(BUYER_PARTY).bind(BUYER_CONTRACT).execute(&owner).await?;
         links.push(("document", ext, doc));
     }
     for (kind, external, id) in links {
         sqlx::query("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES($1,$2,'BILLIUM',$3,$4,$5,1)").bind(PrefixedUlid::generate("ext")?.to_string()).bind(&org).bind(kind).bind(external).bind(id).execute(&owner).await?;
     }
     sqlx::query("INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) VALUES($1,'RSBU','2026-04','OPEN',1,'books',1)").bind(&org).execute(&owner).await?;
-    let router = Arc::new(PlacementRouter::new_empty());
-    router.register_pod_pools("settle", runtime.clone(), runtime.clone());
-    router.seed_l1_route(PodRoute {
-        org_id: org.clone(),
-        pod_id: "settle".into(),
-        db_name: "settle".into(),
-        tier_kind: PodTierKind::DedicatedDb,
-        placement_epoch: 1,
-        freeze_state: PlacementFreezeState::Active,
-        rw_pool: runtime.clone(),
-        ro_pool: runtime,
-    });
-    let bus = PgCommandBus::new(router, Arc::new(PerOrgTokenBucket::new()));
     for (op, payload) in [
         ("tax.install_pack", release.request),
         (
@@ -137,7 +119,6 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
         )
         .await?;
     }
-    configure(&bus, &ctx).await?;
     ctx.actor_kind = ActorKind::Service;
     ctx.active_role_id = "chief_accountant".into();
     let signer = SigningKey::from_bytes(&[13; 32]);
@@ -162,7 +143,7 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     send(small, "POSTED").await?;
     position(1).await?;
     send(card, "POSTED").await?;
-    let shipment = invoice_fact(&signer, true, &refs, 10403, false);
+    let shipment = invoice_fact(&signer, true, true, &refs, 10403, false);
     let ship = source(&shipment);
     send(shipment, "POSTED").await?;
     sqlx::query(
@@ -182,13 +163,13 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     position(0).await?;
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM ru_vat_purchase_book WHERE org_id=$1 AND deductible_vat_minor=22 AND kvo_code='22' AND col_7a_shipment_sf_ref='SHIP-1 от 2026-04-05'").bind(&org).fetch_one(&owner).await?,1);
     send(
-        invoice_fact(&signer, true, &refs, after, false),
+        invoice_fact(&signer, true, true, &refs, after, false),
         "DUPLICATE",
     )
     .await?;
     after += 1;
     send(
-        invoice_fact(&signer, true, &refs, after, true),
+        invoice_fact(&signer, true, true, &refs, after, true),
         "QUARANTINED",
     )
     .await?;

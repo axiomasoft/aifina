@@ -42,6 +42,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     now.into(),
                     (-delta.gross.minor).into(),
                     (-delta.vat.minor).into(),
+                    format!("{year:04}-12-31").into(),
                 ],
             )
             .await?,
@@ -49,9 +50,13 @@ impl<D: JournalTx> FinBridgeStore<D> {
         )?;
         let ccy = income.amount.currency;
         let money = |s: &str| Money::new(s.parse().map_err(invalid)?, ccy).map_err(invalid);
-        let ytd = money(&row["ytd"])?
-            .checked_add(income.amount)
-            .map_err(invalid)?;
+        let turnover = |key: &str| {
+            money(&row[key])?
+                .checked_add(income.amount)
+                .map_err(invalid)
+        };
+        let ytd = turnover("ytd")?;
+        let live = turnover("live")?;
         let prior = row.get("prior").map(|v| money(v)).transpose()?;
         let data: PackData = serde_json::from_str(&row["pack_data_jcs"]).map_err(invalid)?;
         let manifest: Manifest = serde_json::from_str(&row["manifest_jcs"]).map_err(invalid)?;
@@ -123,6 +128,6 @@ impl<D: JournalTx> FinBridgeStore<D> {
         )
         .await?;
         self.write("UPDATE tax_threshold_state SET gross_amount_minor=$5,status=CASE WHEN $5>threshold_minor THEN 'BREACHED' ELSE 'BELOW' END,breached_at_ms=CASE WHEN $5>threshold_minor THEN COALESCE(breached_at_ms,$6) ELSE NULL END WHERE org_id=$2 AND filing_unit_id=$3 AND window_key=$4 AND EXISTS(SELECT 1 FROM tax_filing_unit u WHERE u.org_id=$2 AND u.tenant_id=$1 AND u.id=$3)",
-            [a.unit.as_str().into(),row["window"].as_str().into(),ytd.minor.into(),now.into()]).await
+            [a.unit.as_str().into(),row["window"].as_str().into(),live.minor.into(),now.into()]).await
     }
 }

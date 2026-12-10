@@ -15,32 +15,12 @@ fn position(tx: &LocalImmediateTx, ref_id: &str) -> TestResult<(i64, i64, i64, i
         WHERE f.source_fact_ref=?1 AND i.item_kind='AR_ADVANCE'",[ref_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?)
 }
 fn counts(tx: &LocalImmediateTx) -> TestResult<Vec<i64>> {
-    let db = tx.conn()?;
-    let mut counts = vec![];
-    for table in [
-        "fin_posting_group",
-        "fin_journal_line",
-        "fin_settlement_batch",
-        "fin_settlement_leg",
-        "finbridge_balance",
-        "ru_vat_invoice",
-        "ru_vat_sales_book",
-        "ru_vat_purchase_book",
-        "ru_vat_book_line_rate",
-        "tax_event",
-        "finbridge_inbox_fact",
-        "finbridge_fact_posting_group",
-        "finbridge_posting_provenance",
-        "finbridge_delivery",
-    ] {
-        counts.push(db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?);
-    }
-    counts.push(
-        db.query_row("SELECT MAX(cursor_seq) FROM finbridge_delivery", [], |r| {
-            r.get(0)
-        })?,
-    );
-    Ok(counts)
+    let mut query = tx
+        .conn()?
+        .prepare(include_str!("finbridge_settlement_counts.sql"))?;
+    Ok(query
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 pub(super) async fn lifecycle(
@@ -55,29 +35,13 @@ pub(super) async fn lifecycle(
         Ok(service.dispatch(bus, ctx, INGEST, payload).await?.data)
     };
     let owner = engine.local_tenant_context(CommandReceiptId::generate())?;
-    if mixed {
-        configure(bus, &owner).await?;
-    }
     let tx = engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let org = ctx.org_id.as_str();
-    let a = aifina_testkit::journal_fixture::cash_and_receivable_accounts(org, "RUB");
-    for (n, m, dr, cr) in [
-        ("000081", "000082", "62.01", "90.01.1"),
-        ("000083", "000084", "98.01", "90.03"),
-        ("000085", "000086", "57.03", "76.19"),
-    ] {
-        db.execute_batch(
-            &a.replace("000051", n)
-                .replace("000062", m)
-                .replace("'51'", &format!("'{dr}'"))
-                .replace("'62'", &format!("'{cr}'")),
-        )?;
-    }
     let docs = documents(mixed);
     let ship = &docs[0].0;
     for (doc, (kind, num, external, day, amount, vat)) in &docs {
-        db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,?3,?4,1,?5,'POSTED','RUB',?6,?7,'finbridge','{}',1,'operator',1,?8,?9,?10)",(doc.as_str(),org,kind,num,day,amount,vat,BUYER_PARTY,BUYER_CONTRACT,mixed.then_some("dir_01J00000000000000000000002")))?;
+        db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,?3,?4,1,?5,'POSTED','RUB',?6,?7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,?8,?9,?10)",(doc.as_str(),org,kind,num,day,amount,vat,BUYER_PARTY,BUYER_CONTRACT,"dir_01J00000000000000000000002"))?;
         db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM','document',?3,?4,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
     }
     if service.simplified_tax {
@@ -96,7 +60,8 @@ pub(super) async fn lifecycle(
         assert_eq!(dispatch(payment).await?["outcome"], "POSTED");
         after += 1;
     }
-    let invoice = |after, changed| invoice_fact(signer, mixed, &refs, after, changed);
+    let invoice =
+        |after, changed| invoice_fact(signer, mixed, service.simplified_tax, &refs, after, changed);
     let invoice_ref = source(&invoice(after, false));
     let allocation =
         |after, index: usize| allocation_fact(signer, &refs, &invoice_ref, after, index);
@@ -218,13 +183,22 @@ pub(super) async fn lifecycle(
     assert_eq!(restored, i64::from(mixed));
     let mismatched:i64=tx.conn()?.query_row("SELECT COUNT(*) FROM finbridge_inbox_fact WHERE fact_kind IN ('allocation.applied','allocation.reversed') AND vat_rule_jcs<>?1",[&pins],|r|r.get(0))?;
     assert_eq!(mismatched, 0);
-    tx.commit()?;
-    let tx = engine.host.begin_immediate_write().await?;
     tx.conn()?.execute(
         "UPDATE tax_pack_install SET status='ACTIVE' WHERE status='SUPERSEDED'",
         [],
     )?;
     tx.commit()?;
+    if service.simplified_tax {
+        let later = delivery(signer, after, |f| {
+            change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J2");
+            f["money"]["amount"] = json!("256200000.00");
+            f["billiumLegalDocId"] = json!("9007199254741209");
+            f["economicDate"] = json!("2026-04-12");
+            f["cursorSeq"] = json!((after + 1).to_string());
+        });
+        assert_eq!(dispatch(later).await?["outcome"], "POSTED");
+        after += 1;
+    }
     let refund = signed_fact(signer, after, 1, |f| {
         f["cursorSeq"] = json!((after + 1).to_string());
         f["money"]["amount"] = json!("0.01");
@@ -240,7 +214,12 @@ pub(super) async fn lifecycle(
         i64::from(mixed)
     );
     if service.simplified_tax {
-        assert_eq!(tx.conn()?.query_row("SELECT income_gr4_minor FROM ru_usn_kudir_entry WHERE primary_doc_ref_text='RF-1' AND operation_date='2026-04-10' AND expense_gr5_minor=0",[],|r|r.get::<_,i64>(0))?,-1);
+        let booked: (i64, i64, i64) =
+            tx.conn()?
+                .query_row(include_str!("finbridge_refund_totals.sql"), [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        assert_eq!(booked, (-1, 28_400_020_100, 49_400_020_100));
     }
     tx.commit()?;
     if mixed {
@@ -261,6 +240,15 @@ pub(super) async fn lifecycle(
             (122, 0, 22, 0)
         );
         assert_eq!(tx.conn()?.query_row("SELECT COUNT(*) FROM ru_vat_purchase_book WHERE kvo_code='22' AND deductible_vat_minor=22 AND col_7a_shipment_sf_ref IS NULL",[],|r|r.get::<_,i64>(0))?,1);
+        let missing: i64 = tx.conn()?.query_row(
+            include_str!("finbridge_settlement_pairs.sql"),
+            [service.simplified_tax],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            missing, 0,
+            "missing settlement correspondence in shipped charts"
+        );
         if service.simplified_tax {
             assert_eq!(tx.conn()?.query_row("SELECT income_gr4_minor FROM ru_usn_kudir_entry WHERE primary_doc_ref_text='RF-2' AND expense_gr5_minor=0",[],|r|r.get::<_,i64>(0))?,-100);
         }
