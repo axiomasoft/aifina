@@ -30,9 +30,9 @@ pub enum Event {
     Sickness(SickCase),
 }
 /// Verified contract, event interval and complete economic-month projection.
-pub struct Snapshot<'a> {
-    /// Order/case identity and single posting shared by all accrual rows.
-    pub source: (&'a PrefixedUlid, &'a JournalEntryId),
+pub struct Snapshot<'a, Posting = &'a JournalEntryId> {
+    /// Order/case identity and the common entry, if the writer has already sealed it.
+    pub source: (&'a PrefixedUlid, Posting),
     /// Contract that owns all historical earnings.
     pub employment: &'a HrEmploymentRecord,
     /// Inclusive event dates, with the first date selecting the applicable rules.
@@ -52,6 +52,8 @@ pub struct EarningsPlan {
     pub source: PrefixedUlid,
     /// Installed, signed rule version.
     pub pack_digest: [u8; 32],
+    /// Rounding rule selected from the effective edition.
+    pub rounding: aifina_core::RoundingMode,
     /// Rounded daily (or hourly) earnings and resulting gross.
     pub amounts: (Money, Money),
     /// Main and statutory climate component, sharing one posting.
@@ -64,8 +66,8 @@ pub struct EarningsPlan {
     pub contribution_bases: (Money, Money),
 }
 /// Plan the calculation using the applicable row of the signed catalog.
-pub fn calculate(
-    s: &Snapshot<'_>,
+pub fn calculate<'a>(
+    s: &Snapshot<'a, impl Copy + Into<Option<&'a JournalEntryId>>>,
     catalog: &CatalogAttributes,
     digest: [u8; 32],
 ) -> Result<EarningsPlan> {
@@ -170,7 +172,7 @@ pub fn calculate(
                 is_sensitive_entry: true,
                 source_import_key: None,
                 source_import_digest: None,
-                posted_entry_id: Some(s.source.1.clone()),
+                posted_entry_id: s.source.1.into().cloned(),
             })
         };
     let mut rows = Vec::new();
@@ -189,6 +191,7 @@ pub fn calculate(
     Ok(EarningsPlan {
         source: s.source.0.clone(),
         pack_digest: digest,
+        rounding: mode,
         amounts: (money(daily)?, money(total)?),
         rows,
         leave,

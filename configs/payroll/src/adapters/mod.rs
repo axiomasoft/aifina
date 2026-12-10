@@ -99,6 +99,7 @@ pub fn payroll_command_ability(key: &str) -> Option<&'static str> {
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
         "payroll.retro.recalculate"
+        | "payroll.average_earnings.post"
         | "payroll.tranche.post"
         | "payroll.run.post"
         | "payroll.npd.confirm_receipt"

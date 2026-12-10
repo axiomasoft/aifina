@@ -122,4 +122,6 @@ pub async fn load_reserves(
 #[cfg(test)]
 use crate as store;
 #[cfg(test)]
+mod fixture;
+#[cfg(test)]
 mod smoke;

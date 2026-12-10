@@ -1,5 +1,7 @@
 //! PostgreSQL 19 dependency-inverted `DynAsyncPayrollRepo` implementation for `configs/payroll`.
 
+#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/accrual.rs"]
+mod accrual;
 #[path = "../../../../aifina-store-sqlite/src/adapters/payroll/adjustment.rs"]
 mod adjustment;
 #[path = "benefits.rs"]
@@ -95,6 +97,10 @@ pub async fn dispatch(
         idempotency,
         group_seq: 0,
     };
+    if key == accrual::POST {
+        aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
+        return accrual::order(&mut repo, payload, now_ms).await.map(Some);
+    }
     if matches!(key, case::EVENT | case::REPLY) {
         return case::run(&mut repo, h, key, payload, now_ms)
             .await

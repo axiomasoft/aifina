@@ -2,7 +2,7 @@ use super::*;
 use aifina_core::OrgId;
 use aifina_store_sqlite as store;
 use serde_json::Value;
-#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/benefits/smoke.rs"]
+#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/benefits/fixture.rs"]
 mod case_flow;
 use case_flow::{Fixture, NOW};
 

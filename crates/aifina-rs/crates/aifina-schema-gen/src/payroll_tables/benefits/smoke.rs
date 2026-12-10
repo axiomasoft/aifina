@@ -13,6 +13,7 @@ fn benefit_tables_in_both_dialects() -> Result<(), SchemaGenError> {
         "org_id, external_eln_id",
         "org_id, external_message_id",
         "org_id, employment_id, period_month, revision",
+        "org_id, id",
     ]) {
         let t = new_tables()
             .into_iter()
@@ -28,11 +29,15 @@ fn benefit_tables_in_both_dialects() -> Result<(), SchemaGenError> {
         )));
         for ddl in [s, p] {
             assert!(ddl.contains(foreign_keys(name)));
-            assert!(
-                ddl.contains("CREATE UNIQUE INDEX") && ddl.contains(&format!("{name} ({key})"))
-            );
+            if name == "pay_earnings_posting" {
+                assert!(ddl.contains(&format!("PRIMARY KEY ({key})")));
+            } else {
+                assert!(
+                    ddl.contains("CREATE UNIQUE INDEX") && ddl.contains(&format!("{name} ({key})"))
+                );
+            }
         }
-        if name == NAMES[2] {
+        if matches!(name, "pay_sedo_message_log" | "pay_earnings_posting") {
             assert!(matches!(t.mutability, Policy::AppendOnlyWorm));
         }
     }

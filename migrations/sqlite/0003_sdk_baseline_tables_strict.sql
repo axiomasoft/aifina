@@ -2894,6 +2894,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS pay_reserve_revision_uq ON pay_vacation_reserv
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_vacation_reserve_9601_snap_upd BEFORE UPDATE ON pay_vacation_reserve_9601_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_vacation_reserve_9601_snap_del BEFORE DELETE ON pay_vacation_reserve_9601_snap BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: pay_earnings_posting
+CREATE TABLE IF NOT EXISTS pay_earnings_posting (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(source_sha256)=64),
+    result_jcs TEXT NOT NULL CHECK (json_valid(result_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_earnings_posting_upd BEFORE UPDATE ON pay_earnings_posting BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_earnings_posting_del BEFORE DELETE ON pay_earnings_posting BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

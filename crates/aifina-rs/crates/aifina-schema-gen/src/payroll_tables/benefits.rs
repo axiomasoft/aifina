@@ -2,14 +2,15 @@ use super::{retro::table, *};
 #[cfg(test)]
 mod smoke;
 
-pub(super) const NAMES: [&str; 4] = [
+pub(super) const NAMES: [&str; 5] = [
     "hr_leave_working_year_ledger",
     "pay_sedo_eln_case",
     "pay_sedo_message_log",
     "pay_vacation_reserve_9601_snap",
+    "pay_earnings_posting",
 ];
 
-pub(super) fn tables() -> [TableSpec; 4] {
+pub(super) fn tables() -> [TableSpec; 5] {
     let person = || col("person_id", Id);
     let source = || col("source_id", Id);
     let by_year = vec!["org_id", "employment_id", "year_start", "source_id"];
@@ -79,7 +80,18 @@ pub(super) fn tables() -> [TableSpec; 4] {
         false,
         Some(("pay_reserve_revision_uq", by_revision)),
     );
-    [year, case, log, reserve]
+    // The source is the primary key, independent of transport receipt lifetime.
+    let posting = table(
+        NAMES[4],
+        vec![
+            person(),
+            col("source_sha256", Text).with_check("length(source_sha256)=64"),
+            col("result_jcs", Jcs),
+        ],
+        false,
+        None,
+    );
+    [year, case, log, reserve, posting]
 }
 
 pub(super) fn foreign_keys(name: &str) -> &'static str {

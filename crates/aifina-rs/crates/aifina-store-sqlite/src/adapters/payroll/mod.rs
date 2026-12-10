@@ -1,5 +1,6 @@
 //! SQLite 3.54+ STRICT dependency-inverted `DynSyncPayrollRepo` implementation for `configs/payroll`.
 
+mod accrual;
 mod adjustment;
 #[cfg(test)]
 mod adjustment_smoke;
@@ -100,6 +101,13 @@ pub fn dispatch(
         group_seq: 0,
     };
     use futures_util::FutureExt;
+    if key == accrual::POST {
+        aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
+        return accrual::order(&mut repo, payload, now_ms)
+            .now_or_never()
+            .ok_or_else(|| db_err("local earnings posting yielded"))?
+            .map(Some);
+    }
     if matches!(key, case::EVENT | case::REPLY) {
         return case::run(&mut repo, h, key, payload, now_ms)
             .now_or_never()

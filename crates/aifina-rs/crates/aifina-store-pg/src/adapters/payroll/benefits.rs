@@ -138,6 +138,7 @@ pub(super) async fn run(
         };
     let message = match kind {
         "certificate.open" => Message::Certificate(Phase::Open),
+        "certificate.close" => Message::Certificate(Phase::Certified),
         "certificate.cancel" => Message::Certificate(Phase::Cancelled),
         "request" => Message::Request(&calendar),
         "prefill" => Message::Prefill,
@@ -165,6 +166,10 @@ pub(super) async fn run(
     };
     let mut db = repo.data();
     if !db.rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND period_id=$2 AND lock_status<>'OPEN'",bind![org,&received.to_string()[..7]]).await?.is_empty(){return Err(conflict("period closed"));}
+    if let Some(closed) = transition.closed_case() {
+        accrual::certificate(repo, closed, emp, dir, p, now).await?;
+    }
+    let mut db = repo.data();
     let status = serde_json::to_value(state.phase).map_err(invalid)?;
     let status = status
         .as_str()
@@ -249,6 +254,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
         "payroll.retro.recalculate"
+        | accrual::POST
         | "payroll.tranche.post"
         | "payroll.run.post"
         | "payroll.npd.confirm_receipt"
