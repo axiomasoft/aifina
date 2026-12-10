@@ -1,0 +1,56 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="ЕФС-1">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Подразд1_1" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="Мероприятие" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:attribute name="СНИЛС" type="xs:string" use="required"/>
+                  <xs:attribute name="ФИО" type="xs:string" use="required"/>
+                  <xs:attribute name="Дата" type="xs:string" use="required"/>
+                  <xs:attribute name="Вид" type="xs:string" use="required"/>
+                  <xs:attribute name="ОКЗ" type="xs:string" use="required"/>
+                  <xs:attribute name="КодУсл" type="xs:string" use="optional"/>
+                  <xs:attribute name="Основание" type="xs:string" use="optional"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="Подразд1_2" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="Стаж" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:attribute name="СНИЛС" type="xs:string" use="required"/>
+                  <xs:attribute name="ФИО" type="xs:string" use="required"/>
+                  <xs:attribute name="ДатаНач" type="xs:string" use="required"/>
+                  <xs:attribute name="ДатаОконч" type="xs:string" use="required"/>
+                  <xs:attribute name="КодТерр" type="xs:string" use="optional"/>
+                  <xs:attribute name="РК" type="xs:decimal" use="optional"/>
+                  <xs:attribute name="СОУТ" type="xs:string" use="optional"/>
+                  <xs:attribute name="ДопКод" type="xs:string" use="optional"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="Раздел2" minOccurs="0">
+          <xs:complexType>
+            <xs:attribute name="БазаВсего" type="xs:decimal" use="required"/>
+            <xs:attribute name="БазаИнв" type="xs:decimal" use="required"/>
+            <xs:attribute name="ТарифПроц" type="xs:decimal" use="required"/>
+            <xs:attribute name="Взносы69_11" type="xs:decimal" use="required"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="ВерсФорм" type="xs:string" fixed="2026" use="required"/>
+      <xs:attribute name="Период" type="xs:string" use="required"/>
+      <xs:attribute name="ИНН" type="xs:string" use="required"/>
+      <xs:attribute name="КПП" type="xs:string" use="required"/>
+      <xs:attribute name="РегНомСФР" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

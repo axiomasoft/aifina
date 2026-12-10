@@ -3900,6 +3900,34 @@ CALL axioma.install_paired_force_rls('public', 'pay_bank_salary_registry', 'org_
 DROP TRIGGER IF EXISTS trg_worm_pay_bank_salary_registry_trunc ON public.pay_bank_salary_registry;
 CREATE TRIGGER trg_worm_pay_bank_salary_registry_trunc BEFORE TRUNCATE ON public.pay_bank_salary_registry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.pay_eio_imputed_mrot_ledger
+CREATE TABLE IF NOT EXISTS public.pay_eio_imputed_mrot_ledger (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    for_period_month TEXT COLLATE "C" NOT NULL CHECK (length(for_period_month) = 7),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    active_days BIGINT NOT NULL CHECK (active_days > 0),
+    month_days BIGINT NOT NULL CHECK (month_days > 0),
+    imputed_base_minor BIGINT NOT NULL CHECK (imputed_base_minor >= 0),
+    contrib_minor BIGINT NOT NULL CHECK (contrib_minor >= 0),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    CHECK (active_days <= month_days)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_eio_imputed_mrot_person_month_uq ON public.pay_eio_imputed_mrot_ledger (org_id, person_id, for_period_month);
+CALL axioma.install_paired_force_rls('public', 'pay_eio_imputed_mrot_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_eio_imputed_mrot_ledger ON public.pay_eio_imputed_mrot_ledger;
+CREATE TRIGGER trg_worm_pay_eio_imputed_mrot_ledger BEFORE UPDATE OR DELETE ON public.pay_eio_imputed_mrot_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_eio_imputed_mrot_ledger_stmt ON public.pay_eio_imputed_mrot_ledger;
+CREATE TRIGGER trg_worm_pay_eio_imputed_mrot_ledger_stmt BEFORE UPDATE OR DELETE ON public.pay_eio_imputed_mrot_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_eio_imputed_mrot_ledger_trunc ON public.pay_eio_imputed_mrot_ledger;
+CREATE TRIGGER trg_worm_pay_eio_imputed_mrot_ledger_trunc BEFORE TRUNCATE ON public.pay_eio_imputed_mrot_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

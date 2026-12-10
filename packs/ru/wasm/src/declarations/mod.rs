@@ -13,7 +13,7 @@ use crate::{
 use alloc::{format, string::String, vec::Vec};
 
 /// XML 1.0 text escaped for use inside an attribute.
-fn attribute(value: &str) -> Result<String, PackErr> {
+pub(crate) fn attribute(value: &str) -> Result<String, PackErr> {
     if value.trim().is_empty()
         || value.chars().any(
             |c| matches!(c,'\0'..='\u{8}'|'\u{b}'|'\u{c}'|'\u{e}'..='\u{1f}'|'\u{fffe}'|'\u{ffff}'),
@@ -92,7 +92,7 @@ fn rollup_header(
     Ok((prefix, body))
 }
 
-fn encode(xml: &str) -> Result<Vec<u8>, PackErr> {
+pub(crate) fn encode(xml: &str) -> Result<Vec<u8>, PackErr> {
     let (bytes, _, errors) = encoding_rs::WINDOWS_1251.encode(xml);
     if errors {
         return Err(PackErr::invalid(
@@ -134,6 +134,14 @@ pub(crate) fn compact(
         JVal::Object(map) => map.get("input").unwrap_or(&snapshot),
         _ => &snapshot,
     };
+    let knd = form.strip_prefix("KND").unwrap_or(form);
+    match knd {
+        "1151100" => return crate::payroll::form_6ndfl::compile(version, period, input),
+        "1151111" => return crate::payroll::form_rsv_psv::compile_rsv(version, period, input),
+        "1151162" => return crate::payroll::form_rsv_psv::compile_psv(version, period, input),
+        "EFS_1" => return crate::payroll::form_efs1::compile(version, period, input),
+        _ => {}
+    }
     let mut compiler = ReturnCompiler::from_input(form, version, period, boxes, input)?;
     let rows = match input {
         JVal::Array(rows) => rows.as_slice(),

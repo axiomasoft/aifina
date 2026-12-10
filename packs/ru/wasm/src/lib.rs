@@ -70,6 +70,7 @@ pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOu
         "RU_PAYROLL_CASH_WITHHOLDING" => payroll::cash_withholding::run(snapshot),
         "RU_PAYROLL_MONTHLY_CONTRIBUTIONS" => payroll::monthly_contributions::run(snapshot),
         "RU_PAYROLL_GARNISHMENT" => payroll::garnishment::run(snapshot),
+        "RU_PAYROLL_KS_EVAL" => payroll::ks_evaluator::run(snapshot),
         "RU_AUSN_MONTHLY" => ausn::monthly_settlement::run_ausn_monthly(snapshot),
         "RU_PSN_CROSS_LIMIT" => psn::patent_and_cross_limit::run_psn_cross_limit(snapshot),
         "RU_TOURIST_TAX" => local_taxes::tourist_and_property::run_tourist_tax(snapshot),

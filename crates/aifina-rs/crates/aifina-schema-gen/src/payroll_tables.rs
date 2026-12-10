@@ -18,6 +18,7 @@ mod evidence;
 mod occupancy;
 #[cfg(test)]
 mod occupancy_smoke;
+mod reporting;
 mod retro;
 #[cfg(test)]
 mod retro_smoke;
@@ -298,6 +299,7 @@ pub fn new_tables() -> Vec<TableSpec> {
     tables.extend(benefits::tables());
     tables.extend(statutory::tables());
     tables.extend(settlement::tables());
+    tables.extend(reporting::tables());
     tables
 }
 
@@ -334,6 +336,7 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
         ),
+        name if reporting::NAMES.contains(&name) => reporting::foreign_keys(name),
         name if settlement::NAMES.contains(&name) => settlement::foreign_keys(name),
         name if statutory::NAMES.contains(&name) => statutory::foreign_keys(name),
         name if benefits::NAMES.contains(&name) => benefits::foreign_keys(name),
@@ -348,6 +351,7 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
         "seam_attendance_inbox" | "pay_retro_recalc_queue" => {
             ",\n    CHECK (substr(id, 1, 4) = 'ext_')"
         }
+        name if reporting::NAMES.contains(&name) => reporting::table_checks(name),
         name if settlement::NAMES.contains(&name) => settlement::table_checks(name),
         _ => "",
     }
@@ -376,6 +380,7 @@ pub fn is_payroll_table(name: &str) -> bool {
         || benefits::NAMES.contains(&name)
         || statutory::NAMES.contains(&name)
         || settlement::NAMES.contains(&name)
+        || reporting::NAMES.contains(&name)
     {
         return true;
     }

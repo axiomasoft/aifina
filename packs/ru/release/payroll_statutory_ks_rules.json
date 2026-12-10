@@ -1,0 +1,285 @@
+{
+  "1151100": [
+    {
+      "ksId": "KS-NDFL6-7_5",
+      "normRef": "Письмо ФНС России от 20.12.2023 № БС-4-11/15922@ (КС 7.5: Раздел 2 стр. 140 = Прил. 1)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "le",
+        "left": {
+          "op": "abs",
+          "arg": {
+            "op": "sub",
+            "left": { "op": "sum_rows", "collection": "ndfl6_sec2_pages", "field": "line_140_minor" },
+            "right": { "op": "sum_rows", "collection": "ndfl6_app1_rows", "field": "tax_calc_minor" }
+          }
+        },
+        "right": { "op": "const_minor", "value": "0" }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "ndfl6_sec2_140_total == ndfl6_app1_calc_total",
+      "messageRu": "Сумма исчисленного НДФЛ по стр. 140 Раздела 2 не совпадает с итогом Приложения 1 (КС 7.5)."
+    },
+    {
+      "ksId": "KS-NDFL6-1_10_1_12",
+      "normRef": "Письмо ФНС России от 20.12.2023 № БС-4-11/15922@ (КС 1.10–1.12: база 131 = 120 - 130)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "for_each_row",
+        "collection": "ndfl6_sec2_pages",
+        "where": { "op": "const_bool", "value": true },
+        "assert": {
+          "op": "and",
+          "args": [
+            {
+              "op": "le",
+              "left": { "op": "row_field", "field": "line_130_minor" },
+              "right": { "op": "row_field", "field": "line_120_minor" }
+            },
+            {
+              "op": "eq",
+              "left": {
+                "op": "sub",
+                "left": { "op": "row_field", "field": "line_120_minor" },
+                "right": { "op": "row_field", "field": "line_130_minor" }
+              },
+              "right": { "op": "row_field", "field": "line_131_minor" }
+            },
+            {
+              "op": "le",
+              "left": { "op": "row_field", "field": "line_140_minor" },
+              "right": { "op": "row_field", "field": "line_131_minor" }
+            }
+          ]
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "ndfl6_sec2_120_total - ndfl6_sec2_130_total == ndfl6_sec2_131_total",
+      "messageRu": "Нарушено соотношение стр. 120, 130, 131 и 140 Раздела 2 формы 6-НДФЛ (КС 1.10–1.12)."
+    },
+    {
+      "ksId": "KS-NDFL6-1_40",
+      "normRef": "Письмо ФНС России от 20.12.2023 № БС-4-11/15922@ (КС 1.40–1.45: окна 021..026 = 161..166)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "for_each_row",
+        "collection": "ndfl6_sec1_sec2_windows",
+        "where": { "op": "const_bool", "value": true },
+        "assert": {
+          "op": "and",
+          "args": [
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_021_minor" },
+              "right": { "op": "row_field", "field": "line_161_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_022_minor" },
+              "right": { "op": "row_field", "field": "line_162_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_023_minor" },
+              "right": { "op": "row_field", "field": "line_163_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_024_minor" },
+              "right": { "op": "row_field", "field": "line_164_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_025_minor" },
+              "right": { "op": "row_field", "field": "line_165_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_026_minor" },
+              "right": { "op": "row_field", "field": "line_166_minor" }
+            },
+            {
+              "op": "eq",
+              "left": { "op": "row_field", "field": "line_020_minor" },
+              "right": {
+                "op": "add",
+                "left": {
+                  "op": "add",
+                  "left": {
+                    "op": "add",
+                    "left": { "op": "row_field", "field": "line_021_minor" },
+                    "right": { "op": "row_field", "field": "line_022_minor" }
+                  },
+                  "right": {
+                    "op": "add",
+                    "left": { "op": "row_field", "field": "line_023_minor" },
+                    "right": { "op": "row_field", "field": "line_024_minor" }
+                  }
+                },
+                "right": {
+                  "op": "add",
+                  "left": { "op": "row_field", "field": "line_025_minor" },
+                  "right": { "op": "row_field", "field": "line_026_minor" }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "ndfl6_020_total == ndfl6_161_to_166_total",
+      "messageRu": "Расхождение удержанного НДФЛ по срокам перечисления между Разделом 1 (021–026) и Разделом 2 (161–166)."
+    },
+    {
+      "ksId": "KS-NDFL6-APP1-GROUP",
+      "normRef": "Приказ ФНС России № ЕД-7-11/649@ (Прил. 1: группировка по СНИЛС и КБК)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "for_each_group",
+        "collection": "ndfl6_app1_rows",
+        "groupBy": ["person_snils", "kbk_20"],
+        "assert": {
+          "op": "and",
+          "args": [
+            {
+              "op": "eq",
+              "left": {
+                "op": "sub",
+                "left": { "op": "group_sum", "field": "income_minor" },
+                "right": { "op": "group_sum", "field": "deduction_minor" }
+              },
+              "right": { "op": "group_sum", "field": "tax_base_minor" }
+            },
+            {
+              "op": "ge",
+              "left": { "op": "group_sum", "field": "tax_withheld_minor" },
+              "right": { "op": "const_minor", "value": "0" }
+            }
+          ]
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "ndfl6_app1_income_total - ndfl6_app1_deduction_total == ndfl6_app1_base_total",
+      "messageRu": "Нарушен баланс дохода, вычетов и налоговой базы в разрезе (СНИЛС, КБК) Приложения 1."
+    }
+  ],
+  "1151111": [
+    {
+      "ksId": "KS-RSV-SV-0_2_0_4",
+      "normRef": "Письмо ФНС России от 24.02.2026 № БС-36-11/1367@ (КС СВ 0.2–0.4: Подразд. 1 = Раздел 3 до 0 коп.)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "and",
+        "args": [
+          {
+            "op": "eq",
+            "left": {
+              "op": "abs",
+              "arg": {
+                "op": "sub",
+                "left": { "op": "cell", "section": "R1_SUB1", "line": "061_total" },
+                "right": { "op": "sum_rows", "collection": "rsv_section3_rows", "field": "contrib_total_minor" }
+              }
+            },
+            "right": { "op": "const_minor", "value": "0" }
+          },
+          {
+            "op": "eq",
+            "left": {
+              "op": "abs",
+              "arg": {
+                "op": "sub",
+                "left": { "op": "cell", "section": "R1_SUB1", "line": "030_total" },
+                "right": { "op": "sum_rows", "collection": "rsv_section3_rows", "field": "line_140_minor" }
+              }
+            },
+            "right": { "op": "const_minor", "value": "0" }
+          }
+        ]
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "rsv_sub1_061_total == rsv_s3_contrib_total && rsv_sub1_030_total == rsv_s3_140_total",
+      "messageRu": "Расхождение итогов Подраздела 1 и Раздела 3 РСВ (допуск 0 копеек по КС СВ 0.2–0.4)."
+    },
+    {
+      "ksId": "KS-RSV-SV-1_152",
+      "normRef": "Письмо ФНС России от 24.02.2026 № БС-36-11/1367@ (КС СВ 1.152: при ПВ > 0 база НР >= 1.5 МРОТ 40 639,50 руб.)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "for_each_group",
+        "collection": "rsv_section3_rows",
+        "groupBy": ["person_snils", "month_no"],
+        "assert": {
+          "op": "or",
+          "args": [
+            {
+              "op": "le",
+              "left": { "op": "group_sum", "field": "pv_140_minor" },
+              "right": { "op": "const_minor", "value": "0" }
+            },
+            {
+              "op": "ge",
+              "left": { "op": "group_sum", "field": "nr_140_minor" },
+              "right": { "op": "const_minor", "value": "4063950" }
+            }
+          ]
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "rsv_s3_pv_violations == 0",
+      "messageRu": "По застрахованному лицу применена категория ПВ при базе НР ниже 1.5 МРОТ (40 639,50 руб., КС СВ 1.152)."
+    }
+  ],
+  "1151162": [
+    {
+      "ksId": "KS-PSV-070-EQ-RSV-140",
+      "normRef": "Междокументное КС ФНС (ПСВ стр. 070 = РСВ Раздел 3 стр. 140 за соответствующий месяц)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "eq",
+        "left": { "op": "cell", "section": "PSV", "line": "070_total" },
+        "right": {
+          "op": "peer_cell",
+          "knd": "1151111",
+          "periodKeyExpr": { "op": "cell", "section": "META", "line": "period_month" },
+          "section": "R3_TOTAL",
+          "line": "140_month"
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "psv_070_total == rsv_s3_140_month",
+      "messageRu": "Сумма выплат по стр. 070 ПСВ не равна стр. 140 Раздела 3 РСВ за соответствующий месяц."
+    }
+  ],
+  "EFS_1": [
+    {
+      "ksId": "KS-EFS1-NO-ABOLISHED-CODES",
+      "normRef": "Приказ СФР № 2281 (формат ЕФС-1 2026: отмена кодов ДИСТ и НДОМ в Подразделе 1.1)",
+      "severity": "critical_refusal",
+      "when": { "op": "const_bool", "value": true },
+      "assert": {
+        "op": "for_each_row",
+        "collection": "efs1_sub1_1_rows",
+        "where": { "op": "const_bool", "value": true },
+        "assert": {
+          "op": "not",
+          "arg": {
+            "op": "in_set",
+            "expr": { "op": "row_field", "field": "work_regime_code" },
+            "values": ["ДИСТ", "НДОМ"]
+          }
+        }
+      },
+      "toleranceMinor": "0",
+      "cel_expr": "efs1_abolished_code_count == 0",
+      "messageRu": "Отменённые в 2026 году коды режима работы ДИСТ и НДОМ запрещены в Подразделе 1.1 ЕФС-1."
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="Файл">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Документ">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="РасчетСВ">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="Раздел1">
+                      <xs:complexType>
+                        <xs:attribute name="СумСВВсего" type="xs:decimal" use="required"/>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Подраздел1" maxOccurs="unbounded">
+                      <xs:complexType>
+                        <xs:attribute name="КодТарифа" type="xs:string" use="required"/>
+                        <xs:attribute name="КолЗЛ" type="xs:nonNegativeInteger" use="required"/>
+                        <xs:attribute name="Стр030" type="xs:decimal" use="required"/>
+                        <xs:attribute name="Стр050" type="xs:decimal" use="required"/>
+                        <xs:attribute name="Стр051" type="xs:decimal" use="required"/>
+                        <xs:attribute name="Стр060" type="xs:decimal" use="required"/>
+                        <xs:attribute name="Стр061" type="xs:decimal" use="required"/>
+                        <xs:attribute name="Стр062" type="xs:decimal" use="required"/>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Прил3_1" minOccurs="0">
+                      <xs:complexType>
+                        <xs:attribute name="ОКВЭД" type="xs:string" use="required"/>
+                        <xs:attribute name="ДоходВсего" type="xs:decimal" use="required"/>
+                        <xs:attribute name="ДоходПроф" type="xs:decimal" use="required"/>
+                        <xs:attribute name="ДоляПрофПроц" type="xs:decimal" use="required"/>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Раздел3">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="КарточкаЗЛ" minOccurs="0" maxOccurs="unbounded">
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="Месяц" maxOccurs="unbounded">
+                                  <xs:complexType>
+                                    <xs:attribute name="НомМес" type="xs:string" use="required"/>
+                                    <xs:attribute name="КодКат" type="xs:string" use="required"/>
+                                    <xs:attribute name="Стр140" type="xs:decimal" use="required"/>
+                                    <xs:attribute name="Стр150" type="xs:decimal" use="required"/>
+                                    <xs:attribute name="СверхЕПБ" type="xs:decimal" use="required"/>
+                                    <xs:attribute name="Стр170" type="xs:decimal" use="required"/>
+                                    <xs:attribute name="ВзнСверх" type="xs:decimal" use="required"/>
+                                  </xs:complexType>
+                                </xs:element>
+                              </xs:sequence>
+                              <xs:attribute name="СНИЛС" type="xs:string" use="required"/>
+                              <xs:attribute name="ИННФЛ" type="xs:string" use="optional"/>
+                              <xs:attribute name="ФИО" type="xs:string" use="required"/>
+                              <xs:attribute name="ПризнЕИО" type="xs:string" use="required"/>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+            <xs:attribute name="КНД" type="xs:string" fixed="1151111" use="required"/>
+            <xs:attribute name="Период" type="xs:string" use="required"/>
+            <xs:attribute name="ИНН" type="xs:string" use="required"/>
+            <xs:attribute name="КПП" type="xs:string" use="required"/>
+            <xs:attribute name="ОКТМО" type="xs:string" use="required"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="ВерсФорм" type="xs:string" fixed="5.08" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
