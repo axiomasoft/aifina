@@ -75,6 +75,36 @@ pub struct ReportLine {
     pub payment_status: Option<String>,
     /// Bank acknowledgement date.
     pub bank_order_date: Option<BusinessDate>,
+    /// Actual buyer price after marketplace discount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buyer_paid: Option<Money>,
+    /// Economic date of the operation (realization or buyer payment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub economic_date: Option<BusinessDate>,
+    /// Buyer redemption date for period-dependent loyalty rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redemption_date: Option<BusinessDate>,
+    /// Verified taxpayer identifier for an identified B2B/IE buyer.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "buyerInn")]
+    pub buyer_tax_id: Option<String>,
+    /// Whether the marketplace itself buys out the goods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_buyout: Option<bool>,
+    /// Signed marketplace reward (commission positive, supplement negative).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reward: Option<Money>,
+    /// Marketplace service fee before loyalty-point discount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services_before_discount: Option<Money>,
+    /// Marketplace service fee after loyalty-point discount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services_after_discount: Option<Money>,
+    /// Redeemed loyalty points applied to services or premium act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redeemed_points: Option<Money>,
+    /// Documentary basis reference (UPD, act, or certificate number).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_ref: Option<String>,
 }
 
 impl ReportLine {
@@ -107,7 +137,71 @@ impl ReportLine {
                 "return requires original sale date, VAT, tax regime and origin or reason",
             ));
         }
+        let blank = |s: &Option<String>| s.as_deref().is_some_and(|v| v.trim().is_empty());
+        super::require(
+            !blank(&self.buyer_tax_id) && !blank(&self.document_ref),
+            "blank id/ref",
+        )?;
         Ok(())
+    }
+    /// Verify `net_for_pay` and every present optional monetary fact match `currency`.
+    pub fn check_currency(&self, ccy: aifina_core::CurrencyCode) -> Result<(), ProblemDetails> {
+        let items = [
+            Some(self.net_for_pay),
+            self.buyer_paid,
+            self.reward,
+            self.services_before_discount,
+            self.services_after_discount,
+            self.redeemed_points,
+        ];
+        items.into_iter().flatten().try_for_each(|m| {
+            WireMoney::from(m)
+                .minor_in(ccy)
+                .map(|_| ())
+                .map_err(invalid)
+        })
+    }
+    /// Fill missing legacy tax facts from a re-parsed source line sharing the same fingerprint.
+    pub fn recover_missing_facts(&mut self, src: &Self) -> Result<(), ProblemDetails> {
+        let fp = &self.fingerprint;
+        if fp != &src.fingerprint {
+            return Err(invalid(format!("mismatched fingerprint `{fp}`")).with_status(422));
+        }
+        if (self.operation.as_str(), self.qty_micro, self.net_for_pay)
+            != (src.operation.as_str(), src.qty_micro, src.net_for_pay)
+        {
+            return Err(invalid(format!("recovered source contradicts `{fp}`")).with_status(409));
+        }
+        macro_rules! merge { ($($f:ident),+) => {$(match (&self.$f, &src.$f) {
+            (None, Some(v)) => self.$f = Some(v.clone()),
+            (Some(a), Some(b)) if a != b => return Err(invalid(format!("conflict on `{fp}`")).with_status(409)),
+            _ => {}
+        })+}; }
+        merge!(
+            buyer_paid,
+            economic_date,
+            redemption_date,
+            buyer_tax_id,
+            marketplace_buyout
+        );
+        merge!(
+            reward,
+            services_before_discount,
+            services_after_discount,
+            redeemed_points
+        );
+        merge!(document_ref, vat_rate_code);
+        Ok(())
+    }
+    /// Require an optional tax fact at posting time, naming the missing fact and line.
+    pub fn require_fact<'a, T>(
+        &self,
+        fact: &str,
+        v: &'a Option<T>,
+    ) -> Result<&'a T, ProblemDetails> {
+        let err =
+            || invalid(format!("missing `{fact}` for `{}`", self.fingerprint)).with_status(422);
+        v.as_ref().ok_or_else(err)
     }
 }
 
@@ -191,9 +285,7 @@ impl Report {
         controls.bank_payout.minor_in(currency).map_err(invalid)?;
         for line in lines {
             line.validate()?;
-            WireMoney::from(line.net_for_pay)
-                .minor_in(currency)
-                .map_err(invalid)?;
+            line.check_currency(currency)?;
         }
         super::require(!lines.is_empty() || next.is_none(), "empty unfinished page")?;
         let count = lines.len().div_ceil(500).max(1);

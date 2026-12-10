@@ -42,6 +42,8 @@ pub mod psn {
     pub mod patent_and_cross_limit;
 }
 pub mod rnpt_tax_router;
+/// Pure RU marketplace seller tax procedure (`ru.marketplace.seller_tax`).
+pub mod seller_tax;
 mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
@@ -56,6 +58,7 @@ use crate::math::PackErr;
 pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOut>, PackErr> {
     match code {
         "ru.traceability.route" => rnpt_tax_router::run(snapshot),
+        "ru.marketplace.seller_tax" => seller_tax::run(snapshot),
         "RU_USN_THRESHOLD_EVAL"
         | "RU_USN_TAX_AND_IP_CALC"
         | "RU_USN_KUDIR_LATTICE"
