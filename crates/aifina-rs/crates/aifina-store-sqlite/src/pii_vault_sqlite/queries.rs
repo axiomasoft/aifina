@@ -82,21 +82,6 @@ pub(super) fn parse_vault_status(s: &str) -> VaultStatus {
     }
 }
 
-pub(super) fn parse_retention_basis(s: &str) -> RetentionBasis {
-    match s {
-        "PDN_CONSENT_3Y" => RetentionBasis::PdnConsent3y,
-        "FZ402_NK_5Y" => RetentionBasis::Fz402Nk5y,
-        "PRI236_INS_6Y" => RetentionBasis::Pri236Ins6y,
-        "NK_LOSS_15Y" => RetentionBasis::NkLoss15y,
-        "NK283_LOSS_CARRYFORWARD" => RetentionBasis::Nk283LossCarryforward,
-        "FIXED_ASSET_5Y_POST_EXIT" => RetentionBasis::FixedAsset5yPostExit,
-        "TAX_AUDIT_ART89_93_HOLD" => RetentionBasis::TaxAuditArt8993Hold,
-        "FZ125_HR_50Y" => RetentionBasis::Fz125Hr50y,
-        "FZ125_HR_75Y" => RetentionBasis::Fz125Hr75y,
-        _ => RetentionBasis::Candidate30d,
-    }
-}
-
 pub(super) fn parse_hold_basis(s: &str) -> HoldBasis {
     match s {
         "NK283_LOSS_CARRYFORWARD" => HoldBasis::Nk283LossCarryforward,
@@ -143,7 +128,14 @@ pub(super) fn query_subject_state(
                     party_id: r.get(2)?,
                     subject_category: parse_subject_category(&r.get::<_, String>(3)?),
                     vault_status: parse_vault_status(&r.get::<_, String>(4)?),
-                    max_retention_basis: parse_retention_basis(&r.get::<_, String>(5)?),
+                    max_retention_basis: RetentionBasis::from_sql(&r.get::<_, String>(5)?)
+                        .map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                5,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?,
                     effective_retain_until: r.get(6)?,
                     active_fz402_hold: r.get::<_, i64>(7)? != 0,
                     litigation_hold: r.get::<_, i64>(8)? != 0,

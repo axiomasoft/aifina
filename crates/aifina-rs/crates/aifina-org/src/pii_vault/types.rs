@@ -112,6 +112,27 @@ impl RetentionBasis {
             Self::Fz125Hr75y => "FZ125_HR_75Y",
         }
     }
+
+    /// Decodes a persisted retention basis using the same labels as the database writer.
+    pub fn from_sql(label: &str) -> Result<Self, PiiVaultError> {
+        [
+            Self::Candidate30d,
+            Self::PdnConsent3y,
+            Self::Fz402Nk5y,
+            Self::Pri236Ins6y,
+            Self::NkLoss15y,
+            Self::Nk283LossCarryforward,
+            Self::FixedAsset5yPostExit,
+            Self::TaxAuditArt8993Hold,
+            Self::Fz125Hr50y,
+            Self::Fz125Hr75y,
+        ]
+        .into_iter()
+        .find(|basis| basis.as_sql() == label)
+        .ok_or_else(|| {
+            PiiVaultError::Storage("unknown pii_vault_subject.max_retention_basis".into())
+        })
+    }
 }
 
 /// Event-driven hold basis (`pii_vault_retention_hold.hold_basis`).
@@ -358,5 +379,35 @@ impl PiiVaultError {
             ),
             Self::Problem(prob) => (**prob).clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PiiVaultError, RetentionBasis};
+
+    #[test]
+    fn retention_basis_recognizes_only_persisted_labels() -> Result<(), PiiVaultError> {
+        use RetentionBasis::*;
+        for (label, expected) in [
+            ("CANDIDATE_30D", Candidate30d),
+            ("PDN_CONSENT_3Y", PdnConsent3y),
+            ("FZ402_NK_5Y", Fz402Nk5y),
+            ("PRI236_INS_6Y", Pri236Ins6y),
+            ("NK_LOSS_15Y", NkLoss15y),
+            ("NK283_LOSS_CARRYFORWARD", Nk283LossCarryforward),
+            ("FIXED_ASSET_5Y_POST_EXIT", FixedAsset5yPostExit),
+            ("TAX_AUDIT_ART89_93_HOLD", TaxAuditArt8993Hold),
+            ("FZ125_HR_50Y", Fz125Hr50y),
+            ("FZ125_HR_75Y", Fz125Hr75y),
+        ] {
+            assert_eq!(RetentionBasis::from_sql(label)?, expected);
+            assert_eq!(expected.as_sql(), label);
+        }
+        assert!(matches!(
+            RetentionBasis::from_sql("UNRECOGNIZED"),
+            Err(PiiVaultError::Storage(_))
+        ));
+        Ok(())
     }
 }
