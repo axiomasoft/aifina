@@ -6158,6 +6158,107 @@ CREATE TABLE IF NOT EXISTS resto_catering_149_status (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_resto_catering_year ON resto_catering_149_status (org_id, tax_year);
 
+-- Table: mkt_seller_account
+CREATE TABLE IF NOT EXISTS mkt_seller_account (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    profile TEXT NOT NULL COLLATE BINARY,
+    external_cabinet_id TEXT NOT NULL COLLATE BINARY,
+    credential_ref TEXT NOT NULL COLLATE BINARY,
+    source_verifying_key TEXT NOT NULL COLLATE BINARY,
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    payer_identifier TEXT NOT NULL COLLATE BINARY CHECK (length(trim(payer_identifier)) > 0),
+    fbo_warehouse_id TEXT COLLATE BINARY CHECK ((fbo_warehouse_id IS NULL OR (length(fbo_warehouse_id) BETWEEN 30 AND 31))),
+    fbs_warehouse_id TEXT COLLATE BINARY CHECK ((fbs_warehouse_id IS NULL OR (length(fbs_warehouse_id) BETWEEN 30 AND 31))),
+    calendar_jcs TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(calendar_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id),
+    FOREIGN KEY (org_id, fbo_warehouse_id) REFERENCES cst_record (org_id, id),
+    FOREIGN KEY (org_id, fbs_warehouse_id) REFERENCES cst_record (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_cabinet_external_uq ON mkt_seller_account (org_id, profile, external_cabinet_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_cabinet_contract_uq ON mkt_seller_account (org_id, contract_id);
+
+-- Table: mkt_seller_report
+CREATE TABLE IF NOT EXISTS mkt_seller_report (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_cabinet_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_cabinet_id) BETWEEN 30 AND 31),
+    external_report_id TEXT NOT NULL COLLATE BINARY,
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    period_start TEXT NOT NULL COLLATE BINARY CHECK (length(period_start) = 10 AND date(period_start, '+0 days') IS period_start),
+    period_end TEXT NOT NULL COLLATE BINARY CHECK (length(period_end) = 10 AND date(period_end, '+0 days') IS period_end AND period_end >= period_start),
+    payout_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(payout_due_on) = 10 AND date(payout_due_on, '+0 days') IS payout_due_on),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    control_for_pay_minor INTEGER NOT NULL,
+    bank_payout_minor INTEGER NOT NULL,
+    calculated_lines_net_minor INTEGER NOT NULL,
+    reconciliation_delta_minor INTEGER NOT NULL,
+    posting_status TEXT NOT NULL COLLATE BINARY CHECK (posting_status IN ('INGESTED','POSTED','BLOCKED_DELTA_MISMATCH')),
+    diagnostic_jcs TEXT CHECK ((diagnostic_jcs IS NULL OR (json_valid(diagnostic_jcs) = 1))),
+    custody_ref TEXT NOT NULL COLLATE BINARY,
+    page_cursor TEXT NOT NULL COLLATE BINARY,
+    batch_index INTEGER NOT NULL,
+    next_cursor TEXT COLLATE BINARY,
+    page_acknowledged INTEGER NOT NULL CHECK (page_acknowledged IN (0, 1)),
+    complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id) REFERENCES mkt_seller_account (org_id, id),
+    FOREIGN KEY (org_id, document_id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    CHECK (reconciliation_delta_minor = control_for_pay_minor - calculated_lines_net_minor),
+    CHECK (posting_status <> 'POSTED' OR reconciliation_delta_minor = 0),
+    CHECK ((posting_status = 'POSTED') = (journal_entry_id IS NOT NULL)),
+    CHECK (posting_status <> 'POSTED' OR complete)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_external_uq ON mkt_seller_report (org_id, seller_cabinet_id, external_report_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_document_uq ON mkt_seller_report (org_id, document_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_report_cabinet_uq ON mkt_seller_report (org_id, seller_cabinet_id, id);
+
+-- Table: mkt_seller_report_line
+CREATE TABLE IF NOT EXISTS mkt_seller_report_line (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_cabinet_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_cabinet_id) BETWEEN 30 AND 31),
+    report_id TEXT NOT NULL COLLATE BINARY CHECK (length(report_id) BETWEEN 30 AND 31),
+    line_fingerprint_blake3 TEXT NOT NULL COLLATE BINARY CHECK (length(line_fingerprint_blake3) = 64),
+    op_kind TEXT NOT NULL COLLATE BINARY,
+    qty_micro INTEGER NOT NULL,
+    net_for_pay_minor INTEGER NOT NULL,
+    origin_line_id TEXT COLLATE BINARY CHECK ((origin_line_id IS NULL OR (length(origin_line_id) BETWEEN 30 AND 31))),
+    origin_missing_reason TEXT COLLATE BINARY,
+    economic_facts_jcs TEXT NOT NULL CHECK (json_valid(economic_facts_jcs) = 1),
+    payment_status TEXT COLLATE BINARY,
+    bank_order_date TEXT COLLATE BINARY CHECK ((bank_order_date IS NULL OR (length(bank_order_date) = 10 AND date(bank_order_date, '+0 days') IS bank_order_date))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+    CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, id);
+
+-- Table: mkt_payout_reconciliation
+CREATE TABLE IF NOT EXISTS mkt_payout_reconciliation (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_cabinet_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_cabinet_id) BETWEEN 30 AND 31),
+    report_id TEXT NOT NULL COLLATE BINARY CHECK (length(report_id) BETWEEN 30 AND 31),
+    bank_statement_row_id TEXT NOT NULL COLLATE BINARY CHECK (length(bank_statement_row_id) BETWEEN 30 AND 31),
+    journal_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(journal_entry_id) BETWEEN 30 AND 31),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, bank_statement_row_id) REFERENCES bnk_statement_tx (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_row_uq ON mkt_payout_reconciliation (org_id, bank_statement_row_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_journal_uq ON mkt_payout_reconciliation (org_id, journal_entry_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_mkt_payout_reconciliation_upd BEFORE UPDATE ON mkt_payout_reconciliation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_mkt_payout_reconciliation_del BEFORE DELETE ON mkt_payout_reconciliation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

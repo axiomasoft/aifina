@@ -61,6 +61,7 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         .chain(aifina_schema_gen::agent_tables::tables())
         .chain(aifina_schema_gen::legal_tables::tables())
         .chain(aifina_schema_gen::catering_tables::tables())
+        .chain(aifina_schema_gen::seller_report_tables::tables())
 }
 
 /// Applies all 3 P2.3 Data-Plane DDL migrations and P2.6 Data-Plane licensing migrations idempotently.
