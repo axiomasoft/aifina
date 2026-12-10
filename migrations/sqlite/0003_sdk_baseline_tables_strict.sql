@@ -2485,6 +2485,7 @@ CREATE TABLE IF NOT EXISTS hr_person (
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_vault_uq ON hr_person (org_id, hr_pii_vault_id);
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_snils_uq ON hr_person (org_id, snils_blind_idx);
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_inn_dedup_uq ON hr_person (org_id, inn_blind_idx) WHERE (inn_blind_idx IS NOT NULL);
+CREATE INDEX IF NOT EXISTS hr_person_created_idx ON hr_person (org_id, created_at, id);
 
 -- Table: hr_staffing_slot
 CREATE TABLE IF NOT EXISTS hr_staffing_slot (
@@ -2523,6 +2524,8 @@ CREATE TABLE IF NOT EXISTS hr_employment (
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS hr_employment_org_id_person_uq ON hr_employment (org_id, id, person_id);
+CREATE INDEX IF NOT EXISTS hr_employment_hired_idx ON hr_employment (org_id, hired_on, id);
+CREATE INDEX IF NOT EXISTS hr_employment_person_hired_idx ON hr_employment (org_id, person_id, hired_on, id);
 
 -- Table: hr_position_occupancy
 CREATE TABLE IF NOT EXISTS hr_position_occupancy (
@@ -2567,6 +2570,8 @@ CREATE TABLE IF NOT EXISTS hr_efs1_outbox (
     FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_signed_event_uq ON hr_efs1_outbox (org_id, signed_event_id, employment_id, event_code);
+CREATE INDEX IF NOT EXISTS hr_efs1_created_idx ON hr_efs1_outbox (org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS hr_efs1_employment_created_idx ON hr_efs1_outbox (org_id, employment_id, created_at, id);
 
 -- Table: pay_calc_register
 CREATE TABLE IF NOT EXISTS pay_calc_register (
@@ -2605,6 +2610,8 @@ CREATE TABLE IF NOT EXISTS pay_calc_register (
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
 CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+CREATE INDEX IF NOT EXISTS pay_calc_created_idx ON pay_calc_register (org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS pay_calc_month_created_idx ON pay_calc_register (org_id, in_period_month, created_at, id);
 
 -- Table: hr_efs1_delivery_claim
 CREATE TABLE IF NOT EXISTS hr_efs1_delivery_claim (
