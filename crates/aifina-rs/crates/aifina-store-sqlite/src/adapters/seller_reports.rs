@@ -1,4 +1,8 @@
 //! Seller report commands shared by the standalone and routed tenant transactions.
+mod eaeu;
+mod eaeu_submit;
+#[cfg(test)]
+mod eaeu_tests;
 mod payout;
 mod reward_period;
 mod rows;
@@ -128,7 +132,7 @@ pub fn ability(key: &str) -> Option<&'static str> {
     match key {
         STAGE => Some("sellers.report.ingest_stage"),
         POST | PAYOUT => Some("sellers.report.post"),
-        _ => None,
+        _ => eaeu::ability(key),
     }
 }
 
@@ -183,6 +187,9 @@ pub async fn command(
     now: i64,
 ) -> Result<String> {
     verify_org(db, ctx).await?;
+    if eaeu::ability(key).is_some() {
+        return eaeu::dispatch(db, ctx, key, payload, now).await;
+    }
     let sel: Selection = serde_json::from_value(payload.clone()).map_err(invalid)?;
     let lock = jcs_sha256_hex(&(&sel.cabinet_id, &sel.external_report_id)).map_err(invalid)?;
     db.lock(ctx.org_id.as_str(), &lock).await?;
@@ -191,7 +198,13 @@ pub async fn command(
     }
     let h = one(db, HEADER, sel.args(ctx)).await?;
     match key {
-        POST => rows::post(db, ctx, &sel, &h, payload, receipt, now).await?,
+        POST => {
+            rows::post(db, ctx, &sel, &h, payload, receipt, now).await?;
+            let after = one(db, HEADER, sel.args(ctx)).await?;
+            if after["complete"] == "yes" && after["posting_status"] != "BLOCKED_DELTA_MISMATCH" {
+                eaeu::route_report_lines(db, ctx, &after, payload, now).await?;
+            }
+        }
         PAYOUT => payout::link(db, ctx, &sel, &h, payload).await?,
         STAGE => (),
         _ => return Err(invalid("unknown seller command")),
@@ -376,6 +389,10 @@ pub(super) async fn query(
     data["payout"] = payout::balance(db, ctx, &h, now).await?;
     data["rewardPeriods"] =
         reward_period::list(db, ctx.org_id.as_str(), sel.cabinet_id.as_str()).await?;
+    let (eaeu_queue, vat_zero_tracker) =
+        eaeu::report_projection(db, ctx.org_id.as_str(), &h["id"]).await?;
+    data["eaeuQueue"] = eaeu_queue;
+    data["vatZeroTracker"] = vat_zero_tracker;
     Ok(aifina_ports::QueryPage {
         data,
         next_cursor: None,

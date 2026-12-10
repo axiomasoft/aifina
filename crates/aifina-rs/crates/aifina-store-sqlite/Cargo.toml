@@ -41,8 +41,10 @@ aifina-authz = { workspace = true }
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
+aifina-partners = { workspace = true }
 aifina-ports = { workspace = true }
 aifina-schema-gen = { workspace = true }
+aifina-xml-xsd = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
 serde = { workspace = true }

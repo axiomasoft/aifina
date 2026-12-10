@@ -4,7 +4,7 @@ use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
 #[test]
 fn dual_db_guards() -> Result<(), SchemaGenError> {
     let specs = tables();
-    assert_eq!(specs.len(), 5);
+    assert_eq!(specs.len(), 7);
     let baseline = baseline_table_specs();
     for spec in specs {
         assert!(baseline.contains(&spec));
@@ -37,11 +37,19 @@ fn dual_db_guards() -> Result<(), SchemaGenError> {
                 "REFERENCES bnk_statement_tx (org_id, id)",
                 "REFERENCES fin_entry_seal (org_id, entry_id)",
             ],
-            _ => &[
+            reward_period::TABLE => &[
                 "(org_id, seller_cabinet_id, upd_period_key, vat_rate_code)",
                 "REFERENCES core_organization (id)",
                 "REFERENCES mkt_seller_account (org_id, id)",
                 "CHECK (net_reward_minor = commissions_minor - supplements_minor)",
+            ],
+            eaeu::QUEUE_TABLE => &[
+                "(org_id, report_line_id)",
+                "REFERENCES mkt_seller_report_line (org_id, id)",
+            ],
+            _ => &[
+                "(org_id, queue_id)",
+                "REFERENCES mkt_eaeu_customs_stat_queue (org_id, id)",
             ],
         };
         for ddl in [pg, sqlite] {

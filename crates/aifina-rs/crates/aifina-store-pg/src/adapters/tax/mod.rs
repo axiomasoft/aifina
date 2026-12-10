@@ -458,4 +458,37 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn eaeu_pg_dispatch_and_rls() -> Result<(), Box<dyn std::error::Error>> {
+        use aifina_schema_gen::seller_report_tables::eaeu::{QUEUE_TABLE, STATEMENT_TABLE};
+        for (key, expected) in [
+            ("sellers.eaeu.confirm_0vat", "sellers.report.post"),
+            ("sellers.eaeu.sweep_180d", "sellers.report.post"),
+            ("sellers.eaeu.return_cancel", "sellers.report.post"),
+            (
+                "sellers.eaeu.submit_statform",
+                "tax.declaration.sign_submit",
+            ),
+            (
+                "sellers.eaeu.submit_knd1151088",
+                "tax.declaration.sign_submit",
+            ),
+        ] {
+            assert_eq!(super::command_ability(key), Some(expected));
+            assert_eq!(super::seller_reports::ability(key), Some(expected));
+        }
+        let found: Vec<_> = crate::control_plane::migrations::data_plane_registers()
+            .filter(|t| matches!(t.name, QUEUE_TABLE | STATEMENT_TABLE))
+            .collect();
+        assert_eq!(found.len(), 2);
+        for table in found {
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+            assert!(ddl.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
+                table.name
+            )));
+        }
+        Ok(())
+    }
 }
