@@ -1,4 +1,5 @@
 //! Payment orders in the caller's tenant transaction. Upload inputs come from the saved form.
+use crate::treasury_shield::order as admit;
 use crate::{
     bic_key_515::{valid_customer_account, valid_inn},
     order_58n_builder::BudgetPaymentOrder,
@@ -44,7 +45,17 @@ impl Form {
                     Deserialize::deserialize(value).map_err(storage::invalid)?;
                 static RULES: std::sync::LazyLock<Result<PaymentRules, ProblemDetails>> =
                     std::sync::LazyLock::new(PaymentRules::bundled);
-                RULES.as_ref().map_err(Clone::clone)?.validate_enp(&draft)?;
+                let rules = RULES.as_ref().map_err(Clone::clone)?;
+                let mut ordinary = draft.clone();
+                if crate::treasury_shield::protected_budget(value) {
+                    ordinary.fields.uin.clone_from(&rules.enp.fields.uin);
+                    ordinary
+                        .fields
+                        .purpose
+                        .clone_from(&rules.enp.fields.purpose);
+                    ordinary.order.purpose.clone_from(&rules.enp.fields.purpose);
+                }
+                rules.validate_enp(&ordinary)?;
                 let jcs = storage::encode(&draft)?;
                 (draft.order.clone(), Some(draft), jcs)
             }
@@ -60,6 +71,11 @@ impl Form {
                 }
                 let mut form = serde_json::to_value(&order).map_err(storage::invalid)?;
                 form["kind"] = json!(kind);
+                for key in ["22", "24", "payerBic"] {
+                    if let Some(v) = value.get(key) {
+                        form[key] = v.clone();
+                    }
+                }
                 (order, None, storage::encode_value(&form)?)
             }
             _ => return Err(invalid("unsupported payment kind")),
@@ -90,11 +106,21 @@ pub(crate) fn validated_form(value: &Value) -> Result<ValidatedPaymentOrder58n, 
 }
 
 pub(crate) async fn create(
-    db: &mut impl TaxStorePort,
+    db: &mut impl crate::statement::StatementStore,
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<String, ProblemDetails> {
-    let c: Create = serde_json::from_str(raw).map_err(storage::invalid)?;
+    let mut c: Create = serde_json::from_str(raw).map_err(storage::invalid)?;
+    let account = c.account_id.as_str();
+    admit(
+        db,
+        ctx,
+        account,
+        c.payee_party_id.as_str(),
+        &mut c.form,
+        None,
+    )
+    .await?;
     let form = Form::parse(&c.form)?;
     let o = &form.order;
     let rows = db.rows(
@@ -136,7 +162,7 @@ pub(crate) async fn create(
         b.map_or("", |b| &b.payee_kpp).into(),
         b.map_or("", |b| &b.fields.kbk).into(),
         b.map_or("", |b| &b.fields.municipality).into(),
-        b.map_or("", |b| &b.fields.uin).into(),
+        c.form["22"].as_str().unwrap_or("").into(),
         form.jcs.into(),
     ];
     let num = db.execute(sql, args).await?;
@@ -165,7 +191,7 @@ async fn row(
     ctx: &TenantCtx,
     id: &PaymentId,
 ) -> Result<storage::Row, ProblemDetails> {
-    let sql = "SELECT o.order_jcs,o.state,o.external_draft_id,o.bank_signoff_url,o.payee_party_id,a.connection_id
+    let sql = "SELECT o.account_id,o.order_jcs,o.state,o.external_draft_id,o.bank_signoff_url,o.payee_party_id,a.connection_id
         FROM bnk_payment_order_58n o JOIN bnk_account a ON a.org_id=o.org_id AND a.id=o.account_id
         WHERE o.org_id=$1 AND o.id=$2";
     storage::optional_row(
@@ -195,7 +221,7 @@ pub(crate) async fn view(
 }
 
 pub(crate) async fn enqueue(
-    db: &mut impl TaxStorePort,
+    db: &mut impl crate::statement::StatementStore,
     ctx: &TenantCtx,
     raw: &str,
     idem: &str,
@@ -208,7 +234,10 @@ pub(crate) async fn enqueue(
         return Err(conflict());
     }
     let row = row(db, ctx, &target.order_id).await?;
-    let form = Form::parse(&serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?)?;
+    let mut saved = serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?;
+    let account = &row["account_id"];
+    admit(db, ctx, account, &row["payee_party_id"], &mut saved, None).await?;
+    let form = Form::parse(&saved)?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;
     if form.order.order_id.as_str() != id {
         return Err(invalid("stored order ID mismatch"));

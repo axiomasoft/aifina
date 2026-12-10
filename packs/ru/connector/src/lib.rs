@@ -15,6 +15,7 @@ mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
 pub mod payroll_attendance;
 pub mod primary_print;
+pub mod procurement;
 pub mod saby_4tuple_adapter;
 pub mod tax_demand_93nk_responder;
 pub mod universal_message_cutoff_policy;

@@ -404,3 +404,4 @@ pub mod acquiring;
 pub mod forecast;
 mod ru_ens_piggy_bank;
 pub mod treasury_requests;
+pub mod treasury_shield;

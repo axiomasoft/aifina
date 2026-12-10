@@ -604,6 +604,7 @@ dependencies = [
  "jiff 0.2.46",
  "proptest",
  "quick-xml 0.41.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -291,3 +291,5 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 - [PASS-2] P9.4a §6.3. Reconcile all payout windows against the active deadline rule and production calendar, and verify closed-period replacements and ZUP consumption of corrected shifts from `packs/ru/connector/src/payroll_attendance.rs:1`.
 
 - [PASS-2] P9.5a · `aifina-bridges/src/airesto/shift.rs`, `packs/ru/connector/src/catering/`, `aifina-schema-gen/src/catering_tables.rs` · Card §6.1–6.4 tracks dual-store restart/concurrent replay, generated fiscal and annual boundary cases, bank settlement vectors, FIFO/AVCO integration and externally signed regional wage and inventory policy.
+
+- [PASS-2] P9.6a §6.1–6.3. Exercise signed procurement ingress, both transactional stores, upgrade and replay races, partial allocations, manual incident resolution and month close across the 44/223/275 account matrix.

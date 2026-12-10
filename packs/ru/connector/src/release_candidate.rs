@@ -48,7 +48,10 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let policy: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/catering_policy.json"))
             .map_err(bad_pack)?;
-    for (name, value) in policy {
+    let procurement: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../release/procurement_policy.json"))
+            .map_err(bad_pack)?;
+    for (name, value) in policy.into_iter().chain(procurement) {
         attrs[name] = value;
     }
     archive.files.insert(

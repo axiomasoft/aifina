@@ -44,6 +44,7 @@ aifina-parser-sandbox.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 aifina-wasm-host.workspace = true
 proptest.workspace = true
 

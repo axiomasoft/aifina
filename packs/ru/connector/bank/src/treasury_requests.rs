@@ -4,6 +4,7 @@ mod lifecycle;
 mod projection;
 use std::collections::BTreeMap;
 
+use crate::treasury_shield::mismatch;
 use crate::{
     payment_orders,
     statement::StatementStore,
@@ -149,7 +150,7 @@ fn preflight(
         || order.document_date != draft.planned_day
         || order.priority_58n != draft.statutory_priority_21
     {
-        return Err(invalid("Payment form does not match the request"));
+        return Err(mismatch(draft, "Payment form does not match the request"));
     }
     let dir = PREFLIGHT_DIR
         .try_with(Clone::clone)
@@ -174,7 +175,7 @@ async fn create(
     let obj = body
         .as_object_mut()
         .ok_or_else(|| invalid("Expected payment request"))?;
-    let form = obj.remove("form");
+    let mut form = obj.remove("form");
     // Command envelopes from the pure core may already carry the verified identity.
     if let Some(op) = obj.remove("operation")
         && op != "create"
@@ -195,6 +196,7 @@ async fn create(
     {
         return Err(invalid("Payment date or currency outside budget line"));
     }
+    crate::treasury_shield::request(db, ctx, d, form.as_mut()).await?;
     let is_held = match &form {
         Some(f) => preflight(ctx, d, f, now)?,
         None => true,
@@ -328,10 +330,10 @@ async fn approve(
     {
         return Err(invalid("Approval binding must match stored payment"));
     }
-    let form = if let Some(saved) = saved_form.as_deref() {
+    let mut form = if let Some(saved) = saved_form.as_deref() {
         let saved = serde_json::from_str(saved).map_err(invalid)?;
         if input.form.as_ref().is_some_and(|f| f != &saved) {
-            return Err(invalid("Payment form is immutable"));
+            return Err(mismatch(&d, "Payment form is immutable"));
         }
         saved
     } else {
@@ -339,6 +341,7 @@ async fn approve(
             .form
             .ok_or_else(|| invalid("Missing payment instruction"))?
     };
+    crate::treasury_shield::request(db, ctx, &d, Some(&mut form)).await?;
     projection::check_funding_account(db, ctx, &d).await?;
     let held = preflight(ctx, &d, &form, now)?;
     if held {
@@ -360,7 +363,20 @@ async fn approve(
     let mut audit = Audit::default();
     let result = request.approve(&mut budget, &mut engine, &sod, None, &mut audit)?;
     persist_audit(db, ctx, audit, now).await?;
+    let state = json!(request.state());
+    let status = state.as_str().ok_or_else(|| invalid("Invalid state"))?;
+    let sql =
+        "UPDATE trs_payment_request SET state=$3,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2";
+    db.execute(sql, vec![org.into(), id.into(), status.into()])
+        .await?;
     if result != Reservation::EscalatedCfo {
+        if saved_form.is_none() {
+            db.execute(
+                "INSERT INTO trs_payment_instruction(org_id,id,form_jcs) VALUES($1,$2,$3)",
+                vec![org.into(), id.into(), encode(&form)?.into()],
+            )
+            .await?;
+        }
         let d = request.draft();
         let body =
             encode(&json!({"form":form,"accountId":d.payer_account_id,"payeePartyId":d.payee_id}))?;
@@ -375,19 +391,6 @@ async fn approve(
         )
         .await?;
     }
-    let state = json!(request.state());
-    db.execute(
-        "UPDATE trs_payment_request SET state=$3,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
-        vec![
-            org.into(),
-            id.into(),
-            state
-                .as_str()
-                .ok_or_else(|| invalid("Invalid state"))?
-                .into(),
-        ],
-    )
-    .await?;
     encode(&json!({"aggregateId":id,"status":state,"overBudget":result==Reservation::Signalled}))
 }
 

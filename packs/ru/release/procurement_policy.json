@@ -1,0 +1,23 @@
+{
+  "procurement_year": {
+    "2026": {
+      "issued": "009",
+      "received": "008",
+      "bridge": "000.OB",
+      "security": "55.04",
+      "earmarked": "55.ИГК",
+      "advance_rule": "ru.vat.22_122.advance",
+      "articles": "DIRECT_MATERIALS,DIRECT_PAYROLL,APPROVED_SUBCONTRACT,TAXES_ON_CONTRACT,BANK_FEES,POST_EIS_PROFIT_SWEEP",
+      "management_cogs": "M.COGS",
+      "management_main_production": "M.INV",
+      "management_security": "M.CASH_IN_TRANSIT",
+      "management_bank_cash": "M.CASH",
+      "management_issued": "M.GUAR_ISSUED",
+      "management_received": "M.GUAR_RECEIVED",
+      "management_bridge": "000.OB",
+      "profile_security": "{\"accounts\":[{\"accountClass\":\"balance\",\"accountKind\":\"active\",\"bookScope\":\"RSBU\",\"code\":\"55.04\",\"isPostable\":true,\"nameI18n\":{\"ru\":\"Денежное обеспечение\"}}],\"defaultBookScope\":\"RSBU\",\"profileId\":\"ru_procurement_security\",\"profileVersion\":1}",
+      "profile_management_issued": "{\"accounts\":[{\"accountClass\":\"off_balance\",\"accountKind\":\"off_balance\",\"bookScope\":\"MGMT\",\"code\":\"M.GUAR_ISSUED\",\"isPostable\":true,\"nameI18n\":{\"ru\":\"Выданные гарантии\"}}],\"defaultBookScope\":\"MGMT\",\"profileId\":\"ru_procurement_management_issued\",\"profileVersion\":1}",
+      "profile_management_received": "{\"accounts\":[{\"accountClass\":\"off_balance\",\"accountKind\":\"off_balance\",\"bookScope\":\"MGMT\",\"code\":\"M.GUAR_RECEIVED\",\"isPostable\":true,\"nameI18n\":{\"ru\":\"Полученные гарантии\"}}],\"defaultBookScope\":\"MGMT\",\"profileId\":\"ru_procurement_management_received\",\"profileVersion\":1}"
+    }
+  }
+}

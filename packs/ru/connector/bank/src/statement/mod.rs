@@ -10,6 +10,7 @@ pub async fn statement_row(
     ctx: &TenantCtx,
     id: &PrefixedUlid,
 ) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
+    crate::treasury_shield::admitted(db, ctx, id.as_str()).await?;
     Ok(rows::load(
         db,
         ctx,
@@ -223,7 +224,39 @@ async fn merge(
     db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
     for (i, row) in updated.iter().enumerate() {
         if prior.get(i) != Some(row) {
+            db.lock(org, row.id.as_str()).await?;
             rows::save(db, row, &receipt).await?;
+        }
+    }
+    let mut identities = BTreeMap::new();
+    for row in &updated {
+        let e = &row.entry;
+        if !e.provider_tx_id_mutable && !e.external_entry_id.is_empty() {
+            identities.insert((0, e.external_entry_id.as_str()), &row.id);
+        }
+        if let Some(rail) = &e.sbp_trx_id {
+            identities.insert((1, rail.as_str()), &row.id);
+        }
+        identities.insert((2, row.dedup_slot_key.as_str()), &row.id);
+    }
+    let mut counts = BTreeMap::<String, u64>::new();
+    for e in &batch.entries {
+        let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, e).map_err(invalid)?;
+        let seq = counts.entry(fp.clone()).or_default();
+        let slot = format!("{fp}:{seq}");
+        *seq += 1;
+        let key = (!e.provider_tx_id_mutable)
+            .then(|| identities.get(&(0, e.external_entry_id.as_str())))
+            .flatten()
+            .or_else(|| {
+                e.sbp_trx_id
+                    .as_deref()
+                    .and_then(|r| identities.get(&(1, r)))
+            })
+            .or_else(|| identities.get(&(2, slot.as_str())));
+        if e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {
+            let tx = key.ok_or_else(|| invalid("missing settled statement identity"))?;
+            crate::treasury_shield::reconcile(db, ctx, id, tx.as_str(), e).await?;
         }
     }
     Ok(receipt)
@@ -246,6 +279,9 @@ pub async fn check_close(
     date: aifina_core::BusinessDate,
 ) -> Result<(), ProblemDetails> {
     let month = &date.to_string()[..7];
+    if !db.rows("SELECT t.id FROM bnk_statement_tx t JOIN treasury_shield_incident i ON i.org_id=t.org_id AND i.statement_tx_id=t.id WHERE t.org_id=$1 AND substr(CAST(t.booking_date AS TEXT),1,7)=$2 AND i.status='OPEN' LIMIT 1",vec![ctx.org_id.as_str().into(),month.into()]).await?.is_empty(){
+        return Err(ProblemDetails::from_code("aifina.ledger.period_close_blocked_by_bank_gap","IGK_EXTERNAL_VIOLATION").with_status(409));
+    }
     if !db.rows("SELECT id FROM bnk_daily_balance WHERE org_id=$1 AND substr(balance_date,1,7)=$2 AND (movement_variance_minor<>0 OR variance_minor<>0) LIMIT 1",vec![ctx.org_id.as_str().into(),month.into()]).await?.is_empty(){
         return Err(ProblemDetails::from_code("aifina.ledger.period_close_blocked_by_bank_gap","Unreconciled bank balance in closing month").with_status(409));
     }

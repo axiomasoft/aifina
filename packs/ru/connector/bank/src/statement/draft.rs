@@ -24,6 +24,7 @@ pub(crate) async fn categorize(
     let org = ctx.org_id.as_str();
     let tx = cmd.tx_id.as_str();
     db.lock(org, tx).await?;
+    crate::treasury_shield::admitted(db, ctx, tx).await?;
     let prior=db.rows("SELECT id,proposed_fields FROM doc_draft_entry WHERE org_id=$1 AND source='BANK_STATEMENT' AND deal_fingerprint=$2",vec![org.into(),tx.into()]).await?;
     if let Some(r) = prior.first() {
         let fields: serde_json::Value =
@@ -115,6 +116,7 @@ pub(crate) async fn preview(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let cmd: Categorize = serde_json::from_str(raw).map_err(invalid)?;
+    crate::treasury_shield::admitted(db, ctx, cmd.tx_id.as_str()).await?;
     let source = Source::load(db, ctx, cmd.tx_id.as_str()).await?;
     match source.decision(ctx)? {
         Decision::Rule(_) => Ok("null".into()),

@@ -5007,6 +5007,87 @@ CREATE TRIGGER trg_worm_trs_payment_instruction_stmt BEFORE UPDATE OR DELETE ON 
 DROP TRIGGER IF EXISTS trg_worm_trs_payment_instruction_trunc ON public.trs_payment_instruction;
 CREATE TRIGGER trg_worm_trs_payment_instruction_trunc BEFORE TRUNCATE ON public.trs_payment_instruction FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.procurement_contract
+CREATE TABLE IF NOT EXISTS public.procurement_contract (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    local_contract_id TEXT COLLATE "C" NOT NULL CHECK (local_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_uuid TEXT COLLATE "C" NOT NULL,
+    regime TEXT COLLATE "C" NOT NULL CHECK (regime IN ('44FZ','223FZ','275FZ')),
+    mode TEXT COLLATE "C" NOT NULL CHECK (mode IN ('TREASURY_LS_44FZ','BANK_SUPPORT_223FZ','SPECIAL_55_IGK_275FZ')),
+    role TEXT COLLATE "C" NOT NULL CHECK (role IN ('HEAD_CONTRACTOR','SUBCONTRACTOR_BUYER','SUBCONTRACTOR_SUPPLIER')),
+    registry_number TEXT COLLATE "C" NOT NULL,
+    igk_code TEXT COLLATE "C" NOT NULL,
+    account_id TEXT COLLATE "C" CHECK ((account_id IS NULL OR (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    contract_total_minor BIGINT NOT NULL CHECK (contract_total_minor >= 0),
+    advance_target_minor BIGINT NOT NULL CHECK (advance_target_minor BETWEEN 0 AND contract_total_minor),
+    bid_security_minor BIGINT NOT NULL CHECK (bid_security_minor >= 0),
+    confirmed_profit_minor BIGINT NOT NULL DEFAULT 0 CHECK (confirmed_profit_minor BETWEEN 0 AND contract_total_minor),
+    allowlist_jcs TEXT COLLATE "C" NOT NULL CHECK ((allowlist_jcs::jsonb IS NOT NULL)),
+    effective_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_on)),
+    accepted_on TEXT COLLATE "C" CHECK ((accepted_on IS NULL OR (axioma.is_valid_iso_date(accepted_on)))),
+    updated_at_ms BIGINT NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('BID_LOCKED','ACTIVE_EXECUTION','EIS_ACCEPTED','CLOSED')),
+    PRIMARY KEY (org_id, id),
+    CHECK (igk_code ~ '^([0-9]{20}|[0-9]{25})$'),
+    CHECK (substr(id,1,4)='ext_' AND (status='BID_LOCKED' OR account_id IS NOT NULL)),
+    FOREIGN KEY (org_id,id) REFERENCES ext_identity_link(org_id,id),
+    FOREIGN KEY (org_id,local_contract_id) REFERENCES cat_contract(org_id,id),
+    FOREIGN KEY (org_id,account_id) REFERENCES bnk_account(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_external_uuid_uq ON public.procurement_contract (org_id, external_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_local_contract_uq ON public.procurement_contract (org_id, local_contract_id);
+CREATE INDEX IF NOT EXISTS procurement_igk_role_idx ON public.procurement_contract (org_id, igk_code, role);
+CREATE INDEX IF NOT EXISTS procurement_account_idx ON public.procurement_contract (org_id, account_id);
+CALL axioma.install_paired_force_rls('public', 'procurement_contract', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_procurement_contract_trunc ON public.procurement_contract;
+CREATE TRIGGER trg_worm_procurement_contract_trunc BEFORE TRUNCATE ON public.procurement_contract FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.procurement_event_log
+CREATE TABLE IF NOT EXISTS public.procurement_event_log (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    event_kind TEXT COLLATE "C" NOT NULL CHECK (event_kind IN ('BID_SECURITY_LOCKED','CONTRACT_AWARDED','EIS_ACCEPTANCE_SIGNED')),
+    digest TEXT COLLATE "C" NOT NULL CHECK (length(digest)=64),
+    recorded_at_ms BIGINT NOT NULL,
+    result_jcs TEXT COLLATE "C" NOT NULL CHECK ((result_jcs::jsonb IS NOT NULL)),
+    posting_entry_id TEXT COLLATE "C" CHECK ((posting_entry_id IS NULL OR (posting_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,contract_id) REFERENCES procurement_contract(org_id,id),
+    FOREIGN KEY (org_id,posting_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_digest_uq ON public.procurement_event_log (org_id, digest);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_milestone_uq ON public.procurement_event_log (org_id, contract_id, event_kind);
+CALL axioma.install_paired_force_rls('public', 'procurement_event_log', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_procurement_event_log ON public.procurement_event_log;
+CREATE TRIGGER trg_worm_procurement_event_log BEFORE UPDATE OR DELETE ON public.procurement_event_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_procurement_event_log_stmt ON public.procurement_event_log;
+CREATE TRIGGER trg_worm_procurement_event_log_stmt BEFORE UPDATE OR DELETE ON public.procurement_event_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_procurement_event_log_trunc ON public.procurement_event_log;
+CREATE TRIGGER trg_worm_procurement_event_log_trunc BEFORE TRUNCATE ON public.procurement_event_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.treasury_shield_incident
+CREATE TABLE IF NOT EXISTS public.treasury_shield_incident (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    statement_tx_id TEXT COLLATE "C" NOT NULL CHECK (statement_tx_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    reason TEXT COLLATE "C" NOT NULL,
+    category TEXT COLLATE "C" NOT NULL CHECK (category='IGK_EXTERNAL_VIOLATION'),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('OPEN','RESOLVED')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,statement_tx_id) REFERENCES bnk_statement_tx(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS treasury_shield_tx_uq ON public.treasury_shield_incident (org_id, statement_tx_id);
+CALL axioma.install_paired_force_rls('public', 'treasury_shield_incident', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_treasury_shield_incident_trunc ON public.treasury_shield_incident;
+CREATE TRIGGER trg_worm_treasury_shield_incident_trunc BEFORE TRUNCATE ON public.treasury_shield_incident FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.doc_primary_header
 CREATE TABLE IF NOT EXISTS public.doc_primary_header (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

@@ -5,6 +5,8 @@ mod acquiring_tables;
 #[path = "payment_order_table.rs"]
 mod payment_order_table;
 
+#[path = "procurement_tables.rs"]
+mod procurement_tables;
 #[path = "treasury_tables.rs"]
 mod treasury_tables;
 
@@ -129,6 +131,7 @@ pub fn store_tables() -> Vec<TableSpec> {
         MutabilityPolicy::AppendOnlyWorm,
         vec![],
     ));
+    specs.extend(procurement_tables::tables());
     specs
 }
 
@@ -148,6 +151,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
         "trs_budget_scope" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),\n    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),\n    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id)"),
         "trs_payment_instruction" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id)"),
         payment_order_table::NAME => payment_order_table::append_constraints(ddl),
+        _ if procurement_tables::constraints(name, ddl, postgres) => (),
         _ if treasury_tables::append_constraints(name, ddl) => (),
         _ if acquiring_tables::append_constraints(name, ddl) => (),
         _ if crate::bank_statement_tables::append_constraints(name, ddl) => (),

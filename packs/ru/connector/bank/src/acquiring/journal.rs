@@ -52,6 +52,19 @@ impl JournalMapping {
         }
     }
 
+    /// Bind one statutory account to its management counterpart for this posting only.
+    pub fn map_management(&mut self, statutory: &str, management: &str) {
+        let book = self
+            .accounts
+            .entry(BookScope::Mgmt.as_str().into())
+            .or_default();
+        let account = AccountMapping {
+            code: management.into(),
+            hot_slots: Default::default(),
+        };
+        book.insert(statutory.into(), account);
+    }
+
     pub(super) async fn load(
         db: &mut impl TaxStorePort,
         ctx: &TenantCtx,

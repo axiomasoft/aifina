@@ -1,6 +1,6 @@
 //! Offline primary-title encoding. Schema IDs and the electronic-title version belong to the pack.
 use aifina_core::{BusinessDate, ProblemDetails};
-use aifina_docs::model::{AdvanceInvoiceLink, PrimaryDocument, PrimaryKind};
+use aifina_docs::model::{AdvanceInvoiceLink as Advance, PrimaryDocument, PrimaryKind};
 use aifina_parser_sandbox::SandboxedParserHost;
 use aifina_ports::XsdValidator;
 use encoding_rs::WINDOWS_1251;
@@ -49,8 +49,10 @@ pub(super) struct Party {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SellerTitle {
+    #[serde(skip)]
+    pub(crate) igk: Option<String>,
     file_id: String,
-    number: String,
+    pub(crate) number: String,
     time: String,
     seller: Party,
     buyer: Party,
@@ -108,9 +110,10 @@ impl Xml {
         self.close("СумНал")?;
         self.close(tag)
     }
-    fn advances(&mut self, links: &[AdvanceInvoiceLink]) -> Result<(), ProblemDetails> {
-        if !links.is_empty() {
-            self.element("ДопСвФХЖ1", &[], false)?;
+    fn advances(&mut self, links: &[Advance], igk: Option<&str>) -> Result<(), ProblemDetails> {
+        if !links.is_empty() || igk.is_some() {
+            let attrs = igk.map(|code| [("ИдГосКон", code)]);
+            self.element("ДопСвФХЖ1", attrs.as_ref().map_or(&[], |a| &a[..]), false)?;
             for a in links {
                 self.element(
                     "СопрДокФХЖ",
@@ -221,7 +224,7 @@ pub(super) fn upd(
         true,
     )?;
     if !t.transfer_only {
-        x.advances(&doc.advance_invoices)?;
+        x.advances(&doc.advance_invoices, t.igk.as_deref())?;
     }
     x.close("СвСчФакт")?;
     x.element("ТаблСчФакт", &[], false)?;

@@ -32,7 +32,8 @@ WITH owner AS (
     WHERE t.status='PENDING_HOLD' AND NOT t.is_credit AND t.booking_date<=$4 AND t.currency_code=$3
     GROUP BY t.account_id
 ), balances AS (
-    SELECT a.id, gl.code, b.closing_minor, h.held, c.igk_contract_id, b.status,
+    SELECT a.id, gl.code, b.closing_minor, h.held, COALESCE((SELECT MIN(p.local_contract_id) FROM procurement_contract p
+        WHERE p.org_id=a.org_id AND p.tenant_id=$2 AND p.account_id=a.id AND p.effective_on<=$4),c.igk_contract_id) AS igk_contract_id, b.status,
         (SELECT MAX(f.maturity_day) FROM trs_financial_contract f WHERE f.org_id=a.org_id
          AND f.account_id=a.id AND f.contract_kind='DEPOSIT_IRREVOCABLE'
          AND f.start_day<=$4 AND f.maturity_day>$4) AS maturity

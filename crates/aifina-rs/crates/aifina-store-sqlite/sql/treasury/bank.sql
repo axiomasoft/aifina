@@ -366,3 +366,67 @@ CREATE TABLE IF NOT EXISTS trs_payment_instruction (
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_upd BEFORE UPDATE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_trs_payment_instruction_del BEFORE DELETE ON trs_payment_instruction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TABLE IF NOT EXISTS procurement_contract (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    local_contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(local_contract_id) BETWEEN 30 AND 31),
+    external_uuid TEXT NOT NULL COLLATE BINARY,
+    regime TEXT NOT NULL COLLATE BINARY CHECK (regime IN ('44FZ','223FZ','275FZ')),
+    mode TEXT NOT NULL COLLATE BINARY CHECK (mode IN ('TREASURY_LS_44FZ','BANK_SUPPORT_223FZ','SPECIAL_55_IGK_275FZ')),
+    role TEXT NOT NULL COLLATE BINARY CHECK (role IN ('HEAD_CONTRACTOR','SUBCONTRACTOR_BUYER','SUBCONTRACTOR_SUPPLIER')),
+    registry_number TEXT NOT NULL COLLATE BINARY,
+    igk_code TEXT NOT NULL COLLATE BINARY,
+    account_id TEXT COLLATE BINARY CHECK ((account_id IS NULL OR (length(account_id) BETWEEN 30 AND 31))),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    contract_total_minor INTEGER NOT NULL CHECK (contract_total_minor >= 0),
+    advance_target_minor INTEGER NOT NULL CHECK (advance_target_minor BETWEEN 0 AND contract_total_minor),
+    bid_security_minor INTEGER NOT NULL CHECK (bid_security_minor >= 0),
+    confirmed_profit_minor INTEGER NOT NULL DEFAULT 0 CHECK (confirmed_profit_minor BETWEEN 0 AND contract_total_minor),
+    allowlist_jcs TEXT NOT NULL CHECK (json_valid(allowlist_jcs) = 1),
+    effective_on TEXT NOT NULL COLLATE BINARY CHECK (length(effective_on) = 10 AND date(effective_on, '+0 days') IS effective_on),
+    accepted_on TEXT COLLATE BINARY CHECK ((accepted_on IS NULL OR (length(accepted_on) = 10 AND date(accepted_on, '+0 days') IS accepted_on))),
+    updated_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('BID_LOCKED','ACTIVE_EXECUTION','EIS_ACCEPTED','CLOSED')),
+    PRIMARY KEY (org_id, id),
+    CHECK (length(CAST(igk_code AS BLOB)) IN (20,25) AND length(igk_code)=length(CAST(igk_code AS BLOB)) AND igk_code NOT GLOB '*[^0-9]*'),
+    CHECK (substr(id,1,4)='ext_' AND (status='BID_LOCKED' OR account_id IS NOT NULL)),
+    FOREIGN KEY (org_id,id) REFERENCES ext_identity_link(org_id,id),
+    FOREIGN KEY (org_id,local_contract_id) REFERENCES cat_contract(org_id,id),
+    FOREIGN KEY (org_id,account_id) REFERENCES bnk_account(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_external_uuid_uq ON procurement_contract (org_id, external_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_local_contract_uq ON procurement_contract (org_id, local_contract_id);
+CREATE INDEX IF NOT EXISTS procurement_igk_role_idx ON procurement_contract (org_id, igk_code, role);
+CREATE INDEX IF NOT EXISTS procurement_account_idx ON procurement_contract (org_id, account_id);
+CREATE TABLE IF NOT EXISTS procurement_event_log (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    event_kind TEXT NOT NULL COLLATE BINARY CHECK (event_kind IN ('BID_SECURITY_LOCKED','CONTRACT_AWARDED','EIS_ACCEPTANCE_SIGNED')),
+    digest TEXT NOT NULL COLLATE BINARY CHECK (length(digest)=64),
+    recorded_at_ms INTEGER NOT NULL,
+    result_jcs TEXT NOT NULL CHECK (json_valid(result_jcs) = 1),
+    posting_entry_id TEXT COLLATE BINARY CHECK ((posting_entry_id IS NULL OR (length(posting_entry_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,contract_id) REFERENCES procurement_contract(org_id,id),
+    FOREIGN KEY (org_id,posting_entry_id) REFERENCES fin_journal_entry(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_digest_uq ON procurement_event_log (org_id, digest);
+CREATE UNIQUE INDEX IF NOT EXISTS procurement_milestone_uq ON procurement_event_log (org_id, contract_id, event_kind);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_procurement_event_log_upd BEFORE UPDATE ON procurement_event_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_procurement_event_log_del BEFORE DELETE ON procurement_event_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TABLE IF NOT EXISTS treasury_shield_incident (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    statement_tx_id TEXT NOT NULL COLLATE BINARY CHECK (length(statement_tx_id) BETWEEN 30 AND 31),
+    reason TEXT NOT NULL COLLATE BINARY,
+    category TEXT NOT NULL COLLATE BINARY CHECK (category='IGK_EXTERNAL_VIOLATION'),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('OPEN','RESOLVED')),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,statement_tx_id) REFERENCES bnk_statement_tx(org_id,id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS treasury_shield_tx_uq ON treasury_shield_incident (org_id, statement_tx_id);

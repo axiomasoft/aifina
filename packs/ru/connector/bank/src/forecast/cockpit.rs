@@ -11,6 +11,7 @@ use aifina_studio::{
 use aifina_treasury::forecast::{
     ForecastInputs, OwnerLiquidity, owner_liquidity, owner_liquidity::liquidity,
 };
+use aifina_treasury::payment_calendar::AccountRestriction::Earmarked;
 
 pub(crate) const VIEW: &str = "studio.owner_cockpit";
 
@@ -125,10 +126,25 @@ pub(crate) async fn read(
         comparison,
         accounting_red: !exceptions.is_empty(),
     };
+    let mut cash = outlook(owner_liquidity(&ctx.org_id, &q, &inputs)?);
+    let restricted = inputs
+        .accounts
+        .iter()
+        .filter(|a| {
+            matches!(a.restriction, Earmarked(_))
+                || a.ledger_code.split('.').take(2).eq(["55", "ИГК"])
+        })
+        .try_fold(Money::zero(currency), |sum, a| sum.checked_add(a.balance))
+        .map_err(invalid)?;
+    cash.narrative_ru.push_str(&format!(
+        "\nЦелевые средства госконтрактов — {} {} (в минимальных единицах).",
+        restricted.minor,
+        currency.as_str()
+    ));
     encode(&owner_cockpit_schema(
         &compiler,
         &ctx.org_id,
-        &outlook(owner_liquidity(&ctx.org_id, &q, &inputs)?),
+        &cash,
         &analytics,
     )?)
 }
