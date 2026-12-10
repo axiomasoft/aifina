@@ -1,190 +1,39 @@
 use crate::api::ProblemDetailsDto;
-use aifina_store_sqlite::local_authority_anchor::LocalDbAuthorityState;
+use aifina_store_sqlite::local_authority_anchor::{LocalAuthorityAnchor, LocalDbAuthorityState};
 use aifina_store_sqlite::standalone_db_opener::{
     DeviceProfile, SyncProfile, open_hardened_connection,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroizing;
-
-static CORE_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn write_authority_key_new_exclusive(
     path: &Path,
     signing_key: &SigningKey,
 ) -> Result<(), ProblemDetailsDto> {
-    if path.symlink_metadata().is_ok() {
-        return Err(ProblemDetailsDto::from_parts(
-            409,
-            "urn:aifina:problem:storage:authority_anchor_already_exists",
-            "aifina.storage.authority_anchor_already_exists",
-            "Authority Anchor Already Exists",
-            "authority.key already exists in authority_seal_dir; refusing to overwrite existing anchor"
-                .to_owned(),
-            Some("Use a dedicated authority_seal_dir per standalone database.".to_owned()),
-        ));
-    }
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent).map_err(|e| {
+    LocalAuthorityAnchor::write_signing_key_new(path, signing_key).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
             ProblemDetailsDto::from_parts(
-                500,
-                "urn:aifina:problem:infra:storage-io",
-                "aifina.infra.storage_io",
-                "Authority Key Dir Create Failed",
-                e.to_string(),
-                None,
-            )
-        })?;
-    }
-    let key_hex = Zeroizing::new(hex::encode(signing_key.to_bytes()));
-    let tmp = path.with_file_name(format!(
-        ".authority.{}.{}.key.tmp",
-        std::process::id(),
-        CORE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| {
-                ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:infra:storage-io",
-                    "aifina.infra.storage_io",
-                    "Authority Key Write Failed",
-                    e.to_string(),
-                    None,
-                )
-            })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o600)) {
-                drop(f);
-                let _ = fs::remove_file(&tmp);
-                return Err(ProblemDetailsDto::from_parts(
-                    500,
-                    "urn:aifina:problem:infra:storage-io",
-                    "aifina.infra.storage_io",
-                    "Authority Key Chmod Failed",
-                    e.to_string(),
-                    None,
-                ));
-            }
-        }
-        if let Err(e) = f.write_all(key_hex.as_bytes()).and_then(|()| f.sync_all()) {
-            drop(f);
-            let _ = fs::remove_file(&tmp);
-            return Err(ProblemDetailsDto::from_parts(
-                500,
-                "urn:aifina:problem:infra:storage-io",
-                "aifina.infra.storage_io",
-                "Authority Key Write Failed",
-                e.to_string(),
-                None,
-            ));
-        }
-    }
-    match fs::hard_link(&tmp, path) {
-        Ok(()) => {
-            let _ = fs::remove_file(&tmp);
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&tmp);
-            return Err(ProblemDetailsDto::from_parts(
                 409,
                 "urn:aifina:problem:storage:authority_anchor_already_exists",
                 "aifina.storage.authority_anchor_already_exists",
                 "Authority Anchor Already Exists",
-                "authority.key already exists in authority_seal_dir; refusing to overwrite existing anchor"
-                    .to_owned(),
+                "authority.key already exists in authority_seal_dir; refusing to overwrite existing anchor".to_owned(),
                 Some("Use a dedicated authority_seal_dir per standalone database.".to_owned()),
-            ));
-        }
-        Err(e) if e.kind() == ErrorKind::Unsupported => {
-            let _ = fs::remove_file(&tmp);
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map_err(|err| {
-                    if err.kind() == ErrorKind::AlreadyExists {
-                        ProblemDetailsDto::from_parts(
-                            409,
-                            "urn:aifina:problem:storage:authority_anchor_already_exists",
-                            "aifina.storage.authority_anchor_already_exists",
-                            "Authority Anchor Already Exists",
-                            "authority.key already exists in authority_seal_dir".to_owned(),
-                            Some(
-                                "Use a dedicated authority_seal_dir per standalone database."
-                                    .to_owned(),
-                            ),
-                        )
-                    } else {
-                        ProblemDetailsDto::from_parts(
-                            500,
-                            "urn:aifina:problem:infra:storage-io",
-                            "aifina.infra.storage_io",
-                            "Authority Key Create Failed",
-                            err.to_string(),
-                            None,
-                        )
-                    }
-                })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|err| {
-                        ProblemDetailsDto::from_parts(
-                            500,
-                            "urn:aifina:problem:infra:storage-io",
-                            "aifina.infra.storage_io",
-                            "Authority Key Chmod Failed",
-                            err.to_string(),
-                            None,
-                        )
-                    })?;
-            }
-            f.write_all(key_hex.as_bytes())
-                .and_then(|()| f.sync_all())
-                .map_err(|err| {
-                    ProblemDetailsDto::from_parts(
-                        500,
-                        "urn:aifina:problem:infra:storage-io",
-                        "aifina.infra.storage_io",
-                        "Authority Key Write Failed",
-                        err.to_string(),
-                        None,
-                    )
-                })?;
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(ProblemDetailsDto::from_parts(
+            )
+        } else {
+            ProblemDetailsDto::from_parts(
                 500,
                 "urn:aifina:problem:infra:storage-io",
                 "aifina.infra.storage_io",
                 "Authority Key Publish Failed",
                 e.to_string(),
                 None,
-            ));
+            )
         }
-    }
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    })
 }
 
 pub(super) fn load_authority_signing_key(
@@ -385,5 +234,54 @@ mod counter_tests {
     fn negative_counters_are_rejected_not_reset_to_zero() {
         assert_eq!(authority_counter(3, "writer_epoch").ok(), Some(3));
         assert!(authority_counter(-3, "writer_epoch").is_err());
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_initializers_publish_only_the_winning_authority_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("authority.key");
+        let start = Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let start = &start;
+            let path = &path;
+            [0x19, 0x72]
+                .map(|seed| {
+                    scope.spawn(move || {
+                        let key = SigningKey::from_bytes(&[seed; 32]);
+                        start.wait();
+                        let result = write_authority_key_new_exclusive(path, &key);
+                        (key, result)
+                    })
+                })
+                .map(|thread| thread.join())
+        });
+        let mut winner = None;
+        for outcome in outcomes {
+            let (key, result) = outcome.map_err(|_| "authority key initializer panicked")?;
+            match result {
+                Ok(()) => assert!(winner.replace(key).is_none()),
+                Err(error) => {
+                    assert_eq!(error.status, 409);
+                    assert_eq!(error.code, "aifina.storage.authority_anchor_already_exists");
+                }
+            }
+        }
+        let winner = winner.ok_or("no authority key was published")?;
+        assert_eq!(fs::read_to_string(&path)?, hex::encode(winner.as_bytes()));
+        load_authority_signing_key(&path, &winner.verifying_key())?;
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        }
+        Ok(())
     }
 }
