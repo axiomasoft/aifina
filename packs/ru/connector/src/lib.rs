@@ -31,6 +31,8 @@ pub mod upd_503_ukd_502;
 
 pub mod catering;
 pub mod earnings;
+/// RU holding VGO policy loader, posting coordinator, and HLD-VGO-014 / RU+AE smoke.
+pub mod holding;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
 /// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.

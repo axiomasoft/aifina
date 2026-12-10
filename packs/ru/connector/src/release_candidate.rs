@@ -91,6 +91,9 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let eaeu: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/eaeu_compliance_policy.json"))
             .map_err(bad_pack)?;
+    let holding: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../release/holding_policy.json"))
+            .map_err(bad_pack)?;
     let districts: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_str(include_str!(
         "../../atcp/baseline/federal_rk_sn_districts.json"
     ))
@@ -117,6 +120,7 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
         .chain(payroll)
         .chain(seller_tax)
         .chain(eaeu)
+        .chain(holding)
     {
         attrs[name] = value;
     }

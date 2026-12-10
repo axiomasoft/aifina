@@ -25,6 +25,8 @@ pub mod turnover;
 
 /// Ephemeral ledger scenarios and verified narratives.
 pub mod cfo_whatif;
+/// Multi-entity consolidation planning over management and elimination books.
+pub mod consolidation;
 pub mod drilldown;
 pub mod month_close;
 pub mod reports;

@@ -1,0 +1,46 @@
+{
+  "holding_policy": {
+    "accounts": {
+      "revenue_elim": "90.01.VGO",
+      "cogs_elim": "90.02.VGO",
+      "receivable_elim": "62.VGO",
+      "payable_elim": "60.VGO",
+      "advance_received_elim": "62.02.VGO",
+      "advance_paid_elim": "60.02.VGO",
+      "non_recoverable_tax_expense": "91.02.VGO_VAT",
+      "inventory_urp_own": "41.VGO_URP",
+      "inventory_urp_in_transit": "45.VGO_URP",
+      "inventory_impairment_adj": "14.VGO_ADJ",
+      "fa_cost_urp": "01.VGO_URP",
+      "fa_depr_urp": "02.VGO_URP",
+      "cash_in_transit": "57.VGO_CIT",
+      "goods_in_transit": "45.VGO_GIT",
+      "off_balance_goods_transit": "000.IC_TRANSIT",
+      "fx_cutoff_diff": "91.02.FX_CUTOFF",
+      "loan_receivable_elim": "58.03.VGO",
+      "loan_payable_elim": "66.VGO",
+      "interest_income_elim": "91.01.INT",
+      "interest_expense_elim": "91.02.INT",
+      "lease_rou_elim": "01.ППА",
+      "lease_depr_elim": "02.ППА",
+      "lease_liability_elim": "76.ОА",
+      "lease_equity_adj": "84.VGO_LEASE",
+      "cta_reserve": "83.CTA",
+      "dividend_income_elim": "91.01.DIV",
+      "dividend_equity_elim": "84.DIV",
+      "nci_pnl": "99.NCI",
+      "nci_equity": "84.NCI"
+    },
+    "regimes": {
+      "osno_vat_rate": "22/100",
+      "usn_vat_5_rate": "5/100",
+      "usn_vat_7_rate": "7/100",
+      "art170_p4_default_deductible": "60/100"
+    },
+    "rounding": {
+      "tax_rounding": "HALF_UP",
+      "ias21_cta_rounding": "HALF_EVEN",
+      "nci_rounding": "HALF_EVEN"
+    }
+  }
+}

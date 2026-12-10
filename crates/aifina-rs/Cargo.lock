@@ -298,6 +298,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-config-holding"
+version = "0.1.0"
+dependencies = [
+ "aifina-assets",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-org",
+ "aifina-stock",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aifina-config-marketplaces"
 version = "0.1.0"
 dependencies = [
@@ -609,6 +623,7 @@ dependencies = [
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-holding",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
@@ -616,12 +631,14 @@ dependencies = [
  "aifina-crypto-gost",
  "aifina-docs",
  "aifina-ledger",
+ "aifina-org",
  "aifina-pack-ru-bank",
  "aifina-pack-ru-wasm",
  "aifina-parser-sandbox",
  "aifina-parties",
  "aifina-ports",
  "aifina-render",
+ "aifina-stock",
  "aifina-tax",
  "aifina-treasury",
  "aifina-wasm-host",
