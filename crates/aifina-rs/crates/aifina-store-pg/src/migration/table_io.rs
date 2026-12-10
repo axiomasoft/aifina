@@ -117,6 +117,22 @@ pub async fn read_pg_table_canonical_rows(
     table_name: &str,
     bucket_filter: Option<&str>,
 ) -> Result<Vec<Value>, PgStoreError> {
+    let bucket = bucket_filter.map(str::to_owned);
+    read_pg_table_rows(
+        conn,
+        org_id,
+        table_name,
+        bucket.as_ref().map(std::slice::from_ref),
+    )
+    .await
+}
+
+pub(super) async fn read_pg_table_rows(
+    conn: &mut PgConnection,
+    org_id: &str,
+    table_name: &str,
+    buckets: Option<&[String]>,
+) -> Result<Vec<Value>, PgStoreError> {
     let meta = table_meta(table_name)?;
     let order_csv = meta
         .pk_cols
@@ -129,21 +145,22 @@ pub async fn read_pg_table_canonical_rows(
     } else {
         "to_jsonb(t)::text AS j"
     };
-    let sql = match bucket_filter {
+    let sql = match buckets {
         None => format!(
             "SELECT {proj} FROM public.{} t WHERE t.{} = $1 ORDER BY {order_csv}",
             meta.name, meta.org_col
         ),
         Some(_) => format!(
             "SELECT {proj} FROM public.{} t \
-             WHERE t.{} = $1 AND substr(t.{}, strpos(t.{}, '_') + 1, 6) = $2 ORDER BY {order_csv}",
+             WHERE t.{} = $1 AND COALESCE(substr(t.{}, strpos(t.{}, '_') + 1, 6), '000000') \
+             = ANY($2::text[]) ORDER BY {order_csv}",
             meta.name, meta.org_col, meta.bucket_col, meta.bucket_col
         ),
     };
 
     let mut q = sqlx::query(AssertSqlSafe(sql)).bind(org_id);
-    if let Some(bk) = bucket_filter {
-        q = q.bind(bk);
+    if let Some(keys) = buckets {
+        q = q.bind(keys);
     }
     let rows = q
         .fetch_all(conn)

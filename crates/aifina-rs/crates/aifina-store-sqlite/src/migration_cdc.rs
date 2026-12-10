@@ -11,6 +11,8 @@ mod snapshot;
 pub use snapshot::SqliteSnapshotWithBoundary;
 pub use snapshot::canonical_json_columns;
 pub use snapshot::export_sqlite_snapshot_with_boundary;
+pub use snapshot::export_sqlite_snapshot_with_sync_seq;
+pub use snapshot::read_sqlite_table_bucket_rows;
 pub use snapshot::read_sqlite_table_canonical_rows;
 
 use std::collections::{BTreeSet, HashSet};

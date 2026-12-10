@@ -2,8 +2,8 @@ use super::{
     BTreeMap, BTreeSet, MAX_MIGRATION_BATCH_ROWS, MigrationEndpoint, PgStoreError,
     TableMerkleVerifier, TenantTx, TenantTxPrologue, Value, Zeroizing, ack_cdc_pg, ack_cdc_sqlite,
     apply_cdc_pg, apply_cdc_sqlite, hash_canonical_row_blake3, migrator_ctx,
-    open_sqlite_migrator_ro, poll_cdc_pg, poll_cdc_sqlite, read_pg_table_canonical_rows,
-    row_bucket_key, sync_target_verifiers_from_durable_state, table_meta,
+    open_sqlite_migrator_ro, poll_cdc_pg, poll_cdc_sqlite, read_table_verifiers, row_bucket_key,
+    sync_target_verifiers_from_durable_state, table_meta,
 };
 
 /// Marks snapshot-covered boundary `cdc_seq` values as already applied on `source` without
@@ -192,7 +192,7 @@ pub async fn poll_and_apply_cdc_batch(
     Ok(batch.len())
 }
 
-/// Recomputes Merkle digests strictly for dirty `(table, bucket_key)` pairs (`>= 100x` faster cutover).
+/// Recomputes dirty buckets from one endpoint snapshot and publishes the digests after a successful read.
 pub async fn recompute_dirty_buckets(
     ep: &MigrationEndpoint,
     tenant_id: &str,
@@ -201,51 +201,32 @@ pub async fn recompute_dirty_buckets(
     verifiers: &mut BTreeMap<String, TableMerkleVerifier>,
     dirty_buckets: &BTreeSet<(String, String)>,
 ) -> Result<(), PgStoreError> {
-    for (tbl, bucket) in dirty_buckets {
-        let rows = match ep {
-            MigrationEndpoint::Pg { migrator_pool } => {
-                let mut ttx = TenantTx::begin(
-                    migrator_pool,
-                    TenantTxPrologue::read(migrator_ctx(tenant_id, org_id, epoch)),
-                )
-                .await?;
-                let r = read_pg_table_canonical_rows(ttx.conn(), org_id, tbl, Some(bucket)).await?;
-                ttx.commit().await?;
-                r
-            }
-            MigrationEndpoint::Sqlite { db_path, dek } => {
-                let path = db_path.clone();
-                let dek_c = dek.as_ref().map(|k| Zeroizing::new(**k));
-                let org = org_id.to_owned();
-                let t = tbl.clone();
-                let b = bucket.clone();
-                tokio::task::spawn_blocking(move || {
-                    let conn = open_sqlite_migrator_ro(&path, dek_c.as_ref())?;
-                    let all = aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows(
-                        &conn, &org, &t,
-                    )
-                    .map_err(PgStoreError::Backend)?;
-                    Ok::<_, PgStoreError>(
-                        all.into_iter()
-                            .filter(|row| row_bucket_key(&t, row) == b)
-                            .collect(),
-                    )
-                })
-                .await
-                .map_err(|e| {
-                    PgStoreError::Backend(format!("sqlite bucket read join error: {e}"))
-                })??
-            }
-        };
-        let mut hashes = Vec::with_capacity(rows.len());
-        for row in &rows {
-            hashes.push(hash_canonical_row_blake3(tbl, row).map_err(PgStoreError::Backend)?);
+    if dirty_buckets.is_empty() {
+        return Ok(());
+    }
+    let mut tables = BTreeMap::<String, Vec<String>>::new();
+    for (table, bucket) in dirty_buckets {
+        tables
+            .entry(table.clone())
+            .or_default()
+            .push(bucket.clone());
+    }
+    let tables = tables
+        .into_iter()
+        .map(|(table, keys)| (table, Some(keys)))
+        .collect();
+    let refreshed = read_table_verifiers(ep, tenant_id, org_id, epoch, tables).await?;
+    for (table, key) in dirty_buckets {
+        if let Some(verifier) = verifiers.get_mut(table) {
+            verifier.bucket_digests.remove(key);
         }
-        hashes.sort_unstable();
+    }
+    for (table, fresh) in refreshed {
         verifiers
-            .entry(tbl.clone())
-            .or_insert_with(|| TableMerkleVerifier::new(tbl.clone()))
-            .recompute_bucket(bucket, &hashes);
+            .entry(table)
+            .or_insert_with_key(|name| TableMerkleVerifier::new(name.clone()))
+            .bucket_digests
+            .extend(fresh.bucket_digests);
     }
     Ok(())
 }
@@ -273,4 +254,74 @@ fn update_verifier_delta(
         dirty_buckets.insert((table_name.to_owned(), row_bucket_key(table_name, new)));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migration::precompute_table_buckets;
+    use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
+
+    #[tokio::test]
+    async fn dirty_buckets_refresh_selected_rows_and_clear_empty_buckets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let uri = "file:/aifina-migration-merkle-test?vfs=memdb";
+        let db = rusqlite::Connection::open(uri)?;
+        let endpoint = MigrationEndpoint::sqlite_plaintext(uri.into());
+        let table = "sys_outbox";
+        let org = "org_01J00000000000000000000401";
+        let tenant = "ten_01J00000000000000000000401";
+        db.execute_batch("CREATE TABLE sys_outbox(event_id TEXT, org_id TEXT, topic, payload_jcs, status, occurred_at_ms, created_at_ms, tx_xid);")?;
+        for (owner, id) in [
+            (org, "evt_01JAAA00000000000000000001"),
+            (org, "evt_01JAAA00000000000000000002"),
+            (org, "evt_01JBBB00000000000000000003"),
+            (org, "evt_01JCCC00000000000000000004"),
+            (
+                "org_01J00000000000000000000402",
+                "evt_01JAAA00000000000000000005",
+            ),
+        ] {
+            db.execute("INSERT INTO sys_outbox VALUES (?1, ?2, 'sync', '{}', 'PENDING', 9007199254740993, 0, 0)", [id, owner])?;
+        }
+        let rows = read_sqlite_table_canonical_rows(&db, org, table)?;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["occurred_at_ms"], "9007199254740993");
+        let expected = precompute_table_buckets(table, &rows)?;
+        // A sparse read must skip the invalid clean and sibling rows before canonicalization.
+        db.execute("UPDATE sys_outbox SET occurred_at_ms = CAST(1 AS REAL) WHERE event_id = 'evt_01JCCC00000000000000000004' OR org_id <> ?1", [org])?;
+        let dirty: BTreeSet<_> = ["01JAAA", "01JBBB", "01JGON"]
+            .into_iter()
+            .map(|key| (table.to_owned(), key.to_owned()))
+            .collect();
+        let mut stale = expected.clone();
+        for (_, key) in &dirty {
+            stale.bucket_digests.insert(key.clone(), [23; 32]);
+        }
+        let before = BTreeMap::from([(table.to_owned(), stale)]);
+        let mut verifiers = before.clone();
+        let mut invalid = dirty.clone();
+        invalid.insert(("unknown_table".to_owned(), "absent".to_owned()));
+        assert!(
+            recompute_dirty_buckets(&endpoint, tenant, org, 1, &mut verifiers, &invalid)
+                .await
+                .is_err()
+        );
+        assert_eq!(verifiers, before);
+        recompute_dirty_buckets(&endpoint, tenant, org, 1, &mut verifiers, &dirty).await?;
+        assert_eq!(verifiers[table], expected);
+
+        let unreachable = MigrationEndpoint::sqlite_plaintext("file:unused?vfs=missing".into());
+        recompute_dirty_buckets(
+            &unreachable,
+            tenant,
+            org,
+            1,
+            &mut verifiers,
+            &BTreeSet::new(),
+        )
+        .await?;
+        assert_eq!(verifiers[table], expected);
+        Ok(())
+    }
 }
