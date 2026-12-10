@@ -14,14 +14,25 @@ use std::sync::atomic::Ordering;
 
 #[derive(Default)]
 pub(super) struct BootAuthority {
-    verified: HashSet<(String, String, i64)>,
+    verified: HashMap<String, HashMap<i64, HashSet<String>>>,
     fences: HashMap<String, String>,
 }
 
 impl BootAuthority {
     pub(super) fn is_verified(&self, org_id: &str, pod_id: &str, epoch: i64) -> bool {
         self.verified
-            .contains(&(org_id.to_owned(), pod_id.to_owned(), epoch))
+            .get(org_id)
+            .and_then(|epochs| epochs.get(&epoch))
+            .is_some_and(|pods| pods.contains(pod_id))
+    }
+
+    fn mark_verified(&mut self, org_id: &str, pod_id: &str, epoch: i64) {
+        self.verified
+            .entry(org_id.to_owned())
+            .or_default()
+            .entry(epoch)
+            .or_default()
+            .insert(pod_id.to_owned());
     }
 }
 
@@ -45,8 +56,7 @@ impl ApiState {
         if let Ok(mut g) = self.boot_authority.lock()
             && !g.fences.contains_key(org_id)
         {
-            g.verified
-                .insert((org_id.to_owned(), pod_id.to_owned(), placement_epoch));
+            g.mark_verified(org_id, pod_id, placement_epoch);
         }
     }
 
@@ -126,7 +136,7 @@ impl ApiState {
             .boot_authority
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.verified.retain(|(o, _, _)| o != org_id);
+        state.verified.remove(org_id);
         state.fences.insert(org_id.to_owned(), reason.to_owned());
     }
 
@@ -163,9 +173,7 @@ impl ApiState {
             )
         })?;
         state.fences.remove(org_id);
-        state
-            .verified
-            .insert((org_id.to_owned(), pod_id.to_owned(), epoch));
+        state.mark_verified(org_id, pod_id, epoch);
         Ok(())
     }
 
@@ -371,9 +379,13 @@ mod tests {
                 .admit_after_pii_check(org, "pod-a", 1, Ok(None))
                 .await
                 .expect("no vault schema");
-            assert!(state.is_org_boot_verified(org, "pod-a", 1));
             assert!(!state.is_org_authority_fenced(org).await);
+            state.mark_org_boot_verified(org, "pod-b", 1);
             state.mark_org_boot_verified(org, "pod-b", 2);
+            assert!(state.is_org_boot_verified(org, "pod-a", 1));
+            assert!(state.is_org_boot_verified(org, "pod-b", 1));
+            assert!(state.is_org_boot_verified(org, "pod-b", 2));
+            assert!(!state.is_org_boot_verified(org, "pod-a", 2));
 
             let problem = state
                 .admit_after_pii_check(org, "pod-a", 1, vault)
@@ -383,6 +395,7 @@ mod tests {
             assert_eq!(problem.status, 423);
             assert!(state.is_org_authority_fenced(org).await);
             assert!(!state.is_org_boot_verified(org, "pod-a", 1));
+            assert!(!state.is_org_boot_verified(org, "pod-b", 1));
             assert!(!state.is_org_boot_verified(org, "pod-b", 2));
             assert!(state.is_org_boot_verified(other_org.as_str(), "pod-a", 1));
         }
