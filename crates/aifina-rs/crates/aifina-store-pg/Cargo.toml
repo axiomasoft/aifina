@@ -24,7 +24,7 @@ aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
 aifina-tax-host.workspace = true
 aifina-ledger.workspace = true
-aifina-stock = { path = "../aifina-stock" }
+aifina-stock.workspace = true
 aifina-parties.workspace = true
 aifina-studio.workspace = true
 aifina-core = { workspace = true }

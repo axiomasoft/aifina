@@ -9,7 +9,7 @@ set -euo pipefail
 
 declare -A SHARDS=(
   # libsqlite3-sys is crates/aifina-libsqlite3-sys, the workspace patch of the crates.io name.
-  [domain]="aifina-core aifina-ports aifina-authz aifina-ledger aifina-tax aifina-treasury
+  [domain]="aifina-core aifina-ports aifina-authz aifina-ledger aifina-tax aifina-treasury aifina-stock
     aifina-assets aifina-analytics aifina-parties aifina-docs aifina-studio aifina-licensing
     aifina-partners aifina-migration aifina-olap aifina-render aifina-crypto-gost
     aifina-xml-xsd aifina-schema-gen aifina-ci aifina-ctx aifina-qualification aifina-wasm-host
