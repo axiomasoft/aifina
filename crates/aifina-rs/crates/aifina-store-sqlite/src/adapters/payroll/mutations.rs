@@ -153,7 +153,23 @@ pub(super) fn execute_mutation(
 ) -> Result<PayrollRepoReceipt, ProblemDetails> {
     let org = repo.ctx.org_id.as_str();
     match m {
-        PayrollRepoMutation::InsertVaultAndPerson(v, p) => {
+        PayrollRepoMutation::InsertVaultAndPerson(mut v, p) => {
+            let (bundle, op, arch) = super::settlement::prepare_hr_subject_bundle(
+                repo.keyring,
+                &repo.ctx.org_id,
+                v.subject_id.as_str(),
+                repo.hire_pii.as_ref(),
+                now_ms,
+            )?;
+            crate::pii_vault_sqlite::mutations::insert_bundle_in_tx(
+                repo.conn,
+                &bundle.subject,
+                &bundle.keys,
+                &bundle.ciphers,
+                &bundle.blind_indexes,
+            )
+            .map_err(db_err)?;
+            (v.operational_pii_ciphertext, v.statutory_archive_ciphertext) = (op, arch);
             repo.conn
                 .execute(
                     "INSERT INTO hr_pii_vault (id,org_id,subject_id,snils_hmac_sha256_hex,\
@@ -341,6 +357,29 @@ pub(super) fn execute_mutation(
                     ],
                 )
                 .map_err(db_err)?;
+            let open: i64 = repo.conn.query_row(
+                "SELECT COUNT(*) FROM hr_employment e WHERE e.org_id=?1 AND e.terminated_on IS NULL \
+                 AND e.person_id=(SELECT person_id FROM hr_employment WHERE org_id=?1 AND id=?2)",
+                params![org, eid.as_str()], |r| r.get(0)).map_err(db_err)?;
+            if open == 0 {
+                let pack: Option<String> = repo.conn.query_row(
+                    "SELECT pack_data_jcs FROM tax_pack_install WHERE tenant_id=?1 AND org_id=?2 \
+                     AND status='ACTIVE' AND installed_at_ms<=?3 AND pack_data_jcs LIKE '%payroll_retention%' LIMIT 1",
+                    params![repo.ctx.tenant_id.as_str(), org, now_ms], |r| r.get(0)).optional().unwrap_or(None);
+                let (state, basis, until) =
+                    super::settlement::resolve_termination_retention(pack.as_deref(), term)?;
+                if let Some((vid, sid)) = repo.conn.query_row(
+                    "SELECT v.id, v.subject_id FROM hr_pii_vault v JOIN hr_person p ON p.org_id=v.org_id AND p.hr_pii_vault_id=v.id \
+                     JOIN hr_employment e ON e.org_id=p.org_id AND e.person_id=p.id WHERE e.org_id=?1 AND e.id=?2",
+                    params![org, eid.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional().map_err(db_err)? {
+                    repo.conn.execute("UPDATE hr_pii_vault SET archive_lock_state=?3, updated_at=?4 WHERE org_id=?1 AND id=?2", params![org, vid, state, now_ms]).map_err(db_err)?;
+                    let _ = repo.conn.execute(
+                        "UPDATE pii_vault_subject SET vault_status='RESTRICTED_LEGAL_HOLD', max_retention_basis=?3, \
+                         effective_retain_until=CASE WHEN effective_retain_until IS NULL OR effective_retain_until<?4 THEN ?4 ELSE effective_retain_until END \
+                         WHERE org_id=?1 AND id=?2 AND vault_status<>'CRYPTO_SHREDDED'",
+                        params![org, sid, basis.as_sql(), until]);
+                }
+            }
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::InsertPayRegisterRow(r) => {

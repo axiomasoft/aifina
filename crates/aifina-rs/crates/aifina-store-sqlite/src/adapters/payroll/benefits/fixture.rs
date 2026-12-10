@@ -74,6 +74,7 @@ impl Fixture {
             db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
         }
         super::store::apply_month_close_migration(db)?;
+        db.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
         db.execute_batch(include_str!("../../../../sql/sys_outbox.sql"))?;
         db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings,tenant_account_id)
         VALUES(?1,1,'Company',?2,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}',?3)",(ctx.org_id.as_str(),PrefixedUlid::generate("jur")?.as_str(),ctx.tenant_id.as_str()))?;
@@ -100,7 +101,28 @@ impl Fixture {
         }
         let p = json!({"signedEventId":"signed-hire","signedOrderDate":signed_on,"hiredOn":hired_on,
         "directionId":ctx.visible_direction_ids,"snilsRaw":"11223344595","fullNamePii":"Employee","employmentKind":employment_kind,"gphTraumaInsured":employment_kind=="GPH_SERVICE"});
-        let hire = command(db, &ctx, "hr.order.hire", &p)?;
+        let kr_dir = tempfile::tempdir()?;
+        let kr =
+            super::store::three_slot_keystore::FileExternalRetentionKeyring::open_outside_db_dir(
+                kr_dir.path().join("kr.json"),
+                &kr_dir.path().join("db"),
+            )?;
+        let handler = aifina_config_payroll::adapters::PayrollHandler::for_local_core(
+            aifina_config_payroll::application::hr::HrVaultKeys::derive_from_host_secret(&[7; 32]),
+        );
+        let hire: Value = serde_json::from_str(
+            &super::store::adapters::payroll::dispatch_with_keyring(
+                Some(&handler),
+                db,
+                &ctx,
+                "hr.order.hire",
+                &p,
+                ctx.correlation_id.as_str(),
+                1_800_000_000_000,
+                Some(&kr),
+            )?
+            .ok_or("missing hire receipt")?,
+        )?;
         let blind = db.query_row(
             "SELECT snils_blind_idx FROM hr_person WHERE id=?1",
             [hire["personId"].as_str()],

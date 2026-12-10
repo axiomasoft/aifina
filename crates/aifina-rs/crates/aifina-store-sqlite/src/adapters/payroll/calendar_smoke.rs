@@ -13,8 +13,10 @@ const DIRECTION: &str = "dir_00000000000000000000000001";
 pub(crate) async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx), Error>
 {
     let dir = tempfile::tempdir()?;
+    let db_dir = dir.path().join("db");
+    std::fs::create_dir_all(&db_dir)?;
     let host = SqliteLifecycleHost::open(
-        dir.path().join("payroll.db"),
+        db_dir.join("payroll.db"),
         &[7; 32].into(),
         SyncProfile::Normal,
         DeviceProfile::Desktop,
@@ -39,6 +41,7 @@ pub(crate) async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost,
         db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
     }
     crate::apply_month_close_migration(db)?;
+    db.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
     let jur = PrefixedUlid::generate("jur")?;
     db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
         VALUES(?1,1,'Company',?2,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}')", (ctx.org_id.as_str(), jur.as_str()))?;
@@ -66,6 +69,8 @@ pub(crate) fn repo<'a>(conn: &'a Connection, ctx: &'a TenantCtx) -> impl DynSync
         req_hash: String::new(),
         idempotency: "register",
         group_seq: 0,
+        keyring: None,
+        hire_pii: None,
     }
 }
 
@@ -76,7 +81,13 @@ fn command(
     payload: Value,
 ) -> Result<String, ProblemDetails> {
     let handler = PayrollHandler::for_local_core(HrVaultKeys::derive_from_host_secret(&[7; 32]));
-    dispatch(
+    let kr_dir = tempfile::tempdir().map_err(db_err)?;
+    let kr = crate::three_slot_keystore::FileExternalRetentionKeyring::open_outside_db_dir(
+        kr_dir.path().join("kr.json"),
+        &kr_dir.path().join("db"),
+    )
+    .map_err(db_err)?;
+    dispatch_with_keyring(
         Some(&handler),
         db,
         ctx,
@@ -84,6 +95,7 @@ fn command(
         &payload,
         ctx.correlation_id.as_str(),
         42,
+        Some(&kr),
     )?
     .ok_or_else(|| db_err("missing payroll receipt"))
 }

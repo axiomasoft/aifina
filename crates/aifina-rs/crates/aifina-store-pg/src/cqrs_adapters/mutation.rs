@@ -180,6 +180,22 @@ impl TxCommand {
         {
             return Ok(MutationReceipt::Domain(result));
         }
+        if crate::adapters::payroll::command_ability(key).is_some()
+            && let Some(result) = Box::pin(crate::adapters::payroll::dispatch_with_keyring(
+                self.payroll.as_deref(),
+                conn,
+                ctx,
+                key,
+                payload,
+                idempotency,
+                *now_ms,
+                self.migration_keyring.as_deref(),
+            ))
+            .await
+            .map_err(PgStoreError::Metadata)?
+        {
+            return Ok(MutationReceipt::Domain(result));
+        }
         if let Some(result) = Box::pin(aifina_pack_ru_connector::bfo::with_artifacts(
             self.bfo.clone(),
             month_close::dispatch_or_payroll(

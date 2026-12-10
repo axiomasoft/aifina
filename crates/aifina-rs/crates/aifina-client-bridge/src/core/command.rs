@@ -110,6 +110,41 @@ impl CommandBus for SqliteLocalCommandBus {
                 command.tax_receipt(conn, &self.cas, dispatch_payload, prepared.bfo)?
             {
                 (id, Some(result))
+            } else if aifina_store_sqlite::adapters::payroll::command_ability(&cmd.command_key)
+                .is_some()
+                && let Some(result) = aifina_store_sqlite::adapters::payroll::dispatch_with_keyring(
+                    host_secret
+                        .map(crate::adapters::build_payroll_handler)
+                        .as_deref(),
+                    conn,
+                    ctx,
+                    &cmd.command_key,
+                    dispatch_payload,
+                    &cmd.idempotency_key,
+                    now_ms,
+                    Some(self.migration_keyring.as_ref()),
+                )?
+            {
+                let parsed: Value = serde_json::from_str(&result).map_err(|e| {
+                    ProblemDetails::from_code("aifina.payroll.invalid_receipt", e.to_string())
+                })?;
+                let id = [
+                    "orderId",
+                    "payoutId",
+                    "registerRowId",
+                    "confirmationId",
+                    "employmentId",
+                    "staffingSlotId",
+                    "efs1OutboxId",
+                    "importKey",
+                    "inPeriodMonth",
+                ]
+                .iter()
+                .find_map(|f| parsed.get(*f))
+                .and_then(Value::as_str)
+                .unwrap_or(ctx.org_id.as_str())
+                .to_owned();
+                (id, None)
             } else if let Some(id) = command.close_or_payroll_aggregate(
                 conn,
                 dispatch_payload,

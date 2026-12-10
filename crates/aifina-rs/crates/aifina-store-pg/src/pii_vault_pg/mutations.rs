@@ -207,6 +207,64 @@ pub(crate) async fn insert_bundle_in_pg(
     Ok(())
 }
 
+pub(super) async fn check_hr_destruction_hold_in_pg(
+    conn: &mut PgConnection,
+    org_id: &str,
+    subject_id: &str,
+    today_utc_iso: &str,
+) -> Result<(), PiiVaultError> {
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.hr_pii_vault') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_sqlx_pii_err)?
+    {
+        return Ok(());
+    }
+    let Some(vid): Option<String> =
+        sqlx::query_scalar("SELECT id FROM public.hr_pii_vault WHERE org_id=$1 AND subject_id=$2")
+            .bind(org_id)
+            .bind(subject_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(map_sqlx_pii_err)?
+    else {
+        return Ok(());
+    };
+    let open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.hr_employment e JOIN public.hr_person p ON p.org_id=e.org_id AND p.id=e.person_id \
+         WHERE p.org_id=$1 AND p.hr_pii_vault_id=$2 AND e.terminated_on IS NULL",
+    ).bind(org_id).bind(&vid).fetch_one(&mut *conn).await.map_err(map_sqlx_pii_err)?;
+    if open > 0 {
+        return Err(PiiVaultError::LegalHoldLocked(
+            "active HR employment prevents operational PII destruction".into(),
+        ));
+    }
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM public.pii_vault_key WHERE org_id=$1 AND subject_id=$2",
+    )
+    .bind(org_id)
+    .bind(subject_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(map_sqlx_pii_err)?;
+    if keys < 2 {
+        return Err(PiiVaultError::EvidenceVerification(
+            "HR vault subject lacks bound external subject keys".into(),
+        ));
+    }
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.hr_pay_period_tranche') IS NOT NULL")
+        .fetch_one(&mut *conn).await.map_err(map_sqlx_pii_err)?
+        && let Some(payout) = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT MAX(t.cash_date::text) FROM public.hr_pay_period_tranche t \
+             JOIN public.hr_employment e ON e.org_id=t.org_id AND e.id=t.employment_id \
+             JOIN public.hr_person p ON p.org_id=e.org_id AND p.id=e.person_id WHERE p.org_id=$1 AND p.hr_pii_vault_id=$2",
+        ).bind(org_id).bind(&vid).fetch_one(&mut *conn).await.map_err(map_sqlx_pii_err)?
+    {
+        aifina_store_sqlite::adapters::payroll::settlement::check_payout_tax_hold(&payout, today_utc_iso)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn apply_destruction_in_pg(
     conn: &mut PgConnection,
     act: &DestructionActRecord,
@@ -250,6 +308,23 @@ pub(super) async fn apply_destruction_in_pg(
             .execute(&mut *conn)
             .await
             .map_err(map_sqlx_pii_err)?;
+            let has_hr: bool =
+                sqlx::query_scalar("SELECT to_regclass('public.hr_pii_vault') IS NOT NULL")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_pii_err)?;
+            if has_hr {
+                sqlx::query(
+                    "UPDATE public.hr_pii_vault SET operational_pii_ciphertext = NULL, updated_at = $3 \
+                     WHERE org_id = $1 AND subject_id = $2",
+                )
+                .bind(&act.org_id)
+                .bind(&act.subject_id)
+                .bind(destroyed_at_ms)
+                .execute(&mut *conn)
+                .await
+                .map_err(map_sqlx_pii_err)?;
+            }
         }
         DestructionSlot::AllSubjectKeys => {
             sqlx::query(

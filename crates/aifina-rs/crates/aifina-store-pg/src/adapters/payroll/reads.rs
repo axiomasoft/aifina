@@ -91,7 +91,7 @@ pub async fn execute_routed_query(
     wait_timeout_ms: u32,
 ) -> Result<QueryPage, ProblemDetails> {
     let now_ms = jiff::Timestamp::now().as_millisecond();
-    if view_key == "hr.pii_vault.reveal" {
+    if matches!(view_key, "hr.pii_vault.reveal" | "payroll.register.read") {
         let route = router
             .resolve(ctx.org_id.as_str())
             .await
@@ -223,7 +223,12 @@ pub async fn query(
             json!({ "events": items })
         }
         "payroll.register.read" => {
-            if !ctx.read_sensitive {
+            if !ctx.read_sensitive
+                || !matches!(
+                    ctx.active_role_id.as_str(),
+                    "owner" | "standalone_owner" | "hr_payroll" | "chief_accountant"
+                )
+            {
                 return Err(ProblemDetails::from_code(
                     "aifina.authz.sensitive_scope_denied",
                     "sensitive payroll register read denied",
@@ -232,18 +237,40 @@ pub async fn query(
             }
             let cur = load_org_currency(conn, org).await?;
             let month = filters.get("inPeriodMonth").and_then(Value::as_str);
+            let person_flt = filters.get("personId").and_then(Value::as_str);
             let rows = list_rows(conn, REGISTER, org, month).await?;
             let mut items = Vec::with_capacity(rows.len());
             for r in &rows {
                 let d: Option<String> = r.try_get("direction_id").map_err(db_err)?;
-                if !dir_allowed(ctx, d.as_deref()) {
+                let pid: String = r.try_get("person_id").map_err(db_err)?;
+                if !dir_allowed(ctx, d.as_deref()) || person_flt.is_some_and(|f| f != pid) {
                     continue;
+                }
+                let eid: String = r.try_get("employment_id").map_err(db_err)?;
+                let is_exec: bool = sqlx::query_scalar(
+                    "SELECT is_executive_secret FROM public.hr_employment WHERE org_id=$1 AND id=$2",
+                )
+                .bind(org)
+                .bind(&eid)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(db_err)?
+                .unwrap_or(false);
+                if is_exec
+                    && !matches!(ctx.active_role_id.as_str(), "owner" | "standalone_owner")
+                    && person_flt != Some(pid.as_str())
+                {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.authz.executive_scope_denied",
+                        "executive payroll register detail requires explicit resource permission",
+                    )
+                    .with_status(403));
                 }
                 let amt: i64 = r.try_get("amount_minor").map_err(db_err)?;
                 items.push(json!({
                     "id": r.try_get::<String, _>("id").map_err(db_err)?,
-                    "personId": r.try_get::<String, _>("person_id").map_err(db_err)?,
-                    "employmentId": r.try_get::<String, _>("employment_id").map_err(db_err)?,
+                    "personId": pid,
+                    "employmentId": eid,
                     "directionId": d,
                     "inPeriodMonth": r.try_get::<String, _>("in_period_month").map_err(db_err)?,
                     "forPeriodMonth": r.try_get::<String, _>("for_period_month").map_err(db_err)?,
@@ -254,7 +281,25 @@ pub async fn query(
                     "postedEntryId": r.try_get::<Option<String>, _>("posted_entry_id").map_err(db_err)?,
                 }));
             }
-            json!({ "rows": items })
+            let audit_id = PrefixedUlid::generate("aud").map_err(db_err)?;
+            let res_id = person_flt.or(month).unwrap_or("*");
+            let row_cnt = i64::try_from(items.len()).map_err(db_err)?;
+            sqlx::query(
+                "INSERT INTO public.authz_read_audit \
+                 (id,org_id,created_at,version,user_id,actor_kind,initiator_user_id,\
+                  resource_type,resource_id,sensitivity,occurred_at,channel,row_count) \
+                 VALUES ($1,$2,$3,1,$4,$5,NULL,'pay_calc_register',$6,'SENSITIVE_HR_PAYROLL',$3,'semantic_query',$7)",
+            )
+            .bind(audit_id.as_str()).bind(org).bind(now_ms)
+            .bind(ctx.actor_id.as_str()).bind(format!("{:?}", ctx.actor_kind)).bind(res_id).bind(row_cnt)
+            .execute(&mut *conn).await.map_err(|e| {
+                ProblemDetails::from_code(
+                    "aifina.authz.audit_read_obligation_failed",
+                    format!("fail-closed audit insert failed: {e}"),
+                )
+                .with_status(503)
+            })?;
+            json!({ "auditId": audit_id.as_str(), "rows": items })
         }
         "payroll.summary.read" => {
             let cur = load_org_currency(conn, org).await?;
@@ -294,12 +339,20 @@ pub async fn query(
                 });
             }
             let mut router = StickyPayrollRouter::default();
-            let mut buckets = Vec::new();
+            let (mut buckets, mut ok) = (Vec::new(), true);
             for (m, batch) in by_month {
-                let b = router.aggregate_summary(&batch);
+                let (b, allowed) = router.summary_for_egress(&batch);
                 if m == month {
                     buckets = b;
+                    ok = allowed;
                 }
+            }
+            if !ctx.read_sensitive && !ok {
+                return Err(ProblemDetails::from_code(
+                    "aifina.payroll.summary_pool_identifiable",
+                    "identifiable payroll summary pool",
+                )
+                .with_status(403));
             }
             let wire_buckets: Vec<Value> = buckets
                 .into_iter()
@@ -362,15 +415,24 @@ pub async fn query(
                 )
                 .with_status(404));
             };
+            let state: String = r.try_get("archive_lock_state").map_err(db_err)?;
+            let op_len: Option<i32> = r.try_get("op_len").map_err(db_err)?;
+            if state != "ACTIVE_HR" || op_len.is_none() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.pii_vault.operational_closed",
+                    "HR operational PII access is closed; use pii.statutory_archive.read",
+                )
+                .with_status(403));
+            }
             json!({
                 "auditId": audit_id.as_str(),
                 "id": r.try_get::<String, _>("id").map_err(db_err)?,
                 "subjectId": r.try_get::<String, _>("subject_id").map_err(db_err)?,
                 "snilsBlindIdx": r.try_get::<String, _>("snils_hmac_sha256_hex").map_err(db_err)?,
                 "innBlindIdx": r.try_get::<Option<String>, _>("inn_hmac_sha256_hex").map_err(db_err)?,
-                "operationalCiphertextLen": r.try_get::<Option<i32>, _>("op_len").map_err(db_err)?,
+                "operationalCiphertextLen": op_len,
                 "statutoryCiphertextLen": r.try_get::<i32, _>("stat_len").map_err(db_err)?,
-                "archiveLockState": r.try_get::<String, _>("archive_lock_state").map_err(db_err)?,
+                "archiveLockState": state,
             })
         }
         other => return Err(db_err(format!("unknown payroll query `{other}`"))),

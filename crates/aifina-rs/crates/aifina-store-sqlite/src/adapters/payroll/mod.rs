@@ -15,11 +15,10 @@ mod mutations;
 #[cfg(test)]
 mod occupancy_smoke;
 pub mod reads;
+pub mod settlement;
 
-use aifina_core::{
-    BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
-};
-use aifina_pack_ru_connector::payroll_adjustment;
+use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::ExternalRetentionKeyringPort;
 use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
@@ -64,7 +63,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-pub use aifina_ports::ports::payroll::command_ability;
+pub use settlement::{command_ability, dispatch_with_keyring};
 
 /// Dispatches an HR / payroll command inside SQLite `BEGIN IMMEDIATE` via [`PayrollCommandHandler`].
 pub fn dispatch(
@@ -76,66 +75,7 @@ pub fn dispatch(
     idempotency: &str,
     now_ms: i64,
 ) -> Result<Option<String>, ProblemDetails> {
-    if command_ability(key).is_none() {
-        return Ok(None);
-    }
-    if conn.is_autocommit() {
-        return Err(db_err("payroll write requires active BEGIN IMMEDIATE TX"));
-    }
-    let Some(h) = handler else {
-        return Err(ProblemDetails::from_code(
-            "aifina.payroll.handler_not_configured",
-            "payroll handler not registered on SqliteLocalCommandBus",
-        )
-        .with_status(503));
-    };
-    let req_hash = jcs_sha256_hex(payload).map_err(db_err)?;
-    let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let mut repo = SqlitePayrollRepo {
-        conn,
-        ctx,
-        req_hash,
-        idempotency,
-        group_seq: 0,
-    };
-    use futures_util::FutureExt;
-    if key == accrual::POST {
-        aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
-        return accrual::order(&mut repo, ctx, payload, now_ms)
-            .now_or_never()
-            .ok_or_else(|| db_err("local earnings posting yielded"))?
-            .map(Some);
-    }
-    if matches!(key, benefit_case::EVENT | benefit_case::REPLY) {
-        return benefit_case::run(&mut repo, ctx, h, key, payload, now_ms)
-            .now_or_never()
-            .ok_or_else(|| db_err("local event yielded"))?
-            .map(Some);
-    }
-    let (out, record) = if payroll_adjustment::handles(key, payload) {
-        let (result, record) = payroll_adjustment::run(&mut repo, ctx, h, key, payload, now_ms)
-            .now_or_never()
-            .ok_or_else(|| db_err("SQLite payroll operation yielded"))??;
-        (Some(result), record)
-    } else {
-        (h.dispatch_sync(ctx, &mut repo, key, &raw, now_ms)?, true)
-    };
-    if record && let Some(res) = &out {
-        conn.execute(
-            include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
-            params![
-                ctx.org_id.as_str(),
-                ctx.correlation_id.as_str(),
-                now_ms,
-                idempotency,
-                key,
-                ctx.org_id.as_str(),
-                res
-            ],
-        )
-        .map_err(db_err)?;
-    }
-    Ok(out)
+    dispatch_with_keyring(handler, conn, ctx, key, payload, idempotency, now_ms, None)
 }
 
 pub(super) struct SqlitePayrollRepo<'a> {
@@ -144,6 +84,8 @@ pub(super) struct SqlitePayrollRepo<'a> {
     pub(super) req_hash: String,
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
+    pub(super) keyring: Option<&'a dyn ExternalRetentionKeyringPort>,
+    pub(super) hire_pii: Option<settlement::HirePiiInput>,
 }
 
 fn emp_from_row(r: &Row<'_>) -> Result<HrEmploymentRecord, ProblemDetails> {
@@ -450,6 +392,8 @@ mod org_time_zone_tests {
             req_hash: String::new(),
             idempotency: "k",
             group_seq: 0,
+            keyring: None,
+            hire_pii: None,
         };
         match repo.query(PayrollRepoQuery::LoadOrgTimeZone)? {
             PayrollRepoAnswer::TimeZone(tz) => Ok(tz.to_string()),
