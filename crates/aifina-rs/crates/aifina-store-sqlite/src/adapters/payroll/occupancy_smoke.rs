@@ -131,6 +131,14 @@ async fn staffing_capacity_at_turnover() -> Result<(), Error> {
     legacy_fixture(db, ctx.org_id.as_str())?;
     crate::apply_month_close_migration(db)?;
     crate::apply_month_close_migration(db)?;
+    for spec in aifina_schema_gen::payroll_tables::new_tables() {
+        let installed: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [spec.name],
+            |r| r.get(0),
+        )?;
+        assert!(installed, "expected payroll table {} on upgrade", spec.name);
+    }
     tx.commit()?;
 
     let (part_time, assign) = hire("2026-02-01", 5000, "INTERNAL_CONCURRENT")?;

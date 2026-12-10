@@ -135,17 +135,17 @@ pub fn dispatch_or_payroll(
 /// Applies month-close & M1 HR Lite SQLite STRICT tables, FKs, and guards idempotently.
 pub fn apply_month_close_migration(conn: &Connection) -> Result<(), SqliteOpenError> {
     let err = SqliteOpenError::Backend;
-    let payroll = payroll_tables::new_tables();
-    for table in month_close_tables::new_tables()
-        .iter()
-        .chain(&payroll)
-        .chain(&aifina_schema_gen::asset_tables::tables())
-    {
+    let tables: Vec<_> = month_close_tables::new_tables()
+        .into_iter()
+        .chain(payroll_tables::new_tables())
+        .chain(aifina_schema_gen::asset_tables::tables())
+        .collect();
+    for table in &tables {
         let sql =
             DualDbDdlCompiler::compile_sqlite_strict(table).map_err(|e| err(e.to_string()))?;
         conn.execute_batch(&sql).map_err(|e| err(e.to_string()))?;
     }
-    super::schema_upgrade::install_cdc_if_enabled(conn, payroll.iter().map(|spec| spec.name))
+    super::schema_upgrade::install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
         .map_err(|e| err(e.to_string()))?;
     super::lease::migrate(conn)?;
     let missing:bool = conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('fa_depreciation_entry') WHERE name='recorded_at')",[],|row|row.get(0)).map_err(|e|err(e.to_string()))?;
