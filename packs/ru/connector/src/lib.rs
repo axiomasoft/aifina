@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 pub mod archive;
 pub mod diadoc_v8_adapter;
+pub mod eaeu;
 pub mod edo_commands;
 pub mod edo_sync_worker;
 mod gis_epd_adapter;

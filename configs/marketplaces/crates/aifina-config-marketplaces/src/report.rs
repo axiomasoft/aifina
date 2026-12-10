@@ -105,6 +105,21 @@ pub struct ReportLine {
     /// Documentary basis reference (UPD, act, or certificate number).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_ref: Option<String>,
+    /// Destination or origin country code for cross-border compliance routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_country: Option<String>,
+    /// Ten-digit customs commodity classification code when required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commodity_code: Option<String>,
+    /// Gross line weight in milligrams (integer, zero floats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gross_weight_mg: Option<i64>,
+    /// Buyout or cross-border notification date used for filing deadlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_date: Option<BusinessDate>,
+    /// Cross-border movement direction (`EXPORT` or `IMPORT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
 }
 
 impl ReportLine {
@@ -139,7 +154,11 @@ impl ReportLine {
         }
         let blank = |s: &Option<String>| s.as_deref().is_some_and(|v| v.trim().is_empty());
         super::require(
-            !blank(&self.buyer_tax_id) && !blank(&self.document_ref),
+            !blank(&self.buyer_tax_id)
+                && !blank(&self.document_ref)
+                && !blank(&self.destination_country)
+                && !blank(&self.commodity_code)
+                && !blank(&self.direction),
             "blank id/ref",
         )?;
         Ok(())
@@ -191,6 +210,13 @@ impl ReportLine {
             redeemed_points
         );
         merge!(document_ref, vat_rate_code);
+        merge!(
+            destination_country,
+            commodity_code,
+            gross_weight_mg,
+            notification_date,
+            direction
+        );
         Ok(())
     }
     /// Require an optional tax fact at posting time, naming the missing fact and line.

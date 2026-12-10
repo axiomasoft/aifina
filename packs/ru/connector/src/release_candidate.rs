@@ -86,6 +86,9 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let seller_tax: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/seller_tax_policy.json"))
             .map_err(bad_pack)?;
+    let eaeu: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../release/eaeu_compliance_policy.json"))
+            .map_err(bad_pack)?;
     let districts: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_str(include_str!(
         "../../atcp/baseline/federal_rk_sn_districts.json"
     ))
@@ -111,6 +114,7 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
         .chain(procurement)
         .chain(payroll)
         .chain(seller_tax)
+        .chain(eaeu)
     {
         attrs[name] = value;
     }
@@ -126,6 +130,10 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     archive.files.insert(
         "rules/month_close_mc16_mc26_cel.json".into(),
         include_bytes!("../../atcp/rules/month_close_mc16_mc26_cel.json").to_vec(),
+    );
+    archive.files.insert(
+        "schemas/fts_statform_pp891.xsd".into(),
+        include_bytes!("../../release/fts_statform_pp891.xsd").to_vec(),
     );
     manifest["files"] = inventory(&archive);
     manifest["version"] = json!(version);

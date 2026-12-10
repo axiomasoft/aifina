@@ -1,5 +1,6 @@
 //! Seller report staging contracts and reconciliation decisions.
 #![forbid(unsafe_code)]
+pub mod compliance;
 pub mod reconciliation;
 pub mod report;
 
