@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn m12_outbox_concurrent_late_commit_never_skipped() -> Result<(), String> {
+async fn outbox_cursor_includes_late_concurrent_commits() -> Result<(), String> {
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(pg).await?;
     let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {

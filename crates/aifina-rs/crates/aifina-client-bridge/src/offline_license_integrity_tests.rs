@@ -1,4 +1,4 @@
-//! Round 2 regression tests for FRB + SQLite3MC licensing (`Blocker 3`, `Major 1`, `Major 2`):
+//! Native and SQLite license integrity across restarts.
 //! - Same-sequence conflict quarantine persists across `shutdown_graceful` + `open_local_core`.
 //! - Clock rollback during `lic.envelope.override` persists `TAMPER_FAIL_CLOSED` across restart.
 //! - Decreasing `tarifflerPolicyEpoch` with higher `envelopeSeq` is rejected (`409`).

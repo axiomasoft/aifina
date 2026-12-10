@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_r3_m2_ws_replay_immediately_aborts_on_staff_epoch_revocation() -> Result<(), String> {
+async fn ws_replay_immediately_aborts_on_staff_epoch_revocation() -> Result<(), String> {
     let srv = spawn_test_server(ApiConfig {
         ws_ring_capacity: 512,
         ..ApiConfig::default()

@@ -1,6 +1,6 @@
-//! Round 2 PG E2E regression suite (Part 2: Statutory Periods & Hardware Quorum):
-//! - Major 2: Real host hardware probe in `new_production_pg` (unchanged -> VALID; 3/5 drift -> HW_DRIFT)
-//! - Major 3: Authoritative `fin_journal_entry` period lookup at HTTP Barrier 7 & direct CommandBus
+//! Statutory period and hardware quorum checks on the production PostgreSQL host.
+//! - Real host hardware probe in `new_production_pg` (unchanged -> VALID; 3/5 drift -> HW_DRIFT)
+//! - Authoritative `fin_journal_entry` period lookup at HTTP Barrier 7 & direct CommandBus
 
 use std::sync::Arc;
 
@@ -14,9 +14,9 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::fixtures::{
-    P26PgHarness, http_call, iso_from_epoch, now_utc_secs, register_test_actors,
+    EntitlementPgHarness, http_call, iso_from_epoch, now_utc_secs, register_test_actors,
 };
-use super::r2_security_suite::build_custom_axlic;
+use super::license_activation_suite::build_custom_axlic;
 
 async fn seed_balanced_journal_entry(
     su: &sqlx::PgPool,
@@ -72,8 +72,8 @@ async fn seed_balanced_journal_entry(
 }
 
 #[tokio::test]
-async fn r2_majors_2_3_authoritative_period_and_production_hw_quorum() -> Result<(), String> {
-    let h = P26PgHarness::start("aifina_p26_r2_hw").await?;
+async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> Result<(), String> {
+    let h = EntitlementPgHarness::start("aifina_p26_r2_hw").await?;
     let (state, addr) = h.boot_server().await?;
     let now_s = now_utc_secs();
 

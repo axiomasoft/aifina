@@ -1,4 +1,4 @@
-//! Shared PG 19 + Odyssey fixture, signed `.axlic` builder, and HTTP client helpers for P2.6 E2E.
+//! Shared PG 19 + Odyssey fixture, signed `.axlic` builder, and HTTP client helpers for entitlement tests.
 
 #[path = "fixtures/license.rs"]
 mod license;
@@ -87,7 +87,7 @@ pub(crate) async fn connect_raw(dsn: &str) -> Result<PgPool, String> {
     Err(last_err)
 }
 
-pub(crate) struct P26PgHarness {
+pub(crate) struct EntitlementPgHarness {
     pub(crate) pg: IsolatedPg19WithOdyssey,
     pub(crate) su: PgPool,
     pub(crate) pod_id: String,
@@ -97,7 +97,7 @@ pub(crate) struct P26PgHarness {
     pub(crate) work_dir: std::path::PathBuf,
 }
 
-impl P26PgHarness {
+impl EntitlementPgHarness {
     pub(crate) async fn start(tag: &str) -> Result<Self, String> {
         let pg = IsolatedPg19WithOdyssey::start(tag, "aifina_su_pw", "aifina_rt_pw")?;
         let db_name = pg

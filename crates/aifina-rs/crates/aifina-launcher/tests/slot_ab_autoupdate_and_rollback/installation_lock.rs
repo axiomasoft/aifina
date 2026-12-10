@@ -1,8 +1,8 @@
 use super::*;
 
 #[tokio::test]
-async fn b4_exclusive_lock_held_across_migration_and_plaintext_wal_truncate_rollback()
--> Result<(), String> {
+async fn exclusive_lock_spans_migration_and_plaintext_wal_truncate_rollback() -> Result<(), String>
+{
     let v100 = semver::Version::parse("1.0.0").map_err(|e| e.to_string())?;
     let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;
     let online_mode = TufClockMode::Online {
@@ -164,7 +164,7 @@ exit 1
 }
 
 #[tokio::test]
-async fn m1_tuf_trust_store_is_single_atomic_file_across_root_rotation() -> Result<(), String> {
+async fn tuf_trust_store_is_single_atomic_file_across_root_rotation() -> Result<(), String> {
     let v100 = semver::Version::parse("1.0.0").map_err(|e| e.to_string())?;
     let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;
     let online_mode = TufClockMode::Online {

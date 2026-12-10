@@ -1,9 +1,9 @@
-//! Round 2 PG E2E regression suite (Part 1: Security & Monotonicity):
-//! - Blocker 1: Cross-account `.axlic` placement check on activation
-//! - Blocker 2: CP conflict quarantine propagated to pod + lagging pod rejects CP `StaleRejected`
-//! - Blocker 4: Direct `EntitlementPort::activate_offline_axlic` rejected fail-closed (`403`)
-//! - Major 1: `tarifflerPolicyEpoch` monotonicity (`409 aifina.license.stale_policy_epoch`)
-//! - Major 4: Production `ApiState` uses PG-backed PII vault & fail-closed production flag
+//! PostgreSQL license activation, account binding, and envelope monotonicity.
+//! - Cross-account `.axlic` placement check on activation
+//! - CP conflict quarantine propagated to pod + lagging pod rejects CP `StaleRejected`
+//! - Direct `EntitlementPort::activate_offline_axlic` rejected fail-closed (`403`)
+//! - `tarifflerPolicyEpoch` monotonicity (`409 aifina.license.stale_policy_epoch`)
+//! - Production `ApiState` uses PG-backed PII vault & fail-closed production flag
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -22,7 +22,7 @@ use hyper::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use super::fixtures::{
-    P26PgHarness, TEST_AXLIC_KEY_ID, TEST_AXLIC_SEED, build_signed_axlic, http_call,
+    EntitlementPgHarness, TEST_AXLIC_KEY_ID, TEST_AXLIC_SEED, build_signed_axlic, http_call,
     iso_from_epoch, now_utc_secs,
 };
 
@@ -90,8 +90,9 @@ pub(super) fn build_custom_axlic(
 }
 
 #[tokio::test]
-async fn r2_blockers_1_2_4_and_majors_1_4_security_regression() -> Result<(), String> {
-    let h = P26PgHarness::start("aifina_p26_r2_sec").await?;
+async fn license_activation_enforces_account_binding_conflict_quarantine_and_policy_epoch()
+-> Result<(), String> {
+    let h = EntitlementPgHarness::start("aifina_p26_r2_sec").await?;
     let (state, addr) = h.boot_server().await?;
     let now_s = now_utc_secs();
     let store = Arc::clone(state.entitlement_store.as_ref().ok_or("missing store")?);

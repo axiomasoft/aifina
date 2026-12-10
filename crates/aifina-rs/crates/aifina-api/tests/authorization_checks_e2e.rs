@@ -1,5 +1,4 @@
-//! Live E2E regression suite verifying EVERY Round 2 security invariant (B1..B4, B6..B9, M1..M7)
-//! across HTTP middleware, `AuthzCommandBus`, `AuthzSemanticQuery`, and stateless MCP `/mcp/v1`.
+//! Authorization across HTTP middleware, `AuthzCommandBus`, `AuthzSemanticQuery`, and stateless MCP.
 
 #![forbid(unsafe_code)]
 
@@ -168,7 +167,7 @@ fn grant(
 }
 
 #[tokio::test]
-async fn round2_blockers_b1_b2_b3_b4_b6_b7_b8_b9_and_majors_m1_m2_m3_m4_m5_m6_m7()
+async fn session_and_org_authorization_enforces_approval_and_sensitive_read_boundaries()
 -> Result<(), String> {
     let shutdown = CancellationToken::new();
     let fail_next_bus = Arc::new(AtomicBool::new(false));

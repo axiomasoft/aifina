@@ -1,7 +1,7 @@
-//! Round 2 PG E2E regression suite covering ControLLM AI credits:
-//! - Blocker 5: Cross-account operation-key isolation + owner/fingerprint/estimate conflict check
-//! - Blocker 6: Per-billing-month credit budgets (month rollover/expiry never corrupts current month)
-//! - Blocker 7: TX1 lease ownership, expiry rejection, superseded token rejection, and TTL clamping
+//! Account and period isolation for AI credit reservations and TX1 leases.
+//! - Cross-account operation-key isolation + owner/fingerprint/estimate conflict check
+//! - Per-billing-month credit budgets (month rollover/expiry never corrupts current month)
+//! - TX1 lease ownership, expiry rejection, superseded token rejection, and TTL clamping
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use hyper::{Method, StatusCode};
 use serde_json::json;
 
 use super::fixtures::{
-    P26PgHarness, build_signed_axlic, http_call, now_utc_secs, register_test_actors,
+    EntitlementPgHarness, build_signed_axlic, http_call, now_utc_secs, register_test_actors,
 };
 
 async fn claim_tx1(
@@ -78,7 +78,7 @@ async fn reserve_call(
 }
 
 async fn seed_second_account(
-    h: &P26PgHarness,
+    h: &EntitlementPgHarness,
     db_name: &str,
     ten_b: &TenantId,
     org_b: &OrgId,
@@ -147,9 +147,9 @@ async fn seed_second_account(
 }
 
 #[tokio::test]
-async fn r2_credits_blockers_5_6_7_isolation_monthly_balance_and_tx1_ownership()
+async fn credit_reservations_isolate_accounts_monthly_balances_and_lease_owners()
 -> Result<(), String> {
-    let h = P26PgHarness::start("aifina_p26_r2_cred").await?;
+    let h = EntitlementPgHarness::start("aifina_p26_r2_cred").await?;
     let db_name =
         h.pg.odyssey_runtime_dsn()
             .rsplit('/')

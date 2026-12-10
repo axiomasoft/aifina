@@ -47,13 +47,13 @@ async fn claim_tx1_lease(
     }
 }
 
-use super::fixtures::{P26PgHarness, build_signed_axlic, http_call, now_utc_secs};
+use super::fixtures::{EntitlementPgHarness, build_signed_axlic, http_call, now_utc_secs};
 use hyper::{Method, StatusCode};
 
 #[tokio::test]
 async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() -> Result<(), String>
 {
-    let h = P26PgHarness::start("aifina_p26_credits").await?;
+    let h = EntitlementPgHarness::start("aifina_p26_credits").await?;
     let (state1, addr1) = h.boot_server().await?;
     let now_s = now_utc_secs();
 

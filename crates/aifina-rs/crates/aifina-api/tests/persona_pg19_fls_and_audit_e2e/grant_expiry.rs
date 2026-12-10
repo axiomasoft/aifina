@@ -10,8 +10,7 @@ use aifina_pack_ru_bank::treasury_requests::{APPROVE, CREATE};
 use treasury_fixture::TreasuryFixture;
 
 #[tokio::test]
-async fn live_pg19_round3_b5_grant_expiry_matching_m1_concurrent_grants_and_m3_replay()
--> Result<(), String> {
+async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(), String> {
     let (pg, su) = TestDatabase::create("aifina_api_p24_r3", true).await?;
 
     let ten_id = TenantId::parse("ten_01J00000000000000000000078").map_err(|e| e.to_string())?;

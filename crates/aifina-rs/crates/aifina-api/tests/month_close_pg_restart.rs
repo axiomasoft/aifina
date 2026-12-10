@@ -328,7 +328,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
 }
 
 #[tokio::test]
-async fn concurrent_close_replacement_fault_rollback_and_p36_upgrade() -> Result<(), String> {
+async fn concurrent_close_replacement_fault_rollback_and_journal_schema_upgrade()
+-> Result<(), String> {
     let pg = shared_pg()?;
     let org_c = ctx();
     let admin = ensure_schema_and_orgs(pg, &[&org_c], 15, 3).await?;

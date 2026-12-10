@@ -1,10 +1,10 @@
-//! Round 2 invariant regression tests for `aifina-authz`:
-//! - B3: Dual-control final execution verifies approval status, digest, both signer epochs, and one-time consumption.
-//! - B4: Unsigned bank draft egress rejects unbound `HumanActorProof` (`binding = None`).
-//! - B6: Server-derived ledger sensitivity (`derive_ledger_sensitivity`).
-//! - B9: Warm `ZeroTtlSnapshotCache` immediately expires `external_auditor` past `valid_to` without rules_version bump.
-//! - M6: `JournalLineRow` and `PayrollPostingBucket` obey L0 decimal-string Money wire contract (> 2^53-1).
-//! - M7: `BoundaryFreePayloadValidator::validate_query` rejects percent-encoded forbidden query keys.
+//! Authorization invariants for dual control, proof binding, grants, and sensitive data.
+//! - Dual-control final execution verifies approval status, digest, both signer epochs, and one-time consumption.
+//! - Unsigned bank draft egress rejects unbound `HumanActorProof` (`binding = None`).
+//! - Server-derived ledger sensitivity (`derive_ledger_sensitivity`).
+//! - Warm `ZeroTtlSnapshotCache` immediately expires `external_auditor` past `valid_to` without rules_version bump.
+//! - `JournalLineRow` and `PayrollPostingBucket` obey L0 decimal-string Money wire contract (> 2^53-1).
+//! - `BoundaryFreePayloadValidator::validate_query` rejects percent-encoded forbidden query keys.
 
 #![forbid(unsafe_code)]
 
@@ -22,7 +22,7 @@ use aifina_ports::HumanActorProof;
 use serde_json::Value;
 
 #[test]
-fn b3_dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use()
+fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use()
 -> Result<(), String> {
     let org = OrgId::parse("org_01J00000000000000000000051").map_err(|e| e.to_string())?;
     let mut engine = AdaptiveSodEngine::default();
@@ -185,7 +185,7 @@ fn b3_dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_
 }
 
 #[test]
-fn b4_unsigned_bank_draft_forbids_unbound_proof_path() -> Result<(), String> {
+fn unsigned_bank_draft_requires_bound_proof() -> Result<(), String> {
     let actor = ActorId::parse("usr_01J00000000000000000000052").map_err(|e| e.to_string())?;
     let session = SessionId::parse("ses_01J00000000000000000000052").map_err(|e| e.to_string())?;
     let now = 1_775_800_000i64;
@@ -227,7 +227,7 @@ fn b4_unsigned_bank_draft_forbids_unbound_proof_path() -> Result<(), String> {
 }
 
 #[test]
-fn b9_warm_cache_expires_auditor_at_valid_to_without_rules_version_bump() -> Result<(), String> {
+fn warm_cache_expires_auditor_at_valid_to_without_rules_version_bump() -> Result<(), String> {
     let org = OrgId::parse("org_01J00000000000000000000053").map_err(|e| e.to_string())?;
     let mut reg = PersonaRoleRegistry::with_seeded_builtins();
     let t0 = 1_775_800_000i64;
@@ -289,7 +289,8 @@ fn b9_warm_cache_expires_auditor_at_valid_to_without_rules_version_bump() -> Res
 }
 
 #[test]
-fn b6_and_m6_ledger_money_wire_contract_and_server_sensitivity_derivation() -> Result<(), String> {
+fn ledger_money_uses_decimal_strings_and_sensitivity_is_derived_server_side() -> Result<(), String>
+{
     let huge_minor: i64 = 9_007_199_254_740_993; // > JS MAX_SAFE_INTEGER (2^53 - 1)
     let row = JournalLineRow {
         entry_id: "jrn_1".to_owned(),
@@ -335,7 +336,7 @@ fn b6_and_m6_ledger_money_wire_contract_and_server_sensitivity_derivation() -> R
 }
 
 #[test]
-fn m7_percent_encoded_boundary_query_keys_rejected() -> Result<(), String> {
+fn rejects_percent_encoded_boundary_query_keys() -> Result<(), String> {
     for encoded in [
         "org%5Fid=org_other",
         "%6f%72%67Id=org_other",
