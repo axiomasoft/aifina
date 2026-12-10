@@ -24,6 +24,7 @@ use crate::pii_vault_runtime::{PiiVaultRuntime, load_or_init_external_signing_ke
 use crate::router::{ApiConfig, ApiState};
 
 mod config;
+pub(crate) mod flexcrm;
 pub use config::PgServerConfig;
 use config::load_verifying_key_ring;
 
@@ -280,6 +281,7 @@ impl ApiState {
         state.ukep = std::env::var_os("AIFINA_UKEP_CONFIG")
             .map(|path| crate::routes::ukep::open(std::path::Path::new(&path)))
             .transpose()?;
+        state.configure_sibling_pg(&cp_pool).await?;
         state.edo = edo;
         state.bank = bank;
         state.assistant =

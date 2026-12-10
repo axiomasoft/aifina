@@ -149,7 +149,8 @@ pub struct ApiState {
     pub idempotency: IdempotencyCoordinator,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
-    /// Anti-replay 60s JTI store for `X-Flex-Sibling-Token`.
+    pub(crate) sibling: crate::production::flexcrm::SiblingHost,
+    /// Process-local wire signature nonce store.
     pub jti_replay_store: JtiReplayStore,
     /// Trusted Ed25519 keys for `X-Flex-Sibling-Token`.
     pub sibling_verifying_keys: HashMap<String, VerifyingKey>,

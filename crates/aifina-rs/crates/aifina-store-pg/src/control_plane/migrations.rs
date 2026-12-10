@@ -40,6 +40,12 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp p2.7 partners migration failed: {e}"))
         })?;
+    let registry = aifina_schema_gen::flexcrm::replay_schema(true)
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    sqlx::raw_sql(AssertSqlSafe(registry))
+        .execute(admin_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     Ok(())
 }
 

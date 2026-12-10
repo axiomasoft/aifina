@@ -197,6 +197,15 @@ impl DualDbDdlCompiler {
             ));
         }
 
+        // The admission registry belongs to the cluster control plane, which has its own roles.
+        if (t.schema, t.name) == ("aifina_cp", "auth_jti_seen") {
+            out.push_str("ALTER TABLE aifina_cp.auth_jti_seen OWNER TO aifina_cp_owner;
+                REVOKE ALL ON aifina_cp.auth_jti_seen FROM PUBLIC;
+                GRANT SELECT, INSERT, UPDATE, DELETE ON aifina_cp.auth_jti_seen TO aifina_cp_runtime;
+");
+            return Ok(out);
+        }
+
         // Ownership + Paired ENABLE + FORCE RLS strictly compiled via rls_compiler (0 hand-written policies)
         out.push_str(&compile_pg19_rls_block(t));
 

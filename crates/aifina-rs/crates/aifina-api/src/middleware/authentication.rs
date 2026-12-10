@@ -1,10 +1,9 @@
 use super::*;
 
-fn authenticate_sibling_token(
+async fn authenticate_sibling_token(
     state: &ApiState,
     headers: &axum::http::HeaderMap,
     correlation_id: CommandReceiptId,
-    now_secs: i64,
 ) -> Result<TenantCtx, ProblemDetails> {
     let sibling_hv = headers.get("X-Flex-Sibling-Token").ok_or_else(|| {
         ProblemDetails::from_code(
@@ -18,26 +17,17 @@ fn authenticate_sibling_token(
             "invalid UTF-8 in X-Flex-Sibling-Token",
         )
     })?;
-    let verified = verify_flex_sibling_token(
+    use aifina_bridges::flexcrm::{SiblingAdmission, verify};
+    let now_ms = state.clock_override_epoch_secs().map_or_else(
+        || jiff::Timestamp::now().as_millisecond(),
+        |s| s.saturating_mul(1000),
+    );
+    let launch = verify(
         token,
         &state.sibling_verifying_keys,
-        &state.jti_replay_store,
-        |org_id| state.current_policy_epoch(org_id),
-        now_secs,
+        now_ms.div_euclid(1000),
     )?;
-    Ok(TenantCtx {
-        tenant_id: verified.tenant_id,
-        org_id: verified.org_id,
-        actor_id: verified.actor_id,
-        actor_kind: verified.actor_kind,
-        session_id: aifina_core::SessionId::generate(),
-        active_role_id: verified.claims.active_role_id,
-        policy_epoch: verified.claims.aifina_policy_epoch,
-        staff_epoch: 1,
-        correlation_id,
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-    })
+    state.admit(launch, now_ms, correlation_id).await
 }
 
 pub(super) async fn authenticate_and_verify_persona(
@@ -58,7 +48,7 @@ pub(super) async fn authenticate_and_verify_persona(
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
         if path.starts_with("/api/v1/seams/flexcrm/") {
-            let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+            let ctx = authenticate_sibling_token(state, headers, correlation_id).await?;
             return Ok((ctx, None));
         }
         // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
@@ -106,7 +96,7 @@ pub(super) async fn authenticate_and_verify_persona(
 
     // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if headers.contains_key("X-Flex-Sibling-Token") {
-        let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+        let ctx = authenticate_sibling_token(state, headers, correlation_id).await?;
         return Ok((ctx, None));
     }
 

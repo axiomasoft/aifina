@@ -163,3 +163,5 @@ mod studio_tests {
         Ok(())
     }
 }
+
+pub mod flexcrm;

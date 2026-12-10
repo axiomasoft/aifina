@@ -4,6 +4,7 @@ pub mod assistant_local;
 pub mod assistant_metering;
 pub mod coa;
 pub mod finbridge;
+pub mod flexcrm;
 pub mod hitl;
 pub mod journal;
 mod lease;

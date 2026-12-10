@@ -94,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-analytics",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-ci",
  "aifina-config-payroll",
  "aifina-core",
@@ -192,6 +193,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

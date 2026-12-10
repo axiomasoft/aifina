@@ -17,6 +17,10 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
     let mut sql = aifina_schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    sql.push_str(
+        &aifina_schema_gen::flexcrm::replay_schema(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)

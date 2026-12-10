@@ -2,6 +2,8 @@
 //! recursive Boundary-Free Payload Law, `X-Flex-Sibling-Token` (Ed25519 JWS 45s + JTI replay),
 //! and `X-Axioma-Wire-Signature` (Ed25519 over method, target, timestamp, nonce and JCS body).
 
+#[cfg(test)]
+mod sibling_smoke;
 mod signatures;
 pub use signatures::JtiReplayStore;
 pub use signatures::SiblingJwsClaims;
@@ -10,15 +12,14 @@ pub use signatures::VerifiedSiblingIdentity;
 pub use signatures::WIRE_SIGNATURE_MAX_SKEW_SECS;
 pub use signatures::WireSignatureInput;
 pub use signatures::verify_axioma_wire_signature;
-pub use signatures::verify_flex_sibling_token;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use aifina_authz::BoundaryFreePayloadValidator;
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, TenantId,
-    canonicalize_jcs_bytes, scan_json_strict,
+    CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, canonicalize_jcs_bytes,
+    scan_json_strict,
 };
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
@@ -28,6 +29,36 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Verify the original internal-ID contract for callers supplying their own epoch and replay guard.
+pub fn verify_flex_sibling_token(
+    compact_jws: &str,
+    verifying_keys: &HashMap<String, VerifyingKey>,
+    replay_store: &JtiReplayStore,
+    policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
+    now_epoch_secs: i64,
+) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
+    use aifina_bridges::flexcrm::{Identity, invalid, verify};
+    let verified = verify(compact_jws, verifying_keys, now_epoch_secs)?;
+    let Identity::Local(tenant_id, org_id, actor_id) = verified.identity() else {
+        return Err(invalid("external identity requires sibling admission"));
+    };
+    verified.check_epoch(policy_epoch_for_org(org_id))?;
+    let claims = verified.legacy_claims()?;
+    replay_store
+        .check_and_insert(&claims.jti, now_epoch_secs)
+        .map_err(|e| match e.status {
+            401 => aifina_bridges::flexcrm::replayed(),
+            _ => aifina_bridges::flexcrm::unavailable(e.detail),
+        })?;
+    Ok(VerifiedSiblingIdentity {
+        tenant_id: tenant_id.clone(),
+        org_id: org_id.clone(),
+        actor_id: actor_id.clone(),
+        actor_kind: verified.actor_kind(),
+        claims,
+    })
+}
 
 /// Canonical JSON media type (`application/json; charset=utf-8`).
 pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
@@ -173,6 +204,15 @@ pub fn jcs_problem_response_with_headers(
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, PROBLEM_JSON_CONTENT_TYPE);
+    if problem.code == "aifina.auth.policy_epoch_stale"
+        && let Some(epoch) = problem
+            .violations
+            .iter()
+            .find(|v| v.field == "aifina_policy_epoch" && v.code == "current_epoch")
+        && let Ok(epoch) = epoch.message.parse::<u64>()
+    {
+        builder = builder.header("X-Axioma-Current-Policy-Epoch", epoch);
+    }
     if let Some(secs) = retry_after_secs
         && let Ok(hv) = HeaderValue::from_str(&secs.to_string())
     {

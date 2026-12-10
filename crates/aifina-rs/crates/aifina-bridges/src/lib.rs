@@ -2,3 +2,5 @@
 #![forbid(unsafe_code)]
 
 pub mod finbridge;
+
+pub mod flexcrm;
