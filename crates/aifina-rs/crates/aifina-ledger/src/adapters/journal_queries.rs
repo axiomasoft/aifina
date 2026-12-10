@@ -117,9 +117,11 @@ pub fn query(key: &str, raw: &str) -> Result<Option<JournalQuery>, ProblemDetail
             return Ok(Some(JournalQuery::AmendedDeltas(target.source_document_id)));
         }
         "fin.vat_register" => {
-            return Ok(Some(JournalQuery::VatRegister(
-                serde_json::from_str(raw).map_err(invalid)?,
-            )));
+            let filter: VatRegisterFilter = serde_json::from_str(raw).map_err(invalid)?;
+            if filter.cursor.is_some() && filter.page_size.is_none() {
+                return Err(invalid("cursor requires pageSize"));
+            }
+            return Ok(Some(JournalQuery::VatRegister(filter)));
         }
         "fin.lot_lineage" => {
             #[derive(Deserialize)]
@@ -176,7 +178,8 @@ mod tests {
         );
         assert_eq!(access("{}")?, VatRegisterAccess::Scan);
         assert!(access(r#"{"pageSize":0}"#).is_err());
-        assert!(access(r#"{"cursor":"nope"}"#).is_err());
+        assert!(access(r#"{"pageSize":1,"cursor":"nope"}"#).is_err());
+        assert!(access(r#"{"cursor":"0|vat_01J0000000000000000000000A"}"#).is_err());
         Ok(())
     }
 }

@@ -188,12 +188,17 @@ pub fn trim_page<T, C: Into<String>>(
     size: Option<PageSize>,
     cursor_of: impl FnOnce(&T) -> C,
 ) -> Option<String> {
+    page_boundary(rows, size).map(|last| cursor_of(last).into())
+}
+
+/// Trims a keyset read and returns the last retained row only when another page exists.
+pub fn page_boundary<T>(rows: &mut Vec<T>, size: Option<PageSize>) -> Option<&T> {
     let size = usize::try_from(u32::from(size?)).ok()?;
     if rows.len() <= size {
         return None;
     }
     rows.truncate(size);
-    rows.last().map(|last| cursor_of(last).into())
+    rows.last()
 }
 
 fn split_cursor(raw: &str) -> Result<(&str, &str), String> {

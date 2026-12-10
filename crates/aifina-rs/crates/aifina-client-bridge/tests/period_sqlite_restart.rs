@@ -82,32 +82,23 @@ async fn book_epoch_survives_native_restart() -> Result<(), String> {
 async fn verify_vat_register_paging(
     read: impl AsyncFn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
 ) -> Result<(), String> {
-    let ids = |rows: &serde_json::Value| -> Result<Vec<String>, String> {
-        rows.as_array()
-            .ok_or("rows must be an array")?
-            .iter()
-            .map(|r| Ok(r["id"].as_str().ok_or("id")?.to_owned()))
-            .collect()
-    };
-    let all = ids(&read("fin.vat_register", serde_json::json!({})).await?)?;
-    if all.len() < 2 {
-        return Err("scenario must leave more than one VAT register row".to_owned());
-    }
-    let mut walked = Vec::new();
-    let mut filters = serde_json::json!({"pageSize": 1});
-    for _ in 0..=all.len() {
+    use serde_json::json;
+
+    let all = read("fin.vat_register", json!({})).await?;
+    let rows = all.as_array().ok_or("expected an unpaged VAT register")?;
+    assert!(rows.len() >= 2);
+    let mut filters = json!({"pageSize": 1});
+    for (index, expected) in rows.iter().enumerate() {
         let page = read("fin.vat_register#page", filters.clone()).await?;
-        walked.extend(ids(&page["data"])?);
-        match page["nextCursor"].as_str() {
-            Some(cursor) => filters["cursor"] = cursor.into(),
-            None => break,
+        assert_eq!(page["data"], json!([expected]));
+        let cursor = page.get("nextCursor").ok_or("missing nextCursor")?;
+        if index + 1 == rows.len() {
+            assert!(cursor.is_null());
+        } else {
+            filters["cursor"] = cursor.as_str().ok_or("missing continuation cursor")?.into();
         }
     }
-    if walked == all {
-        Ok(())
-    } else {
-        Err(format!("cursor walk {walked:?} differs from {all:?}"))
-    }
+    Ok(())
 }
 
 #[tokio::test]

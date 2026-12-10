@@ -90,18 +90,25 @@ async fn fresh_database_migrates_twice_and_keeps_the_admission_guard() -> Result
     if !partial.is_some_and(|d| d.contains("WHERE (party_id IS NOT NULL)")) {
         return Err("settlement balances index must exist as a partial index".to_owned());
     }
-    let vat_period: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_indexes WHERE indexname = 'fin_vat_register_period_idx'",
+    // Model an existing installation whose VAT register predates the quarter index.
+    sqlx::query("DROP INDEX public.fin_vat_register_period_idx")
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+    apply_data_plane_p23_migrations(&su)
+        .await
+        .map_err(|e| format!("second pass: {e}"))?;
+    let vat_period: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+         AND tablename = 'fin_vat_register_entry' AND indexname = 'fin_vat_register_period_idx'",
     )
     .fetch_one(&su)
     .await
     .map_err(|e| e.to_string())?;
-    if vat_period != 1 {
-        return Err("VAT register period index must exist after the migrations".to_owned());
-    }
-    apply_data_plane_p23_migrations(&su)
-        .await
-        .map_err(|e| format!("second pass: {e}"))?;
+    assert!(
+        vat_period.contains("(org_id, vat_period, created_at_ms, id)"),
+        "{vat_period}"
+    );
     guard_rejects_a_write_without_org_context(&su).await
 }
 
