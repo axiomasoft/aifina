@@ -3,10 +3,14 @@
 mod adjustment;
 #[cfg(test)]
 mod adjustment_smoke;
+pub mod benefits;
 mod calendar;
 #[cfg(test)]
 pub(crate) mod calendar_smoke;
+#[path = "../../../../aifina-store-pg/src/adapters/payroll/benefits.rs"]
+mod case;
 pub mod delivery;
+pub mod delivery_claim;
 mod mutations;
 #[cfg(test)]
 mod occupancy_smoke;
@@ -61,23 +65,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-/// Static capability map for HR / payroll write commands.
-#[must_use]
-pub fn command_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.staffing_slot.create"
-        | "hr.order.hire"
-        | "hr.order.terminate"
-        | "hr.efs1.submit_signed" => Some("hr.order.manage"),
-        "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.retro.recalculate"
-        | "payroll.tranche.post"
-        | "payroll.run.post"
-        | "payroll.npd.confirm_receipt"
-        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
-        _ => None,
-    }
-}
+pub use case::command_ability;
 
 /// Dispatches an HR / payroll command inside SQLite `BEGIN IMMEDIATE` via [`PayrollCommandHandler`].
 pub fn dispatch(
@@ -112,6 +100,12 @@ pub fn dispatch(
         group_seq: 0,
     };
     use futures_util::FutureExt;
+    if matches!(key, case::EVENT | case::REPLY) {
+        return case::run(&mut repo, h, key, payload, now_ms)
+            .now_or_never()
+            .ok_or_else(|| db_err("local event yielded"))?
+            .map(Some);
+    }
     let (out, record) = if adjustment::handles(key, payload) {
         let (result, record) = adjustment::run(&mut repo, h, key, payload, now_ms)
             .now_or_never()

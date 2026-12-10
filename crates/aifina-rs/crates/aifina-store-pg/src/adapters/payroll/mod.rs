@@ -2,7 +2,11 @@
 
 #[path = "../../../../aifina-store-sqlite/src/adapters/payroll/adjustment.rs"]
 mod adjustment;
+#[path = "benefits.rs"]
+mod case;
 pub(crate) mod delivery;
+pub(crate) use aifina_store_sqlite::adapters::payroll::benefits;
+pub mod delivery_claim;
 mod mutations;
 pub mod reads;
 #[path = "adjustment.rs"]
@@ -60,23 +64,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-/// Static capability map for HR / payroll write commands (mirrors `configs/payroll`).
-#[must_use]
-pub fn command_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.staffing_slot.create"
-        | "hr.order.hire"
-        | "hr.order.terminate"
-        | "hr.efs1.submit_signed" => Some("hr.order.manage"),
-        "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.retro.recalculate"
-        | "payroll.tranche.post"
-        | "payroll.run.post"
-        | "payroll.npd.confirm_receipt"
-        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
-        _ => None,
-    }
-}
+pub use case::command_ability;
 
 /// Dispatches an HR / payroll command inside PG TX2 via the host-injected [`PayrollCommandHandler`].
 pub async fn dispatch(
@@ -107,6 +95,11 @@ pub async fn dispatch(
         idempotency,
         group_seq: 0,
     };
+    if matches!(key, case::EVENT | case::REPLY) {
+        return case::run(&mut repo, h, key, payload, now_ms)
+            .await
+            .map(Some);
+    }
     if adjustment::handles(key, payload) {
         return adjustment::run(&mut repo, h, key, payload, now_ms)
             .await
