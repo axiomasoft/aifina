@@ -101,15 +101,11 @@ fn authenticated_refusal_requires_the_entire_order_and_exact_container_framing()
     let mut tail = wire(1);
     tail["cursorSeq"] = json!("10409");
     let mut page = json!(route.envelope("billium.accounting.page.v1"));
-    for (field, v) in [
-        ("afterCursor", json!("0")),
-        ("throughCursor", json!("10409")),
-        ("limit", json!(3)),
-        ("count", json!(3)),
-        ("facts", json!([wire(0), middle, tail])),
-    ] {
-        page[field] = v;
-    }
+    page["afterCursor"] = json!("0");
+    page["throughCursor"] = tail["cursorSeq"].clone();
+    page["limit"] = json!(3);
+    page["count"] = json!(3);
+    page["facts"] = json!([wire(0), middle, tail]);
     let signed = |p: &Value, archive: bool, lf: bool| {
         let mut header = p.clone();
         let mut body = aifina_core::canonicalize_jcs_string(p).unwrap();

@@ -2,7 +2,8 @@ use super::*;
 use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 #[path = "finbridge_matrix.rs"]
 mod matrix;
-use matrix::{Database, Result};
+pub(super) use matrix::Database;
+use matrix::Result;
 
 impl Database for SqliteLifecycleHost {
     const PG: bool = false;

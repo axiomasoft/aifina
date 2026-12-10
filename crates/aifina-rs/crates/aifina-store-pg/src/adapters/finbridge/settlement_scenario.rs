@@ -235,6 +235,15 @@ async fn org_host(
     owner: PgPool,
 ) -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
     let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT current_user='aifina_runtime' AND pg_has_role(current_user,'axioma_app','USAGE') AND row_security_active('public.sync_inbox'::regclass)",
+    )
+    .fetch_one(&runtime)
+    .await?;
+    assert!(
+        scoped,
+        "FinBridge bus requires the RLS-constrained application pool"
+    );
     let ctx = TenantCtx {
         org_id: aifina_core::OrgId::generate(),
         tenant_id: aifina_core::TenantId::generate(),
@@ -319,6 +328,7 @@ async fn signed_bus_accounting_matrix_usn() -> TestResult {
 
 #[path = "../../../../aifina-client-bridge/src/core/finbridge_retained_scenario.rs"]
 mod retained;
+use matrix::Database;
 
 #[tokio::test]
 #[ignore = "PASS-2 requires PG19 owner/runtime pools"]
@@ -328,13 +338,13 @@ async fn retained_signed_collection_on_postgres_bus() -> TestResult {
     ctx.active_role_id = "chief_accountant".into();
     let key = SigningKey::from_bytes(&[13; 32]);
     let svc = service(&ctx, &key);
-    retained::exercise(&svc, &key, &ctx, &bus, &query).await?;
+    retained::exercise(&owner, &svc, &key, &ctx, &bus, &query).await?;
     let mut collection = svc
         .inspect(&query, &ctx, json!({"retained":true}))
         .await?
         .data["collection"]
         .clone();
-    collection["after"] = json!(0);
+    collection["after"] = json!(2);
     let grant = jcs_sha256_hex(&(
         &ctx.actor_id,
         &ctx.active_role_id,
@@ -342,7 +352,7 @@ async fn retained_signed_collection_on_postgres_bus() -> TestResult {
         ctx.read_sensitive,
     ))?;
     let payload = json!({"kind":"collection","grant":grant,"collection":collection,"index":1});
-    let slot = retained::old_key(&ctx, &svc, &json!({"previous":2}))?;
+    let slot = retained::old_key(&ctx, &svc, &json!({"previous":4}))?;
     let hash = jcs_sha256_hex(&json!({"commandKey":INGEST,"orgId":ctx.org_id,"payload":payload}))?;
     let result = canonicalize_jcs_string(
         &json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":payload}),
@@ -353,7 +363,7 @@ async fn retained_signed_collection_on_postgres_bus() -> TestResult {
     let cached = svc.dispatch(&bus, &ctx, INGEST, payload).await?;
     assert!(cached.idempotency_replayed);
     assert_eq!(cached.cmd_receipt_id, id);
-    let replacement = retained::page(&svc, &key, 2, &[retained::member(&key, 19, false)]);
+    let replacement = retained::page(&svc, &key, 4, &[retained::member(&key, 19, false)]);
     assert_eq!(
         svc.dispatch(
             &bus,

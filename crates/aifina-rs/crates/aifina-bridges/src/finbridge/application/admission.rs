@@ -288,6 +288,106 @@ impl FactValidator {
     }
 }
 
+/// Original signature and the precise bytes it covered. Page positions are zero-based.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SignedDelivery {
+    /// Individually signed envelope.
+    Single {
+        /// Previous delivered prefix.
+        #[serde(with = "cursor_wire")]
+        after: i64,
+        /// Original bytes, including lexical whitespace.
+        body: String,
+        /// Signature header.
+        signature: String,
+    },
+    /// Member of a complete signed collection, with its requested range.
+    Collection {
+        /// Full signed bytes for later replay.
+        collection: SignedCollection,
+        /// Dispatcher-bound disclosure scope, included in the persisted command fingerprint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// Position in the authenticated order.
+        index: usize,
+    },
+    /// One member in an authenticated ordered page.
+    Page {
+        /// Exclusive starting position.
+        #[serde(with = "cursor_wire")]
+        after: i64,
+        /// Original signed page.
+        body: String,
+        /// Signature over the whole page.
+        signature: String,
+        /// Index of the selected record.
+        index: usize,
+    },
+}
+
+impl SignedDelivery {
+    /// Reverify the original container and each signed predecessor, including older JCS-signed page bytes.
+    pub fn inspect(&self, source: &SubscriptionSource) -> Result<Vec<CollectionMember>, FactError> {
+        let v = FactValidator::new()?;
+        match self {
+            Self::Collection { collection, .. } => v.inspect_collection(source, collection),
+            Self::Page {
+                after,
+                body,
+                signature,
+                ..
+            } => {
+                let wire = adapters::signed_json(&source.source, body.as_bytes(), signature)?;
+                v.page_members(source, *after, wire, None)
+            }
+            Self::Single {
+                after,
+                body,
+                signature,
+            } => {
+                let wire = adapters::signed_json(&source.source, body.as_bytes(), signature)?;
+                adapters::check_source(&source.source, &wire)?;
+                let cursor = position(&wire["cursorSeq"])?;
+                if *after < 0 || cursor <= *after {
+                    return Err(FactError::Contract("invalid signed successor".into()));
+                }
+                Ok(vec![CollectionMember {
+                    previous: *after,
+                    cursor,
+                    delivery: v.admit_member(&source.source, *after, wire),
+                }])
+            }
+        }
+    }
+
+    /// The member selected by this original proof.
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Page { index, .. } | Self::Collection { index, .. } => *index,
+            Self::Single { .. } => 0,
+        }
+    }
+
+    /// Authenticate the delivery using the contract of its stored proof.
+    pub fn admit(&self, source: &SubscriptionSource) -> Result<AdmittedDelivery, FactError> {
+        let members = self.inspect(source)?;
+        if matches!(self, Self::Page { .. }) {
+            // Historical Page admission required every member to be valid.
+            let page: Result<Vec<_>, _> = members.into_iter().map(|m| m.delivery).collect();
+            return page?
+                .into_iter()
+                .nth(self.index())
+                .ok_or_else(|| FactError::Contract("invalid page index".into()));
+        }
+        members
+            .into_iter()
+            .nth(self.index())
+            .ok_or_else(|| FactError::Contract("invalid member index".into()))?
+            .delivery
+    }
+}
+
 /// Original transport evidence plus the expected exclusive start and requested limit.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -303,6 +403,34 @@ pub struct SignedCollection {
     pub signature: String,
     /// Base64url manifest header for an offline archive.
     pub manifest: Option<String>,
+}
+
+impl SignedCollection {
+    /// Original individual proof format used by already committed page members.
+    pub fn page_member(&self, index: usize) -> SignedDelivery {
+        SignedDelivery::Page {
+            after: self.after,
+            body: self.body.clone(),
+            signature: self.signature.clone(),
+            index,
+        }
+    }
+
+    /// Recover the request limit from the stored page. Admission checks it against the signed range.
+    pub fn historical_page(after: i64, body: String, signature: String) -> Result<Self, FactError> {
+        #[derive(serde::Deserialize)]
+        struct Range {
+            limit: u8,
+        }
+        let limit = serde_json::from_str::<Range>(&body)?.limit;
+        Ok(Self {
+            after,
+            body,
+            signature,
+            limit,
+            manifest: None,
+        })
+    }
 }
 
 /// Member of an authenticated, structurally valid selection.

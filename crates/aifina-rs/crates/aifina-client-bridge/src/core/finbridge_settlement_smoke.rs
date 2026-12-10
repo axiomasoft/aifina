@@ -63,13 +63,6 @@ pub(super) async fn lifecycle(
         } else {
             // Restore the frozen producer's numeric Single proof into a real OPEN.
             // Replay posts the capture; invoice settlement must later reread the same WORM row.
-            let stream = service
-                .inspect(&NativeSemanticQuery(engine.host.clone()), ctx, json!({}))
-                .await?
-                .data["streamId"]
-                .as_str()
-                .unwrap()
-                .to_owned();
             let mut proof = payment;
             proof["after"] = json!(after);
             let f: Value = serde_json::from_str(proof["body"].as_str().unwrap())?;
@@ -79,7 +72,7 @@ pub(super) async fn lifecycle(
             let opening = super::delivery_tests::legacy::restore_opening(
                 &tx,
                 ctx,
-                &stream,
+                service,
                 &f,
                 &canonicalize_jcs_string(&proof)?,
                 aifina_store_sqlite::adapters::finbridge::QuarantineIdentity::Economic(

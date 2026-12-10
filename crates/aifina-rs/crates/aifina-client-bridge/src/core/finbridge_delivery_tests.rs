@@ -1,5 +1,5 @@
 //! The HTTP handler, periodic worker and archive importer use the encrypted native buses.
-use super::*;
+use super::{matrix_native::Database, *};
 use aifina_api::{
     ApiConfig, ApiState,
     workers::finbridge::{BilliumTransport, Subscription},
@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 #[path = "finbridge_wakeup_tests.rs"]
 mod wakeup;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const HISTORY: &str = "SELECT signature_evidence_jcs FROM finbridge_delivery ORDER BY cursor_seq";
 
 type Exchange = (EgressHttpMethod, String, Value, Option<EgressResponse>);
 

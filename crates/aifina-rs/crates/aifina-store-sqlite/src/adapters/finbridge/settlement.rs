@@ -105,7 +105,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let reference = &row["source_fact_ref"];
         let proof: SignedDelivery =
             serde_json::from_str(&row["signature_evidence_jcs"]).map_err(invalid)?;
-        let delivery = proof.admit(&source.source)?;
+        let delivery = proof
+            .admit(&source.source)
+            .map_err(service::admission_error)?;
         let DeliveryRecord::Known(fact) = delivery.record() else {
             return Err(invalid("invalid capture evidence"));
         };

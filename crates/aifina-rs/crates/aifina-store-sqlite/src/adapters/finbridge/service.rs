@@ -1,12 +1,13 @@
 //! Internal service binding kept outside all serialized command and query payloads.
-use super::{Result, StreamBinding, invalid};
-use aifina_bridges::finbridge::{AdmittedDelivery, FactError, FactValidator, cursor_wire};
-pub use aifina_bridges::finbridge::{SignedCollection, SubscriptionSource, TrustedSource};
+use super::{Result, StreamBinding, invalid, retained::Input};
+use aifina_bridges::finbridge::{AdmittedDelivery, FactError, cursor_wire};
+pub use aifina_bridges::finbridge::{
+    SignedCollection, SignedDelivery, SubscriptionSource, TrustedSource,
+};
 use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -31,100 +32,19 @@ pub fn mutation(key: &str) -> bool {
     matches!(key, RETAIN | INGEST | REPLAY | RECOGNIZE | CONFIRM | WAKEUP)
 }
 
-/// Original signature and the precise bytes it covered. Page positions are zero-based.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SignedDelivery {
-    /// Individually signed envelope.
-    Single {
-        /// Previous delivered prefix.
-        #[serde(with = "cursor_wire")]
-        after: i64,
-        /// Original bytes, including lexical whitespace.
-        body: String,
-        /// Signature header.
-        signature: String,
-    },
-    /// Member of a complete signed collection, with its requested range.
-    Collection {
-        /// Full signed bytes for later replay.
-        collection: SignedCollection,
-        /// Dispatcher-bound disclosure scope, included in the persisted command fingerprint.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        grant: Option<String>,
-        /// Position in the authenticated order.
-        index: usize,
-    },
-    /// One member in an authenticated ordered page.
-    Page {
-        /// Exclusive starting position.
-        #[serde(with = "cursor_wire")]
-        after: i64,
-        /// Original signed page.
-        body: String,
-        /// Signature over the whole page.
-        signature: String,
-        /// Index of the selected record.
-        index: usize,
-    },
-}
-
-impl SignedDelivery {
-    pub(super) fn command(ctx: &TenantCtx, raw: &str) -> Result<Self> {
-        let v: Value = serde_json::from_str(raw).map_err(invalid)?;
-        if let Some(hash) = v.get("selection") {
-            let collection = SELECTION.try_with(Clone::clone).map_err(|_| denied())?;
-            let grant = grant(ctx)?;
-            if hash != &jcs_sha256_hex(&collection).map_err(invalid)? || v["grant"] != grant {
-                return Err(denied());
-            }
-            return Ok(Self::Collection {
-                collection,
-                index: serde_json::from_value(v["index"].clone()).map_err(invalid)?,
-                grant: Some(grant),
-            });
+pub(super) fn command(ctx: &TenantCtx, raw: &str) -> Result<SignedDelivery> {
+    let v: Value = serde_json::from_str(raw).map_err(invalid)?;
+    if let Some(hash) = v.get("selection") {
+        let input = SELECTION.try_with(Clone::clone).map_err(|_| denied())?;
+        let grant = grant(ctx)?;
+        if hash != &jcs_sha256_hex(&input).map_err(invalid)? || v["grant"] != grant {
+            return Err(denied());
         }
-        serde_json::from_value(v).map_err(invalid)
+        let index = serde_json::from_value(v["index"].clone()).map_err(invalid)?;
+        return Ok(input.member(index, Some(grant)));
     }
-    pub(super) fn admit(&self, source: &SubscriptionSource) -> Result<AdmittedDelivery> {
-        let v = FactValidator::new().map_err(invalid)?;
-        match self {
-            Self::Single {
-                after,
-                body,
-                signature,
-            } => v.admit_single(&source.source, *after, body.as_bytes(), signature),
-            Self::Collection {
-                collection, index, ..
-            } => v
-                .inspect_collection(source, collection)
-                .and_then(|members| {
-                    members
-                        .into_iter()
-                        .nth(*index)
-                        .ok_or_else(|| {
-                            FactError::Contract("index outside signed collection".into())
-                        })?
-                        .delivery
-                }),
-            Self::Page {
-                after,
-                body,
-                signature,
-                index,
-            } => v
-                .admit_page(source, *after, body.as_bytes(), signature)
-                .and_then(|members| {
-                    members
-                        .into_iter()
-                        .nth(*index)
-                        .ok_or_else(|| FactError::Contract("index outside signed page".into()))
-                }),
-        }
-        .map_err(admission_error)
-    }
+    serde_json::from_value(v).map_err(invalid)
 }
-
 pub(super) fn admission_error(e: FactError) -> ProblemDetails {
     let code = match e {
         FactError::Signature | FactError::Header => "aifina.finbridge.signature",
@@ -152,7 +72,7 @@ pub struct Service {
     pub source: SubscriptionSource,
 }
 
-tokio::task_local! { pub(super) static SELECTION: SignedCollection; }
+tokio::task_local! { pub(super) static SELECTION: Input; }
 tokio::task_local! { pub(super) static CACHE_ONLY: (); }
 tokio::task_local! { static ACTIVE: Arc<Service>; }
 tokio::task_local! { static VERIFIED_WAKEUP: Arc<Service>; }
@@ -234,10 +154,7 @@ impl Service {
                 collection, index, ..
             } = &proof
             {
-                let members = FactValidator::new()
-                    .map_err(invalid)?
-                    .inspect_collection(&self.source, collection)
-                    .map_err(admission_error)?;
+                let members = proof.inspect(&self.source).map_err(admission_error)?;
                 let member = members
                     .get(*index)
                     .ok_or_else(|| invalid("invalid member index"))?;
@@ -260,7 +177,7 @@ impl Service {
                 selection = Some(collection.clone());
             } else {
                 self.awaiting_storage.check().await?;
-                match proof.admit(&self.source) {
+                match proof.admit(&self.source).map_err(admission_error) {
                     Ok(delivery) => authorize_member(ctx, &delivery)?,
                     Err(e) if authenticated_refusal(&e) => (),
                     Err(e) => return Err(e),
@@ -286,18 +203,12 @@ impl Service {
                 && legacy_previous.is_none_or(|p| p <= aifina_core::IJSON_MAX_SAFE_INT)
             {
                 *slot = n.into();
-                let cmd = self.envelope(
-                    ctx,
-                    key,
-                    legacy,
-                    legacy_previous.map(|p| json!({"previous":p})),
-                )?;
+                let predecessor = legacy_previous.map(|p| json!({"previous":p}));
+                let cmd = self.envelope(ctx, key, legacy, predecessor)?;
                 // Only the original bus may compare its stored payload/hash and return a hit.
                 // A miss rolls its transaction back before any mutation or receipt.
-                match ACTIVE
-                    .scope(self.clone(), CACHE_ONLY.scope((), bus.dispatch(ctx, cmd)))
-                    .await
-                {
+                let probe = CACHE_ONLY.scope((), bus.dispatch(ctx, cmd));
+                match ACTIVE.scope(self.clone(), probe).await {
                     Err(e) if e.code == CACHE_MISS => (),
                     hit => return hit,
                 }
@@ -308,12 +219,8 @@ impl Service {
             let compact = json!({"selection":jcs_sha256_hex(&collection).map_err(invalid)?,
                 "index":payload["index"],"grant":payload["grant"]});
             let cmd = self.envelope(ctx, key, compact, slot)?;
-            return ACTIVE
-                .scope(
-                    self.clone(),
-                    SELECTION.scope(collection, bus.dispatch(ctx, cmd)),
-                )
-                .await;
+            let dispatch = SELECTION.scope(Input::Collection(collection), bus.dispatch(ctx, cmd));
+            return ACTIVE.scope(self.clone(), dispatch).await;
         }
         self.send(bus, ctx, key, payload).await
     }
@@ -438,7 +345,7 @@ pub(super) fn authenticated_refusal(error: &ProblemDetails) -> bool {
 
 pub(super) const CACHE_MISS: &str = "aifina.finbridge.legacy_receipt_absent";
 
-fn authorize_member(ctx: &TenantCtx, member: &AdmittedDelivery) -> Result<()> {
+pub(super) fn authorize_member(ctx: &TenantCtx, member: &AdmittedDelivery) -> Result<()> {
     if let aifina_bridges::finbridge::DeliveryRecord::Known(f) = member.record() {
         super::exposure::authorize(ctx, f.details().fact_type)?;
     }

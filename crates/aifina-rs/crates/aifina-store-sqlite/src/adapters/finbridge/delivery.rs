@@ -1,5 +1,5 @@
 //! Verified collection ingestion and committed-prefix reads shared by native and server delivery.
-use super::{Result, invalid, service::*};
+use super::{Result, invalid, retained::Input, service::*};
 use aifina_bridges::finbridge::cursor_wire;
 use aifina_core::{CommandReceiptId, TenantCtx};
 use aifina_ports::{CommandBus, SemanticQuery};
@@ -39,7 +39,7 @@ pub struct DeliveryPrefix {
 
 /// Pins the exact authenticated input in the running service until the store accepts it.
 #[derive(Default)]
-pub struct AwaitingStorage(tokio::sync::Mutex<Option<(String, SignedCollection)>>);
+pub struct AwaitingStorage(tokio::sync::Mutex<Option<(String, Input)>>);
 
 impl AwaitingStorage {
     pub(super) async fn check(&self) -> Result<()> {
@@ -93,38 +93,41 @@ impl Service {
             .inspect(query, ctx, json!({"retained":true}))
             .await?
             .data;
-        if !data.is_null() {
-            let collection = serde_json::from_value(data["collection"].clone()).map_err(invalid)?;
-            let through = if let Some(index) = data.get("index") {
-                // A failed/lost command reply can follow a successful durable retain.
-                // The scoped row is authoritative once it is visible to this grant.
-                {
-                    let mut awaiting = self.awaiting_storage.0.lock().await;
-                    if awaiting.as_ref().is_some_and(|(_, c)| c == &collection) {
-                        awaiting.take();
-                    }
-                }
-                self.apply_from(
-                    bus,
-                    ctx,
-                    &collection,
-                    serde_json::from_value(index.clone()).map_err(invalid)?,
-                )
-                .await?
-            } else {
-                self.ingest_collection(bus, ctx, &collection).await?
+        let selection: Input = if data.is_null() {
+            let pending = self.awaiting_storage.0.lock().await.clone();
+            let Some((owner, input)) = pending else {
+                return Ok(None);
             };
-            return Ok(Some((collection, through)));
-        }
-        let pending = self.awaiting_storage.0.lock().await.clone();
-        if let Some((owner, collection)) = pending {
             if owner != grant(ctx)? {
                 return Err(denied());
             }
-            let through = self.ingest_collection(bus, ctx, &collection).await?;
-            return Ok(Some((collection, through)));
-        }
-        Ok(None)
+            input
+        } else {
+            serde_json::from_value(data["collection"].clone()).map_err(invalid)?
+        };
+        let through = if let Some(index) = data.get("index") {
+            let owner = grant(ctx)?;
+            self.awaiting_storage
+                .0
+                .lock()
+                .await
+                .take_if(|(g, c)| *g == owner && c == &selection);
+            let index = serde_json::from_value(index.clone()).map_err(invalid)?;
+            self.apply_from(bus, ctx, &selection, index).await?
+        } else {
+            self.ingest(bus, ctx, &selection).await?
+        };
+        let descriptor = match selection {
+            Input::Collection(c) => c,
+            Input::Historical(SignedDelivery::Page {
+                after,
+                body,
+                signature,
+                ..
+            }) => SignedCollection::historical_page(after, body, signature).map_err(invalid)?,
+            _ => return Err(invalid("unexpected completed legacy refusal")),
+        };
+        Ok(Some((descriptor, through)))
     }
 
     /// Retain the complete authenticated selection before dispatching its first member.
@@ -134,8 +137,18 @@ impl Service {
         ctx: &TenantCtx,
         collection: &SignedCollection,
     ) -> Result<i64> {
+        self.ingest(bus, ctx, &Input::Collection(collection.clone()))
+            .await
+    }
+
+    async fn ingest(
+        self: &Arc<Self>,
+        bus: &dyn CommandBus,
+        ctx: &TenantCtx,
+        collection: &Input,
+    ) -> Result<i64> {
         self.authorize_delivery(ctx)?;
-        let members = super::retained::inspect(self, collection)?;
+        let members = collection.members(self)?;
         let owner = grant(ctx)?;
         let mut pending = self.awaiting_storage.0.lock().await;
         if let Some((g, c)) = pending.as_ref()
@@ -144,19 +157,18 @@ impl Service {
             return Err(invalid("retry the selection awaiting storage").with_status(409));
         }
         if members.is_empty() {
-            return Ok(collection.after);
+            if let Input::Collection(c) = collection {
+                return Ok(c.after);
+            }
+            return Err(invalid("empty historical proof"));
         }
         *pending = Some((owner.clone(), collection.clone()));
         let mut request = ctx.clone();
         request.correlation_id = CommandReceiptId::generate();
         let digest = aifina_core::jcs_sha256_hex(collection).map_err(invalid)?;
         let payload = json!({"selection":digest,"grant":owner,"attempt":request.correlation_id});
-        let retained = SELECTION
-            .scope(
-                collection.clone(),
-                self.send(bus, &request, RETAIN, payload),
-            )
-            .await;
+        let retain = self.send(bus, &request, RETAIN, payload);
+        let retained = SELECTION.scope(collection.clone(), retain).await;
         if retained.is_ok()
             || retained
                 .as_ref()
@@ -173,26 +185,23 @@ impl Service {
         self: &Arc<Self>,
         bus: &dyn CommandBus,
         ctx: &TenantCtx,
-        collection: &SignedCollection,
+        collection: &Input,
         index: usize,
     ) -> Result<i64> {
         self.authorize_delivery(ctx)?;
-        let members = super::retained::inspect(self, collection)?;
-        let through = members.last().map_or(collection.after, |m| m.cursor);
+        let members = collection.members(self)?;
+        let through = members
+            .last()
+            .ok_or_else(|| invalid("empty retained selection"))?
+            .cursor;
         if index > members.len() {
             return Err(invalid("invalid retained index"));
         }
         for index in index..members.len() {
             let mut command_ctx = ctx.clone();
             command_ctx.correlation_id = CommandReceiptId::generate();
-            let receipt = self
-                .dispatch(
-                    bus,
-                    &command_ctx,
-                    INGEST,
-                    json!({"kind":"collection", "collection":collection, "index":index}),
-                )
-                .await?;
+            let payload = json!(collection.member(index, None));
+            let receipt = self.dispatch(bus, &command_ctx, INGEST, payload).await?;
             match receipt.data["outcome"].as_str() {
                 Some("POSTED" | "QUARANTINED" | "DUPLICATE") => (),
                 Some(code) => return Err(invalid(code)),

@@ -15,7 +15,7 @@ mod evidence;
 mod facts;
 pub(super) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-pub(super) trait Database {
+pub(crate) trait Database {
     const PG: bool;
     async fn execute(&self, sql: &str) -> Result;
     async fn rows(&self, sql: &str) -> Result<Vec<String>>;

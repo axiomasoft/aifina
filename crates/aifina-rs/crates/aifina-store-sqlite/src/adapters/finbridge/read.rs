@@ -10,26 +10,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
+struct Cursor(#[serde(with = "aifina_bridges::finbridge::cursor_wire")] i64);
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Cutoff {
     #[serde(default)]
     progress_only: bool,
     #[serde(default)]
     retained: bool,
-    #[serde(default, deserialize_with = "optional_cursor")]
-    cursor: Option<i64>,
-    #[serde(default, deserialize_with = "optional_cursor")]
-    effect_version: Option<i64>,
+    cursor: Option<Cursor>,
+    effect_version: Option<Cursor>,
     source_fact_ref: Option<String>,
-}
-
-fn optional_cursor<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<i64>, D::Error> {
-    Option::<Value>::deserialize(d)?
-        .map(aifina_bridges::finbridge::cursor_wire::deserialize)
-        .transpose()
-        .map_err(serde::de::Error::custom)
 }
 
 impl<D: TaxStorePort> FinBridgeStore<D> {
@@ -63,24 +55,22 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         if q.retained {
             source.authorize_delivery(ctx)?;
         }
-        let data = if let Some(stream) = self.existing_stream(source).await?.as_deref() {
+        let stream = self.existing_stream(source).await?;
+        let data = if q.retained {
+            if let Some(id) = &stream
+                && let Some(slot) = self.slot(id, ctx).await?
+            {
+                slot.resume()
+            } else {
+                self.legacy_selection(stream.as_deref(), source, ctx, local)
+                    .await?
+                    .map_or(Value::Null, |c| json!({"collection":c}))
+            }
+        } else if let Some(stream) = stream.as_deref() {
             let p = self
                 .progress(stream)
                 .await?
                 .ok_or_else(|| invalid("missing progress"))?;
-            if q.retained {
-                let data = if let Some(s) = self.slot(stream).await? {
-                    s.resume(ctx)?
-                } else {
-                    self.legacy_selection(stream, source, ctx, p.processed, local)
-                        .await?
-                        .map_or(Value::Null, |c| json!({"collection":c}))
-                };
-                return Ok(QueryPage {
-                    data,
-                    next_cursor: None,
-                });
-            }
             if q.progress_only {
                 return Ok(QueryPage {
                     data: json!({"processed":p.processed.to_string(),
@@ -88,8 +78,8 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     next_cursor: None,
                 });
             }
-            let cursor = q.cursor.unwrap_or(p.processed);
-            let version = q.effect_version.unwrap_or(p.version);
+            let cursor = q.cursor.map_or(p.processed, |n| n.0);
+            let version = q.effect_version.map_or(p.version, |n| n.0);
             if !(0..=p.processed).contains(&cursor) || !(0..=p.version).contains(&version) {
                 return Err(invalid("cutoff outside subscription history"));
             }

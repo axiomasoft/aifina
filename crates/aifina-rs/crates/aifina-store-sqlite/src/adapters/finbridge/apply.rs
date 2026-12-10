@@ -1,6 +1,6 @@
 //! Apply or re-evaluate evidence on the command bus transaction.
 use super::{
-    service::{self, SignedDelivery, outcome},
+    service::{self, CACHE_MISS, SignedDelivery, admission_error, outcome},
     *,
 };
 use aifina_bridges::finbridge::*;
@@ -48,7 +48,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let source = service::current(ctx, key)?;
         if service::CACHE_ONLY.try_with(|()| ()).is_ok() {
             return Err(ProblemDetails::from_code(
-                service::CACHE_MISS,
+                CACHE_MISS,
                 "legacy receipt not found",
             ));
         }
@@ -57,7 +57,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         let mut linked = Vec::new();
         let (mut proof, replay): (SignedDelivery, _) = match key {
-            service::INGEST => (SignedDelivery::command(ctx, raw)?, None),
+            service::INGEST => (service::command(ctx, raw)?, None),
             service::WAKEUP => {
                 // Both buses persist the authenticated hint with the command receipt/outbox.
                 return canonicalize_jcs_string(
@@ -104,7 +104,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 for row in rest {
                     let other: SignedDelivery =
                         serde_json::from_str(&row["signature_evidence_jcs"]).map_err(invalid)?;
-                    linked.push(other.admit(&source.source)?);
+                    linked.push(other.admit(&source.source).map_err(admission_error)?);
                 }
                 (
                     serde_json::from_str(&first["signature_evidence_jcs"]).map_err(invalid)?,
@@ -118,30 +118,26 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let mut slot = None;
         if replay.is_none() {
             self.lock_binding(&source).await?;
-            if let Some(stream) = self.existing_stream(&source).await? {
-                self.db.lock(self.scope.org_id.as_str(), &stream).await?;
-                slot = self.slot(&stream).await?;
-                if slot.is_none() {
-                    let p = self
-                        .progress(&stream)
-                        .await?
-                        .ok_or_else(|| invalid("missing stream"))?;
-                    if self
-                        .legacy_selection(&stream, &source, ctx, p.processed, D::STANDALONE)
-                        .await?
-                        .is_some()
-                    {
-                        return Err(invalid("unfinished legacy collection").with_status(409));
-                    }
-                }
+            let stream = self.existing_stream(&source).await?;
+            if let Some(id) = &stream {
+                self.db.lock(self.scope.org_id.as_str(), id).await?;
+                slot = self.slot(id, ctx).await?;
             }
             if let Some(slot) = &slot {
-                slot.check(ctx, &mut proof)?;
-            } else if !matches!(proof, SignedDelivery::Single { .. }) {
-                return Err(invalid("collection must be retained before apply"));
+                slot.check(&mut proof)?;
+            } else {
+                let old = self
+                    .legacy_selection(stream.as_deref(), &source, ctx, D::STANDALONE)
+                    .await?;
+                if old.is_some() {
+                    return Err(invalid("unfinished legacy selection").with_status(409));
+                }
+                if !matches!(proof, SignedDelivery::Single { .. }) {
+                    return Err(invalid("collection must be retained before apply"));
+                }
             }
         }
-        let member = match proof.admit(&source.source) {
+        let member = match proof.admit(&source.source).map_err(admission_error) {
             Ok(member) => member,
             Err(error) if service::authenticated_refusal(&error) =>
                 return canonicalize_jcs_string(&serde_json::json!({"aggregateId":ctx.org_id, "outcome":error.code,"evidence":proof})).map_err(invalid),
