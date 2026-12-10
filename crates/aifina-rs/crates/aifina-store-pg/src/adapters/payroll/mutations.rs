@@ -22,6 +22,13 @@ use crate::adapters::journal::Repository as PgJournalRepo;
 
 use super::{PgPayrollRepo, db_err};
 
+const INSERT_EVENT: &str = "INSERT INTO public.hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
+                 event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
+                 VALUES ($1,$2,$3,$4,$5,CASE WHEN $5='GPH_END' THEN
+                     (SELECT CASE WHEN count(*)=1 THEN bool_or(gph_trauma_insured) END FROM public.hr_efs1_outbox
+                      WHERE org_id=$2 AND employment_id=$3 AND event_code='GPH_START')
+                     ELSE $6 END,$7,$8,$9,$10,$11)";
+
 async fn post_sensitive_gl(
     repo: &mut PgPayrollRepo<'_>,
     p: &SensitivePayrollPosting,
@@ -232,16 +239,21 @@ pub(super) async fn execute_mutation(
                 .await
                 .map_err(db_err)?;
             }
-            sqlx::query(
-                "INSERT INTO public.hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
-                 event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-            )
-            .bind(f.id.as_str()).bind(org).bind(f.employment_id.as_str())
-            .bind(&f.signed_event_id).bind(&f.event_code).bind(f.gph_trauma_insured)
-            .bind(f.event_date.to_string()).bind(f.statutory_deadline_ts)
-            .bind(&f.status).bind(&f.xml_vaulter_ref).bind(now_ms)
-            .execute(&mut *repo.conn).await.map_err(db_err)?;
+            sqlx::query(INSERT_EVENT)
+                .bind(f.id.as_str())
+                .bind(org)
+                .bind(f.employment_id.as_str())
+                .bind(&f.signed_event_id)
+                .bind(&f.event_code)
+                .bind(f.gph_trauma_insured)
+                .bind(f.event_date.to_string())
+                .bind(f.statutory_deadline_ts)
+                .bind(&f.status)
+                .bind(&f.xml_vaulter_ref)
+                .bind(now_ms)
+                .execute(&mut *repo.conn)
+                .await
+                .map_err(db_err)?;
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::TerminateEmploymentAndEfs1(eid, term, f) => {
@@ -279,16 +291,21 @@ pub(super) async fn execute_mutation(
             .execute(&mut *repo.conn)
             .await
             .map_err(db_err)?;
-            sqlx::query(
-                "INSERT INTO public.hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
-                 event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-            )
-            .bind(f.id.as_str()).bind(org).bind(f.employment_id.as_str())
-            .bind(&f.signed_event_id).bind(&f.event_code).bind(f.gph_trauma_insured)
-            .bind(f.event_date.to_string()).bind(f.statutory_deadline_ts)
-            .bind(&f.status).bind(&f.xml_vaulter_ref).bind(now_ms)
-            .execute(&mut *repo.conn).await.map_err(db_err)?;
+            sqlx::query(INSERT_EVENT)
+                .bind(f.id.as_str())
+                .bind(org)
+                .bind(f.employment_id.as_str())
+                .bind(&f.signed_event_id)
+                .bind(&f.event_code)
+                .bind(f.gph_trauma_insured)
+                .bind(f.event_date.to_string())
+                .bind(f.statutory_deadline_ts)
+                .bind(&f.status)
+                .bind(&f.xml_vaulter_ref)
+                .bind(now_ms)
+                .execute(&mut *repo.conn)
+                .await
+                .map_err(db_err)?;
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::InsertPayRegisterRow(r) => {

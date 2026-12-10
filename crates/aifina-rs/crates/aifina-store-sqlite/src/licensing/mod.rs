@@ -3,6 +3,8 @@
 
 pub mod credits;
 pub mod enforce;
+#[cfg(test)]
+mod payroll_mode_smoke;
 pub mod state;
 
 use std::collections::{BTreeMap, BTreeSet};

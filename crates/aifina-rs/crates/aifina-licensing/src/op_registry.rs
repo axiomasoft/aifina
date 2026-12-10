@@ -154,6 +154,13 @@ pub fn classify_command_operation(command_key: &str) -> OperationLicenseClass {
                 required_slot: "conf:marketplace_sellers",
             }
         }
+        "hr.staffing_slot.create"
+        | "hr.order.hire"
+        | "hr.order.terminate"
+        | "payroll.run.calculate"
+        | "payroll.run.post"
+        | "payroll.npd.confirm_receipt"
+        | "payroll.zup.import_reflection" => OperationLicenseClass::StandardCommercialMutation,
         k if k.starts_with("payroll.") || k.starts_with("hr.") => {
             OperationLicenseClass::SlotScopedMutation {
                 required_slot: "conf:payroll_zup",
@@ -165,6 +172,28 @@ pub fn classify_command_operation(command_key: &str) -> OperationLicenseClass {
             }
         }
         _ => OperationLicenseClass::StandardCommercialMutation,
+    }
+}
+
+/// Select the payroll write class and derived setting from the same verified slot set.
+/// The caller must admit the returned class before persisting the setting.
+pub fn payroll_write_class(
+    command: &str,
+    eval: &crate::EntitlementEvaluationResult,
+) -> Option<(OperationLicenseClass, &'static str)> {
+    if !command.starts_with("hr.") && !command.starts_with("payroll.") {
+        return None;
+    }
+    const SLOT: &str = "conf:payroll_zup";
+    if eval.verdict.plane_c.active_slots.contains(SLOT) {
+        Some((
+            OperationLicenseClass::SlotScopedMutation {
+                required_slot: SLOT,
+            },
+            "ZUP_FULL",
+        ))
+    } else {
+        Some((classify_command_operation(command), "M1_LITE"))
     }
 }
 

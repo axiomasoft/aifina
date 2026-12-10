@@ -844,6 +844,7 @@ dependencies = [
  "aifina-analytics",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-payroll",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",

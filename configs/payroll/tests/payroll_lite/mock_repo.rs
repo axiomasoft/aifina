@@ -69,8 +69,11 @@ impl PayrollRepo for MemRepo {
             PayrollRepoQuery::LoadVerifiedNpdReceipt(id) => {
                 PayrollRepoAnswer::VerifiedNpdReceipt(self.npd_receipts.get(&id).cloned())
             }
-            PayrollRepoQuery::LoadNonWorkingDates(_, _) => {
-                PayrollRepoAnswer::Dates(self.nw.clone())
+            PayrollRepoQuery::LoadNonWorkingDates(from, to) => {
+                assert_eq!(from, to);
+                let closed =
+                    from.inner().weekday().to_monday_one_offset() >= 6 || self.nw.contains(&from);
+                PayrollRepoAnswer::Dates(closed.then_some(from).into_iter().collect())
             }
             PayrollRepoQuery::LoadEngineMode => PayrollRepoAnswer::EngineMode("M1_LITE".into()),
             PayrollRepoQuery::LoadOrgTimeZone => PayrollRepoAnswer::TimeZone(match &self.tz {

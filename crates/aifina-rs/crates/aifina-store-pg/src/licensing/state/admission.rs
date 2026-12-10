@@ -45,7 +45,7 @@ impl PgEntitlementStore {
             .await
             .map_err(|e| e.to_problem_details())?;
         let eval_out = self
-            .check_operation_in_tx(&mut tx, ctx.org_id.as_str(), op, &target, now_secs)
+            .check_operation_in_tx(&mut tx, ctx.org_id.as_str(), op, None, &target, now_secs)
             .await;
         let _ = tx.rollback().await;
 
@@ -113,7 +113,14 @@ impl PgEntitlementStore {
         }
         let target = AuthoritativePeriodTarget::from_command_payload(payload);
         match self
-            .check_operation_in_tx(tx, ctx.org_id.as_str(), op, &target, now_secs)
+            .check_operation_in_tx(
+                tx,
+                ctx.org_id.as_str(),
+                op,
+                Some(command_key),
+                &target,
+                now_secs,
+            )
             .await
         {
             Ok(Some((scope, next_hwm, state))) => {

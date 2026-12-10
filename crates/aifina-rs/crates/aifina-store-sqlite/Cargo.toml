@@ -87,6 +87,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+aifina-config-payroll.workspace = true
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
