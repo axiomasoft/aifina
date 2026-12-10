@@ -39,22 +39,22 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         dispatch::query_ability(key)
     }
 }
-fn invalid(e: impl ToString) -> ProblemDetails {
+pub(crate) fn invalid(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.invalid_context", e.to_string()).with_status(422)
 }
-fn conflict(e: &str) -> ProblemDetails {
+pub(crate) fn conflict(e: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.conflict", e).with_status(409)
 }
-fn parse<T: DeserializeOwned>(s: &str) -> Result<T> {
+pub(crate) fn parse<T: DeserializeOwned>(s: &str) -> Result<T> {
     serde_json::from_str(s).map_err(invalid)
 }
-fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str> {
+pub(crate) fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str> {
     row.get(k).map(String::as_str).ok_or_else(|| invalid(k))
 }
-fn number(row: &Row, k: &str) -> Result<i64> {
+pub(crate) fn number(row: &Row, k: &str) -> Result<i64> {
     field(row, k)?.parse().map_err(invalid)
 }
-async fn one(db: &mut impl TaxStorePort, sql: &str, args: Vec<Param>) -> Result<Row> {
+pub(crate) async fn one(db: &mut impl TaxStorePort, sql: &str, args: Vec<Param>) -> Result<Row> {
     let mut rows = db.rows(sql, args).await?;
     if rows.len() != 1 {
         return Err(invalid("expected one scoped record"));
@@ -73,13 +73,13 @@ fn mode(code: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-struct Installed {
+pub(crate) struct Installed {
     id: String,
     manifest: Manifest,
     data: PackData,
 }
 impl Installed {
-    fn read(row: &Row) -> Result<Self> {
+    pub(crate) fn read(row: &Row) -> Result<Self> {
         Ok(Self {
             id: field(row, "pack_id")?.into(),
             manifest: parse(field(row, "manifest_jcs")?)?,
@@ -93,20 +93,11 @@ impl Installed {
         ctx: &TenantCtx,
         now: i64,
         procedure: &str,
-        mut batch: Value,
+        batch: Value,
     ) -> Result<Vec<T>> {
-        let digest = self
-            .manifest
-            .wasm_module_sha256
-            .as_deref()
-            .ok_or_else(|| invalid("missing component digest"))?;
-        let bytes = db.module(ctx.org_id.as_str(), &self.id).await?;
-        let mut runner = host.component(&bytes, digest, ctx.org_id.as_str(), now)?;
-        batch["catalog_attrs"] = serde_json::to_value(&self.data.catalog_attrs).map_err(invalid)?;
-        let deltas = runner.run_period_procedure(
-            procedure,
-            &canonicalize_jcs_string(&batch).map_err(invalid)?,
-        )?;
+        let deltas = self
+            .run_deltas(db, host, ctx, now, procedure, batch)
+            .await?;
         #[derive(Deserialize)]
         struct Delta {
             metadata: String,
@@ -115,6 +106,28 @@ impl Installed {
             .into_iter()
             .map(|d| parse(&d.metadata))
             .collect()
+    }
+    pub(crate) async fn run_deltas(
+        &self,
+        db: &mut impl TaxStorePort,
+        host: &impl PackHost,
+        ctx: &TenantCtx,
+        now: i64,
+        procedure: &str,
+        mut batch: Value,
+    ) -> Result<String> {
+        let digest = self
+            .manifest
+            .wasm_module_sha256
+            .as_deref()
+            .ok_or_else(|| invalid("missing component digest"))?;
+        let bytes = db.module(ctx.org_id.as_str(), &self.id).await?;
+        let mut runner = host.component(&bytes, digest, ctx.org_id.as_str(), now)?;
+        batch["catalog_attrs"] = serde_json::to_value(&self.data.catalog_attrs).map_err(invalid)?;
+        runner.run_period_procedure(
+            procedure,
+            &canonicalize_jcs_string(&batch).map_err(invalid)?,
+        )
     }
 }
 

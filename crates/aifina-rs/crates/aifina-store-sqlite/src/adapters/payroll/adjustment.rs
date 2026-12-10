@@ -37,7 +37,8 @@ pub(super) use bind;
 pub(super) fn handles(key: &str, p: &Value) -> bool {
     matches!(key, "payroll.retro.recalculate" | "payroll.tranche.post")
         || key == "payroll.run.post"
-            && (p["isRetroDelta"] == true
+            && (p["operation"] == "settle_contributions"
+                || p["isRetroDelta"] == true
                 || !p["displacesEntryId"].is_null()
                 || p["inPeriodMonth"] != p["forPeriodMonth"]
                 || !p["revisionId"].is_null())
@@ -64,6 +65,20 @@ pub(super) async fn run(
     if !ctx.read_sensitive {
         return Err(denied());
     }
+    let tranche = key == "payroll.tranche.post";
+    let settle = key == "payroll.run.post" && p["operation"] == "settle_contributions";
+    let statutory = tranche || settle;
+    if statutory {
+        aifina_tax::adapters::dispatch::authorize(
+            ctx,
+            command_ability(key),
+            env!("CARGO_PKG_NAME") == "aifina-store-sqlite",
+        )?;
+        if p.get("orgId").is_some_and(|v| v != org) || settle && ctx.visible_direction_ids != "*" {
+            return Err(denied());
+        }
+        aifina_tax::adapters::dispatch::verify_org(&mut repo.data(), ctx).await?;
+    }
     if !matches!(resolve(repo.query(PayrollRepoQuery::LoadEngineMode)).await?,PayrollRepoAnswer::EngineMode(m) if m=="ZUP_FULL")
     {
         return Err(if key == "payroll.run.post" {
@@ -77,24 +92,35 @@ pub(super) async fn run(
         });
     }
     super::tranche::require_slot(repo, org).await?;
-    let tranche = key == "payroll.tranche.post";
-    let source = PrefixedUlid::parse(field(p, if tranche { "payoutId" } else { "revisionId" })?)
-        .map_err(invalid)?;
-    let month = field(
-        p,
-        if tranche {
-            "accrualMonth"
-        } else {
-            "inPeriodMonth"
-        },
-    )?;
+    let (source_key, period_key) = if tranche {
+        ("payoutId", "accrualMonth")
+    } else if settle {
+        ("calculationId", "forPeriodMonth")
+    } else {
+        ("revisionId", "inPeriodMonth")
+    };
+    let source = PrefixedUlid::parse(field(p, source_key)?).map_err(invalid)?;
+    let month = field(p, period_key)?;
+    let first = BusinessDate::parse(&format!("{month}-01")).map_err(invalid)?;
     let date = if tranche {
         BusinessDate::parse(field(p, "cashDate")?).map_err(invalid)?
+    } else if settle {
+        BusinessDate::parse(&first.inner().last_of_month().to_string()).map_err(invalid)?
     } else {
-        BusinessDate::parse(&format!("{month}-01")).map_err(invalid)?
+        first
     };
-    BusinessDate::parse(&format!("{month}-01")).map_err(invalid)?;
-    let eid = if tranche {
+    let eid = if settle {
+        let person = PrefixedUlid::parse(field(p, "personId")?).map_err(invalid)?;
+        let rows=repo.data().rows("SELECT (SELECT e.id FROM hr_employment e
+            JOIN pay_calc_register r ON r.org_id=e.org_id AND r.employment_id=e.id AND r.person_id=e.person_id
+            WHERE e.org_id=h.org_id AND e.person_id=h.id AND r.for_period_month=$3 ORDER BY e.hired_on,e.id LIMIT 1) AS employment_id
+            FROM hr_person h WHERE h.org_id=$1 AND h.id=$2",bind![org,person.as_str(),month]).await?;
+        rows.first()
+            .ok_or_else(denied)?
+            .get("employment_id")
+            .ok_or_else(|| invalid("missing person/month accruals"))?
+            .clone()
+    } else if tranche {
         field(p, "employmentId")?.to_owned()
     } else {
         one(repo
@@ -121,21 +147,46 @@ pub(super) async fn run(
     {
         return Err(denied());
     }
-    if p.get("employmentId").is_some_and(|v| v != &eid)
+    if p.get("directionId")
+        .is_some_and(|v| v != emp.direction_id.as_str())
+        || p.get("employmentId").is_some_and(|v| v != &eid)
         || p.get("personId")
             .is_some_and(|v| v != emp.person_id.as_str())
         || p.get("orgId").is_some_and(|v| v != org)
     {
         return Err(denied());
     }
-    let table = if tranche {
-        "hr_pay_period_tranche"
+    super::lock_close(&mut repo.data(), org).await?;
+    if statutory {
+        repo.data().lock(org, emp.person_id.as_str()).await?;
+        repo.data().lock(org, source.as_str()).await?;
+    }
+    let (table, hash) = if tranche {
+        ("hr_pay_period_tranche", "request_sha256")
+    } else if settle {
+        ("pay_earnings_posting", "source_sha256")
     } else {
-        "pay_revision_result"
+        ("pay_revision_result", "request_sha256")
     };
-    let replay=repo.data().rows(&format!("SELECT employment_id,request_sha256,result_jcs FROM {table} WHERE org_id=$1 AND id=$2"),bind![org,source.as_str()]).await?;
+    let replay=repo.data().rows(&format!("SELECT employment_id,direction_id,{hash} AS request_sha256,result_jcs FROM {table} WHERE org_id=$1 AND id=$2"),bind![org,source.as_str()]).await?;
     if let Some(row) = replay.first() {
-        return if row["employment_id"] == eid && row["request_sha256"] == repo.req_hash {
+        if ctx.visible_direction_ids != "*"
+            && !ctx
+                .visible_direction_ids
+                .split(',')
+                .any(|d| d.trim() == row["direction_id"])
+        {
+            return Err(denied());
+        }
+        if tranche && ctx.visible_direction_ids != "*" {
+            let receipt: Value = serde_json::from_str(&row["result_jcs"]).map_err(invalid)?;
+            if receipt.get("withholding").is_some() {
+                return Err(denied());
+            }
+        }
+        // The calculation belongs to the person even if the representative contract changes.
+        return if (settle || row["employment_id"] == eid) && row["request_sha256"] == repo.req_hash
+        {
             Ok((row["result_jcs"].clone(), false))
         } else {
             Err(conflict(
@@ -143,8 +194,10 @@ pub(super) async fn run(
             ))
         };
     }
+    if statutory && ctx.visible_direction_ids != "*" {
+        return Err(denied());
+    }
     let posting = date.to_string();
-    super::lock_close(&mut repo.data(), org).await?;
     if !repo.data().rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND period_id=$2 AND lock_status<>'OPEN'",bind![org,&posting[..7]]).await?.is_empty(){return Err(conflict("posting period is closed"));}
     let currency = one(repo
         .data()
@@ -156,7 +209,7 @@ pub(super) async fn run(
         .parse()
         .map_err(invalid)?;
     let mut active = None;
-    for row in repo.data().rows("SELECT content_sha256,pack_data_jcs FROM tax_pack_install WHERE tenant_id=$1 AND org_id=$2 AND status='ACTIVE'",bind![ctx.tenant_id.as_str(),org]).await?{
+    for row in repo.data().rows("SELECT content_sha256,pack_data_jcs FROM tax_pack_install WHERE tenant_id=$1 AND org_id=$2 AND status='ACTIVE' AND installed_at_ms<=$3",bind![ctx.tenant_id.as_str(),org,now]).await?{
         let pack:PackData=serde_json::from_str(&row["pack_data_jcs"]).map_err(invalid)?;
         if pack.catalog_attrs.contains_key("payroll_events"){
             let mut digest=[0;32];hex::decode_to_slice(&row["content_sha256"],&mut digest).map_err(invalid)?;
@@ -164,6 +217,12 @@ pub(super) async fn run(
         }
     }
     let (pack, digest) = active.ok_or_else(|| invalid("missing active payroll pack"))?;
+    if statutory
+        && p.get("packSha256")
+            .is_some_and(|v| v != hex::encode(digest).as_str())
+    {
+        return Err(conflict("payroll pack version changed"));
+    }
     let policy=repo.data().rows("SELECT policy_jcs FROM fin_statutory_policy_version WHERE org_id=$1 AND valid_from<=$2 AND recorded_at<=$3 ORDER BY valid_from DESC,recorded_at DESC,id DESC LIMIT 1",bind![org,date.to_string(),now]).await?;
     let policy = policy
         .first()
@@ -182,6 +241,8 @@ pub(super) async fn run(
     };
     let result = if tranche {
         super::tranche::post(repo, &s, p, &source, date, now).await?
+    } else if settle {
+        super::tranche::statutory_post::settle(repo, &s, &source, date, now).await?
     } else {
         retro(repo, &s, p, &source, month, now).await?
     };

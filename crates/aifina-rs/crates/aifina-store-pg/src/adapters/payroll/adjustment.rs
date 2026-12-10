@@ -6,6 +6,9 @@ use aifina_tax::ports::TaxStorePort;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+#[path = "statutory_post.rs"]
+pub(super) mod statutory_post;
+
 /// The host verifies the envelope on admission. Bind the mode to the same org's
 /// activated envelope and its paired, monotonically versioned verification records.
 pub(super) async fn require_slot(repo: &mut Writer<'_>, org: &str) -> Result<()> {
@@ -210,9 +213,16 @@ pub(super) async fn post(
             ));
         }
     }
-    let totals=db.rows("SELECT pit_base_group,CAST(SUM(amount_minor) AS TEXT) AS amount FROM pay_calc_register WHERE org_id=$1 AND employment_id=$2 AND (direction_id=$3 OR direction_id IS NULL) AND in_period_month=$4 GROUP BY pit_base_group",bind![org,eid,dir,month]).await?;
+    let totals=db.rows("SELECT r.pit_base_group,CAST(SUM(r.amount_minor) AS TEXT) AS amount,
+        CASE WHEN COUNT(r.posted_entry_id)=COUNT(j.id) THEN '1' ELSE '0' END AS matched
+        FROM pay_calc_register r LEFT JOIN fin_journal_entry j ON j.org_id=r.org_id AND j.id=r.posted_entry_id AND j.functional_currency=$6
+        WHERE r.org_id=$1 AND r.employment_id=$2 AND (r.direction_id=$3 OR r.direction_id IS NULL) AND r.in_period_month=$4
+          AND r.person_id=$5 AND NOT r.is_superseded GROUP BY r.pit_base_group",bind![org,eid,dir,month,s.emp.person_id.as_str(),c]).await?;
     let mut planned = 0i64;
     for r in totals {
+        if r["matched"] != "1" {
+            return Err(invalid("missing payout posting or currency mismatch"));
+        }
         let n = amount(&r, "amount")?;
         planned = planned
             .checked_add(n)
@@ -274,18 +284,34 @@ pub(super) async fn post(
     if !requested.is_empty() && requested != consent {
         return Err(invalid("consent does not authorize this payment"));
     }
-    let plan = s.plan(Adjustment::Tranche(Payment {
-        date,
-        actual,
-        planned_minor: planned,
-        prior_paid_minor: amount(&prior_paid, "paid")?,
-        bases: &bases,
-        paid_and_accrued: (issued, accrued),
-        debt: (debt_id, debt),
-        withholding: ("ordinary", 0),
-        prior_offset_minor: 0,
-        authority: authority.as_ref(),
-    }))?;
+    let prior_paid_minor = amount(&prior_paid, "paid")?;
+    let plan_payment = |withheld| {
+        s.plan(Adjustment::Tranche(Payment {
+            date,
+            actual,
+            planned_minor: planned,
+            prior_paid_minor,
+            bases: &bases,
+            paid_and_accrued: (issued, accrued),
+            debt: (debt_id, debt),
+            withholding: ("ordinary", withheld),
+            prior_offset_minor: 0,
+            authority: authority.as_ref(),
+        }))
+    };
+    let AdjustmentEffects::Tranche { cash_bases, .. } = plan_payment(0)?.effects else {
+        return Err(invalid("missing allocated cash bases"));
+    };
+    let src = statutory_post::source(s, id, date, now);
+    let tax = src
+        .cash(&mut db, &statutory_post::Host, &cash_bases)
+        .await?;
+    let withheld = tax
+        .credits
+        .values()
+        .try_fold(Money::zero(s.currency), |sum, m| sum.checked_add(*m))
+        .map_err(invalid)?;
+    let plan = plan_payment(withheld.minor)?;
     let AdjustmentEffects::Tranche {
         cash_bases,
         carry,
@@ -331,10 +357,12 @@ pub(super) async fn post(
     } else {
         String::new()
     };
+    let tax_entries = statutory_post::journal(repo, s, &src, "payable", &tax.credits).await?;
     let digest = hex::encode(plan.pack_sha256);
-    let result=canonicalize_jcs_string(&json!({"payoutId":id,"cashDate":date,"accrualMonth":month,"net":net,"offset":offset,"balance":balance,"cashBases":cash_bases,"packSha256":digest})).map_err(invalid)?;
+    let result=canonicalize_jcs_string(&json!({"payoutId":id,"cashDate":date,"accrualMonth":month,"net":net,"withholding":withheld,"taxEntryIds":tax_entries,"offset":offset,"balance":balance,"cashBases":cash_bases,"packSha256":digest})).map_err(invalid)?;
     let hash = repo.req_hash.clone();
     repo.data().execute("INSERT INTO hr_pay_period_tranche(org_id,id,employment_id,direction_id,kind,accrual_month,cash_date,currency,actual_minor,net_minor,offset_minor,ground_id,consent_id,posted_entry_id,cash_bases_jcs,carry_jcs,request_sha256,pack_sha256,result_jcs,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),$15,$16,$17,$18,$19,$20)",bind![org,id.as_str(),eid,dir,kind,month,date.to_string(),c,actual.minor,net.minor,offset.minor,ground.as_ref().map_or("",PrefixedUlid::as_str),consent,entry,canonicalize_jcs_string(&cash_bases).map_err(invalid)?,canonicalize_jcs_string(&carry).map_err(invalid)?,hash,digest,result.as_str(),now]).await?;
+    tax.persist(&mut repo.data()).await?;
     Ok(result)
 }
 
