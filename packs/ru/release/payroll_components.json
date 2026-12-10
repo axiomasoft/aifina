@@ -352,5 +352,134 @@
       "notification_due": "2026-12-30",
       "payment_due": "2026-12-30"
     }
+  },
+  "payroll_garnishment": {
+    "limits": {
+      "currency": "RUB",
+      "exceptional_bps": "7000",
+      "enforcement_bps": "5000",
+      "ordinary_bps": "2000",
+      "limit_rounding": "FLOOR",
+      "index_rounding": "HALF_UP",
+      "subsistence_exempt_queue": "1",
+      "pm_scale_nano": "1000000000",
+      "gl_account": "76.41",
+      "vzs_prefix": "//ВЗС//",
+      "vzs_suffix": "//",
+      "basis_ref": "229-ФЗ ст. 99, 101, 111; ТК РФ ст. 138"
+    }
+  },
+  "payroll_garnishment_income_codes": {
+    "1": {
+      "mode": "ALL",
+      "allowed_claims": "*",
+      "field20": "1",
+      "basis_ref": "229-ФЗ ст. 99; Банк России 762-П"
+    },
+    "2": {
+      "mode": "EXEMPT",
+      "allowed_claims": "",
+      "field20": "2",
+      "basis_ref": "229-ФЗ ст. 101 ч. 1"
+    },
+    "3": {
+      "mode": "RESTRICTED",
+      "allowed_claims": "ALIMONY_CHILDREN,HARM_LIFE_HEALTH",
+      "field20": "3",
+      "basis_ref": "229-ФЗ ст. 101 ч. 2"
+    },
+    "4": {
+      "mode": "EXEMPT",
+      "allowed_claims": "",
+      "field20": "4",
+      "basis_ref": "229-ФЗ ст. 101 ч. 1 (разовые)"
+    },
+    "5": {
+      "mode": "RESTRICTED",
+      "allowed_claims": "ALIMONY_CHILDREN,HARM_LIFE_HEALTH",
+      "field20": "5",
+      "basis_ref": "229-ФЗ ст. 101 ч. 2 (разовые)"
+    }
+  },
+  "payroll_garnishment_claims": {
+    "ALIMONY_CHILDREN": {
+      "queue": "1",
+      "cap_tier": "exceptional",
+      "basis_ref": "229-ФЗ ст. 99 ч. 3, ст. 111 ч. 1 п. 1"
+    },
+    "HARM_LIFE_HEALTH": {
+      "queue": "1",
+      "cap_tier": "exceptional",
+      "basis_ref": "229-ФЗ ст. 99 ч. 3, ст. 111 ч. 1 п. 1"
+    },
+    "CRIME_DAMAGE": {
+      "queue": "1",
+      "cap_tier": "exceptional",
+      "basis_ref": "229-ФЗ ст. 99 ч. 3, ст. 111 ч. 1 п. 1"
+    },
+    "ALIMONY_OTHER": {
+      "queue": "1",
+      "cap_tier": "enforcement",
+      "basis_ref": "229-ФЗ ст. 99 ч. 2, ст. 111 ч. 1 п. 1"
+    },
+    "LABOR_CLAIM": {
+      "queue": "2",
+      "cap_tier": "enforcement",
+      "basis_ref": "229-ФЗ ст. 111 ч. 1 п. 2"
+    },
+    "BUDGET_TAX": {
+      "queue": "3",
+      "cap_tier": "enforcement",
+      "basis_ref": "229-ФЗ ст. 111 ч. 1 п. 3"
+    },
+    "GENERAL_DEBT": {
+      "queue": "4",
+      "cap_tier": "enforcement",
+      "basis_ref": "229-ФЗ ст. 99 ч. 2, ст. 111 ч. 1 п. 4"
+    },
+    "EMPLOYER_OFFSET": {
+      "queue": "5",
+      "cap_tier": "ordinary",
+      "basis_ref": "ТК РФ ст. 137, 138"
+    }
+  },
+  "payroll_subsistence_pm": {
+    "2026": {
+      "currency": "RUB",
+      "federal_working_minor": "2064400",
+      "basis_ref": "229-ФЗ ст. 99 ч. 1.1; ПП РФ о ПМ на 2026"
+    }
+  },
+  "payroll_retention": {
+    "125fz_art22_1": {
+      "cutoff_date": "2003-01-01",
+      "pre_cutoff_years": "75",
+      "post_cutoff_years": "50",
+      "pre_cutoff_state": "ARCHIVED_LOCKED_125FZ_75Y",
+      "post_cutoff_state": "ARCHIVED_LOCKED_125FZ_50Y",
+      "pre_cutoff_basis": "125-ФЗ ст. 22.1 ч. 1 (до 01.01.2003 — 75 лет)",
+      "post_cutoff_basis": "125-ФЗ ст. 22.1 ч. 2 (с 01.01.2003 — 50 лет)",
+      "tax_hold_years": "5"
+    }
+  },
+  "payroll_summary_profile": {
+    "default": {
+      "rollup_account": "26",
+      "payroll_liability_account": "70",
+      "pit_account": "68.01.00110",
+      "unified_contrib_account": "69.09",
+      "injury_contrib_account": "69.11",
+      "min_k_anonymity": "3",
+      "basis_ref": "ADR-051; 152-ФЗ; k>=3, <=50%"
+    },
+    "trade": {
+      "rollup_account": "44",
+      "payroll_liability_account": "70",
+      "pit_account": "68.01.00110",
+      "unified_contrib_account": "69.09",
+      "injury_contrib_account": "69.11",
+      "min_k_anonymity": "3",
+      "basis_ref": "ADR-051; 152-ФЗ; k>=3, <=50% (счёт 44)"
+    }
   }
 }

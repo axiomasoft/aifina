@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub(super) mod cash_withholding;
+pub(super) mod garnishment;
 pub(super) mod monthly_contributions;
 
 use crate::json::*;
