@@ -45,7 +45,7 @@ pub(super) async fn lifecycle(
         db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM','document',?3,?4,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
     }
     if service.simplified_tax {
-        db.execute_batch(include_str!("finbridge_settlement_bank.sql"))?;
+        db.execute_batch(include_str!("finbridge_settlement_cash_setup.sql"))?;
     }
     let tiny = source(&delivery(signer, 0, |_| {}));
     assert_eq!(position(&tx, &tiny)?, (1, 1, 0, 0));
@@ -189,15 +189,22 @@ pub(super) async fn lifecycle(
     )?;
     tx.commit()?;
     if service.simplified_tax {
-        let later = delivery(signer, after, |f| {
-            change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J2");
-            f["money"]["amount"] = json!("256200000.00");
-            f["billiumLegalDocId"] = json!("9007199254741209");
-            f["economicDate"] = json!("2026-04-12");
-            f["cursorSeq"] = json!((after + 1).to_string());
-        });
-        assert_eq!(dispatch(later).await?["outcome"], "POSTED");
-        after += 1;
+        for (_, (_, number, doc, date, ..)) in &docs {
+            let (payment, amount) = match *number {
+                "FB-3" => ("pay_01JEF901A2B3C4D5E6F7G8H9J2", "256200000.00"),
+                "FB-4" => ("pay_01JEF901A2B3C4D5E6F7G8H9J3", "1.22"),
+                _ => continue,
+            };
+            let later = delivery(signer, after, |f| {
+                change_identity(f, payment);
+                f["money"]["amount"] = json!(amount);
+                f["billiumLegalDocId"] = json!(doc);
+                f["economicDate"] = json!(date);
+                f["cursorSeq"] = json!((after + 1).to_string());
+            });
+            assert_eq!(dispatch(later).await?["outcome"], "POSTED");
+            after += 1;
+        }
     }
     let refund = signed_fact(signer, after, 1, |f| {
         f["cursorSeq"] = json!((after + 1).to_string());
@@ -214,11 +221,8 @@ pub(super) async fn lifecycle(
         i64::from(mixed)
     );
     if service.simplified_tax {
-        let booked: (i64, i64, i64) =
-            tx.conn()?
-                .query_row(include_str!("finbridge_refund_totals.sql"), [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
+        let totals = include_str!("finbridge_refund_totals.sql");
+        let booked: (i64, i64, i64) = tx.conn()?.query_row(totals, [org], |r| r.try_into())?;
         assert_eq!(booked, (-1, 28_400_020_100, 49_400_020_100));
     }
     tx.commit()?;

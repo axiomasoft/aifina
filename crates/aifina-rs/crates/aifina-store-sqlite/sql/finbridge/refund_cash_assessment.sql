@@ -6,7 +6,7 @@ SELECT p.id AS pack,p.pack_data_jcs,p.manifest_jcs,CAST(o.settings AS TEXT) AS s
         original.vat_mode) AS mode,
     CAST(SUM(CASE WHEN d.economic_date<$6 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS prior,
     CAST(COALESCE(SUM(CASE WHEN d.economic_date BETWEEN $6 AND h.economic_date THEN d.total_minor-d.total_tax_minor END),0) AS TEXT) AS ytd,
-    CAST(COALESCE(SUM(CASE WHEN d.economic_date>=$6 THEN d.total_minor-d.total_tax_minor END),0) AS TEXT) AS live
+    CAST(COALESCE(SUM(CASE WHEN d.economic_date BETWEEN $6 AND period.period_end THEN d.total_minor-d.total_tax_minor END),0) AS TEXT) AS live
 FROM tax_filing_unit u JOIN tax_regime g ON g.org_id=u.org_id AND g.id=u.regime_id
 JOIN tax_pack_install p ON p.tenant_id=u.tenant_id AND p.org_id=u.org_id AND p.id=g.pack_install_id
 JOIN core_organization o ON o.id=u.org_id
