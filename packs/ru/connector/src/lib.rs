@@ -10,6 +10,7 @@ pub mod edo_commands;
 pub mod edo_sync_worker;
 mod gis_epd_adapter;
 pub mod law_watch;
+pub mod marketplaces;
 pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
