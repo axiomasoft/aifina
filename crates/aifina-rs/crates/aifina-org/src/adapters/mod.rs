@@ -1,4 +1,6 @@
 //! Organization directory command registration.
+pub mod evidence_files;
+
 use crate::{application::CatalogService, ports::CatalogRepository};
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use serde::Deserialize;

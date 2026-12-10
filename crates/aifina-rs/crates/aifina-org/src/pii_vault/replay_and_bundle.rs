@@ -12,10 +12,6 @@ pub use bundle::PiiVaultBundle;
 pub use bundle::export_pii_vault_bundle;
 pub use bundle::import_pii_vault_bundle_and_reapply;
 
-use std::fs;
-use std::io::Write;
-use std::path::Path;
-
 use aifina_core::canonicalize_jcs_bytes;
 use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -181,54 +177,6 @@ impl SignedWormActHistory {
                 "WORM history Ed25519 signature invalid".to_owned(),
             )
         })
-    }
-
-    /// Loads and parses a persisted [`SignedWormActHistory`] from `path`.
-    pub fn load_from_file(path: &Path) -> Result<Self, PiiVaultError> {
-        let bytes = fs::read(path).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "failed to read external WORM history '{}': {e}",
-                path.display()
-            ))
-        })?;
-        serde_json::from_slice(&bytes).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "corrupted external WORM history '{}': {e}",
-                path.display()
-            ))
-        })
-    }
-
-    /// Atomically persists this [`SignedWormActHistory`] as canonical RFC 8785 JCS to `path`.
-    pub fn save_atomic_jcs(&self, path: &Path) -> Result<(), PiiVaultError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                PiiVaultError::Storage(format!("create WORM history parent dir: {e}"))
-            })?;
-        }
-        let jcs = canonicalize_jcs_bytes(self)
-            .map_err(|e| PiiVaultError::Storage(format!("WORM history JCS encode: {e}")))?;
-        let tmp = path.with_extension("worm.tmp");
-        {
-            let mut f = fs::File::create(&tmp)
-                .map_err(|e| PiiVaultError::Storage(format!("create WORM history tmp: {e}")))?;
-            f.write_all(&jcs)
-                .map_err(|e| PiiVaultError::Storage(format!("write WORM history tmp: {e}")))?;
-            f.sync_all()
-                .map_err(|e| PiiVaultError::Storage(format!("fsync WORM history tmp: {e}")))?;
-        }
-        fs::rename(&tmp, path)
-            .map_err(|e| PiiVaultError::Storage(format!("rename WORM history tmp: {e}")))?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = fs::File::open(parent)
-        {
-            dir.sync_all().map_err(|e| {
-                PiiVaultError::Storage(format!("fsync WORM history parent dir: {e}"))
-            })?;
-        }
-        Ok(())
     }
 
     /// Appends one committed destruction act to an existing verified [`SignedWormActHistory`]

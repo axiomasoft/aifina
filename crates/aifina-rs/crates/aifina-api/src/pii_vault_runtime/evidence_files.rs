@@ -1,7 +1,6 @@
 //! Files holding signed destruction history, retention mandates and signing keys.
 
 use super::*;
-use aifina_core::canonicalize_jcs_bytes;
 use std::io::Write;
 
 pub(super) fn evidence_file_exists(path: &Path) -> Result<bool, PiiVaultError> {
@@ -38,35 +37,67 @@ impl WormDestructionHistorySink for FileWormDestructionHistorySink {
                 "external WORM destruction history file is not configured".to_owned(),
             ));
         };
-        cfg.append_act(
-            act.clone(),
-            journal_payload_jcs.to_owned(),
+        cfg.update(
             verified_through_utc_ms,
+            Some((act.clone(), journal_payload_jcs.to_owned())),
         )
     }
 }
 
 impl ExternalWormHistoryConfig {
-    pub(super) fn append_act(
+    pub(super) fn update(
         &self,
-        act: DestructionActRecord,
-        journal_payload_jcs: String,
         verified_through_utc_ms: i64,
+        act: Option<(DestructionActRecord, String)>,
     ) -> Result<(), PiiVaultError> {
-        let updated = if evidence_file_exists(&self.path)? {
-            let existing = SignedWormActHistory::load_from_file(&self.path)?;
-            existing.append_act_and_sign(
-                act,
-                journal_payload_jcs,
-                verified_through_utc_ms,
-                &self.signing_key,
-            )?
+        // The snapshot changes inode on replacement. Every writer locks the same stable sibling.
+        let storage = |e: std::io::Error| {
+            PiiVaultError::Storage(format!("lock WORM history '{}': {e}", self.path.display()))
+        };
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent).map_err(storage)?;
+        }
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_added_extension("lock"))
+            .map_err(storage)?;
+        lock.lock().map_err(storage)?;
+
+        let existing = if evidence_file_exists(&self.path)? {
+            Some(SignedWormActHistory::load_from_file(&self.path)?)
         } else {
-            SignedWormActHistory::build_signed(
+            None
+        };
+        let updated = match (existing, act) {
+            (None, act) => SignedWormActHistory::build_signed(
                 verified_through_utc_ms,
-                &[(act, journal_payload_jcs)],
+                act.as_slice(),
                 &self.signing_key,
-            )?
+            )?,
+            (Some(history), Some((act, journal))) => history.append_act_and_sign(
+                act,
+                journal,
+                verified_through_utc_ms,
+                &self.signing_key,
+            )?,
+            (Some(history), None) => {
+                history.verify_through_cutoff(
+                    history.verified_through_utc_ms,
+                    &self.signing_key.verifying_key(),
+                )?;
+                let acts: Vec<_> = history
+                    .entries
+                    .into_iter()
+                    .map(|entry| (entry.act, entry.journal_payload_jcs))
+                    .collect();
+                SignedWormActHistory::build_signed(
+                    history.verified_through_utc_ms.max(verified_through_utc_ms),
+                    &acts,
+                    &self.signing_key,
+                )?
+            }
         };
         updated.save_atomic_jcs(&self.path)
     }
@@ -139,37 +170,77 @@ fn initialize_signing_key(path: &Path) -> Result<(), PiiVaultError> {
     Ok(())
 }
 
-pub(super) fn persist_mandates_atomic_jcs(
-    path: &Path,
-    mandates: &[ScheduledRetentionMandate],
-) -> Result<(), PiiVaultError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let storage = |err: std::io::Error| {
-        PiiVaultError::Storage(format!(
-            "persist retention mandates '{}': {err}",
-            path.display()
-        ))
-    };
-    fs::create_dir_all(parent).map_err(storage)?;
-    let jcs = canonicalize_jcs_bytes(mandates)
-        .map_err(|e| PiiVaultError::Storage(format!("retention mandates JCS encode: {e}")))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(storage)?;
-    tmp.write_all(&jcs).map_err(storage)?;
-    tmp.as_file().sync_all().map_err(storage)?;
-    tmp.persist(path).map_err(|e| storage(e.error))?;
-    #[cfg(unix)]
-    fs::File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(storage)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aifina_org::pii_vault::{
+        CANONICAL_DESTRUCTION_METHOD, DestructionReasonCode, DestructionSlot, ISPDN_IDENTIFIER,
+    };
+
+    fn destruction_act(id: i64) -> DestructionActRecord {
+        DestructionActRecord {
+            id: format!("pii_{id:026}"),
+            org_id: OrgId::from_parts(1, 0, 1).to_string(),
+            operation_id: format!("op_{id:026}"),
+            act_number: format!("ACT-{id}"),
+            subject_id: format!("pii_{:026}", id + 10),
+            destroyed_slot: DestructionSlot::AllSubjectKeys,
+            destroyed_key_sha256: "ab".repeat(32),
+            destruction_reason_code: DestructionReasonCode::RetentionExpired,
+            ispdn_identifier: ISPDN_IDENTIFIER.to_owned(),
+            destruction_method: CANONICAL_DESTRUCTION_METHOD.to_owned(),
+            executed_by_actor_id: ActorId::from_parts(1, 0, 1).to_string(),
+            ukep_signature_id: None,
+            vaulter_pdfa_node_ref: None,
+            journal_extract_node_ref: None,
+            pdfa_sha256_hex: None,
+            signature_sha256_hex: None,
+            journal_audit_record_id: format!("aud_{id:026}"),
+            retain_act_until: "2030-01-01".to_owned(),
+            created_at: id,
+        }
+    }
+
+    #[test]
+    fn concurrent_runtimes_preserve_signed_acts_and_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history.json");
+        let sibling = path.with_extension("worm.tmp");
+        fs::write(&sibling, b"unrelated file")?;
+        let key = SigningKey::from_bytes(&[11; 32]);
+        SignedWormActHistory::build_signed(0, &[(destruction_act(0), "{}".into())], &key)?
+            .save_atomic_jcs(&path)?;
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for id in 0..4 {
+                let runtime = PiiVaultRuntime::new_standalone_sqlite();
+                runtime.configure_worm_history_file(path.clone(), key.clone());
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    if id == 0 {
+                        runtime.checkpoint_worm_history(100)
+                    } else {
+                        runtime.record_committed_act_to_worm_history(
+                            destruction_act(id),
+                            "{}".into(),
+                            id,
+                        )
+                    }
+                    .expect("update signed history")
+                });
+            }
+        });
+        let history = SignedWormActHistory::load_from_file(&path)?;
+        history.verify_through_cutoff(100, &key.verifying_key())?;
+        let mut acts: Vec<_> = history.entries.into_iter().map(|e| e.act).collect();
+        acts.sort_unstable_by_key(|act| act.created_at);
+        assert_eq!(acts, (0..4).map(destruction_act).collect::<Vec<_>>());
+        assert_eq!(fs::read(sibling)?, b"unrelated file");
+        Ok(())
+    }
+
     #[test]
     fn concurrent_signing_key_initialization_publishes_one_key()
     -> Result<(), Box<dyn std::error::Error>> {

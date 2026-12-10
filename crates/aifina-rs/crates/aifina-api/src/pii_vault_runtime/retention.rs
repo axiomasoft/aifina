@@ -28,23 +28,7 @@ impl PiiVaultRuntime {
                 "external WORM history file not configured".to_owned(),
             ));
         };
-        let next = if evidence_file_exists(&cfg.path)? {
-            let existing = SignedWormActHistory::load_from_file(&cfg.path)?;
-            existing.verify_through_cutoff(
-                existing.verified_through_utc_ms,
-                &cfg.signing_key.verifying_key(),
-            )?;
-            let acts: Vec<(DestructionActRecord, String)> = existing
-                .entries
-                .iter()
-                .map(|e| (e.act.clone(), e.journal_payload_jcs.clone()))
-                .collect();
-            let cutoff = existing.verified_through_utc_ms.max(cutoff_utc_ms);
-            SignedWormActHistory::build_signed(cutoff, &acts, &cfg.signing_key)?
-        } else {
-            SignedWormActHistory::build_signed(cutoff_utc_ms, &[], &cfg.signing_key)?
-        };
-        next.save_atomic_jcs(&cfg.path)
+        cfg.update(cutoff_utc_ms, None)
     }
 
     /// Appends a newly committed destruction act to the external signed WORM history file (if configured).
@@ -61,7 +45,7 @@ impl PiiVaultRuntime {
         let Some(cfg) = g.as_ref() else {
             return Ok(());
         };
-        cfg.append_act(act, journal_payload_jcs, verified_through_utc_ms)
+        cfg.update(verified_through_utc_ms, Some((act, journal_payload_jcs)))
     }
 
     /// Verifies the surviving external WORM destruction history through `required_cutoff_utc_ms`

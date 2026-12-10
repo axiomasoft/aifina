@@ -18,7 +18,6 @@ mod subjects;
 pub use evidence_files::load_or_init_external_signing_key;
 use evidence_files::{
     ExternalWormHistoryConfig, FileWormDestructionHistorySink, evidence_file_exists,
-    persist_mandates_atomic_jcs,
 };
 
 use std::collections::HashMap;
@@ -27,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aifina_core::{ActorId, OrgId, TenantCtx};
+use aifina_org::adapters::evidence_files::persist_mandates_atomic_jcs;
 use aifina_org::pii_vault::{
     BlindIndexFieldKind, CreateSubjectInput, DestructionActRecord,
     InMemoryExternalRetentionKeyring, PiiEnvelopeCrypto, PiiVaultError, PiiVaultService,
