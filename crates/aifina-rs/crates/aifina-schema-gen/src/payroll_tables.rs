@@ -1,6 +1,7 @@
 //! Single-source PG 19 & SQLite STRICT table definitions for `M1 HR Lite` (`configs/payroll`)
 //! designed for zero `ALTER TABLE` upgrades when activating full ZUP in Phase 11 (`DDL 04 §5`).
 
+use crate::ru_vat_tables::ix;
 use crate::{
     ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy as Policy, RlsConfig, TableSpec,
 };
@@ -105,6 +106,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: true,
                 where_clause: Some("inn_blind_idx IS NOT NULL"),
             },
+            ix("hr_person_created_idx", vec!["org_id", "created_at", "id"]),
         ],
     };
 
@@ -161,12 +163,19 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: mut_no_del,
         rls: dir_rls,
-        indexes: vec![IndexSpec {
-            name: "hr_employment_org_id_person_uq",
-            columns: vec!["org_id", "id", "person_id"],
-            unique: true,
-            where_clause: None,
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "hr_employment_org_id_person_uq",
+                columns: vec!["org_id", "id", "person_id"],
+                unique: true,
+                where_clause: None,
+            },
+            ix("hr_employment_hired_idx", vec!["org_id", "hired_on", "id"]),
+            ix(
+                "hr_employment_person_hired_idx",
+                vec!["org_id", "person_id", "hired_on", "id"],
+            ),
+        ],
     };
 
     let efs1 = TableSpec {
@@ -192,12 +201,19 @@ pub fn new_tables() -> Vec<TableSpec> {
         primary_key: vec!["org_id", "id"],
         mutability: mut_no_del,
         rls: RlsConfig::tenant(),
-        indexes: vec![IndexSpec {
-            name: "hr_efs1_signed_event_uq",
-            columns: vec!["org_id", "signed_event_id", "employment_id", "event_code"],
-            unique: true,
-            where_clause: None,
-        }],
+        indexes: vec![
+            IndexSpec {
+                name: "hr_efs1_signed_event_uq",
+                columns: vec!["org_id", "signed_event_id", "employment_id", "event_code"],
+                unique: true,
+                where_clause: None,
+            },
+            ix("hr_efs1_created_idx", vec!["org_id", "created_at", "id"]),
+            ix(
+                "hr_efs1_employment_created_idx",
+                vec!["org_id", "employment_id", "created_at", "id"],
+            ),
+        ],
     };
 
     let mut pay_rls = RlsConfig::tenant();
@@ -262,6 +278,11 @@ pub fn new_tables() -> Vec<TableSpec> {
                 unique: false,
                 where_clause: None,
             },
+            ix("pay_calc_created_idx", vec!["org_id", "created_at", "id"]),
+            ix(
+                "pay_calc_month_created_idx",
+                vec!["org_id", "in_period_month", "created_at", "id"],
+            ),
         ],
     };
 
