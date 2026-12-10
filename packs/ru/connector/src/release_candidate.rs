@@ -14,6 +14,9 @@ use crate::{BUNDLED_MANIFEST_JCS, BUNDLED_VAT_RULES_JSON, bad_pack, bundled_arch
 
 #[cfg(test)]
 mod payroll_smoke;
+mod payroll_tax;
+#[cfg(test)]
+mod payroll_tax_smoke;
 
 const RULE_ENTRY_KINDS: &str = include_str!("../../release/rule_entry_kinds.json");
 const RULES_PATH: &str = "rules/rules.json";
@@ -59,6 +62,7 @@ fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetai
             "rates": baseline["contribution_rates"].to_string(),
         }}),
     );
+    payroll_tax::project(&mut groups, &baseline)?;
     Ok(groups)
 }
 

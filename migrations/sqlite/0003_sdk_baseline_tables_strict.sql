@@ -2911,6 +2911,95 @@ CREATE TABLE IF NOT EXISTS pay_earnings_posting (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_earnings_posting_upd BEFORE UPDATE ON pay_earnings_posting BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_earnings_posting_del BEFORE DELETE ON pay_earnings_posting BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: pay_ndfl_ledger
+CREATE TABLE IF NOT EXISTS pay_ndfl_ledger (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    movement_kind TEXT NOT NULL COLLATE BINARY,
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    delta_minor INTEGER NOT NULL,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    kbk TEXT NOT NULL COLLATE BINARY CHECK (length(kbk) = 20),
+    cash_date TEXT NOT NULL COLLATE BINARY CHECK (length(cash_date) = 10 AND date(cash_date, '+0 days') IS cash_date),
+    gross_base_minor INTEGER NOT NULL,
+    net_base_minor INTEGER NOT NULL,
+    calculated_minor INTEGER NOT NULL,
+    withheld_minor INTEGER NOT NULL CHECK (withheld_minor >= 0),
+    credit_minor INTEGER NOT NULL CHECK (credit_minor >= 0),
+    ens_window TEXT NOT NULL COLLATE BINARY,
+    notification_due TEXT NOT NULL COLLATE BINARY CHECK (length(notification_due) = 10 AND date(notification_due, '+0 days') IS notification_due),
+    payment_due TEXT NOT NULL COLLATE BINARY CHECK (length(payment_due) = 10 AND date(payment_due, '+0 days') IS payment_due),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, source_id) REFERENCES hr_pay_period_tranche (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_ndfl_source_uq ON pay_ndfl_ledger (org_id, source_id, movement_kind, kbk);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_ndfl_ledger_upd BEFORE UPDATE ON pay_ndfl_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_ndfl_ledger_del BEFORE DELETE ON pay_ndfl_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_pit_deduction_ledger
+CREATE TABLE IF NOT EXISTS pay_pit_deduction_ledger (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    movement_kind TEXT NOT NULL COLLATE BINARY,
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    delta_minor INTEGER NOT NULL,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    kbk TEXT NOT NULL COLLATE BINARY CHECK (length(kbk) = 20),
+    cash_date TEXT NOT NULL COLLATE BINARY CHECK (length(cash_date) = 10 AND date(cash_date, '+0 days') IS cash_date),
+    entitlement_month TEXT NOT NULL COLLATE BINARY CHECK (length(entitlement_month) = 7),
+    base_group TEXT NOT NULL COLLATE BINARY,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, source_id) REFERENCES hr_pay_period_tranche (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_pit_deduction_source_uq ON pay_pit_deduction_ledger (org_id, source_id, movement_kind, kbk, entitlement_month, base_group);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_pit_deduction_ledger_upd BEFORE UPDATE ON pay_pit_deduction_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_pit_deduction_ledger_del BEFORE DELETE ON pay_pit_deduction_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_contrib_rsv_buckets_ledger
+CREATE TABLE IF NOT EXISTS pay_contrib_rsv_buckets_ledger (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    source_id TEXT NOT NULL COLLATE BINARY CHECK (length(source_id) BETWEEN 30 AND 31),
+    movement_kind TEXT NOT NULL COLLATE BINARY,
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    delta_minor INTEGER NOT NULL,
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    for_period_month TEXT NOT NULL COLLATE BINARY CHECK (length(for_period_month) = 7),
+    bucket TEXT NOT NULL COLLATE BINARY,
+    base_01_in_minor INTEGER NOT NULL,
+    base_01_over_minor INTEGER NOT NULL,
+    base_32_in_minor INTEGER NOT NULL,
+    base_32_over_minor INTEGER NOT NULL,
+    amount_01_in_minor INTEGER NOT NULL,
+    amount_01_over_minor INTEGER NOT NULL,
+    amount_32_in_minor INTEGER NOT NULL,
+    amount_32_over_minor INTEGER NOT NULL,
+    injury_base_minor INTEGER NOT NULL,
+    injury_minor INTEGER NOT NULL,
+    deficit_minor INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON pay_contrib_rsv_buckets_ledger (org_id, source_id, movement_kind, bucket);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_upd BEFORE UPDATE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_del BEFORE DELETE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
