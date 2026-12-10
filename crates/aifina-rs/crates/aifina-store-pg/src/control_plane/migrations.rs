@@ -53,6 +53,16 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
     Ok(())
 }
 
+/// Ordered register manifest shared by installation and offline DDL checks.
+pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::TableSpec> {
+    aifina_schema_gen::migration_tables::tables()
+        .into_iter()
+        .chain(aifina_schema_gen::stock_tables::tables())
+        .chain(aifina_schema_gen::agent_tables::tables())
+        .chain(aifina_schema_gen::legal_tables::tables())
+        .chain(aifina_schema_gen::catering_tables::tables())
+}
+
 /// Applies all 3 P2.3 Data-Plane DDL migrations and P2.6 Data-Plane licensing migrations idempotently.
 pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), PgStoreError> {
     for (label, sql) in [
@@ -88,13 +98,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ADD COLUMN IF NOT EXISTS reserved_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(reserved_microcredits>=0),
         ADD COLUMN IF NOT EXISTS captured_microcredits BIGINT NOT NULL DEFAULT 0 CHECK(captured_microcredits>=0)")
         .execute(&mut *tx).await.map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    for table in aifina_schema_gen::migration_tables::tables()
-        .into_iter()
-        .chain(aifina_schema_gen::stock_tables::tables())
-        .chain(aifina_schema_gen::agent_tables::tables())
-        .chain(aifina_schema_gen::legal_tables::tables())
-        .chain(aifina_schema_gen::catering_tables::tables())
-    {
+    for table in data_plane_registers() {
         if table.name == "agt_events" {
             sqlx::raw_sql("DO $$ BEGIN IF to_regclass('public.agt_events') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.agt_events') AND attname='confirmation_id') THEN ALTER TABLE public.agt_events ADD COLUMN confirmation_id TEXT, ADD COLUMN hitl_decision TEXT CHECK(hitl_decision IN ('approve','reject','edit_and_commit')), ADD CHECK ((confirmation_id IS NULL)=(hitl_decision IS NULL)), ADD FOREIGN KEY(org_id,run_id,confirmation_id) REFERENCES public.agt_confirmation_tokens(org_id,run_id,id); END IF; END $$;").execute(&mut *tx).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
         }

@@ -54,6 +54,8 @@ mod scenario_smoke;
 #[cfg(test)]
 mod statement_smoke;
 #[cfg(test)]
+mod stock_smoke;
+#[cfg(test)]
 mod tks_smoke;
 #[cfg(test)]
 mod treasury_smoke;

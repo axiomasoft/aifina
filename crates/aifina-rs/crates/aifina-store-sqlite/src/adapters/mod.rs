@@ -27,6 +27,10 @@ pub mod scenario;
 mod schema_upgrade;
 pub mod settlement;
 pub mod sibling;
+pub mod stock;
+pub mod stock_storage;
+#[cfg(test)]
+mod stock_tests;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;
