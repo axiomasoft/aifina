@@ -415,7 +415,7 @@ pub(super) mod sibling_token_tests {
     use super::*;
     use ed25519_dalek::{Signer as _, SigningKey};
 
-    pub(in crate::wire) fn token(
+    pub(crate) fn token(
         iat: i64,
         exp: i64,
         edit: impl FnOnce(&mut Value),

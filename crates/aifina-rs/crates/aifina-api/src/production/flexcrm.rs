@@ -15,7 +15,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct SiblingHost {
     placements: Vec<Placement>,
-    sqlite: Option<Arc<SqliteLifecycleHost>>,
+    pub(crate) sqlite: Option<Arc<SqliteLifecycleHost>>,
 }
 
 #[derive(Deserialize)]

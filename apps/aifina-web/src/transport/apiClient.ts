@@ -225,50 +225,35 @@ export class AifinaApiClient {
   constructor(
     private readonly baseUrl: string,
     private readonly apiVersion = '2026-10-01',
+    private readonly getSiblingToken?: () => Promise<string>,
   ) {}
 
+  async request(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set('AiFina-Version', this.apiVersion);
+    if (this.getSiblingToken) headers.set('X-Flex-Sibling-Token', await this.getSiblingToken());
+    const res = await fetchWithTimeout(this.baseUrl + path, { ...init, headers,
+      credentials: this.getSiblingToken ? 'omit' : 'include' });
+    if (!res.ok) throw new Error(`HTTP_${res.status}`);
+    return res;
+  }
+
   async fetchUiSchemaV2(schemaId: string, signal?: AbortSignal): Promise<UiSchemaV2> {
-    const res = await fetchWithTimeout(
-      `${this.baseUrl}/api/v1/ui/screens/${encodeURIComponent(schemaId)}`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'AiFina-Version': this.apiVersion,
-        },
-        credentials: 'include',
-        ...(signal !== undefined ? { signal } : {}),
-      },
-    );
-    if (!res.ok) {
-      throw new Error(`HTTP_${res.status}`);
-    }
+    const res = await this.request(`/api/v1/ui/screens/${encodeURIComponent(schemaId)}`, {
+      headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}),
+    });
     const schema = (await res.json()) as UiSchemaV2;
     validateUiSchemaCatalog(schema);
     return schema;
   }
 
   async dispatchCommand<TResp>(
-    path: string,
-    body: Readonly<Record<string, unknown>>,
-    idempotencyKey: string,
-    signal?: AbortSignal,
+    path: string, body: Readonly<Record<string, unknown>>, idempotencyKey: string, signal?: AbortSignal,
   ): Promise<TResp> {
-    const res = await fetchWithTimeout(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'AiFina-Version': this.apiVersion,
-        'Idempotency-Key': idempotencyKey,
-      },
-      credentials: 'include',
-      body: JSON.stringify(body),
-      ...(signal !== undefined ? { signal } : {}),
+    const res = await this.request(path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify(body), ...(signal ? { signal } : {}),
     });
-    if (!res.ok) {
-      throw new Error(`HTTP_${res.status}`);
-    }
-    return (await res.json()) as TResp;
+    return res.json() as Promise<TResp>;
   }
 }

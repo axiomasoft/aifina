@@ -16,6 +16,7 @@ pub struct DealInvoices {
     /// Invoices in the requested page.
     pub invoices: Vec<InvoiceRow>,
     /// Opaque continuation for the same query.
+    #[serde(skip)]
     pub next_cursor: Option<String>,
 }
 
@@ -39,6 +40,8 @@ pub struct InvoiceRow {
     pub paid: WireMoney,
     /// Existing Vaulter artifact, when available.
     pub vaulter_ref: Option<String>,
+    /// Bank-validated QR from the saved print projection.
+    pub sbp_qr_payload: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,4 +52,24 @@ pub struct CreatedInvoice {
     pub invoice_id: DocumentId,
     /// Durably committed command receipt.
     pub cmd_receipt_id: CommandReceiptId,
+}
+
+/// Register a primary draft and its deal identity in one command.
+pub const CREATE: &str = "flexcrm.create_deal_invoice";
+/// Scoped invoice register.
+pub const LIST: &str = "flexcrm.deal_invoices";
+/// Check deal membership before admitting a draft or replaying its receipt.
+pub const BIND: &str = "flexcrm.bind_deal";
+/// Resolve resources without disclosing foreign identities.
+pub fn hidden() -> aifina_core::ProblemDetails {
+    aifina_core::ProblemDetails::from_code(
+        "aifina.resource.not_found",
+        "deal or document unavailable",
+    )
+    .with_status(404)
+}
+/// Invalid confirmed form fields.
+pub fn invalid(detail: impl ToString) -> aifina_core::ProblemDetails {
+    aifina_core::ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
+        .with_status(422)
 }

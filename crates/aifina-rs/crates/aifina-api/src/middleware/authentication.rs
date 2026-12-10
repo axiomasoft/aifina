@@ -27,7 +27,13 @@ async fn authenticate_sibling_token(
         &state.sibling_verifying_keys,
         now_ms.div_euclid(1000),
     )?;
-    state.admit(launch, now_ms, correlation_id).await
+    let mut ctx = state.admit(launch, now_ms, correlation_id).await?;
+    ctx.visible_direction_ids = state
+        .authz
+        .compile_snapshot_for_ctx(&ctx, now_ms.div_euclid(1000))?
+        .direction_scope
+        .join(",");
+    Ok(ctx)
 }
 
 pub(super) async fn authenticate_and_verify_persona(

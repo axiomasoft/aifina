@@ -23,8 +23,7 @@ use endpoints::{
 
 pub(crate) use export::{serve_artifact, serve_pinned_artifact};
 use payments::{
-    handle_batch_sign_payments, handle_finbridge_wakeup, handle_flexcrm_deal_invoices,
-    handle_submit_statutory_report,
+    handle_batch_sign_payments, handle_finbridge_wakeup, handle_submit_statutory_report,
 };
 
 use crate::authz_runtime::AuthzRuntime;
@@ -281,8 +280,8 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(handle_finbridge_wakeup),
         )
         .route(
-            "/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",
-            get(handle_flexcrm_deal_invoices),
+            crate::routes::flexcrm::PATH,
+            get(crate::routes::flexcrm::list).post(crate::routes::flexcrm::create),
         )
         .route(
             "/api/v1/cas/uploads",

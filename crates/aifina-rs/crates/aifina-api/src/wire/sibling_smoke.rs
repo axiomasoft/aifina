@@ -1,10 +1,9 @@
+use super::sibling_host;
 use super::signatures::sibling_token_tests::token;
 use super::{HashMap, VerifyingKey};
 use crate::{ApiConfig, ApiState, build_router};
-use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
-#[path = "../../tests/support/sibling_host.rs"]
-mod sibling_host;
 use aifina_core::TenantCtx;
+use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use axum::{
     Router,

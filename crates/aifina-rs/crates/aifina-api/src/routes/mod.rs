@@ -11,6 +11,9 @@ mod bank_smoke;
 pub(crate) mod bank_statements;
 pub(crate) mod edo;
 pub mod entitlements;
+pub(crate) mod flexcrm;
+#[cfg(test)]
+mod flexcrm_smoke;
 pub(crate) mod leases;
 pub(crate) mod migration;
 pub(crate) mod migration_ingest;

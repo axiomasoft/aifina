@@ -39,8 +39,8 @@ function MoneyInput({node, currency, rowId, transport, nextId}: {
   }} onBlur={()=>{if(draft!==confirmed.current)void submit();}}/>{error && <span role="alert">{error}</span>}</label>;
 }
 
-export function AfFormRenderer({schema,transport,initialFilters}:{
-  schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
+export function AfFormRenderer({schema,transport,initialFilters,route}:{
+  route?:string; schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
 }) {
   validateUiSchemaCatalog(schema);
   const [selection,setSelection]=useState({filters:initialFilters,epoch:0});
@@ -68,5 +68,5 @@ export function AfFormRenderer({schema,transport,initialFilters}:{
     </section>;
     return <div key={node.id} data-af-component={node.component}>{node.label}{node.title}{node.children?.map(render)}</div>;
   }
-  return <>{render(schema.root)}</>;
+  return route ? <main data-route={route}>{render(schema.root)}</main> : <>{render(schema.root)}</>;
 }

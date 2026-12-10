@@ -16,6 +16,7 @@ pub(super) async fn dispatch(
     let path = request.uri().path();
     // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
     let mutating = is_mutating_idempotent_route(method, path);
+    let mut local_receipt = None;
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
     let mut matching_preserved_claim: Option<ActiveIdempotencyClaim> = None;
 
@@ -138,6 +139,24 @@ pub(super) async fn dispatch(
                     return resp;
                 }
             }
+        } else if route_template == crate::routes::flexcrm::PATH {
+            if let Some(host) = state.sibling.sqlite.as_deref() {
+                let store = aifina_store_sqlite::adapters::flexcrm::deals::LocalDeals(
+                    host,
+                    now_secs.saturating_mul(1000),
+                );
+                match store.replay(tenant_ctx, &idemp_key, &fingerprint).await {
+                    Ok(Some(receipt)) => {
+                        return crate::routes::flexcrm::receipt_response(tenant_ctx, receipt);
+                    }
+                    Err(p) => return jcs_problem_response(&p),
+                    Ok(None) => {}
+                }
+            }
+            local_receipt = Some(crate::routes::flexcrm::LocalReceipt {
+                key: idemp_key,
+                fingerprint,
+            });
         } else {
             match state.idempotency.probe_replay(
                 tenant_ctx.org_id.as_str(),
@@ -383,6 +402,9 @@ pub(super) async fn dispatch(
         .as_ref()
         .and_then(|p| p.assertion_expires_at_secs)
         .map(|s| s.saturating_mul(1000));
+    if let Some(receipt) = local_receipt {
+        request.extensions_mut().insert(receipt);
+    }
     request.extensions_mut().insert(ctx);
     crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {

@@ -3,6 +3,11 @@
 //! and `X-Axioma-Wire-Signature` (Ed25519 over method, target, timestamp, nonce and JCS body).
 
 #[cfg(test)]
+use crate::ApiState;
+#[cfg(test)]
+#[path = "../../tests/support/sibling_host.rs"]
+pub(crate) mod sibling_host;
+#[cfg(test)]
 mod sibling_smoke;
 mod signatures;
 pub use signatures::JtiReplayStore;
@@ -11,6 +16,8 @@ pub use signatures::SiblingJwsHeader;
 pub use signatures::VerifiedSiblingIdentity;
 pub use signatures::WIRE_SIGNATURE_MAX_SKEW_SECS;
 pub use signatures::WireSignatureInput;
+#[cfg(test)]
+pub(crate) use signatures::sibling_token_tests::token as sibling_test_token;
 pub use signatures::verify_axioma_wire_signature;
 
 use std::collections::HashMap;

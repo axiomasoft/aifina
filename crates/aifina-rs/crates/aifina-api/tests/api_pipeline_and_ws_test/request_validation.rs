@@ -181,7 +181,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_sib_ok, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-1/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
         &[("X-Flex-Sibling-Token", &good_jws)],
         Vec::new(),
     )
@@ -192,7 +192,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_sib_rep, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-1/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
         &[("X-Flex-Sibling-Token", &good_jws)],
         Vec::new(),
     )
@@ -207,7 +207,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_stale, _, b_stale) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-1/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
         &[("X-Flex-Sibling-Token", &stale_jws)],
         Vec::new(),
     )
@@ -224,7 +224,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     let (st_ttl, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-1/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000da/invoices",
         &[("X-Flex-Sibling-Token", &bad_ttl_jws)],
         Vec::new(),
     )

@@ -3,6 +3,7 @@ use crate::standalone_db_opener::SqliteLifecycleHost;
 use aifina_bridges::flexcrm::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, replayed, unavailable,
 };
+pub mod deals;
 pub mod identity;
 use aifina_core::{ActorId, ProblemDetails};
 use aifina_org::tenancy_hierarchy::ExternalSystem;

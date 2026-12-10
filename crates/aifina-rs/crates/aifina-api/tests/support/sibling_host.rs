@@ -6,7 +6,7 @@ use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, flexcrm::replay
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use std::sync::Arc;
 use zeroize::Zeroizing;
-pub(super) async fn configure(
+pub(crate) async fn configure(
     state: &mut ApiState,
 ) -> Result<(tempfile::TempDir, Arc<SqliteLifecycleHost>), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -19,14 +19,10 @@ pub(super) async fn configure(
     )?);
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for spec in baseline_table_specs().into_iter().filter(|s| {
-        matches!(
-            s.name,
-            "core_organization" | "ext_identity_link" | "ext_identity_alias"
-        )
-    }) {
+    for spec in baseline_table_specs() {
         db.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
     }
+    aifina_store_sqlite::adapters::tax::migrate(db)?;
     db.execute_batch(&replay_schema(false)?)?;
     db.execute_batch(include_str!("../fixtures/flexcrm/identities.sql"))?;
     tx.commit()?;

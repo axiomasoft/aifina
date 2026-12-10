@@ -1,4 +1,4 @@
-import { parseMoneyDto } from '../transport/apiClient';
+import { AifinaApiClient, parseMoneyDto } from '../transport/apiClient';
 import { fetchWithTimeout } from '../transport/http';
 
 export type Filters = {accountId: string; bookCode: string; currency: string; period: {start: string; end: string}};
@@ -34,6 +34,17 @@ export const apiTransport: FormTransport = {
   window: input => post('/api/v1/analytics/grid-window', input),
   edit: input => post('/api/v1/ui/form-preview', input),
 };
+export function siblingFormTransport(client: AifinaApiClient): FormTransport {
+  const send = async <T>(path: string, input: WindowInput | Edit): Promise<T> => {
+    const response = await client.request(path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ordered(input)) });
+    return response.json() as Promise<T>;
+  };
+  return {
+    window: input => send('/api/v1/analytics/grid-window', input),
+    edit: input => send('/api/v1/ui/form-preview', input),
+  };
+}
 export function cellText(value: unknown): string {
   if (value == null) return '';
   if (typeof value === 'object' && 'text' in value && typeof value.text === 'string') return value.text;
