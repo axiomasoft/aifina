@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "target": "/api/v1/seams/finbridge/wakeup",
+  "timestampSeconds": 1800000000,
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "publicKey": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+  "canonicalBody": "{\"cursorSeq\":\"10450\",\"environment\":\"test\",\"installationRef\":\"inst_axioma_cloud_ru1\",\"schema\":\"billium.accounting.wakeup.v1\",\"sellerRef\":\"seller_axioma_ooo\",\"subscriberRef\":\"books\",\"tenantRef\":\"ten_01J00000000000000000000000\"}",
+  "signatureHeader": "ed25519;kid=key;ts=1800000000;nonce=AAECAwQFBgcICQoLDA0ODw;sig=WT5U07N9KJMwWY5Y8MVZuA12gMrWge2akdFl2GoWkYhUMLNZFnp-HY01TvSrZuiR5Ri2q_n6ZO_MeoBKYO1rBg",
+  "idempotencyKey": "9f07d631c0b28f674992f5ca477a04074f3ee6162dd3343cbb25bebf3d450c42"
+}

@@ -2,6 +2,8 @@
 //! CST+DCO. The desktop and mobile hosts share a managed runtime and WAL checkpoint lifecycle.
 
 mod conversions;
+mod finbridge;
+pub use finbridge::import_finbridge_archive;
 pub mod grid;
 pub use grid::{apply_form_edit, fetch_grid_window};
 mod standalone;

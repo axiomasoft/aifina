@@ -8,7 +8,7 @@ mod ports;
 pub use adapters::TrustedSource;
 pub use application::{
     AdmittedDelivery, DeliveryRecord, FactValidator, ProjectionDecision, QuarantineReason,
-    SubscriptionSource, project, project_envelope,
+    SignedCollection, SubscriptionSource, project, project_envelope,
 };
 pub use domain::{
     FactDetails, FactError, FactType, ServicePeriod, SettledAdvance, TaxContext,

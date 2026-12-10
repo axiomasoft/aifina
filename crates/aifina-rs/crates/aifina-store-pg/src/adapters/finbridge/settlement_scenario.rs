@@ -183,6 +183,48 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
+    use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, WAKEUP};
+    let bus = PgCommandBus::new(Arc::new(PlacementRouter::new_empty()), Arc::default());
+    let ctx = TenantCtx {
+        org_id: aifina_core::OrgId::generate(),
+        tenant_id: aifina_core::TenantId::generate(),
+        actor_id: aifina_core::ActorId::generate(),
+        session_id: aifina_core::SessionId::generate(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
+        actor_kind: ActorKind::Service,
+        active_role_id: "chief_accountant".into(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+    };
+    for key in [WAKEUP, INGEST, CONFIRM] {
+        let cmd = CommandEnvelope {
+            command_key: key.into(),
+            idempotency_key: "repeat-delivery-key".into(),
+            payload: json!({"verified":true}),
+        };
+        assert_eq!(bus.dispatch(&ctx, cmd).await.unwrap_err().status, 403);
+    }
+    let svc = service(&ctx, &SigningKey::from_bytes(&[13; 32]));
+    let mut other = ctx.clone();
+    other.tenant_id = aifina_core::TenantId::generate();
+    assert_eq!(
+        svc.dispatch(&bus, &other, CONFIRM, json!({}))
+            .await
+            .unwrap_err()
+            .status,
+        403
+    );
+    assert!(
+        svc.confirm(&bus, &ctx, 1, "{}".into(), String::new())
+            .await
+            .is_err()
+    );
+}
+
 async fn host() -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
     let owner = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_OWNER_DSN")?).await?;
     metadata_database::apply_dp_ddl(&owner).await?;

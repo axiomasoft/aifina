@@ -1,5 +1,5 @@
 mod admission;
-pub use admission::{AdmittedDelivery, DeliveryRecord, SubscriptionSource};
+pub use admission::{AdmittedDelivery, DeliveryRecord, SignedCollection, SubscriptionSource};
 mod posting;
 pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelope};
 

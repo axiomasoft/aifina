@@ -221,6 +221,15 @@ where
             frozen_jcs = committed.body_jcs;
             committed.wal_lsn
         } else {
+            if logical_cmd == aifina_store_sqlite::adapters::finbridge::service::WAKEUP {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.finbridge.storage",
+                        "Wakeup transaction did not commit",
+                    )
+                    .with_status(503),
+                );
+            }
             if is_journal {
                 return jcs_problem_response(
                     &ProblemDetails::from_code(
@@ -335,6 +344,17 @@ where
         Ok(receipt) => receipt,
         Err(prob) => return jcs_problem_response(&prob),
     };
+    if logical_cmd == aifina_store_sqlite::adapters::finbridge::service::WAKEUP
+        && receipt.data["status"] != "QUEUED"
+    {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.finbridge.storage",
+                "Missing durable wakeup receipt",
+            )
+            .with_status(503),
+        );
+    }
     let frozen_jcs = if aifina_migration::opening::command(logical_cmd)
         || aifina_pack_ru_connector::assets_repo::command_ability(logical_cmd).is_some()
         || matches!(

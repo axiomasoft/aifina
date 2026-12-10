@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Cutoff {
+    #[serde(default)]
+    progress_only: bool,
     cursor: Option<i64>,
     effect_version: Option<i64>,
     source_fact_ref: Option<String>,
@@ -40,6 +42,13 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 .progress(stream)
                 .await?
                 .ok_or_else(|| invalid("missing progress"))?;
+            if q.progress_only {
+                return Ok(QueryPage {
+                    data: json!({"processed":p.processed.to_string(),
+                    "pending":p.pending.to_string(), "confirmed":p.confirmed.to_string()}),
+                    next_cursor: None,
+                });
+            }
             let cursor = q.cursor.unwrap_or(p.processed);
             let version = q.effect_version.unwrap_or(p.version);
             if !(0..=p.processed).contains(&cursor) || !(0..=p.version).contains(&version) {

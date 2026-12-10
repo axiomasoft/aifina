@@ -49,6 +49,30 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let mut linked = Vec::new();
         let (proof, replay): (SignedDelivery, _) = match key {
             service::INGEST => (serde_json::from_str(raw).map_err(invalid)?, None),
+            service::WAKEUP => {
+                // Both buses persist the authenticated hint with the command receipt/outbox.
+                return canonicalize_jcs_string(
+                    &serde_json::json!({"aggregateId":ctx.org_id,"status":"QUEUED"}),
+                )
+                .map_err(invalid);
+            }
+            service::CONFIRM => {
+                let proof = super::delivery::AckEvidence::decode(
+                    &source.source,
+                    &serde_json::from_str(raw).map_err(invalid)?,
+                )?;
+                let stream = self.lock_stream(&source).await?;
+                let pending = self
+                    .progress(&stream)
+                    .await?
+                    .ok_or_else(|| invalid("missing progress"))?
+                    .pending;
+                if pending != proof.cursor {
+                    return Err(invalid("receipt does not confirm the pending ACK"));
+                }
+                self.confirm_ack(&stream, proof.cursor, raw).await?;
+                return outcome(&stream, "CONFIRMED");
+            }
             service::RECOGNIZE => {
                 let stream = self.lock_stream(&source).await?;
                 return self
@@ -90,6 +114,16 @@ impl<D: JournalTx> FinBridgeStore<D> {
             DeliveryRecord::Known(f) => Some(f.as_ref()),
             DeliveryRecord::Opaque(_) => None,
             DeliveryRecord::OutsideLedger(_, _) => {
+                if matches!(proof, SignedDelivery::Collection { .. }) {
+                    let stream = self.lock_stream(&source).await?;
+                    if self
+                        .progress(&stream)
+                        .await?
+                        .is_none_or(|p| p.processed != member.previous())
+                    {
+                        return Err(invalid("stale refused prefix"));
+                    }
+                }
                 // The internal command receipt retains original bytes and signature even on refusal.
                 return canonicalize_jcs_string(&serde_json::json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":proof})).map_err(invalid);
             }
@@ -152,7 +186,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     signature,
                     &s,
                 ),
-                SignedDelivery::Page { .. } => project(f, &s),
+                SignedDelivery::Page { .. } | SignedDelivery::Collection { .. } => project(f, &s),
             }
             .map_err(invalid)?;
             if matches!(decision, ProjectionDecision::NoopAlreadyApplied)

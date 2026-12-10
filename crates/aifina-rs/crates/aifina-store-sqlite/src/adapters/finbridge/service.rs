@@ -1,7 +1,7 @@
 //! Internal service binding kept outside all serialized command and query payloads.
 use super::{Result, StreamBinding, invalid};
 use aifina_bridges::finbridge::{AdmittedDelivery, FactError, FactValidator};
-pub use aifina_bridges::finbridge::{SubscriptionSource, TrustedSource};
+pub use aifina_bridges::finbridge::{SignedCollection, SubscriptionSource, TrustedSource};
 use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::{
     CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
@@ -19,6 +19,16 @@ pub const RECOGNIZE: &str = "finbridge.recognize";
 /// Scoped point-in-time effects and stream progress.
 pub const LOOKUP: &str = "finbridge.effects";
 
+/// Internal confirmation from a verified remote ACK receipt.
+pub const CONFIRM: &str = "finbridge.confirm_ack";
+/// Durable asynchronous wakeup hint carried by the command outbox.
+pub const WAKEUP: &str = "seams.finbridge.wakeup";
+
+/// Commands requiring the service binding on both transactional buses.
+pub fn mutation(key: &str) -> bool {
+    matches!(key, INGEST | REPLAY | RECOGNIZE | CONFIRM | WAKEUP)
+}
+
 /// Original signature and the precise bytes it covered. Page positions are zero-based.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -31,6 +41,16 @@ pub enum SignedDelivery {
         body: String,
         /// Signature header.
         signature: String,
+    },
+    /// Member of a complete signed collection, with its requested range.
+    Collection {
+        /// Full signed bytes for later replay.
+        collection: SignedCollection,
+        /// Dispatcher-bound disclosure scope, included in the persisted command fingerprint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// Position in the authenticated order.
+        index: usize,
     },
     /// One member in an authenticated ordered page.
     Page {
@@ -54,6 +74,14 @@ impl SignedDelivery {
                 body,
                 signature,
             } => v.admit_single(&source.source, *after, body.as_bytes(), signature),
+            Self::Collection {
+                collection, index, ..
+            } => v.admit_collection(source, collection).and_then(|members| {
+                members
+                    .into_iter()
+                    .nth(*index)
+                    .ok_or_else(|| FactError::Contract("index outside signed collection".into()))
+            }),
             Self::Page {
                 after,
                 body,
@@ -96,6 +124,7 @@ pub struct Service {
 }
 
 tokio::task_local! { static ACTIVE: Arc<Service>; }
+tokio::task_local! { static VERIFIED_WAKEUP: Arc<Service>; }
 
 fn denied() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -129,6 +158,16 @@ impl Service {
         aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)
     }
 
+    /// Check the current principal and manage ability before HTTP idempotency admission.
+    pub fn authorize_delivery(&self, ctx: &TenantCtx) -> Result<()> {
+        self.check(ctx, WAKEUP)
+    }
+
+    /// Carry the verified binding through the HTTP Tx2 command dispatch.
+    pub async fn with_wakeup<F: Future>(self: &Arc<Self>, future: F) -> F::Output {
+        VERIFIED_WAKEUP.scope(self.clone(), future).await
+    }
+
     /// The stable binding used for every subscription read/write.
     pub(super) fn binding(&self) -> StreamBinding<'_> {
         StreamBinding {
@@ -146,16 +185,31 @@ impl Service {
         bus: &dyn CommandBus,
         ctx: &TenantCtx,
         key: &str,
-        payload: Value,
+        mut payload: Value,
     ) -> Result<CommandReceipt> {
-        if !matches!(key, INGEST | REPLAY | RECOGNIZE) {
+        if !matches!(key, INGEST | REPLAY | RECOGNIZE | CONFIRM) {
             return Err(denied());
         }
         self.check(ctx, key)?;
+        if key == CONFIRM {
+            super::delivery::AckEvidence::decode(&self.source, &payload)?;
+        }
+        let mut previous = None;
         if key == INGEST {
             let proof: SignedDelivery = serde_json::from_value(payload.clone()).map_err(invalid)?;
             match proof.admit(&self.source) {
                 Ok(delivery) => {
+                    if matches!(proof, SignedDelivery::Collection { .. }) {
+                        previous = Some(delivery.previous());
+                        payload["grant"] = jcs_sha256_hex(&(
+                            &ctx.actor_id,
+                            &ctx.active_role_id,
+                            &ctx.visible_direction_ids,
+                            ctx.read_sensitive,
+                        ))
+                        .map_err(invalid)?
+                        .into();
+                    }
                     if let aifina_bridges::finbridge::DeliveryRecord::Known(f) = delivery.record() {
                         super::exposure::authorize(ctx, f.details().fact_type)?;
                     }
@@ -165,6 +219,9 @@ impl Service {
             }
         }
         let b = self.binding();
+        // One authenticated successor per committed prefix. A refusal keeps its slot,
+        // even if a later signed selection omits the refused member or changes its range.
+        let slot = previous.map(|cursor| json!({"previous":cursor}));
         let fingerprint = jcs_sha256_hex(&(
             key,
             ctx.tenant_id.as_str(),
@@ -174,23 +231,24 @@ impl Service {
             b.environment,
             b.seller,
             b.subscriber,
-            &payload,
+            slot.as_ref().unwrap_or(&payload),
         ))
         .map_err(invalid)?;
         // A receipt issued with broader visibility must not bypass the source checks on retry.
-        let fingerprint =
-            if key == REPLAY || ctx.visible_direction_ids != "*" || !ctx.read_sensitive {
-                jcs_sha256_hex(&(
-                    fingerprint,
-                    &ctx.actor_id,
-                    &ctx.active_role_id,
-                    &ctx.visible_direction_ids,
-                    ctx.read_sensitive,
-                ))
-                .map_err(invalid)?
-            } else {
-                fingerprint
-            };
+        let fingerprint = if previous.is_none()
+            && (key == REPLAY || ctx.visible_direction_ids != "*" || !ctx.read_sensitive)
+        {
+            jcs_sha256_hex(&(
+                fingerprint,
+                &ctx.actor_id,
+                &ctx.active_role_id,
+                &ctx.visible_direction_ids,
+                ctx.read_sensitive,
+            ))
+            .map_err(invalid)?
+        } else {
+            fingerprint
+        };
         let cmd = CommandEnvelope {
             command_key: key.into(),
             idempotency_key: fingerprint,
@@ -226,14 +284,19 @@ impl Service {
 
 /// Establish the capability before command receipt lookup (also on replay).
 pub fn authorize(ctx: &TenantCtx, key: &str) -> Result<()> {
-    if matches!(key, INGEST | REPLAY | RECOGNIZE | LOOKUP) {
+    if mutation(key) || key == LOOKUP {
         current(ctx, key)?;
     }
     Ok(())
 }
 
 pub(super) fn current(ctx: &TenantCtx, key: &str) -> Result<Arc<Service>> {
-    let source = ACTIVE.try_with(Arc::clone).map_err(|_| denied())?;
+    let binding = if key == WAKEUP {
+        &VERIFIED_WAKEUP
+    } else {
+        &ACTIVE
+    };
+    let source = binding.try_with(Arc::clone).map_err(|_| denied())?;
     source.check(ctx, key)?;
     Ok(source)
 }

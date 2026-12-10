@@ -3,6 +3,8 @@
 mod capture_checks;
 #[path = "finbridge_credit_smoke.rs"]
 mod credit_checks;
+#[path = "finbridge_delivery_tests.rs"]
+mod delivery_tests;
 #[path = "finbridge_exposure_smoke.rs"]
 mod exposure_checks;
 #[path = "finbridge_matrix_native.rs"]

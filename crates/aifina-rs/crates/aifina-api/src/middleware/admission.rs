@@ -51,7 +51,7 @@ pub(super) async fn execute_barriers_2_to_9(
     // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
     let (tenant_ctx, partner_context) = match authenticate_and_verify_persona(
         &state,
-        &parts,
+        &mut parts,
         &path,
         &body_bytes,
         correlation_id.clone(),
@@ -151,6 +151,11 @@ pub(super) async fn execute_barriers_2_to_9(
                 );
             }
         };
+        if let Err(error) =
+            aifina_store_sqlite::adapters::finbridge::service::authorize(&tenant_ctx, &key)
+        {
+            return jcs_problem_response(&error);
+        }
         if let Err(problem) =
             crate::routes::studio::admit(&state, &tenant_ctx, &key, &parsed_body, now_secs)
         {

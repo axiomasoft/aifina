@@ -16,6 +16,7 @@
 mod authority_files;
 mod bfo;
 mod command;
+mod finbridge_archive;
 mod initialize;
 mod intake;
 mod licensing;

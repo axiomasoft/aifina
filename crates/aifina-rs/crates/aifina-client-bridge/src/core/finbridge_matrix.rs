@@ -188,7 +188,7 @@ pub(super) async fn exercise<D: Database>(
     } else {
         m.historical().await?;
     }
-    Ok(())
+    m.confirm_processed_prefix().await
 }
 
 impl<D: Database> Matrix<'_, D> {
@@ -210,6 +210,58 @@ impl<D: Database> Matrix<'_, D> {
     }
     async fn inspect(&self, filters: Value) -> Result<Value> {
         Ok(self.svc.inspect(self.read, &self.ctx, filters).await?.data)
+    }
+    async fn confirm_processed_prefix(&self) -> Result {
+        use aifina_store_sqlite::adapters::finbridge::service::CONFIRM;
+        let mut receipt = json!(
+            self.svc
+                .source
+                .envelope("billium.accounting.ack_receipt.v1")
+        );
+        receipt["ackedCursorSeq"] = json!(self.after.to_string());
+        let signed = signed_payload(&self.key, 0, &receipt);
+        let proof =
+            json!({"cursor":self.after,"body":signed["body"],"signature":signed["signature"]});
+        let first = self.command(CONFIRM, proof.clone()).await?;
+        assert_eq!(first.data["outcome"], "CONFIRMED");
+        assert!(
+            self.command(CONFIRM, proof.clone())
+                .await?
+                .idempotency_replayed
+        );
+        let (table, id) = if D::PG {
+            ("cmd_receipt", "id")
+        } else {
+            ("local_cmd_receipt", "cmd_receipt_id")
+        };
+        let keys = self
+            .db
+            .rows(&format!(
+                "SELECT idempotency_key FROM {table} WHERE {id}='{}' AND org_id='{}'",
+                first.cmd_receipt_id, self.ctx.org_id
+            ))
+            .await?;
+        let [key] = keys.as_slice() else {
+            return Err("missing scoped ACK receipt".into());
+        };
+        let forged = CommandEnvelope {
+            command_key: CONFIRM.into(),
+            idempotency_key: key.clone(),
+            payload: proof,
+        };
+        assert_eq!(
+            self.bus
+                .dispatch(&self.ctx, forged)
+                .await
+                .unwrap_err()
+                .status,
+            403
+        );
+        assert_eq!(
+            self.svc.prefix(self.read, &self.ctx).await?.confirmed,
+            self.after
+        );
+        Ok(())
     }
     async fn conflicts(&mut self) -> Result {
         let cash = self.fact(0, |f| f["money"]["amount"] = json!("0.02"));

@@ -17,6 +17,43 @@ pub struct SubscriptionSource {
     pub source: TrustedSource,
 }
 
+impl SubscriptionSource {
+    /// Match all signed donor coordinates, independent of the local organization.
+    pub fn matches_scope(&self, wire: &Value) -> bool {
+        adapters::check_source(&self.source, wire).is_ok()
+            && wire["tenantRef"] == self.tenant_ref
+            && wire["subscriberRef"] == self.subscriber_ref
+    }
+
+    /// The scope sent to the donor, derived solely from provisioning.
+    pub fn envelope<'a>(
+        &'a self,
+        schema: &'a str,
+    ) -> std::collections::BTreeMap<&'static str, &'a str> {
+        [
+            ("schema", schema),
+            ("tenantRef", self.tenant_ref.as_str()),
+            ("subscriberRef", self.subscriber_ref.as_str()),
+            ("installationRef", self.source.installation_ref.as_str()),
+            ("environment", self.source.environment.as_str()),
+            ("sellerRef", self.source.seller_ref.as_str()),
+        ]
+        .into()
+    }
+
+    /// Authenticate the exact receipt corresponding to a single outbound ACK.
+    pub fn verify_ack(&self, cursor: i64, raw: &[u8], signature: &str) -> Result<(), FactError> {
+        adapters::signed_json(&self.source, raw, signature)?;
+        let mut expected = self.envelope("billium.accounting.ack_receipt.v1");
+        let position = cursor.to_string();
+        expected.insert("ackedCursorSeq", &position);
+        if cursor <= 0 || raw != aifina_core::canonicalize_jcs_bytes(&expected)? {
+            return Err(FactError::Untrusted);
+        }
+        Ok(())
+    }
+}
+
 /// Classified evidence after authenticating the route and signed position.
 #[derive(Debug)]
 pub enum DeliveryRecord {
@@ -83,11 +120,18 @@ impl FactValidator {
         raw: &[u8],
         signature: &str,
     ) -> Result<Vec<AdmittedDelivery>, FactError> {
-        let mut page = adapters::signed_json(&binding.source, raw, signature)?;
-        adapters::check_source(&binding.source, &page)?;
-        if page["tenantRef"] != binding.tenant_ref
-            || page["subscriberRef"] != binding.subscriber_ref
-        {
+        let page = adapters::signed_json(&binding.source, raw, signature)?;
+        self.page_members(binding, after, page, None)
+    }
+
+    fn page_members(
+        &self,
+        binding: &SubscriptionSource,
+        after: i64,
+        mut page: Value,
+        requested_limit: Option<u8>,
+    ) -> Result<Vec<AdmittedDelivery>, FactError> {
+        if !binding.matches_scope(&page) {
             return Err(FactError::Untrusted);
         }
         let limit = page["limit"].as_u64().unwrap_or_default();
@@ -96,6 +140,8 @@ impl FactValidator {
         if page["schema"] != "billium.accounting.page.v1"
             || position(&page["afterCursor"])? != after
             || !(1..=100).contains(&limit)
+            || after < 0
+            || requested_limit.is_some_and(|n| u64::from(n) != limit)
             || count.is_none_or(|n| n > limit)
         {
             return Err(FactError::Contract("invalid signed page range".into()));
@@ -109,6 +155,15 @@ impl FactValidator {
         let mut previous = after;
         let mut members = Vec::with_capacity(facts.len());
         for fact in facts {
+            if fact
+                .get("tenantRef")
+                .is_some_and(|v| v != &binding.tenant_ref)
+                || fact
+                    .get("subscriberRef")
+                    .is_some_and(|v| v != &binding.subscriber_ref)
+            {
+                return Err(FactError::Untrusted);
+            }
             let member = self.admit_member(&binding.source, previous, fact)?;
             previous = member.cursor;
             members.push(member);
@@ -117,6 +172,57 @@ impl FactValidator {
             return Err(FactError::Contract("signed throughCursor mismatch".into()));
         }
         Ok(members)
+    }
+
+    /// Admit a complete page or archive, including the requested range and limit.
+    pub fn admit_collection(
+        &self,
+        binding: &SubscriptionSource,
+        collection: &SignedCollection,
+    ) -> Result<Vec<AdmittedDelivery>, FactError> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        let raw = collection.body.as_bytes();
+        let signature = &collection.signature;
+        let page = if let Some(header) = &collection.manifest {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(header)
+                .map_err(|_| FactError::Header)?;
+            let mut manifest = adapters::signed_json(&binding.source, &bytes, signature)?;
+            if manifest["schema"] != "billium.accounting.archive.v1"
+                || !binding.matches_scope(&manifest)
+                || aifina_core::canonicalize_jcs_bytes(&manifest)? != bytes
+                || manifest["sha256"] != format!("sha256:{:x}", Sha256::digest(raw))
+            {
+                return Err(FactError::Contract(
+                    "invalid signed archive manifest".into(),
+                ));
+            }
+            let mut facts = Vec::new();
+            for member in collection.body.split_inclusive('\n') {
+                let line = member
+                    .strip_suffix('\n')
+                    .ok_or_else(|| FactError::Contract("missing archive LF".into()))?;
+                aifina_core::scan_json_strict(line.as_bytes())?;
+                let fact: Value = serde_json::from_str(line)?;
+                if facts.len() >= 100
+                    || aifina_core::canonicalize_jcs_bytes(&fact)? != line.as_bytes()
+                {
+                    return Err(FactError::Contract("invalid archive member".into()));
+                }
+                facts.push(fact);
+            }
+            manifest["schema"] = "billium.accounting.page.v1".into();
+            manifest["facts"] = Value::Array(facts);
+            manifest
+        } else {
+            let page = adapters::signed_json(&binding.source, raw, signature)?;
+            if aifina_core::canonicalize_jcs_bytes(&page)? != raw {
+                return Err(FactError::Contract("noncanonical signed page".into()));
+            }
+            page
+        };
+        self.page_members(binding, collection.after, page, Some(collection.limit))
     }
 
     fn admit_member(
@@ -154,4 +260,20 @@ impl FactValidator {
             record,
         })
     }
+}
+
+/// Original transport evidence plus the expected exclusive start and requested limit.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedCollection {
+    /// Exclusive prefix in the request.
+    pub after: i64,
+    /// Requested number of facts, from one to one hundred.
+    pub limit: u8,
+    /// Exact UTF-8 bytes of the page or LF-terminated archive.
+    pub body: String,
+    /// Donor wire signature over the page or manifest.
+    pub signature: String,
+    /// Base64url manifest header for an offline archive.
+    pub manifest: Option<String>,
 }

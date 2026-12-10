@@ -12,6 +12,8 @@ mod journal;
 mod migration;
 pub use journal::{JournalEvent, JournalTx};
 mod apply;
+mod delivery;
+pub use delivery::DeliveryPrefix;
 mod receipts;
 pub use apply::write_local;
 mod claims;
