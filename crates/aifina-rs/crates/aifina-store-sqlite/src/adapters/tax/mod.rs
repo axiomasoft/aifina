@@ -84,7 +84,10 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
-        .or_else(|| (key == stock::BALANCE).then_some("inventory.stock.read"))
+        .or_else(|| {
+            (matches!(key, stock::BALANCE | aifina_config_trade::stocktake::GET))
+                .then_some("inventory.stock.read")
+        })
         .or_else(|| super::sibling::query_ability(key))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
@@ -120,7 +123,13 @@ pub fn command(
     let result = if stock::command_ability(key).is_some() {
         immediate(async {
             let mut tx = transaction::Transaction(conn);
-            let posted = stock::post(&mut tx, ctx, key, &raw).await?;
+            let run = stock::Execution {
+                ctx,
+                key: idempotency,
+                now,
+                hash: aifina_core::jcs_sha256_hex(payload).map_err(failure)?,
+            };
+            let posted = stock::post(&mut tx, &run, key, &raw).await?;
             let mut repo = super::metadata::Repository {
                 conn,
                 ctx,
@@ -251,6 +260,9 @@ pub async fn query_in_tx(
     if key == stock::BALANCE {
         return stock::query(tx, ctx, filters).await;
     }
+    if key == aifina_config_trade::stocktake::GET {
+        return super::stock_reconciliation::query(tx, ctx, filters).await;
+    }
     if key == super::catering::DELTA {
         return super::catering::decision(tx, ctx, filters).await;
     }
@@ -315,6 +327,19 @@ pub async fn query_in_tx(
 fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T, ProblemDetails> {
     f.now_or_never()
         .ok_or_else(|| failure("SQLite stock operation yielded"))?
+}
+use super::periods::routing::SqlitePeriodRoutingRepo as RoutingRepo;
+use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;
+
+impl stock::StockWriter for transaction::Transaction<'_> {
+    async fn allocate(
+        &mut self,
+        run: &stock::Execution<'_>,
+        (cmd, graph, costs): stock::Adjustment,
+    ) -> stock::Allocation {
+        let mut repo = RoutingRepo::new(self.0, run.ctx, run.now, run.hash.clone(), run.key);
+        post_cost_adjustment_graph(&mut repo, cmd, graph, &costs, run.now).await
+    }
 }
 impl StockPostingPort for transaction::Transaction<'_> {
     type Error = ProblemDetails;

@@ -89,7 +89,7 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
     }
     for spec in aifina_schema_gen::baseline_table_specs()
         .into_iter()
-        .filter(|s| matches!(s.name, "imp_row" | "imp_batch" | "cmd_receipt"))
+        .filter(|s| matches!(s.name, "imp_row" | "imp_batch" | "cmd_receipt" | "doc_line"))
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::stock_tables::tables())
         .chain(aifina_schema_gen::agent_tables::tables())
