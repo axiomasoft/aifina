@@ -15,6 +15,7 @@ use aifina_api::workers::credit_lease_recovery::{
 use aifina_api::workers::crypto_shredding_scheduler::{
     DEFAULT_SCHEDULER_SWEEP_INTERVAL, spawn_crypto_shredding_scheduler,
 };
+use aifina_api::workers::finbridge::start_finbridge;
 use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
 use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
@@ -156,9 +157,24 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|p| format!("runtime authority boot fence: {} ({})", p.code, p.detail))?;
     }
-    let app = build_router(Arc::clone(&state));
+    serve_admitted(
+        state,
+        wasm_runtime,
+        default_pod_id,
+        TcpListener::bind(bind_addr).await?,
+        wait_for_os_shutdown_signal(),
+    )
+    .await
+}
 
-    let listener = TcpListener::bind(bind_addr).await?;
+async fn serve_admitted(
+    state: Arc<ApiState>,
+    wasm_runtime: Arc<WasmHostRuntime>,
+    default_pod_id: Option<String>,
+    listener: TcpListener,
+    shutdown_signal: impl Future<Output = ()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app = build_router(Arc::clone(&state));
     let local_addr = listener.local_addr()?;
     tracing::info!(%local_addr, enable_migrations = false, "aifina-server listening");
 
@@ -168,6 +184,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     let credit_stop = shutdown.http_shutdown_token();
     // Major 6: Wire the production retention-expiry scheduler worker strictly AFTER boot
     // authority and WORM destruction replay pass, tied to GracefulShutdown.
+    let finbridge_handle = start_finbridge(state.clone(), shutdown.http_shutdown_token()).await;
     let scheduler_handle = spawn_crypto_shredding_scheduler(
         Arc::clone(&state),
         scheduler_stop,
@@ -197,7 +214,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .await;
     });
 
-    wait_for_os_shutdown_signal().await;
+    shutdown_signal.await;
     tracing::info!("OS shutdown signal received; initiating 5-phase GracefulShutdown");
 
     let wasm_for_close = Arc::clone(&wasm_runtime);
@@ -205,6 +222,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         .execute_ordered_shutdown(
             &state,
             async move {
+                let _ = finbridge_handle.await;
                 let _ = server_handle.await;
                 let _ = scheduler_handle.await;
                 let _ = credit_worker_handle.await;
@@ -218,4 +236,38 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     tracing::info!(?phases, "aifina-server shutdown complete");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn finbridge_boot_with_empty_registry_cancels_and_joins() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let state = Arc::new(ApiState::new(
+            ApiConfig::default(),
+            CancellationToken::new(),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shutdown = async {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket
+                .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        };
+        let wasm = WasmHostRuntime::new(DeploymentProfile::CloudPod4vCpu, false).unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            serve_admitted(state.clone(), Arc::new(wasm), None, listener, shutdown),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!state.is_ready());
+    }
 }

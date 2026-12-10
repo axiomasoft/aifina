@@ -104,5 +104,13 @@ pub(super) async fn assert_serialization_failures(
     );
     let jq500: Value = serde_json::from_slice(&b_q500).map_err(|e| e.to_string())?;
     assert_eq!(jq500["status"], json!(500));
+    assert_eq!(jq500["detail"], "Internal server error");
+    let correlation_id = h_q500
+        .get("x-correlation-id")
+        .ok_or("missing correlation header")?;
+    assert_eq!(
+        jq500["correlationId"],
+        correlation_id.to_str().map_err(|e| e.to_string())?
+    );
     Ok(())
 }

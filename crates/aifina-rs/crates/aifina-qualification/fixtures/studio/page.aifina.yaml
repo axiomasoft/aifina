@@ -1,0 +1,11 @@
+form:
+  schema_id: extension.page
+  revision_id: cst_01J9Z8Y7X6W5V4T3S2R1Q0P9N8
+  entity_ref: extension.record
+  title: Extension page
+  nodes:
+    - id: name
+      component: AfField
+      bind: /name
+      fieldKind: text
+      label: Name

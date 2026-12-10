@@ -34,6 +34,13 @@ pub(super) async fn load_live_precheck_facts(
     .await
     .map_err(db_err)?;
     let mut facts = PrecheckFacts {
+        subledger_debt: {
+            aifina_store_sqlite::adapters::finbridge::close_debt(
+                &mut crate::adapters::tax::transaction::Transaction(conn),
+                org,
+            )
+            .await?
+        },
         trial_balance_imbalance_minor,
         ..PrecheckFacts::default()
     };

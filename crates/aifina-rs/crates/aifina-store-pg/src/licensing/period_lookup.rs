@@ -37,14 +37,10 @@ fn non_empty_str_field(payload: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn normalize_ym_candidate(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 7 {
-        let prefix = &trimmed[..7];
-        if parse_period_ym(prefix).is_ok() {
-            return Some(prefix.to_owned());
-        }
-    }
-    None
+    // `get` instead of slicing: a stored value with a multi-byte character inside its first
+    // seven bytes must yield None, not panic the request.
+    let prefix = raw.trim().get(..7)?;
+    parse_period_ym(prefix).is_ok().then(|| prefix.to_owned())
 }
 
 impl AuthoritativePeriodTarget {
@@ -280,4 +276,19 @@ pub(crate) async fn has_open_close_run_for_target(
         .map_err(|e| map_sqlx_error(e, org_id).to_problem_details());
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod period_prefix_tests {
+    use super::normalize_ym_candidate;
+
+    #[test]
+    fn non_ascii_within_prefix_is_rejected_without_panicking() {
+        assert_eq!(
+            normalize_ym_candidate("2026-03-15").as_deref(),
+            Some("2026-03")
+        );
+        assert_eq!(normalize_ym_candidate("2026-0й-01"), None);
+        assert_eq!(normalize_ym_candidate("202"), None);
+    }
 }

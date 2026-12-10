@@ -189,7 +189,7 @@ fn e2e_07_advance_12200000_shipment_line5b_col11a_col7a_and_tamper_guard() {
     assert!(ce.status == 422 && ce.code == "aifina.tax.currency_mismatch");
 
     let cp = plan_advance_clear_books(&pack, clear_input).expect("clear plan");
-    let pr = &cp.advance_deduction_purchase_row;
+    let pr = cp.advance_deduction_purchase_row.as_ref().unwrap();
     assert_eq!(pr.filing_unit_id, fu);
     let exp_5b = r#"[{"advanceSfDate":"2026-04-08","advanceSfNo":"А-108"}]"#;
     assert_eq!(cp.shipment_invoice.line_5b_advance_sf_jcs, exp_5b);

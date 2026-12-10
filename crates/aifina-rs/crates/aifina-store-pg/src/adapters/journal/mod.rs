@@ -70,7 +70,7 @@ pub(crate) async fn commit_document(
     group: aifina_ledger::domain::journal::PostingGroup,
     key: &str,
     now: i64,
-) -> Result<(), ProblemDetails> {
+) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
     let mut repo = Repository {
         conn,
         ctx,
@@ -82,6 +82,5 @@ pub(crate) async fn commit_document(
     aifina_ledger::application::posting_pipeline::PostingPipeline::commit_posting_group(
         &mut repo, group, now,
     )
-    .await?;
-    Ok(())
+    .await
 }

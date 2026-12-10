@@ -56,6 +56,12 @@ impl TxCommand {
             }
             None => None,
         };
+        use aifina_store_sqlite::adapters::finbridge::service;
+        if service::mutation(key) {
+            return crate::adapters::finbridge::write(tx, ctx, key, payload, *now_ms)
+                .await
+                .map(MutationReceipt::Domain);
+        }
         if aifina_store_sqlite::adapters::legal_evidence::command_ability(key).is_some() {
             return crate::adapters::legal_evidence::write(
                 tx,

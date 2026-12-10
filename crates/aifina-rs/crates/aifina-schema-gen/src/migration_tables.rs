@@ -209,7 +209,7 @@ pub(crate) fn append_foreign_keys(name: &str, out: &mut String) {
 }
 
 pub(crate) fn append_tenant_policy(t: &TableSpec, out: &mut String) {
-    if !foreign_keys(t.name).is_empty() {
+    if !foreign_keys(t.name).is_empty() || t.name.starts_with("finbridge_") {
         let n = t.name;
         let tenant = "tenant_id = (SELECT current_setting('axioma.tenant_id', true))";
         out.push_str(&format!("DROP POLICY IF EXISTS imp_tenant_scope ON public.{n};\nCREATE POLICY imp_tenant_scope ON public.{n} AS RESTRICTIVE FOR ALL TO axioma_app USING ({tenant}) WITH CHECK ({tenant});\n"));

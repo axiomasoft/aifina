@@ -75,12 +75,23 @@ pub struct CoaBootstrapResult {
 pub struct CoaProfileLoader<'a, R> {
     repo: &'a mut R,
     config: &'a CoaLoaderConfig,
+    extend_stock_v2: bool,
 }
 
 impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
     /// Binds a transaction-scoped [`CoaRepository`] and operational [`CoaLoaderConfig`].
     pub fn new(repo: &'a mut R, config: &'a CoaLoaderConfig) -> Self {
-        Self { repo, config }
+        Self {
+            repo,
+            config,
+            extend_stock_v2: false,
+        }
+    }
+
+    /// Require the installed stock v2 header and all of its dated definitions.
+    pub fn require_stock_v2(mut self, required: bool) -> Self {
+        self.extend_stock_v2 = required;
+        self
     }
 
     /// Universally and idempotently installs any canonical RFC 8785 JCS CoA profile inside the
@@ -111,6 +122,36 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
             .with_status(422));
         }
 
+        let mismatch = || {
+            ProblemDetails::from_code(
+                "aifina.ledger.invalid_coa_profile",
+                "Stock management chart differs at the requested posting date",
+            )
+            .with_status(409)
+        };
+        if self.extend_stock_v2 {
+            if profile_jcs != crate::domain::coa::MGMT_BASELINE_PROFILE_JCS {
+                return Err(mismatch());
+            }
+            let mut prior = validated.profile.clone();
+            prior.profile_version = 2;
+            prior
+                .accounts
+                .retain(|a| !matches!(a.code.as_str(), "M.CASH_IN_TRANSIT" | "M.DEFERRED_REV"));
+            let digest = aifina_core::jcs_sha256_hex(&prior).map_err(|_| mismatch())?;
+            if !self
+                .repo
+                .find_profile(ctx, &prior.profile_id)
+                .await?
+                .is_some_and(|p| {
+                    p.profile_version == 2
+                        && p.profile_sha256 == digest
+                        && p.book_scope == prior.default_book_scope
+                })
+            {
+                return Err(mismatch());
+            }
+        }
         let slice = TemporalSlice {
             valid_on: effective_on,
             known_at_ms: now_ms,
@@ -153,6 +194,12 @@ impl<'a, R: CoaRepository> CoaProfileLoader<'a, R> {
                     && cur.subkonto_schema == acc.subkonto_schema
                     && cur.reporting_role == acc.reporting_role
             });
+            if self.extend_stock_v2 {
+                let added = matches!(acc.code.as_str(), "M.CASH_IN_TRANSIT" | "M.DEFERRED_REV");
+                if (added && !created) || (!added && !unchanged) {
+                    return Err(mismatch());
+                }
+            }
             if unchanged {
                 continue;
             }

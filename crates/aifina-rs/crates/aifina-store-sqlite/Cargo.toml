@@ -11,8 +11,11 @@ publish.workspace = true
 [features]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
+finbridge-test-fixtures = []
 
 [dependencies]
+base64.workspace = true
+aifina-bridges.workspace = true
 aifina-crypto-gost.workspace = true
 tempfile.workspace = true
 aifina-parser-sandbox.workspace = true

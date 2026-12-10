@@ -1,0 +1,21 @@
+{
+  "statutoryCashCode": "51",
+  "statutoryArCode": "62.01",
+  "statutoryArAdvanceCode": "62.02",
+  "statutoryApCode": "60.01",
+  "statutoryApAdvanceCode": "60.02",
+  "statutoryVatPayableCode": "68.02",
+  "statutoryArAdvanceVatCode": "76.\u0410\u0412",
+  "statutoryApAdvanceVatCode": "76.\u0412\u0410",
+  "statutoryRevenueCode": "90.01.1",
+  "statutoryExpenseCode": "91.02",
+  "mgmtCashCode": "M.CASH",
+  "mgmtArCode": "M.AR",
+  "mgmtAdvInCode": "M.ADV_IN",
+  "mgmtApCode": "M.AP",
+  "mgmtAdvOutCode": "M.ADV_OUT",
+  "mgmtVatPayCode": "M.VAT_PAY",
+  "mgmtVatRecCode": "M.VAT_REC",
+  "mgmtRevenueCode": "M.REV",
+  "mgmtExpenseCode": "M.OPEX"
+}

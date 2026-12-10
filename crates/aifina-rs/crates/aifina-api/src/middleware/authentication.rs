@@ -42,7 +42,7 @@ fn authenticate_sibling_token(
 
 pub(super) async fn authenticate_and_verify_persona(
     state: &ApiState,
-    parts: &axum::http::request::Parts,
+    parts: &mut axum::http::request::Parts,
     path: &str,
     raw_body: &[u8],
     correlation_id: CommandReceiptId,
@@ -75,6 +75,16 @@ pub(super) async fn authenticate_and_verify_persona(
             &state.jti_replay_store,
             now_secs,
         )?;
+        if path == crate::workers::finbridge::PATH {
+            let ctx = crate::workers::finbridge::authenticate(
+                state,
+                parts,
+                raw_body,
+                &kid,
+                correlation_id,
+            )?;
+            return Ok((ctx, None));
+        }
         let org_id = state.default_org_id.clone();
         return Ok((
             TenantCtx {

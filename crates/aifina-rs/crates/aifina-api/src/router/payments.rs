@@ -278,20 +278,22 @@ pub(super) async fn handle_submit_statutory_report(
 pub(super) async fn handle_finbridge_wakeup(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
+    Extension(subscription): Extension<Arc<crate::workers::finbridge::Subscription>>,
 ) -> Response<Body> {
-    dispatch_idempotent_command(
-        state,
-        pctx,
-        "seams.finbridge.wakeup",
-        StatusCode::OK,
-        |body| {
-            json!({
-                "acknowledged": true,
-                "cursorSeq": body.get("cursorSeq").cloned().unwrap_or_else(|| json!("0")),
-            })
-        },
-    )
-    .await
+    let response = subscription
+        .service
+        .with_wakeup(dispatch_idempotent_command(
+            state,
+            pctx,
+            aifina_store_sqlite::adapters::finbridge::service::WAKEUP,
+            StatusCode::ACCEPTED,
+            |_| json!({"status":"QUEUED"}),
+        ))
+        .await;
+    if response.status() == StatusCode::ACCEPTED {
+        subscription.wake.notify_one();
+    }
+    response
 }
 
 pub(super) async fn handle_flexcrm_deal_invoices(

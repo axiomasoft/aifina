@@ -3,6 +3,8 @@
 pub(crate) mod driver;
 mod migration;
 pub(crate) mod stage_6v;
+#[cfg(test)]
+mod upgrade_tests;
 
 pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
 pub use migration::migrate;
@@ -35,6 +37,18 @@ pub fn command(
         return Err(db_err("active transaction required"));
     }
     aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), true)?;
+    if key == "ru.vat.advance.clear"
+        && let Some(doc) = payload["sourceDocId"].as_str()
+        && conn
+            .query_row(
+                super::finbridge::ISSUED_SHIPMENT,
+                [ctx.tenant_id.as_str(), ctx.org_id.as_str(), doc],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+    {
+        return Err(super::finbridge::issued_shipment_conflict());
+    }
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(conn, ctx, idempotency));
     let res = aifina_pack_ru_connector::vat::dispatch::dispatch(
@@ -64,6 +78,23 @@ pub fn command(
         .map_err(db_err)?;
     }
     Ok(res)
+}
+
+/// Register the authenticated rounded-zero capture on the existing local writer.
+pub async fn register_rounded_advance(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    capture: &aifina_pack_ru_connector::vat::rounded_advance::RoundedAdvanceCapture<'_>,
+    now_ms: i64,
+) -> Result<aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance, ProblemDetails> {
+    super::settlement::locks::verify_writer_lock(conn)?;
+    let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(
+        conn,
+        ctx,
+        &capture.fact.details().source_fact_ref,
+    ));
+    repo.register_rounded_advance(ctx, capture, now_ms, true)
+        .await
 }
 
 /// Executes a registered `ru.vat.*` semantic query inside a standalone SQLite read snapshot.

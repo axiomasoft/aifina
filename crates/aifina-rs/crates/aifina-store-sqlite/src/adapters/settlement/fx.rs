@@ -315,6 +315,12 @@ impl FxValuationRepository for SqliteSettlementRepository<'_> {
                 params![&jcs],
             )
             .map_err(db_err)?;
+        crate::adapters::finbridge::advance_fx_version(
+            &mut crate::adapters::tax::transaction::Transaction(self.conn),
+            self.ctx,
+            r.id.as_str(),
+        )
+        .await?;
         Ok(())
     }
 

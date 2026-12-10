@@ -16,6 +16,7 @@
 mod authority_files;
 mod bfo;
 mod command;
+mod finbridge_archive;
 mod initialize;
 mod intake;
 mod licensing;
@@ -40,6 +41,8 @@ mod asset_smoke;
 mod bfo_smoke;
 #[cfg(test)]
 mod copilot_smoke;
+#[cfg(test)]
+mod finbridge_smoke;
 #[cfg(test)]
 mod lease_smoke;
 #[cfg(test)]

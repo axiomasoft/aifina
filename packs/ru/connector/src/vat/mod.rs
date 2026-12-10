@@ -18,9 +18,12 @@ pub mod dispatch;
 mod dispatch_books;
 /// Typed CQRS command DTOs and `RuVatDispatchPort`.
 pub mod dispatch_dto;
+mod gross_clearing;
 /// Installed RU VAT pack reads and quarter-end payable turnover.
 pub mod pack_storage;
 mod purchase_valuation;
+/// Authenticated registration on the caller's scoped VAT transaction.
+pub mod rounded_advance;
 /// Driver-agnostic SQL row/param codecs shared by PG 19 and SQLite3MC adapters.
 pub mod row_codec;
 /// Settlement provenance and single-use VAT allocation on both stores.

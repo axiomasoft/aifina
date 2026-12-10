@@ -308,6 +308,7 @@ pub async fn nine_barrier_pipeline(
         traceparent.clone(),
     ));
 
+    let fut = crate::wire::REQUEST_CORRELATION_ID.scope(correlation_id.clone(), fut);
     let mut resp = match tokio::time::timeout(deadline, fut).await {
         Ok(r) => r,
         Err(_) => jcs_problem_response(

@@ -47,3 +47,8 @@ tokio::task_local! {
     /// Native host's configured SKZI, signing enrollment and registry gateway.
     pub static UKEP_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::ukep::Runtime>;
 }
+
+tokio::task_local! {
+    /// Offline subscription installed by the native composition root for a qualified import.
+    pub static FINBRIDGE_ARCHIVE: std::sync::Arc<aifina_store_sqlite::adapters::finbridge::service::Service>;
+}
