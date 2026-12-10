@@ -3660,6 +3660,110 @@ CREATE TRIGGER trg_worm_pay_earnings_posting_stmt BEFORE UPDATE OR DELETE ON pub
 DROP TRIGGER IF EXISTS trg_worm_pay_earnings_posting_trunc ON public.pay_earnings_posting;
 CREATE TRIGGER trg_worm_pay_earnings_posting_trunc BEFORE TRUNCATE ON public.pay_earnings_posting FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.pay_ndfl_ledger
+CREATE TABLE IF NOT EXISTS public.pay_ndfl_ledger (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    movement_kind TEXT COLLATE "C" NOT NULL,
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    delta_minor BIGINT NOT NULL,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    kbk TEXT COLLATE "C" NOT NULL CHECK (length(kbk) = 20),
+    cash_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(cash_date)),
+    gross_base_minor BIGINT NOT NULL,
+    net_base_minor BIGINT NOT NULL,
+    calculated_minor BIGINT NOT NULL,
+    withheld_minor BIGINT NOT NULL CHECK (withheld_minor >= 0),
+    credit_minor BIGINT NOT NULL CHECK (credit_minor >= 0),
+    ens_window TEXT COLLATE "C" NOT NULL,
+    notification_due TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(notification_due)),
+    payment_due TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(payment_due)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, source_id) REFERENCES hr_pay_period_tranche (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_ndfl_source_uq ON public.pay_ndfl_ledger (org_id, source_id, movement_kind, kbk);
+CALL axioma.install_paired_force_rls('public', 'pay_ndfl_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_ndfl_ledger ON public.pay_ndfl_ledger;
+CREATE TRIGGER trg_worm_pay_ndfl_ledger BEFORE UPDATE OR DELETE ON public.pay_ndfl_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_ndfl_ledger_stmt ON public.pay_ndfl_ledger;
+CREATE TRIGGER trg_worm_pay_ndfl_ledger_stmt BEFORE UPDATE OR DELETE ON public.pay_ndfl_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_ndfl_ledger_trunc ON public.pay_ndfl_ledger;
+CREATE TRIGGER trg_worm_pay_ndfl_ledger_trunc BEFORE TRUNCATE ON public.pay_ndfl_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_pit_deduction_ledger
+CREATE TABLE IF NOT EXISTS public.pay_pit_deduction_ledger (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    movement_kind TEXT COLLATE "C" NOT NULL,
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    delta_minor BIGINT NOT NULL,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    kbk TEXT COLLATE "C" NOT NULL CHECK (length(kbk) = 20),
+    cash_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(cash_date)),
+    entitlement_month TEXT COLLATE "C" NOT NULL CHECK (length(entitlement_month) = 7),
+    base_group TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, source_id) REFERENCES hr_pay_period_tranche (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_pit_deduction_source_uq ON public.pay_pit_deduction_ledger (org_id, source_id, movement_kind, kbk, entitlement_month, base_group);
+CALL axioma.install_paired_force_rls('public', 'pay_pit_deduction_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_pit_deduction_ledger ON public.pay_pit_deduction_ledger;
+CREATE TRIGGER trg_worm_pay_pit_deduction_ledger BEFORE UPDATE OR DELETE ON public.pay_pit_deduction_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_pit_deduction_ledger_stmt ON public.pay_pit_deduction_ledger;
+CREATE TRIGGER trg_worm_pay_pit_deduction_ledger_stmt BEFORE UPDATE OR DELETE ON public.pay_pit_deduction_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_pit_deduction_ledger_trunc ON public.pay_pit_deduction_ledger;
+CREATE TRIGGER trg_worm_pay_pit_deduction_ledger_trunc BEFORE TRUNCATE ON public.pay_pit_deduction_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_contrib_rsv_buckets_ledger
+CREATE TABLE IF NOT EXISTS public.pay_contrib_rsv_buckets_ledger (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_id TEXT COLLATE "C" NOT NULL CHECK (source_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    movement_kind TEXT COLLATE "C" NOT NULL,
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    delta_minor BIGINT NOT NULL,
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    for_period_month TEXT COLLATE "C" NOT NULL CHECK (length(for_period_month) = 7),
+    bucket TEXT COLLATE "C" NOT NULL,
+    base_01_in_minor BIGINT NOT NULL,
+    base_01_over_minor BIGINT NOT NULL,
+    base_32_in_minor BIGINT NOT NULL,
+    base_32_over_minor BIGINT NOT NULL,
+    amount_01_in_minor BIGINT NOT NULL,
+    amount_01_over_minor BIGINT NOT NULL,
+    amount_32_in_minor BIGINT NOT NULL,
+    amount_32_over_minor BIGINT NOT NULL,
+    injury_base_minor BIGINT NOT NULL,
+    injury_minor BIGINT NOT NULL,
+    deficit_minor BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON public.pay_contrib_rsv_buckets_ledger (org_id, source_id, movement_kind, bucket);
+CALL axioma.install_paired_force_rls('public', 'pay_contrib_rsv_buckets_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_contrib_rsv_buckets_ledger ON public.pay_contrib_rsv_buckets_ledger;
+CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger BEFORE UPDATE OR DELETE ON public.pay_contrib_rsv_buckets_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_contrib_rsv_buckets_ledger_stmt ON public.pay_contrib_rsv_buckets_ledger;
+CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger_stmt BEFORE UPDATE OR DELETE ON public.pay_contrib_rsv_buckets_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_contrib_rsv_buckets_ledger_trunc ON public.pay_contrib_rsv_buckets_ledger;
+CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger_trunc BEFORE TRUNCATE ON public.pay_contrib_rsv_buckets_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

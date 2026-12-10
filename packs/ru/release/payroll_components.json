@@ -196,5 +196,161 @@
       "employer_causes": "01,02",
       "fund_causes": "03,04,05,06,07,08,09,10,11,12,13,14,15"
     }
+  },
+  "payroll_statutory": {
+    "2026": {
+      "currency": "RUB",
+      "main_group": "RES_MAIN_5STEP",
+      "north_group": "RES_RKSN_2STEP",
+      "dividend_group": "RES_DIV_2STEP",
+      "climate_income_code": "2006",
+      "child_subsequent": "{\"currency\":\"RUB\",\"minor\":\"600000\"}",
+      "window_split_day": "22",
+      "pit_account": "68.01.00110",
+      "unified_account": "69.09",
+      "injury_account": "69.11",
+      "injury_rounding": "HALF_UP",
+      "minimum_share_bps": "7000",
+      "ens_calendar_ref": "НК РФ ст. 58, 226; ПП РФ № 1466 от 24.09.2025",
+      "okved_list_ref": "4125-р:2025-12-27",
+      "valid_from_month": "2026-01",
+      "valid_through_month": "2026-12",
+      "okved_prefixes": "01,03,10,11,13,14,15,16,17,18,21,22,23,24,25,26,27,28,29,30,31,32,33,36,37,38,39,50,51,53,55,56,58,59,60,61,62,63,68.3,72,74,75,79,80,84,85,87,88,90,91,93.1,94,95,96"
+    }
+  },
+  "payroll_pit_steps": {
+    "RES_MAIN_5STEP": {
+      "schedule": "main",
+      "kbk_keys": "MAIN_STEP1_13PCT,MAIN_STEP2_15PCT,MAIN_STEP3_18PCT,MAIN_STEP4_20PCT,MAIN_STEP5_22PCT"
+    },
+    "RES_RKSN_2STEP": {
+      "schedule": "northern",
+      "kbk_keys": "RKSN_2006_STEP1_13PCT,RKSN_2006_STEP2_15PCT"
+    },
+    "RES_DIV_2STEP": {
+      "brackets": "[{\"lower_bound\":{\"currency\":\"RUB\",\"minor\":\"0\"},\"rate_num\":13,\"rate_den\":100,\"rounding_mode\":\"WHOLE_UNIT_HALF_UP\",\"kbk\":\"18210102130011000110\"},{\"lower_bound\":{\"currency\":\"RUB\",\"minor\":\"240000000\"},\"rate_num\":15,\"rate_den\":100,\"rounding_mode\":\"WHOLE_UNIT_HALF_UP\",\"kbk\":\"18210102140011000110\"}]"
+    }
+  },
+  "payroll_ens_windows": {
+    "2026-01-early": {
+      "code": "21/01",
+      "notification_due": "2026-01-26",
+      "payment_due": "2026-01-28"
+    },
+    "2026-01-late": {
+      "code": "21/11",
+      "notification_due": "2026-02-03",
+      "payment_due": "2026-02-05"
+    },
+    "2026-02-early": {
+      "code": "21/02",
+      "notification_due": "2026-02-25",
+      "payment_due": "2026-03-02"
+    },
+    "2026-02-late": {
+      "code": "21/12",
+      "notification_due": "2026-03-03",
+      "payment_due": "2026-03-05"
+    },
+    "2026-03-early": {
+      "code": "21/03",
+      "notification_due": "2026-03-25",
+      "payment_due": "2026-03-30"
+    },
+    "2026-03-late": {
+      "code": "21/13",
+      "notification_due": "2026-04-03",
+      "payment_due": "2026-04-06"
+    },
+    "2026-04-early": {
+      "code": "31/01",
+      "notification_due": "2026-04-27",
+      "payment_due": "2026-04-28"
+    },
+    "2026-04-late": {
+      "code": "31/11",
+      "notification_due": "2026-05-04",
+      "payment_due": "2026-05-05"
+    },
+    "2026-05-early": {
+      "code": "31/02",
+      "notification_due": "2026-05-25",
+      "payment_due": "2026-05-28"
+    },
+    "2026-05-late": {
+      "code": "31/12",
+      "notification_due": "2026-06-03",
+      "payment_due": "2026-06-05"
+    },
+    "2026-06-early": {
+      "code": "31/03",
+      "notification_due": "2026-06-25",
+      "payment_due": "2026-06-29"
+    },
+    "2026-06-late": {
+      "code": "31/13",
+      "notification_due": "2026-07-03",
+      "payment_due": "2026-07-06"
+    },
+    "2026-07-early": {
+      "code": "33/01",
+      "notification_due": "2026-07-27",
+      "payment_due": "2026-07-28"
+    },
+    "2026-07-late": {
+      "code": "33/11",
+      "notification_due": "2026-08-03",
+      "payment_due": "2026-08-05"
+    },
+    "2026-08-early": {
+      "code": "33/02",
+      "notification_due": "2026-08-25",
+      "payment_due": "2026-08-28"
+    },
+    "2026-08-late": {
+      "code": "33/12",
+      "notification_due": "2026-09-03",
+      "payment_due": "2026-09-07"
+    },
+    "2026-09-early": {
+      "code": "33/03",
+      "notification_due": "2026-09-25",
+      "payment_due": "2026-09-28"
+    },
+    "2026-09-late": {
+      "code": "33/13",
+      "notification_due": "2026-10-05",
+      "payment_due": "2026-10-05"
+    },
+    "2026-10-early": {
+      "code": "34/01",
+      "notification_due": "2026-10-26",
+      "payment_due": "2026-10-28"
+    },
+    "2026-10-late": {
+      "code": "34/11",
+      "notification_due": "2026-11-03",
+      "payment_due": "2026-11-05"
+    },
+    "2026-11-early": {
+      "code": "34/02",
+      "notification_due": "2026-11-25",
+      "payment_due": "2026-11-30"
+    },
+    "2026-11-late": {
+      "code": "34/12",
+      "notification_due": "2026-12-03",
+      "payment_due": "2026-12-07"
+    },
+    "2026-12-early": {
+      "code": "34/03",
+      "notification_due": "2026-12-25",
+      "payment_due": "2026-12-28"
+    },
+    "2026-12-late": {
+      "code": "34/13",
+      "notification_due": "2026-12-30",
+      "payment_due": "2026-12-30"
+    }
   }
 }
