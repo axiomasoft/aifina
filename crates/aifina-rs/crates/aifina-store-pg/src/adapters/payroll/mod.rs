@@ -209,26 +209,29 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
                         row.as_ref().map(emp_from_row).transpose()?,
                     ))
                 }
-                PayrollRepoQuery::LoadNonWorkingDates(from, to) => {
-                    let rows = sqlx::query(
-                        "SELECT cal_date FROM public.ref_production_calendar \
-                         WHERE superseded_by_id IS NULL AND cal_date >= $1 AND cal_date <= $2 \
-                           AND day_kind IN ('WEEKEND','HOLIDAY','NON_WORKING')",
-                    )
-                    .bind(from.to_string())
-                    .bind(to.to_string())
-                    .fetch_all(&mut *self.conn)
-                    .await
-                    .map_err(db_err)?;
-                    let dates = rows
-                        .iter()
-                        .map(|r| {
-                            BusinessDate::parse(
-                                &r.try_get::<String, _>("cal_date").map_err(db_err)?,
-                            )
-                            .map_err(db_err)
-                        })
-                        .collect::<Result<_, _>>()?;
+                PayrollRepoQuery::LoadNonWorkingDates(mut day, to) => {
+                    let mut dates = Vec::new();
+                    while day <= to {
+                        let working: Option<bool> = sqlx::query_scalar(include_str!(
+                            "../../../sql/payroll/calendar_day.sql"
+                        ))
+                        .bind(org)
+                        .bind(day.to_string())
+                        .fetch_one(&mut *self.conn)
+                        .await
+                        .map_err(db_err)?;
+                        match working {
+                            Some(true) => {}
+                            Some(false) => dates.push(day),
+                            None => return Err(ProblemDetails::from_code("aifina.hr.calendar_incomplete",
+                                format!("Expected one recognized production calendar day for {day}"))
+                                .with_status(422).with_hint("Install the signed production calendar for the organisation and date.")),
+                        }
+                        if day == to {
+                            break;
+                        }
+                        day = day.checked_add_days(1).map_err(db_err)?;
+                    }
                     Ok(PayrollRepoAnswer::Dates(dates))
                 }
                 PayrollRepoQuery::LoadEngineMode => {

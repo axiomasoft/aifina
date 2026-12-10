@@ -1,5 +1,9 @@
 //! HR staffing slot, hire/concurrent (`hr_person != hr_employment`), terminate, and EFS-1 submit.
 
+mod calendar;
+#[cfg(test)]
+mod calendar_smoke;
+
 use aifina_core::{
     BusinessDate, Money, OrgTimeZone, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
@@ -14,8 +18,7 @@ use crate::application::egress_verify::{
 };
 use crate::application::gen_hr_id;
 use crate::domain::{
-    compute_efs1_deadline_ms, encrypt_dual_slot_pii, payroll_err, tenant_blind_index,
-    validate_employment_fields,
+    encrypt_dual_slot_pii, payroll_err, tenant_blind_index, validate_employment_fields,
 };
 use crate::ports::{
     HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord, HrPiiVaultRecord, HrStaffingSlotRecord,
@@ -92,6 +95,9 @@ pub struct CreateStaffingSlotCommand {
 pub struct HireEmploymentCommand {
     /// Signed order ID.
     pub signed_event_id: String,
+    /// Date the order was signed. Legacy orders use the event date.
+    #[serde(default)]
+    pub signed_order_date: Option<BusinessDate>,
     /// Raw SNILS (HMAC-indexed, never stored plaintext outside vault).
     pub snils_raw: String,
     /// Optional raw FL INN.
@@ -137,6 +143,9 @@ pub struct HireEmploymentCommand {
 pub struct TerminateEmploymentCommand {
     /// Signed termination order ID.
     pub signed_event_id: String,
+    /// Date the order was signed. Legacy orders use the event date.
+    #[serde(default)]
+    pub signed_order_date: Option<BusinessDate>,
     /// Employment ULID.
     pub employment_id: PrefixedUlid,
     /// Termination date.
@@ -228,6 +237,16 @@ pub async fn hire_employment<R: PayrollRepo>(
         cmd.hired_on,
         None,
     )?;
+    let ev = cmd.efs1_event_code.unwrap_or_else(|| {
+        if cmd.employment_kind == "GPH_SERVICE" {
+            "GPH_START".into()
+        } else {
+            "HIRE".into()
+        }
+    });
+    let ddl =
+        calendar::signed_order_deadline(repo, &ev, cmd.signed_order_date.unwrap_or(cmd.hired_on))
+            .await?;
     let snils = tenant_blind_index(
         &ctx.org_id,
         &k.bik_master,
@@ -289,24 +308,6 @@ pub async fn hire_employment<R: PayrollRepo>(
             .await?;
         (pid, false)
     };
-    let ev = cmd.efs1_event_code.unwrap_or_else(|| {
-        if cmd.employment_kind == "GPH_SERVICE" {
-            "GPH_START".into()
-        } else {
-            "HIRE".into()
-        }
-    });
-    let end = BusinessDate::new(cmd.hired_on.inner().year() + 1, 2, 1)
-        .map_err(|e| payroll_err("aifina.payroll.date_error", e.to_string(), 500))?;
-    let nw = match repo
-        .query(PayrollRepoQuery::LoadNonWorkingDates(cmd.hired_on, end))
-        .await?
-    {
-        PayrollRepoAnswer::Dates(d) => d,
-        _ => Vec::new(),
-    };
-    let tz = load_org_time_zone(repo).await?;
-    let ddl = compute_efs1_deadline_ms(&ev, cmd.hired_on, &nw, &tz)?;
     let (eid, fid) = (gen_hr_id("emp")?, gen_hr_id("efs")?);
     let emp = HrEmploymentRecord {
         id: eid.clone(),
@@ -375,20 +376,12 @@ pub async fn terminate_employment<R: PayrollRepo>(
             "TERMINATION".into()
         }
     });
-    let end = BusinessDate::new(cmd.terminated_on.inner().year() + 1, 2, 1)
-        .map_err(|e| payroll_err("aifina.payroll.date_error", e.to_string(), 500))?;
-    let nw = match repo
-        .query(PayrollRepoQuery::LoadNonWorkingDates(
-            cmd.terminated_on,
-            end,
-        ))
-        .await?
-    {
-        PayrollRepoAnswer::Dates(d) => d,
-        _ => Vec::new(),
-    };
-    let tz = load_org_time_zone(repo).await?;
-    let ddl = compute_efs1_deadline_ms(&ev, cmd.terminated_on, &nw, &tz)?;
+    let ddl = calendar::signed_order_deadline(
+        repo,
+        &ev,
+        cmd.signed_order_date.unwrap_or(cmd.terminated_on),
+    )
+    .await?;
     let fid = gen_hr_id("efs")?;
     let efs = HrEfs1OutboxRecord {
         id: fid.clone(),

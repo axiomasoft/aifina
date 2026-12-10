@@ -1,5 +1,8 @@
 //! SQLite 3.54+ STRICT dependency-inverted `DynSyncPayrollRepo` implementation for `configs/payroll`.
 
+mod calendar;
+#[cfg(test)]
+pub(crate) mod calendar_smoke;
 pub mod delivery;
 mod mutations;
 #[cfg(test)]
@@ -231,26 +234,7 @@ impl DynSyncPayrollRepo for SqlitePayrollRepo<'_> {
                 Ok(PayrollRepoAnswer::Employment(res))
             }
             PayrollRepoQuery::LoadNonWorkingDates(from, to) => {
-                let mut stmt = self
-                    .conn
-                    .prepare(
-                        "SELECT cal_date FROM ref_production_calendar \
-                         WHERE superseded_by_id IS NULL AND cal_date >= ?1 AND cal_date <= ?2 \
-                           AND day_kind IN ('WEEKEND','HOLIDAY','NON_WORKING')",
-                    )
-                    .map_err(db_err)?;
-                let raw: Vec<String> = stmt
-                    .query_map(params![from.to_string(), to.to_string()], |r| {
-                        r.get("cal_date")
-                    })
-                    .map_err(db_err)?
-                    .collect::<Result<_, _>>()
-                    .map_err(db_err)?;
-                Ok(PayrollRepoAnswer::Dates(
-                    raw.iter()
-                        .map(|s| BusinessDate::parse(s).map_err(db_err))
-                        .collect::<Result<_, _>>()?,
-                ))
+                calendar::non_working_dates(self.conn, org, from, to)
             }
             PayrollRepoQuery::LoadEngineMode => {
                 let m: Option<String> = self

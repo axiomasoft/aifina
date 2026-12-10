@@ -24,6 +24,13 @@ use crate::adapters::journal::Repository as SqliteJournalRepo;
 
 use super::{SqlitePayrollRepo, db_err};
 
+const INSERT_EVENT: &str = "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
+                     event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
+                     VALUES (?1,?2,?3,?4,?5,CASE WHEN ?5='GPH_END' THEN
+                     (SELECT CASE WHEN count(*)=1 THEN max(gph_trauma_insured) END FROM hr_efs1_outbox
+                      WHERE org_id=?2 AND employment_id=?3 AND event_code='GPH_START')
+                     ELSE ?6 END,?7,?8,?9,?10,?11)";
+
 fn post_sensitive_gl(
     repo: &mut SqlitePayrollRepo<'_>,
     p: &SensitivePayrollPosting,
@@ -260,13 +267,19 @@ pub(super) fn execute_mutation(
             }
             repo.conn
                 .execute(
-                    "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
-                     event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    INSERT_EVENT,
                     params![
-                        f.id.as_str(), org, f.employment_id.as_str(), f.signed_event_id,
-                        f.event_code, i64::from(f.gph_trauma_insured), f.event_date.to_string(),
-                        f.statutory_deadline_ts, f.status, f.xml_vaulter_ref, now_ms,
+                        f.id.as_str(),
+                        org,
+                        f.employment_id.as_str(),
+                        f.signed_event_id,
+                        f.event_code,
+                        i64::from(f.gph_trauma_insured),
+                        f.event_date.to_string(),
+                        f.statutory_deadline_ts,
+                        f.status,
+                        f.xml_vaulter_ref,
+                        now_ms,
                     ],
                 )
                 .map_err(db_err)?;
@@ -312,13 +325,19 @@ pub(super) fn execute_mutation(
                 .map_err(db_err)?;
             repo.conn
                 .execute(
-                    "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
-                     event_code,gph_trauma_insured,event_date,statutory_deadline_ts,status,xml_vaulter_ref,created_at) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    INSERT_EVENT,
                     params![
-                        f.id.as_str(), org, f.employment_id.as_str(), f.signed_event_id,
-                        f.event_code, i64::from(f.gph_trauma_insured), f.event_date.to_string(),
-                        f.statutory_deadline_ts, f.status, f.xml_vaulter_ref, now_ms,
+                        f.id.as_str(),
+                        org,
+                        f.employment_id.as_str(),
+                        f.signed_event_id,
+                        f.event_code,
+                        i64::from(f.gph_trauma_insured),
+                        f.event_date.to_string(),
+                        f.statutory_deadline_ts,
+                        f.status,
+                        f.xml_vaulter_ref,
+                        now_ms,
                     ],
                 )
                 .map_err(db_err)?;

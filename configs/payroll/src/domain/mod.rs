@@ -1,7 +1,7 @@
 //! Pure `M1 HR Lite` domain: employment validation, EFS-1 deadlines, blind index & dual-slot vault,
 //! NPD 24-month ban & receipt verification, salary proration, and `StickyPayrollRouter` privacy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use aifina_authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};
 use aifina_core::{
@@ -74,59 +74,52 @@ pub fn compute_efs1_deadline_ms(
     non_working: &[BusinessDate],
     tz: &OrgTimeZone,
 ) -> Result<i64, ProblemDetails> {
-    if matches!(event_code, "ДИСТ" | "НДОМ") {
-        return Err(payroll_err(
-            "aifina.payroll.abolished_efs1_code",
-            "abolished EFS-1 code",
-            422,
-        ));
+    let mut day = first_efs1_candidate(event_code, event_date)?;
+    while day.inner().weekday().to_monday_one_offset() >= 6 || non_working.contains(&day) {
+        day = next_day(day)?;
     }
-    let nw: BTreeSet<BusinessDate> = non_working.iter().copied().collect();
-    let deadline = match event_code {
+    end_of_efs1_day(day, tz)
+}
+
+pub(crate) fn end_of_efs1_day(day: BusinessDate, tz: &OrgTimeZone) -> Result<i64, ProblemDetails> {
+    tz.end_of_day_utc_ms(day)
+        .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
+}
+
+pub(crate) fn next_day(day: BusinessDate) -> Result<BusinessDate, ProblemDetails> {
+    day.checked_add_days(1)
+        .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
+}
+
+pub(crate) fn first_efs1_candidate(
+    code: &str,
+    order_date: BusinessDate,
+) -> Result<BusinessDate, ProblemDetails> {
+    match code {
         "HIRE" | "TERMINATION" | "SUSPEND" | "RESUME" | "GPH_START" | "GPH_END" => {
-            let mut cur = event_date.inner();
-            loop {
-                cur = cur
-                    .tomorrow()
-                    .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?;
-                let bd = BusinessDate::new(cur.year(), cur.month(), cur.day())
-                    .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?;
-                if cur.weekday().to_monday_one_offset() < 6 && !nw.contains(&bd) {
-                    break bd;
-                }
-            }
+            next_day(order_date)
         }
         "TRANSFER" | "ETK_CHOICE" => {
-            let d = event_date.inner();
-            let (ny, nm) = if d.month() == 12 {
+            let d = order_date.inner();
+            let (year, month) = if d.month() == 12 {
                 (d.year() + 1, 1)
             } else {
                 (d.year(), d.month() + 1)
             };
-            let mut cur = BusinessDate::new(ny, nm, 25)
-                .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?
-                .inner();
-            loop {
-                let bd = BusinessDate::new(cur.year(), cur.month(), cur.day())
-                    .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?;
-                if cur.weekday().to_monday_one_offset() < 6 && !nw.contains(&bd) {
-                    break bd;
-                }
-                cur = cur
-                    .tomorrow()
-                    .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))?;
-            }
+            BusinessDate::new(year, month, 25)
+                .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
         }
-        other => {
-            return Err(payroll_err(
-                "aifina.payroll.invalid_efs1_code",
-                format!("bad `{other}`"),
-                422,
-            ));
-        }
-    };
-    tz.end_of_day_utc_ms(deadline)
-        .map_err(|e| payroll_err("aifina.payroll.date_overflow", e.to_string(), 500))
+        "ДИСТ" | "НДОМ" => Err(payroll_err(
+            "aifina.payroll.abolished_efs1_code",
+            "abolished EFS-1 code",
+            422,
+        )),
+        other => Err(payroll_err(
+            "aifina.payroll.invalid_efs1_code",
+            format!("bad `{other}`"),
+            422,
+        )),
+    }
 }
 
 /// Computes tenant-scoped 64-hex blind index (`HMAC-SHA256`) of SNILS or FL INN.

@@ -136,15 +136,25 @@ impl SqliteEntitlementStore {
             (None, false)
         };
 
+        let payroll = aifina_licensing::op_registry::payroll_write_class(command_key, &eval);
         EntitlementStateMachine::check_operation_admission(
             &eval,
-            op,
+            payroll.map_or(op, |(class, _)| class),
             target_period_ym.as_deref(),
             has_open_close_run,
             None,
             1,
         )
         .map_err(SqliteLicenseReject::Problem)?;
+        if let Some((_, mode)) = payroll {
+            let id = Self::deterministic_ulid("set", &format!("{org_id}/payroll.engine_mode"));
+            let value = format!(r#"{{"mode":"{mode}"}}"#);
+            conn.execute("INSERT INTO org_setting (id,org_id,created_at,key,value,value_type,declaration_version,updated_at)
+                 VALUES (?1,?2,?3,'payroll.engine_mode',?4,'json',1,?3)
+                 ON CONFLICT (org_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at,
+                    declaration_version=org_setting.declaration_version+1 WHERE org_setting.value<>excluded.value", params![id.as_str(), org_id, now_secs * 1000, value])
+                .map_err(|e| SqliteLicenseReject::Problem(sqlite_err(e)))?;
+        }
 
         if eval.next_clock_hwm_secs > loaded.clock_hwm {
             conn.execute(
