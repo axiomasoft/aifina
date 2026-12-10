@@ -1,6 +1,16 @@
 //! Pure `M1 HR Lite` domain: employment validation, EFS-1 deadlines, blind index & dual-slot vault,
 //! NPD 24-month ban & receipt verification, salary proration, and `StickyPayrollRouter` privacy.
 
+#[cfg(test)]
+mod adjustment_smoke;
+pub(crate) mod displacement;
+pub(crate) mod retro;
+pub(crate) mod tranche;
+
+pub(crate) fn invalid(detail: impl ToString) -> ProblemDetails {
+    payroll_err("aifina.payroll.invalid_adjustment", detail.to_string(), 422)
+}
+
 use std::collections::BTreeMap;
 
 use aifina_authz::{PayrollAccrualInput, PayrollPostingBucket, StickyPayrollRouter};

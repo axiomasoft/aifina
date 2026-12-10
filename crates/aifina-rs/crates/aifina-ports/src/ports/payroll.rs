@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
+/// Transaction-local inputs and effects for payroll calculations.
+pub mod adjustment;
 mod delivery;
 pub use delivery::{Efs1DeliveryClaim, Efs1DeliveryClaims, Efs1DeliveryConfirmation};
 
@@ -386,6 +388,11 @@ pub trait DynSyncPayrollRepo {
 
 /// Host-injected payroll command dispatcher implemented by `configs/payroll`.
 pub trait PayrollCommandHandler: Send + Sync {
+    /// Plans an adjustment after the writer admits the command and loads its verified snapshot.
+    fn plan_adjustment(
+        &self,
+        snapshot: &adjustment::AdjustmentSnapshot<'_>,
+    ) -> Result<adjustment::AdjustmentPlan, ProblemDetails>;
     /// Returns the required RBAC ability for `key`, or `None` if not a payroll/HR command.
     fn ability(&self, key: &str) -> Option<&'static str>;
     /// Checks the current role on every call, including lookups of previously completed egress commands.

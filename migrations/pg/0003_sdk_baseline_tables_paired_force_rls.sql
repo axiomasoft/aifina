@@ -3404,6 +3404,134 @@ CALL axioma.install_paired_force_rls('public', 'pay_retro_recalc_queue', 'org_id
 DROP TRIGGER IF EXISTS trg_worm_pay_retro_recalc_queue_trunc ON public.pay_retro_recalc_queue;
 CREATE TRIGGER trg_worm_pay_retro_recalc_queue_trunc BEFORE TRUNCATE ON public.pay_retro_recalc_queue FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.pay_revision_result
+CREATE TABLE IF NOT EXISTS public.pay_revision_result (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    request_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(request_sha256)=64),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    result_jcs TEXT COLLATE "C" NOT NULL CHECK ((result_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, id) REFERENCES pay_retro_recalc_queue (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'pay_revision_result', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_revision_result ON public.pay_revision_result;
+CREATE TRIGGER trg_worm_pay_revision_result BEFORE UPDATE OR DELETE ON public.pay_revision_result FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_revision_result_stmt ON public.pay_revision_result;
+CREATE TRIGGER trg_worm_pay_revision_result_stmt BEFORE UPDATE OR DELETE ON public.pay_revision_result FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_revision_result_trunc ON public.pay_revision_result;
+CREATE TRIGGER trg_worm_pay_revision_result_trunc BEFORE TRUNCATE ON public.pay_revision_result FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_time_claim_day
+CREATE TABLE IF NOT EXISTS public.pay_time_claim_day (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    work_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(work_date)),
+    revision_id TEXT COLLATE "C" NOT NULL CHECK (revision_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    intervals_jcs TEXT COLLATE "C" NOT NULL CHECK ((intervals_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, revision_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_claim_day_uq ON public.pay_time_claim_day (org_id, employment_id, work_date);
+CALL axioma.install_paired_force_rls('public', 'pay_time_claim_day', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_time_claim_day_trunc ON public.pay_time_claim_day;
+CREATE TRIGGER trg_worm_pay_time_claim_day_trunc BEFORE TRUNCATE ON public.pay_time_claim_day FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_retro_advance_balance
+CREATE TABLE IF NOT EXISTS public.pay_retro_advance_balance (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    ground_id TEXT COLLATE "C" NOT NULL CHECK (ground_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL,
+    balance_minor BIGINT NOT NULL CHECK (balance_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_retro_balance_uq ON public.pay_retro_advance_balance (org_id, employment_id, ground_id, currency);
+CALL axioma.install_paired_force_rls('public', 'pay_retro_advance_balance', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_retro_advance_balance_trunc ON public.pay_retro_advance_balance;
+CREATE TRIGGER trg_worm_pay_retro_advance_balance_trunc BEFORE TRUNCATE ON public.pay_retro_advance_balance FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_employee_kedo_consent
+CREATE TABLE IF NOT EXISTS public.pay_employee_kedo_consent (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ground_id TEXT COLLATE "C" NOT NULL CHECK (ground_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    kind TEXT COLLATE "C" NOT NULL,
+    verified BOOLEAN NOT NULL,
+    revoked BOOLEAN NOT NULL,
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_to) AND valid_to >= valid_from),
+    currency TEXT COLLATE "C" NOT NULL,
+    authorized_minor BIGINT NOT NULL,
+    used_minor BIGINT NOT NULL DEFAULT 0 CHECK (used_minor BETWEEN 0 AND authorized_minor),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, employment_id, person_id) REFERENCES hr_employment (org_id, id, person_id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'pay_employee_kedo_consent', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_employee_kedo_consent_trunc ON public.pay_employee_kedo_consent;
+CREATE TRIGGER trg_worm_pay_employee_kedo_consent_trunc BEFORE TRUNCATE ON public.pay_employee_kedo_consent FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.hr_pay_period_tranche
+CREATE TABLE IF NOT EXISTS public.hr_pay_period_tranche (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    kind TEXT COLLATE "C" NOT NULL CHECK (kind IN ('ADVANCE_H1','FINAL_H2','INTER_CYCLE')),
+    accrual_month TEXT COLLATE "C" NOT NULL,
+    cash_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(cash_date)),
+    currency TEXT COLLATE "C" NOT NULL,
+    actual_minor BIGINT NOT NULL,
+    net_minor BIGINT NOT NULL,
+    offset_minor BIGINT NOT NULL,
+    ground_id TEXT COLLATE "C" CHECK ((ground_id IS NULL OR (ground_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    consent_id TEXT COLLATE "C" CHECK ((consent_id IS NULL OR (consent_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    posted_entry_id TEXT COLLATE "C" CHECK ((posted_entry_id IS NULL OR (posted_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    cash_bases_jcs TEXT COLLATE "C" NOT NULL CHECK ((cash_bases_jcs::jsonb IS NOT NULL)),
+    carry_jcs TEXT COLLATE "C" NOT NULL CHECK ((carry_jcs::jsonb IS NOT NULL)),
+    request_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(request_sha256)=64),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256)=64),
+    result_jcs TEXT COLLATE "C" NOT NULL CHECK ((result_jcs::jsonb IS NOT NULL)),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id),
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id),
+    FOREIGN KEY (org_id, ground_id) REFERENCES pay_retro_recalc_queue (org_id, id),
+    FOREIGN KEY (org_id, consent_id) REFERENCES pay_employee_kedo_consent (org_id, id),
+    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id)
+);
+CALL axioma.install_paired_force_rls('public', 'hr_pay_period_tranche', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_hr_pay_period_tranche ON public.hr_pay_period_tranche;
+CREATE TRIGGER trg_worm_hr_pay_period_tranche BEFORE UPDATE OR DELETE ON public.hr_pay_period_tranche FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_pay_period_tranche_stmt ON public.hr_pay_period_tranche;
+CREATE TRIGGER trg_worm_hr_pay_period_tranche_stmt BEFORE UPDATE OR DELETE ON public.hr_pay_period_tranche FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_hr_pay_period_tranche_trunc ON public.hr_pay_period_tranche;
+CREATE TRIGGER trg_worm_hr_pay_period_tranche_trunc BEFORE TRUNCATE ON public.hr_pay_period_tranche FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

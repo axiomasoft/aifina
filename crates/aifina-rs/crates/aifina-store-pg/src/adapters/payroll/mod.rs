@@ -1,8 +1,12 @@
 //! PostgreSQL 19 dependency-inverted `DynAsyncPayrollRepo` implementation for `configs/payroll`.
 
+#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/adjustment.rs"]
+mod adjustment;
 pub(crate) mod delivery;
 mod mutations;
 pub mod reads;
+#[path = "adjustment.rs"]
+mod tranche;
 
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
@@ -65,9 +69,11 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | "hr.order.terminate"
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.run.post" | "payroll.npd.confirm_receipt" | "payroll.zup.import_reflection" => {
-            Some("payroll.run.post")
-        }
+        "payroll.retro.recalculate"
+        | "payroll.tranche.post"
+        | "payroll.run.post"
+        | "payroll.npd.confirm_receipt"
+        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
         _ => None,
     }
 }
@@ -101,8 +107,15 @@ pub async fn dispatch(
         idempotency,
         group_seq: 0,
     };
+    if adjustment::handles(key, payload) {
+        return adjustment::run(&mut repo, h, key, payload, now_ms)
+            .await
+            .map(|(r, _)| Some(r));
+    }
     h.dispatch_async(ctx, &mut repo, key, &raw, now_ms).await
 }
+
+use PgPayrollRepo as Writer;
 
 pub(super) struct PgPayrollRepo<'a> {
     pub(super) conn: &'a mut PgConnection,
@@ -111,6 +124,9 @@ pub(super) struct PgPayrollRepo<'a> {
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
 }
+
+use aifina_store_sqlite::adapters::finbridge::lock_close;
+use std::convert::identity as resolve;
 
 fn emp_from_row(r: &sqlx::postgres::PgRow) -> Result<HrEmploymentRecord, ProblemDetails> {
     Ok(HrEmploymentRecord {
@@ -201,7 +217,7 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
                         "SELECT id,person_id,staffing_slot_id,direction_id,employment_kind,\
                                 fte_fraction_bps,rk_statutory_bps,sn_statutory_bps,is_executive_secret,\
                                 hired_on,terminated_on \
-                         FROM public.hr_employment WHERE org_id=$1 AND id=$2",
+                         FROM public.hr_employment WHERE org_id=$1 AND id=$2 FOR UPDATE",
                     )
                     .bind(org).bind(eid.as_str())
                     .fetch_optional(&mut *self.conn).await.map_err(db_err)?;
@@ -380,6 +396,16 @@ impl DynAsyncPayrollRepo for PgPayrollRepo<'_> {
         m: PayrollRepoMutation,
         now_ms: i64,
     ) -> BoxFuture<'a, Result<PayrollRepoReceipt, ProblemDetails>> {
-        Box::pin(mutations::execute_mutation(self, m, now_ms))
+        Box::pin(async move {
+            if let PayrollRepoMutation::InsertPayRegisterRow(row) = &m {
+                sqlx::query("SELECT id FROM hr_employment WHERE org_id=$1 AND id=$2 FOR UPDATE")
+                    .bind(self.ctx.org_id.as_str())
+                    .bind(row.employment_id.as_str())
+                    .fetch_one(&mut *self.conn)
+                    .await
+                    .map_err(db_err)?;
+            }
+            mutations::execute_mutation(self, m, now_ms).await
+        })
     }
 }

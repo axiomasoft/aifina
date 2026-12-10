@@ -1,0 +1,147 @@
+{
+  "payroll_events": {
+    "sickness": {
+      "priority": "100",
+      "component": "",
+      "reschedules": "vacation"
+    },
+    "maternity": {
+      "priority": "100",
+      "component": "",
+      "reschedules": ""
+    },
+    "care": {
+      "priority": "100",
+      "component": "",
+      "reschedules": ""
+    },
+    "suspension": {
+      "priority": "95",
+      "component": "",
+      "reschedules": ""
+    },
+    "absence": {
+      "priority": "95",
+      "component": "",
+      "reschedules": ""
+    },
+    "vacation": {
+      "priority": "80",
+      "component": "",
+      "reschedules": ""
+    },
+    "travel": {
+      "priority": "50",
+      "component": "",
+      "reschedules": ""
+    },
+    "work": {
+      "priority": "10",
+      "component": "SALARY",
+      "reschedules": ""
+    }
+  },
+  "payroll_components": {
+    "SALARY": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "SALARY",
+      "rate_kind": "supplement"
+    },
+    "RK_STAT": {
+      "group": "RES_RKSN_2STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "RK_STAT",
+      "district_cap": "coefficient_bps",
+      "excess_component": "LOCAL",
+      "rate_kind": "coefficient"
+    },
+    "SN_STAT": {
+      "group": "RES_RKSN_2STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "SN_STAT",
+      "district_cap": "max_seniority_supplement_bps",
+      "excess_component": "LOCAL",
+      "rate_kind": "supplement"
+    },
+    "LOCAL": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "LOCAL",
+      "rate_kind": "supplement"
+    },
+    "HAZARD": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "400",
+      "rounding": "HALF_UP",
+      "component_key": "HAZARD",
+      "rate_kind": "supplement"
+    },
+    "NIGHT": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "2000",
+      "rounding": "HALF_UP",
+      "component_key": "NIGHT",
+      "rate_kind": "supplement"
+    },
+    "OVERTIME_FIRST": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY,COMBINATION,BONUS",
+      "minimum_bps": "15000",
+      "rounding": "HALF_UP",
+      "component_key": "OVERTIME_FIRST",
+      "rate_kind": "supplement"
+    },
+    "OVERTIME_NEXT": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY,COMBINATION,BONUS",
+      "minimum_bps": "20000",
+      "rounding": "HALF_UP",
+      "component_key": "OVERTIME_NEXT",
+      "rate_kind": "supplement"
+    },
+    "COMBINATION": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "COMBINATION",
+      "rate_kind": "supplement"
+    },
+    "BONUS": {
+      "group": "RES_MAIN_5STEP",
+      "base_component_keys": "SALARY",
+      "minimum_bps": "0",
+      "rounding": "HALF_UP",
+      "component_key": "BONUS",
+      "rate_kind": "supplement"
+    }
+  },
+  "payroll_payment": {
+    "tranche": {
+      "rounding": "HALF_UP",
+      "offset_bps": "2000",
+      "offset_rounding": "FLOOR",
+      "balance_account": "70.retro_advance"
+    },
+    "aggregate_bps": {
+      "ordinary": "2000",
+      "enforcement": "5000",
+      "exceptional": "7000"
+    },
+    "eligible_authorities": {
+      "VOLUNTARY_OFFSET": "true",
+      "COURT_PROVEN_FAULT": "true"
+    }
+  }
+}

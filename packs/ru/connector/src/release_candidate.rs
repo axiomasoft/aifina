@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{BUNDLED_MANIFEST_JCS, BUNDLED_VAT_RULES_JSON, bad_pack, bundled_archive};
 
+#[cfg(test)]
+mod payroll_smoke;
+
 const RULE_ENTRY_KINDS: &str = include_str!("../../release/rule_entry_kinds.json");
 const RULES_PATH: &str = "rules/rules.json";
 
@@ -35,6 +38,20 @@ pub fn classified_rules() -> Result<Vec<u8>, ProblemDetails> {
     canonicalize_jcs_bytes(&rules).map_err(bad_pack)
 }
 
+fn payroll_attributes(raw: &str) -> Result<BTreeMap<String, Value>, ProblemDetails> {
+    let groups: BTreeMap<String, Value> = serde_json::from_str(raw).map_err(bad_pack)?;
+    for key in ["payroll_components", "payroll_events", "payroll_payment"] {
+        if groups
+            .get(key)
+            .and_then(Value::as_object)
+            .is_none_or(|rows| rows.is_empty())
+        {
+            return Err(bad_pack(format!("missing payroll rule group {key}")));
+        }
+    }
+    Ok(groups)
+}
+
 /// Prepares the complete candidate data, canonical manifest and exact guest for external signing.
 pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, ProblemDetails> {
     let mut archive = bundled_archive(None);
@@ -51,7 +68,28 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let procurement: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/procurement_policy.json"))
             .map_err(bad_pack)?;
-    for (name, value) in policy.into_iter().chain(procurement) {
+    let payroll = payroll_attributes(include_str!("../../release/payroll_components.json"))?;
+    let districts: BTreeMap<String, BTreeMap<String, Value>> = serde_json::from_str(include_str!(
+        "../../atcp/baseline/federal_rk_sn_districts.json"
+    ))
+    .map_err(bad_pack)?;
+    let mut norms = BTreeMap::new();
+    for (district, fields) in districts {
+        let mut row = BTreeMap::new();
+        for key in ["coefficient_bps", "max_seniority_supplement_bps"] {
+            row.insert(
+                key,
+                fields
+                    .get(key)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| bad_pack(key))?
+                    .to_string(),
+            );
+        }
+        norms.insert(district, row);
+    }
+    attrs["payroll_districts"] = json!(norms);
+    for (name, value) in policy.into_iter().chain(procurement).chain(payroll) {
         attrs[name] = value;
     }
     archive.files.insert(

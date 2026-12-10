@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_ports::ports::payroll::adjustment::{AdjustmentPlan, AdjustmentSnapshot};
 use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, DynSyncPayrollRepo, Efs1DeliveryClaims, PayrollCommandHandler,
     VerifiedNpdReceiptRecord,
@@ -97,9 +98,11 @@ pub fn payroll_command_ability(key: &str) -> Option<&'static str> {
         | "hr.order.terminate"
         | "hr.efs1.submit_signed" => Some("hr.order.manage"),
         "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.run.post" | "payroll.npd.confirm_receipt" | "payroll.zup.import_reflection" => {
-            Some("payroll.run.post")
-        }
+        "payroll.retro.recalculate"
+        | "payroll.tranche.post"
+        | "payroll.run.post"
+        | "payroll.npd.confirm_receipt"
+        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
         _ => None,
     }
 }
@@ -177,14 +180,25 @@ async fn dispatch_inner<R: PayrollRepo>(
             )?)?)
         }
         "payroll.run.post" => {
-            let r = post_payroll_lite(
-                repo,
-                ctx,
-                keys,
-                parse::<PostPayrollLiteCommand>(raw, key)?,
-                now,
-            )
-            .await?;
+            let cmd: PostPayrollLiteCommand = parse(raw, key)?;
+            if cmd.is_retro_delta
+                || cmd.displaces_entry_id.is_some()
+                || cmd.in_period_month != cmd.for_period_month
+            {
+                use crate::ports::{PayrollRepoAnswer, PayrollRepoQuery};
+                if matches!(repo.query(PayrollRepoQuery::LoadEngineMode).await?, PayrollRepoAnswer::EngineMode(mode) if mode == "M1_LITE")
+                {
+                    return Err(payroll_err(
+                        "aifina.payroll.m1_retro_forbidden",
+                        "ERR_PAY_M1_RETRO_FORBIDDEN",
+                        422,
+                    ));
+                }
+                return Err(crate::domain::invalid(
+                    "retro posting requires a verified revision",
+                ));
+            }
+            let r = post_payroll_lite(repo, ctx, keys, cmd, now).await?;
             canonicalize_jcs_string(&r)
         }
         "payroll.zup.import_reflection" => {
@@ -200,6 +214,13 @@ async fn dispatch_inner<R: PayrollRepo>(
 }
 
 impl PayrollCommandHandler for PayrollHandler {
+    fn plan_adjustment(
+        &self,
+        snapshot: &AdjustmentSnapshot<'_>,
+    ) -> Result<AdjustmentPlan, ProblemDetails> {
+        crate::application::adjustment::calculate(snapshot)
+    }
+
     fn authorize_egress(&self, ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
         if self.standalone && ctx.active_role_id == "standalone_owner" {
             return Ok(());
