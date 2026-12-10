@@ -125,6 +125,28 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch(&ddl)
             .map_err(|e| backend(e.to_string()))?;
     }
+    for (col, ty) in [
+        ("buyer_segment", "TEXT"),
+        ("economic_date", "TEXT"),
+        ("redemption_date", "TEXT"),
+        ("buyer_paid_minor", "INTEGER"),
+        ("vat_rate_code", "TEXT"),
+        ("buyer_tax_id", "TEXT"),
+        ("marketplace_buyout", "INTEGER"),
+        ("reward_minor", "INTEGER"),
+        ("services_before_discount_minor", "INTEGER"),
+        ("services_after_discount_minor", "INTEGER"),
+        ("redeemed_points_minor", "INTEGER"),
+        ("document_ref", "TEXT"),
+        ("origin_consumption_id", "TEXT"),
+    ] {
+        if has("mkt_seller_report_line", "id")? && !has("mkt_seller_report_line", col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE mkt_seller_report_line ADD COLUMN {col} {ty}"
+            ))
+            .map_err(|e| backend(e.to_string()))?;
+        }
+    }
     install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
         .map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)

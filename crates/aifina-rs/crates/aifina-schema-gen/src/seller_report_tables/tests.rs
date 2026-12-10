@@ -4,7 +4,7 @@ use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
 #[test]
 fn dual_db_guards() -> Result<(), SchemaGenError> {
     let specs = tables();
-    assert_eq!(specs.len(), 4);
+    assert_eq!(specs.len(), 5);
     let baseline = baseline_table_specs();
     for spec in specs {
         assert!(baseline.contains(&spec));
@@ -32,10 +32,16 @@ fn dual_db_guards() -> Result<(), SchemaGenError> {
                 "REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id)",
                 "CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)",
             ],
-            _ => &[
+            PAYOUT => &[
                 "(org_id, bank_statement_row_id)",
                 "REFERENCES bnk_statement_tx (org_id, id)",
                 "REFERENCES fin_entry_seal (org_id, entry_id)",
+            ],
+            _ => &[
+                "(org_id, seller_cabinet_id, upd_period_key, vat_rate_code)",
+                "REFERENCES core_organization (id)",
+                "REFERENCES mkt_seller_account (org_id, id)",
+                "CHECK (net_reward_minor = commissions_minor - supplements_minor)",
             ],
         };
         for ddl in [pg, sqlite] {
@@ -43,6 +49,37 @@ fn dual_db_guards() -> Result<(), SchemaGenError> {
                 assert!(ddl.contains(guard), "{}: {guard}", spec.name);
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn reward_period_schema() -> Result<(), Box<dyn std::error::Error>> {
+    let baseline = baseline_table_specs();
+    let spec = baseline
+        .iter()
+        .find(|t| t.name == reward_period::TABLE)
+        .ok_or("mkt_reward_netting_period missing from production baseline")?;
+    let pg = DualDbDdlCompiler::compile_pg19(spec)?;
+    let sqlite = DualDbDdlCompiler::compile_sqlite_strict(spec)?;
+    assert!(pg.contains(
+        "CALL axioma.install_paired_force_rls('public', 'mkt_reward_netting_period', 'org_id'"
+    ));
+    assert!(sqlite.contains(") STRICT;"));
+    for guard in [
+        "mkt_reward_period_uq",
+        "(org_id, seller_cabinet_id, upd_period_key, vat_rate_code)",
+        "FOREIGN KEY (org_id) REFERENCES core_organization (id)",
+        "FOREIGN KEY (org_id, seller_cabinet_id) REFERENCES mkt_seller_account (org_id, id)",
+        "FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id)",
+        "FOREIGN KEY (org_id, trueup_journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id)",
+        "CHECK (net_reward_minor = commissions_minor - supplements_minor)",
+        "CHECK (comp_gross_minor = comp_vat_minor + comp_net_income_minor)",
+        "commissions_minor >= 0",
+        "supplements_minor >= 0",
+    ] {
+        assert!(pg.contains(guard), "pg missing: {guard}");
+        assert!(sqlite.contains(guard), "sqlite missing: {guard}");
     }
     Ok(())
 }

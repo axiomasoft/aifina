@@ -7928,12 +7928,26 @@ CREATE TABLE IF NOT EXISTS public.mkt_seller_report_line (
     net_for_pay_minor BIGINT NOT NULL,
     origin_line_id TEXT COLLATE "C" CHECK ((origin_line_id IS NULL OR (origin_line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     origin_missing_reason TEXT COLLATE "C",
+    buyer_segment TEXT COLLATE "C",
+    economic_date TEXT COLLATE "C" CHECK ((economic_date IS NULL OR (axioma.is_valid_iso_date(economic_date)))),
+    redemption_date TEXT COLLATE "C" CHECK ((redemption_date IS NULL OR (axioma.is_valid_iso_date(redemption_date)))),
+    buyer_paid_minor BIGINT,
+    vat_rate_code TEXT COLLATE "C",
+    buyer_tax_id TEXT COLLATE "C",
+    marketplace_buyout BOOLEAN,
+    reward_minor BIGINT,
+    services_before_discount_minor BIGINT,
+    services_after_discount_minor BIGINT,
+    redeemed_points_minor BIGINT,
+    document_ref TEXT COLLATE "C",
+    origin_consumption_id TEXT COLLATE "C" CHECK ((origin_consumption_id IS NULL OR (origin_consumption_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     economic_facts_jcs TEXT COLLATE "C" NOT NULL CHECK ((economic_facts_jcs::jsonb IS NOT NULL)),
     payment_status TEXT COLLATE "C",
     bank_order_date TEXT COLLATE "C" CHECK ((bank_order_date IS NULL OR (axioma.is_valid_iso_date(bank_order_date)))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
@@ -7965,6 +7979,48 @@ DROP TRIGGER IF EXISTS trg_worm_mkt_payout_reconciliation_stmt ON public.mkt_pay
 CREATE TRIGGER trg_worm_mkt_payout_reconciliation_stmt BEFORE UPDATE OR DELETE ON public.mkt_payout_reconciliation FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_mkt_payout_reconciliation_trunc ON public.mkt_payout_reconciliation;
 CREATE TRIGGER trg_worm_mkt_payout_reconciliation_trunc BEFORE TRUNCATE ON public.mkt_payout_reconciliation FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.mkt_reward_netting_period
+CREATE TABLE IF NOT EXISTS public.mkt_reward_netting_period (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_cabinet_id TEXT COLLATE "C" NOT NULL CHECK (seller_cabinet_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    netting_mode TEXT COLLATE "C" NOT NULL CHECK (netting_mode IN ('REPORT_WEEKLY','MONTHLY_UPD_TRUEUP')),
+    upd_period_key TEXT COLLATE "C" NOT NULL CHECK (length(trim(upd_period_key)) > 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    vat_rate_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(vat_rate_code)) > 0),
+    commissions_minor BIGINT NOT NULL CHECK (commissions_minor >= 0),
+    supplements_minor BIGINT NOT NULL CHECK (supplements_minor >= 0),
+    net_reward_minor BIGINT NOT NULL,
+    comp_gross_minor BIGINT NOT NULL DEFAULT 0 CHECK (comp_gross_minor >= 0),
+    comp_vat_minor BIGINT NOT NULL DEFAULT 0 CHECK (comp_vat_minor >= 0),
+    comp_net_income_minor BIGINT NOT NULL DEFAULT 0 CHECK (comp_net_income_minor >= 0),
+    upd_expense_minor BIGINT NOT NULL DEFAULT 0 CHECK (upd_expense_minor >= 0),
+    treatment TEXT COLLATE "C" NOT NULL CHECK (treatment IN ('PROVISIONAL_COMP','SETTLED_COMP','UPD_EXPENSE','SETTLED_ZERO')),
+    closing_upd_ref TEXT COLLATE "C",
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    trueup_journal_entry_id TEXT COLLATE "C" CHECK ((trueup_journal_entry_id IS NULL OR (trueup_journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    tax_event_id TEXT COLLATE "C" CHECK ((tax_event_id IS NULL OR (tax_event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT COLLATE "C" NOT NULL CHECK (length(rule_snapshot_hash) = 64),
+    posted_report_ids_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((posted_report_ids_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, seller_cabinet_id) REFERENCES mkt_seller_account (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    FOREIGN KEY (org_id, trueup_journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id),
+    CHECK (net_reward_minor = commissions_minor - supplements_minor),
+    CHECK (comp_gross_minor = comp_vat_minor + comp_net_income_minor),
+    CHECK (netting_mode <> 'MONTHLY_UPD_TRUEUP' OR length(upd_period_key) = 7),
+    CHECK (treatment <> 'UPD_EXPENSE' OR net_reward_minor >= 0),
+    CHECK (treatment <> 'SETTLED_ZERO' OR (comp_gross_minor = 0 AND upd_expense_minor = 0)),
+    CHECK (closing_upd_ref IS NULL OR length(trim(closing_upd_ref)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_reward_period_uq ON public.mkt_reward_netting_period (org_id, seller_cabinet_id, upd_period_key, vat_rate_code);
+CALL axioma.install_paired_force_rls('public', 'mkt_reward_netting_period', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_reward_netting_period_trunc ON public.mkt_reward_netting_period;
+CREATE TRIGGER trg_worm_mkt_reward_netting_period_trunc BEFORE TRUNCATE ON public.mkt_reward_netting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

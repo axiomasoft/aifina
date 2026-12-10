@@ -17,8 +17,10 @@ pub(super) async fn save(
         fp == line.fingerprint,
         "line identity differs from retained source",
     )?;
+    let ccy = field(h, "currency")?;
+    line.check_currency(ccy)?;
     let minor = WireMoney::from(line.net_for_pay)
-        .minor_in(field(h, "currency")?)
+        .minor_in(ccy)
         .map_err(invalid)?;
     let mut facts = line.clone();
     let status = facts.payment_status.take().unwrap_or_default();
@@ -52,12 +54,37 @@ pub(super) async fn save(
             advance,
             "only acknowledgements are accepted for this checkpoint",
         )?;
+        let opt_i64 = |m: Option<aifina_core::Money>| {
+            (
+                Param::Bool(m.is_some()),
+                Param::Int(m.map_or(0, |v| v.minor)),
+            )
+        };
+        let (has_bp, bp) = opt_i64(facts.buyer_paid);
+        let (has_rw, rw) = opt_i64(facts.reward);
+        let (has_sb, sb) = opt_i64(facts.services_before_discount);
+        let (has_sa, sa) = opt_i64(facts.services_after_discount);
+        let (has_rp, rp) = opt_i64(facts.redeemed_points);
+        let (has_mb, mb) = (
+            Param::Bool(facts.marketplace_buyout.is_some()),
+            Param::Bool(facts.marketplace_buyout.unwrap_or(false)),
+        );
+        let opt_date = |d: Option<BusinessDate>| d.map(|v| v.to_string()).unwrap_or_default();
         db.execute("INSERT INTO mkt_seller_report_line(org_id,id,seller_cabinet_id,report_id,line_fingerprint_blake3,
-            op_kind,qty_micro,net_for_pay_minor,origin_line_id,origin_missing_reason,economic_facts_jcs,payment_status,bank_order_date)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,''))",
+            op_kind,qty_micro,net_for_pay_minor,origin_line_id,origin_missing_reason,
+            buyer_segment,economic_date,redemption_date,buyer_paid_minor,vat_rate_code,buyer_tax_id,
+            marketplace_buyout,reward_minor,services_before_discount_minor,services_after_discount_minor,
+            redeemed_points_minor,document_ref,economic_facts_jcs,payment_status,bank_order_date)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),NULLIF($10,''),
+            NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),CASE WHEN $14 THEN $15 ELSE NULL END,NULLIF($16,''),NULLIF($17,''),
+            CASE WHEN $18 THEN $19 ELSE NULL END,CASE WHEN $20 THEN $21 ELSE NULL END,CASE WHEN $22 THEN $23 ELSE NULL END,
+            CASE WHEN $24 THEN $25 ELSE NULL END,CASE WHEN $26 THEN $27 ELSE NULL END,NULLIF($28,''),$29,NULLIF($30,''),NULLIF($31,''))",
             vec![org.into(),PrefixedUlid::generate("lin").map_err(invalid)?.to_string().into(),cab.into(),report.into(),fp.into(),
             facts.operation.into(),facts.qty_micro.0.into(),minor.into(),facts.origin_line_id.map(|id|id.to_string()).unwrap_or_default().into(),
-            facts.origin_missing_reason.unwrap_or_default().into(),economic.into(),status.into(),bank_date.into()]).await?;
+            facts.origin_missing_reason.unwrap_or_default().into(),facts.buyer_segment.into(),opt_date(facts.economic_date).into(),
+            opt_date(facts.redemption_date).into(),has_bp,bp,facts.vat_rate_code.unwrap_or_default().into(),
+            facts.buyer_tax_id.unwrap_or_default().into(),has_mb,mb,has_rw,rw,has_sb,sb,has_sa,sa,has_rp,rp,
+            facts.document_ref.unwrap_or_default().into(),economic.into(),status.into(),bank_date.into()]).await?;
     }
     Ok(())
 }
@@ -101,11 +128,35 @@ pub(super) async fn lines(db: &mut impl TaxStorePort, org: &str, report: &str) -
     Ok(Value::Array(lines))
 }
 
-pub(super) async fn post(
+pub(super) async fn staged_lines(
     db: &mut impl TaxStorePort,
+    org: &str,
+    report: &str,
+) -> Result<Vec<(String, ReportLine)>> {
+    let rows = db
+        .rows(
+            "SELECT id,economic_facts_jcs FROM mkt_seller_report_line
+        WHERE org_id=$1 AND report_id=$2 ORDER BY line_fingerprint_blake3",
+            vec![org.into(), report.into()],
+        )
+        .await?;
+    rows.into_iter()
+        .map(|r| {
+            let line: ReportLine =
+                serde_json::from_str(&r["economic_facts_jcs"]).map_err(invalid)?;
+            Ok((r["id"].clone(), line))
+        })
+        .collect()
+}
+
+pub(super) async fn post(
+    db: &mut impl SellerWriter,
     ctx: &TenantCtx,
+    sel: &Selection,
     h: &Row,
     payload: &Value,
+    receipt: &str,
+    now: i64,
 ) -> Result<()> {
     require(h["complete"] == "yes", "report import is incomplete")?;
     let decision = totals(db, ctx.org_id.as_str(), h).await?;
@@ -115,6 +166,9 @@ pub(super) async fn post(
             "inconsistent report total",
         )?;
         return Ok(());
+    }
+    if payload.get("filingUnitId").is_some() {
+        return tax_posting::post_with_tax(db, ctx, sel, h, payload, receipt, now).await;
     }
     let Some(entry) = payload.get("journalEntryId") else {
         return Ok(());
