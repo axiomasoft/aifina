@@ -1,5 +1,6 @@
 //! Application use cases for `M1 HR Lite` (`configs/payroll`).
 
+pub(crate) mod adjustment;
 mod efs1_delivery;
 /// Downstream resources exposed by the controlled payroll gateway.
 pub mod egress_routes;
