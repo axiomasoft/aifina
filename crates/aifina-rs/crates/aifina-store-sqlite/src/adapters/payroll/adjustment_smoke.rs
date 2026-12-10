@@ -135,6 +135,23 @@ async fn late_revision_posts_once() -> Result<(), Error> {
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let (emp, req, base) = setup(db, &ctx, 10_000_000)?;
+    let initial_effects = scalar(db, "SELECT count(*) FROM sync_outbox")?;
+    tx.commit()?;
+
+    let tx = host.begin_immediate_write().await?;
+    command(tx.conn()?, &ctx, "payroll.retro.recalculate", &req)?;
+    drop(tx);
+
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    expect_count(
+        db,
+        "SELECT count(*) FROM pay_calc_register WHERE is_retro_delta",
+        0,
+    )?;
+    expect_count(db, "SELECT count(*) FROM pay_time_claim_day", 0)?;
+    expect_count(db, "SELECT count(*) FROM pay_revision_result", 0)?;
+    expect_count(db, "SELECT count(*) FROM sync_outbox", initial_effects)?;
     let correction = command(db, &ctx, "payroll.retro.recalculate", &req)?;
     assert_eq!(correction["packSha256"], "a".repeat(64));
     let delta:(String,i64,i64)=db.query_row("SELECT displaces_entry_id,amount_minor,worked_days_milli FROM pay_calc_register WHERE in_period_month='2026-07' AND for_period_month='2026-06' AND is_retro_delta",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;

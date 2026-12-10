@@ -89,34 +89,9 @@ pub fn authorize_server_egress(ctx: &TenantCtx, key: &str) -> Result<(), Problem
     ))
 }
 
-/// Static ability map for HR & payroll write commands.
-#[must_use]
-pub fn payroll_command_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.staffing_slot.create"
-        | "hr.order.hire"
-        | "hr.order.terminate"
-        | "hr.efs1.submit_signed" => Some("hr.order.manage"),
-        "payroll.run.calculate" => Some("payroll.run.calculate"),
-        "payroll.retro.recalculate"
-        | "payroll.tranche.post"
-        | "payroll.run.post"
-        | "payroll.npd.confirm_receipt"
-        | "payroll.zup.import_reflection" => Some("payroll.run.post"),
-        _ => None,
-    }
-}
-
-/// Static query ability map for HR & payroll read views.
-#[must_use]
-pub fn payroll_query_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.person.read" | "hr.employment.list" | "hr.efs1.outbox" => Some("hr.employee.read"),
-        "payroll.summary.read" => Some("payroll.summary.read"),
-        "payroll.register.read" | "hr.pii_vault.reveal" => Some("payroll.sensitive.read"),
-        _ => None,
-    }
-}
+pub use aifina_ports::ports::payroll::{
+    command_ability as payroll_command_ability, query_ability as payroll_query_ability,
+};
 
 fn parse<T: serde::de::DeserializeOwned>(raw: &str, k: &str) -> Result<T, ProblemDetails> {
     serde_json::from_str(raw).map_err(|e| {

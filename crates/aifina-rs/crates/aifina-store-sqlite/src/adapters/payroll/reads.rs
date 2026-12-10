@@ -30,16 +30,7 @@ fn load_org_currency(conn: &Connection, org: &str) -> Result<CurrencyCode, Probl
     CurrencyCode::parse(&s).map_err(db_err)
 }
 
-/// Capability required by HR / payroll read views.
-#[must_use]
-pub fn query_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.person.read" | "hr.employment.list" | "hr.efs1.outbox" => Some("hr.employee.read"),
-        "payroll.summary.read" => Some("payroll.summary.read"),
-        "payroll.register.read" | "hr.pii_vault.reveal" => Some("payroll.sensitive.read"),
-        _ => None,
-    }
-}
+pub use aifina_ports::ports::payroll::query_ability;
 
 fn dir_allowed(ctx: &TenantCtx, dir: Option<&str>) -> bool {
     if ctx.visible_direction_ids == "*" {

@@ -13,6 +13,7 @@ pub mod law_watch;
 pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
+pub mod payroll_adjustment;
 pub mod payroll_attendance;
 pub mod primary_print;
 pub mod procurement;

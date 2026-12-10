@@ -92,16 +92,7 @@ pub async fn execute_routed_query(
     Ok(page)
 }
 
-/// Capability required by HR / payroll read views.
-#[must_use]
-pub fn query_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.person.read" | "hr.employment.list" | "hr.efs1.outbox" => Some("hr.employee.read"),
-        "payroll.summary.read" => Some("payroll.summary.read"),
-        "payroll.register.read" | "hr.pii_vault.reveal" => Some("payroll.sensitive.read"),
-        _ => None,
-    }
-}
+pub use aifina_ports::ports::payroll::query_ability;
 
 /// Executes an HR / payroll `SemanticQuery` on the tenant-scoped PG connection.
 pub async fn query(
