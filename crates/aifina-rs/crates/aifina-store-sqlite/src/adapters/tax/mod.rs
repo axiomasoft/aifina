@@ -58,14 +58,18 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 }
 
 pub(crate) mod transaction;
+use super::{stock, stock_storage};
 use aifina_bridges::sibling::deal;
+use aifina_core::{OrgId, PrefixedUlid};
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
+use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| stock::command_ability(key))
         .or_else(|| super::sibling::command_ability(key))
         .or_else(|| bfo::ability(key))
         .or_else(|| assets_repo::command_ability(key))
@@ -80,6 +84,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
         .then_some("doc.primary.read")
+        .or_else(|| (key == stock::BALANCE).then_some("inventory.stock.read"))
         .or_else(|| super::sibling::query_ability(key))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
@@ -112,7 +117,20 @@ pub fn command(
     super::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if key == deal::CREATE {
+    let result = if stock::command_ability(key).is_some() {
+        immediate(async {
+            let mut tx = transaction::Transaction(conn);
+            let posted = stock::post(&mut tx, ctx, key, &raw).await?;
+            let mut repo = super::metadata::Repository {
+                conn,
+                ctx,
+                now,
+                sandbox: false,
+            };
+            posted.adjust(&mut repo, idempotency).await?;
+            posted.finish(&mut tx, &ctx.org_id, now).await
+        })?
+    } else if key == deal::CREATE {
         let mut repo = super::metadata::Repository {
             conn,
             ctx,
@@ -230,6 +248,9 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if key == stock::BALANCE {
+        return stock::query(tx, ctx, filters).await;
+    }
     if key == super::catering::DELTA {
         return super::catering::decision(tx, ctx, filters).await;
     }
@@ -288,6 +309,28 @@ pub async fn query_in_tx(
         data: serde_json::from_str(&result).map_err(failure)?,
         next_cursor: None,
     })
+}
+
+// rusqlite finishes synchronously. Resolve before constructing the port's Send future.
+fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T, ProblemDetails> {
+    f.now_or_never()
+        .ok_or_else(|| failure("SQLite stock operation yielded"))?
+}
+impl StockPostingPort for transaction::Transaction<'_> {
+    type Error = ProblemDetails;
+    fn lock_item(
+        &mut self,
+        org: &OrgId,
+        item: &PrefixedUlid,
+    ) -> impl Future<Output = Result<LockedItem, ProblemDetails>> + Send {
+        std::future::ready(immediate(stock_storage::lock_item(self, org, item)))
+    }
+    fn apply(
+        &mut self,
+        plan: &PostingPlan,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        std::future::ready(immediate(stock_storage::apply(self, plan)))
+    }
 }
 
 #[cfg(test)]

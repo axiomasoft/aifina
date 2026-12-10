@@ -44,10 +44,13 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 
 pub(crate) mod transaction;
 use aifina_bridges::sibling::deal;
+use aifina_core::{OrgId, PrefixedUlid};
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
+use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
+use aifina_store_sqlite::adapters::{stock, stock_storage};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use bank::check_receipt;
@@ -72,6 +75,20 @@ pub async fn command(
     aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if stock::command_ability(key).is_some() {
+        stock_live()?;
+        let posted = stock::post(&mut transaction::Transaction(conn), ctx, key, &raw).await?;
+        let mut repo = super::metadata::Repository {
+            conn,
+            ctx,
+            now,
+            sandbox: false,
+        };
+        posted.adjust(&mut repo, idempotency).await?;
+        return posted
+            .finish(&mut transaction::Transaction(conn), &ctx.org_id, now)
+            .await;
+    }
     if key == deal::CREATE {
         if crate::current_pg_sandbox_mode() {
             return Err(deal::hidden());
@@ -187,6 +204,9 @@ pub async fn query(
     filters: &Value,
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    if key == stock::BALANCE {
+        stock_live()?;
+    }
     aifina_store_sqlite::adapters::tax::query_in_tx(
         &mut transaction::Transaction(conn),
         ctx,
@@ -225,8 +245,75 @@ pub(crate) fn check_response(key: &str, raw: &str) -> Result<(), ProblemDetails>
     Ok(())
 }
 
+fn stock_live() -> Result<(), ProblemDetails> {
+    if crate::current_pg_sandbox_mode() {
+        return Err(ProblemDetails::from_code(
+            "aifina.authz.access_denied",
+            "stock requires live scope",
+        )
+        .with_status(403));
+    }
+    Ok(())
+}
+
+impl StockPostingPort for transaction::Transaction<'_> {
+    type Error = ProblemDetails;
+    async fn lock_item(
+        &mut self,
+        org: &OrgId,
+        item: &PrefixedUlid,
+    ) -> Result<LockedItem, ProblemDetails> {
+        stock_storage::lock_item(self, org, item).await
+    }
+    async fn apply(&mut self, plan: &PostingPlan) -> Result<(), ProblemDetails> {
+        stock_storage::apply(self, plan).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stock_dispatch_and_rls() -> Result<(), Box<dyn std::error::Error>> {
+        for key in ["inventory.receive", "inventory.issue", "inventory.transfer"] {
+            assert_eq!(super::command_ability(key), Some("inventory.movement.post"));
+        }
+        assert_eq!(
+            super::query_ability("inventory.balance"),
+            Some("inventory.stock.read")
+        );
+        let tables: Vec<_> = crate::control_plane::migrations::data_plane_registers()
+            .filter(|spec| {
+                matches!(
+                    spec.name,
+                    "inv_stock_movement"
+                        | "inv_cost_lot_state"
+                        | "inv_cost_consumption"
+                        | "inv_cost_adjustment"
+                        | "inv_lot_lineage"
+                )
+            })
+            .collect();
+        assert_eq!(tables.len(), 5);
+        for table in tables {
+            let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&table)?;
+            assert!(ddl.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
+                table.name
+            )));
+        }
+        let installer = crate::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL;
+        assert!(installer.contains("ALTER TABLE %s FORCE ROW LEVEL SECURITY"));
+        for policy in [
+            "AS RESTRICTIVE FOR ALL",
+            "AS PERMISSIVE FOR SELECT",
+            "AS PERMISSIVE FOR INSERT",
+            "AS PERMISSIVE FOR UPDATE",
+        ] {
+            assert!(installer.contains(&format!("{policy} TO axioma_app")));
+        }
+        Ok(())
+    }
+
     #[test]
     fn asset_wiring_smoke_pg_dispatch_and_tenant_ddl() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
