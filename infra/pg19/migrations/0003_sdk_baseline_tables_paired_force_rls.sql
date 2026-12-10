@@ -6773,6 +6773,99 @@ CREATE TRIGGER trg_origin BEFORE UPDATE OF id,org_id,item_id,item_variant_id,war
 DROP TRIGGER IF EXISTS trg_final ON public.inv_stocktake_line;
 CREATE TRIGGER trg_final BEFORE UPDATE ON public.inv_stocktake_line FOR EACH ROW WHEN (OLD.scan_seq IS NOT NULL) EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.inv_sscc_container
+CREATE TABLE IF NOT EXISTS public.inv_sscc_container (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    sscc TEXT COLLATE "C" NOT NULL CHECK (length(sscc) = 18),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,sscc)
+);
+CALL axioma.install_paired_force_rls('public', 'inv_sscc_container', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_inv_sscc_container ON public.inv_sscc_container;
+CREATE TRIGGER trg_worm_inv_sscc_container BEFORE UPDATE OR DELETE ON public.inv_sscc_container FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_sscc_container_stmt ON public.inv_sscc_container;
+CREATE TRIGGER trg_worm_inv_sscc_container_stmt BEFORE UPDATE OR DELETE ON public.inv_sscc_container FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_sscc_container_trunc ON public.inv_sscc_container;
+CREATE TRIGGER trg_worm_inv_sscc_container_trunc BEFORE TRUNCATE ON public.inv_sscc_container FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.inv_marking_unit
+CREATE TABLE IF NOT EXISTS public.inv_marking_unit (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    kiz_sgtin TEXT COLLATE "C" NOT NULL,
+    kiz_full_gs1 TEXT COLLATE "C" NOT NULL,
+    container_id TEXT COLLATE "C" CHECK ((container_id IS NULL OR (container_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    warehouse_id TEXT COLLATE "C" NOT NULL CHECK (warehouse_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_variant_id TEXT COLLATE "C" NOT NULL CHECK (item_variant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cost_lot_id TEXT COLLATE "C" NOT NULL CHECK (cost_lot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    kiz_state TEXT COLLATE "C" NOT NULL CHECK (kiz_state IN ('IN_STOCK','FBO_AGENT_00005','FBS_WITHDRAWAL_PENDING','WITHDRAWN_SOLD','WITHDRAWN_SHORTAGE','REGRADE_KIZ_MISMATCH','QUARANTINE_DAMAGED_KIZ')),
+    withdrawal_sla_date TEXT COLLATE "C" CHECK ((withdrawal_sla_date IS NULL OR (axioma.is_valid_iso_date(withdrawal_sla_date)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,kiz_sgtin),
+    FOREIGN KEY (org_id,container_id) REFERENCES inv_sscc_container(org_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_variant_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,cost_lot_id) REFERENCES inv_cost_lot_state(org_id,id),
+    CHECK (kiz_state <> 'FBS_WITHDRAWAL_PENDING' OR withdrawal_sla_date IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS inv_marking_lot_idx ON public.inv_marking_unit (org_id, cost_lot_id);
+CALL axioma.install_paired_force_rls('public', 'inv_marking_unit', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_inv_marking_unit_trunc ON public.inv_marking_unit;
+CREATE TRIGGER trg_worm_inv_marking_unit_trunc BEFORE TRUNCATE ON public.inv_marking_unit FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.inv_customs_batch
+CREATE TABLE IF NOT EXISTS public.inv_customs_batch (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    root_lot_id TEXT COLLATE "C" NOT NULL CHECK (root_lot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rnpt TEXT COLLATE "C" NOT NULL,
+    commodity_code TEXT COLLATE "C" NOT NULL CHECK (length(commodity_code) = 10),
+    origin TEXT COLLATE "C" NOT NULL CHECK (length(origin) = 3),
+    ex_vat_minor BIGINT NOT NULL CHECK (ex_vat_minor >= 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (currency = 'RUB'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    FOREIGN KEY (org_id,root_lot_id) REFERENCES inv_cost_lot_state(org_id,id)
+);
+CREATE INDEX IF NOT EXISTS inv_customs_root_idx ON public.inv_customs_batch (org_id, root_lot_id);
+CALL axioma.install_paired_force_rls('public', 'inv_customs_batch', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_inv_customs_batch ON public.inv_customs_batch;
+CREATE TRIGGER trg_worm_inv_customs_batch BEFORE UPDATE OR DELETE ON public.inv_customs_batch FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_customs_batch_stmt ON public.inv_customs_batch;
+CREATE TRIGGER trg_worm_inv_customs_batch_stmt BEFORE UPDATE OR DELETE ON public.inv_customs_batch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_customs_batch_trunc ON public.inv_customs_batch;
+CREATE TRIGGER trg_worm_inv_customs_batch_trunc BEFORE TRUNCATE ON public.inv_customs_batch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.inv_rnpt_report_entry
+CREATE TABLE IF NOT EXISTS public.inv_rnpt_report_entry (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    basis_operation_id TEXT COLLATE "C" NOT NULL CHECK (basis_operation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    document_id TEXT COLLATE "C" NOT NULL CHECK (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    line_id TEXT COLLATE "C" NOT NULL CHECK (line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    batch_id TEXT COLLATE "C" NOT NULL CHECK (batch_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    operation_kind TEXT COLLATE "C" NOT NULL,
+    destination TEXT COLLATE "C" NOT NULL CHECK (destination IN ('VAT_SECTION_8','VAT_SECTION_9','KND_1169010','KND_1169008')),
+    qty_micro BIGINT NOT NULL CHECK (qty_micro > 0),
+    ex_vat_minor BIGINT NOT NULL CHECK (ex_vat_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,basis_operation_id,line_id,batch_id),
+    FOREIGN KEY (org_id,batch_id) REFERENCES inv_customs_batch(org_id,id),
+    FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,document_id,line_id) REFERENCES doc_line(org_id,document_id,id)
+);
+CALL axioma.install_paired_force_rls('public', 'inv_rnpt_report_entry', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_inv_rnpt_report_entry ON public.inv_rnpt_report_entry;
+CREATE TRIGGER trg_worm_inv_rnpt_report_entry BEFORE UPDATE OR DELETE ON public.inv_rnpt_report_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_rnpt_report_entry_stmt ON public.inv_rnpt_report_entry;
+CREATE TRIGGER trg_worm_inv_rnpt_report_entry_stmt BEFORE UPDATE OR DELETE ON public.inv_rnpt_report_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_inv_rnpt_report_entry_trunc ON public.inv_rnpt_report_entry;
+CREATE TRIGGER trg_worm_inv_rnpt_report_entry_trunc BEFORE TRUNCATE ON public.inv_rnpt_report_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.agt_session
 CREATE TABLE IF NOT EXISTS public.agt_session (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

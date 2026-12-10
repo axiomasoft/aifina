@@ -5493,6 +5493,81 @@ CREATE TRIGGER IF NOT EXISTS trg_inv_stocktake_line_origin BEFORE UPDATE OF id,o
 CREATE TRIGGER IF NOT EXISTS trg_inv_stocktake_line_del BEFORE DELETE ON inv_stocktake_line BEGIN SELECT RAISE(ABORT,'ERR_STOCK_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_inv_stocktake_line_final BEFORE UPDATE ON inv_stocktake_line WHEN OLD.scan_seq IS NOT NULL BEGIN SELECT RAISE(ABORT,'ERR_STOCK_IMMUTABLE'); END;
 
+-- Table: inv_sscc_container
+CREATE TABLE IF NOT EXISTS inv_sscc_container (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    sscc TEXT NOT NULL COLLATE BINARY CHECK (length(sscc) = 18),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,sscc)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_sscc_container_upd BEFORE UPDATE ON inv_sscc_container BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_sscc_container_del BEFORE DELETE ON inv_sscc_container BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_marking_unit
+CREATE TABLE IF NOT EXISTS inv_marking_unit (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    kiz_sgtin TEXT NOT NULL COLLATE BINARY,
+    kiz_full_gs1 TEXT NOT NULL COLLATE BINARY,
+    container_id TEXT COLLATE BINARY CHECK ((container_id IS NULL OR (length(container_id) BETWEEN 30 AND 31))),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    cost_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(cost_lot_id) BETWEEN 30 AND 31),
+    kiz_state TEXT NOT NULL COLLATE BINARY CHECK (kiz_state IN ('IN_STOCK','FBO_AGENT_00005','FBS_WITHDRAWAL_PENDING','WITHDRAWN_SOLD','WITHDRAWN_SHORTAGE','REGRADE_KIZ_MISMATCH','QUARANTINE_DAMAGED_KIZ')),
+    withdrawal_sla_date TEXT COLLATE BINARY CHECK ((withdrawal_sla_date IS NULL OR (length(withdrawal_sla_date) = 10 AND date(withdrawal_sla_date, '+0 days') IS withdrawal_sla_date))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,kiz_sgtin),
+    FOREIGN KEY (org_id,container_id) REFERENCES inv_sscc_container(org_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_variant_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,cost_lot_id) REFERENCES inv_cost_lot_state(org_id,id),
+    CHECK (kiz_state <> 'FBS_WITHDRAWAL_PENDING' OR withdrawal_sla_date IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS inv_marking_lot_idx ON inv_marking_unit (org_id, cost_lot_id);
+
+-- Table: inv_customs_batch
+CREATE TABLE IF NOT EXISTS inv_customs_batch (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    root_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(root_lot_id) BETWEEN 30 AND 31),
+    rnpt TEXT NOT NULL COLLATE BINARY,
+    commodity_code TEXT NOT NULL COLLATE BINARY CHECK (length(commodity_code) = 10),
+    origin TEXT NOT NULL COLLATE BINARY CHECK (length(origin) = 3),
+    ex_vat_minor INTEGER NOT NULL CHECK (ex_vat_minor >= 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (currency = 'RUB'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    FOREIGN KEY (org_id,root_lot_id) REFERENCES inv_cost_lot_state(org_id,id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS inv_customs_root_idx ON inv_customs_batch (org_id, root_lot_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_customs_batch_upd BEFORE UPDATE ON inv_customs_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_customs_batch_del BEFORE DELETE ON inv_customs_batch BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_rnpt_report_entry
+CREATE TABLE IF NOT EXISTS inv_rnpt_report_entry (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    basis_operation_id TEXT NOT NULL COLLATE BINARY CHECK (length(basis_operation_id) BETWEEN 30 AND 31),
+    document_id TEXT NOT NULL COLLATE BINARY CHECK (length(document_id) BETWEEN 30 AND 31),
+    line_id TEXT NOT NULL COLLATE BINARY CHECK (length(line_id) BETWEEN 30 AND 31),
+    batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31),
+    operation_kind TEXT NOT NULL COLLATE BINARY,
+    destination TEXT NOT NULL COLLATE BINARY CHECK (destination IN ('VAT_SECTION_8','VAT_SECTION_9','KND_1169010','KND_1169008')),
+    qty_micro INTEGER NOT NULL CHECK (qty_micro > 0),
+    ex_vat_minor INTEGER NOT NULL CHECK (ex_vat_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization(id),
+    UNIQUE (org_id,basis_operation_id,line_id,batch_id),
+    FOREIGN KEY (org_id,batch_id) REFERENCES inv_customs_batch(org_id,id),
+    FOREIGN KEY (org_id,document_id) REFERENCES doc_header(org_id,id),
+    FOREIGN KEY (org_id,document_id,line_id) REFERENCES doc_line(org_id,document_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_rnpt_report_entry_upd BEFORE UPDATE ON inv_rnpt_report_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_rnpt_report_entry_del BEFORE DELETE ON inv_rnpt_report_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: agt_session
 CREATE TABLE IF NOT EXISTS agt_session (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

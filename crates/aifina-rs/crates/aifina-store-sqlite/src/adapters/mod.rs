@@ -35,6 +35,10 @@ mod stock_reconciliation_tests;
 pub mod stock_storage;
 #[cfg(test)]
 mod stock_tests;
+mod stock_traceability;
+mod stock_traceability_rows;
+#[cfg(test)]
+mod stock_traceability_tests;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;

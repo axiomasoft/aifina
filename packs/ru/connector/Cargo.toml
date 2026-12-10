@@ -26,6 +26,7 @@ cel.workspace = true
 aifina-bridges.workspace = true
 aifina-core.workspace = true
 aifina-config-payroll.workspace = true
+aifina-config-trade.workspace = true
 aifina-ledger.workspace = true
 aifina-pack-ru-wasm.workspace = true
 aifina-ports.workspace = true
