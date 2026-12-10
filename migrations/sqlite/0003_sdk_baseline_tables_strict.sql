@@ -2314,6 +2314,7 @@ CREATE TABLE IF NOT EXISTS fin_vat_register_entry (
     CHECK (adjustment_kind<>'agreed_change_ukd' OR (vat_sheet_kind='main' AND tax_point_date_override IS NOT NULL AND buyer_consent_id IS NOT NULL)),
     UNIQUE (org_id,source_document_id,party_role,adjustment_kind,entry_role)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS fin_vat_register_period_idx ON fin_vat_register_entry (org_id, vat_period, created_at_ms, id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_register_entry_upd BEFORE UPDATE ON fin_vat_register_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_vat_register_entry_del BEFORE DELETE ON fin_vat_register_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
