@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use aifina_core::{
     Money, PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
-    domain::temporal::TemporalSlice,
+    domain::temporal::{TemporalSlice, ValidInterval},
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_ledger::domain::coa::{AccountVersion, BookScope, LegInput, LegSide};
@@ -17,7 +17,7 @@ use aifina_ports::ports::payroll::{
     PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
 };
 use futures_util::FutureExt;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
@@ -195,6 +195,16 @@ pub(super) fn execute_mutation(
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::InsertEmploymentAndEfs1(e, f) => {
+            let slot_direction: Option<String> =
+                if let Some(slot) = &e.staffing_slot_id {
+                    Some(repo.conn.query_row(
+                    "SELECT direction_id FROM hr_staffing_slot WHERE org_id=?1 AND id=?2
+                     AND (?3='*' OR instr(',' || ?3 || ',', ',' || direction_id || ',') > 0)",
+                    params![org, slot.as_str(), repo.ctx.visible_direction_ids], |r| r.get(0),
+                ).optional().map_err(db_err)?.ok_or_else(|| db_err("ERR_HR_SLOT_NOT_FOUND"))?)
+                } else {
+                    None
+                };
             repo.conn
                 .execute(
                     "INSERT INTO hr_employment (id,org_id,person_id,staffing_slot_id,direction_id,\
@@ -206,7 +216,7 @@ pub(super) fn execute_mutation(
                         org,
                         e.person_id.as_str(),
                         e.staffing_slot_id.as_ref().map(PrefixedUlid::as_str),
-                        e.direction_id.as_str(),
+                        slot_direction.as_deref().unwrap_or(e.direction_id.as_str()),
                         e.employment_kind,
                         e.fte_fraction_bps,
                         e.rk_statutory_bps,
@@ -218,6 +228,36 @@ pub(super) fn execute_mutation(
                     ],
                 )
                 .map_err(db_err)?;
+            if let (Some(slot), Some(direction)) = (&e.staffing_slot_id, slot_direction) {
+                let id = PrefixedUlid::generate("occ").map_err(db_err)?;
+                let interval = ValidInterval {
+                    valid_from: e.hired_on,
+                    valid_to: e.terminated_on,
+                };
+                // A same-day exit has no current version. A self-link records its retirement.
+                let empty = interval.valid_to == Some(interval.valid_from);
+                repo.conn
+                    .execute(
+                        "INSERT INTO hr_position_occupancy
+                        (org_id,id,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                         valid_from,valid_to,recorded_at,superseded_by_id,superseded_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        params![
+                            org,
+                            id.as_str(),
+                            e.id.as_str(),
+                            slot.as_str(),
+                            direction,
+                            e.fte_fraction_bps,
+                            interval.valid_from.to_string(),
+                            interval.valid_to.filter(|_| !empty).map(|d| d.to_string()),
+                            now_ms,
+                            empty.then_some(id.as_str()),
+                            empty.then_some(now_ms)
+                        ],
+                    )
+                    .map_err(db_err)?;
+            }
             repo.conn
                 .execute(
                     "INSERT INTO hr_efs1_outbox (id,org_id,employment_id,signed_event_id,\
@@ -233,10 +273,41 @@ pub(super) fn execute_mutation(
             Ok(PayrollRepoReceipt::Ack)
         }
         PayrollRepoMutation::TerminateEmploymentAndEfs1(eid, term, f) => {
+            let changed = repo.conn.execute("UPDATE hr_employment SET terminated_on=?3
+                 WHERE org_id=?1 AND id=?2 AND terminated_on IS NULL
+                   AND (staffing_slot_id IS NULL OR EXISTS (
+                        SELECT 1 FROM hr_staffing_slot s WHERE s.org_id=?1 AND s.id=hr_employment.staffing_slot_id
+                          AND (?4='*' OR instr(',' || ?4 || ',', ',' || s.direction_id || ',') > 0)))
+                   AND (?4='*' OR instr(',' || ?4 || ',', ',' || direction_id || ',') > 0)",
+            params![org, eid.as_str(), term.to_string(), repo.ctx.visible_direction_ids]).map_err(db_err)?;
+            if changed != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.hr.employment_not_open",
+                    "No authorized open employment matches this order.",
+                )
+                .with_status(409));
+            }
+            let successor = PrefixedUlid::generate("occ").map_err(db_err)?;
+            // The deferred self-FK allows retiring the current version before inserting its successor.
+            repo.conn.execute("UPDATE hr_position_occupancy
+                 SET superseded_at=?3, superseded_by_id=CASE WHEN valid_from=?4 THEN id ELSE ?5 END
+                 WHERE org_id=?1 AND employment_id=?2 AND valid_to IS NULL AND superseded_by_id IS NULL",
+            params![org, eid.as_str(), now_ms, term.to_string(), successor.as_str()]).map_err(db_err)?;
             repo.conn
                 .execute(
-                    "UPDATE hr_employment SET terminated_on=?3 WHERE org_id=?1 AND id=?2",
-                    params![org, eid.as_str(), term.to_string()],
+                    "INSERT INTO hr_position_occupancy
+                    (org_id,id,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                     valid_from,valid_to,recorded_at)
+                 SELECT org_id,?3,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
+                        valid_from,?4,?5 FROM hr_position_occupancy
+                 WHERE org_id=?1 AND employment_id=?2 AND superseded_by_id=?3",
+                    params![
+                        org,
+                        eid.as_str(),
+                        successor.as_str(),
+                        term.to_string(),
+                        now_ms
+                    ],
                 )
                 .map_err(db_err)?;
             repo.conn

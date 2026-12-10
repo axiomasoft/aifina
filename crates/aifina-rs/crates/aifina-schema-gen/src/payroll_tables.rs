@@ -20,6 +20,9 @@ mod attendance;
 #[cfg(test)]
 mod attendance_smoke;
 mod evidence;
+mod occupancy;
+#[cfg(test)]
+mod occupancy_smoke;
 
 /// Returns the HR and payroll tables in FK topological order.
 #[must_use]
@@ -264,6 +267,7 @@ pub fn new_tables() -> Vec<TableSpec> {
         person,
         slot,
         employment,
+        occupancy::table(dir_rls),
         efs1,
         register,
         evidence::delivery_claim(),
@@ -290,6 +294,7 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id, staffing_slot_id) REFERENCES hr_staffing_slot (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT"
         ),
+        "hr_position_occupancy" => occupancy::FOREIGN_KEYS,
         "hr_efs1_outbox" => {
             ",\n    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT"
         }
@@ -344,6 +349,7 @@ pub fn is_payroll_table(name: &str) -> bool {
             | "hr_person"
             | "hr_staffing_slot"
             | "hr_employment"
+            | "hr_position_occupancy"
             | "hr_efs1_outbox"
             | "pay_calc_register"
             | "hr_efs1_delivery_claim"
