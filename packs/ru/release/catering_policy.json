@@ -1,0 +1,20 @@
+{
+  "catering_year": {
+    "2026": {
+      "income_limit_minor": "300000000000",
+      "minimum_share_nano": "700000000",
+      "rounding": "HALF_UP",
+      "restore_vat_on_shortage": "false",
+      "advance_vat_num": "22",
+      "advance_vat_den": "122",
+      "cash": "50.02",
+      "acquiring": "57.03",
+      "postpayment": "62.Р",
+      "ingredients": "10.01",
+      "shortage": "94",
+      "employee_recovery": "73.02",
+      "loss_documented_allowance_num": "1",
+      "loss_documented_allowance_den": "1"
+    }
+  }
+}

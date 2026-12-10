@@ -5394,6 +5394,84 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_checkpoint ON finbridge_acc62_rec
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_acc62_recon_upd BEFORE UPDATE ON finbridge_acc62_recon BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_finbridge_acc62_recon_del BEFORE DELETE ON finbridge_acc62_recon BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: resto_shift_report
+CREATE TABLE IF NOT EXISTS resto_shift_report (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    external_shift_ulid TEXT NOT NULL COLLATE BINARY CHECK (length(external_shift_ulid) BETWEEN 30 AND 31 AND substr(external_shift_ulid,1,4)='ext_'),
+    shift_part_seq INTEGER NOT NULL CHECK (shift_part_seq>=0),
+    source_digest TEXT NOT NULL COLLATE BINARY,
+    kkt_reg_number TEXT NOT NULL COLLATE BINARY,
+    fn_number TEXT NOT NULL COLLATE BINARY,
+    z_report_number INTEGER NOT NULL,
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency)=3),
+    own_minor INTEGER NOT NULL,
+    resale_minor INTEGER NOT NULL,
+    gift_advance_minor INTEGER NOT NULL,
+    own_refund_minor INTEGER NOT NULL,
+    resale_refund_minor INTEGER NOT NULL,
+    cash_minor INTEGER NOT NULL,
+    card_minor INTEGER NOT NULL,
+    sbp_minor INTEGER NOT NULL,
+    offset_1215_minor INTEGER NOT NULL,
+    credit_1216_minor INTEGER NOT NULL,
+    refunds_jcs TEXT NOT NULL CHECK (json_valid(refunds_jcs) = 1),
+    slips_jcs TEXT NOT NULL CHECK (json_valid(slips_jcs) = 1),
+    original_doc_ref TEXT NOT NULL COLLATE BINARY,
+    journal_id TEXT NOT NULL COLLATE BINARY CHECK (length(journal_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id), CHECK (own_minor BETWEEN 0 AND 999999999999999), CHECK (resale_minor BETWEEN 0 AND 999999999999999), CHECK (gift_advance_minor BETWEEN 0 AND 999999999999999), CHECK (own_refund_minor BETWEEN 0 AND 999999999999999), CHECK (resale_refund_minor BETWEEN 0 AND 999999999999999), CHECK (offset_1215_minor BETWEEN 0 AND 999999999999999), CHECK (credit_1216_minor BETWEEN 0 AND 999999999999999), CHECK (cash_minor BETWEEN -999999999999999 AND 999999999999999), CHECK (card_minor BETWEEN -999999999999999 AND 999999999999999), CHECK (sbp_minor BETWEEN -999999999999999 AND 999999999999999), CHECK (substr(id,1,4)='ext_'), CHECK (own_minor+resale_minor+gift_advance_minor-own_refund_minor-resale_refund_minor=cash_minor+card_minor+sbp_minor+offset_1215_minor+credit_1216_minor), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (org_id,journal_id) REFERENCES fin_entry_seal(org_id,entry_id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_resto_shift_part ON resto_shift_report (org_id, external_shift_ulid, shift_part_seq);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_resto_shift_report_upd BEFORE UPDATE ON resto_shift_report BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_resto_shift_report_del BEFORE DELETE ON resto_shift_report BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: resto_kitchen_consumption_doc
+CREATE TABLE IF NOT EXISTS resto_kitchen_consumption_doc (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    event_kind TEXT NOT NULL COLLATE BINARY CHECK (event_kind IN ('resto.kitchen_consumption.v1','resto.inventory_sheet.finalized.v1')),
+    external_doc_ref TEXT NOT NULL COLLATE BINARY,
+    shift_part_id TEXT NOT NULL COLLATE BINARY CHECK (length(shift_part_id) BETWEEN 30 AND 31),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    economic_date TEXT NOT NULL COLLATE BINARY CHECK (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date),
+    original_doc_ref TEXT NOT NULL COLLATE BINARY,
+    source_digest TEXT NOT NULL COLLATE BINARY,
+    lines_jcs TEXT NOT NULL CHECK (json_valid(lines_jcs) = 1),
+    valuation_status TEXT NOT NULL COLLATE BINARY,
+    cost_minor INTEGER,
+    currency TEXT COLLATE BINARY,
+    valuation_ref TEXT COLLATE BINARY,
+    journal_id TEXT COLLATE BINARY CHECK ((journal_id IS NULL OR (length(journal_id) BETWEEN 30 AND 31))),
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id), FOREIGN KEY (org_id,shift_part_id) REFERENCES resto_shift_report(org_id,id), CHECK ((valuation_status='PENDING_VALUATION' AND cost_minor IS NULL AND journal_id IS NULL AND valuation_ref IS NULL) OR (valuation_status='POSTED' AND cost_minor IS NOT NULL AND cost_minor>=0 AND currency IS NOT NULL AND length(currency)=3 AND valuation_ref IS NOT NULL AND journal_id IS NOT NULL)), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (org_id,journal_id) REFERENCES fin_entry_seal(org_id,entry_id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_resto_doc ON resto_kitchen_consumption_doc (org_id, event_kind, external_doc_ref);
+
+-- Table: resto_catering_149_status
+CREATE TABLE IF NOT EXISTS resto_catering_149_status (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    tax_year INTEGER NOT NULL,
+    source_year INTEGER NOT NULL CHECK (source_year=tax_year-1),
+    region TEXT NOT NULL COLLATE BINARY,
+    annual_totals_ref TEXT COLLATE BINARY,
+    filed_rsv_ref TEXT COLLATE BINARY,
+    income_minor INTEGER,
+    own_net_minor INTEGER,
+    rsv_wage_minor INTEGER,
+    base_digest TEXT COLLATE BINARY,
+    region_digest TEXT COLLATE BINARY,
+    decision TEXT NOT NULL COLLATE BINARY CHECK (decision IN ('ELIGIBLE','INELIGIBLE','INDETERMINATE')),
+    valid_through TEXT COLLATE BINARY CHECK ((valid_through IS NULL OR (length(valid_through) = 10 AND date(valid_through, '+0 days') IS valid_through))),
+    forecast_date TEXT COLLATE BINARY CHECK ((forecast_date IS NULL OR (length(forecast_date) = 10 AND date(forecast_date, '+0 days') IS forecast_date))),
+    switch_date TEXT COLLATE BINARY CHECK ((switch_date IS NULL OR (length(switch_date) = 10 AND date(switch_date, '+0 days') IS switch_date))),
+    PRIMARY KEY (org_id, id), CHECK (decision<>'INDETERMINATE' OR (switch_date IS NULL AND forecast_date IS NULL)), CHECK (decision='INDETERMINATE' OR (base_digest IS NOT NULL AND region_digest IS NOT NULL AND income_minor>0 AND income_minor IS NOT NULL AND own_net_minor IS NOT NULL AND rsv_wage_minor IS NOT NULL AND annual_totals_ref IS NOT NULL AND filed_rsv_ref IS NOT NULL)), FOREIGN KEY (org_id) REFERENCES core_organization(id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_resto_catering_year ON resto_catering_149_status (org_id, tax_year);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

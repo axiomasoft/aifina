@@ -247,6 +247,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
+    let mut resto_triggers = String::new();
     let mut attendance_triggers = String::new();
     let mut finbridge_triggers = String::new();
     for spec in baseline_table_specs() {
@@ -287,6 +288,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "seam_attendance_inbox" | "pay_timesheet_t13" | "pay_retro_recalc_queue"
         ) {
             &mut attendance_triggers
+        } else if spec.name.starts_with("resto_") {
+            &mut resto_triggers
         } else {
             &mut full
         };
@@ -329,5 +332,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(out_dir.join("finbridge_cdc.sql"), finbridge_triggers)?;
     fs::write(out_dir.join("sqlite_before_attendance_cdc.sql"), full)?;
     fs::write(out_dir.join("attendance_cdc.sql"), attendance_triggers)?;
+    fs::write(out_dir.join("resto_cdc.sql"), resto_triggers)?;
     Ok(())
 }

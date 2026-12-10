@@ -289,3 +289,5 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 
 - [PASS-2] P9.4a §6.1–6.2. Exercise concurrent revisions, crash rollback, upgrade FKs, and tenant/direction/sensitive access on SQLite3MC and PG19. Cover batch boundaries, temporal aliases and replay sequences against the installed T-13 and retro tables in `aifina-schema-gen/src/payroll_tables/attendance.rs:13`.
 - [PASS-2] P9.4a §6.3. Reconcile all payout windows against the active deadline rule and production calendar, and verify closed-period replacements and ZUP consumption of corrected shifts from `packs/ru/connector/src/payroll_attendance.rs:1`.
+
+- [PASS-2] P9.5a · `aifina-bridges/src/airesto/shift.rs`, `packs/ru/connector/src/airesto/`, `aifina-schema-gen/src/airesto_tables.rs` · Card §6.1–6.4 tracks dual-store restart/concurrent replay, generated fiscal and annual boundary cases, bank settlement vectors, FIFO/AVCO integration and externally signed regional wage and inventory policy.

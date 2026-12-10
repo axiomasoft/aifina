@@ -1,0 +1,107 @@
+{
+  "salesCateringOwnMinor": "100",
+  "salesRetailResaleMinor": "100",
+  "giftAdvancesMinor": "20",
+  "tenders": {
+    "cashMinor": "20",
+    "cardAcquiringMinor": "70",
+    "sbpMinor": "75"
+  },
+  "ffd12Settlements": {
+    "prepaymentOffset1215Minor": "20",
+    "creditTransfer1216Minor": "25"
+  },
+  "refunds": [
+    {
+      "tender": "CARD",
+      "origRrn": "616400112233",
+      "rrnOriginal": "616400112233",
+      "saleKind": "RETAIL_RESALE",
+      "originalReceiptUlid": "ext_00000000000000000000000007",
+      "originalShiftUlid": "ext_00000000000000000000000008",
+      "grossMinor": "10"
+    }
+  ],
+  "slips": [
+    {
+      "kind": "CARD",
+      "terminalId": "T1",
+      "rrn": "RRN1",
+      "grossMinor": "80"
+    },
+    {
+      "kind": "SBP",
+      "qrcId": "QR2",
+      "grossMinor": "75"
+    }
+  ],
+  "schema": "airesto.shift_close.v1",
+  "shiftUlid": "ext_00000000000000000000000001",
+  "kktRegNumber": "001",
+  "fnNumber": "002",
+  "zReportNumber": 42,
+  "economicDate": "2026-07-01",
+  "closedAt": "2026-06-30T21:01:00Z",
+  "currency": "RUB",
+  "receipts": [
+    {
+      "salesCateringOwnMinor": "100",
+      "salesRetailResaleMinor": "0",
+      "giftAdvancesMinor": "20",
+      "tenders": {
+        "cashMinor": "20",
+        "cardAcquiringMinor": "80",
+        "sbpMinor": "0"
+      },
+      "ffd12Settlements": {
+        "prepaymentOffset1215Minor": "20",
+        "creditTransfer1216Minor": "0"
+      },
+      "refunds": [],
+      "slips": [
+        {
+          "kind": "CARD",
+          "terminalId": "T1",
+          "rrn": "RRN1",
+          "grossMinor": "80"
+        }
+      ],
+      "receiptUlid": "ext_00000000000000000000000002",
+      "timestamp": "2026-06-30T20:59:59Z"
+    },
+    {
+      "salesCateringOwnMinor": "0",
+      "salesRetailResaleMinor": "100",
+      "giftAdvancesMinor": "0",
+      "tenders": {
+        "cashMinor": "0",
+        "cardAcquiringMinor": "-10",
+        "sbpMinor": "75"
+      },
+      "ffd12Settlements": {
+        "prepaymentOffset1215Minor": "0",
+        "creditTransfer1216Minor": "25"
+      },
+      "refunds": [
+        {
+          "tender": "CARD",
+          "origRrn": "616400112233",
+          "rrnOriginal": "616400112233",
+          "saleKind": "RETAIL_RESALE",
+          "originalReceiptUlid": "ext_00000000000000000000000007",
+          "originalShiftUlid": "ext_00000000000000000000000008",
+          "grossMinor": "10"
+        }
+      ],
+      "slips": [
+        {
+          "kind": "SBP",
+          "qrcId": "QR2",
+          "grossMinor": "75"
+        }
+      ],
+      "receiptUlid": "ext_00000000000000000000000003",
+      "timestamp": "2026-06-30T21:00:00Z"
+    }
+  ]
+}

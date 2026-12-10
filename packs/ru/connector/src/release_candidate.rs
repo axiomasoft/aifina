@@ -41,20 +41,30 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     let mut manifest: Value = serde_json::from_str(BUNDLED_MANIFEST_JCS).map_err(bad_pack)?;
     let published: Manifest = serde_json::from_slice(&archive.manifest).map_err(bad_pack)?;
     let rules = classified_rules()?;
-    let inventory = manifest["files"]
+    const ATTRS: &str = "catalogs/catalog_attributes.json";
+    let mut attrs: Value =
+        serde_json::from_slice(archive.files.get(ATTRS).ok_or_else(|| bad_pack(ATTRS))?)
+            .map_err(bad_pack)?;
+    let policy: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../release/catering_policy.json"))
+            .map_err(bad_pack)?;
+    for (name, value) in policy {
+        attrs[name] = value;
+    }
+    archive.files.insert(
+        ATTRS.into(),
+        canonicalize_jcs_bytes(&attrs).map_err(bad_pack)?,
+    );
+    manifest["extensionSlots"]
         .as_array_mut()
-        .ok_or_else(|| bad_pack("missing file inventory"))?;
-    let entry = inventory
-        .iter_mut()
-        .find(|f| f["path"] == RULES_PATH)
-        .ok_or_else(|| bad_pack("rules absent from release inventory"))?;
-    entry["sha256"] = json!(hex::encode(Sha256::digest(&rules)));
-    entry["size_bytes"] = json!(rules.len());
-    archive.files.insert(RULES_PATH.to_owned(), rules);
-    let path = "rules/month_close_mc16_mc26_cel.json";
-    let controls = include_bytes!("../../atcp/rules/month_close_mc16_mc26_cel.json");
-    inventory.push(json!({"path":path,"size_bytes":controls.len(),"sha256":hex::encode(Sha256::digest(controls))}));
-    archive.files.insert(path.into(), controls.to_vec());
+        .ok_or_else(|| bad_pack("missing extension slots"))?
+        .push(json!(WAGE_SLOT));
+    archive.files.insert(RULES_PATH.into(), rules);
+    archive.files.insert(
+        "rules/month_close_mc16_mc26_cel.json".into(),
+        include_bytes!("../../atcp/rules/month_close_mc16_mc26_cel.json").to_vec(),
+    );
+    manifest["files"] = inventory(&archive);
     manifest["version"] = json!(version);
     manifest["wasm_module_sha256"] = json!(hex::encode(Sha256::digest(&component)));
     archive.manifest = canonicalize_jcs_bytes(&manifest).map_err(bad_pack)?;
@@ -66,5 +76,63 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
             "a candidate must be newer than the signed release",
         ));
     }
+    Ok(archive)
+}
+
+pub(crate) const WAGE_SLOT: &str = "RU_CATERING_OKVED_56_WAGE";
+fn inventory(archive: &Archive) -> Value {
+    Value::Array(archive.files.iter().map(|(path,data)|json!({"path":path,"size_bytes":data.len(),"sha256":hex::encode(Sha256::digest(data))})).collect())
+}
+/// Assemble an unsigned regional candidate from the publisher's documented wage benchmark.
+pub fn prepare_catering_region(
+    base: &Manifest,
+    region: &str,
+    year: i16,
+    benchmark: aifina_core::Money,
+    source: &str,
+) -> Result<Archive, ProblemDetails> {
+    use aifina_core::{BusinessDate, CurrencyCode};
+    if !base.extension_slots.contains(WAGE_SLOT)
+        || base.jurisdiction != "RU"
+        || benchmark.currency != CurrencyCode::RUB
+        || benchmark.minor <= 0
+        || region.trim().is_empty()
+        || source.trim().is_empty()
+    {
+        return Err(bad_pack("invalid regional wage evidence"));
+    }
+    let start = BusinessDate::new(year, 1, 1).map_err(bad_pack)?;
+    let end = BusinessDate::new(
+        year.checked_add(1)
+            .ok_or_else(|| bad_pack("invalid wage year"))?,
+        1,
+        1,
+    )
+    .map_err(bad_pack)?;
+    let rules = json!([{"rule_code":WAGE_SLOT,"valid_from":start,"valid_to":end,"rate_num":0,"rate_den":1,"minimum":benchmark,
+        "rounding_mode":"HALF_UP","condition_cel":"false","repartition":{"benchmark":1},"entry_kind":"TAX_OUTPUT","gl_role":"main_production","legal_source_ref":source}]);
+    let files = BTreeMap::from([
+        (
+            "golden_tests/vat_2026.json".into(),
+            include_bytes!("../../atcp/golden_tests/vat_2026.json").to_vec(),
+        ),
+        (
+            RULES_PATH.into(),
+            canonicalize_jcs_bytes(&rules).map_err(bad_pack)?,
+        ),
+        (
+            "catalogs/coverage_registry.json".into(),
+            canonicalize_jcs_bytes(&json!({region:"VerifiedRateActive"})).map_err(bad_pack)?,
+        ),
+    ]);
+    let mut archive = Archive {
+        bytes: vec![],
+        manifest: vec![],
+        signature: vec![],
+        files,
+        module: None,
+    };
+    let manifest = json!({"packId":format!("{}.{}",base.pack_id,region),"contentPackVersion":2,"version":base.version,"minSdkVersion":base.min_sdk_version,"jurisdiction":"RU","channel":base.channel,"packKind":"regional_overlay","parentBasePackId":base.pack_id,"parentBaseVersionRange":format!("={}",base.version),"populatedSlots":[WAGE_SLOT],"targetRegionCode":region,"files":inventory(&archive)});
+    archive.manifest = canonicalize_jcs_bytes(&manifest).map_err(bad_pack)?;
     Ok(archive)
 }

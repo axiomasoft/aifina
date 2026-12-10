@@ -93,6 +93,7 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::agent_tables::tables())
         .chain(aifina_schema_gen::legal_tables::tables())
+        .chain(aifina_schema_gen::airesto_tables::tables())
     {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)
             .map_err(|e| backend(e.to_string()))?;
@@ -103,6 +104,11 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch(&ddl)
             .map_err(|e| backend(e.to_string()))?;
     }
+    install_cdc_if_enabled(
+        conn,
+        include_str!(concat!(env!("OUT_DIR"), "/resto_cdc.sql")),
+    )
+    .map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)
         .map_err(|e| backend(e.to_string()))
 }

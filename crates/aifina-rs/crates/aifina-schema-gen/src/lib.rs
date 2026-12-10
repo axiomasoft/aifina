@@ -27,6 +27,7 @@ pub use rls_manifest::{
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
 pub mod agent_tables;
+pub mod airesto_tables;
 pub mod analytics_tables;
 pub mod archive_tables;
 pub mod asset_tables;

@@ -1,0 +1,22 @@
+//! Host-independent restaurant shift and stock evidence.
+pub mod kitchen;
+pub mod shift;
+#[cfg(test)]
+mod smoke;
+
+use crate::flexcrm::deal::invalid;
+use aifina_core::{ProblemDetails, scan_json_strict};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+fn decode<T: DeserializeOwned>(v: &Value) -> Result<T, ProblemDetails> {
+    T::deserialize(v).map_err(invalid)
+}
+fn envelope(raw: &[u8], schema: &str) -> Result<Value, ProblemDetails> {
+    scan_json_strict(raw).map_err(invalid)?;
+    let v: Value = serde_json::from_slice(raw).map_err(invalid)?;
+    if v["schema"] != schema {
+        return Err(invalid("unexpected restaurant event schema"));
+    }
+    Ok(v)
+}
