@@ -30,6 +30,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         SUBMIT => Some(approval::ABILITY),
         PACKAGE | super::operator::ION => Some("tax.calculation.run"),
+        crate::payroll_statutory::COMPILE => Some(crate::payroll_statutory::ABILITY),
         _ => usn::command_ability(key),
     }
 }
@@ -148,6 +149,9 @@ pub async fn command(
     now: i64,
     xml_hex: &str,
 ) -> Result<String, ProblemDetails> {
+    if key == crate::payroll_statutory::COMPILE {
+        return crate::payroll_statutory::compile(db, host, ctx, raw, now).await;
+    }
     if key != SUBMIT && key != PACKAGE && key != super::operator::ION {
         return usn::command(db, host, ctx, key, raw, idem, now).await;
     }
