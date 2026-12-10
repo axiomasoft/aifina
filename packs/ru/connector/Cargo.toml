@@ -25,6 +25,7 @@ base64.workspace = true
 cel.workspace = true
 aifina-bridges.workspace = true
 aifina-core.workspace = true
+aifina-config-construction.workspace = true
 aifina-config-payroll.workspace = true
 aifina-config-marketplaces.workspace = true
 blake3.workspace = true

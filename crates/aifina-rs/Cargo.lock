@@ -298,6 +298,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-config-construction"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-stock",
+ "serde",
+]
+
+[[package]]
 name = "aifina-config-marketplaces"
 version = "0.1.0"
 dependencies = [
@@ -609,6 +619,7 @@ dependencies = [
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
+ "aifina-config-construction",
  "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",

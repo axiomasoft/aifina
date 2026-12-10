@@ -29,6 +29,8 @@ pub mod universal_messages_us;
 pub mod upd_503_ukd_502;
 
 pub mod catering;
+/// RU construction PBU 2/2008, KS-2/KS-3, retainage, and M-15 tolling orchestration.
+pub mod construction;
 pub mod earnings;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
