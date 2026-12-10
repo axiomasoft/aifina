@@ -21,26 +21,39 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
         json_object(?2,(SELECT id FROM fin_account WHERE org_id=?1 AND code=?3 AND book_scope IN ('RSBU','SHARED')))) WHERE id=?1";
     let org = s.ctx.org_id.as_str();
     let mut previous_closing = None;
-    for (day, aggregate, bank, posted, variance) in [
+    let other_direction = PrefixedUlid::generate("dir")?;
+    s.owner(
+        "org.direction.create",
+        json!({"id":other_direction,"name":"Other cash receipts"}),
+    )
+    .await?;
+    for (day, aggregate, bank, cash_lines, variance) in [
         (
             "2026-04-12",
             "exp_01JEF966K6L7M8N9P0Q1R2S3TB",
             300_i64,
-            400_i64,
+            &[400_i64][..],
             -100_i64,
         ),
         (
             "2026-04-13",
             "exp_01JEF966K6L7M8N9P0Q1R2S3TC",
             -350,
-            -450,
+            &[-450],
             100,
         ),
         (
             "2026-04-14",
             "exp_01JEF966K6L7M8N9P0Q1R2S3TD",
             100,
+            &[100],
             100,
+        ),
+        (
+            "2026-04-15",
+            "exp_01JEF966K6L7M8N9P0Q1R2S3TE",
+            300,
+            &[200, 100],
             100,
         ),
     ] {
@@ -56,22 +69,38 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
         refused(s, payload.clone(), "independent bank discrepancy").await?;
         if bank < 0 {
             // Correct yesterday's overposted receipt. Today's outgoing line has a separate excess.
-            memo(s, &payment, day, 100, outgoing, None).await?;
+            memo(s, &payment, day, 100, outgoing, |_| {}).await?;
         }
+        let posted: i64 = cash_lines.iter().sum();
         let entry = memo(
             s,
             &payment,
             day,
             posted.abs(),
             if posted > 0 { incoming } else { outgoing },
-            None,
+            |entry| {
+                if let &[first, second] = cash_lines {
+                    let mut extra = entry["lines"][0].clone();
+                    for field in ["amount", "baseAmount"] {
+                        entry["lines"][0]["leg"][field]["minor"] = json!(first.to_string());
+                        extra["leg"][field]["minor"] = json!(second.to_string());
+                    }
+                    extra["leg"]["hotSlots"]["directionId"] = json!(other_direction);
+                    entry["lines"].as_array_mut().unwrap().push(extra);
+                    let mut pair = entry["pairs"][0].clone();
+                    entry["pairs"][0]["baseAmount"]["minor"] = json!(first.to_string());
+                    pair["debitLineNo"] = json!(3);
+                    pair["baseAmount"]["minor"] = json!(second.to_string());
+                    entry["pairs"].as_array_mut().unwrap().push(pair);
+                }
+            },
         )
         .await?;
         let tx = s.engine.host.begin_immediate_write().await?;
         let id = PrefixedUlid::generate("bnk")?;
         let balance = PrefixedUlid::generate("bnk")?;
         let db = tx.conn()?;
-        db.execute(
+        let matched_entries = db.execute(
             include_str!("finbridge_discrepancy_fixture.sql"),
             (
                 id.as_str(),
@@ -83,6 +112,7 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
                 bank.abs(),
             ),
         )?;
+        assert_eq!(matched_entries, 1);
         let gl: i64 = db.query_row(
             include_str!("../../../aifina-store-sqlite/sql/fx_revaluation/spot_balance.sql"),
             (org, "RSBU", "51", "RUB", day),
@@ -102,7 +132,35 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
         refused(s, payload.clone(), "independent bank discrepancy").await?;
         let tx = s.engine.host.begin_immediate_write().await?;
         tx.conn()?.execute(mapping, (org, ACCOUNT, "51"))?;
+        if cash_lines.len() == 2 {
+            let mut query = tx.conn()?.prepare(
+                "SELECT l.amount_minor,l.direction_id FROM fin_journal_line l
+                JOIN fin_account_version a ON a.id=l.account_version_id AND a.org_id=l.org_id
+                WHERE l.entry_id=?1 AND l.side='debit' AND a.code='51' ORDER BY l.line_no",
+            )?;
+            let lines = query
+                .query_map([&entry], |r| r.try_into())?
+                .collect::<std::result::Result<Vec<(i64, String)>, _>>()?;
+            assert_eq!(
+                lines,
+                [
+                    (200, "dir_01J00000000000000000000002".into()),
+                    (100, other_direction.to_string())
+                ]
+            );
+        }
         tx.commit()?;
+        if cash_lines.len() == 2 {
+            s.denied_incomplete_visibility(INGEST, || payload.clone(), "complete journal entry")
+                .await?;
+            refused(
+                s,
+                payload,
+                "missing or ambiguous independent bank discrepancy",
+            )
+            .await?;
+            continue;
+        }
         if bank == posted {
             // Yesterday's +100 gap survives a correctly posted +100 receipt.
             refused(s, payload, "unsubstantiated bank discrepancy").await?;

@@ -17,16 +17,22 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
         let authorize =
             |ability| aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false);
         authorize("ledger.entry.post")?;
-        // RLS can hide entire reserve postings on an otherwise visible invoice.
-        if kind == WriteOffRecorded && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive) {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.access_denied",
-                "write-off requires visibility of the complete invoice reserve history",
-            )
-            .with_status(403));
-        }
         if kind == ExposureDiscrepancy {
             authorize("bank.statement.read")?;
+        }
+        // RLS can hide reserve postings or another cash line in a visible sealed entry.
+        if matches!(kind, WriteOffRecorded | ExposureDiscrepancy)
+            && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                if kind == WriteOffRecorded {
+                    "write-off requires visibility of the complete invoice reserve history"
+                } else {
+                    "bank discrepancy requires visibility of the complete journal entry"
+                },
+            )
+            .with_status(403));
         }
         if kind == ExposureOverCapture {
             authorize("ledger.entry.reverse")?;

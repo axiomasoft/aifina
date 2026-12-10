@@ -99,6 +99,31 @@ impl Scenario<'_> {
         assert_eq!(err.status, 403, "{err:?}");
         Ok(())
     }
+    async fn denied_incomplete_visibility(
+        &self,
+        command: &str,
+        payload: impl Fn() -> Value,
+        detail: &str,
+    ) -> Result {
+        let before = state(&self.engine.host.begin_immediate_write().await?)?;
+        for (directions, sensitive) in [("*", false), ("dir_01J00000000000000000000002", true)] {
+            let mut ctx = self.ctx.clone();
+            ctx.visible_direction_ids = directions.into();
+            ctx.read_sensitive = sensitive;
+            let error = self
+                .service
+                .dispatch(self.engine.command_bus.as_ref(), &ctx, command, payload())
+                .await
+                .unwrap_err();
+            assert_eq!(error.status, 403, "{error:?}");
+            assert!(error.detail.contains(detail), "{error:?}");
+            assert_eq!(
+                state(&self.engine.host.begin_immediate_write().await?)?,
+                before
+            );
+        }
+        Ok(())
+    }
     async fn rollback(&self, fact: Value) -> Result {
         for point in [
             "INSERT ON finbridge_inbox_fact",
@@ -253,7 +278,7 @@ async fn memo(
     day: &str,
     amount: i64,
     books: [[&str; 2]; 2],
-    article: Option<&str>,
+    edit_entry: impl Fn(&mut Value),
 ) -> Result<String> {
     let tx = s.engine.host.begin_immediate_write().await?;
     let mut posting:Value=serde_json::from_str(&tx.conn()?.query_row("SELECT g.payload FROM fin_posting_group g JOIN finbridge_inbox_fact f ON f.posting_group_id=g.id WHERE f.source_fact_ref=?1",[reference],|r|r.get::<_,String>(0))?)?;
@@ -272,13 +297,11 @@ async fn memo(
                 |r| r.get(0),
             )?;
             let leg = &mut entry["lines"][i]["leg"];
-            if let Some(article) = article {
-                leg["hotSlots"]["articleId"] = json!(article);
-            }
             leg["accountVersionId"] = json!(id);
             leg["amount"]["minor"] = json!(amount.to_string());
             leg["baseAmount"]["minor"] = json!(amount.to_string());
         }
+        edit_entry(entry);
     }
     tx.commit()?;
     let receipt = s.owner("ledger.post_manual_memo", posting.clone()).await?;
@@ -336,7 +359,13 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
             "2026-04-05",
             amount,
             [["91.02", "63.01"], ["M.OPEX", "M.AR"]],
-            article,
+            |entry| {
+                if let Some(article) = article {
+                    for line in entry["lines"].as_array_mut().unwrap() {
+                        line["leg"]["hotSlots"]["articleId"] = json!(article);
+                    }
+                }
+            },
         )
         .await?;
     }
@@ -377,28 +406,12 @@ async fn write_off(s: &mut Scenario<'_>) -> Result {
         json!({"profileJcs":profile,"effectiveOn":"2026-01-01","currency":"RUB"}),
     )
     .await?;
-    let before = state(&s.engine.host.begin_immediate_write().await?)?;
-    for (directions, sensitive) in [("*", false), ("dir_01J00000000000000000000002", true)] {
-        let mut restricted = s.ctx.clone();
-        restricted.visible_direction_ids = directions.into();
-        restricted.read_sensitive = sensitive;
-        let replay =
-            json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]});
-        let err = s
-            .service
-            .dispatch(s.engine.command_bus.as_ref(), &restricted, REPLAY, replay)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status, 403);
-        assert!(
-            err.detail.contains("complete invoice reserve history"),
-            "{err:?}"
-        );
-        assert_eq!(
-            state(&s.engine.host.begin_immediate_write().await?)?,
-            before
-        );
-    }
+    s.denied_incomplete_visibility(
+        REPLAY,
+        || json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]}),
+        "complete invoice reserve history",
+    )
+    .await?;
     for expected in ["POSTED", "ALREADY_RESOLVED"] {
         let replay =
             json!({"attempt":CommandReceiptId::generate(),"opening":opening["aggregateId"]});
