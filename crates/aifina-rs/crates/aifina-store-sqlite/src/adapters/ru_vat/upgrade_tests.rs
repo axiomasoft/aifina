@@ -67,7 +67,7 @@ fn evidence(db: &Connection) -> TestResult<Vec<Vec<Vec<Value>>>> {
     Ok(result)
 }
 
-fn populated(baseline: &str, old_snapshot: bool) -> TestResult<Connection> {
+fn populated(baseline: &str, cdc: &str, old_snapshot: bool) -> TestResult<Connection> {
     let mut db = Connection::open_in_memory()?;
     if old_snapshot {
         // A store can need both independent rebuilds during the same startup.
@@ -95,7 +95,7 @@ fn populated(baseline: &str, old_snapshot: bool) -> TestResult<Connection> {
     ))?;
     tx.commit()?;
     db.execute_batch(&baseline[guards_at..])?;
-    db.execute_batch(crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
+    db.execute_batch(cdc)?;
     seed_sqlite_org_authority_and_epoch(&db, fixtures::P41_ORG_ID, 1, "local", "local", 1, 1000)?;
     db.execute("UPDATE sys_org_local_epoch SET cdc_capture_on=1", [])?;
     db.execute(
@@ -168,11 +168,15 @@ fn values(db: &Connection, old: bool) -> TestResult {
 #[test]
 fn populated_advance_survives_atomic_upgrade_and_encrypted_reopen() -> TestResult {
     let baseline = deployed("sqlite")?;
-    let fresh = populated(FRESH, false)?;
+    let fresh = populated(
+        FRESH,
+        crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
+        false,
+    )?;
     values(&fresh, false)?;
     let fresh_catalog = catalog(&fresh)?;
     for old_snapshot in [false, true] {
-        let deployed = populated(&baseline, old_snapshot)?;
+        let deployed = populated(&baseline, crate::PRE_ATTENDANCE_CDC_SQL, old_snapshot)?;
         values(&deployed, true)?;
         let original = evidence(&deployed)?;
         let old_catalog = catalog(&deployed)?;

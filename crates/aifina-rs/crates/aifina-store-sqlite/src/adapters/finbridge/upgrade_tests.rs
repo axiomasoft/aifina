@@ -24,7 +24,7 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
         let old = old.transaction()?;
         old.execute_batch(&previous)?;
         // This deployment had admission and CDC enabled on the predecessor tables.
-        let previous_cdc = crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL.replace(
+        let previous_cdc = crate::PRE_ATTENDANCE_CDC_SQL.replace(
             include_str!(concat!(env!("OUT_DIR"), "/finbridge_cdc.sql")),
             "",
         );
@@ -48,6 +48,28 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
         let tx = reopened.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         crate::adapters::apply_data_plane_migrations(&tx)?;
         assert_eq!(objects(&tx)?, expected);
+        for table in [
+            "seam_attendance_inbox",
+            "pay_timesheet_t13",
+            "pay_retro_recalc_queue",
+        ] {
+            let triggers = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+                db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1 ORDER BY name")?
+                    .query_map([table], |row| row.get(0))?.collect()
+            };
+            let expected = triggers(&fresh)?;
+            assert!(
+                expected.iter().any(|sql| sql.contains("_cdc_ins")),
+                "{table}"
+            );
+            assert!(
+                expected
+                    .iter()
+                    .any(|sql| sql.contains("_write_admission_ins")),
+                "{table}"
+            );
+            assert_eq!(triggers(&tx)?, expected, "{table}");
+        }
         for spec in aifina_schema_gen::finbridge_tables::tables() {
             let (strict,refs):(bool,i64)=tx.query_row("SELECT strict,(SELECT count(*) FROM pragma_foreign_key_list($1)) FROM pragma_table_list WHERE name=$1",[spec.name],|r|Ok((r.get(0)?,r.get(1)?)))?;
             assert!(strict && refs > 0);

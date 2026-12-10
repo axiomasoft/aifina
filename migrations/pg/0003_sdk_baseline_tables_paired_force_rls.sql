@@ -3294,6 +3294,85 @@ CALL axioma.install_paired_force_rls('public', 'pay_npd_receipt', 'org_id', NULL
 DROP TRIGGER IF EXISTS trg_worm_pay_npd_receipt_trunc ON public.pay_npd_receipt;
 CREATE TRIGGER trg_worm_pay_npd_receipt_trunc BEFORE TRUNCATE ON public.pay_npd_receipt FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.seam_attendance_inbox
+CREATE TABLE IF NOT EXISTS public.seam_attendance_inbox (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    external_batch_uuid TEXT COLLATE "C" NOT NULL,
+    period_month TEXT COLLATE "C" NOT NULL CHECK (length(period_month) = 7),
+    half_month_scope TEXT COLLATE "C" NOT NULL CHECK (half_month_scope IN ('FIRST_HALF_1_15','FULL_MONTH')),
+    revision_no BIGINT NOT NULL CHECK (revision_no >= 1),
+    mode TEXT COLLATE "C" NOT NULL CHECK (mode IN ('RAW_TIMESHEET_T13','SUMMARY_GL_POSTINGS')),
+    digest_sha256_hex TEXT COLLATE "C" NOT NULL CHECK (length(digest_sha256_hex) = 64),
+    outcome TEXT COLLATE "C" NOT NULL CHECK (outcome IN ('APPLIED','QUEUED_RETRO')),
+    posting_entry_id TEXT COLLATE "C" CHECK ((posting_entry_id IS NULL OR (posting_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    obligation_id TEXT COLLATE "C" CHECK ((obligation_id IS NULL OR (obligation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    received_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, posting_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, obligation_id) REFERENCES tax_obligation (org_id, id) ON DELETE RESTRICT,
+    CHECK (substr(id, 1, 4) = 'ext_')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS seam_attendance_uuid_uq ON public.seam_attendance_inbox (org_id, external_batch_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS seam_attendance_revision_uq ON public.seam_attendance_inbox (org_id, period_month, half_month_scope, revision_no);
+CALL axioma.install_paired_force_rls('public', 'seam_attendance_inbox', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_seam_attendance_inbox ON public.seam_attendance_inbox;
+CREATE TRIGGER trg_worm_seam_attendance_inbox BEFORE UPDATE OR DELETE ON public.seam_attendance_inbox FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_seam_attendance_inbox_stmt ON public.seam_attendance_inbox;
+CREATE TRIGGER trg_worm_seam_attendance_inbox_stmt BEFORE UPDATE OR DELETE ON public.seam_attendance_inbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_seam_attendance_inbox_trunc ON public.seam_attendance_inbox;
+CREATE TRIGGER trg_worm_seam_attendance_inbox_trunc BEFORE TRUNCATE ON public.seam_attendance_inbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_timesheet_t13
+CREATE TABLE IF NOT EXISTS public.pay_timesheet_t13 (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    inbox_id TEXT COLLATE "C" NOT NULL CHECK (inbox_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL,
+    work_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(work_date)),
+    revision_no BIGINT NOT NULL CHECK (revision_no >= 1),
+    code TEXT COLLATE "C" NOT NULL CHECK (code IN ('Я','Н','РВ','С','ОТ','Б','К','ДО','В')),
+    hours_scaled_2 BIGINT NOT NULL CHECK (hours_scaled_2 >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, inbox_id) REFERENCES seam_attendance_inbox (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_timesheet_shift_uq ON public.pay_timesheet_t13 (org_id, employment_id, work_date, revision_no);
+CALL axioma.install_paired_force_rls('public', 'pay_timesheet_t13', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_timesheet_t13 ON public.pay_timesheet_t13;
+CREATE TRIGGER trg_worm_pay_timesheet_t13 BEFORE UPDATE OR DELETE ON public.pay_timesheet_t13 FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_timesheet_t13_stmt ON public.pay_timesheet_t13;
+CREATE TRIGGER trg_worm_pay_timesheet_t13_stmt BEFORE UPDATE OR DELETE ON public.pay_timesheet_t13 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_timesheet_t13_trunc ON public.pay_timesheet_t13;
+CREATE TRIGGER trg_worm_pay_timesheet_t13_trunc BEFORE TRUNCATE ON public.pay_timesheet_t13 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_retro_recalc_queue
+CREATE TABLE IF NOT EXISTS public.pay_retro_recalc_queue (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    inbox_id TEXT COLLATE "C" NOT NULL CHECK (inbox_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    employment_id TEXT COLLATE "C" NOT NULL CHECK (employment_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL,
+    affected_period_month TEXT COLLATE "C" NOT NULL CHECK (length(affected_period_month) = 7),
+    trigger_revision_no BIGINT NOT NULL CHECK (trigger_revision_no >= 1),
+    corrected_shifts_jcs TEXT COLLATE "C" NOT NULL CHECK ((corrected_shifts_jcs::jsonb IS NOT NULL)),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'PENDING_ZUP_RETRO' CHECK (status IN ('PENDING_ZUP_RETRO','PROCESSED_IN_OPEN_PERIOD')),
+    created_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, inbox_id) REFERENCES seam_attendance_inbox (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    CHECK (substr(id, 1, 4) = 'ext_')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_retro_employee_uq ON public.pay_retro_recalc_queue (org_id, inbox_id, employment_id);
+CALL axioma.install_paired_force_rls('public', 'pay_retro_recalc_queue', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_retro_recalc_queue_trunc ON public.pay_retro_recalc_queue;
+CREATE TRIGGER trg_worm_pay_retro_recalc_queue_trunc BEFORE TRUNCATE ON public.pay_retro_recalc_queue FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

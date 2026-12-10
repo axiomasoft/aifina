@@ -38,14 +38,11 @@ pub(crate) fn install(conn: &Connection) -> Result<(), SqliteOpenError> {
     if incomplete {
         return Err(backend("incomplete FinBridge primary group backfill"));
     }
-    let fenced = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
-        [], |row| row.get::<_, bool>(0),
-    ).map_err(backend)?;
-    if fenced {
-        conn.execute_batch(include_str!(concat!(env!("OUT_DIR"), "/finbridge_cdc.sql")))
-            .map_err(backend)?;
-    }
+    super::super::schema_upgrade::install_cdc_if_enabled(
+        conn,
+        include_str!(concat!(env!("OUT_DIR"), "/finbridge_cdc.sql")),
+    )
+    .map_err(backend)?;
     Ok(())
 }
 

@@ -1,6 +1,18 @@
 use crate::standalone_db_opener::SqliteOpenError;
 use rusqlite::Connection;
 
+pub(super) fn install_cdc_if_enabled(conn: &Connection, triggers: &str) -> rusqlite::Result<()> {
+    let enabled: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
+        [],
+        |row| row.get(0),
+    )?;
+    if enabled {
+        conn.execute_batch(triggers)?;
+    }
+    Ok(())
+}
+
 /// Read application and extension objects before rebuilding their table in the writer transaction.
 pub(super) fn table_indexes_and_triggers(
     conn: &Connection,

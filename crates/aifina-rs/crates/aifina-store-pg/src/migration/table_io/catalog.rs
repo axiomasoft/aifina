@@ -245,6 +245,10 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "ru_ausn_monthly_settlement",
     "ru_patent_registry",
     "tax_obligation",
+    // The attendance inbox references the obligation and is the parent of both detail tables.
+    "seam_attendance_inbox",
+    "pay_timesheet_t13",
+    "pay_retro_recalc_queue",
     "tax_payer_state",
     "tax_calculation",
     "tax_calc_step",

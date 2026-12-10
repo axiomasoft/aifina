@@ -100,7 +100,7 @@ async fn exercise(upgrade: bool) -> TestResult {
     let installed = if upgrade {
         let db = Connection::open_in_memory()?;
         db.execute_batch(&installed::deployed_ddl()?)?;
-        let cdc = installed::predecessor_cdc(cdc);
+        let cdc = installed::predecessor_cdc();
         // c1 had the same fenced columns on every existing table.
         let start = cdc
             .find(

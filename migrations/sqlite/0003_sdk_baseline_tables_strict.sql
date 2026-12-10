@@ -2605,6 +2605,72 @@ CREATE TABLE IF NOT EXISTS pay_npd_receipt (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS pay_npd_receipt_uuid_uq ON pay_npd_receipt (org_id, fns_receipt_uuid);
 
+-- Table: seam_attendance_inbox
+CREATE TABLE IF NOT EXISTS seam_attendance_inbox (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    external_batch_uuid TEXT NOT NULL COLLATE BINARY,
+    period_month TEXT NOT NULL COLLATE BINARY CHECK (length(period_month) = 7),
+    half_month_scope TEXT NOT NULL COLLATE BINARY CHECK (half_month_scope IN ('FIRST_HALF_1_15','FULL_MONTH')),
+    revision_no INTEGER NOT NULL CHECK (revision_no >= 1),
+    mode TEXT NOT NULL COLLATE BINARY CHECK (mode IN ('RAW_TIMESHEET_T13','SUMMARY_GL_POSTINGS')),
+    digest_sha256_hex TEXT NOT NULL COLLATE BINARY CHECK (length(digest_sha256_hex) = 64),
+    outcome TEXT NOT NULL COLLATE BINARY CHECK (outcome IN ('APPLIED','QUEUED_RETRO')),
+    posting_entry_id TEXT COLLATE BINARY CHECK ((posting_entry_id IS NULL OR (length(posting_entry_id) BETWEEN 30 AND 31))),
+    obligation_id TEXT COLLATE BINARY CHECK ((obligation_id IS NULL OR (length(obligation_id) BETWEEN 30 AND 31))),
+    received_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, posting_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, obligation_id) REFERENCES tax_obligation (org_id, id) ON DELETE RESTRICT,
+    CHECK (substr(id, 1, 4) = 'ext_')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS seam_attendance_uuid_uq ON seam_attendance_inbox (org_id, external_batch_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS seam_attendance_revision_uq ON seam_attendance_inbox (org_id, period_month, half_month_scope, revision_no);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_seam_attendance_inbox_upd BEFORE UPDATE ON seam_attendance_inbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_seam_attendance_inbox_del BEFORE DELETE ON seam_attendance_inbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_timesheet_t13
+CREATE TABLE IF NOT EXISTS pay_timesheet_t13 (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    inbox_id TEXT NOT NULL COLLATE BINARY CHECK (length(inbox_id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL CHECK (is_sensitive IN (0, 1)),
+    work_date TEXT NOT NULL COLLATE BINARY CHECK (length(work_date) = 10 AND date(work_date, '+0 days') IS work_date),
+    revision_no INTEGER NOT NULL CHECK (revision_no >= 1),
+    code TEXT NOT NULL COLLATE BINARY CHECK (code IN ('Я','Н','РВ','С','ОТ','Б','К','ДО','В')),
+    hours_scaled_2 INTEGER NOT NULL CHECK (hours_scaled_2 >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, inbox_id) REFERENCES seam_attendance_inbox (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_timesheet_shift_uq ON pay_timesheet_t13 (org_id, employment_id, work_date, revision_no);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_timesheet_t13_upd BEFORE UPDATE ON pay_timesheet_t13 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_timesheet_t13_del BEFORE DELETE ON pay_timesheet_t13 BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_retro_recalc_queue
+CREATE TABLE IF NOT EXISTS pay_retro_recalc_queue (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    inbox_id TEXT NOT NULL COLLATE BINARY CHECK (length(inbox_id) BETWEEN 30 AND 31),
+    employment_id TEXT NOT NULL COLLATE BINARY CHECK (length(employment_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL CHECK (is_sensitive IN (0, 1)),
+    affected_period_month TEXT NOT NULL COLLATE BINARY CHECK (length(affected_period_month) = 7),
+    trigger_revision_no INTEGER NOT NULL CHECK (trigger_revision_no >= 1),
+    corrected_shifts_jcs TEXT NOT NULL CHECK (json_valid(corrected_shifts_jcs) = 1),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'PENDING_ZUP_RETRO' CHECK (status IN ('PENDING_ZUP_RETRO','PROCESSED_IN_OPEN_PERIOD')),
+    created_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, inbox_id) REFERENCES seam_attendance_inbox (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    CHECK (substr(id, 1, 4) = 'ext_')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_retro_employee_uq ON pay_retro_recalc_queue (org_id, inbox_id, employment_id);
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

@@ -186,7 +186,8 @@ pub(super) async fn seed_receipt(
 }
 
 // Admission and CDC triggers are emitted in table order by the production build.
-pub(super) fn predecessor_cdc(cdc: &str) -> String {
+pub(super) fn predecessor_cdc() -> String {
+    let cdc = crate::PRE_ATTENDANCE_CDC_SQL;
     let start = cdc
         .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_fact_posting_group_write_admission_ins")
         .unwrap();

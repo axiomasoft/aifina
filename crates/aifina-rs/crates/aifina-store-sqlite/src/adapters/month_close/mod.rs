@@ -144,6 +144,11 @@ pub fn apply_month_close_migration(conn: &Connection) -> Result<(), SqliteOpenEr
             DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(|e| err(e.to_string()))?;
         conn.execute_batch(&sql).map_err(|e| err(e.to_string()))?;
     }
+    super::schema_upgrade::install_cdc_if_enabled(
+        conn,
+        include_str!(concat!(env!("OUT_DIR"), "/attendance_cdc.sql")),
+    )
+    .map_err(|e| err(e.to_string()))?;
     super::lease::migrate(conn)?;
     let missing:bool = conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('fa_depreciation_entry') WHERE name='recorded_at')",[],|row|row.get(0)).map_err(|e|err(e.to_string()))?;
     if missing {
