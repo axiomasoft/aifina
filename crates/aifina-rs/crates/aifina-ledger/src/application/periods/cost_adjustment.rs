@@ -1,4 +1,5 @@
 //! Persisted stock lot lineage read and late cost-adjustment (`cost_adjustment`) posting.
+mod signed;
 use super::helpers::{LineSpec, PriorYearNuInput, build_line, evaluate_prior_year_nu, month_key};
 use crate::{
     application::posting_pipeline::PostingPipeline,
@@ -10,7 +11,9 @@ use crate::{
             delta_costing_allocator::{DeltaCostingAllocator, LotTransfer},
             five_date_vector::quarter,
             late_document_router::{CorrectionOrigin, LateDocumentRouter},
-            vat_lineage_types::{LotLineageRecord, LotRetainedSink, OwnedLotTransfer},
+            vat_lineage_types::{
+                LotLineageGraph, LotLineageRecord, LotRetainedSink, OwnedLotTransfer,
+            },
         },
         settlement::PeriodLockState,
     },
@@ -21,6 +24,7 @@ use aifina_core::{
     QtyMicro,
 };
 use serde::{Deserialize, Serialize};
+pub use signed::{post_cost_adjustment_graph, terminal_key};
 use std::collections::BTreeMap;
 
 /// Persist a validated directed lot lineage graph in `fin_lot_lineage_edge`.
@@ -65,7 +69,7 @@ pub struct PostCostAdjustmentCommand {
     pub doc_signed_on: BusinessDate,
     /// Current open posting date for the `cost_adjustment` entry.
     pub occurred_on: BusinessDate,
-    /// Positive additional cost delta to allocate across terminal sinks.
+    /// Signed cost delta to allocate across terminal sinks.
     pub delta_cost: Money,
     /// Analytical hot slots (article/direction/party/contract).
     pub hot_slots: HotDimensionSlots,
@@ -93,14 +97,14 @@ pub struct CostAdjustmentReceipt {
     pub amended_delta_ids: Vec<PrefixedUlid>,
 }
 
-/// Validate conservation & acyclicity via `DeltaCostingAllocator`, then persist lineage edges.
-pub async fn record_lot_lineage<R: PeriodRoutingRepository>(
-    repo: &mut R,
-    cmd: RecordLotLineageCommand,
-    now_ms: i64,
-) -> Result<LotLineageReceipt, ProblemDetails> {
-    let transfers: Vec<LotTransfer<'_>> = cmd
-        .transfers
+fn allocate(
+    root: &str,
+    qty: QtyMicro,
+    delta: Money,
+    transfers: &[OwnedLotTransfer],
+    retained: &[LotRetainedSink],
+) -> Result<BTreeMap<String, Money>, ProblemDetails> {
+    let transfers: Vec<LotTransfer<'_>> = transfers
         .iter()
         .map(|t| LotTransfer {
             from: t.from.as_str(),
@@ -108,17 +112,25 @@ pub async fn record_lot_lineage<R: PeriodRoutingRepository>(
             quantity: t.quantity,
         })
         .collect();
-    let sinks: Vec<(&str, QtyMicro)> = cmd
-        .retained
+    let sinks: Vec<(&str, QtyMicro)> = retained
         .iter()
         .map(|s| (s.node_key.as_str(), s.quantity))
         .collect();
-    DeltaCostingAllocator::allocate(
+    DeltaCostingAllocator::allocate(root, qty, delta, &transfers, &sinks)
+}
+
+/// Validate conservation & acyclicity via `DeltaCostingAllocator`, then persist lineage edges.
+pub async fn record_lot_lineage<R: PeriodRoutingRepository>(
+    repo: &mut R,
+    cmd: RecordLotLineageCommand,
+    now_ms: i64,
+) -> Result<LotLineageReceipt, ProblemDetails> {
+    allocate(
         &cmd.root_node,
         cmd.initial_qty,
         Money::new(1, CurrencyCode::RUB).map_err(invalid)?,
-        &transfers,
-        &sinks,
+        &cmd.transfers,
+        &cmd.retained,
     )?;
 
     let mut rows = vec![LotLineageRecord {
@@ -179,36 +191,42 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
     cmd: PostCostAdjustmentCommand,
     now_ms: i64,
 ) -> Result<CostAdjustmentReceipt, ProblemDetails> {
-    if cmd.delta_cost.minor <= 0 || cmd.reason.trim().is_empty() {
-        return Err(invalid("positive delta cost and audit reason required"));
+    if cmd.delta_cost.minor == 0 || cmd.reason.trim().is_empty() {
+        return Err(invalid("nonzero delta cost and audit reason required"));
     }
     let graph = repo.read_lot_lineage(&cmd.lot_id).await?;
-    let transfers: Vec<LotTransfer<'_>> = graph
-        .transfers
-        .iter()
-        .map(|t| LotTransfer {
-            from: t.from.as_str(),
-            to: t.to.as_str(),
-            quantity: t.quantity,
-        })
-        .collect();
-    let sinks_input: Vec<(&str, QtyMicro)> = graph
-        .retained
-        .iter()
-        .map(|s| (s.node_key.as_str(), s.quantity))
-        .collect();
-    let allocations = DeltaCostingAllocator::allocate(
+    post_graph(repo, cmd, graph, None, now_ms).await
+}
+
+async fn post_graph<R: PeriodRoutingRepository>(
+    repo: &mut R,
+    cmd: PostCostAdjustmentCommand,
+    graph: LotLineageGraph,
+    live_costs: Option<&BTreeMap<String, Money>>,
+    now_ms: i64,
+) -> Result<CostAdjustmentReceipt, ProblemDetails> {
+    if cmd.lot_id != graph.lot_id || cmd.reason.trim().is_empty() {
+        return Err(invalid("lineage lot mismatch or missing audit reason"));
+    }
+    let allocations = allocate(
         &graph.root_node,
         graph.initial_qty,
         cmd.delta_cost,
-        &transfers,
-        &sinks_input,
+        &graph.transfers,
+        &graph.retained,
     )?;
-
+    if let Some(costs) = live_costs {
+        signed::validate_terminals(&allocations, costs)?;
+    }
     let policy = repo.load_statutory_policy(cmd.occurred_on).await?;
     policy.validate()?;
     let currency = cmd.delta_cost.currency;
     let zero = Money::zero(currency);
+    let (side, payable_side) = if cmd.delta_cost.minor < 0 {
+        (LegSide::Credit, LegSide::Debit)
+    } else {
+        (LegSide::Debit, LegSide::Credit)
+    };
 
     let mut ordered_sinks: Vec<_> = graph
         .retained
@@ -216,7 +234,7 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
         .filter(|s| allocations.get(&s.node_key).is_some_and(|m| m.minor != 0))
         .collect();
     ordered_sinks.sort_by(|a, b| a.node_key.cmp(&b.node_key));
-    let credit_line_no = u16::try_from(ordered_sinks.len() + 1).map_err(invalid)?;
+    let payable_line_no = u16::try_from(ordered_sinks.len() + 1).map_err(invalid)?;
 
     let (mut rsbu_lines, mut mgmt_lines) = (Vec::new(), Vec::new());
     let (mut rsbu_pairs, mut mgmt_pairs) = (Vec::new(), Vec::new());
@@ -234,27 +252,38 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
             .read_book_period_state(BookScope::Rsbu, &sink_month)
             .await?;
 
-        let (rsbu_code, origin_tag, mut nu_minor, tax_diff) = if sink_state
-            == PeriodLockState::BfoApprovedSealed
-            && sink.target_economic_date.inner().year() < cmd.occurred_on.inner().year()
+        if cmd.occurred_on < sink.target_economic_date || cmd.occurred_on < cmd.economic_date {
+            return Err(invalid("posting predates the sale or cost document"));
+        }
+        // A soft close needs an explicit redirect to an open posting month.
+        let (economic, state) = if sink_state == PeriodLockState::SoftClosed {
+            let (target, _) = repo
+                .read_book_period_state(BookScope::Rsbu, &month_key(cmd.occurred_on))
+                .await?;
+            if target != PeriodLockState::Open {
+                return Err(invalid("open redirect required"));
+            }
+            (cmd.occurred_on, target)
+        } else {
+            (sink.target_economic_date, sink_state)
+        };
+        let route = LateDocumentRouter {
+            materiality: policy.materiality,
+            simplified: policy.simplified,
+        }
+        .primary(share, economic, cmd.occurred_on, state)?;
+        if bridge != ReconBridgeCode::PriorPeriodRestatement84
+            && route.bridge != ReconBridgeCode::Identical
         {
-            let route = LateDocumentRouter {
-                materiality: policy.materiality,
-                simplified: policy.simplified,
-            }
-            .primary(
-                share,
-                sink.target_economic_date,
-                cmd.occurred_on,
-                sink_state,
-            )?;
-            if bridge != ReconBridgeCode::PriorPeriodRestatement84 {
-                bridge = route.bridge;
-            }
-            let code = match route.origin {
-                CorrectionOrigin::Equity => policy.roles.equity_expense_code.as_str(),
-                CorrectionOrigin::ProfitAndLoss => policy.roles.pnl_expense_code.as_str(),
-                CorrectionOrigin::Operating => sink.account_code.as_str(),
+            bridge = route.bridge;
+        }
+        let prior_year = route.origin != CorrectionOrigin::Operating;
+        let (rsbu_code, origin_tag, mut nu_minor, tax_diff) = if prior_year {
+            let code = match (route.origin, share.minor > 0) {
+                (CorrectionOrigin::Equity, true) => &policy.roles.equity_expense_code,
+                (CorrectionOrigin::Equity, false) => &policy.roles.equity_income_code,
+                (_, true) => &policy.roles.pnl_expense_code,
+                (_, false) => &policy.roles.pnl_income_code,
             };
             let origin = if route.origin == CorrectionOrigin::Equity {
                 "equity_84"
@@ -279,7 +308,7 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
             if let Some(delta) = d.pending_delta {
                 pending_deltas.push(delta);
             }
-            (code, origin, d.nu_minor, d.tax_diff_code)
+            (code.as_str(), origin, d.nu_minor, d.tax_diff_code)
         } else {
             (sink.account_code.as_str(), "pnl_99", share.minor, None)
         };
@@ -298,8 +327,9 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
         if !rsbu_av.is_tax_tracked {
             nu_minor = 0;
         }
-        has_nu |= nu_minor > 0;
-        let nu_money = Money::new(nu_minor, currency).map_err(invalid)?;
+        has_nu |= nu_minor != 0;
+        let nu_money = signed::magnitude(Money::new(nu_minor, currency).map_err(invalid)?)?;
+        let pair = signed::pair(share, nu_money, line_no, payable_line_no)?;
         let dims = |av: &crate::domain::coa::AccountVersion| {
             if av
                 .subkonto_schema
@@ -319,8 +349,8 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
         let (m_set, m_extra) = dims(&mgmt_av);
         rsbu_lines.push(build_line(LineSpec {
             account_version_id: rsbu_av.id,
-            side: LegSide::Debit,
-            amount: share,
+            side,
+            amount: pair.base_amount,
             nu_amount: nu_money,
             hot_slots: cmd.hot_slots.clone(),
             dimension_set_id: r_set,
@@ -330,8 +360,8 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
         }));
         mgmt_lines.push(build_line(LineSpec {
             account_version_id: mgmt_av.id,
-            side: LegSide::Debit,
-            amount: share,
+            side,
+            amount: pair.base_amount,
             nu_amount: zero,
             hot_slots: cmd.hot_slots.clone(),
             dimension_set_id: m_set,
@@ -339,18 +369,11 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
             pbu18_origin: "pnl_99",
             tax_diff_code: None,
         }));
-        rsbu_pairs.push(JournalPair {
-            debit_line_no: line_no,
-            credit_line_no,
-            base_amount: share,
-            nu_amount: nu_money,
-        });
         mgmt_pairs.push(JournalPair {
-            debit_line_no: line_no,
-            credit_line_no,
-            base_amount: share,
             nu_amount: zero,
+            ..pair.clone()
         });
+        rsbu_pairs.push(pair);
     }
 
     let rsbu_ap = repo
@@ -372,8 +395,8 @@ pub async fn post_cost_adjustment<R: PeriodRoutingRepository>(
     for (lines, av_id) in [(&mut rsbu_lines, rsbu_ap.id), (&mut mgmt_lines, mgmt_ap.id)] {
         lines.push(build_line(LineSpec {
             account_version_id: av_id,
-            side: LegSide::Credit,
-            amount: cmd.delta_cost,
+            side: payable_side,
+            amount: signed::magnitude(cmd.delta_cost)?,
             nu_amount: zero,
             hot_slots: cmd.hot_slots.clone(),
             dimension_set_id: None,

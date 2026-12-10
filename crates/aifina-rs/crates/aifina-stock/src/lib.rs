@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod posting;
+pub mod shortage;
+pub mod stocktake;
 #[cfg(test)]
 mod tests;
 mod valuation;

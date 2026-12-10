@@ -1,4 +1,8 @@
 //! Operational inventory layers, physical movements and immutable valuation history.
+mod reconciliation;
+#[cfg(test)]
+mod reconciliation_tests;
+
 use crate::{
     ColumnSpec,
     LogicalType::{
@@ -52,7 +56,7 @@ pub fn tables() -> Vec<TableSpec> {
         req("remaining_cost_minor", Minor).with_check("remaining_cost_minor >= 0"),
         req("remaining_reserve_minor", Minor).with_check("remaining_reserve_minor >= 0"),
     ]);
-    vec![
+    let mut tables = vec![
         tbl(MOVEMENT, movement, AppendOnlyWorm, vec![]),
         tbl(
             STATE,
@@ -103,11 +107,18 @@ pub fn tables() -> Vec<TableSpec> {
             AppendOnlyWorm,
             vec![],
         ),
-    ]
+    ];
+    reconciliation::register_indexes(&mut tables);
+    tables.extend(reconciliation::tables());
+    tables
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
-    if matches!(name, MOVEMENT | STATE) {
+    reconciliation::constraints(name, ddl);
+    if matches!(
+        name,
+        MOVEMENT | STATE | reconciliation::SHORT | reconciliation::LINE
+    ) {
         ddl.push_str(
             ",
     FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id),
@@ -138,6 +149,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
 
 /// Only balances may be updated. Opening identity and origin survive terminal issue.
 pub(crate) fn guard_origin(t: &TableSpec, ddl: &mut String, pg: bool) {
+    reconciliation::guards(t, ddl, pg);
     if t.name != STATE {
         return;
     }

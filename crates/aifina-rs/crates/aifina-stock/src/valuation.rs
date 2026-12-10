@@ -32,7 +32,7 @@ impl Balance {
     }
 }
 
-fn prorate(amount: Money, take: i64, available: i64) -> Result<Money, StockError> {
+pub(crate) fn prorate(amount: Money, take: i64, available: i64) -> Result<Money, StockError> {
     if take == available {
         return Ok(amount);
     }
