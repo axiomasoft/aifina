@@ -68,6 +68,7 @@ impl CommandBus for PgCommandBus {
             }
             aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
             let tax_ability = crate::adapters::tax::command_ability(&cmd.command_key)
+                .or((cmd.command_key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
                 .or_else(|| crate::adapters::ru_regimes::command_ability(&cmd.command_key));
             if let Some(ability) = tax_ability {

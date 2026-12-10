@@ -84,7 +84,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         })
     }
 
-    async fn dated_vat_rule(
+    pub(super) async fn dated_vat_rule(
         &mut self,
         service: &Service,
         class: &str,

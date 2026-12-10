@@ -17,6 +17,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         Ok(())
     }
     pub(super) async fn lock_binding(&mut self, source: &service::Service) -> Result<()> {
+        lock_close(&mut self.db, self.scope.org_id.as_str()).await?;
         let b = source.binding();
         let key = aifina_core::jcs_sha256_hex(&(
             "finbridge",

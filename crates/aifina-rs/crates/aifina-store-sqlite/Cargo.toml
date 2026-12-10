@@ -11,6 +11,7 @@ publish.workspace = true
 [features]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
+finbridge-test-fixtures = []
 
 [dependencies]
 base64.workspace = true

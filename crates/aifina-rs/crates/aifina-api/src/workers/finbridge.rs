@@ -16,6 +16,10 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 
+#[path = "finbridge_schedule.rs"]
+mod schedule;
+pub use schedule::start_finbridge;
+
 pub(crate) const PATH: &str = "/api/v1/seams/finbridge/wakeup";
 const SIGNATURE: &str = "x-axioma-wire-signature";
 
@@ -93,7 +97,15 @@ impl Subscription {
         transport: BilliumTransport,
         limit: u8,
     ) -> Result<Self, ProblemDetails> {
-        service.authorize_delivery(&ctx)?;
+        let route = service.checkpoint_route.as_ref().ok_or_else(denied)?;
+        if route.key != transport.key.verifying_key()
+            || route.kid != transport.kid
+            || route.origin != transport.origin
+            || route.pin != transport.pin
+            || route.currencies.is_empty()
+        {
+            return Err(denied());
+        }
         if !(1..=100).contains(&limit) {
             return Err(invalid("invalid pull limit"));
         }
@@ -107,23 +119,48 @@ impl Subscription {
         })
     }
 
-    fn authorize(&self, state: &ApiState) -> Result<(), ProblemDetails> {
+    fn check_binding(&self, state: &ApiState) -> Result<(), ProblemDetails> {
+        self.check_owner(state)?;
+        // A release registry needs paired live qualification before external activation.
         if state
             .production_fail_closed
             .load(std::sync::atomic::Ordering::Acquire)
-            && state.placement_router.is_none()
+            || self
+                .service
+                .source
+                .source
+                .keys
+                .iter()
+                .any(|(kid, k)| state.wire_verifying_keys.get(kid) != Some(k))
+            || state.finbridge.iter().any(|entry| {
+                !std::ptr::eq(entry.as_ref(), self)
+                    && (entry.service.source.envelope("") == self.service.source.envelope("")
+                        || entry.transport.key.verifying_key()
+                            == self.transport.key.verifying_key())
+            })
         {
             return Err(denied());
         }
+        Ok(())
+    }
+
+    fn check_owner(&self, state: &ApiState) -> Result<(), ProblemDetails> {
         if self.ctx.policy_epoch != state.current_policy_epoch(&self.ctx.org_id)
             || self.ctx.staff_epoch != state.current_staff_epoch(&self.ctx.actor_id)
-            || !state
+            || state
                 .finbridge
                 .iter()
-                .any(|entry| std::ptr::eq(entry.as_ref(), self))
+                .filter(|entry| std::ptr::eq(entry.as_ref(), self))
+                .count()
+                != 1
         {
             return Err(denied());
         }
+        Ok(())
+    }
+
+    fn authorize(&self, state: &ApiState) -> Result<(), ProblemDetails> {
+        self.check_binding(state)?;
         self.service.authorize_delivery(&self.ctx)
     }
 
@@ -133,11 +170,12 @@ impl Subscription {
         method: EgressHttpMethod,
         target: &str,
         wire: std::collections::BTreeMap<&str, &str>,
-    ) -> Result<(String, String), ProblemDetails> {
+    ) -> Result<(String, String, String), ProblemDetails> {
         self.authorize(state)?;
         let bytes = canonicalize_jcs_bytes(&wire).map_err(invalid)?;
         let t = &self.transport;
         let sig = URL_SAFE_NO_PAD.encode(t.key.sign(&bytes).to_bytes());
+        let request_signature = format!("ed25519;kid={};sig={sig}", t.kid);
         let reply = t
             .egress
             .send_signed_or_pinned_request(&EgressRequest {
@@ -147,7 +185,7 @@ impl Subscription {
                 target_uri: format!("{}{target}", t.origin),
                 tls_pin_sha256: Some(t.pin.clone()),
                 headers: [
-                    (SIGNATURE.into(), format!("ed25519;kid={};sig={sig}", t.kid)),
+                    (SIGNATURE.into(), request_signature.clone()),
                     ("content-type".into(), "application/json".into()),
                 ]
                 .into(),
@@ -171,6 +209,7 @@ impl Subscription {
         Ok((
             String::from_utf8(reply.body_bytes).map_err(invalid)?,
             signature,
+            request_signature,
         ))
     }
 
@@ -185,7 +224,7 @@ impl Subscription {
         let mut wire = self.service.source.envelope("billium.accounting.ack.v1");
         let cursor = prefix.pending.to_string();
         wire.insert("ackedCursorSeq", &cursor);
-        let (body, signature) = self
+        let (body, signature, _) = self
             .exchange(
                 state,
                 EgressHttpMethod::Post,
@@ -232,7 +271,7 @@ impl Subscription {
             .envelope("billium.accounting.request.v1");
         wire.insert("method", "GET");
         wire.insert("target", &target);
-        let (body, signature) = self
+        let (body, signature, _) = self
             .exchange(state, EgressHttpMethod::Get, &target, wire)
             .await?;
         self.authorize(state)?;

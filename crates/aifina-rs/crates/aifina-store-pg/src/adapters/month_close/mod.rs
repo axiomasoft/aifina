@@ -170,6 +170,13 @@ pub async fn dispatch(
     if month_close::ability(key).is_none() {
         return Ok(None);
     }
+    if key == "ledger.month_close.run" {
+        aifina_store_sqlite::adapters::finbridge::lock_close(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            ctx.org_id.as_str(),
+        )
+        .await?;
+    }
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency)

@@ -142,6 +142,7 @@ impl SqliteLocalCommandBus {
 pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
     aifina_store_sqlite::adapters::finbridge::service::authorize(ctx, key)?;
     if let Some(ability) = aifina_store_sqlite::adapters::scenario::ability(key)
+        .or_else(|| (key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
         .or_else(|| aifina_store_sqlite::adapters::legal_evidence::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::tax::command_ability(key))
         .or_else(|| aifina_store_sqlite::adapters::ru_vat::command_ability(key))

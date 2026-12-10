@@ -2,7 +2,8 @@
 use super::{Result, StreamBinding, invalid, retained::Input};
 use aifina_bridges::finbridge::{AdmittedDelivery, FactError, cursor_wire};
 pub use aifina_bridges::finbridge::{
-    SignedCollection, SignedDelivery, SubscriptionSource, TrustedSource,
+    CheckpointRoute, SignedCheckpoint, SignedCollection, SignedDelivery, SubscriptionSource,
+    TrustedSource,
 };
 use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::{
@@ -11,7 +12,13 @@ use aifina_ports::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+pub use super::configuration::Admission;
+
 /// Internal service operations. No ingress is registered for these keys.
+pub const CONFIGURE: &str = "finbridge.configure";
+/// Reconcile a signed checkpoint under the stream lock.
+pub const RECONCILE: &str = "finbridge.reconcile";
+/// Reserve the signed collection.
 pub const RETAIN: &str = "finbridge.retain";
 /// Apply one authenticated member.
 pub const INGEST: &str = "finbridge.ingest";
@@ -29,7 +36,10 @@ pub const WAKEUP: &str = "seams.finbridge.wakeup";
 
 /// Commands requiring the service binding on both transactional buses.
 pub fn mutation(key: &str) -> bool {
-    matches!(key, RETAIN | INGEST | REPLAY | RECOGNIZE | CONFIRM | WAKEUP)
+    matches!(
+        key,
+        CONFIGURE | RECONCILE | RETAIN | INGEST | REPLAY | RECOGNIZE | CONFIRM | WAKEUP
+    )
 }
 
 pub(super) fn command(ctx: &TenantCtx, raw: &str) -> Result<SignedDelivery> {
@@ -58,6 +68,10 @@ pub(super) fn admission_error(e: FactError) -> ProblemDetails {
 
 /// Independently provisioned binding passed by the native/server composition root.
 pub struct Service {
+    /// Host admission state, initialized disabled until provisioning completes.
+    pub admission: Admission,
+    /// Pinned outbound checkpoint credential for this subscription.
+    pub checkpoint_route: Option<aifina_bridges::finbridge::CheckpointRoute>,
     /// Authenticated selection awaiting durable storage on this subscription.
     pub awaiting_storage: super::AwaitingStorage,
     /// Exact candidate rule codes per donor class, with hints specific to each dated rule.
@@ -87,14 +101,29 @@ pub(super) fn denied() -> ProblemDetails {
 
 impl Service {
     fn check(&self, ctx: &TenantCtx, key: &str) -> Result<()> {
+        if !matches!(key, LOOKUP | CONFIGURE)
+            && (!self.admission.active() || self.checkpoint_route.is_none())
+        {
+            return Err(denied());
+        }
         if self.source.tenant_id != ctx.tenant_id
             || self.source.source.org_id != ctx.org_id
             || self.actor != ctx.actor_id
             || ctx.actor_kind != ActorKind::Service
             || self.role != ctx.active_role_id
+            || self.source.source.installation_ref.is_empty()
+            || self.source.source.environment.is_empty()
+            || self.source.source.seller_ref.is_empty()
             || self.source.subscriber_ref.is_empty()
             || self.source.tenant_ref.is_empty()
-            || self.source.source.keys.is_empty()
+            || (!matches!(key, LOOKUP | CONFIGURE) && self.source.source.keys.is_empty())
+        {
+            return Err(denied());
+        }
+        if key == RECONCILE
+            && (self.checkpoint_route.is_none()
+                || ctx.visible_direction_ids != "*"
+                || !ctx.read_sensitive)
         {
             return Err(denied());
         }

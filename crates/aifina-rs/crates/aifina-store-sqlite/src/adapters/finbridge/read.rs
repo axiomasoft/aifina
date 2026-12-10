@@ -22,6 +22,9 @@ struct Cutoff {
     cursor: Option<Cursor>,
     effect_version: Option<Cursor>,
     source_fact_ref: Option<String>,
+    currency: Option<aifina_core::CurrencyCode>,
+    chart_on: Option<aifina_core::BusinessDate>,
+    due_on: Option<aifina_core::BusinessDate>,
 }
 
 impl<D: TaxStorePort> FinBridgeStore<D> {
@@ -52,6 +55,12 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         local: bool,
     ) -> Result<QueryPage> {
         let q: Cutoff = serde_json::from_value(filters).map_err(invalid)?;
+        if let Some(date) = q.chart_on {
+            return Ok(QueryPage {
+                data: self.chart(date).await?,
+                next_cursor: None,
+            });
+        }
         if q.retained {
             source.authorize_delivery(ctx)?;
         }
@@ -93,7 +102,34 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             } else {
                 Vec::new()
             };
-            json!({"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
+            let evidence = if let Some(c) = q.currency {
+                self.reconciliation(stream, c, cursor, version).await?
+            } else {
+                None
+            };
+            let due = if let Some(date) = q.due_on {
+                self.rows("SELECT i.source_fact_ref,i.recognition_date FROM finbridge_installment i JOIN finbridge_inbox_fact f ON f.tenant_id=i.tenant_id AND f.org_id=i.org_id AND f.source_fact_ref=i.source_fact_ref WHERE f.tenant_id=$1 AND f.org_id=$2 AND f.stream_id=$3 AND i.pending_minor>0 AND i.recognition_date<=$4 ORDER BY i.recognition_date,i.source_fact_ref",[stream.into(),date.to_string().into()]).await?
+            } else {
+                Vec::new()
+            };
+            let tail = self.tail(stream).await?;
+            let lag = tail.saturating_sub(p.processed).max(0);
+            let status = if q.currency.is_none() {
+                None
+            } else if let Some(row) = &evidence {
+                Some(if row["authenticated"] != "1" {
+                    "SUBLEDGER_SYNC_STALE"
+                } else if row["delta_6201"] != "0" || row["delta_6202"] != "0" {
+                    "DRIFT_DETECTED"
+                } else if lag > 0 {
+                    "SUBLEDGER_SYNC_STALE"
+                } else {
+                    "VERIFIED"
+                })
+            } else {
+                Some("SUBLEDGER_SYNC_STALE")
+            };
+            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
                    "confirmed":p.confirmed.to_string(),"effectVersion":p.version.to_string(),
                    "openings":self.open_at(stream,cursor,version).await?,"lines":lines})
         } else {

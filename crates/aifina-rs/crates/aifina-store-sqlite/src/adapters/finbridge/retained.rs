@@ -291,6 +291,29 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
     }
 }
 impl<D: JournalTx> FinBridgeStore<D> {
+    pub(super) async fn recover_tail(
+        &mut self,
+        stream: &str,
+        source: &Service,
+        ctx: &TenantCtx,
+        now: i64,
+    ) -> Result<()> {
+        let selection = match self.slot(stream, ctx).await? {
+            Some(slot) => Some(slot.evidence.collection),
+            None => {
+                self.legacy_selection(Some(stream), source, ctx, D::STANDALONE)
+                    .await?
+            }
+        };
+        if let Some(selection) = selection
+            && let Some(last) = selection.members(source)?.last()
+        {
+            self.setting(stream, "tail", last.cursor.to_string(), now)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn retain(
         &mut self,
         source: &Service,
@@ -371,6 +394,10 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 )
                 .await?;
             }
+        }
+        if let Some(last) = members.last() {
+            self.setting(&stream, "tail", last.cursor.to_string(), now)
+                .await?;
         }
         canonicalize_jcs_string(&json!({"aggregateId":stream,"index":index})).map_err(invalid)
     }

@@ -32,6 +32,17 @@ pub(super) fn signed_payload(key: &SigningKey, after: i64, body: &Value) -> Valu
 
 pub(super) fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<Service> {
     Arc::new(Service {
+        admission: aifina_store_sqlite::adapters::finbridge::service::Admission::historical_fixture(
+        ),
+        checkpoint_route: Some(super::CheckpointRoute {
+            origin: "https://billium.test".into(),
+            pin: "ab".repeat(32),
+            kid: "billing".into(),
+            key: SigningKey::from_bytes(&[1; 32]).verifying_key(),
+            opening: None,
+            earliest_date: "2026-01-01".parse().unwrap(),
+            currencies: [aifina_core::CurrencyCode::RUB].into(),
+        }),
         awaiting_storage: Default::default(),
         actor: ctx.actor_id.clone(),
         role: ctx.active_role_id.clone(),
@@ -183,11 +194,19 @@ pub(super) async fn configure(
     bus: &dyn aifina_ports::CommandBus,
     ctx: &aifina_core::TenantCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let management = include_str!("../../../../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
+    configure_chart(bus, ctx, management).await
+}
+
+pub(super) async fn configure_chart(
+    bus: &dyn aifina_ports::CommandBus,
+    ctx: &aifina_core::TenantCtx,
+    management: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let accounts: Value = serde_json::from_str(include_str!("settlement_accounts.json"))?;
     let profile = |jcs: &str| json!({"profileJcs":jcs,"currency":"RUB","effectiveOn":"2025-01-01"});
     let statutory =
         include_str!("../../../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
-    let management = include_str!("../../../../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
     let roles = json!({"effectiveOn":"2025-01-01","accounts":accounts});
     let article = json!({"id":"art_01J00000000000000000000002","name":"Services","articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false});
     let direction = json!({"id":"dir_01J00000000000000000000002","name":"Services"});

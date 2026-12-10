@@ -24,6 +24,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+use aifina_store_sqlite::adapters::finbridge::service::CheckpointRoute;
 #[path = "../../../aifina-store-sqlite/src/adapters/finbridge/tests/settlement_inputs.rs"]
 mod inputs;
 use inputs::*;

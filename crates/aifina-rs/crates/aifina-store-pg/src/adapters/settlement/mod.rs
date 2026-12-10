@@ -94,6 +94,22 @@ pub async fn dispatch(
     if settlement::ability(key).is_none() {
         return Ok(None);
     }
+    if matches!(
+        key,
+        "ledger.fx.revalue"
+            | "ledger.fx.convert"
+            | "settlement.payment.post"
+            | "settlement.batch.unallocate"
+            | "settlement.tripartite.net"
+            | "settlement.invoice.post"
+            | "settlement.item.write_off"
+    ) {
+        aifina_store_sqlite::adapters::finbridge::lock_close(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            ctx.org_id.as_str(),
+        )
+        .await?;
+    }
     let config = SettlementConfig::new(1000, 5_000)?;
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;

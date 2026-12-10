@@ -51,6 +51,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 base64.workspace = true
 zip = { workspace = true }
 aifina-testkit = { workspace = true, features = ["pg"] }

@@ -7,6 +7,7 @@ use aifina_core::{
     ActorKind, DocumentId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_sqlite::adapters::finbridge::service::CheckpointRoute;
 use aifina_store_sqlite::adapters::finbridge::service::{
     INGEST, Service, SubscriptionSource, TrustedSource,
 };
@@ -316,7 +317,9 @@ async fn signed_bus_accounting_matrix_osno() -> TestResult {
     let [accounting, closed_quarter] = matrix::OSNO_CASES;
     matrix::exercise(&db, &bus, &query, ctx, accounting).await?;
     let (db, ctx, bus, query) = org_host(db).await?;
-    matrix::exercise(&db, &bus, &query, ctx, closed_quarter).await
+    matrix::exercise(&db, &bus, &query, ctx, closed_quarter).await?;
+    let (db, ctx, bus, query) = org_host(db).await?;
+    matrix::exercise(&db, &bus, &query, ctx, matrix::Case::Checkpoint).await
 }
 
 #[tokio::test]

@@ -156,6 +156,15 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             return jcs_problem_response(&error);
         }
+        if key == "coa.profile.bootstrap"
+            && let Err(error) = aifina_store_sqlite::adapters::tax::authorize(
+                &tenant_ctx,
+                Some("ledger.coa.manage"),
+                false,
+            )
+        {
+            return jcs_problem_response(&error);
+        }
         if let Err(problem) =
             crate::routes::studio::admit(&state, &tenant_ctx, &key, &parsed_body, now_secs)
         {

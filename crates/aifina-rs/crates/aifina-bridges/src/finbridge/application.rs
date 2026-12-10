@@ -1,3 +1,5 @@
+mod checkpoint;
+pub use checkpoint::{CheckpointRoute, SignedCheckpoint};
 mod admission;
 pub use admission::{
     AdmittedDelivery, CollectionMember, DeliveryRecord, SignedCollection, SignedDelivery,

@@ -67,3 +67,21 @@ async fn native(case: matrix::Case) -> Result<()> {
     )
     .await
 }
+
+#[tokio::test]
+async fn signed_checkpoint_and_close() -> Result<()> {
+    native(matrix::Case::Checkpoint).await
+}
+
+pub(super) async fn provision(engine: &crate::core::LocalCoreEngine) -> Result<()> {
+    let owner = engine.local_tenant_context(CommandReceiptId::generate())?;
+    matrix::seed(
+        engine.host.as_ref(),
+        engine.command_bus.as_ref(),
+        &owner,
+        matrix::Case::Checkpoint,
+        jiff::Timestamp::now().as_second(),
+    )
+    .await?;
+    Ok(())
+}

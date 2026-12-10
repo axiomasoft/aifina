@@ -232,6 +232,9 @@ pub struct PrecheckFacts<Amount = i64, OptionalAmount = i64> {
     /// Bank `51` statement gaps.
     #[serde(default)]
     pub bank_51_gap_refs: Vec<String>,
+    /// Current reconciliation or quarantine impediment for MC-21.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subledger_debt: Option<super::precheck::SubledgerDebt>,
     /// Open `FinBridge` quarantines.
     #[serde(default)]
     pub open_finbridge_quarantines: Vec<PrefixedUlid>,
@@ -259,6 +262,7 @@ impl<Amount, OptionalAmount: Default> Default for PrecheckFacts<Amount, Optional
             advance_vat_mismatches: BTreeMap::new(),
             trial_balance_imbalance_minor: OptionalAmount::default(),
             bank_51_gap_refs: Vec::new(),
+            subledger_debt: None,
             open_finbridge_quarantines: Vec::new(),
             open_transit_5701: Vec::new(),
             non_working_dates: Vec::new(),

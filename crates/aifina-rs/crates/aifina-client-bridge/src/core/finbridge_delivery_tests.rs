@@ -153,6 +153,9 @@ fn host(
     gateway: &Arc<Gateway>,
 ) -> TestResult<(ApiState, Arc<Subscription>)> {
     let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+    state
+        .wire_verifying_keys
+        .extend(svc.source.source.keys.clone());
     state.command_bus = engine.command_bus.clone();
     state.semantic_query = Arc::new(NativeSemanticQuery(engine.host.clone()));
     let transport = BilliumTransport::new(
@@ -348,3 +351,119 @@ mod scenario;
 use scenario::{member, range};
 #[path = "finbridge_legacy_tests.rs"]
 pub(super) mod legacy;
+
+#[tokio::test]
+async fn admitted_daily_checkpoint_and_native_pending_survive_worker_shutdown() -> TestResult {
+    use aifina_core::CurrencyCode;
+    use aifina_store_sqlite::adapters::finbridge::service::SignedCheckpoint;
+    let (_temp, _, _, _, init) = initialize().await?;
+    let engine = &init.core.engine;
+    let ctx = seed(engine).await?;
+    super::matrix_native::provision(engine).await?;
+    let signer = SigningKey::from_bytes(&[13; 32]);
+    let svc = service(&ctx, &signer);
+    svc.revoke();
+    let gateway = Arc::new(Gateway::default());
+    let (mut state, worker) = host(engine, &svc, &ctx, &gateway)?;
+    let keys = std::mem::take(&mut state.wire_verifying_keys);
+    assert!(worker.prepare(&state).await.is_err());
+    let declared = svc
+        .inspect(
+            state.semantic_query.as_ref(),
+            &ctx,
+            json!({"currency":"RUB"}),
+        )
+        .await?
+        .data;
+    assert_eq!(declared["syncStatus"], "SUBLEDGER_SYNC_STALE");
+    assert_eq!(worker.tick(&state).await.unwrap_err().status, 403);
+    state.wire_verifying_keys = keys;
+    worker.prepare(&state).await?;
+    let payment = delivery(&signer, 0, |f| {
+        f["cursorSeq"] = json!("2");
+        f["money"]["amount"] = json!("100000.00");
+        f["taxContext"]["vatRateCode"] = json!("VAT_22_122");
+    });
+    let fact: Value = serde_json::from_str(payment["body"].as_str().unwrap())?;
+    let batch = archive(&svc, &signer, &[fact]);
+    assert_eq!(
+        crate::FINBRIDGE_ARCHIVE
+            .scope(svc.clone(), import(&init.core, &batch))
+            .await
+            .map_err(|e| format!("{e:?}"))?,
+        "2"
+    );
+    let target = SignedCheckpoint::target(2, CurrencyCode::RUB);
+    let mut request = json!(svc.source.envelope("billium.accounting.request.v1"));
+    request["method"] = json!("GET");
+    request["target"] = json!(target);
+    let mut ck = json!({"atCursorSeq":"2","currency":"RUB","schema":"billium.reconciliation.subledger_balance.v1","openReceivablesMinor":"0","unappliedCashMinor":"10000000","openExposuresMinor":"0"});
+    ck["digest"] = json!(format!("sha256:{}", jcs_sha256_hex(&ck)?));
+    let signed = signed_payload(&signer, 0, &ck);
+    let response = EgressResponse {
+        status_code: 200,
+        headers: [(
+            "x-axioma-wire-signature".into(),
+            signed["signature"].as_str().unwrap().into(),
+        )]
+        .into(),
+        body_bytes: signed["body"].as_str().unwrap().as_bytes().to_vec(),
+    };
+    gateway
+        .0
+        .lock()
+        .unwrap()
+        .push_back((EgressHttpMethod::Get, target, request, Some(response)));
+    gateway.expect(&svc, 2, None, None, &signer);
+    let state = Arc::new(state);
+    let stop = CancellationToken::new();
+    let runner = aifina_api::workers::finbridge::start_finbridge(state.clone(), stop.clone()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !gateway.0.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    stop.cancel();
+    runner.await?;
+    assert_eq!(worker.tick(&state).await.unwrap_err().status, 403);
+    let prefix = svc.prefix(state.semantic_query.as_ref(), &ctx).await?;
+    assert_eq!((prefix.pending, prefix.confirmed), (2, 0));
+    let data = svc
+        .inspect(
+            state.semantic_query.as_ref(),
+            &ctx,
+            json!({"currency":"RUB"}),
+        )
+        .await?
+        .data;
+    assert_eq!(data["checkpoint"]["gl_cash"], "10000000");
+    assert_eq!(data["syncStatus"], "VERIFIED");
+    for (opening, covered) in [((2, 1), true), ((1, 1), false)] {
+        let mut restored = service(&ctx, &signer);
+        Arc::get_mut(&mut restored)
+            .unwrap()
+            .checkpoint_route
+            .as_mut()
+            .unwrap()
+            .opening = Some(opening);
+        let (host, sub) = host(engine, &restored, &ctx, &gateway)?;
+        assert_eq!(sub.prepare(&host).await.is_ok(), covered);
+        if !covered {
+            assert_eq!(sub.tick(&host).await.unwrap_err().status, 403);
+        }
+    }
+    let mut state = Arc::try_unwrap(state).ok().unwrap();
+    state.wire_verifying_keys.clear();
+    assert!(worker.prepare(&state).await.is_err());
+    assert!(
+        crate::FINBRIDGE_ARCHIVE
+            .scope(svc, import(&init.core, &batch))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[path = "finbridge_chart_tests.rs"]
+mod chart;

@@ -7,6 +7,8 @@ use aifina_core::{ActorKind, CommandReceiptId, DocumentId, PrefixedUlid, TenantC
 use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use aifina_store_sqlite::adapters::finbridge::service::{RECOGNIZE, REPLAY};
 use aifina_testkit::vat_scenario::fixtures::*;
+#[path = "finbridge_matrix_checkpoint.rs"]
+mod checkpoint;
 #[path = "finbridge_matrix_credit.rs"]
 mod credit;
 #[path = "finbridge_matrix_evidence.rs"]
@@ -54,12 +56,13 @@ pub(super) enum Case {
     Osno,
     Usn,
     ClosedQuarter,
+    Checkpoint,
 }
 
 /// The discrepancy scenario leaves an April bank gap, so its books must stay open.
 pub(super) const OSNO_CASES: [Case; 2] = [Case::Osno, Case::ClosedQuarter];
 
-async fn seed<D: Database>(
+pub(super) async fn seed<D: Database>(
     db: &D,
     bus: &dyn CommandBus,
     ctx: &TenantCtx,
@@ -72,7 +75,20 @@ async fn seed<D: Database>(
         super::release::configure(&mut release, "HALF_EVEN", 1)?;
     }
     db.execute(&seed_ru_vat_sql(org, &release, D::PG)?).await?;
-    configure(bus, ctx).await?;
+    if case == Case::Checkpoint {
+        let mut v2: Value =
+            serde_json::from_str(aifina_ledger::domain::coa::MGMT_BASELINE_PROFILE_JCS)?;
+        v2["profileVersion"] = json!(2);
+        v2["accounts"].as_array_mut().unwrap().retain(|a| {
+            !matches!(
+                a["code"].as_str(),
+                Some("M.CASH_IN_TRANSIT" | "M.DEFERRED_REV")
+            )
+        });
+        configure_chart(bus, ctx, &canonicalize_jcs_string(&v2)?).await?;
+    } else {
+        configure(bus, ctx).await?;
+    }
     if case == Case::Usn {
         db.execute(&aifina_testkit::usn_scenario::seed(org)?.0)
             .await?;
@@ -94,6 +110,15 @@ async fn seed<D: Database>(
         docs.push((DocumentId::generate(), terms));
     }
     for (doc, (kind, num, ext, day, total, vat)) in docs {
+        let (total, vat) = if case == Case::Checkpoint {
+            match ext {
+                "9007199254741205" => (10_000_000, 1_803_279),
+                "9007199254741299" => (12_000_000, 2_640_000),
+                _ => (total, vat),
+            }
+        } else {
+            (total, vat)
+        };
         db.execute(&format!("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id)
             VALUES('{doc}','{org}',1,'{kind}','{num}',1,'{day}','POSTED','RUB',{total},{vat},'finbridge','{{\"articleId\":\"art_01J00000000000000000000002\"}}',1,'operator',1,'{BUYER_PARTY}','{BUYER_CONTRACT}','dir_01J00000000000000000000002')")).await?;
         links.push(("document", ext, doc.to_string()));
@@ -103,7 +128,7 @@ async fn seed<D: Database>(
         db.execute(&format!("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES('{link}','{org}','BILLIUM','{kind}','{external}','{id}',1)")).await?;
     }
     let months: &[&str] = match case {
-        Case::Osno => &["2025-12", "2026-04"],
+        Case::Osno | Case::Checkpoint => &["2025-12", "2026-04"],
         Case::Usn => &["2025-12", "2026-04", "2026-05", "2026-06"],
         Case::ClosedQuarter => &["2026-04", "2026-05", "2026-06", "2026-07"],
     };
@@ -115,7 +140,11 @@ async fn seed<D: Database>(
             include_str!("finbridge_capture_bank.sql"),
             org = org,
             digest = "b".repeat(64),
-            gross = 1
+            gross = if case == Case::Checkpoint {
+                10_000_000
+            } else {
+                1
+            }
         ))
         .await?;
         db.execute(include_str!("finbridge_matrix_bank.sql"))
@@ -176,6 +205,9 @@ pub(super) async fn exercise<D: Database>(
         after: 0,
         version: 0,
     };
+    if case == Case::Checkpoint {
+        return m.checkpoint_close().await;
+    }
     if case == Case::ClosedQuarter {
         return m.closed_quarter(signed_at, &original_pack).await;
     }

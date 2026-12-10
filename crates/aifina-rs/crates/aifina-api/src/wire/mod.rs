@@ -126,7 +126,19 @@ pub fn jcs_problem_response_with_headers(
     allow_header: Option<&str>,
 ) -> Response<Body> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = match canonicalize_jcs_bytes(problem) {
+    #[derive(serde::Serialize)]
+    struct ResponseProblem<'a> {
+        #[serde(flatten)]
+        problem: &'a ProblemDetails,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'a str>,
+    }
+    let reason = problem
+        .violations
+        .iter()
+        .find(|v| v.field == "reason")
+        .map(|v| v.code.as_str());
+    let bytes = match canonicalize_jcs_bytes(&ResponseProblem { problem, reason }) {
         Ok(b) => b,
         Err(err) => return jcs_serialization_error_response(&err.to_string()),
     };
@@ -194,4 +206,23 @@ pub fn check_boundary_free_query(raw_query: Option<&str>) -> Result<(), ProblemD
 #[must_use]
 pub fn next_correlation_id() -> CommandReceiptId {
     CommandReceiptId::generate()
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    #[tokio::test]
+    async fn quarantine_refusal_preserves_reason_and_repair_hint() {
+        let p = aifina_ledger::domain::month_close::precheck::SubledgerDebt::Quarantine.refusal();
+        let response = jcs_problem_response(&p);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_JSON_CONTENT_TYPE);
+        let b = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["code"], "aifina.ledger.period_closed");
+        assert_eq!(v["reason"], "finbridge_quarantine_non_empty");
+        assert!(v["hint"].as_str().unwrap().contains("reconcile"));
+    }
 }

@@ -146,15 +146,37 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         signed_checkpoint: &str,
         checked_ms: i64,
     ) -> Result<()> {
+        self.insert_reconciliation(
+            stream,
+            version,
+            result,
+            exposure,
+            signed_checkpoint,
+            checked_ms,
+        )
+        .await
+        .map(|_| ())
+    }
+    /// Append the signed checkpoint, its aggregate inputs and both verified identities.
+    pub(super) async fn insert_reconciliation(
+        &mut self,
+        stream: &str,
+        version: i64,
+        result: &Reconciliation,
+        exposure: WireMoney,
+        signed_checkpoint: &str,
+        checked_ms: i64,
+    ) -> Result<String> {
         let c = &result.checkpoint;
         if c.scope != self.scope {
             return Err(invalid("checkpoint scope mismatch"));
         }
         let currency = c.open_ar.currency;
+        let key = id()?;
         self.write(
             include_str!("../../../sql/finbridge/record_reconciliation.sql"),
             [
-                id()?.into(),
+                key.as_str().into(),
                 stream.into(),
                 c.cursor.into(),
                 version.into(),
@@ -174,7 +196,8 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 checked_ms.into(),
             ],
         )
-        .await
+        .await?;
+        Ok(key)
     }
     /// Retrieve historical signed evidence and reconciliation inputs at an exact version.
     pub async fn reconciliation(

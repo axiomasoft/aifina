@@ -59,6 +59,11 @@ async fn bound_donor_golden_enqueues_once_and_rechecks_before_cached_accepted() 
         ),
     ]
     .into();
+    svc.revoke();
+    assert!(sub.prepare(&state).await.is_err());
+    assert_eq!(sub.tick(&state).await.unwrap_err().status, 403);
+    super::super::matrix_native::provision(engine).await?;
+    sub.prepare(&state).await?;
     state.set_clock_override_epoch_secs(Some(NOW));
     let mut state = Arc::new(state);
     let key = golden["idempotencyKey"].as_str().unwrap();

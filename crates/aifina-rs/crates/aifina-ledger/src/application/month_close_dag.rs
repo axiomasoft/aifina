@@ -144,6 +144,9 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
                     403,
                 )
             })?;
+        if let Some(debt) = b.live_precheck.subledger_debt {
+            return Err(debt.refusal());
+        }
         let cur = b.functional_currency;
         if let Some(req_cur) = cmd.functional_currency
             && req_cur != cur

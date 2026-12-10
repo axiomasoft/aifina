@@ -52,19 +52,19 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 "legacy receipt not found",
             ));
         }
+        if key == service::CONFIGURE {
+            return self.configure(&source, ctx, raw, now).await;
+        }
+        if key == service::RECONCILE {
+            return self.reconcile_checkpoint(&source, raw, now).await;
+        }
         if key == service::RETAIN {
             return self.retain(&source, ctx, raw, now).await;
         }
         let mut linked = Vec::new();
         let (mut proof, replay): (SignedDelivery, _) = match key {
             service::INGEST => (service::command(ctx, raw)?, None),
-            service::WAKEUP => {
-                // Both buses persist the authenticated hint with the command receipt/outbox.
-                return canonicalize_jcs_string(
-                    &serde_json::json!({"aggregateId":ctx.org_id,"status":"QUEUED"}),
-                )
-                .map_err(invalid);
-            }
+            service::WAKEUP => return self.wakeup(&source, raw, now).await,
             service::CONFIRM => {
                 let proof = super::delivery::AckEvidence::decode(
                     &source.source,
