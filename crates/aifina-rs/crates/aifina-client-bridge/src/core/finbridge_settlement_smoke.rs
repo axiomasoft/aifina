@@ -5,7 +5,7 @@ use aifina_store_sqlite::standalone_db_opener::LocalImmediateTx;
 use aifina_testkit::vat_scenario::fixtures::{BUYER_CONTRACT, BUYER_PARTY};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn position(tx: &LocalImmediateTx, ref_id: &str) -> TestResult<(i64, i64, i64, i64)> {
+pub(super) fn position(tx: &LocalImmediateTx, ref_id: &str) -> TestResult<(i64, i64, i64, i64)> {
     Ok(tx.conn()?.query_row("SELECT i.orig_amount_minor,i.open_amount_minor,i.orig_vat_minor,i.open_vat_minor
         FROM fin_open_item i JOIN fin_journal_entry j ON j.org_id=i.org_id AND j.id=i.source_entry_id
         JOIN finbridge_inbox_fact f ON f.org_id=j.org_id AND f.posting_group_id=j.posting_group_id

@@ -6,8 +6,65 @@ use super::{
 };
 use aifina_bridges::finbridge::{PostingPlan, ValidatedFact};
 use aifina_core::{JournalEntryId, Money};
+use aifina_ledger::domain::settlement::SettlementLegRole;
 use serde_json::json;
 impl<D: JournalTx> FinBridgeStore<D> {
+    pub(super) async fn write_settlement_leg(
+        &mut self,
+        batch: &PrefixedUlid,
+        item: &str,
+        role: SettlementLegRole,
+        amounts: (i64, i64),
+        now: i64,
+    ) -> Result<PrefixedUlid> {
+        let id = PrefixedUlid::generate("slg").map_err(invalid)?;
+        let number = match role {
+            SettlementLegRole::DebitObligation => 1i64,
+            SettlementLegRole::CreditSettlement => 2,
+        };
+        self.write(
+            include_str!("../../../sql/finbridge/settlement_leg.sql"),
+            [
+                id.as_str().into(),
+                batch.as_str().into(),
+                number.into(),
+                item.into(),
+                role.as_str().into(),
+                amounts.0.into(),
+                amounts.1.into(),
+                now.into(),
+            ],
+        )
+        .await?;
+        Ok(id)
+    }
+
+    pub(super) async fn clear_advance_legs(
+        &mut self,
+        batch: &PrefixedUlid,
+        debt: &str,
+        advance: &Advance,
+        delta: &aifina_bridges::finbridge::LotChange,
+        now: i64,
+    ) -> Result<PrefixedUlid> {
+        self.write_settlement_leg(
+            batch,
+            debt,
+            SettlementLegRole::DebitObligation,
+            (delta.gross.minor, 0),
+            now,
+        )
+        .await?;
+        self.write_settlement_leg(
+            batch,
+            advance.item.as_str(),
+            SettlementLegRole::CreditSettlement,
+            (delta.gross.minor, delta.vat.minor),
+            now,
+        )
+        .await
+    }
+
     async fn open_position(
         &mut self,
         p: &PostingPlan,
@@ -69,7 +126,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .then(|| statutory_entry(additional.first().unwrap_or(primary)))
             .transpose()?;
         let batch = PrefixedUlid::generate("sbt").map_err(invalid)?;
-        let credit = PrefixedUlid::generate("stl").map_err(invalid)?;
+        let credit;
         let mut shipment_event = None;
         let op = match settlement {
             Settlement::Invoice {
@@ -143,40 +200,13 @@ impl<D: JournalTx> FinBridgeStore<D> {
                         entry.as_str().into(),
                         vat_entry.map_or("", JournalEntryId::as_str).into(),
                         now.into(),
+                        "clearing_entry".into(),
                     ],
                 )
                 .await?;
-                for (id, number, item, role, vat) in [
-                    (
-                        PrefixedUlid::generate("stl").map_err(invalid)?,
-                        1i64,
-                        debt.as_str(),
-                        "DEBIT_OBLIGATION",
-                        0,
-                    ),
-                    (
-                        credit.clone(),
-                        2,
-                        advance.item.as_str(),
-                        "CREDIT_SETTLEMENT",
-                        delta.vat.minor,
-                    ),
-                ] {
-                    self.write(
-                        include_str!("../../../sql/finbridge/settlement_leg.sql"),
-                        [
-                            id.as_str().into(),
-                            batch.as_str().into(),
-                            number.into(),
-                            item.into(),
-                            role.into(),
-                            delta.gross.minor.into(),
-                            vat.into(),
-                            now.into(),
-                        ],
-                    )
+                credit = self
+                    .clear_advance_legs(&batch, &debt, advance, delta, now)
                     .await?;
-                }
                 BookOperation::Change {
                     advance,
                     shipment,

@@ -1,6 +1,8 @@
 //! Exercise internal service admission on the actual encrypted native command and read ports.
 #[path = "finbridge_capture_checks.rs"]
 mod capture_checks;
+#[path = "finbridge_exposure_smoke.rs"]
+mod exposure_checks;
 #[path = "finbridge_settlement_smoke.rs"]
 mod settlement_checks;
 use super::journal_host::initialize;
@@ -160,9 +162,6 @@ async fn authenticated_native_delivery_quarantine_replay_and_refusal()
 #[tokio::test]
 async fn signed_capture_seals_owned_groups_and_statutory_registers()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::journal_host::envelope;
-    use crate::api::dispatch_command;
-    use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::*};
     const ORDINARY: (&str, i64, i64, i64) = ("73200.00", 7_320_000, 1_320_000, 1);
     const MAXIMUM: (&str, i64, i64, i64) = (
         "9999999999999.99",
@@ -171,16 +170,55 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         2,
     );
     const TINY: (&str, i64, i64, i64) = ("0.01", 1, 0, 1);
-    for ((wire, gross, tax, groups), period, usn, mixed) in [
-        (TINY, "OPEN", false, false),
-        (ORDINARY, "HARD_CLOSED", false, false),
-        (ORDINARY, "OPEN", false, false),
-        (MAXIMUM, "OPEN", false, false),
-        (ORDINARY, "OPEN", true, true),
-        (MAXIMUM, "OPEN", true, true),
-        (TINY, "OPEN", true, true),
-        (TINY, "OPEN", false, true),
-    ] {
+    capture_cases(
+        &[
+            (TINY, "OPEN", false, false),
+            (ORDINARY, "HARD_CLOSED", false, false),
+            (ORDINARY, "OPEN", false, false),
+            (MAXIMUM, "OPEN", false, false),
+            (ORDINARY, "OPEN", true, true),
+            (MAXIMUM, "OPEN", true, true),
+            (TINY, "OPEN", true, true),
+            (TINY, "OPEN", false, true),
+        ],
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn signed_write_off_and_exposures_seal_scoped_effects()
+-> Result<(), Box<dyn std::error::Error>> {
+    capture_cases(
+        &[
+            (("500.00", 50_000, 9_016, 1), "OPEN", true, false),
+            (
+                (
+                    "9999999999999.99",
+                    999_999_999_999_999,
+                    180_327_868_852_459,
+                    2,
+                ),
+                "OPEN",
+                true,
+                false,
+            ),
+            (("0.01", 1, 0, 1), "OPEN", true, false),
+        ],
+        true,
+    )
+    .await
+}
+
+type CaptureCase = ((&'static str, i64, i64, i64), &'static str, bool, bool);
+async fn capture_cases(
+    cases: &[CaptureCase],
+    other: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::journal_host::envelope;
+    use crate::api::dispatch_command;
+    use aifina_testkit::{document_scenario::Call, vat_scenario::fixtures::*};
+    for &((wire, gross, tax, groups), period, usn, mixed) in cases {
         let (_dir, dir, seal, org, init) = initialize().await?;
         let engine = &init.core.engine;
         let mut ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
@@ -257,7 +295,14 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
             orphan = parked.data["aggregateId"].clone();
             after = 10400;
         }
-        let payload = delivery(&signer, after, |f| f["money"]["amount"] = json!(wire));
+        let card = other && gross == 50_000;
+        let payment = |f: &mut Value| {
+            f["money"]["amount"] = json!(wire);
+            if card {
+                f["settlementChannel"] = json!("card_acquiring");
+            }
+        };
+        let payload = delivery(&signer, after, payment);
         if usn && tax == 0 {
             let tx = engine.host.begin_immediate_write().await?;
             tx.conn()?
@@ -339,7 +384,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         }
         tx.commit()?;
         let duplicate = delivery(&signer, 10401, |f| {
-            f["money"]["amount"] = json!(wire);
+            payment(f);
             f["cursorSeq"] = json!("10402");
             f["specRevision"] = json!("2027-01");
         });
@@ -353,7 +398,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         assert_eq!(
             tx.conn()?.query_row(
                 include_str!("finbridge_capture_lines.sql"),
-                (gross, tax, if after == 0 { 1 } else { 2 }),
+                (gross, tax, if after == 0 { 1 } else { 2 }, card),
                 |r| r.get::<_, i64>(0)
             )?,
             0
@@ -377,7 +422,12 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
                 )?;
                 tx.commit()?;
             }
-            settlement_checks::lifecycle(engine, &ctx, &service, &signer, mixed).await?;
+            if !other {
+                settlement_checks::lifecycle(engine, &ctx, &service, &signer, mixed).await?;
+            }
+        }
+        if other {
+            exposure_checks::exercise(engine, &ctx, &service, &signer, gross, tax).await?;
         }
         if !orphan.is_null() {
             for outcome in ["POSTED", "ALREADY_RESOLVED"] {

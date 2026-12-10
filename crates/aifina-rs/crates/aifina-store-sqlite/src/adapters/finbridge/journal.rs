@@ -32,6 +32,13 @@ pub trait JournalTx: aifina_pack_ru_connector::usn::UsnStore {
         register: &AdvanceRegister<'_>,
         now: i64,
     ) -> impl Future<Output = Result<RegisteredAdvance>> + Send;
+    /// Correct the originating sales-book row for a sealed advance reclassification.
+    fn reclassify_vat(
+        &mut self,
+        ctx: &TenantCtx,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
+        key: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
     /// Apply statutory registers using the same scoped transaction.
     fn vat(
         &mut self,
@@ -184,6 +191,21 @@ impl JournalTx for Transaction<'_> {
     const SHARE_ROW_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
     fn serialize(&mut self, _: &[String]) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(super::super::settlement::locks::verify_writer_lock(self.0))
+    }
+    fn reclassify_vat(
+        &mut self,
+        ctx: &TenantCtx,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
+        key: &str,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let driver = crate::adapters::ru_vat::SqliteVatDriver::with_ctx(self.0, ctx, key);
+        std::future::ready(
+            aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo(driver)
+                .project_settlement_vat(batch)
+                .now_or_never()
+                .ok_or_else(|| invalid("SQLite advance reclassification yielded"))
+                .and_then(|r| r),
+        )
     }
     fn settlement_books(
         &mut self,

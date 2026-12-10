@@ -187,5 +187,35 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
         f["cursorSeq"] = json!((after + 1).to_string())
     });
     send(refund, "POSTED").await?;
-    position(0).await
+    position(0).await?;
+    after += 1;
+    let card_ref = &refs[1]["sourceFactRef"];
+    for index in [8, 7] {
+        let payload = signed_fact(&signer, after, index, |f| {
+            f["originalFactRef"] = card_ref.clone();
+            f["taxContext"]["vatRateCode"] = json!("VAT_22_122");
+            f["money"]["amount"] = json!("1.22");
+            f["cursorSeq"] = json!((after + 1).to_string());
+        });
+        send(payload, "POSTED").await?;
+        after += 1;
+    }
+    let rest = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT i.open_amount_minor,a.open_vat_minor FROM fin_open_item i
+         JOIN ru_vat_advance_ledger a ON a.org_id=i.org_id AND a.open_item_id=i.id
+         WHERE i.org_id=$1 AND i.item_kind='AR_ADVANCE' AND i.orig_amount_minor=122",
+    )
+    .bind(&org)
+    .fetch_one(&owner)
+    .await?;
+    assert_eq!(rest, (0, 0));
+    let corrections = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM ru_vat_sales_book WHERE org_id=$1 AND corrects_row_id IS NOT NULL
+         AND sales_gross_minor=-122 AND vat_22_minor=-22",
+    )
+    .bind(&org)
+    .fetch_one(&owner)
+    .await?;
+    assert_eq!(corrections, 1);
+    Ok(())
 }

@@ -149,10 +149,14 @@ impl Service {
         self.check(ctx, key)?;
         if key == INGEST {
             let proof: SignedDelivery = serde_json::from_value(payload.clone()).map_err(invalid)?;
-            if let Err(e) = proof.admit(&self.source)
-                && !authenticated_refusal(&e)
-            {
-                return Err(e);
+            match proof.admit(&self.source) {
+                Ok(delivery) => {
+                    if let aifina_bridges::finbridge::DeliveryRecord::Known(f) = delivery.record() {
+                        super::exposure::authorize(ctx, f.details().fact_type)?;
+                    }
+                }
+                Err(e) if !authenticated_refusal(&e) => return Err(e),
+                Err(_) => {}
             }
         }
         let b = self.binding();
@@ -168,6 +172,20 @@ impl Service {
             &payload,
         ))
         .map_err(invalid)?;
+        // A receipt issued with broader visibility must not bypass the source checks on retry.
+        let fingerprint =
+            if key == REPLAY || ctx.visible_direction_ids != "*" || !ctx.read_sensitive {
+                jcs_sha256_hex(&(
+                    fingerprint,
+                    &ctx.actor_id,
+                    &ctx.active_role_id,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                ))
+                .map_err(invalid)?
+            } else {
+                fingerprint
+            };
         let cmd = CommandEnvelope {
             command_key: key.into(),
             idempotency_key: fingerprint,

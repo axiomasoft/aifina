@@ -12,6 +12,7 @@ pub(super) struct Snapshot {
     pub original: Option<OriginalEffect>,
     pub state: Option<PostingState>,
     pub(super) missing_payment: bool,
+    pub(super) discrepancy_source: Option<(String, DocumentId)>,
     advances: BTreeMap<(String, BusinessDate, Option<String>), VatRule>,
 }
 impl UnitOfWork for Snapshot {
@@ -85,6 +86,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
 
     pub(super) async fn snapshot(
         &mut self,
+        ctx: &TenantCtx,
         service: &Service,
         f: &ValidatedFact,
         now: i64,
@@ -96,6 +98,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             original: None,
             state: None,
             missing_payment: false,
+            discrepancy_source: None,
             advances: BTreeMap::new(),
         };
         if s.receipt.is_some() {
@@ -194,7 +197,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         let target_period = self.period(posting_date).await?;
         let lot_ref = match d.fact_type {
-            FactType::RefundSucceeded => d.original_fact_ref.as_ref(),
+            FactType::RefundSucceeded | FactType::ExposureOverRefund => {
+                d.original_fact_ref.as_ref()
+            }
             FactType::AllocationApplied | FactType::ExposureOverCapture => d
                 .advance_payment_refs
                 .first()
@@ -205,8 +210,10 @@ impl<D: JournalTx> FinBridgeStore<D> {
             Some(r) => self.lot_balance(BalanceKind::Lot, r).await?,
             None => None,
         };
-        if d.fact_type == FactType::AllocationApplied
-            && lot.is_none()
+        if matches!(
+            d.fact_type,
+            FactType::AllocationApplied | FactType::ExposureOverCapture
+        ) && lot.is_none()
             && let Some(reference) = lot_ref
         {
             if self.receipt(reference).await?.is_some() {
@@ -281,6 +288,18 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 );
             }
         }
+        let discrepancy = if d.fact_type == FactType::ExposureDiscrepancy {
+            let (direction, key, doc) = self
+                .discrepancy_source(f, &buyer, contract.as_ref(), ctx)
+                .await?;
+            if legal_document.as_ref().is_some_and(|id| id != &doc) {
+                return Err(invalid("bank discrepancy document differs"));
+            }
+            s.discrepancy_source = Some((key, doc));
+            Some(direction)
+        } else {
+            None
+        };
         s.state = Some(PostingState {
             dimensions: PostingDimensions {
                 buyer,
@@ -300,7 +319,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             simplified_tax: service.simplified_tax,
             individual_buyer: r["kind"] == "person",
             use_reserve: false,
-            discrepancy: None,
+            discrepancy,
         });
         Ok(s)
     }

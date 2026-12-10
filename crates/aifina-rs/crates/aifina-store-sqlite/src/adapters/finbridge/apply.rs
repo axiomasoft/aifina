@@ -83,6 +83,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 return canonicalize_jcs_string(&serde_json::json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":proof})).map_err(invalid);
             }
         };
+        if let Some(f) = fact {
+            exposure::authorize(ctx, f.details().fact_type)?;
+        }
         let (stream, opening) = match replay {
             Some((stream, opening)) => (stream, Some(opening)),
             None => (self.lock_stream(&source).await?, None),
@@ -122,8 +125,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
             .version
             .checked_add(1)
             .ok_or_else(|| invalid("effects version exhausted"))?;
+        let mut discrepancy_source = None;
         let decision = if let Some(f) = fact {
-            let s = self.snapshot(&source, f, now).await?;
+            let s = self.snapshot(ctx, &source, f, now).await?;
             let decision = match &proof {
                 _ if s.missing_payment => Ok(ProjectionDecision::Quarantine(
                     QuarantineReason::MissingOriginalFactRef,
@@ -172,6 +176,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     );
                 }
             }
+            discrepancy_source = s.discrepancy_source;
             decision
         } else {
             ProjectionDecision::Quarantine(QuarantineReason::UnknownSchemaVersion)
@@ -217,6 +222,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 if !matches!(
                     kind,
                     PaymentCaptured
+                        | WriteOffRecorded
+                        | ExposureOverCapture
+                        | ExposureDiscrepancy
                         | ExposureOverRefund
                         | InvoiceIssued
                         | AllocationApplied
@@ -230,8 +238,22 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 let settlement = self
                     .prepare_settlement(ctx, f, &mut plan, &source, now)
                     .await?;
-                let (group, additional) = self
-                    .post_fact(ctx, &plan, f, settlement.original_entry(), now)
+                let discrepancy_key = discrepancy_source.map(|(key, doc)| {
+                    plan.dimensions.legal_document = Some(doc);
+                    key
+                });
+                let other = self.prepare_exposure(ctx, f, &mut plan, &source).await?;
+                let (group, mut additional) = self
+                    .post_fact(
+                        ctx,
+                        &plan,
+                        f,
+                        settlement.original_entry(),
+                        discrepancy_key.as_deref(),
+                        now,
+                    )
+                    .await?;
+                self.apply_exposure(ctx, &plan, other, &group, &mut additional, now)
                     .await?;
                 self.settle(ctx, f, &plan, &settlement, &group, &additional, now)
                     .await?;
@@ -293,6 +315,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         plan: &PostingPlan,
         f: &ValidatedFact,
         original_entry: Option<&aifina_core::JournalEntryId>,
+        discrepancy_key: Option<&str>,
         now: i64,
     ) -> Result<(SealedGroup, Vec<SealedGroup>)> {
         for period in std::iter::once(&plan.target_period).chain(plan.original_period.as_ref()) {
@@ -303,7 +326,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         let split = matches!(
             f.details().fact_type,
-            FactType::AllocationApplied | FactType::AllocationReversed
+            FactType::AllocationApplied
+                | FactType::AllocationReversed
+                | FactType::ExposureOverCapture
         ) || plan
             .movements
             .iter()
@@ -364,10 +389,26 @@ impl<D: JournalTx> FinBridgeStore<D> {
             };
             self.db.reverse(ctx, cmd, key, now).await?
         } else {
-            self.db.post(ctx, &event, key, now).await?
+            self.db
+                .post(ctx, &event, discrepancy_key.unwrap_or(key), now)
+                .await?
         };
         let mut additional = Vec::new();
-        if !extra.is_empty() {
+        if let Some(obs) = &plan.observation {
+            additional.push(
+                self.db
+                    .post(
+                        ctx,
+                        &JournalEvent {
+                            movements: std::slice::from_ref(&obs.movement),
+                            ..event
+                        },
+                        &format!("{key}:observation"),
+                        now,
+                    )
+                    .await?,
+            );
+        } else if !extra.is_empty() && f.details().fact_type != FactType::ExposureOverCapture {
             additional.push(
                 self.db
                     .post(

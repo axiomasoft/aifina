@@ -11,6 +11,17 @@ impl JournalTx for Transaction<'_> {
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
     }
+    async fn reclassify_vat(
+        &mut self,
+        ctx: &TenantCtx,
+        batch: &aifina_ledger::domain::settlement::SettlementBatch,
+        key: &str,
+    ) -> Result<(), ProblemDetails> {
+        let driver = crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, key);
+        aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo(driver)
+            .project_settlement_vat(batch)
+            .await
+    }
     async fn settlement_books(
         &mut self,
         ctx: &TenantCtx,

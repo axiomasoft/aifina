@@ -19,6 +19,7 @@ pub(super) struct PaymentLink {
 }
 
 pub(super) struct Advance {
+    pub source_entry: JournalEntryId,
     pub item: PrefixedUlid,
     pub unit: TaxId,
     pub payment: PaymentLink,
@@ -75,7 +76,7 @@ pub(super) fn unique(mut rows: Vec<Row>, what: &str) -> Result<Row> {
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
-    async fn advance(
+    pub(super) async fn advance(
         &mut self,
         p: &PostingPlan,
         reference: Option<&str>,
@@ -132,6 +133,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             ));
         }
         Ok(Advance {
+            source_entry: JournalEntryId::parse(&row["entry"]).map_err(invalid)?,
             item: row["item"].parse().map_err(invalid)?,
             unit: TaxId::parse(&row["unit"]).map_err(invalid)?,
             payment: PaymentLink {

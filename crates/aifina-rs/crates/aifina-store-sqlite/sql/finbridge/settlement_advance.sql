@@ -1,4 +1,4 @@
-SELECT f.source_fact_ref, d.signature_evidence_jcs, i.id AS item, h.id AS document, h.number,
+SELECT j.id AS entry, f.source_fact_ref, d.signature_evidence_jcs, i.id AS item, h.id AS document, h.number,
        CAST(h.economic_date AS TEXT) AS day, v.id AS invoice, t.filing_unit_id AS unit,
        CAST(i.open_amount_minor AS TEXT) AS gross, CAST(i.open_vat_minor AS TEXT) AS vat
 FROM finbridge_inbox_fact f

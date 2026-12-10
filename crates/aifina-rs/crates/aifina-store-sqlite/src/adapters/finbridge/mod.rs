@@ -1,11 +1,13 @@
 //! FinBridge storage on the caller's scoped transaction. Both engines use the
 //! existing bound-statement adapter and the same portable DML.
 mod accounting;
+mod advance_reclassification;
 mod advance_register;
 pub use advance_register::AdvanceRegister;
 mod capture;
 use aifina_ledger::domain::journal::sealed::SealedGroup;
 mod evidence;
+mod exposure;
 mod journal;
 mod migration;
 pub use journal::{JournalEvent, JournalTx};
