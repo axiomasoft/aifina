@@ -2,6 +2,7 @@
 pub mod advance_lock;
 #[cfg(test)]
 mod advance_lock_smoke;
+pub mod attendance;
 pub mod deal;
 pub mod saga;
 mod sibling;

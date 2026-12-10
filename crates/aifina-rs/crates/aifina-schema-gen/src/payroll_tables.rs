@@ -16,6 +16,9 @@ const fn opt(n: &'static str, t: T) -> C {
     C::nullable(n, t)
 }
 
+mod attendance;
+#[cfg(test)]
+mod attendance_smoke;
 mod evidence;
 
 /// Returns the HR and payroll tables in FK topological order.
@@ -256,7 +259,7 @@ pub fn new_tables() -> Vec<TableSpec> {
         ],
     };
 
-    vec![
+    let mut tables = vec![
         pii_vault,
         person,
         slot,
@@ -265,7 +268,9 @@ pub fn new_tables() -> Vec<TableSpec> {
         register,
         evidence::delivery_claim(),
         evidence::npd_receipt(),
-    ]
+    ];
+    tables.extend(attendance::tables());
+    tables
 }
 
 pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
@@ -300,13 +305,16 @@ pub(crate) fn foreign_keys(table: &str) -> &'static str {
             ",\n    FOREIGN KEY (org_id, displaces_entry_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT",
             ",\n    FOREIGN KEY (org_id, posted_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT"
         ),
-        _ => "",
+        _ => attendance::foreign_keys(table),
     }
 }
 
 pub(crate) fn table_checks(table: &str) -> &'static str {
     match table {
         "pay_calc_register" => ",\n    CHECK (for_start_date <= for_end_date)",
+        "seam_attendance_inbox" | "pay_retro_recalc_queue" => {
+            ",\n    CHECK (substr(id, 1, 4) = 'ext_')"
+        }
         _ => "",
     }
 }
@@ -340,5 +348,8 @@ pub fn is_payroll_table(name: &str) -> bool {
             | "pay_calc_register"
             | "hr_efs1_delivery_claim"
             | "pay_npd_receipt"
+            | "seam_attendance_inbox"
+            | "pay_timesheet_t13"
+            | "pay_retro_recalc_queue"
     )
 }

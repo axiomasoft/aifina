@@ -284,3 +284,8 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 
 - [PASS-2] P9.3b §6.1–6.3 — `aifina-store-pg/src/adapters/scenario.rs:36`. Exercise concurrent delivery, rollback, posted-entry reversal, placement isolation and restart on PG19 and SQLite3MC. Verify key rotation, temporal aliases and missed-webhook recovery with the PHP runner.
 - [PASS-2] P9.3b §6.4 — `aifina-api/src/mcp/federation.rs:30`. Verify external pin consumption, QR/PDF delivery and the УПД flow. Activate F04/F05 after the stock provider ships.
+
+### FlexCRM attendance and payroll
+
+- [PASS-2] P9.4a §6.1–6.2. Exercise concurrent revisions, crash rollback, upgrade FKs, and tenant/direction/sensitive access on SQLite3MC and PG19. Cover batch boundaries, temporal aliases and replay sequences against the installed T-13 and retro tables in `aifina-schema-gen/src/payroll_tables/attendance.rs:13`.
+- [PASS-2] P9.4a §6.3. Reconcile all payout windows against the active deadline rule and production calendar, and verify closed-period replacements and ZUP consumption of corrected shifts from `packs/ru/connector/src/payroll_attendance.rs:1`.
