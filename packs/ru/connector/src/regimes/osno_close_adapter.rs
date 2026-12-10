@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{
     RuRegimesDriver, bad_in, ensure_unit_and_open, load_active_ru_pack, parse_money, parse_strict,
-    period_end_iso, query_table, req_str, run_pinned,
+    query_table, reporting_date, req_str, run_pinned,
 };
 use crate::vat::codec::mk_money;
 use crate::vat::sql_repo::Args;
@@ -90,6 +90,7 @@ pub async fn resolve_stage_8_osno_plan<D: RuRegimesDriver>(
         cur,
         now,
     } = inp;
+    let reporting_date = reporting_date(period)?;
     if pol.special_tax_regime {
         return Ok(None);
     }
@@ -123,9 +124,9 @@ pub async fn resolve_stage_8_osno_plan<D: RuRegimesDriver>(
     let from_db = !open.is_empty();
     let mut lots: Vec<Value> = open.iter().map(|r| Ok(json!({"loss_id": r.s("id")?, "origin_year": r.i("origin_tax_year")?, "remaining": mm(r.i("remaining_loss_minor")?)}))).collect::<Result<_, ProblemDetails>>()?;
     if !from_db && avail_loss > 0 {
-        lots.push(json!({"loss_id": "synthetic_close_loss", "origin_year": period[0..4].parse::<i64>().unwrap_or(2025) - 1, "remaining": mm(avail_loss)}));
+        lots.push(json!({"loss_id": "synthetic_close_loss", "origin_year": reporting_date.inner().year() - 1, "remaining": mm(avail_loss)}));
     }
-    let mut batch = json!({"reporting_date": period_end_iso(period)?, "ytd_tax_base_before_adjustments": mm(ytd), "prior_assessed_fb": mm(p_fb), "prior_assessed_rb": mm(p_rb), "loss_pool_fifo": lots});
+    let mut batch = json!({"reporting_date": reporting_date, "ytd_tax_base_before_adjustments": mm(ytd), "prior_assessed_fb": mm(p_fb), "prior_assessed_rb": mm(p_rb), "loss_pool_fifo": lots});
     let (mut d_fb, mut d_rb, mut total_ytd) = (0_i64, 0_i64, 0_i64);
     for d in run_pinned(drv, &pack, "RU_OSNO_PROFIT_25", &mut batch, now).await? {
         let meta: Value = serde_json::from_str(req_str(&d, "metadata")?).map_err(bad_in)?;
