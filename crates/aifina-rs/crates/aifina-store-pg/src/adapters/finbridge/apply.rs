@@ -1,12 +1,24 @@
 use super::*;
 use crate::adapters::{coa::PgCoaRepository, tax::transaction::Transaction};
 use aifina_ledger::domain::journal::sealed::SealedGroup;
-use aifina_store_sqlite::adapters::finbridge::{JournalEvent, JournalTx};
+use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
+use aifina_store_sqlite::adapters::finbridge::{AdvanceRegister, JournalEvent, JournalTx};
 
 impl JournalTx for Transaction<'_> {
-    const PERIOD_READ_LOCK: &'static str = " FOR SHARE OF l";
+    const SHARE_ROW_LOCK: &'static str = " FOR SHARE OF l";
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
+    }
+    const STANDALONE: bool = false;
+    async fn register_advance(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &AdvanceRegister<'_>,
+        now: i64,
+    ) -> Result<RegisteredAdvance, ProblemDetails> {
+        let driver =
+            crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, register.reference());
+        register.write(driver, ctx, now, Self::STANDALONE).await
     }
     async fn vat(
         &mut self,

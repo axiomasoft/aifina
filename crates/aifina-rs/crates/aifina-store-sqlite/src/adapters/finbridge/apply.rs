@@ -137,6 +137,17 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 SignedDelivery::Page { .. } => project(f, &s),
             }
             .map_err(invalid)?;
+            if matches!(decision, ProjectionDecision::NoopAlreadyApplied)
+                && f.details().fact_type == FactType::PaymentCaptured
+            {
+                self.verify_capture(
+                    f,
+                    s.receipt
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing applied capture"))?,
+                )
+                .await?;
+            }
             for delivery in &linked {
                 let DeliveryRecord::Known(other) = delivery.record() else {
                     return Err(invalid("opening member changed classification"));
@@ -201,32 +212,36 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 if !matches!(
                     kind,
                     FactType::PaymentCaptured | FactType::ExposureOverRefund
-                ) || plan.income.is_some()
+                ) || (kind != FactType::PaymentCaptured && plan.income.is_some())
                 {
                     return Err(invalid(format!(
                         "required register writer unavailable for {kind:?}"
                     )));
                 }
                 let (group, additional) = self.post_fact(ctx, &plan, f, now).await?;
-                if f.details().fact_type == FactType::PaymentCaptured {
-                    self.capture(
-                        ctx,
-                        &plan,
-                        &group,
-                        additional.first().unwrap_or(&group),
-                        now,
+                let receipt = AppliedReceipt::from(plan.as_ref());
+                let capture = if kind == FactType::PaymentCaptured {
+                    Some(
+                        self.capture(ctx, f, &plan, &group, additional.first(), now)
+                            .await?,
                     )
-                    .await?;
-                }
+                } else {
+                    None
+                };
                 self.insert_receipt_with_groups(
                     &stream,
                     f,
-                    &AppliedReceipt::from(plan.as_ref()),
+                    &receipt,
                     group.id.as_str(),
                     &additional,
                     now,
                 )
                 .await?;
+                if let Some(result) = capture
+                    && self.verify_capture(f, &receipt).await? != result
+                {
+                    return Err(invalid("persisted advance differs from register receipt"));
+                }
                 if let Some(lot) = &plan.lot {
                     self.insert_balance(
                         BalanceKind::Lot,

@@ -8,7 +8,7 @@ type Read<T> = std::result::Result<T, ProjectionError>;
 
 pub(super) struct Snapshot {
     owner: AccountingScope,
-    receipt: Option<AppliedReceipt>,
+    pub(super) receipt: Option<AppliedReceipt>,
     pub original: Option<OriginalEffect>,
     pub state: Option<PostingState>,
     advances: BTreeMap<(String, BusinessDate, Option<String>), VatRule>,
@@ -66,7 +66,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let sql = format!(
             "{}{}",
             include_str!("../../../sql/finbridge/posting_period.sql"),
-            D::PERIOD_READ_LOCK
+            D::SHARE_ROW_LOCK
         );
         let rows = self.rows(&sql, [month.into()]).await?;
         let r = rows
@@ -219,28 +219,27 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 let [r] = rows.as_slice() else {
                     return Err(invalid("missing or ambiguous signed VAT rule"));
                 };
-                let row = (
-                    r["id"].clone(),
-                    r["num"].parse().map_err(invalid)?,
-                    r["den"].parse().map_err(invalid)?,
-                    r["rounding_mode"].clone(),
-                    r["content_sha256"].clone(),
-                    r["rule_key"].clone(),
-                    r["since"].clone(),
-                    r.get("until").cloned(),
-                );
                 VatRule {
-                    pinned: aifina_ledger::adapters::periods::storage::decode_tax_rate(
-                        Some(row),
-                        code,
-                        date,
-                    )?,
+                    pinned: decode_rate(r, code, date)?,
                     hint_codes: hints.clone(),
                 }
             }
         };
-        let bank=self.rows("SELECT CAST(booking_date AS TEXT) AS day,CASE WHEN is_credit THEN 'credit' ELSE 'debit' END AS side FROM bnk_statement_tx b JOIN core_organization o ON o.id=b.org_id WHERE o.tenant_account_id=$1 AND b.org_id=$2 AND b.provider_tx_id=$3 AND b.status='POSTED_SETTLED' AND b.currency_code=$4 AND b.amount_minor=$5",
-            [d.aggregate_ref.as_str().into(),currency.as_str().into(),d.ledger_money().map_err(invalid)?.minor.into()]).await?;
+        let bank_sql = format!(
+            "{}{}",
+            include_str!("../../../sql/finbridge/settled_bank_entry.sql"),
+            D::SHARE_ROW_LOCK
+        );
+        let bank = self
+            .rows(
+                &bank_sql,
+                [
+                    d.aggregate_ref.as_str().into(),
+                    currency.as_str().into(),
+                    d.ledger_money().map_err(invalid)?.minor.into(),
+                ],
+            )
+            .await?;
         let settled = match bank.as_slice() {
             [] => None,
             [one] => Some(one),
@@ -281,4 +280,22 @@ impl<D: JournalTx> FinBridgeStore<D> {
         });
         Ok(s)
     }
+}
+
+pub(super) fn decode_rate(
+    r: &Row,
+    code: &str,
+    date: BusinessDate,
+) -> Result<aifina_ledger::domain::periods::statutory_policy::PinnedTaxRate> {
+    let row = (
+        r["id"].clone(),
+        r["num"].parse().map_err(invalid)?,
+        r["den"].parse().map_err(invalid)?,
+        r["rounding_mode"].clone(),
+        r["content_sha256"].clone(),
+        r["rule_key"].clone(),
+        r["since"].clone(),
+        r.get("until").cloned(),
+    );
+    aifina_ledger::adapters::periods::storage::decode_tax_rate(Some(row), code, date)
 }

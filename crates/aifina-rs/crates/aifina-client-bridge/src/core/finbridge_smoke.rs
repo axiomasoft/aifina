@@ -1,4 +1,6 @@
 //! Exercise internal service admission on the actual encrypted native command and read ports.
+#[path = "finbridge_capture_checks.rs"]
+mod capture_checks;
 use super::journal_host::initialize;
 use crate::adapters::NativeSemanticQuery;
 use aifina_core::{ActorKind, CommandReceiptId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
@@ -205,17 +207,22 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         document_scenario::Call, journal_fixture::cash_and_receivable_accounts,
         vat_scenario::fixtures::*,
     };
-    for (wire, gross, tax, groups, period) in [
-        ("0.01", 1, 0, 0, "OPEN"),
-        ("73200.00", 7_320_000, 1_320_000, 0, "HARD_CLOSED"),
-        ("73200.00", 7_320_000i64, 1_320_000i64, 1, "OPEN"),
-        (
-            "9999999999999.99",
-            999_999_999_999_999,
-            180_327_868_852_459,
-            2,
-            "OPEN",
-        ),
+    const ORDINARY: (&str, i64, i64, i64) = ("73200.00", 7_320_000, 1_320_000, 1);
+    const MAXIMUM: (&str, i64, i64, i64) = (
+        "9999999999999.99",
+        999_999_999_999_999,
+        180_327_868_852_459,
+        2,
+    );
+    const TINY: (&str, i64, i64, i64) = ("0.01", 1, 0, 1);
+    for ((wire, gross, tax, groups), period, usn) in [
+        (TINY, "OPEN", false),
+        (ORDINARY, "HARD_CLOSED", false),
+        (ORDINARY, "OPEN", false),
+        (MAXIMUM, "OPEN", false),
+        (ORDINARY, "OPEN", true),
+        (MAXIMUM, "OPEN", true),
+        (TINY, "OPEN", true),
     ] {
         let (_dir, dir, seal, org, init) = initialize().await?;
         let engine = &init.core.engine;
@@ -241,6 +248,19 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
                 .replace("'51'", "'76.02'")
                 .replace("'62'", "'76.09'"),
         )?;
+        let preset = if usn {
+            let (seed, _) = aifina_testkit::usn_scenario::seed(&org)?;
+            db.execute_batch(seed.strip_prefix(&a).unwrap())?;
+            db.execute_batch(&format!(
+                include_str!("finbridge_capture_bank.sql"),
+                org = org,
+                gross = gross,
+                digest = "b".repeat(64)
+            ))?;
+            "ru_usn_vat_general"
+        } else {
+            "ru_osno_vat_22"
+        };
         for (kind, external, internal) in [
             (
                 "counterparty",
@@ -259,7 +279,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
             Call::new(
                 "tax.provision_filing_unit",
                 "unit",
-                json!({"packCode":"pack.ru.vat.2026","preset":"ru_osno_vat_22","period":"2026-Q2","start":"2026-04-01","end":"2026-06-30"}),
+                json!({"packCode":"pack.ru.vat.2026","preset":preset,"period":"2026-Q2","start":"2026-04-01","end":"2026-06-30"}),
             ),
         ] {
             dispatch_command(&init.core, envelope(&org, call)?).await?;
@@ -267,11 +287,23 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         ctx.actor_kind = ActorKind::Service;
         ctx.active_role_id = "chief_accountant".into();
         let signer = SigningKey::from_bytes(&[13; 32]);
-        let service = service(&ctx, &signer);
+        let mut service = service(&ctx, &signer);
+        Arc::get_mut(&mut service).unwrap().simplified_tax = usn;
+        let tx = engine.host.begin_immediate_write().await?;
+        let initial_groups: i64 =
+            tx.conn()?
+                .query_row("SELECT COUNT(*) FROM fin_posting_group", [], |r| r.get(0))?;
+        let before_threshold = capture_checks::threshold(&tx)?;
+        let before_rollback: i64 =
+            tx.conn()?
+                .query_row(include_str!("finbridge_capture_rollback.sql"), [], |r| {
+                    r.get(0)
+                })?;
+        tx.commit()?;
         let bus = engine.command_bus.as_ref();
         let mut after = 0;
         let mut orphan = Value::Null;
-        if groups == 1 {
+        if !usn && groups == 1 && tax > 0 && period == "OPEN" {
             let payload = signed_fact(&signer, 0, 7, |f| f["cursorSeq"] = json!("10400"));
             let parked = service.dispatch(bus, &ctx, INGEST, payload).await?;
             assert_eq!(parked.data["outcome"], "QUARANTINED");
@@ -279,17 +311,37 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
             after = 10400;
         }
         let payload = delivery(&signer, after, |f| f["money"]["amount"] = json!(wire));
-        if groups == 0 {
+        if usn && tax == 0 {
+            let tx = engine.host.begin_immediate_write().await?;
+            tx.conn()?
+                .execute("UPDATE bnk_statement_tx SET booking_date='2026-04-03'", [])?;
+            tx.commit()?;
+            let rejected = service
+                .dispatch(bus, &ctx, INGEST, payload.clone())
+                .await
+                .unwrap_err();
+            assert!(rejected.detail.contains("capture date"), "{rejected:?}");
+            let tx = engine.host.begin_immediate_write().await?;
+            assert_eq!(capture_checks::threshold(&tx)?, before_threshold);
+            assert_eq!(
+                tx.conn()?
+                    .query_row(include_str!("finbridge_capture_rollback.sql"), [], |r| r
+                        .get::<_, i64>(0))?,
+                before_rollback
+            );
+            tx.conn()?
+                .execute("UPDATE bnk_statement_tx SET booking_date='2026-04-02'", [])?;
+            tx.commit()?;
+        }
+        if period != "OPEN" {
             let err = service
                 .dispatch(bus, &ctx, INGEST, payload)
                 .await
                 .unwrap_err();
-            let reason = if period == "OPEN" {
-                "sealed VAT"
-            } else {
-                "posting date outside admitted period"
-            };
-            assert!(err.detail.contains(reason), "{err:?}");
+            assert!(
+                err.detail.contains("posting date outside admitted period"),
+                "{err:?}"
+            );
             let tx = engine.host.begin_immediate_write().await?;
             assert_eq!(
                 tx.conn()?
@@ -301,7 +353,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         }
         if groups == 2 {
             for target in [
-                "fin_posting_group WHEN EXISTS(SELECT 1 FROM fin_posting_group)",
+                "fin_posting_group WHEN EXISTS(SELECT 1 FROM fin_posting_group WHERE org_id=NEW.org_id AND source_document_id=NEW.source_document_id)",
                 "finbridge_inbox_fact",
                 "finbridge_fact_posting_group WHEN EXISTS(SELECT 1 FROM finbridge_fact_posting_group)",
                 "finbridge_posting_provenance WHEN NEW.posting_group_id<>(SELECT posting_group_id FROM finbridge_inbox_fact)",
@@ -321,8 +373,9 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
                         [],
                         |r| r.get::<_, i64>(0)
                     )?,
-                    0
+                    before_rollback
                 );
+                assert_eq!(capture_checks::threshold(&tx)?, before_threshold);
                 tx.conn()?.execute_batch("DROP TRIGGER reject_capture")?;
                 tx.commit()?;
             }
@@ -330,22 +383,13 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         let result = service.dispatch(bus, &ctx, INGEST, payload).await?;
         assert_eq!(result.data["outcome"], "POSTED");
         let tx = engine.host.begin_immediate_write().await?;
-        let db = tx.conn()?;
-        let count = |table: &str| {
-            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
-                r.get::<_, i64>(0)
-            })
-        };
-        assert_eq!(count("finbridge_fact_posting_group")?, groups);
-        assert_eq!(count("finbridge_posting_provenance")?, 8);
-        let (g,v,same):(i64,i64,bool)=db.query_row("SELECT orig_amount_minor,orig_vat_minor,source_entry_id=vat_entry_id FROM fin_open_item WHERE source_document_id=?1",[doc.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        assert_eq!((g, v, same), (gross, tax, groups == 1));
-        let book: i64 = db.query_row(
-            "SELECT sales_gross_minor FROM ru_vat_sales_book WHERE kvo_code='02'",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(book, gross);
+        capture_checks::registers(&tx, &doc, gross, tax, groups, usn)?;
+        if tax == 0 {
+            tx.conn()?.execute(
+                "UPDATE tax_pack_install SET status='SUPERSEDED' WHERE status='ACTIVE'",
+                [],
+            )?;
+        }
         tx.commit()?;
         let duplicate = delivery(&signer, 10401, |f| {
             f["money"]["amount"] = json!(wire);
@@ -358,6 +402,7 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
         );
         // A transport-only re-export must leave every original group, line and cutoff intact.
         let tx = engine.host.begin_immediate_write().await?;
+        capture_checks::registers(&tx, &doc, gross, tax, groups, usn)?;
         assert_eq!(
             tx.conn()?.query_row(
                 include_str!("finbridge_capture_lines.sql"),
@@ -370,32 +415,12 @@ async fn signed_capture_seals_owned_groups_and_statutory_registers()
             tx.conn()?
                 .query_row("SELECT COUNT(*) FROM fin_posting_group", [], |r| r
                     .get::<_, i64>(0))?,
-            groups
+            initial_groups + groups
         );
-        tx.commit()?;
-        if groups == 2 {
-            let tx = engine.host.begin_immediate_write().await?;
-            let (seed, _) = aifina_testkit::usn_scenario::seed(&org)?;
-            tx.conn()?.execute_batch(seed.strip_prefix(&a).unwrap())?;
-            tx.commit()?;
-            let usn = Call::new(
-                "tax.provision_filing_unit",
-                "usn",
-                json!({"packCode":"pack.ru.vat.2026","preset":"ru_usn_vat_general","period":"2026-Q2","start":"2026-04-01","end":"2026-06-30"}),
-            );
-            let unit = dispatch_command(&init.core, envelope(&org, usn)?)
-                .await?
-                .aggregate_id;
-            let cash = Call::new(
-                "tax.commit",
-                "cash",
-                json!({"filingUnitId":unit,"sourceDocId":doc}),
-            );
-            let err = dispatch_command(&init.core, envelope(&org, cash)?)
-                .await
-                .unwrap_err();
-            assert!(err.detail.contains("expected one scoped record"), "{err:?}");
+        if usn {
+            capture_checks::cash(&tx, &doc, gross - tax, before_threshold)?;
         }
+        tx.commit()?;
         if !orphan.is_null() {
             for outcome in ["POSTED", "ALREADY_RESOLVED"] {
                 let replay = json!({"opening":orphan,"attempt":CommandReceiptId::generate()});

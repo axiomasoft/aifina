@@ -4,6 +4,8 @@ SELECT
     (SELECT COUNT(*) FROM fin_journal_line) +
     (SELECT COUNT(*) FROM fin_entry_seal) +
     (SELECT COUNT(*) FROM fin_open_item) +
+    (SELECT COUNT(*) FROM ru_usn_kudir_entry) +
+    (SELECT COUNT(*) FROM tax_entry_tag) +
     (SELECT COUNT(*) FROM tax_event) +
     (SELECT COUNT(*) FROM tax_ledger_entry) +
     (SELECT COUNT(*) FROM ru_vat_sales_book) +

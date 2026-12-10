@@ -14,14 +14,24 @@ use aifina_ledger::{
     },
     ports::coa::CoaRepository,
 };
+use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
 use futures_util::FutureExt;
 
 /// Engine-local operations on the connection already held by the command bus.
 pub trait JournalTx: TaxStorePort {
     /// Row lock retained until the receipt transaction commits.
-    const PERIOD_READ_LOCK: &'static str;
+    const SHARE_ROW_LOCK: &'static str;
     /// Acquire transaction resources in the same namespace as settlement.
     fn serialize(&mut self, keys: &[String]) -> impl Future<Output = Result<()>> + Send;
+    /// Deployment mode for register authorization.
+    const STANDALONE: bool;
+    /// Register the actual advance on the underlying VAT driver.
+    fn register_advance(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &AdvanceRegister<'_>,
+        now: i64,
+    ) -> impl Future<Output = Result<RegisteredAdvance>> + Send;
     /// Apply statutory registers using the same scoped transaction.
     fn vat(
         &mut self,
@@ -141,9 +151,26 @@ impl JournalEvent<'_> {
     }
 }
 impl JournalTx for Transaction<'_> {
-    const PERIOD_READ_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
+    const SHARE_ROW_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
     fn serialize(&mut self, _: &[String]) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(super::super::settlement::locks::verify_writer_lock(self.0))
+    }
+    const STANDALONE: bool = true;
+    fn register_advance(
+        &mut self,
+        ctx: &TenantCtx,
+        register: &AdvanceRegister<'_>,
+        now: i64,
+    ) -> impl Future<Output = Result<RegisteredAdvance>> + Send {
+        let driver =
+            super::super::ru_vat::SqliteVatDriver::with_ctx(self.0, ctx, register.reference());
+        std::future::ready(
+            register
+                .write(driver, ctx, now, Self::STANDALONE)
+                .now_or_never()
+                .ok_or_else(|| invalid("SQLite VAT registration yielded"))
+                .and_then(|r| r),
+        )
     }
     fn vat(
         &mut self,
