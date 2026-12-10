@@ -185,7 +185,7 @@ async fn signed_settlement_through_pg_command_bus() -> TestResult {
 
 #[tokio::test]
 async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
-    use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, WAKEUP};
+    use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, RETAIN, WAKEUP};
     let bus = PgCommandBus::new(Arc::new(PlacementRouter::new_empty()), Arc::default());
     let ctx = TenantCtx {
         org_id: aifina_core::OrgId::generate(),
@@ -200,7 +200,7 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
     };
-    for key in [WAKEUP, INGEST, CONFIRM] {
+    for key in [WAKEUP, INGEST, CONFIRM, RETAIN] {
         let cmd = CommandEnvelope {
             command_key: key.into(),
             idempotency_key: "repeat-delivery-key".into(),
@@ -315,4 +315,56 @@ async fn signed_bus_accounting_matrix_osno() -> TestResult {
 async fn signed_bus_accounting_matrix_usn() -> TestResult {
     let (db, ctx, bus, query) = host().await?;
     matrix::exercise(&db, &bus, &query, ctx, matrix::Case::Usn).await
+}
+
+#[path = "../../../../aifina-client-bridge/src/core/finbridge_retained_scenario.rs"]
+mod retained;
+
+#[tokio::test]
+#[ignore = "PASS-2 requires PG19 owner/runtime pools"]
+async fn retained_signed_collection_on_postgres_bus() -> TestResult {
+    let (owner, mut ctx, bus, query) = host().await?;
+    ctx.actor_kind = ActorKind::Service;
+    ctx.active_role_id = "chief_accountant".into();
+    let key = SigningKey::from_bytes(&[13; 32]);
+    let svc = service(&ctx, &key);
+    retained::exercise(&svc, &key, &ctx, &bus, &query).await?;
+    let mut collection = svc
+        .inspect(&query, &ctx, json!({"retained":true}))
+        .await?
+        .data["collection"]
+        .clone();
+    collection["after"] = json!(0);
+    let grant = jcs_sha256_hex(&(
+        &ctx.actor_id,
+        &ctx.active_role_id,
+        &ctx.visible_direction_ids,
+        ctx.read_sensitive,
+    ))?;
+    let payload = json!({"kind":"collection","grant":grant,"collection":collection,"index":1});
+    let slot = retained::old_key(&ctx, &svc, &json!({"previous":2}))?;
+    let hash = jcs_sha256_hex(&json!({"commandKey":INGEST,"orgId":ctx.org_id,"payload":payload}))?;
+    let result = canonicalize_jcs_string(
+        &json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":payload}),
+    )?;
+    let id = aifina_core::CommandReceiptId::generate();
+    sqlx::query("INSERT INTO cmd_receipt(id,org_id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',201,$6,1,1)")
+        .bind(id.as_str()).bind(ctx.org_id.as_str()).bind(INGEST).bind(slot).bind(hash).bind(result).execute(&owner).await?;
+    let cached = svc.dispatch(&bus, &ctx, INGEST, payload).await?;
+    assert!(cached.idempotency_replayed);
+    assert_eq!(cached.cmd_receipt_id, id);
+    let replacement = retained::page(&svc, &key, 2, &[retained::member(&key, 19, false)]);
+    assert_eq!(
+        svc.dispatch(
+            &bus,
+            &ctx,
+            INGEST,
+            json!({"kind":"collection","collection":replacement,"index":0})
+        )
+        .await
+        .unwrap_err()
+        .status,
+        409
+    );
+    Ok(())
 }

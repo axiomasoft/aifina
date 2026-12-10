@@ -12,7 +12,7 @@ impl<D: Database> Matrix<'_, D> {
         });
         let parked = self.deliver(&orphan, "QUARANTINED").await?;
         let mut cash = cash;
-        cash["after"] = json!(self.after);
+        cash["after"] = json!(self.after.to_string());
         self.post(cash, &[("51", "62.02", 1)]).await?;
         self.lot(&tiny, 1, 1, 0, 0).await?;
         for outcome in ["POSTED", "ALREADY_RESOLVED"] {

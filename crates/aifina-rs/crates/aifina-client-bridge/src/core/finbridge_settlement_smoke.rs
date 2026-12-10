@@ -58,7 +58,46 @@ pub(super) async fn lifecycle(
     if mixed {
         let payment = second_capture(signer, after);
         refs.push(json!({"docDate":"2026-04-03","docNo":"FB-2","sourceFactRef":source(&payment),"settledGrossMinor":"122","vatRateCode":"VAT_22_122"}));
-        assert_eq!(dispatch(payment).await?["outcome"], "POSTED");
+        if service.simplified_tax {
+            assert_eq!(dispatch(payment).await?["outcome"], "POSTED");
+        } else {
+            // Restore the frozen producer's numeric Single proof into a real OPEN.
+            // Replay posts the capture; invoice settlement must later reread the same WORM row.
+            let stream = service
+                .inspect(&NativeSemanticQuery(engine.host.clone()), ctx, json!({}))
+                .await?
+                .data["streamId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let mut proof = payment;
+            proof["after"] = json!(after);
+            let f: Value = serde_json::from_str(proof["body"].as_str().unwrap())?;
+            let reference = f["sourceFactRef"].as_str().unwrap();
+            let digest = "sha256:3e2355c7145ff53a53fb52e168b4f5d9c0eafb592ebc95c4f1318f2796db4786";
+            let tx = engine.host.begin_immediate_write().await?;
+            let opening = super::delivery_tests::legacy::restore_opening(
+                &tx,
+                ctx,
+                &stream,
+                &f,
+                &canonicalize_jcs_string(&proof)?,
+                aifina_store_sqlite::adapters::finbridge::QuarantineIdentity::Economic(
+                    reference, digest,
+                ),
+            )
+            .await?;
+            tx.commit()?;
+            let result = service
+                .dispatch(
+                    bus,
+                    ctx,
+                    REPLAY,
+                    json!({"opening":opening,"attempt":CommandReceiptId::generate()}),
+                )
+                .await?;
+            assert_eq!(result.data["outcome"], "POSTED");
+        }
         after += 1;
     }
     let invoice =

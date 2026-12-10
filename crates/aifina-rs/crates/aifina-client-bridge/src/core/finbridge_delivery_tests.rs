@@ -103,16 +103,6 @@ impl Gateway {
     }
 }
 
-fn range(svc: &Service, after: i64, facts: &[Value]) -> Value {
-    let mut page = json!(svc.source.envelope("billium.accounting.page.v1"));
-    page["limit"] = json!(3);
-    page["count"] = json!(facts.len());
-    page["afterCursor"] = json!(after.to_string());
-    page["throughCursor"] = facts
-        .last()
-        .map_or_else(|| json!(after.to_string()), |f| f["cursorSeq"].clone());
-    page
-}
 fn archive(svc: &Service, key: &SigningKey, facts: &[Value]) -> SignedCollection {
     use sha2::{Digest, Sha256};
     let body: String = facts
@@ -179,17 +169,6 @@ fn receipt(svc: &Service, cursor: i64) -> Value {
     reply["ackedCursorSeq"] = json!(cursor.to_string());
     reply
 }
-fn member(key: &SigningKey, cursor: i64, outside: bool) -> Value {
-    let proof = delivery(key, 0, |f| {
-        f["cursorSeq"] = json!(cursor.to_string());
-        if outside {
-            f["money"]["amount"] = json!("10000000000000.00");
-        } else {
-            f["specRevision"] = json!("2027-02");
-        }
-    });
-    serde_json::from_str(proof["body"].as_str().unwrap()).unwrap()
-}
 #[tokio::test]
 async fn periodic_pull_retries_only_the_signed_committed_prefix_after_reopen() -> TestResult {
     let (_temp, dir, seal, org, init) = initialize().await?;
@@ -209,6 +188,25 @@ async fn periodic_pull_retries_only_the_signed_committed_prefix_after_reopen() -
         member(&key, 8, true),
         member(&key, 19, false),
     ];
+    for missing in [true, false] {
+        gateway.expect(&svc, 0, Some(&facts), None, &key);
+        {
+            let mut queue = gateway.0.lock().unwrap();
+            let headers = &mut queue.front_mut().unwrap().3.as_mut().unwrap().headers;
+            if missing {
+                headers.clear();
+            } else {
+                headers.insert("x-axioma-wire-signature".into(), "ambiguous".into());
+            }
+        }
+        assert!(sub.tick(&state).await.is_err());
+        assert!(
+            svc.inspect(state.semantic_query.as_ref(), &ctx, json!({}))
+                .await?
+                .data
+                .is_null()
+        );
+    }
     gateway.expect(&svc, 0, Some(&facts), None, &key);
     gateway.expect(&svc, 2, None, None, &key);
     let stop = CancellationToken::new();
@@ -229,9 +227,13 @@ async fn periodic_pull_retries_only_the_signed_committed_prefix_after_reopen() -
     assert_eq!(before["confirmed"], "0");
     assert_eq!(before["effectVersion"], "1");
     let tx = engine.host.begin_immediate_write().await?;
-    let evidence:String=tx.conn()?.query_row("SELECT result_jcs FROM local_cmd_receipt WHERE json_extract(result_jcs,'$.outcome')='REFUSED_GL_RANGE'",[],|r|r.get(0))?;
+    let evidence: String = tx.conn()?.query_row(
+        "SELECT payload FROM sync_inbox WHERE item_type='finbridge.signed_collection'",
+        [],
+        |r| r.get(0),
+    )?;
     assert_eq!(
-        serde_json::from_str::<Value>(&evidence)?["evidence"]["index"],
+        serde_json::from_str::<Value>(&evidence)?["refusal"]["index"],
         1
     );
     assert_eq!(
@@ -330,8 +332,17 @@ async fn periodic_pull_retries_only_the_signed_committed_prefix_after_reopen() -
     );
     state.finbridge.clear();
     assert_eq!(sub.tick(&state).await.unwrap_err().status, 403);
-    assert!(gateway.0.lock().unwrap().is_empty());
+    assert_eq!(gateway.0.lock().unwrap().len(), 1); // Offered replacement was never fetched.
     Ok(())
 }
 #[path = "finbridge_archive_tests.rs"]
 mod offline;
+
+#[path = "finbridge_retained_tests.rs"]
+mod retained;
+
+#[path = "finbridge_retained_scenario.rs"]
+mod scenario;
+use scenario::{member, range};
+#[path = "finbridge_legacy_tests.rs"]
+pub(super) mod legacy;

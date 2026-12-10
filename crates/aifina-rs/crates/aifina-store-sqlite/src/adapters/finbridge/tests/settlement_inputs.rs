@@ -27,11 +27,12 @@ pub(super) fn signed_fact(
 pub(super) fn signed_payload(key: &SigningKey, after: i64, body: &Value) -> Value {
     let body = canonicalize_jcs_string(body).unwrap();
     let sig = URL_SAFE_NO_PAD.encode(key.sign(body.as_bytes()).to_bytes());
-    json!({"kind":"single","after":after,"body":body,"signature":format!("ed25519;kid=billing;sig={sig}")})
+    json!({"kind":"single","after":after.to_string(),"body":body,"signature":format!("ed25519;kid=billing;sig={sig}")})
 }
 
 pub(super) fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<Service> {
     Arc::new(Service {
+        awaiting_storage: Default::default(),
         actor: ctx.actor_id.clone(),
         role: ctx.active_role_id.clone(),
         vat_rules: BTreeMap::from([(

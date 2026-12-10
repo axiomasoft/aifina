@@ -14,16 +14,28 @@ use serde_json::{Value, json};
 struct Cutoff {
     #[serde(default)]
     progress_only: bool,
+    #[serde(default)]
+    retained: bool,
+    #[serde(default, deserialize_with = "optional_cursor")]
     cursor: Option<i64>,
+    #[serde(default, deserialize_with = "optional_cursor")]
     effect_version: Option<i64>,
     source_fact_ref: Option<String>,
 }
 
+fn optional_cursor<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    Option::<Value>::deserialize(d)?
+        .map(aifina_bridges::finbridge::cursor_wire::deserialize)
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
 impl<D: TaxStorePort> FinBridgeStore<D> {
-    async fn lookup(&mut self, source: &Service, filters: Value) -> Result<QueryPage> {
-        let q: Cutoff = serde_json::from_value(filters).map_err(invalid)?;
+    pub(super) async fn existing_stream(&mut self, source: &Service) -> Result<Option<String>> {
         let b = source.binding();
-        let stream = self
+        Ok(self
             .rows(
                 include_str!("../../../sql/finbridge/find_subscription.sql"),
                 [
@@ -35,13 +47,40 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                 ]
                 .map(Param::from),
             )
-            .await?;
-        let data = if let Some(row) = stream.first() {
-            let stream = &row["id"];
+            .await?
+            .pop()
+            .and_then(|mut row| row.remove("id")))
+    }
+
+    async fn lookup(
+        &mut self,
+        ctx: &TenantCtx,
+        source: &Service,
+        filters: Value,
+        local: bool,
+    ) -> Result<QueryPage> {
+        let q: Cutoff = serde_json::from_value(filters).map_err(invalid)?;
+        if q.retained {
+            source.authorize_delivery(ctx)?;
+        }
+        let data = if let Some(stream) = self.existing_stream(source).await?.as_deref() {
             let p = self
                 .progress(stream)
                 .await?
                 .ok_or_else(|| invalid("missing progress"))?;
+            if q.retained {
+                let data = if let Some(s) = self.slot(stream).await? {
+                    s.resume(ctx)?
+                } else {
+                    self.legacy_selection(stream, source, ctx, p.processed, local)
+                        .await?
+                        .map_or(Value::Null, |c| json!({"collection":c}))
+                };
+                return Ok(QueryPage {
+                    data,
+                    next_cursor: None,
+                });
+            }
             if q.progress_only {
                 return Ok(QueryPage {
                     data: json!({"processed":p.processed.to_string(),
@@ -56,7 +95,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             }
             let lines = if let Some(reference) = q.source_fact_ref {
                 let owner=self.rows("SELECT stream_id FROM finbridge_inbox_fact WHERE tenant_id=$1 AND org_id=$2 AND source_fact_ref=$3",[reference.as_str().into()]).await?;
-                if owner.first().is_some_and(|r| r["stream_id"] == *stream) {
+                if owner.first().is_some_and(|r| r["stream_id"] == stream) {
                     self.provenance(&reference, cursor, version).await?
                 } else {
                     Vec::new()
@@ -79,7 +118,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
     /// The caller has already entered the service scope on the routed transaction.
     pub async fn read_effects(&mut self, ctx: &TenantCtx, filters: Value) -> Result<QueryPage> {
         let service = service::current(ctx, service::LOOKUP)?;
-        self.lookup(&service, filters).await
+        self.lookup(ctx, &service, filters, false).await
     }
 }
 
@@ -99,7 +138,7 @@ pub async fn read_local(
             let mut store =
                 FinBridgeStore::bind(super::super::tax::transaction::Transaction(&tx), &ctx)
                     .await?;
-            store.lookup(&source, filters).await
+            store.lookup(&ctx, &source, filters, true).await
         }
         .now_or_never()
         .ok_or_else(|| invalid("SQLite read yielded"))

@@ -121,7 +121,10 @@ impl FactValidator {
         signature: &str,
     ) -> Result<Vec<AdmittedDelivery>, FactError> {
         let page = adapters::signed_json(&binding.source, raw, signature)?;
-        self.page_members(binding, after, page, None)
+        self.page_members(binding, after, page, None)?
+            .into_iter()
+            .map(|m| m.delivery)
+            .collect()
     }
 
     fn page_members(
@@ -130,7 +133,7 @@ impl FactValidator {
         after: i64,
         mut page: Value,
         requested_limit: Option<u8>,
-    ) -> Result<Vec<AdmittedDelivery>, FactError> {
+    ) -> Result<Vec<CollectionMember>, FactError> {
         if !binding.matches_scope(&page) {
             return Err(FactError::Untrusted);
         }
@@ -164,9 +167,20 @@ impl FactValidator {
             {
                 return Err(FactError::Untrusted);
             }
-            let member = self.admit_member(&binding.source, previous, fact)?;
-            previous = member.cursor;
-            members.push(member);
+            adapters::check_source(&binding.source, &fact)?;
+            let cursor = position(&fact["cursorSeq"])?;
+            if cursor <= previous {
+                return Err(FactError::Contract(
+                    "delivery outside ordered prefix".into(),
+                ));
+            }
+            let delivery = self.admit_member(&binding.source, previous, fact);
+            members.push(CollectionMember {
+                previous,
+                cursor,
+                delivery,
+            });
+            previous = cursor;
         }
         if previous != through {
             return Err(FactError::Contract("signed throughCursor mismatch".into()));
@@ -180,6 +194,18 @@ impl FactValidator {
         binding: &SubscriptionSource,
         collection: &SignedCollection,
     ) -> Result<Vec<AdmittedDelivery>, FactError> {
+        self.inspect_collection(binding, collection)?
+            .into_iter()
+            .map(|m| m.delivery)
+            .collect()
+    }
+
+    /// Authenticate framing and the entire order even when a member's economics are invalid.
+    pub fn inspect_collection(
+        &self,
+        binding: &SubscriptionSource,
+        collection: &SignedCollection,
+    ) -> Result<Vec<CollectionMember>, FactError> {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use sha2::{Digest, Sha256};
         let raw = collection.body.as_bytes();
@@ -263,10 +289,11 @@ impl FactValidator {
 }
 
 /// Original transport evidence plus the expected exclusive start and requested limit.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignedCollection {
     /// Exclusive prefix in the request.
+    #[serde(with = "cursor_wire")]
     pub after: i64,
     /// Requested number of facts, from one to one hundred.
     pub limit: u8,
@@ -276,4 +303,30 @@ pub struct SignedCollection {
     pub signature: String,
     /// Base64url manifest header for an offline archive.
     pub manifest: Option<String>,
+}
+
+/// Member of an authenticated, structurally valid selection.
+pub struct CollectionMember {
+    /// Signed predecessor, including the requested start for member zero.
+    pub previous: i64,
+    /// Signed cursor.
+    pub cursor: i64,
+    /// Independent economic classification, including authenticated refusal.
+    pub delivery: Result<AdmittedDelivery, FactError>,
+}
+
+/// Decimal-string positions with backward-compatible safe-integer reads.
+pub mod cursor_wire {
+    pub use aifina_core::money::decimal_i64::serialize;
+    use serde::{Deserialize, Deserializer, de};
+    use serde_json::Value;
+
+    /// Read a nonnegative canonical decimal or a historical I-JSON safe integer.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        let v = Value::deserialize(d)?;
+        v.as_i64()
+            .filter(|n| (0..=aifina_core::IJSON_MAX_SAFE_INT).contains(n))
+            .or_else(|| super::position(&v).ok())
+            .ok_or_else(|| de::Error::custom("invalid cursor"))
+    }
 }

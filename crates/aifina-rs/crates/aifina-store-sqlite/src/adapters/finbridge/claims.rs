@@ -16,7 +16,22 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         Ok(())
     }
+    pub(super) async fn lock_binding(&mut self, source: &service::Service) -> Result<()> {
+        let b = source.binding();
+        let key = aifina_core::jcs_sha256_hex(&(
+            "finbridge",
+            &self.scope.org_id,
+            b.tenant_ref,
+            b.installation,
+            b.environment,
+            b.seller,
+            b.subscriber,
+        ))
+        .map_err(invalid)?;
+        self.db.serialize(&[key]).await
+    }
     pub(super) async fn lock_stream(&mut self, source: &service::Service) -> Result<String> {
+        self.lock_binding(source).await?;
         let stream = self.subscription(&source.binding()).await?;
         self.db.lock(self.scope.org_id.as_str(), &stream).await?;
         Ok(stream)

@@ -29,6 +29,11 @@ impl LocalCoreEngine {
         service
             .authorize_delivery(&ctx)
             .map_err(problem_from_core)?;
+        let query = crate::adapters::NativeSemanticQuery(self.host.clone());
+        let resumed = service
+            .resume(self.command_bus.as_ref(), &query, &ctx)
+            .await
+            .map_err(problem_from_core)?;
         let start = after
             .parse::<i64>()
             .ok()
@@ -42,7 +47,25 @@ impl LocalCoreEngine {
                     .with_status(422),
                 )
             })?;
-        let query = crate::adapters::NativeSemanticQuery(self.host.clone());
+        let collection = SignedCollection {
+            after: start,
+            limit,
+            body,
+            manifest: Some(manifest),
+            signature,
+        };
+        if let Some((prior, through)) = resumed {
+            if prior == collection {
+                return Ok(through.to_string());
+            }
+            return Err(problem_from_core(
+                ProblemDetails::from_code(
+                    "aifina.finbridge.retained_archive",
+                    "Finished the previously retained archive",
+                )
+                .with_status(409),
+            ));
+        }
         let prefix = service
             .prefix(&query, &ctx)
             .await
@@ -56,13 +79,6 @@ impl LocalCoreEngine {
                 .with_status(422),
             ));
         }
-        let collection = SignedCollection {
-            after: start,
-            limit,
-            body,
-            manifest: Some(manifest),
-            signature,
-        };
         service
             .ingest_collection(self.command_bus.as_ref(), &ctx, &collection)
             .await

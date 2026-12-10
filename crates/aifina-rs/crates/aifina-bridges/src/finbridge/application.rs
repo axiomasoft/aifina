@@ -1,5 +1,8 @@
 mod admission;
-pub use admission::{AdmittedDelivery, DeliveryRecord, SignedCollection, SubscriptionSource};
+pub use admission::{
+    AdmittedDelivery, CollectionMember, DeliveryRecord, SignedCollection, SubscriptionSource,
+    cursor_wire,
+};
 mod posting;
 pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelope};
 

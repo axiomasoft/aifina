@@ -85,3 +85,130 @@ fn signed_capture_at_gl_ceiling_plans_both_cash_and_advance_vat() {
         ]
     );
 }
+
+#[test]
+fn authenticated_refusal_requires_the_entire_order_and_exact_container_framing() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+    let route = SubscriptionSource {
+        tenant_id: owner().tenant_id,
+        tenant_ref: "tenant".into(),
+        subscriber_ref: "accounting".into(),
+        source: donor(),
+    };
+    let mut middle = wire(1);
+    middle["money"]["amount"] = json!("2.00");
+    let mut tail = wire(1);
+    tail["cursorSeq"] = json!("10409");
+    let mut page = json!(route.envelope("billium.accounting.page.v1"));
+    for (field, v) in [
+        ("afterCursor", json!("0")),
+        ("throughCursor", json!("10409")),
+        ("limit", json!(3)),
+        ("count", json!(3)),
+        ("facts", json!([wire(0), middle, tail])),
+    ] {
+        page[field] = v;
+    }
+    let signed = |p: &Value, archive: bool, lf: bool| {
+        let mut header = p.clone();
+        let mut body = aifina_core::canonicalize_jcs_string(p).unwrap();
+        let mut manifest = None;
+        if archive {
+            body = p["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| format!("{}\n", aifina_core::canonicalize_jcs_string(f).unwrap()))
+                .collect();
+            if !lf {
+                body.pop();
+            }
+            header.as_object_mut().unwrap().remove("facts");
+            header["schema"] = json!("billium.accounting.archive.v1");
+            header["sha256"] = json!(format!("sha256:{:x}", Sha256::digest(body.as_bytes())));
+            manifest = Some(URL_SAFE_NO_PAD.encode(canonicalize_jcs_bytes(&header).unwrap()));
+        }
+        SignedCollection {
+            after: 0,
+            limit: 3,
+            body,
+            manifest,
+            signature: signature(&canonicalize_jcs_bytes(&header).unwrap()),
+        }
+    };
+    for archive in [false, true] {
+        let inspect = |p: &Value| VALIDATOR.inspect_collection(&route, &signed(p, archive, true));
+        let members = inspect(&page).unwrap();
+        assert!(members[0].delivery.is_ok());
+        assert!(matches!(members[1].delivery, Err(FactError::Digest)));
+        for (field, value) in [
+            ("sourceFactRef", json!(format!("sha256:{}", "a".repeat(64)))),
+            ("factType", json!("invalid")),
+        ] {
+            let mut bad = page.clone();
+            bad["facts"][1][field] = value;
+            bad["facts"][1] = with_digest(bad["facts"][1].clone());
+            let m = inspect(&bad).unwrap();
+            assert!(matches!(
+                &m[1].delivery,
+                Err(FactError::Identity | FactError::Contract(_))
+            ));
+        }
+        for (field, value) in [
+            ("tenantRef", json!("other")),
+            ("installationRef", json!("other")),
+            ("cursorSeq", json!("10400")),
+            ("cursorSeq", json!("01")),
+        ] {
+            let mut bad = page.clone();
+            bad["facts"][2][field] = value;
+            assert!(inspect(&bad).is_err(), "{field}");
+        }
+        for (field, value) in [
+            ("limit", json!(2)),
+            ("count", json!(2)),
+            ("afterCursor", json!("1")),
+            ("throughCursor", json!("10408")),
+        ] {
+            let mut bad = page.clone();
+            bad[field] = value;
+            assert!(inspect(&bad).is_err(), "{field}");
+        }
+        for sig in [
+            "",
+            "ed25519;kid=other;sig=broken",
+            "two;ed25519;kid=x;sig=x",
+        ] {
+            let mut bad = signed(&page, archive, true);
+            bad.signature = sig.into();
+            assert!(VALIDATOR.inspect_collection(&route, &bad).is_err());
+        }
+    }
+    assert!(
+        VALIDATOR
+            .inspect_collection(&route, &signed(&page, true, false))
+            .is_err()
+    );
+}
+
+#[test]
+fn cursor_reader_bounds_historical_numbers_and_requires_canonical_strings() {
+    for n in [0, aifina_core::IJSON_MAX_SAFE_INT] {
+        assert_eq!(cursor_wire::deserialize(json!(n)).unwrap(), n);
+    }
+    for n in [0, aifina_core::IJSON_MAX_SAFE_INT + 1, i64::MAX] {
+        assert_eq!(cursor_wire::deserialize(json!(n.to_string())).unwrap(), n);
+    }
+    for v in [
+        json!(-1),
+        json!(aifina_core::IJSON_MAX_SAFE_INT + 1),
+        json!("01"),
+        json!("+1"),
+        json!("-0"),
+        json!("9223372036854775808"),
+        Value::Null,
+    ] {
+        assert!(cursor_wire::deserialize(v).is_err());
+    }
+}

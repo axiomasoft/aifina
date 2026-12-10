@@ -46,9 +46,18 @@ impl<D: JournalTx> FinBridgeStore<D> {
         now: i64,
     ) -> Result<String> {
         let source = service::current(ctx, key)?;
+        if service::CACHE_ONLY.try_with(|()| ()).is_ok() {
+            return Err(ProblemDetails::from_code(
+                service::CACHE_MISS,
+                "legacy receipt not found",
+            ));
+        }
+        if key == service::RETAIN {
+            return self.retain(&source, ctx, raw, now).await;
+        }
         let mut linked = Vec::new();
-        let (proof, replay): (SignedDelivery, _) = match key {
-            service::INGEST => (serde_json::from_str(raw).map_err(invalid)?, None),
+        let (mut proof, replay): (SignedDelivery, _) = match key {
+            service::INGEST => (SignedDelivery::command(ctx, raw)?, None),
             service::WAKEUP => {
                 // Both buses persist the authenticated hint with the command receipt/outbox.
                 return canonicalize_jcs_string(
@@ -104,6 +113,34 @@ impl<D: JournalTx> FinBridgeStore<D> {
             }
             _ => return Err(invalid("unknown internal mutation")),
         };
+        // A legacy refusal historically created no stream. Serialize the empty-stream
+        // lookup with creation, then use the installed stream lock for every occupied slot.
+        let mut slot = None;
+        if replay.is_none() {
+            self.lock_binding(&source).await?;
+            if let Some(stream) = self.existing_stream(&source).await? {
+                self.db.lock(self.scope.org_id.as_str(), &stream).await?;
+                slot = self.slot(&stream).await?;
+                if slot.is_none() {
+                    let p = self
+                        .progress(&stream)
+                        .await?
+                        .ok_or_else(|| invalid("missing stream"))?;
+                    if self
+                        .legacy_selection(&stream, &source, ctx, p.processed, D::STANDALONE)
+                        .await?
+                        .is_some()
+                    {
+                        return Err(invalid("unfinished legacy collection").with_status(409));
+                    }
+                }
+            }
+            if let Some(slot) = &slot {
+                slot.check(ctx, &mut proof)?;
+            } else if !matches!(proof, SignedDelivery::Single { .. }) {
+                return Err(invalid("collection must be retained before apply"));
+            }
+        }
         let member = match proof.admit(&source.source) {
             Ok(member) => member,
             Err(error) if service::authenticated_refusal(&error) =>
@@ -114,16 +151,6 @@ impl<D: JournalTx> FinBridgeStore<D> {
             DeliveryRecord::Known(f) => Some(f.as_ref()),
             DeliveryRecord::Opaque(_) => None,
             DeliveryRecord::OutsideLedger(_, _) => {
-                if matches!(proof, SignedDelivery::Collection { .. }) {
-                    let stream = self.lock_stream(&source).await?;
-                    if self
-                        .progress(&stream)
-                        .await?
-                        .is_none_or(|p| p.processed != member.previous())
-                    {
-                        return Err(invalid("stale refused prefix"));
-                    }
-                }
                 // The internal command receipt retains original bytes and signature even on refusal.
                 return canonicalize_jcs_string(&serde_json::json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":proof})).map_err(invalid);
             }
@@ -328,6 +355,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         self.set_progress(&stream, &p, cutoff, cutoff, version)
             .await?;
+        if let Some(slot) = slot {
+            self.advance_slot(&stream, slot, cursor).await?;
+        }
         outcome(&aggregate, state)
     }
     async fn post_fact(

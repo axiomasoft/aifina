@@ -212,6 +212,16 @@ impl Subscription {
         let query = state.semantic_query.as_ref();
         let prefix = self.service.prefix(query, &self.ctx).await?;
         self.acknowledge(state, &prefix).await?;
+        self.authorize(state)?;
+        let resume = self
+            .service
+            .resume(state.command_bus.as_ref(), query, &self.ctx)
+            .await;
+        if !matches!(resume, Ok(None)) {
+            let committed = self.service.prefix(query, &self.ctx).await?;
+            self.acknowledge(state, &committed).await?;
+            return resume.map(|_| ());
+        }
         let target = format!(
             "/api/v1/aifina/facts?afterCursor={}&limit={}",
             prefix.processed, self.limit
