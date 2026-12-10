@@ -28,7 +28,7 @@ impl PiiVaultRuntime {
                 "external WORM history file not configured".to_owned(),
             ));
         };
-        let next = if cfg.path.exists() {
+        let next = if evidence_file_exists(&cfg.path)? {
             let existing = SignedWormActHistory::load_from_file(&cfg.path)?;
             existing.verify_through_cutoff(
                 existing.verified_through_utc_ms,
@@ -61,22 +61,7 @@ impl PiiVaultRuntime {
         let Some(cfg) = g.as_ref() else {
             return Ok(());
         };
-        let updated = if cfg.path.exists() {
-            let existing = SignedWormActHistory::load_from_file(&cfg.path)?;
-            existing.append_act_and_sign(
-                act,
-                journal_payload_jcs,
-                verified_through_utc_ms,
-                &cfg.signing_key,
-            )?
-        } else {
-            SignedWormActHistory::build_signed(
-                verified_through_utc_ms,
-                &[(act, journal_payload_jcs)],
-                &cfg.signing_key,
-            )?
-        };
-        updated.save_atomic_jcs(&cfg.path)
+        cfg.append_act(act, journal_payload_jcs, verified_through_utc_ms)
     }
 
     /// Verifies the surviving external WORM destruction history through `required_cutoff_utc_ms`
@@ -134,7 +119,7 @@ impl PiiVaultRuntime {
         &self,
         path: PathBuf,
     ) -> Result<usize, PiiVaultError> {
-        let loaded = if path.exists() {
+        let loaded = if evidence_file_exists(&path)? {
             let raw = fs::read(&path).map_err(|e| {
                 PiiVaultError::Storage(format!(
                     "failed to read persisted retention mandates '{}': {e}",
