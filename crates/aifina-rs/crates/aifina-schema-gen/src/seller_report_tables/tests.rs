@@ -1,0 +1,48 @@
+use super::*;
+use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
+
+#[test]
+fn dual_db_guards() -> Result<(), SchemaGenError> {
+    let specs = tables();
+    assert_eq!(specs.len(), 4);
+    let baseline = baseline_table_specs();
+    for spec in specs {
+        assert!(baseline.contains(&spec));
+        let pg = DualDbDdlCompiler::compile_pg19(&spec)?;
+        let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
+        assert!(pg.contains(&format!(
+            "CALL axioma.install_paired_force_rls('public', '{}', 'org_id'",
+            spec.name
+        )));
+        assert!(sqlite.contains(") STRICT;"));
+        let guards: &[&str] = match spec.name {
+            ACCOUNT => &[
+                "(org_id, profile, external_cabinet_id)",
+                "REFERENCES cat_contract (org_id, id)",
+            ],
+            REPORT => &[
+                "(org_id, seller_cabinet_id, external_report_id)",
+                "REFERENCES doc_header (org_id, id)",
+                "CHECK (reconciliation_delta_minor = control_for_pay_minor - calculated_lines_net_minor)",
+                "CHECK (posting_status <> 'POSTED' OR reconciliation_delta_minor = 0)",
+            ],
+            LINE => &[
+                "(org_id, seller_cabinet_id, line_fingerprint_blake3)",
+                "FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id)",
+                "REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id)",
+                "CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)",
+            ],
+            _ => &[
+                "(org_id, bank_statement_row_id)",
+                "REFERENCES bnk_statement_tx (org_id, id)",
+                "REFERENCES fin_entry_seal (org_id, entry_id)",
+            ],
+        };
+        for ddl in [pg, sqlite] {
+            for guard in guards {
+                assert!(ddl.contains(guard), "{}: {guard}", spec.name);
+            }
+        }
+    }
+    Ok(())
+}

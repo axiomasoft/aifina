@@ -1,5 +1,7 @@
 //! Cash installments, offset authority and debt movements.
-use super::{AdjustmentTransaction, Result, Scope, amount, conflict, field, invalid, one};
+use super::{
+    AdjustmentTransaction, Result, Scope, amount, conflict, field, invalid, one, statutory_post,
+};
 use aifina_core::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
 use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
@@ -29,6 +31,7 @@ pub(super) async fn post(
         return Err(invalid("invalid installment currency or kind"));
     }
     let c = s.currency.as_str();
+    let host = repo.pack_host();
     let mut db = repo.data();
     let prior = db
         .rows(
@@ -59,16 +62,22 @@ pub(super) async fn post(
     }
     let totals = db
         .rows(
-            "SELECT pit_base_group, CAST(SUM(amount_minor) AS TEXT) AS amount
-             FROM pay_calc_register
-             WHERE org_id=$1 AND employment_id=$2 AND (direction_id=$3 OR direction_id IS NULL) AND
-               in_period_month=$4
-             GROUP BY pit_base_group",
-            bind![org, eid, dir, month],
+            "SELECT r.pit_base_group, CAST(SUM(r.amount_minor) AS TEXT) AS amount,
+               CASE WHEN COUNT(r.posted_entry_id)=COUNT(j.id) THEN '1' ELSE '0' END AS matched
+             FROM pay_calc_register r
+             LEFT JOIN fin_journal_entry j
+               ON j.org_id=r.org_id AND j.id=r.posted_entry_id AND j.functional_currency=$6
+             WHERE r.org_id=$1 AND r.employment_id=$2 AND (r.direction_id=$3 OR r.direction_id IS NULL) AND
+               r.in_period_month=$4 AND r.person_id=$5 AND NOT r.is_superseded
+             GROUP BY r.pit_base_group",
+            bind![org, eid, dir, month, s.emp.person_id.as_str(), c],
         )
         .await?;
     let mut planned = 0i64;
     for r in totals {
+        if r["matched"] != "1" {
+            return Err(invalid("missing payout posting or currency mismatch"));
+        }
         let n = amount(&r, "amount")?;
         planned = planned
             .checked_add(n)
@@ -210,18 +219,32 @@ pub(super) async fn post(
     if !requested.is_empty() && requested != consent {
         return Err(invalid("consent does not authorize this payment"));
     }
-    let plan = s.plan(Adjustment::Tranche(Payment {
-        date,
-        actual,
-        planned_minor: planned,
-        prior_paid_minor: amount(&prior_paid, "paid")?,
-        bases: &bases,
-        paid_and_accrued: (issued, accrued),
-        debt: (debt_id, debt),
-        withholding: ("ordinary", 0),
-        prior_offset_minor: 0,
-        authority: authority.as_ref(),
-    }))?;
+    let prior_paid_minor = amount(&prior_paid, "paid")?;
+    let plan_payment = |withheld| {
+        s.plan(Adjustment::Tranche(Payment {
+            date,
+            actual,
+            planned_minor: planned,
+            prior_paid_minor,
+            bases: &bases,
+            paid_and_accrued: (issued, accrued),
+            debt: (debt_id, debt),
+            withholding: ("ordinary", withheld),
+            prior_offset_minor: 0,
+            authority: authority.as_ref(),
+        }))
+    };
+    let AdjustmentEffects::Tranche { cash_bases, .. } = plan_payment(0)?.effects else {
+        return Err(invalid("missing allocated cash bases"));
+    };
+    let src = statutory_post::source(s, id, date, now);
+    let tax = src.cash(&mut db, &host, &cash_bases).await?;
+    let withheld = tax
+        .credits
+        .values()
+        .try_fold(Money::zero(s.currency), |sum, m| sum.checked_add(*m))
+        .map_err(invalid)?;
+    let plan = plan_payment(withheld.minor)?;
     let AdjustmentEffects::Tranche {
         cash_bases,
         carry,
@@ -298,9 +321,11 @@ pub(super) async fn post(
     } else {
         String::new()
     };
+    let tax_entries = statutory_post::journal(repo, s, &src, "payable", &tax.credits).await?;
     let digest = hex::encode(plan.pack_sha256);
     let result = canonicalize_jcs_string(&json!({
         "payoutId": id, "cashDate": date, "accrualMonth": month, "net": net,
+        "withholding": withheld, "taxEntryIds": tax_entries,
         "offset": offset, "balance": balance, "cashBases": cash_bases, "packSha256": digest,
     }))
     .map_err(invalid)?;
@@ -337,5 +362,6 @@ pub(super) async fn post(
             ],
         )
         .await?;
+    tax.persist(&mut repo.data()).await?;
     Ok(result)
 }

@@ -62,7 +62,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 }
 
 pub(crate) mod transaction;
-use super::{stock, stock_storage};
+use super::{seller_reports, stock, stock_storage};
 use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
 use aifina_pack_ru_bank::storage as bank;
@@ -73,6 +73,7 @@ use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 pub fn command_ability(key: &str) -> Option<&'static str> {
     (key == ocr::INTAKE)
         .then_some("doc.primary.draft")
+        .or_else(|| seller_reports::ability(key))
         .or_else(|| stock::command_ability(key))
         .or_else(|| super::sibling::command_ability(key))
         .or_else(|| bfo::ability(key))
@@ -97,6 +98,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             ))
             .then_some("inventory.stock.read")
         })
+        .or_else(|| (key == seller_reports::GET).then_some("sellers.report.read"))
         .or_else(|| super::sibling::query_ability(key))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
@@ -129,14 +131,23 @@ pub fn command(
     super::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if stock::command_ability(key).is_some() {
+    let mut tx = transaction::Transaction(conn);
+    let result = if seller_reports::ability(key).is_some() {
+        immediate(seller_reports::command(
+            &mut tx,
+            ctx,
+            key,
+            payload,
+            idempotency,
+            now,
+        ))?
+    } else if stock::command_ability(key).is_some() {
         let run = stock::Execution {
             ctx,
             key: idempotency,
             now,
             hash: aifina_core::jcs_sha256_hex(payload).map_err(failure)?,
         };
-        let mut tx = transaction::Transaction(conn);
         immediate(stock_command(&mut tx, &run, key, payload, &raw))?
     } else if key == deal::CREATE {
         let mut repo = super::metadata::Repository {
@@ -151,24 +162,11 @@ pub fn command(
     } else if bfo::ability(key).is_some() {
         super::ru_tks::bfo::command(conn, ctx, key, &raw, now)?
     } else if assets_repo::command_ability(key).is_some() {
-        assets_repo::command(&mut transaction::Transaction(conn), ctx, key, &raw, now)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite asset write yielded"))??
+        immediate(assets_repo::command(&mut tx, ctx, key, &raw, now))?
     } else if archive::command_ability(key).is_some() {
-        archive::command(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            &raw,
-            now,
-            false,
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite archive write yielded"))??
+        immediate(archive::command(&mut tx, ctx, key, &raw, now, false))?
     } else if key == ocr::INTAKE {
-        ocr::storage::save(&mut transaction::Transaction(conn), ctx, &raw, now)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite OCR write yielded"))??
+        immediate(ocr::storage::save(&mut tx, ctx, &raw, now))?
     } else if super::primary_docs::command_ability(key).is_some() {
         super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
             .now_or_never()
@@ -176,29 +174,12 @@ pub fn command(
     } else if ukep::command_ability(key).is_some() {
         super::ukep_mchd::command(conn, ctx, key, payload, now)?
     } else if edo::command_ability(key).is_some() {
-        edo::enqueue(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            payload,
-            idempotency,
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("SQLite EDO command yielded"))??
+        immediate(edo::enqueue(&mut tx, ctx, key, payload, idempotency))?
     } else if bank::command_ability(key).is_some() {
-        bank::enqueue(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            &raw,
-            idempotency,
-            now,
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("asynchronous SQLite write"))??
+        immediate(bank::enqueue(&mut tx, ctx, key, &raw, idempotency, now))?
     } else {
         aifina_pack_ru_connector::tks::submission_orchestrator::command(
-            &mut transaction::Transaction(conn),
+            &mut tx,
             &aifina_tax_host::CountryPackHost,
             ctx,
             key,
@@ -256,6 +237,9 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if key == seller_reports::GET {
+        return seller_reports::query(tx, ctx, filters, now).await;
+    }
     if key == super::stock_traceability::GET {
         verify_org(tx, ctx).await?;
         let id = trade::identity(filters["sgtin"].as_str().unwrap_or_default())?;
@@ -334,7 +318,7 @@ pub async fn query_in_tx(
 // rusqlite finishes synchronously. Resolve before constructing the port's Send future.
 fn immediate<T>(f: impl Future<Output = Result<T, ProblemDetails>>) -> Result<T, ProblemDetails> {
     f.now_or_never()
-        .ok_or_else(|| failure("SQLite stock operation yielded"))?
+        .ok_or_else(|| failure("SQLite transaction operation yielded"))?
 }
 use super::periods::routing::SqlitePeriodRoutingRepo as RoutingRepo;
 use aifina_ledger::application::periods::cost_adjustment::post_cost_adjustment_graph;

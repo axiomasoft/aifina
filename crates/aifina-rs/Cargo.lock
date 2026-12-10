@@ -878,6 +878,7 @@ dependencies = [
  "aifina-authz",
  "aifina-bridges",
  "aifina-client-bridge",
+ "aifina-config-marketplaces",
  "aifina-config-payroll",
  "aifina-config-trade",
  "aifina-core",

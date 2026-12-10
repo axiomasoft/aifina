@@ -51,7 +51,7 @@ use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, u
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 use aifina_store_sqlite::adapters::tax::stock_command;
 pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
-use aifina_store_sqlite::adapters::{stock, stock_storage};
+use aifina_store_sqlite::adapters::{seller_reports, stock, stock_storage};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use bank::check_receipt;
@@ -76,6 +76,17 @@ pub async fn command(
     aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
     let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
+    if seller_reports::ability(key).is_some() {
+        return seller_reports::command(
+            &mut transaction::Transaction(conn),
+            ctx,
+            key,
+            payload,
+            idempotency,
+            now,
+        )
+        .await;
+    }
     if stock::command_ability(key).is_some() {
         stock_live()?;
         let run = stock::Execution {

@@ -15,6 +15,7 @@ finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
 sibling-test-fixtures = []
 
 [dependencies]
+aifina-config-marketplaces.workspace = true
 aifina-config-trade.workspace = true
 base64.workspace = true
 aifina-bridges.workspace = true

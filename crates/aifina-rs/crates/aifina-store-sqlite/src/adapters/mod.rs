@@ -25,6 +25,7 @@ pub mod ru_tks;
 pub mod ru_vat;
 pub mod scenario;
 mod schema_upgrade;
+pub mod seller_reports;
 pub mod settlement;
 pub mod sibling;
 pub mod stock;
