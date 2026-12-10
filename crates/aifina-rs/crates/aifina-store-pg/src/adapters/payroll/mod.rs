@@ -2,9 +2,7 @@
 
 mod adjustment;
 pub(crate) mod delivery;
-pub(crate) use aifina_store_sqlite::adapters::payroll::{
-    accrual, benefit_case as case, benefits,
-};
+pub(crate) use aifina_store_sqlite::adapters::payroll::{accrual, benefit_case as case, benefits};
 pub mod delivery_claim;
 mod mutations;
 pub mod reads;
@@ -99,8 +97,7 @@ pub async fn dispatch(
         return work.await.map(Some);
     }
     if matches!(key, case::EVENT | case::REPLY) {
-        let work: BoxFuture<'_, _> =
-            Box::pin(case::run(&mut repo, ctx, h, key, payload, now_ms));
+        let work: BoxFuture<'_, _> = Box::pin(case::run(&mut repo, ctx, h, key, payload, now_ms));
         return work.await.map(Some);
     }
     if payroll_adjustment::handles(key, payload) {

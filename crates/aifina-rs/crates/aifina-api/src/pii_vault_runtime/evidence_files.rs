@@ -54,13 +54,17 @@ impl ExternalWormHistoryConfig {
         let storage = |e: std::io::Error| {
             PiiVaultError::Storage(format!("lock WORM history '{}': {e}", self.path.display()))
         };
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent).map_err(storage)?;
         }
-        let lock = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
+        let mut lock_options = fs::File::options();
+        lock_options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_options.mode(0o600);
+        }
+        let lock = lock_options
             .open(self.path.with_added_extension("lock"))
             .map_err(storage)?;
         lock.lock().map_err(storage)?;

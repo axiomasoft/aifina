@@ -155,7 +155,7 @@ impl LocalAuthorityAnchor {
     /// Publish the standalone Ed25519 signing seed under a fresh external authority key name.
     /// An existing file or symlink returns [`io::ErrorKind::AlreadyExists`].
     pub fn write_signing_key_new(path: &Path, signing_key: &SigningKey) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let key_hex = Zeroizing::new(hex::encode(signing_key.as_bytes()));
