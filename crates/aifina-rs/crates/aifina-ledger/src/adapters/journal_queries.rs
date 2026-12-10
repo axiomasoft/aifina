@@ -1,6 +1,6 @@
 //! Typed semantic selectors for sealed journal and period routing facts.
-use super::settlement_queries::{CreatedCursor, PageSize};
 use crate::domain::journal::invalid;
+use crate::ports::pagination::{CreatedCursor, PageSize};
 use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails};
 use serde::Deserialize;
 

@@ -1,4 +1,4 @@
-//! Pinned-basis advance VAT coordinator (`AdvanceVatCoordinatorPort` implementation).
+//! Advance VAT calculation using the basis pinned to the original open item.
 //!
 //! Pure domain computation (`#![forbid(unsafe_code)]`, 0 country tokens, 0 hardcoded rates):
 //! - Computes initial advance VAT strictly from the caller/profile-supplied [`AdvanceVatBasis`]
@@ -10,11 +10,25 @@
 use aifina_core::{BusinessDate, Money, ProblemDetails, RationalRate, RoundingMode};
 
 use crate::domain::coa::AccountPolicyValidator;
-use crate::ports::settlement::{AdvanceVatCoordinatorPort, BatchVatClearingRecipient};
 
 use super::invalid_settlement;
 pub use super::telescopic_vat::{AdvanceVatGlDelta, AdvanceVatPostingPlan, TelescopicVatAllocator};
 use super::types::{AdvanceVatBasis, OpenItem, SettlementAccountMap, SettlementSide, VatSheetKind};
+
+/// One recipient obligation participating in a multi-recipient advance clearing batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchVatClearingRecipient<'a> {
+    /// Deterministic recipient open-item ID (used for keyed Hamilton byte-order tie-break).
+    pub recipient_id: &'a str,
+    /// Principal settled for this recipient.
+    pub settle_amount: Money,
+    /// Effective posting date for this recipient's VAT entry.
+    pub occurred_on: BusinessDate,
+    /// VAT tax period (`YYYY-Qn`).
+    pub vat_period: String,
+    /// VAT register sheet kind.
+    pub vat_sheet_kind: VatSheetKind,
+}
 
 /// Pure coordinator operating strictly on pinned advance VAT bases stored in the ledger.
 pub struct PinnedAdvanceVatCoordinator;
@@ -144,11 +158,8 @@ impl PinnedAdvanceVatCoordinator {
                 .collect(),
         })
     }
-}
 
-impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
-    fn on_advance_opened(
-        &self,
+    pub(crate) fn opening_plan(
         side: SettlementSide,
         advance_amount: Money,
         occurred_on: BusinessDate,
@@ -229,8 +240,7 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
         })
     }
 
-    fn on_advance_cleared(
-        &self,
+    pub(crate) fn clearing_plan(
         advance: &OpenItem,
         settle_amount: Money,
         occurred_on: BusinessDate,
@@ -257,8 +267,7 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
         )
     }
 
-    fn on_advance_cleared_batch(
-        &self,
+    pub(crate) fn batch_clearing_plans(
         advance: &OpenItem,
         recipients: &[BatchVatClearingRecipient<'_>],
         rounding: RoundingMode,
@@ -345,8 +354,7 @@ impl AdvanceVatCoordinatorPort for PinnedAdvanceVatCoordinator {
             .collect()
     }
 
-    fn on_advance_reclassified_storno(
-        &self,
+    pub(crate) fn reclassification_storno_plan(
         advance: &OpenItem,
         reclass_amount: Money,
         occurred_on: BusinessDate,

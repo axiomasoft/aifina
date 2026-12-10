@@ -72,7 +72,7 @@ pub enum MetadataQuery {
     /// Chart of Accounts or BLAKE3 dimension set query.
     Coa(CoaQuery),
     /// Settlement open items, N-ary batches, allocations view, and account turnovers.
-    Settlement(super::settlement_queries::SettlementQuery),
+    Settlement(crate::ports::settlement_queries::SettlementQuery),
     /// Month-close runs, preflight reports, VAT 170 proportion, and PBU 18 snapshots.
     MonthClose(super::month_close::MonthCloseQuery),
 }
