@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 uuid = { version = "=1.29.3", features = ["serde"] }
 aifina-core.workspace = true
+aifina-ports.workspace = true
 aifina-ledger.workspace = true
 aifina-tax.workspace = true
 base64.workspace = true

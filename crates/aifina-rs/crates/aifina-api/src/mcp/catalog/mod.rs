@@ -32,7 +32,7 @@ impl ToolId {
     }
 
     pub(super) fn in_scope(self, sibling: bool) -> bool {
-        matches!(self, Self::Federation(_)) == sibling
+        matches!(self, Self::Federation(_)) == sibling && !matches!(self, Self::Federation(4 | 5))
     }
 
     fn label(self) -> String {

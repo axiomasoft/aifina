@@ -61,13 +61,14 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            if query.view_key == aifina_store_sqlite::adapters::scenario::DIGEST {
+            if aifina_store_sqlite::adapters::scenario::flexcrm::view(&query.view_key) {
                 aifina_tax::adapters::dispatch::authorize(
                     ctx,
                     aifina_store_sqlite::adapters::scenario::ability(&query.view_key),
                     false,
                 )?;
                 let verified = ctx.clone();
+                let view = query.view_key;
                 let raw = aifina_core::canonicalize_jcs_string(&query.filters)
                     .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
                 return self
@@ -80,7 +81,7 @@ impl SemanticQuery for PgSemanticQuery {
                         self.wait_timeout_ms,
                         move |tx| {
                             Box::pin(async move {
-                                crate::adapters::scenario::read(tx, &verified, &raw).await
+                                crate::adapters::scenario::read(tx, &verified, &view, &raw).await
                             })
                         },
                     )

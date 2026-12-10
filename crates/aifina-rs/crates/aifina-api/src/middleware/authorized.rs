@@ -20,7 +20,24 @@ pub(super) async fn dispatch(
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
     let mut matching_preserved_claim: Option<ActiveIdempotencyClaim> = None;
 
-    if mutating {
+    use crate::routes::flexcrm_saga;
+    let sibling = request
+        .extensions()
+        .get::<aifina_bridges::flexcrm::saga::Subject>()
+        .cloned()
+        .filter(|_| path == "/mcp/v1" || flexcrm_saga::command(path).is_some());
+    if let Some(cmd) = flexcrm_saga::command(path) {
+        if let Err(e) = flexcrm_saga::check(
+            &state,
+            tenant_ctx,
+            &ctx.parsed_body,
+            request.headers(),
+            cmd,
+            now_secs,
+        ) {
+            return jcs_problem_response(&e);
+        }
+    } else if mutating {
         let raw_key = request
             .headers()
             .get("Idempotency-Key")
@@ -406,12 +423,16 @@ pub(super) async fn dispatch(
         request.extensions_mut().insert(receipt);
     }
     request.extensions_mut().insert(ctx);
-    crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
+    let host = state.sibling.sqlite.clone();
+    let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {
             aifina_store_pg::with_authz_valid_until_ms(valid_until_ms, next.run(request)).await
         } else {
             next.run(request).await
         }
-    })
-    .await
+    });
+    match sibling {
+        Some(subject) => flexcrm_saga::scope(subject, host, dispatch).await,
+        None => dispatch.await,
+    }
 }

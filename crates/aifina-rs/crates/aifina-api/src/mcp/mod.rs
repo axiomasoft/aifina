@@ -13,6 +13,9 @@
 pub mod catalog;
 pub mod claim_check;
 pub mod disclosure;
+mod federation;
+#[cfg(test)]
+mod federation_smoke;
 mod hitl;
 pub mod legacy_2025_11_25_shim;
 pub mod pagination;
@@ -166,10 +169,16 @@ async fn dispatch(
     };
     let tool_name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
     let definition = catalog.get(tool_name);
+    if federation::overrides_scope(&req.params) {
+        return crate::wire::jcs_problem_response(&federation::denied());
+    }
+    if req.method == "tools/call" && definition.is_some_and(|t| !t.id.in_scope(sibling)) {
+        return crate::wire::jcs_problem_response(&federation::denied());
+    }
     if req.method == "tools/call"
         && (definition.is_some_and(|t| t.ai_forbidden())
             || is_forbidden_mcp_tool(tool_name)
-            || (ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment")))
+            || (!sibling && ctx.actor_kind == ActorKind::Ai && tool_name.contains("push_payment")))
     {
         let prob = ProblemDetails::from_code(
             "aifina.auth.ai_execution_forbidden",
@@ -216,13 +225,6 @@ async fn dispatch(
             }
         }
         "tools/call" => {
-            if !definition.map_or(!sibling, |t| t.id.in_scope(sibling)) {
-                let prob = ProblemDetails::from_code(
-                    "aifina.auth.permission_denied",
-                    "tool outside MCP catalog scope",
-                );
-                return jcs_problem_response_with_headers(&prob, None, None);
-            }
             let ability = if let Some(tool) = definition {
                 tool.ability.to_owned()
             } else {
@@ -232,6 +234,9 @@ async fn dispatch(
                         .get(tool_name)
                         .map(|d| d.ability_key.clone()))
                 }) {
+                    Ok(Some(_)) if sibling => {
+                        return crate::wire::jcs_problem_response(&federation::denied());
+                    }
                     Ok(Some(ability)) => ability,
                     Ok(None) => {
                         return jcs_json_response(
@@ -271,6 +276,13 @@ async fn dispatch(
                 .evaluate_and_record_trace(ctx, &ability, &abac, now_secs)
             {
                 Ok((_trace, Some(denial))) => {
+                    let denial = if sibling {
+                        denial.with_hint(
+                            "Choose a tool returned by tools/list for the current employee.",
+                        )
+                    } else {
+                        denial
+                    };
                     return jcs_problem_response_with_headers(&denial, None, None);
                 }
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
@@ -289,6 +301,17 @@ async fn dispatch(
 
             if let Err(e) = tool_execution::verify_claims(state, ctx, &args).await {
                 return crate::wire::jcs_problem_response(&e);
+            }
+            if let Some(catalog::ToolId::Federation(n)) = definition.map(|t| t.id) {
+                let res = federation::call(state, ctx, n, args, key, now_secs).await;
+                return match res.and_then(|v| federation::scrub(state, ctx, &v)) {
+                    Ok(v) => jcs_json_response(
+                        StatusCode::OK,
+                        &json!({"jsonrpc":"2.0","id":id,"result":v}),
+                        &[],
+                    ),
+                    Err(p) => crate::wire::jcs_problem_response(&p),
+                };
             }
             let outcome = match (tool_name, definition) {
                 ("aifina_bank_post_tx_categorization", _) => {
@@ -320,11 +343,10 @@ async fn dispatch(
                 };
             }
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
-            use aifina_store_sqlite::adapters::legal_evidence::{CHECK, SEARCH, SUMMARY};
+            use aifina_store_sqlite::adapters::legal_evidence::{CHECK, SEARCH};
             let evidence_view = definition.and_then(|t| match t.id {
                 catalog::ToolId::Business(124) => Some(SEARCH),
                 catalog::ToolId::Business(45) => Some(CHECK),
-                catalog::ToolId::Federation(3) => Some(SUMMARY),
                 _ => None,
             });
             let query = match (evidence_view, tool_name) {
@@ -340,6 +362,13 @@ async fn dispatch(
                         .and_then(Value::as_str)
                         .unwrap_or("org.current")
                         .to_owned();
+                    use aifina_store_sqlite::adapters::scenario::flexcrm::{ACTS, SETTLEMENT};
+                    if matches!(
+                        view.as_str(),
+                        SETTLEMENT | ACTS | aifina_store_sqlite::adapters::legal_evidence::SUMMARY
+                    ) {
+                        return crate::wire::jcs_problem_response(&federation::denied());
+                    }
                     if let Some(obj) = args.as_object_mut() {
                         obj.insert("channel".to_owned(), Value::String("mcp_tool".to_owned()));
                     }
@@ -381,38 +410,10 @@ async fn dispatch(
             };
 
             match state.semantic_query.execute(ctx, query).await {
-                Ok(page) => {
-                    // M5: Scrub ALL MCP tool results via session-local `PiiScrubber` BEFORE
-                    // serializing into model context!
-                    let scrubbed = match state.authz.with_lock(|st| {
-                        st.scrub_json_for_session(&ctx.org_id, &ctx.session_id, &page.data)
-                    }) {
-                        Ok(v) => v,
-                        Err(prob) => {
-                            return jcs_problem_response_with_headers(&prob, None, None);
-                        }
-                    };
-                    let jcs_text = match JcsBudget::Result.encode(&scrubbed).and_then(|bytes| {
-                        String::from_utf8(bytes)
-                            .map_err(|e| aifina_core::JcsError::Serialization(e.to_string()).into())
-                    }) {
-                        Ok(text) => text,
-                        Err(err) => {
-                            return jcs_problem_response_with_headers(
-                                &budget_problem(err),
-                                None,
-                                None,
-                            );
-                        }
-                    };
-                    Ok(json!({
-                        "content": [{
-                            "type": "text",
-                            "text": jcs_text
-                        }],
-                        "isError": false
-                    }))
-                }
+                Ok(page) => match federation::scrub(state, ctx, &page.data) {
+                    Ok(v) => Ok(v),
+                    Err(p) => return crate::wire::jcs_problem_response(&p),
+                },
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             }
         }

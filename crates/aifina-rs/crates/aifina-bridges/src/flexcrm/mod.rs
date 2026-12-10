@@ -3,6 +3,7 @@ pub mod advance_lock;
 #[cfg(test)]
 mod advance_lock_smoke;
 pub mod deal;
+pub mod saga;
 mod sibling;
 use aifina_core::{ActorId, CommandReceiptId, OrgId, ProblemDetails, TenantCtx, TenantId};
 use serde::Deserialize;

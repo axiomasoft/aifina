@@ -230,6 +230,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::primary_docs::manifest,
         crate::routes::flexcrm::list,
         crate::routes::flexcrm::create,
+        crate::routes::flexcrm_saga::step, crate::routes::flexcrm_saga::compensate,
         crate::routes::primary_docs::create,
         crate::routes::primary_docs::intake,
         crate::routes::primary_docs::draft,

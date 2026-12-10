@@ -202,6 +202,14 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
     state.command_bus = engine.command_bus.clone();
     state.custody = engine.cas.clone();
     state.semantic_query = Arc::new(NativeSemanticQuery(engine.host.clone()));
+    let placements = serde_json::from_value(json!([{
+        "account_id":"01963a80-7c10-7000-8000-112233445566","company_id":"01963a80-7c10-7000-8000-aabbccddeeff",
+        "tenant_id":ctx.tenant_id,"org_id":org,"principals":[{"actor_id":ctx.actor_id,"actor_kind":"human",
+        "role":"chief_accountant","persona":"chief_accountant","staff_epoch":1}]
+    }]))?;
+    state
+        .configure_sibling_sqlite(engine.host.clone(), placements)
+        .await?;
     let signer = SigningKey::from_bytes(&[55; 32]);
     state
         .sibling_verifying_keys

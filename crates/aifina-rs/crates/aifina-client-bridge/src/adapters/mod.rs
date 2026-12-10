@@ -220,16 +220,19 @@ impl SemanticQuery for NativeSemanticQuery {
                     .await
                     .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
             }
-            if q.view_key == aifina_store_sqlite::adapters::scenario::DIGEST {
+            use aifina_store_sqlite::adapters::scenario::flexcrm;
+            if flexcrm::view(&q.view_key) {
                 let ctx = ctx.clone();
                 let raw = aifina_core::canonicalize_jcs_string(&q.filters)
                     .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
                 return self
                     .0
                     .with_reader(move |db| {
-                        Ok(aifina_store_sqlite::adapters::scenario::read(
-                            db, &ctx, &raw,
-                        ))
+                        let tx = db
+                            .unchecked_transaction()
+                            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+                        let now = jiff::Timestamp::now().as_millisecond();
+                        Ok(flexcrm::read(&tx, &ctx, &q.view_key, &raw, now))
                     })
                     .await
                     .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;

@@ -31,6 +31,7 @@ pub(super) fn ability(method: &str, path: &str) -> Option<&'static str> {
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .merge(super::flexcrm_saga::router())
         .route(START, post(start))
         .route(EXECUTE, post(execute))
         .route(RESUME, post(resume))

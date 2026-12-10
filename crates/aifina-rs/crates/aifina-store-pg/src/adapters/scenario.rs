@@ -33,12 +33,55 @@ pub(crate) async fn write(
         .await
         .map_err(PgStoreError::Metadata)
 }
+pub(crate) async fn saga(
+    tx: &mut TenantTx<'_>,
+    ctx: &TenantCtx,
+    cmd: &aifina_ports::CommandEnvelope,
+) -> Result<aifina_ports::CommandReceipt, PgStoreError> {
+    use crate::outbox::{
+        IdempotentClaimOutcome as Claim, claim_idempotency_lease_pg19,
+        complete_cmd_receipt_cas_pg19,
+    };
+    let now = jiff::Timestamp::now().as_millisecond();
+    let kind = cmd.command_key.as_str();
+    let raw =
+        canonicalize_jcs_string(&cmd.payload).map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let key = cmd.idempotency_key.as_str();
+    let mut db = Transaction(tx.conn());
+    let saved = scenario::flexcrm::replay(&mut db, ctx, kind, &raw, key, now).await;
+    if let Some(r) = saved.map_err(PgStoreError::Metadata)? {
+        return Ok(r);
+    }
+    let hash = aifina_core::jcs_sha256_hex(&(kind, &raw))
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    let org = ctx.org_id.as_str();
+    let claim =
+        claim_idempotency_lease_pg19(tx.conn(), org, kind, key, &hash, now / 1000, 30).await?;
+    let lease = match claim {
+        Claim::ClaimedFresh { lease_token, .. } | Claim::StolenExpired { lease_token, .. } => {
+            lease_token
+        }
+        _ => return Err(PgStoreError::IdempotencyRevisionMismatch(key.into())),
+    };
+    let raw = write(tx, ctx, &cmd.command_key, &cmd.payload, key, now).await?;
+    let id = complete_cmd_receipt_cas_pg19(tx.conn(), org, key, &lease, 200, &raw).await?;
+    Ok(aifina_ports::CommandReceipt {
+        cmd_receipt_id: aifina_core::CommandReceiptId::parse(&id)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+        idempotency_replayed: false,
+        status_code: 200,
+        data: serde_json::from_str(&raw).map_err(|e| PgStoreError::Backend(e.to_string()))?,
+    })
+}
 pub(crate) async fn read(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
+    key: &str,
     raw: &str,
 ) -> Result<aifina_ports::QueryPage, PgStoreError> {
-    scenario::digest(&mut Transaction(tx.conn()), ctx, raw, true)
+    let mut db = Transaction(tx.conn());
+    let now = jiff::Timestamp::now().as_millisecond();
+    scenario::flexcrm::query(&mut db, ctx, key, raw, true, now)
         .await
         .map_err(PgStoreError::Metadata)
 }

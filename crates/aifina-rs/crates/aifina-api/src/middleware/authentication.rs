@@ -1,10 +1,12 @@
 use super::*;
 
+use aifina_bridges::flexcrm::saga::Subject;
+
 async fn authenticate_sibling_token(
     state: &ApiState,
     headers: &axum::http::HeaderMap,
     correlation_id: CommandReceiptId,
-) -> Result<TenantCtx, ProblemDetails> {
+) -> Result<(TenantCtx, Subject), ProblemDetails> {
     let sibling_hv = headers.get("X-Flex-Sibling-Token").ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
@@ -27,13 +29,14 @@ async fn authenticate_sibling_token(
         &state.sibling_verifying_keys,
         now_ms.div_euclid(1000),
     )?;
+    let subject = Subject::from(&launch);
     let mut ctx = state.admit(launch, now_ms, correlation_id).await?;
     ctx.visible_direction_ids = state
         .authz
         .compile_snapshot_for_ctx(&ctx, now_ms.div_euclid(1000))?
         .direction_scope
         .join(",");
-    Ok(ctx)
+    Ok((ctx, subject))
 }
 
 pub(super) async fn authenticate_and_verify_persona(
@@ -54,7 +57,8 @@ pub(super) async fn authenticate_and_verify_persona(
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
         if path.starts_with("/api/v1/seams/flexcrm/") {
-            let ctx = authenticate_sibling_token(state, headers, correlation_id).await?;
+            let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
+            parts.extensions.insert(subject);
             return Ok((ctx, None));
         }
         // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
@@ -102,7 +106,12 @@ pub(super) async fn authenticate_and_verify_persona(
 
     // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if headers.contains_key("X-Flex-Sibling-Token") {
-        let ctx = authenticate_sibling_token(state, headers, correlation_id).await?;
+        if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
+            return Err(aifina_bridges::flexcrm::denied()
+                .with_hint("Use the registered FlexCRM seam for writes."));
+        }
+        let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
+        parts.extensions.insert(subject);
         return Ok((ctx, None));
     }
 

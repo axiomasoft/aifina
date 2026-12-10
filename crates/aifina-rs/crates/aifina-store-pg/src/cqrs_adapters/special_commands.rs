@@ -15,6 +15,28 @@ impl PgCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
     ) -> Result<Option<CommandReceipt>, ProblemDetails> {
+        if aifina_store_sqlite::adapters::scenario::flexcrm::direction(&cmd.command_key).is_some() {
+            let context = ctx.clone();
+            let command = cmd.clone();
+            return self
+                .router
+                .execute_fenced_write_with_admission(
+                    ctx,
+                    &self.admission,
+                    self.pre_admitted_shared,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                    move |tx| {
+                        let (ctx, cmd) = (context.clone(), command.clone());
+                        Box::pin(
+                            async move { crate::adapters::scenario::saga(tx, &ctx, &cmd).await },
+                        )
+                    },
+                )
+                .await
+                .map(|(receipt, _)| Some(receipt))
+                .map_err(|e| e.to_problem_details());
+        }
         if cmd.command_key == aifina_store_sqlite::adapters::hitl::COMMAND {
             return self.confirm(ctx, cmd).await.map(Some);
         }
