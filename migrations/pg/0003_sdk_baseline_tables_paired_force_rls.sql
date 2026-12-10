@@ -8050,6 +8050,76 @@ CALL axioma.install_paired_force_rls('public', 'mkt_reward_netting_period', 'org
 DROP TRIGGER IF EXISTS trg_worm_mkt_reward_netting_period_trunc ON public.mkt_reward_netting_period;
 CREATE TRIGGER trg_worm_mkt_reward_netting_period_trunc BEFORE TRUNCATE ON public.mkt_reward_netting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.mkt_eaeu_customs_stat_queue
+CREATE TABLE IF NOT EXISTS public.mkt_eaeu_customs_stat_queue (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    report_line_id TEXT COLLATE "C" NOT NULL CHECK (report_line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    eaeu_country_code TEXT COLLATE "C" NOT NULL CHECK (eaeu_country_code IN ('BY','KZ','AM','KG')),
+    compliance_track TEXT COLLATE "C" NOT NULL CHECK (compliance_track IN ('MP_BUYOUT_DOMESTIC_UPD','DIRECT_EXPORT_FTS_STATFORM_0VAT','DIRECT_EXPORT_B2C_ART147','EAEU_IMPORT_INDIRECT_TAX_1151088')),
+    tnved_10_code TEXT COLLATE "C",
+    gross_weight_mg BIGINT,
+    notification_date TEXT COLLATE "C" CHECK ((notification_date IS NULL OR (axioma.is_valid_iso_date(notification_date)))),
+    upd_7d_due_on TEXT COLLATE "C" CHECK ((upd_7d_due_on IS NULL OR (axioma.is_valid_iso_date(upd_7d_due_on)))),
+    fts_statform_10wd_due_on TEXT COLLATE "C" CHECK ((fts_statform_10wd_due_on IS NULL OR (axioma.is_valid_iso_date(fts_statform_10wd_due_on)))),
+    knd1151088_due_on TEXT COLLATE "C" CHECK ((knd1151088_due_on IS NULL OR (axioma.is_valid_iso_date(knd1151088_due_on)))),
+    sla_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(sla_due_on)),
+    vat_0pct_180d_confirm_due TEXT COLLATE "C" CHECK ((vat_0pct_180d_confirm_due IS NULL OR (axioma.is_valid_iso_date(vat_0pct_180d_confirm_due)))),
+    fts_reg_number TEXT COLLATE "C",
+    supersedes_fts_reg_no TEXT COLLATE "C",
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('PENDING','EXEMPT_FILED_BY_MP','SUBMITTED','CONFIRMED_0VAT','PENDING_CANCELLATION_ON_RETURN','EXPIRED_RECALC_22VAT')),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, report_line_id) REFERENCES mkt_seller_report_line (org_id, id),
+    CHECK (compliance_track <> 'MP_BUYOUT_DOMESTIC_UPD' OR (status = 'EXEMPT_FILED_BY_MP' AND fts_statform_10wd_due_on IS NULL AND upd_7d_due_on IS NOT NULL AND knd1151088_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL)),
+    CHECK (compliance_track <> 'DIRECT_EXPORT_FTS_STATFORM_0VAT' OR (fts_statform_10wd_due_on IS NOT NULL AND vat_0pct_180d_confirm_due IS NOT NULL AND upd_7d_due_on IS NULL AND knd1151088_due_on IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track <> 'DIRECT_EXPORT_B2C_ART147' OR (fts_statform_10wd_due_on IS NOT NULL AND upd_7d_due_on IS NULL AND knd1151088_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track <> 'EAEU_IMPORT_INDIRECT_TAX_1151088' OR (knd1151088_due_on IS NOT NULL AND fts_statform_10wd_due_on IS NOT NULL AND upd_7d_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track = 'MP_BUYOUT_DOMESTIC_UPD' OR (tnved_10_code IS NOT NULL AND length(tnved_10_code) = 10 AND gross_weight_mg IS NOT NULL AND gross_weight_mg > 0)),
+    CHECK (status <> 'PENDING_CANCELLATION_ON_RETURN' OR length(trim(coalesce(supersedes_fts_reg_no, ''))) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_queue_line_uq ON public.mkt_eaeu_customs_stat_queue (org_id, report_line_id);
+CREATE INDEX IF NOT EXISTS mkt_eaeu_queue_sla_idx ON public.mkt_eaeu_customs_stat_queue (org_id, status, sla_due_on);
+CALL axioma.install_paired_force_rls('public', 'mkt_eaeu_customs_stat_queue', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_eaeu_customs_stat_queue_trunc ON public.mkt_eaeu_customs_stat_queue;
+CREATE TRIGGER trg_worm_mkt_eaeu_customs_stat_queue_trunc BEFORE TRUNCATE ON public.mkt_eaeu_customs_stat_queue FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.mkt_eaeu_import_statement_165nk
+CREATE TABLE IF NOT EXISTS public.mkt_eaeu_import_statement_165nk (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    queue_id TEXT COLLATE "C" NOT NULL CHECK (queue_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    report_line_id TEXT COLLATE "C" NOT NULL CHECK (report_line_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    shipment_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(shipment_date)),
+    confirm_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(confirm_due_on)),
+    seller_tax_regime TEXT COLLATE "C" NOT NULL CHECK (length(trim(seller_tax_regime)) > 0),
+    fallback_vat_rate_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(fallback_vat_rate_code)) > 0),
+    export_base_minor BIGINT NOT NULL CHECK (export_base_minor > 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('PENDING_180D','CONFIRMED_0VAT','EXPIRED_RECALC_22VAT')),
+    fns_statement_list_ref TEXT COLLATE "C",
+    confirmed_on TEXT COLLATE "C" CHECK ((confirmed_on IS NULL OR (axioma.is_valid_iso_date(confirmed_on)))),
+    vat_section4_quarter TEXT COLLATE "C",
+    recalc_vat_minor BIGINT,
+    recalc_penalty_minor BIGINT,
+    recalc_account_code TEXT COLLATE "C",
+    radar_signal_event_id TEXT COLLATE "C" CHECK ((radar_signal_event_id IS NULL OR (radar_signal_event_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, queue_id) REFERENCES mkt_eaeu_customs_stat_queue (org_id, id),
+    FOREIGN KEY (org_id, report_line_id) REFERENCES mkt_seller_report_line (org_id, id),
+    CHECK (confirm_due_on > shipment_date),
+    CHECK (status <> 'CONFIRMED_0VAT' OR (fns_statement_list_ref IS NOT NULL AND length(trim(fns_statement_list_ref)) > 0 AND confirmed_on IS NOT NULL AND confirmed_on >= shipment_date AND confirmed_on <= confirm_due_on AND vat_section4_quarter IS NOT NULL AND length(trim(vat_section4_quarter)) > 0)),
+    CHECK (status <> 'EXPIRED_RECALC_22VAT' OR (recalc_vat_minor IS NOT NULL AND recalc_vat_minor >= 0 AND recalc_penalty_minor IS NOT NULL AND recalc_penalty_minor >= 0 AND recalc_account_code IS NOT NULL AND length(trim(recalc_account_code)) > 0 AND radar_signal_event_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_queue_uq ON public.mkt_eaeu_import_statement_165nk (org_id, queue_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_line_uq ON public.mkt_eaeu_import_statement_165nk (org_id, report_line_id);
+CALL axioma.install_paired_force_rls('public', 'mkt_eaeu_import_statement_165nk', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_mkt_eaeu_import_statement_165nk_trunc ON public.mkt_eaeu_import_statement_165nk;
+CREATE TRIGGER trg_worm_mkt_eaeu_import_statement_165nk_trunc BEFORE TRUNCATE ON public.mkt_eaeu_import_statement_165nk FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

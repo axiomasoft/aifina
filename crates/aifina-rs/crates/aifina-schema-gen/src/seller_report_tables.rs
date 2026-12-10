@@ -1,4 +1,5 @@
 //! Seller cabinets, settlement reports and their bank evidence on both production backends.
+pub mod eaeu;
 pub mod reward_period;
 use crate::{
     LogicalType::{
@@ -131,7 +132,9 @@ pub fn tables() -> Vec<TableSpec> {
             uq("mkt_payout_journal_uq", vec!["org_id", "journal_entry_id"]),
         ],
     );
-    vec![account, report, line, payout, reward_period::table()]
+    let mut out = vec![account, report, line, payout, reward_period::table()];
+    out.extend(eaeu::tables());
+    out
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
@@ -159,9 +162,12 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
             }
         }
         reward_period::TABLE => reward_period::append_constraints(ddl),
+        eaeu::QUEUE_TABLE | eaeu::STATEMENT_TABLE => eaeu::append_constraints(name, ddl),
         _ => (),
     }
 }
 
+#[cfg(test)]
+mod eaeu_tests;
 #[cfg(test)]
 mod tests;

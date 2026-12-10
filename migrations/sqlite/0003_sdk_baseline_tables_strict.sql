@@ -6544,6 +6544,70 @@ CREATE TABLE IF NOT EXISTS mkt_reward_netting_period (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_reward_period_uq ON mkt_reward_netting_period (org_id, seller_cabinet_id, upd_period_key, vat_rate_code);
 
+-- Table: mkt_eaeu_customs_stat_queue
+CREATE TABLE IF NOT EXISTS mkt_eaeu_customs_stat_queue (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    report_line_id TEXT NOT NULL COLLATE BINARY CHECK (length(report_line_id) BETWEEN 30 AND 31),
+    eaeu_country_code TEXT NOT NULL COLLATE BINARY CHECK (eaeu_country_code IN ('BY','KZ','AM','KG')),
+    compliance_track TEXT NOT NULL COLLATE BINARY CHECK (compliance_track IN ('MP_BUYOUT_DOMESTIC_UPD','DIRECT_EXPORT_FTS_STATFORM_0VAT','DIRECT_EXPORT_B2C_ART147','EAEU_IMPORT_INDIRECT_TAX_1151088')),
+    tnved_10_code TEXT COLLATE BINARY,
+    gross_weight_mg INTEGER,
+    notification_date TEXT COLLATE BINARY CHECK ((notification_date IS NULL OR (length(notification_date) = 10 AND date(notification_date, '+0 days') IS notification_date))),
+    upd_7d_due_on TEXT COLLATE BINARY CHECK ((upd_7d_due_on IS NULL OR (length(upd_7d_due_on) = 10 AND date(upd_7d_due_on, '+0 days') IS upd_7d_due_on))),
+    fts_statform_10wd_due_on TEXT COLLATE BINARY CHECK ((fts_statform_10wd_due_on IS NULL OR (length(fts_statform_10wd_due_on) = 10 AND date(fts_statform_10wd_due_on, '+0 days') IS fts_statform_10wd_due_on))),
+    knd1151088_due_on TEXT COLLATE BINARY CHECK ((knd1151088_due_on IS NULL OR (length(knd1151088_due_on) = 10 AND date(knd1151088_due_on, '+0 days') IS knd1151088_due_on))),
+    sla_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(sla_due_on) = 10 AND date(sla_due_on, '+0 days') IS sla_due_on),
+    vat_0pct_180d_confirm_due TEXT COLLATE BINARY CHECK ((vat_0pct_180d_confirm_due IS NULL OR (length(vat_0pct_180d_confirm_due) = 10 AND date(vat_0pct_180d_confirm_due, '+0 days') IS vat_0pct_180d_confirm_due))),
+    fts_reg_number TEXT COLLATE BINARY,
+    supersedes_fts_reg_no TEXT COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('PENDING','EXEMPT_FILED_BY_MP','SUBMITTED','CONFIRMED_0VAT','PENDING_CANCELLATION_ON_RETURN','EXPIRED_RECALC_22VAT')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, report_line_id) REFERENCES mkt_seller_report_line (org_id, id),
+    CHECK (compliance_track <> 'MP_BUYOUT_DOMESTIC_UPD' OR (status = 'EXEMPT_FILED_BY_MP' AND fts_statform_10wd_due_on IS NULL AND upd_7d_due_on IS NOT NULL AND knd1151088_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL)),
+    CHECK (compliance_track <> 'DIRECT_EXPORT_FTS_STATFORM_0VAT' OR (fts_statform_10wd_due_on IS NOT NULL AND vat_0pct_180d_confirm_due IS NOT NULL AND upd_7d_due_on IS NULL AND knd1151088_due_on IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track <> 'DIRECT_EXPORT_B2C_ART147' OR (fts_statform_10wd_due_on IS NOT NULL AND upd_7d_due_on IS NULL AND knd1151088_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track <> 'EAEU_IMPORT_INDIRECT_TAX_1151088' OR (knd1151088_due_on IS NOT NULL AND fts_statform_10wd_due_on IS NOT NULL AND upd_7d_due_on IS NULL AND vat_0pct_180d_confirm_due IS NULL AND status <> 'EXEMPT_FILED_BY_MP')),
+    CHECK (compliance_track = 'MP_BUYOUT_DOMESTIC_UPD' OR (tnved_10_code IS NOT NULL AND length(tnved_10_code) = 10 AND gross_weight_mg IS NOT NULL AND gross_weight_mg > 0)),
+    CHECK (status <> 'PENDING_CANCELLATION_ON_RETURN' OR length(trim(coalesce(supersedes_fts_reg_no, ''))) > 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_queue_line_uq ON mkt_eaeu_customs_stat_queue (org_id, report_line_id);
+CREATE INDEX IF NOT EXISTS mkt_eaeu_queue_sla_idx ON mkt_eaeu_customs_stat_queue (org_id, status, sla_due_on);
+
+-- Table: mkt_eaeu_import_statement_165nk
+CREATE TABLE IF NOT EXISTS mkt_eaeu_import_statement_165nk (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    queue_id TEXT NOT NULL COLLATE BINARY CHECK (length(queue_id) BETWEEN 30 AND 31),
+    report_line_id TEXT NOT NULL COLLATE BINARY CHECK (length(report_line_id) BETWEEN 30 AND 31),
+    shipment_date TEXT NOT NULL COLLATE BINARY CHECK (length(shipment_date) = 10 AND date(shipment_date, '+0 days') IS shipment_date),
+    confirm_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(confirm_due_on) = 10 AND date(confirm_due_on, '+0 days') IS confirm_due_on),
+    seller_tax_regime TEXT NOT NULL COLLATE BINARY CHECK (length(trim(seller_tax_regime)) > 0),
+    fallback_vat_rate_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(fallback_vat_rate_code)) > 0),
+    export_base_minor INTEGER NOT NULL CHECK (export_base_minor > 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('PENDING_180D','CONFIRMED_0VAT','EXPIRED_RECALC_22VAT')),
+    fns_statement_list_ref TEXT COLLATE BINARY,
+    confirmed_on TEXT COLLATE BINARY CHECK ((confirmed_on IS NULL OR (length(confirmed_on) = 10 AND date(confirmed_on, '+0 days') IS confirmed_on))),
+    vat_section4_quarter TEXT COLLATE BINARY,
+    recalc_vat_minor INTEGER,
+    recalc_penalty_minor INTEGER,
+    recalc_account_code TEXT COLLATE BINARY,
+    radar_signal_event_id TEXT COLLATE BINARY CHECK ((radar_signal_event_id IS NULL OR (length(radar_signal_event_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, queue_id) REFERENCES mkt_eaeu_customs_stat_queue (org_id, id),
+    FOREIGN KEY (org_id, report_line_id) REFERENCES mkt_seller_report_line (org_id, id),
+    CHECK (confirm_due_on > shipment_date),
+    CHECK (status <> 'CONFIRMED_0VAT' OR (fns_statement_list_ref IS NOT NULL AND length(trim(fns_statement_list_ref)) > 0 AND confirmed_on IS NOT NULL AND confirmed_on >= shipment_date AND confirmed_on <= confirm_due_on AND vat_section4_quarter IS NOT NULL AND length(trim(vat_section4_quarter)) > 0)),
+    CHECK (status <> 'EXPIRED_RECALC_22VAT' OR (recalc_vat_minor IS NOT NULL AND recalc_vat_minor >= 0 AND recalc_penalty_minor IS NOT NULL AND recalc_penalty_minor >= 0 AND recalc_account_code IS NOT NULL AND length(trim(recalc_account_code)) > 0 AND radar_signal_event_id IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_queue_uq ON mkt_eaeu_import_statement_165nk (org_id, queue_id);
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_line_uq ON mkt_eaeu_import_statement_165nk (org_id, report_line_id);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party
