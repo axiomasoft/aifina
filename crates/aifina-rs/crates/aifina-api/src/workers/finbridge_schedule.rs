@@ -44,10 +44,7 @@ impl Subscription {
             let cursor = position("processed")?;
             let version = position("effectVersion")?;
             let target = SignedCheckpoint::target(cursor, currency);
-            let mut wire = self
-                .service
-                .source
-                .envelope("billium.accounting.request.v1");
+            let mut wire = self.service.source.request_envelope();
             wire.insert("method", "GET");
             wire.insert("target", &target);
             let (body, signature, request_signature) = self

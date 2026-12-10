@@ -7,9 +7,11 @@ use serde_json::Value;
 /// Operator-selected route, independent of the command payload.
 #[derive(Clone, Debug)]
 pub struct SubscriptionSource {
+    /// Provisioned producer contract.
+    pub profile: super::super::FinBridgeProducerProfile,
     /// Local owner of the source organization.
     pub tenant_id: TenantId,
-    /// Expected Billium tenant and subscriber.
+    /// Expected producer tenant and subscriber.
     pub tenant_ref: String,
     /// Subscriber whose ordered feed is being consumed.
     pub subscriber_ref: String,
@@ -44,7 +46,7 @@ impl SubscriptionSource {
     /// Authenticate the exact receipt corresponding to a single outbound ACK.
     pub fn verify_ack(&self, cursor: i64, raw: &[u8], signature: &str) -> Result<(), FactError> {
         adapters::signed_json(&self.source, raw, signature)?;
-        let mut expected = self.envelope("billium.accounting.ack_receipt.v1");
+        let mut expected = self.ack_receipt_envelope();
         let position = cursor.to_string();
         expected.insert("ackedCursorSeq", &position);
         if cursor <= 0 || raw != aifina_core::canonicalize_jcs_bytes(&expected)? {
@@ -134,13 +136,13 @@ impl FactValidator {
         mut page: Value,
         requested_limit: Option<u8>,
     ) -> Result<Vec<CollectionMember>, FactError> {
-        if !binding.matches_scope(&page) {
+        if self.profile != binding.profile || !binding.matches_scope(&page) {
             return Err(FactError::Untrusted);
         }
         let limit = page["limit"].as_u64().unwrap_or_default();
         let count = page["count"].as_u64();
         let through = position(&page["throughCursor"])?;
-        if page["schema"] != "billium.accounting.page.v1"
+        if page["schema"] != binding.profile.page_schema
             || position(&page["afterCursor"])? != after
             || !(1..=100).contains(&limit)
             || after < 0
@@ -215,7 +217,7 @@ impl FactValidator {
                 .decode(header)
                 .map_err(|_| FactError::Header)?;
             let mut manifest = adapters::signed_json(&binding.source, &bytes, signature)?;
-            if manifest["schema"] != "billium.accounting.archive.v1"
+            if manifest["schema"] != binding.profile.archive_schema
                 || !binding.matches_scope(&manifest)
                 || aifina_core::canonicalize_jcs_bytes(&manifest)? != bytes
                 || manifest["sha256"] != format!("sha256:{:x}", Sha256::digest(raw))
@@ -238,7 +240,7 @@ impl FactValidator {
                 }
                 facts.push(fact);
             }
-            manifest["schema"] = "billium.accounting.page.v1".into();
+            manifest["schema"] = binding.profile.page_schema.clone().into();
             manifest["facts"] = Value::Array(facts);
             manifest
         } else {
@@ -329,7 +331,7 @@ pub enum SignedDelivery {
 impl SignedDelivery {
     /// Reverify the original container and each signed predecessor, including older JCS-signed page bytes.
     pub fn inspect(&self, source: &SubscriptionSource) -> Result<Vec<CollectionMember>, FactError> {
-        let v = FactValidator::new()?;
+        let v = FactValidator::for_profile(&source.profile)?;
         match self {
             Self::Collection { collection, .. } => v.inspect_collection(source, collection),
             Self::Page {

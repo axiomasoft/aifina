@@ -120,6 +120,7 @@ impl<D: VatSqlDriver> SqlRuVatRepo<D> {
                     external.ok_or_else(|| mismatch("missing capture identity"))?,
                 ])
                 .i(date.to_utc_midnight_ms().map_err(db_err)?)
+                .ts(&[cap.fact.external_system()])
                 .0;
             single(
                 &self
@@ -130,7 +131,7 @@ impl<D: VatSqlDriver> SqlRuVatRepo<D> {
             .s("internal_id")
         };
         let doc =
-            DocumentId::parse(&identity("document", fact.billium_legal_doc_id.as_deref()).await?)
+            DocumentId::parse(&identity("document", fact.external_legal_doc_id.as_deref()).await?)
                 .map_err(db_err)?;
         let party = PartyId::parse(&identity("counterparty", Some(&fact.buyer_party_ref)).await?)
             .map_err(db_err)?;

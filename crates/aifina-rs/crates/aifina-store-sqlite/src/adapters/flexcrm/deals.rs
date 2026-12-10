@@ -8,7 +8,7 @@ use aifina_core::{
 };
 use aifina_docs::{storage, transaction::PrimaryTransaction};
 use aifina_org::{
-    ExternalSystem,
+    ExternalSystemCode,
     application::identity::{ExtIdentityLinkService, Registration},
     ports::IdentityRepository,
 };
@@ -72,7 +72,7 @@ pub async fn create<T: PrimaryTransaction + IdentityRepository>(
     let doc: DocumentId = serde_json::from_value(saved["aggregateId"].clone()).map_err(failure)?;
     let registration = Registration {
         id: PrefixedUlid::generate("ext").map_err(failure)?,
-        external_system: ExternalSystem::Flexcrm,
+        external_system: ExternalSystemCode::parse("SIBLING").map_err(invalid)?,
         entity_kind: "deal_document".into(),
         external_id: format!("{deal}/{doc}"),
         external_bigint_id: None,

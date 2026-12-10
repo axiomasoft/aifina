@@ -217,7 +217,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 SignedDelivery::Single {
                     body, signature, ..
                 } => project_envelope(
-                    &FactValidator::new().map_err(invalid)?,
+                    &FactValidator::for_profile(&source.source.profile).map_err(invalid)?,
                     &source.source.source,
                     body.as_bytes(),
                     signature,

@@ -125,7 +125,7 @@ pub(super) async fn seed<D: Database>(
     }
     for (kind, external, id) in links {
         let link = PrefixedUlid::generate("ext")?;
-        db.execute(&format!("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES('{link}','{org}','BILLIUM','{kind}','{external}','{id}',1)")).await?;
+        db.execute(&format!("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES('{link}','{org}','SUBLEDGER','{kind}','{external}','{id}',1)")).await?;
     }
     let months: &[&str] = match case {
         Case::Osno | Case::Checkpoint => &["2025-12", "2026-04"],
@@ -245,11 +245,7 @@ impl<D: Database> Matrix<'_, D> {
     }
     async fn confirm_processed_prefix(&self) -> Result {
         use aifina_store_sqlite::adapters::finbridge::service::CONFIRM;
-        let mut receipt = json!(
-            self.svc
-                .source
-                .envelope("billium.accounting.ack_receipt.v1")
-        );
+        let mut receipt = json!(self.svc.source.ack_receipt_envelope());
         receipt["ackedCursorSeq"] = json!(self.after.to_string());
         let signed = signed_payload(&self.key, 0, &receipt);
         let proof =

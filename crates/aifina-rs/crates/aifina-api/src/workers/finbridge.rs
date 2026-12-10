@@ -37,7 +37,7 @@ fn invalid(error: impl ToString) -> ProblemDetails {
 }
 
 /// Host-owned allowlisted origin, certificate pin and subscriber signing credential.
-pub struct BilliumTransport {
+pub struct FinBridgeTransport {
     origin: String,
     pin: String,
     kid: String,
@@ -45,7 +45,7 @@ pub struct BilliumTransport {
     egress: Arc<dyn EgressPort>,
 }
 
-impl BilliumTransport {
+impl FinBridgeTransport {
     /// Bind the fixed HTTPS origin and its pin independently of messages and responses.
     pub fn new(
         origin: &str,
@@ -83,7 +83,7 @@ impl BilliumTransport {
 pub struct Subscription {
     pub(crate) service: Arc<Service>,
     ctx: TenantCtx,
-    transport: BilliumTransport,
+    transport: FinBridgeTransport,
     limit: u8,
     pub(crate) wake: Notify,
     serial: Mutex<()>,
@@ -94,7 +94,7 @@ impl Subscription {
     pub fn new(
         service: Arc<Service>,
         ctx: TenantCtx,
-        transport: BilliumTransport,
+        transport: FinBridgeTransport,
         limit: u8,
     ) -> Result<Self, ProblemDetails> {
         let route = service.checkpoint_route.as_ref().ok_or_else(denied)?;
@@ -180,7 +180,7 @@ impl Subscription {
             .egress
             .send_signed_or_pinned_request(&EgressRequest {
                 org_id: self.ctx.org_id.clone(),
-                connector_key: "billium".into(),
+                connector_key: self.service.source.connector_key().into(),
                 method,
                 target_uri: format!("{}{target}", t.origin),
                 tls_pin_sha256: Some(t.pin.clone()),
@@ -194,7 +194,7 @@ impl Subscription {
             })
             .await?;
         if reply.status_code != 200 {
-            return Err(invalid("Billium rejected delivery request"));
+            return Err(invalid("FinBridge producer rejected delivery request"));
         }
         let mut signatures = reply
             .headers
@@ -221,7 +221,7 @@ impl Subscription {
         if prefix.pending == prefix.confirmed {
             return Ok(());
         }
-        let mut wire = self.service.source.envelope("billium.accounting.ack.v1");
+        let mut wire = self.service.source.ack_envelope();
         let cursor = prefix.pending.to_string();
         wire.insert("ackedCursorSeq", &cursor);
         let (body, signature, _) = self
@@ -265,10 +265,7 @@ impl Subscription {
             "/api/v1/aifina/facts?afterCursor={}&limit={}",
             prefix.processed, self.limit
         );
-        let mut wire = self
-            .service
-            .source
-            .envelope("billium.accounting.request.v1");
+        let mut wire = self.service.source.request_envelope();
         wire.insert("method", "GET");
         wire.insert("target", &target);
         let (body, signature, _) = self
@@ -340,7 +337,6 @@ pub(crate) fn authenticate(
         || canonicalize_jcs_bytes(&body).map_err(invalid)? != raw
         || one_header(&parts.headers, "idempotency-key")
             != Some(format!("{:x}", Sha256::digest(raw)).as_str())
-        || body["schema"] != "billium.accounting.wakeup.v1"
         || body.as_object().is_none_or(|o| o.len() != 7)
         || !cursor
             .parse::<i64>()
@@ -350,7 +346,8 @@ pub(crate) fn authenticate(
     }
     let verified = state.wire_verifying_keys.get(kid).ok_or_else(denied)?;
     let mut matches = state.finbridge.iter().filter(|s| {
-        s.service.source.matches_scope(&body)
+        body["schema"] == s.service.source.wakeup_schema()
+            && s.service.source.matches_scope(&body)
             && s.service.source.source.keys.get(kid) == Some(verified)
     });
     let entry = matches.next().ok_or_else(denied)?;

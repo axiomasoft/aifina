@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use aifina_core::{OrgId, PartyId, PrefixedUlid, TenantId};
 use aifina_org::{
-    CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystem, OrgDomainError, OrgKind,
-    PG19_HIERARCHY_DDL, RefDirection, SQLITE_STRICT_HIERARCHY_DDL, WriteFenceState,
+    CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
+    OrgKind, PG19_HIERARCHY_DDL, RefDirection, SQLITE_STRICT_HIERARCHY_DDL, WriteFenceState,
     compute_hierarchy_path, rebase_subtree_path, reject_binary_uuid_as_prefixed_ulid,
     resolve_temporal_identity_across_merges, validate_non_overlapping_links,
 };
@@ -166,10 +166,11 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
         PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 20).map_err(|e| e.to_string())?;
     let canonical_pty =
         PrefixedUlid::from_parts("pty", 1_775_000_000_000, 0, 21).map_err(|e| e.to_string())?;
+    let system = ExternalSystemCode::parse("EXT_CRM").map_err(|e| e.to_string())?;
     let link = ExtIdentityLink {
         id: link_id.clone(),
         org_id: org_id.clone(),
-        external_system: ExternalSystem::Flexcrm,
+        external_system: system.clone(),
         entity_kind: "counterparty".to_owned(),
         external_id: "0195a0b4-5c20-7000-8000-000000000001".to_owned(),
         external_bigint_id: None,
@@ -182,7 +183,7 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
     let alias = ExtIdentityAlias {
         id: PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 22).map_err(|e| e.to_string())?,
         org_id: org_id.clone(),
-        external_system: ExternalSystem::Flexcrm,
+        external_system: system.clone(),
         entity_kind: "counterparty".to_owned(),
         alias_external_id: "0195a0b4-5c20-7000-8000-000000000099".to_owned(),
         canonical_link_id: link_id,
@@ -196,7 +197,7 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             std::slice::from_ref(&link),
             std::slice::from_ref(&alias),
             &org_id,
-            ExternalSystem::Flexcrm,
+            &system,
             "counterparty",
             "0195a0b4-5c20-7000-8000-000000000099",
             1500
@@ -208,7 +209,7 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             std::slice::from_ref(&link),
             &[alias],
             &org_id,
-            ExternalSystem::Flexcrm,
+            &system,
             "counterparty",
             "0195a0b4-5c20-7000-8000-000000000099",
             2500
@@ -222,7 +223,7 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
     let overlap_link = ExtIdentityLink {
         id: PrefixedUlid::from_parts("ext", 1_775_000_000_000, 0, 23).map_err(|e| e.to_string())?,
         org_id: org_id.clone(),
-        external_system: ExternalSystem::Flexcrm,
+        external_system: system.clone(),
         entity_kind: "counterparty".to_owned(),
         external_id: "0195a0b4-5c20-7000-8000-000000000001".to_owned(),
         external_bigint_id: None,
@@ -241,7 +242,7 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             &[link, overlap_link],
             &[],
             &org_id,
-            ExternalSystem::Flexcrm,
+            &system,
             "counterparty",
             "0195a0b4-5c20-7000-8000-000000000001",
             1800

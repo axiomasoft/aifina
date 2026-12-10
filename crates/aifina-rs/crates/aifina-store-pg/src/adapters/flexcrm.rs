@@ -5,7 +5,7 @@ use aifina_bridges::flexcrm::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, denied, replayed, unavailable,
 };
 use aifina_core::{ActorId, ProblemDetails};
-use aifina_org::tenancy_hierarchy::ExternalSystem;
+use aifina_org::tenancy_hierarchy::ExternalSystemCode;
 use aifina_store_sqlite::adapters::flexcrm::identity;
 use sqlx::PgPool;
 
@@ -64,7 +64,11 @@ pub async fn resolve(
             .bind(kind)
             .bind(key)
             .bind(now)
-            .bind(ExternalSystem::Flexcrm.as_sql_str())
+            .bind(
+                ExternalSystemCode::parse("SIBLING")
+                    .map_err(unavailable)?
+                    .as_sql_str(),
+            )
             .bind(scope.tenant_id.as_str())
             .fetch_all(tx.conn())
             .await

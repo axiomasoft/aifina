@@ -184,10 +184,10 @@ CREATE TABLE IF NOT EXISTS ext_identity_link (
     ),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT    NOT NULL
-        CHECK (external_system IN (
-            'FLEXCRM', 'BILLIUM', 'VAULTER', 'TARIFFLER', 'AIRESTO', 'AGELTO',
-            'DIADOC', 'SABY', 'ONEC_MIGRATION', 'WB_API', 'OZON_API', 'YM_API'
-        )),
+        CHECK (length(external_system) BETWEEN 2 AND 32
+            AND instr(external_system, char(0)) = 0
+            AND external_system GLOB '[A-Z]*'
+            AND external_system NOT GLOB '*[^A-Z0-9_]*'),
     entity_kind             TEXT    NOT NULL,
     external_id             TEXT    NOT NULL,
     external_bigint_id      INTEGER,
@@ -262,10 +262,10 @@ CREATE TABLE IF NOT EXISTS ext_identity_alias (
     ),
     org_id                  TEXT    NOT NULL REFERENCES core_organization (id) ON DELETE RESTRICT,
     external_system         TEXT    NOT NULL
-        CHECK (external_system IN (
-            'FLEXCRM', 'BILLIUM', 'VAULTER', 'TARIFFLER', 'AIRESTO', 'AGELTO',
-            'DIADOC', 'SABY', 'ONEC_MIGRATION', 'WB_API', 'OZON_API', 'YM_API'
-        )),
+        CHECK (length(external_system) BETWEEN 2 AND 32
+            AND instr(external_system, char(0)) = 0
+            AND external_system GLOB '[A-Z]*'
+            AND external_system NOT GLOB '*[^A-Z0-9_]*'),
     entity_kind             TEXT    NOT NULL,
     alias_external_id       TEXT    NOT NULL,
     canonical_link_id       TEXT    NOT NULL,

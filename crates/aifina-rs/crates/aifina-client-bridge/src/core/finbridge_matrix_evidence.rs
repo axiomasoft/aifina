@@ -146,7 +146,7 @@ impl<D: Database> Matrix<'_, D> {
         let ordinary = |m: &Self| {
             m.fact(0, |f| {
                 change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9JB");
-                f["billiumLegalDocId"] = json!("9007199254741214");
+                f["externalLegalDocId"] = json!("9007199254741214");
             })
         };
         let opening = self.threshold().await?;
@@ -158,7 +158,7 @@ impl<D: Database> Matrix<'_, D> {
             let july = self.fact(0, |f| {
                 change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J3");
                 f["money"]["amount"] = json!("1.22");
-                f["billiumLegalDocId"] = json!("9007199254741210");
+                f["externalLegalDocId"] = json!("9007199254741210");
                 f["economicDate"] = json!("2026-07-01");
             });
             self.post(july, &[("51", "62.02", 122), ("76.АВ", "68.02", 22)])
@@ -186,7 +186,7 @@ impl<D: Database> Matrix<'_, D> {
             m.fact(0, |f| {
                 change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J9");
                 f["money"]["amount"] = json!("9999999999999.99");
-                f["billiumLegalDocId"] = json!("9007199254741211");
+                f["externalLegalDocId"] = json!("9007199254741211");
             })
         };
         let capture = split(self);

@@ -68,7 +68,7 @@ impl SignedCheckpoint {
             return Err(FactError::Untrusted);
         }
         let target = Self::target(self.cursor, self.currency);
-        let mut request = source.envelope("billium.accounting.request.v1");
+        let mut request = source.request_envelope();
         request.insert("method", "GET");
         request.insert("target", &target);
         let mut credential = source.source.clone();
@@ -82,7 +82,7 @@ impl SignedCheckpoint {
             adapters::signed_json(&source.source, self.body.as_bytes(), &self.signature)?;
         if canonicalize_jcs_bytes(&wire)? != self.body.as_bytes()
             || wire.as_object().is_none_or(|o| o.len() != 7)
-            || wire["schema"] != "billium.reconciliation.subledger_balance.v1"
+            || wire["schema"] != source.profile.recon_schema
             || wire["currency"] != self.currency.as_str()
             || wire["atCursorSeq"].as_str() != Some(self.cursor.to_string().as_str())
         {

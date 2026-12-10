@@ -3,7 +3,7 @@ use aifina_bridges::flexcrm::{Placement, denied, invalid};
 use aifina_core::{ActorId, PrefixedUlid, ProblemDetails};
 use aifina_org::{
     ExtIdentityAlias, ExtIdentityLink, resolve_temporal_identity_across_merges,
-    tenancy_hierarchy::ExternalSystem,
+    tenancy_hierarchy::ExternalSystemCode,
 };
 
 /// Scope and time apply to both the alias and its surviving link. LIMIT 2 detects ambiguity.
@@ -45,11 +45,11 @@ pub fn resolve(
     let [(id, key, internal, from, to, alias, merged)] = rows.as_slice() else {
         return Err(denied());
     };
-    let system = ExternalSystem::Flexcrm;
+    let system = ExternalSystemCode::parse("SIBLING").map_err(invalid)?;
     let link = ExtIdentityLink {
         id: PrefixedUlid::parse_with_prefix("ext", id).map_err(invalid)?,
         org_id: scope.org_id.clone(),
-        external_system: system,
+        external_system: system.clone(),
         entity_kind: kind.into(),
         external_id: key.clone(),
         external_bigint_id: None,
@@ -63,7 +63,7 @@ pub fn resolve(
         (Some(id), Some(at)) => Some(ExtIdentityAlias {
             id: PrefixedUlid::parse_with_prefix("ext", id).map_err(invalid)?,
             org_id: scope.org_id.clone(),
-            external_system: system,
+            external_system: system.clone(),
             entity_kind: kind.into(),
             alias_external_id: external.into(),
             canonical_link_id: link.id.clone(),
@@ -78,7 +78,7 @@ pub fn resolve(
         &[link],
         alias.as_slice(),
         &scope.org_id,
-        system,
+        &system,
         kind,
         external,
         now,

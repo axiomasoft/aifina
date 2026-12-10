@@ -10,7 +10,7 @@ use aifina_bridges::flexcrm::{
 pub mod deals;
 pub mod identity;
 use aifina_core::{ActorId, ProblemDetails};
-use aifina_org::tenancy_hierarchy::ExternalSystem;
+use aifina_org::tenancy_hierarchy::ExternalSystemCode;
 use rusqlite::{Connection, params};
 
 /// Require an accessible, migrated writer before enabling sibling authentication.
@@ -50,7 +50,9 @@ pub async fn resolve(
                         kind,
                         key,
                         now,
-                        ExternalSystem::Flexcrm.as_sql_str(),
+                        ExternalSystemCode::parse("SIBLING")
+                            .map_err(unavailable)?
+                            .as_sql_str(),
                         scope.tenant_id.as_str()
                     ],
                     |row| {

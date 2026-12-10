@@ -150,8 +150,11 @@ impl<D: JournalTx> FinBridgeStore<D> {
             return Err(invalid("checkpoint snapshot changed").with_status(409));
         }
         self.check_history(source, &stream, &p).await?;
-        let evidence=canonicalize_jcs_string(&json!({"tenantId":self.scope.tenant_id,"orgId":self.scope.org_id,
-            "subscription":source.source.envelope("billium.accounting.request.v1"),"exchange":proof})).map_err(invalid)?;
+        let evidence = canonicalize_jcs_string(
+            &json!({"tenantId":self.scope.tenant_id,"orgId":self.scope.org_id,
+            "subscription":source.source.request_envelope(),"exchange":proof}),
+        )
+        .map_err(invalid)?;
         if let Some(row) = self
             .reconciliation(&stream, proof.currency, p.processed, p.version)
             .await?

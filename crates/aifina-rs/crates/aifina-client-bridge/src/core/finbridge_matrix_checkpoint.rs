@@ -13,22 +13,22 @@ impl<D: Database> Matrix<'_, D> {
         cash: i64,
         exposure: i64,
     ) -> Result<SignedCheckpoint> {
-        let mut body = json!({"schema":"billium.reconciliation.subledger_balance.v1","atCursorSeq":self.after.to_string(),
+        let mut body = json!({"schema":"finbridge.reconciliation.subledger_balance.v1","atCursorSeq":self.after.to_string(),
             "currency":currency,"openReceivablesMinor":ar.to_string(),"unappliedCashMinor":cash.to_string(),"openExposuresMinor":exposure.to_string()});
         body["digest"] = json!(format!("sha256:{}", jcs_sha256_hex(&body)?));
         if self.after == 10450 && exposure == 0 {
             assert_eq!(
                 body["digest"],
-                "sha256:86145a94abb0f6b28147ffd26a188d155d19f5ed1795531d57392a969ce0f359"
+                "sha256:e7a50939a7203ad5d7d18ff6a0853d9dd1abbfb475bcd6e3a4ccdcbaccb24b61"
             );
         }
         let signed = signed_payload(&self.key, 0, &body);
-        let mut wire = json!(self.svc.source.envelope("billium.accounting.request.v1"));
+        let mut wire = json!(self.svc.source.request_envelope());
         wire["method"] = json!("GET");
         wire["target"] = json!(SignedCheckpoint::target(self.after, currency));
         let req = signed_payload(&SigningKey::from_bytes(&[1; 32]), 0, &wire);
         Ok(SignedCheckpoint {
-            origin: "https://billium.test".into(),
+            origin: "https://subledger.test".into(),
             pin: "ab".repeat(32),
             request_signature: req["signature"].as_str().unwrap().into(),
             signature: signed["signature"].as_str().unwrap().into(),
@@ -229,7 +229,7 @@ impl<D: Database> Matrix<'_, D> {
             hard_close(self).await.unwrap_err().violations[0].code,
             "DRIFT_DETECTED"
         );
-        let mut hint = json!(self.svc.source.envelope("billium.accounting.wakeup.v1"));
+        let mut hint = json!(self.svc.source.envelope("finbridge.accounting.wakeup.v1"));
         hint["cursorSeq"] = json!("10450");
         let key = aifina_store_sqlite::adapters::finbridge::service::WAKEUP;
         self.svc
@@ -369,7 +369,7 @@ impl<D: Database> Matrix<'_, D> {
         let split = other.fact(0, |f| {
             change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J9");
             f["money"]["amount"] = json!("9999999999999.99");
-            f["billiumLegalDocId"] = json!("9007199254741211");
+            f["externalLegalDocId"] = json!("9007199254741211");
         });
         other.deliver(&split, "POSTED").await?;
         other.db.expect(&format!("SELECT CAST(count(*) AS TEXT) FROM finbridge_fact_posting_group WHERE org_id='{}' AND source_fact_ref='{}'",other.ctx.org_id,source(&split)), &["2"]).await?;

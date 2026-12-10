@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 static PACK_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Effects = (i64, i64, i64, i64, String, Option<i64>);
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const CAPTURE: &str = include_str!("../../../../aifina-bridges/src/finbridge/signed_facts.txt");
-const MAX_SIG: &str = "ed25519;kid=billing;sig=TmEOc8X57uyF5No2Ej4i-jdFSM2i6OOQmvgYqEuRMPem3B7kfjWiPvwjScZYxLzKE0DId-N3cEpfyMksuP_2Dw";
+const CAPTURE: &str = include_str!("../finbridge/tests/subledger_facts.txt");
+const MAX_SIG: &str = "ed25519;kid=billing;sig=9SKPH7wjhtC3A03USgDPtTmtxP_2MlvtKjhHD0GRwhXv_gzSpUB7QaUbXjYCeoGkG9bxo1Dn-SbQU2WT6xDpDQ";
 const NUMBER: &str = "ADV-10401";
 const VAT_DR: &str = "acv_01J00000000000000000000076";
 const VAT_CR: &str = "acv_01J00000000000000000000068";
@@ -45,7 +45,7 @@ fn capture(org: &OrgId, combined: bool) -> TestResult<ValidatedFact> {
     };
     let mut lines = CAPTURE.lines();
     let signature = lines.next().unwrap();
-    let body = lines.nth(1).unwrap();
+    let body = lines.next().unwrap();
     let validator = FactValidator::new()?;
     if combined {
         return Ok(validator.validate(&source, body.as_bytes(), signature)?);

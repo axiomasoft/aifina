@@ -2,8 +2,8 @@
 use super::{Result, StreamBinding, invalid, retained::Input};
 use aifina_bridges::finbridge::{AdmittedDelivery, FactError, cursor_wire};
 pub use aifina_bridges::finbridge::{
-    CheckpointRoute, SignedCheckpoint, SignedCollection, SignedDelivery, SubscriptionSource,
-    TrustedSource,
+    CheckpointRoute, FinBridgeProducerProfile, SignedCheckpoint, SignedCollection, SignedDelivery,
+    SubscriptionSource, TrustedSource,
 };
 use aifina_core::{ActorId, ActorKind, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::{

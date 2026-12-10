@@ -6,7 +6,7 @@
 mod external_identity;
 pub use external_identity::ExtIdentityAlias;
 pub use external_identity::ExtIdentityLink;
-pub use external_identity::ExternalSystem;
+pub use external_identity::ExternalSystemCode;
 pub use external_identity::reject_binary_uuid_as_prefixed_ulid;
 pub use external_identity::resolve_temporal_identity_across_merges;
 pub use external_identity::validate_non_overlapping_links;

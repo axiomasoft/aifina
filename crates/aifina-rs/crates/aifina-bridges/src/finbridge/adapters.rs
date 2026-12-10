@@ -28,11 +28,15 @@ pub struct TrustedSource {
     pub keys: BTreeMap<String, VerifyingKey>,
 }
 
-pub(super) fn schema() -> Result<Validator, FactError> {
+pub(super) fn schema(prefix: &str) -> Result<Validator, FactError> {
+    let mut definition: Value = serde_json::from_str(SCHEMA)?;
+    definition["properties"]["schema"]["const"] = format!("{prefix}1").into();
+    definition["properties"]["externalLegalDocId"] =
+        definition["properties"]["billiumLegalDocId"].clone();
     Validator::options()
         .with_draft(Draft::Draft202012)
         .should_validate_formats(true)
-        .build(&serde_json::from_str(SCHEMA)?)
+        .build(&definition)
         .map_err(|e| FactError::SchemaDefinition(e.to_string()))
 }
 
@@ -83,6 +87,7 @@ pub(super) fn check_source(source: &TrustedSource, wire: &Value) -> Result<(), F
 
 pub(super) fn decode(
     schema: &Validator,
+    prefix: &str,
     source: &TrustedSource,
     wire: Value,
     delivery: bool,
@@ -90,7 +95,7 @@ pub(super) fn decode(
     check_source(source, &wire)?;
     let canonical_bytes = canonicalize_jcs_bytes(&wire)?;
     let future_revision = delivery
-        && wire["schema"] == "billium.accounting.fact.v1"
+        && wire["schema"].as_str().and_then(|s| s.strip_prefix(prefix)) == Some("1")
         && wire["specRevision"].as_str().is_some_and(|s| {
             s.len() == 7
                 && s > "2027-01"
@@ -116,7 +121,7 @@ pub(super) fn decode(
     if future_revision
         || wire["schema"]
             .as_str()
-            .and_then(|s| s.strip_prefix("billium.accounting.fact.v"))
+            .and_then(|s| s.strip_prefix(prefix))
             .is_some_and(|version| {
                 version != "1"
                     && !version.is_empty()

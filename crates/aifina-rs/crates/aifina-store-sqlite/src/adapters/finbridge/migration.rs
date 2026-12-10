@@ -25,6 +25,20 @@ pub(crate) fn install(conn: &Connection) -> Result<(), SqliteOpenError> {
             conn.execute_batch(&sql).map_err(backend)?;
         }
     }
+    let table = "finbridge_acc62_recon";
+    let first = finbridge_tables::RECON_BALANCE_COLUMNS[0];
+    if super::super::schema_upgrade::installed_column(conn, table, first).map_err(backend)? != first
+    {
+        // ALTER rewrites column references, but the CDC payload also contains literal JSON keys.
+        for op in ["ins", "upd", "del"] {
+            conn.execute_batch(&format!("DROP TRIGGER IF EXISTS trg_{table}_cdc_{op}"))
+                .map_err(backend)?;
+        }
+    }
+    for column in finbridge_tables::RECON_BALANCE_COLUMNS {
+        super::super::schema_upgrade::rename_prefixed_column(conn, "finbridge_acc62_recon", column)
+            .map_err(backend)?;
+    }
     // Use the immutable receipt ID for its backfilled primary. Any other owner
     // of this journal group hits the unique constraint and aborts the upgrade.
     let missing = include_str!("../../../sql/finbridge/missing_primary_groups.sql");

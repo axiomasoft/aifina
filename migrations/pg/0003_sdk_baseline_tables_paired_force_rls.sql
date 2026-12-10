@@ -6675,19 +6675,19 @@ CREATE TABLE IF NOT EXISTS public.finbridge_acc62_recon (
     effect_version BIGINT NOT NULL CHECK (effect_version >= 0),
     currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
     signed_checkpoint_jcs TEXT COLLATE "C" NOT NULL CHECK ((signed_checkpoint_jcs::jsonb IS NOT NULL)),
-    billium_exposure_minor BIGINT NOT NULL,
-    billium_open_ar_minor BIGINT NOT NULL,
+    subledger_exposure_minor BIGINT NOT NULL,
+    subledger_open_ar_minor BIGINT NOT NULL,
     gl_saldo_dt_6201_minor BIGINT NOT NULL,
     gl_net_fx_reval_6201_minor BIGINT NOT NULL,
     quarantine_ar_delta_minor BIGINT NOT NULL,
     delta_6201_minor BIGINT NOT NULL,
-    billium_unapplied_cash_minor BIGINT NOT NULL,
+    subledger_unapplied_cash_minor BIGINT NOT NULL,
     gl_saldo_kt_6202_minor BIGINT NOT NULL,
     quarantine_cash_delta_minor BIGINT NOT NULL,
     delta_6202_minor BIGINT NOT NULL,
     is_zero_delta_verified BOOLEAN NOT NULL CHECK (is_zero_delta_verified = (delta_6201_minor = 0 AND delta_6202_minor = 0)),
     checked_at_utc_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CHECK ((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_open_ar_minor / 1000000) - (gl_saldo_dt_6201_minor / 1000000) + (gl_net_fx_reval_6201_minor / 1000000) - (quarantine_ar_delta_minor / 1000000) - (delta_6201_minor / 1000000)) = -((0 + (billium_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) / 1000000)), CHECK ((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) % 1000000 = 0 AND (0 + (billium_unapplied_cash_minor / 1000000) - (gl_saldo_kt_6202_minor / 1000000) - (quarantine_cash_delta_minor / 1000000) - (delta_6202_minor / 1000000)) = -((0 + (billium_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) / 1000000))
+    PRIMARY KEY (org_id, id), FOREIGN KEY (org_id) REFERENCES core_organization(id), FOREIGN KEY (tenant_id,org_id,stream_id) REFERENCES finbridge_stream(tenant_id,org_id,id), CHECK ((0 + (subledger_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) % 1000000 = 0 AND (0 + (subledger_open_ar_minor / 1000000) - (gl_saldo_dt_6201_minor / 1000000) + (gl_net_fx_reval_6201_minor / 1000000) - (quarantine_ar_delta_minor / 1000000) - (delta_6201_minor / 1000000)) = -((0 + (subledger_open_ar_minor % 1000000) - (gl_saldo_dt_6201_minor % 1000000) + (gl_net_fx_reval_6201_minor % 1000000) - (quarantine_ar_delta_minor % 1000000) - (delta_6201_minor % 1000000)) / 1000000)), CHECK ((0 + (subledger_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) % 1000000 = 0 AND (0 + (subledger_unapplied_cash_minor / 1000000) - (gl_saldo_kt_6202_minor / 1000000) - (quarantine_cash_delta_minor / 1000000) - (delta_6202_minor / 1000000)) = -((0 + (subledger_unapplied_cash_minor % 1000000) - (gl_saldo_kt_6202_minor % 1000000) - (quarantine_cash_delta_minor % 1000000) - (delta_6202_minor % 1000000)) / 1000000))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finbridge_checkpoint ON public.finbridge_acc62_recon (tenant_id, org_id, stream_id, currency, cursor_seq, effect_version);
 CALL axioma.install_paired_force_rls('public', 'finbridge_acc62_recon', 'org_id', NULL, NULL, true, false, false);

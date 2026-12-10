@@ -198,7 +198,8 @@ pub struct FactDetails {
     /// Donor's buyer identifier.
     pub buyer_party_ref: String,
     /// Legal document identifier in the donor.
-    pub billium_legal_doc_id: Option<String>,
+    #[serde(rename = "externalLegalDocId", alias = "billiumLegalDocId")]
+    pub external_legal_doc_id: Option<String>,
     /// Donor's contract identifier.
     pub contract_ref: Option<String>,
     /// AR event kind.
@@ -248,9 +249,9 @@ impl FactDetails {
     pub(super) fn check(&self) -> Result<(), FactError> {
         use FactType::*;
         let invalid = |msg: &str| FactError::Contract(msg.into());
-        if let Some(id) = &self.billium_legal_doc_id {
+        if let Some(id) = &self.external_legal_doc_id {
             id.parse::<i64>()
-                .map_err(|_| invalid("billiumLegalDocId exceeds i64"))?;
+                .map_err(|_| invalid("externalLegalDocId exceeds i64"))?;
         }
         match (self.fact_type, self.settlement_channel.as_deref()) {
             (
@@ -276,6 +277,7 @@ impl FactDetails {
 /// Authenticated, schema-checked snapshot. Only the validator constructs this type.
 #[derive(Debug)]
 pub struct ValidatedFact {
+    pub(super) external_system: String,
     pub(super) org_id: OrgId,
     pub(super) details: FactDetails,
     pub(super) economic_content_sha256: String,
@@ -283,6 +285,10 @@ pub struct ValidatedFact {
 }
 
 impl ValidatedFact {
+    /// Trusted identity namespace selected by the host.
+    pub fn external_system(&self) -> &str {
+        &self.external_system
+    }
     /// AiFina organization bound to this source by the trusted caller.
     pub fn org_id(&self) -> &OrgId {
         &self.org_id

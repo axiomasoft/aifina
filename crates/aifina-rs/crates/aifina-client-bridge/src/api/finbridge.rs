@@ -1,6 +1,6 @@
 use super::{AifinaLocalCore, ProblemDetailsDto, RustOpaque};
 
-/// Import a signed Billium NDJSON selection on the host-provisioned offline subscription.
+/// Import a signed FinBridge NDJSON selection on the host-provisioned offline subscription.
 pub async fn import_finbridge_archive(
     core: &RustOpaque<AifinaLocalCore>,
     after: String,

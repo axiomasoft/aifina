@@ -133,16 +133,12 @@ pub(super) async fn seed(tx: &LocalImmediateTx, owner: &TenantCtx) -> TestResult
         .set_progress(&stream, &initial, cursor + 4, cursor + 4, 4)
         .await?;
     store.confirm_ack(&stream, cursor + 2, "[9]").await?;
-    store
-        .record_reconciliation(
-            &stream,
-            2,
-            &recon(&store, cursor + 1),
-            money(0).into(),
-            "[8]",
-            110,
-        )
-        .await?;
+    // The pinned predecessor DDL fixes the order of its reconciliation columns.
+    db.execute(
+        "INSERT INTO finbridge_acc62_recon VALUES
+        (?1,?2,?3,?4,?5,2,'RUB','[8]',0,12,3,0,9,0,1,3,-2,0,1,110)",
+        params![id()?, org, tenant, stream, cursor + 1],
+    )?;
     Ok(())
 }
 
@@ -186,13 +182,14 @@ pub(super) async fn seed_receipt(
 }
 
 // Admission and CDC triggers are emitted in table order by the production build.
-pub(super) fn predecessor_cdc() -> String {
-    let cdc = crate::PRE_ATTENDANCE_CDC_SQL;
+pub(super) fn predecessor_cdc(db: &Connection) -> rusqlite::Result<String> {
+    let cdc =
+        crate::adapters::schema_upgrade::predecessor_recon_cdc(db, crate::PRE_ATTENDANCE_CDC_SQL)?;
     let start = cdc
         .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_fact_posting_group_write_admission_ins")
         .unwrap();
     let end = cdc
         .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_balance_write_admission_ins")
         .unwrap();
-    format!("{}{}", &cdc[..start], &cdc[end..])
+    Ok(format!("{}{}", &cdc[..start], &cdc[end..]))
 }

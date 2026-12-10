@@ -25,14 +25,14 @@ pub(super) fn constraints(name: &str, out: &mut String) {
         // engine can overflow an intermediate or silently compare rounded REALs.
         for terms in [
             &[
-                (1, "billium_open_ar_minor"),
+                (1, "subledger_open_ar_minor"),
                 (-1, "gl_saldo_dt_6201_minor"),
                 (1, "gl_net_fx_reval_6201_minor"),
                 (-1, "quarantine_ar_delta_minor"),
                 (-1, "delta_6201_minor"),
             ][..],
             &[
-                (1, "billium_unapplied_cash_minor"),
+                (1, "subledger_unapplied_cash_minor"),
                 (-1, "gl_saldo_kt_6202_minor"),
                 (-1, "quarantine_cash_delta_minor"),
                 (-1, "delta_6202_minor"),
@@ -193,13 +193,13 @@ fn acc62_recon() -> TableSpec {
             version(),
             currency(),
             req("signed_checkpoint_jcs", Jcs),
-            req("billium_exposure_minor", Int),
-            req("billium_open_ar_minor", Int),
+            req("subledger_exposure_minor", Int),
+            req("subledger_open_ar_minor", Int),
             req("gl_saldo_dt_6201_minor", Int),
             req("gl_net_fx_reval_6201_minor", Int),
             req("quarantine_ar_delta_minor", Int),
             req("delta_6201_minor", Int),
-            req("billium_unapplied_cash_minor", Int),
+            req("subledger_unapplied_cash_minor", Int),
             req("gl_saldo_kt_6202_minor", Int),
             req("quarantine_cash_delta_minor", Int),
             req("delta_6202_minor", Int),

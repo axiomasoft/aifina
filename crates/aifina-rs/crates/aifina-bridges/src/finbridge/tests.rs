@@ -14,7 +14,8 @@ const SIGNED: &str = include_str!("signed_facts.txt");
 const VECTORS: &str = include_str!(
     "../../../../../../plan/examples/golden-vectors/rfc8785-jcs-and-source-fact-ref-vectors.json"
 );
-static VALIDATOR: LazyLock<FactValidator> = LazyLock::new(|| FactValidator::new().unwrap());
+static VALIDATOR: LazyLock<FactValidator> =
+    LazyLock::new(|| FactValidator::for_profile(&super::billium::profile()).unwrap());
 
 fn trusted_source(installation: &str, seller: &str) -> TrustedSource {
     TrustedSource {

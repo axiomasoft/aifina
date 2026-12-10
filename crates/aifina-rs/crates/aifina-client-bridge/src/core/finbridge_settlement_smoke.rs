@@ -42,7 +42,7 @@ pub(super) async fn lifecycle(
     let ship = &docs[0].0;
     for (doc, (kind, num, external, day, amount, vat)) in &docs {
         db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,party_id,contract_id,direction_id) VALUES(?1,?2,1,?3,?4,1,?5,'POSTED','RUB',?6,?7,'finbridge','{\"articleId\":\"art_01J00000000000000000000002\"}',1,'operator',1,?8,?9,?10)",(doc.as_str(),org,kind,num,day,amount,vat,BUYER_PARTY,BUYER_CONTRACT,"dir_01J00000000000000000000002"))?;
-        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'BILLIUM','document',?3,?4,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
+        db.execute("INSERT INTO ext_identity_link(id,org_id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'SUBLEDGER','document',?3,?4,1)",(aifina_core::PrefixedUlid::generate("ext")?.as_str(),org,external,doc.as_str()))?;
     }
     if service.simplified_tax {
         db.execute_batch(include_str!("finbridge_settlement_cash_setup.sql"))?;
@@ -67,7 +67,7 @@ pub(super) async fn lifecycle(
             proof["after"] = json!(after);
             let f: Value = serde_json::from_str(proof["body"].as_str().unwrap())?;
             let reference = f["sourceFactRef"].as_str().unwrap();
-            let digest = "sha256:3e2355c7145ff53a53fb52e168b4f5d9c0eafb592ebc95c4f1318f2796db4786";
+            let digest = "sha256:204e7302626bc3f15c707a9177793b350b9f08d8f3723e856b83822027255a81";
             let tx = engine.host.begin_immediate_write().await?;
             let opening = super::delivery_tests::legacy::restore_opening(
                 &tx,
@@ -132,7 +132,7 @@ pub(super) async fn lifecycle(
         tx.commit()?;
     }
     for (field, wrong) in [
-        ("billiumLegalDocId", json!("9007199254741207")),
+        ("externalLegalDocId", json!("9007199254741207")),
         ("advancePaymentRefs", json!([invoice_ref])),
     ] {
         let wrong = signed_fact(signer, after, 5, |f| {
@@ -231,7 +231,7 @@ pub(super) async fn lifecycle(
             let later = delivery(signer, after, |f| {
                 change_identity(f, payment);
                 f["money"]["amount"] = json!(amount);
-                f["billiumLegalDocId"] = json!(doc);
+                f["externalLegalDocId"] = json!(doc);
                 f["economicDate"] = json!(date);
                 f["cursorSeq"] = json!((after + 1).to_string());
             });
@@ -268,7 +268,7 @@ pub(super) async fn lifecycle(
             f["money"]["amount"] = json!("1.22");
             f["economicDate"] = json!("2026-04-10");
             f["settlementChannel"] = json!("sbp");
-            f["billiumLegalDocId"] = json!("9007199254741208");
+            f["externalLegalDocId"] = json!("9007199254741208");
         });
         assert_eq!(dispatch(positive_refund).await?["outcome"], "POSTED");
         let tx = engine.host.begin_immediate_write().await?;

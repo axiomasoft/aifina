@@ -33,21 +33,16 @@ async fn call(
 }
 
 #[tokio::test]
-async fn bound_donor_golden_enqueues_once_and_rechecks_before_cached_accepted() -> TestResult {
+async fn bound_producer_wakeup_enqueues_once_and_rechecks_before_cached_accepted() -> TestResult {
     let (_dir, _, _, _, init) = initialize().await?;
     let engine = &init.core.engine;
     let ctx = seed(engine).await?;
     let signer = SigningKey::from_bytes(&[2; 32]);
-    let golden: Value = serde_json::from_str(include_str!("finbridge_wakeup.json"))?;
-    let body = golden["canonicalBody"].as_str().unwrap();
-    let value: Value = serde_json::from_str(body)?;
     let mut svc = service(&ctx, &signer);
+    let mut value = json!(svc.source.envelope(svc.source.wakeup_schema()));
+    value["cursorSeq"] = json!("10450");
+    let body = &canonicalize_jcs_string(&value)?;
     let source = &mut Arc::get_mut(&mut svc).unwrap().source;
-    source.tenant_ref = value["tenantRef"].as_str().unwrap().into();
-    source.subscriber_ref = value["subscriberRef"].as_str().unwrap().into();
-    source.source.installation_ref = value["installationRef"].as_str().unwrap().into();
-    source.source.seller_ref = value["sellerRef"].as_str().unwrap().into();
-    source.source.environment = value["environment"].as_str().unwrap().into();
     source.source.keys = [("key".into(), signer.verifying_key())].into();
     let gateway = Arc::new(Gateway::default());
     let (mut state, sub) = host(engine, &svc, &ctx, &gateway)?;
@@ -66,12 +61,7 @@ async fn bound_donor_golden_enqueues_once_and_rechecks_before_cached_accepted() 
     sub.prepare(&state).await?;
     state.set_clock_override_epoch_secs(Some(NOW));
     let mut state = Arc::new(state);
-    let key = golden["idempotencyKey"].as_str().unwrap();
-    let sig = golden["signatureHeader"].as_str().unwrap();
-    assert_eq!(
-        URL_SAFE_NO_PAD.encode(signer.verifying_key().as_bytes()),
-        golden["publicKey"]
-    );
+    let key = &jcs_sha256_hex(&value)?;
     let fresh = |n: u8, b: &str, kid: &str, sk: &SigningKey, target: &str| {
         WireSignatureInput {
             method: "POST",
@@ -82,6 +72,7 @@ async fn bound_donor_golden_enqueues_once_and_rechecks_before_cached_accepted() 
         }
         .header_value(kid, sk)
     };
+    let sig = &fresh(0, body, "key", &signer, TARGET);
     // Start the periodic worker, consume its initial poll, then hold the timer well
     // beyond the test. A failed enqueue must leave it idle until the successful hint.
     let period = std::time::Duration::from_secs(3600);

@@ -6,7 +6,7 @@ use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, scenario::Direct
 use serde_json::{Value, json};
 type Error = Box<dyn std::error::Error>;
 const VECTOR: &str = include_str!(
-    "../../../../../../../tools/statutory_harness/vectors/12_cross_lang_jcs_billium_seams/JCS-AGENTOOLS-SCENARIO-STEP-KEY-010.json"
+    "../../../../../../../tools/statutory_harness/fixtures/JCS-AGENTOOLS-SCENARIO-STEP-KEY-010.json"
 );
 struct Fixture {
     _dir: tempfile::TempDir,

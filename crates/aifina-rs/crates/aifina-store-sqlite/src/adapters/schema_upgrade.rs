@@ -124,3 +124,64 @@ fn assistant_metering_sqlite_install_and_foreign_session() -> Result<(), Box<dyn
     assert!(tx.execute("INSERT INTO agt_taint_envelope(org_id,id,session_id,pii_surrogate_vault_cipher) VALUES('org_00000000000000000000000002','vlt_00000000000000000000000005','ses_00000000000000000000000003',zeroblob(40))",[]).is_err());
     Ok(())
 }
+
+/// Preserve data, indexes and checks when changing a column's namespace.
+/// Table and target are fixed migration identifiers. Discover the unique predecessor by suffix.
+pub(super) fn rename_prefixed_column(
+    conn: &Connection,
+    table: &'static str,
+    target: &'static str,
+) -> rusqlite::Result<()> {
+    let old = installed_column(conn, table, target)?;
+    if old != target {
+        let quoted = old.replace('"', "\"\"");
+        conn.execute_batch(&format!(
+            r#"ALTER TABLE {table} RENAME COLUMN "{quoted}" TO {target}"#
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn installed_column(
+    conn: &Connection,
+    table: &str,
+    target: &str,
+) -> rusqlite::Result<String> {
+    let suffix = target.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    conn.query_row(
+        "SELECT min(name) FROM pragma_table_info(?1) WHERE substr(name, -length(?2))=?2 HAVING count(*)=1",
+        [table, suffix], |row| row.get(0),
+    )
+}
+
+/// Generate predecessor test triggers against the columns in the archived schema.
+#[cfg(test)]
+pub(super) fn predecessor_recon_cdc(conn: &Connection, cdc: &str) -> rusqlite::Result<String> {
+    let mut cdc = cdc.to_owned();
+    for column in aifina_schema_gen::finbridge_tables::RECON_BALANCE_COLUMNS {
+        let installed = installed_column(conn, "finbridge_acc62_recon", column)?;
+        cdc = cdc.replace(column, &installed);
+    }
+    Ok(cdc)
+}
+
+#[test]
+fn namespace_upgrade_preserves_reconciliation_balances() -> rusqlite::Result<()> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("BEGIN; CREATE TABLE balance(id TEXT PRIMARY KEY, source_open_ar_minor INTEGER NOT NULL CHECK(source_open_ar_minor>=0));
+        INSERT INTO balance VALUES ('checkpoint',4200);")?;
+    for _ in 0..2 {
+        rename_prefixed_column(&conn, "balance", "subledger_open_ar_minor")?;
+    }
+    let balance: i64 = conn.query_row(
+        "SELECT subledger_open_ar_minor FROM balance WHERE id='checkpoint'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(balance, 4200);
+    assert!(
+        conn.execute("INSERT INTO balance VALUES ('new',-1)", [])
+            .is_err()
+    );
+    Ok(())
+}
