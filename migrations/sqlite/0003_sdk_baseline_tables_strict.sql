@@ -3120,6 +3120,29 @@ CREATE TABLE IF NOT EXISTS pay_bank_salary_registry (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS pay_bank_salary_reg_tranche_code_uq ON pay_bank_salary_registry (org_id, tranche_id, income_code_20);
 
+-- Table: pay_eio_imputed_mrot_ledger
+CREATE TABLE IF NOT EXISTS pay_eio_imputed_mrot_ledger (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    for_period_month TEXT NOT NULL COLLATE BINARY CHECK (length(for_period_month) = 7),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    active_days INTEGER NOT NULL CHECK (active_days > 0),
+    month_days INTEGER NOT NULL CHECK (month_days > 0),
+    imputed_base_minor INTEGER NOT NULL CHECK (imputed_base_minor >= 0),
+    contrib_minor INTEGER NOT NULL CHECK (contrib_minor >= 0),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    CHECK (active_days <= month_days)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_eio_imputed_mrot_person_month_uq ON pay_eio_imputed_mrot_ledger (org_id, person_id, for_period_month);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_eio_imputed_mrot_ledger_upd BEFORE UPDATE ON pay_eio_imputed_mrot_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_eio_imputed_mrot_ledger_del BEFORE DELETE ON pay_eio_imputed_mrot_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
