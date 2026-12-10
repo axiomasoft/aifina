@@ -110,6 +110,25 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
+    sqlx::raw_sql(
+        "ALTER TABLE IF EXISTS public.mkt_seller_report_line
+        ADD COLUMN IF NOT EXISTS buyer_segment TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS economic_date TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS redemption_date TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS buyer_paid_minor BIGINT,
+        ADD COLUMN IF NOT EXISTS vat_rate_code TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS buyer_tax_id TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS marketplace_buyout BOOLEAN,
+        ADD COLUMN IF NOT EXISTS reward_minor BIGINT,
+        ADD COLUMN IF NOT EXISTS services_before_discount_minor BIGINT,
+        ADD COLUMN IF NOT EXISTS services_after_discount_minor BIGINT,
+        ADD COLUMN IF NOT EXISTS redeemed_points_minor BIGINT,
+        ADD COLUMN IF NOT EXISTS document_ref TEXT COLLATE \"C\",
+        ADD COLUMN IF NOT EXISTS origin_consumption_id TEXT COLLATE \"C\"",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;

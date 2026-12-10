@@ -6325,12 +6325,26 @@ CREATE TABLE IF NOT EXISTS mkt_seller_report_line (
     net_for_pay_minor INTEGER NOT NULL,
     origin_line_id TEXT COLLATE BINARY CHECK ((origin_line_id IS NULL OR (length(origin_line_id) BETWEEN 30 AND 31))),
     origin_missing_reason TEXT COLLATE BINARY,
+    buyer_segment TEXT COLLATE BINARY,
+    economic_date TEXT COLLATE BINARY CHECK ((economic_date IS NULL OR (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date))),
+    redemption_date TEXT COLLATE BINARY CHECK ((redemption_date IS NULL OR (length(redemption_date) = 10 AND date(redemption_date, '+0 days') IS redemption_date))),
+    buyer_paid_minor INTEGER,
+    vat_rate_code TEXT COLLATE BINARY,
+    buyer_tax_id TEXT COLLATE BINARY,
+    marketplace_buyout INTEGER CHECK ((marketplace_buyout IS NULL OR (marketplace_buyout IN (0, 1)))),
+    reward_minor INTEGER,
+    services_before_discount_minor INTEGER,
+    services_after_discount_minor INTEGER,
+    redeemed_points_minor INTEGER,
+    document_ref TEXT COLLATE BINARY,
+    origin_consumption_id TEXT COLLATE BINARY CHECK ((origin_consumption_id IS NULL OR (length(origin_consumption_id) BETWEEN 30 AND 31))),
     economic_facts_jcs TEXT NOT NULL CHECK (json_valid(economic_facts_jcs) = 1),
     payment_status TEXT COLLATE BINARY,
     bank_order_date TEXT COLLATE BINARY CHECK ((bank_order_date IS NULL OR (length(bank_order_date) = 10 AND date(bank_order_date, '+0 days') IS bank_order_date))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
@@ -6354,6 +6368,45 @@ CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_row_uq ON mkt_payout_reconciliation
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_payout_journal_uq ON mkt_payout_reconciliation (org_id, journal_entry_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_mkt_payout_reconciliation_upd BEFORE UPDATE ON mkt_payout_reconciliation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_mkt_payout_reconciliation_del BEFORE DELETE ON mkt_payout_reconciliation BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: mkt_reward_netting_period
+CREATE TABLE IF NOT EXISTS mkt_reward_netting_period (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_cabinet_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_cabinet_id) BETWEEN 30 AND 31),
+    netting_mode TEXT NOT NULL COLLATE BINARY CHECK (netting_mode IN ('REPORT_WEEKLY','MONTHLY_UPD_TRUEUP')),
+    upd_period_key TEXT NOT NULL COLLATE BINARY CHECK (length(trim(upd_period_key)) > 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    vat_rate_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(vat_rate_code)) > 0),
+    commissions_minor INTEGER NOT NULL CHECK (commissions_minor >= 0),
+    supplements_minor INTEGER NOT NULL CHECK (supplements_minor >= 0),
+    net_reward_minor INTEGER NOT NULL,
+    comp_gross_minor INTEGER NOT NULL DEFAULT 0 CHECK (comp_gross_minor >= 0),
+    comp_vat_minor INTEGER NOT NULL DEFAULT 0 CHECK (comp_vat_minor >= 0),
+    comp_net_income_minor INTEGER NOT NULL DEFAULT 0 CHECK (comp_net_income_minor >= 0),
+    upd_expense_minor INTEGER NOT NULL DEFAULT 0 CHECK (upd_expense_minor >= 0),
+    treatment TEXT NOT NULL COLLATE BINARY CHECK (treatment IN ('PROVISIONAL_COMP','SETTLED_COMP','UPD_EXPENSE','SETTLED_ZERO')),
+    closing_upd_ref TEXT COLLATE BINARY,
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    trueup_journal_entry_id TEXT COLLATE BINARY CHECK ((trueup_journal_entry_id IS NULL OR (length(trueup_journal_entry_id) BETWEEN 30 AND 31))),
+    tax_event_id TEXT COLLATE BINARY CHECK ((tax_event_id IS NULL OR (length(tax_event_id) BETWEEN 30 AND 31))),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    rule_snapshot_hash TEXT NOT NULL COLLATE BINARY CHECK (length(rule_snapshot_hash) = 64),
+    posted_report_ids_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(posted_report_ids_jcs) = 1),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (org_id, seller_cabinet_id) REFERENCES mkt_seller_account (org_id, id),
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    FOREIGN KEY (org_id, trueup_journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id),
+    FOREIGN KEY (org_id, tax_event_id) REFERENCES tax_event (org_id, id),
+    CHECK (net_reward_minor = commissions_minor - supplements_minor),
+    CHECK (comp_gross_minor = comp_vat_minor + comp_net_income_minor),
+    CHECK (netting_mode <> 'MONTHLY_UPD_TRUEUP' OR length(upd_period_key) = 7),
+    CHECK (treatment <> 'UPD_EXPENSE' OR net_reward_minor >= 0),
+    CHECK (treatment <> 'SETTLED_ZERO' OR (comp_gross_minor = 0 AND upd_expense_minor = 0)),
+    CHECK (closing_upd_ref IS NULL OR length(trim(closing_upd_ref)) > 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS mkt_reward_period_uq ON mkt_reward_netting_period (org_id, seller_cabinet_id, upd_period_key, vat_rate_code);
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

@@ -1,7 +1,12 @@
 //! Seller report commands shared by the standalone and routed tenant transactions.
+mod payout;
+mod reward_period;
 mod rows;
 pub use rows::{SourcePage, SourcePageBus};
-mod payout;
+mod stock_posting;
+mod tax_posting;
+#[cfg(test)]
+mod tax_tests;
 #[cfg(test)]
 mod tests;
 
@@ -13,20 +18,106 @@ use aifina_config_marketplaces::{
     require,
 };
 use aifina_core::{
-    BusinessDate, DateRange, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
-    canonicalize_jcs_string, jcs_sha256_hex,
+    BusinessDate, DateRange, DocumentId, JournalEntryId, PrefixedUlid, ProblemDetails, TenantCtx,
+    WireMoney, canonicalize_jcs_string, jcs_sha256_hex,
+};
+use aifina_ledger::{
+    application::red_storno_service::{RedStornoService, ReverseCommand},
+    domain::journal::PostingGroup,
 };
 use aifina_pack_ru_bank::statement::StatementStore;
 use aifina_tax::{
-    adapters::dispatch::verify_org,
+    adapters::{dispatch::verify_org, storage::failure},
     ports::{Param, TaxStorePort},
 };
+use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Transaction-bound seller writer shared by SQLite and PostgreSQL dispatchers.
+#[expect(async_fn_in_trait, reason = "transaction-local seller writer")]
+pub trait SellerWriter: StatementStore + super::stock::StockWriter {
+    /// Read immutable signed archive bytes for an active installed tax pack.
+    async fn pack_bytes(&mut self, org: &str, pack: &str) -> Result<Vec<u8>>;
+    /// Seal a balanced posting group in the current transaction and return its statutory entry ID.
+    async fn seal_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        group: PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> Result<JournalEntryId>;
+    /// Commit a red reversal of an existing sealed journal in the current transaction.
+    async fn reverse_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> Result<JournalEntryId>;
+}
+
+impl SellerWriter for super::tax::transaction::Transaction<'_> {
+    async fn pack_bytes(&mut self, org: &str, pack: &str) -> Result<Vec<u8>> {
+        self.0
+            .query_row(
+                "SELECT pack_bytes FROM tax_pack_install WHERE org_id=?1 AND id=?2",
+                [org, pack],
+                |r| r.get(0),
+            )
+            .map_err(failure)
+    }
+    async fn seal_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        group: PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> Result<JournalEntryId> {
+        let sealed = super::journal::commit_document(self.0, ctx, group, key, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite journal commit yielded"))??;
+        sealed
+            .identities
+            .into_iter()
+            .next()
+            .map(|i| i.id)
+            .ok_or_else(|| failure("missing statutory journal"))
+    }
+    async fn reverse_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> Result<JournalEntryId> {
+        let mut repo = super::journal::Repository {
+            conn: self.0,
+            ctx,
+            now,
+            soft_override: false,
+            request_hash: jcs_sha256_hex(&cmd).map_err(failure)?,
+            key,
+        };
+        let sealed = RedStornoService::reverse(&mut repo, cmd, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite journal reversal yielded"))??;
+        sealed
+            .identities
+            .into_iter()
+            .next()
+            .map(|i| i.id)
+            .ok_or_else(|| failure("missing reversal journal"))
+    }
+}
+
 type Row = BTreeMap<String, String>;
 type Result<T> = std::result::Result<T, ProblemDetails>;
+macro_rules! bind {
+    ($($v:expr),* $(,)?) => { vec![$(Param::from($v)),*] };
+}
+use bind;
 const STAGE: &str = "sellers.report.stage";
 const POST: &str = "sellers.report.post";
 const PAYOUT: &str = "sellers.payout.reconcile";
@@ -78,13 +169,13 @@ const HEADER:&str="SELECT r.id,r.posting_status,r.currency,r.document_id,r.journ
     r.period_start,r.period_end,r.payout_due_on,r.diagnostic_jcs,
     CAST(r.control_for_pay_minor AS TEXT) AS control,CAST(r.bank_payout_minor AS TEXT) AS expected,
     CAST(r.calculated_lines_net_minor AS TEXT) AS calculated,CAST(r.reconciliation_delta_minor AS TEXT) AS delta,
-    c.profile,c.contract_id,c.payer_identifier,c.calendar_jcs
+    c.profile,c.contract_id,c.payer_identifier,c.calendar_jcs,c.fbo_warehouse_id,c.fbs_warehouse_id
     FROM mkt_seller_report r JOIN mkt_seller_account c ON c.org_id=r.org_id AND c.id=r.seller_cabinet_id
     WHERE r.org_id=$1 AND c.id=$2 AND r.external_report_id=$3";
 
 /// Execute on the already admitted writer's transaction. The caller owns its receipt and commit.
 pub async fn command(
-    db: &mut impl StatementStore,
+    db: &mut impl SellerWriter,
     ctx: &TenantCtx,
     key: &str,
     payload: &Value,
@@ -100,7 +191,7 @@ pub async fn command(
     }
     let h = one(db, HEADER, sel.args(ctx)).await?;
     match key {
-        POST => rows::post(db, ctx, &h, payload).await?,
+        POST => rows::post(db, ctx, &sel, &h, payload, receipt, now).await?,
         PAYOUT => payout::link(db, ctx, &sel, &h, payload).await?,
         STAGE => (),
         _ => return Err(invalid("unknown seller command")),
@@ -283,6 +374,8 @@ pub(super) async fn query(
     let mut data = summary(&h)?;
     data["lines"] = rows::lines(db, ctx.org_id.as_str(), &h["id"]).await?;
     data["payout"] = payout::balance(db, ctx, &h, now).await?;
+    data["rewardPeriods"] =
+        reward_period::list(db, ctx.org_id.as_str(), sel.cabinet_id.as_str()).await?;
     Ok(aifina_ports::QueryPage {
         data,
         next_cursor: None,

@@ -315,6 +315,58 @@ impl StockPostingPort for transaction::Transaction<'_> {
         stock_storage::apply(self, plan).await
     }
 }
+impl seller_reports::SellerWriter for transaction::Transaction<'_> {
+    async fn pack_bytes(&mut self, org: &str, pack: &str) -> Result<Vec<u8>, ProblemDetails> {
+        sqlx::query_scalar("SELECT pack_bytes FROM tax_pack_install WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(pack)
+            .fetch_one(&mut *self.0)
+            .await
+            .map_err(aifina_tax::adapters::storage::failure)
+    }
+    async fn seal_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> Result<aifina_core::JournalEntryId, ProblemDetails> {
+        let sealed = super::journal::commit_document(self.0, ctx, group, key, now).await?;
+        sealed
+            .identities
+            .into_iter()
+            .next()
+            .map(|i| i.id)
+            .ok_or_else(|| aifina_tax::adapters::storage::failure("missing statutory journal"))
+    }
+    async fn reverse_journal(
+        &mut self,
+        ctx: &TenantCtx,
+        cmd: aifina_ledger::application::red_storno_service::ReverseCommand,
+        key: &str,
+        now: i64,
+    ) -> Result<aifina_core::JournalEntryId, ProblemDetails> {
+        let mut repo = super::journal::Repository {
+            conn: self.0,
+            ctx,
+            now,
+            soft_override: false,
+            request_hash: aifina_core::jcs_sha256_hex(&cmd)
+                .map_err(aifina_tax::adapters::storage::failure)?,
+            key,
+        };
+        let sealed = aifina_ledger::application::red_storno_service::RedStornoService::reverse(
+            &mut repo, cmd, now,
+        )
+        .await?;
+        sealed
+            .identities
+            .into_iter()
+            .next()
+            .map(|i| i.id)
+            .ok_or_else(|| aifina_tax::adapters::storage::failure("missing reversal journal"))
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -380,6 +432,30 @@ mod tests {
                 assert!(ddl.contains("excl_fa_asset_revision_active_slice"));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn seller_reports_pg_dispatch_and_rls() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            super::command_ability("sellers.report.stage"),
+            Some("sellers.report.ingest_stage")
+        );
+        for key in ["sellers.report.post", "sellers.payout.reconcile"] {
+            assert_eq!(super::command_ability(key), Some("sellers.report.post"));
+        }
+        assert_eq!(
+            super::query_ability("sellers.report.get"),
+            Some("sellers.report.read")
+        );
+        let found: Vec<_> = crate::control_plane::migrations::data_plane_registers()
+            .filter(|t| t.name == aifina_schema_gen::seller_report_tables::reward_period::TABLE)
+            .collect();
+        assert_eq!(found.len(), 1);
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&found[0])?;
+        assert!(ddl.contains(
+            "CALL axioma.install_paired_force_rls('public', 'mkt_reward_netting_period', 'org_id'"
+        ));
         Ok(())
     }
 }

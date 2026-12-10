@@ -1,4 +1,5 @@
 //! Seller cabinets, settlement reports and their bank evidence on both production backends.
+pub mod reward_period;
 use crate::{
     LogicalType::{
         BoolFlag as Bool, BusinessDate as Date, CanonicalText as Text, MoneyMinorI64 as Minor,
@@ -89,6 +90,19 @@ pub fn tables() -> Vec<TableSpec> {
             req("net_for_pay_minor", Minor),
             opt("origin_line_id", Id),
             opt("origin_missing_reason", Text),
+            opt("buyer_segment", Text),
+            opt("economic_date", Date),
+            opt("redemption_date", Date),
+            opt("buyer_paid_minor", Minor),
+            opt("vat_rate_code", Text),
+            opt("buyer_tax_id", Text),
+            opt("marketplace_buyout", Bool),
+            opt("reward_minor", Minor),
+            opt("services_before_discount_minor", Minor),
+            opt("services_after_discount_minor", Minor),
+            opt("redeemed_points_minor", Minor),
+            opt("document_ref", Text),
+            opt("origin_consumption_id", Id),
             req("economic_facts_jcs", Jcs),
             opt("payment_status", Text),
             opt("bank_order_date", Date),
@@ -117,7 +131,7 @@ pub fn tables() -> Vec<TableSpec> {
             uq("mkt_payout_journal_uq", vec!["org_id", "journal_entry_id"]),
         ],
     );
-    vec![account, report, line, payout]
+    vec![account, report, line, payout, reward_period::table()]
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
@@ -137,12 +151,14 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
             ddl.push_str(",\n    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id)");
             if name == LINE {
                 ddl.push_str(",\n    FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)");
             } else {
                 ddl.push_str(",\n    FOREIGN KEY (org_id, bank_statement_row_id) REFERENCES bnk_statement_tx (org_id, id),
     FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id)");
             }
         }
+        reward_period::TABLE => reward_period::append_constraints(ddl),
         _ => (),
     }
 }
