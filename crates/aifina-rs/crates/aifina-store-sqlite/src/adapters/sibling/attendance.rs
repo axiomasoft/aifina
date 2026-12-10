@@ -254,8 +254,8 @@ pub fn local_write(
 #[cfg(test)]
 #[tokio::test]
 async fn attendance_closed_revision_queues_retro()
--> std::result::Result<(), super::attendance_smoke::Error> {
-    use super::attendance_smoke::*;
+-> std::result::Result<(), super::attendance_fixtures::Error> {
+    use super::attendance_fixtures::*;
     use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
     let dir = tempfile::tempdir()?;
     let host = SqliteLifecycleHost::open(

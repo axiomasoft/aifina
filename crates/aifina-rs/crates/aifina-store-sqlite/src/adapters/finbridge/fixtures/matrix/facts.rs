@@ -1,6 +1,6 @@
 use super::*;
 
-impl<D: Database> Matrix<'_, D> {
+impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     pub(super) async fn settlements(&mut self) -> Result {
         let cash = self.fact(0, |f| {
             f["money"]["amount"] = json!("0.01");
@@ -40,22 +40,25 @@ impl<D: Database> Matrix<'_, D> {
             json!({"sourceFactRef":card,"docNo":"FB-2","docDate":"2026-04-03","settledGrossMinor":"122","vatRateCode":"VAT_22_122"}),
         ];
         let deferred = self.svc.simplified_tax;
-        let invoice = |m: &Self, changed| {
+        let invoice = |m: &Self, changed| -> Result<Value> {
             let p = invoice_fact(&m.key, true, deferred, &refs, m.after, changed);
-            let mut f: Value = serde_json::from_str(p["body"].as_str().unwrap()).unwrap();
+            let mut f: Value =
+                serde_json::from_str(p["body"].as_str().ok_or("missing invoice body")?)?;
             if deferred {
                 f["servicePeriod"] = json!({"startDate":"2026-04-01","endDate":"2026-04-30"});
             }
-            signed_fact(&m.key, m.after, 2, |body| {
-                f.as_object_mut().unwrap().remove("digest");
+            f.as_object_mut()
+                .ok_or("missing invoice facts")?
+                .remove("digest");
+            Ok(signed_fact(&m.key, m.after, 2, |body| {
                 *body = f;
-            })
+            }))
         };
         let rev = if deferred { "98.01" } else { "90.01.1" };
         let vat = if deferred { "98.01" } else { "90.03" };
         let ship = self
             .post(
-                invoice(self, false),
+                invoice(self, false)?,
                 &[("62.01", rev, 123), (vat, "68.02", 22)],
             )
             .await?;
@@ -78,8 +81,8 @@ impl<D: Database> Matrix<'_, D> {
         }
         self.lot(&tiny, 1, 0, 0, 0).await?;
         self.lot(&card, 122, 0, 22, 0).await?;
-        self.deliver(&invoice(self, false), "DUPLICATE").await?;
-        self.deliver(&invoice(self, true), "QUARANTINED").await?;
+        self.deliver(&invoice(self, false)?, "DUPLICATE").await?;
+        self.deliver(&invoice(self, true)?, "QUARANTINED").await?;
         assert_eq!(
             self.inspect(json!({})).await?["openings"][0]["quarantine_reason_code"],
             "VAT_HINT_MISMATCH"
@@ -139,7 +142,7 @@ impl<D: Database> Matrix<'_, D> {
             )
             .await?;
         self.lot(&card, 122, 0, 22, 0).await?;
-        let sql = include_str!("finbridge_reclassified_sale.sql")
+        let sql = super::super::sql::RECLASSIFIED_SALE
             .replace("?1", &format!("'{reclassified}'"))
             .replace("?2", &format!("'{card}'"))
             .replace("?3", "-122")
@@ -188,7 +191,8 @@ impl<D: Database> Matrix<'_, D> {
                 self.svc
                     .dispatch(self.bus, &ctx, INGEST, write.clone())
                     .await
-                    .unwrap_err()
+                    .err()
+                    .ok_or("expected the signed operation to be refused")?
                     .status,
                 403
             );
@@ -213,7 +217,7 @@ impl<D: Database> Matrix<'_, D> {
         assert_eq!(self.inspect(cutoff).await?["lines"], previous["lines"]);
         self.db
             .expect(
-                include_str!("finbridge_matrix_recognition.sql"),
+                include_str!("matrix_recognition.sql"),
                 &[
                     "MGMT/55/M.DEFERRED_REV/M.REV/55/0",
                     "NU/55/98.01/90.01.1/55/55",
@@ -230,8 +234,14 @@ impl<D: Database> Matrix<'_, D> {
         let posting = &mut memo["posting"];
         posting["occurredOn"] = json!("2026-04-12");
         posting["economicDate"] = json!("2026-04-12");
-        for entry in posting["entries"].as_array_mut().unwrap() {
-            for leg in entry["lines"].as_array_mut().unwrap() {
+        for entry in posting["entries"]
+            .as_array_mut()
+            .ok_or("missing posting entries")?
+        {
+            for leg in entry["lines"]
+                .as_array_mut()
+                .ok_or("missing posting lines")?
+            {
                 for key in ["amount", "baseAmount"] {
                     leg["leg"][key]["minor"] = json!("4");
                 }
@@ -245,7 +255,9 @@ impl<D: Database> Matrix<'_, D> {
             posting.clone(),
         )
         .await?;
-        let entry = receipt["aggregateId"].as_str().unwrap();
+        let entry = receipt["aggregateId"]
+            .as_str()
+            .ok_or("missing posting aggregate ID")?;
         let aggregate = "exp_01JEF966K6L7M8N9P0Q1R2S3TB";
         let org = &self.ctx.org_id;
         let account = "bnk_01J00000000000000000000002";
@@ -264,7 +276,7 @@ impl<D: Database> Matrix<'_, D> {
                 canonicalize_jcs_string(&settings)?
             ))
             .await?;
-        let sql = include_str!("finbridge_discrepancy_fixture.sql")
+        let sql = super::super::sql::DISCREPANCY_FIXTURE
             .replace("?1", "'bnk_01J00000000000000000000008'")
             .replace("?2", "'2026-04-12'")
             .replace("?3", "TRUE")
@@ -273,13 +285,12 @@ impl<D: Database> Matrix<'_, D> {
             .replace("?6", &format!("'{entry}'"))
             .replace("?7", "3");
         self.db.execute(&sql).await?;
-        let balance_sql =
-            include_str!("../../../aifina-store-sqlite/sql/fx_revaluation/spot_balance.sql")
-                .replace("?1", &format!("'{org}'"))
-                .replace("?2", "'RSBU'")
-                .replace("?3", "'51'")
-                .replace("?4", "'RUB'")
-                .replace("?5", "'2026-04-12'");
+        let balance_sql = crate::adapters::finbridge::fixtures::sql::SPOT_BALANCE
+            .replace("?1", &format!("'{org}'"))
+            .replace("?2", "'RSBU'")
+            .replace("?3", "'51'")
+            .replace("?4", "'RUB'")
+            .replace("?5", "'2026-04-12'");
         let balance_sql = balance_sql.trim().trim_end_matches(';');
         self.db.execute(&format!("WITH gl(n,bu,nu,currency,currencies) AS ({balance_sql}) INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
            SELECT '{org}','bnk_01J00000000000000000000009','{account}','2026-04-12','RUB',n-4,3,0,n-1,n,0,-1,'GAP_DETECTED' FROM gl")).await?;
@@ -324,7 +335,8 @@ impl<D: Database> Matrix<'_, D> {
         let close = |epoch| json!({"periodDate":"2025-12-31","bookCode":"RSBU","expectedEpoch":epoch,"reason":"year complete"});
         let stale = owner(self.bus, &self.owner, "ledger.period.soft_close", close(2))
             .await
-            .unwrap_err();
+            .err()
+            .ok_or("expected the signed operation to be refused")?;
         assert!(stale.to_string().contains("epoch"), "{stale}");
         for (command, epoch) in [
             ("ledger.period.soft_close", 1),

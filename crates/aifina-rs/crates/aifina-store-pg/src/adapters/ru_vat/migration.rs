@@ -29,14 +29,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    mod installed {
-        include!("../../../../aifina-testkit/fixtures/vat_advance/deployed.rs");
-    }
+    use aifina_testkit::vat_advance::deployed;
 
     #[test]
     fn deployed_advance_catalog_changes_only_the_original_check()
     -> Result<(), Box<dyn std::error::Error>> {
-        let old = installed::deployed("pg")?;
+        let old = deployed("pg")?;
         let fresh = crate::PG19_SDK_BASELINE_TABLES_RLS_SQL;
         fn table<'a>(sql: &'a str, name: &str) -> &'a str {
             sql.split_once(&format!("-- Table: public.{name}\n"))

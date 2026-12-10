@@ -1,8 +1,8 @@
 use super::*;
-use aifina_core::CurrencyCode;
-use aifina_store_sqlite::adapters::finbridge::service::SignedCheckpoint;
+use crate::adapters::finbridge::service::SignedCheckpoint;
+use aifina_core::{CurrencyCode, PrefixedUlid};
 
-impl<D: Database> Matrix<'_, D> {
+impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     fn checkpoint(&self, ar: i64, cash: i64, exposure: i64) -> Result<SignedCheckpoint> {
         self.currency_checkpoint(CurrencyCode::RUB, ar, cash, exposure)
     }
@@ -30,9 +30,12 @@ impl<D: Database> Matrix<'_, D> {
         Ok(SignedCheckpoint {
             origin: "https://subledger.test".into(),
             pin: "ab".repeat(32),
-            request_signature: req["signature"].as_str().unwrap().into(),
-            signature: signed["signature"].as_str().unwrap().into(),
-            body: signed["body"].as_str().unwrap().into(),
+            request_signature: req["signature"].as_str().ok_or("missing signature")?.into(),
+            signature: signed["signature"]
+                .as_str()
+                .ok_or("missing signature")?
+                .into(),
+            body: signed["body"].as_str().ok_or("missing body")?.into(),
             cursor: self.after,
             version: self.version,
             currency,
@@ -50,34 +53,9 @@ impl<D: Database> Matrix<'_, D> {
     }
 
     async fn month_close_debt(&self) -> Result {
-        use aifina_testkit::month_close_fixtures::{
-            close_elections_json, march_stage_data, seed_month_close_tax_pack_sql,
-        };
-        self.db.execute(&seed_month_close_tax_pack_sql()).await?;
-        owner(
-            self.bus,
-            &self.owner,
-            "ledger.month_close.policy.configure",
-            json!({"effectiveOn":"2026-03-31","elections":close_elections_json()}),
-        )
-        .await?;
-        let ids = [
-            PrefixedUlid::generate("ast")?.to_string(),
-            PrefixedUlid::generate("ast")?.to_string(),
-            PrefixedUlid::generate("ast")?.to_string(),
-        ];
-        let data = march_stage_data(
-            "dir_01J00000000000000000000002",
-            "art_01J00000000000000000000002",
-            &ids,
-        )?;
-        owner(
-            self.bus,
-            &self.owner,
-            "ledger.month_close.inputs.set",
-            json!({"bookCode":"RSBU","postingPeriod":"2026-03","stageData":data}),
-        )
-        .await?;
+        self.setup
+            .month_close(self.db, self.bus, &self.owner)
+            .await?;
         let q = aifina_ports::QueryRequest {
             view_key: "fin.month_close_preflight".into(),
             filters: json!({"bookCode":"RSBU","postingPeriod":"2026-03"}),
@@ -85,9 +63,14 @@ impl<D: Database> Matrix<'_, D> {
             limit: 1,
         };
         let report = self.read.execute(&self.owner, q).await?.data;
-        assert!(report["findings"].as_array().unwrap().iter().any(
-            |f| f["ruleCode"] == "MC-21" && f["objectRef"] == "finbridge_quarantine_non_empty"
-        ));
+        assert!(
+            report["findings"]
+                .as_array()
+                .ok_or("missing preflight findings")?
+                .iter()
+                .any(|f| f["ruleCode"] == "MC-21"
+                    && f["objectRef"] == "finbridge_quarantine_non_empty")
+        );
         // The native host provisions a signed license. The PG fixture has no entitlement store.
         if !D::PG {
             let mut ctx = self.owner.clone();
@@ -103,7 +86,8 @@ impl<D: Database> Matrix<'_, D> {
                     },
                 )
                 .await
-                .unwrap_err();
+                .err()
+                .ok_or("expected the signed operation to be refused")?;
             assert_eq!(refused.code, "aifina.ledger.period_closed", "{refused:?}");
             assert_eq!(refused.status, 409);
             assert_eq!(refused.violations[0].code, "finbridge_quarantine_non_empty");
@@ -112,15 +96,9 @@ impl<D: Database> Matrix<'_, D> {
     }
 
     async fn revalue(&mut self, invoice: &str) -> Result {
-        use aifina_testkit::settlement_scenario::fx::{fx_policy_call, seed_fx_reference_sql};
-        self.db
-            .execute(&seed_fx_reference_sql(D::PG, &self.ctx.org_id)?)
+        self.setup
+            .open_fx_item(self.db, self.bus, &self.owner, invoice)
             .await?;
-        let policy = fx_policy_call("fx", "OSNO", false);
-        owner(self.bus, &self.owner, policy.key, policy.body).await?;
-        let org = &self.ctx.org_id;
-        self.db.execute(&format!("INSERT INTO fin_open_item(id,org_id,book_code,item_kind,party_id,contract_id,source_document_id,source_entry_id,economic_date,currency,fx_settlement_mode,orig_amount_minor,open_amount_minor,orig_bu_base_minor,open_bu_base_minor,orig_nu_base_minor,open_nu_base_minor,status,created_at,updated_at)
-            SELECT '{}',f.org_id,e.book_code,'AR_INVOICE','{BUYER_PARTY}','{BUYER_CONTRACT}','{}',e.id,'2026-04-05','USD','MONETARY_SPOT',1,1,1,1,1,1,'OPEN',1,1 FROM finbridge_inbox_fact f JOIN fin_journal_entry e ON e.org_id=f.org_id AND e.posting_group_id=f.posting_group_id AND e.book_code='RSBU' WHERE f.org_id='{org}' AND f.source_fact_ref='{invoice}' LIMIT 1",PrefixedUlid::generate("itm")?,DocumentId::generate())).await?;
         let cmd = json!({"bookCode":"RSBU","trigger":"MONTH_END_STAGE2","evalDate":"2026-04-30","functionalCurrency":"RUB","rounding":"HALF_UP"});
         let proof = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let (posted, racing) = tokio::join!(
@@ -157,7 +135,12 @@ impl<D: Database> Matrix<'_, D> {
             payload,
         };
         assert_eq!(
-            self.bus.dispatch(&reader, retry).await.unwrap_err().status,
+            self.bus
+                .dispatch(&reader, retry)
+                .await
+                .err()
+                .ok_or("expected the signed operation to be refused")?
+                .status,
             403
         );
         let close = json!({"periodDate":"2025-12-31","bookCode":"RSBU","expectedEpoch":2,"reason":"year complete"});
@@ -173,7 +156,10 @@ impl<D: Database> Matrix<'_, D> {
             };
             async move { bus.dispatch(&ctx, cmd).await }
         };
-        let stale = hard_close(self).await.unwrap_err();
+        let stale = hard_close(self)
+            .await
+            .err()
+            .ok_or("hard close accepted outstanding debt")?;
         assert_eq!(
             (
                 stale.status,
@@ -187,16 +173,21 @@ impl<D: Database> Matrix<'_, D> {
             "VERIFIED"
         );
         let mut profile: Value = serde_json::from_str(include_str!(
-            "../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json"
+            "../../../../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json"
         ))?;
         let ar = profile["accounts"]
             .as_array_mut()
-            .unwrap()
+            .ok_or("missing chart accounts")?
             .iter_mut()
             .find(|a| a["code"] == "62.01")
-            .unwrap();
+            .ok_or("missing receivable account")?;
         ar["fxRevalMode"] = json!("monetary_spot");
-        profile["profileVersion"] = json!(profile["profileVersion"].as_i64().unwrap() + 1);
+        profile["profileVersion"] = json!(
+            profile["profileVersion"]
+                .as_i64()
+                .ok_or("missing profile version")?
+                + 1
+        );
         owner(self.bus,&self.owner,"coa.profile.bootstrap",json!({"profileJcs":canonicalize_jcs_string(&profile)?,"currency":"RUB","effectiveOn":"2026-01-01"})).await?;
         let cash = self.fact(0, |f| {
             f["money"]["amount"] = json!("100000.00");
@@ -226,18 +217,28 @@ impl<D: Database> Matrix<'_, D> {
         assert_eq!(debt["delta_6202"], "2");
         assert_eq!(debt["exposure"], "42");
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "DRIFT_DETECTED"
         );
         let mut hint = json!(self.svc.source.envelope("finbridge.accounting.wakeup.v1"));
         hint["cursorSeq"] = json!("10450");
-        let key = aifina_store_sqlite::adapters::finbridge::service::WAKEUP;
+        let key = crate::adapters::finbridge::service::WAKEUP;
         self.svc
             .with_wakeup(owner(self.bus, &self.ctx, key, hint))
             .await?;
         assert_eq!(self.inspect(json!({"currency":"RUB"})).await?["lag"], "49");
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "SUBLEDGER_SYNC_STALE"
         );
         let invoice = |m: &Self| {
@@ -264,7 +265,10 @@ impl<D: Database> Matrix<'_, D> {
             self.save(self.checkpoint(8_540_000, 3_900_000, 0)?).await?["outcome"],
             "VERIFIED"
         );
-        let open = hard_close(self).await.unwrap_err();
+        let open = hard_close(self)
+            .await
+            .err()
+            .ok_or("hard close accepted outstanding debt")?;
         assert_eq!(
             (
                 open.status,
@@ -278,7 +282,7 @@ impl<D: Database> Matrix<'_, D> {
             )
         );
         self.month_close_debt().await?;
-        assert!(open.hint.unwrap().contains("Resolve"));
+        assert!(open.hint.ok_or("missing close hint")?.contains("Resolve"));
         self.db.expect(&format!("SELECT lock_status || '/' || lock_epoch FROM fin_period_lock WHERE org_id='{}' AND book_code='RSBU' AND period_id='2025-12'",self.ctx.org_id), &["SOFT_CLOSED/2"]).await?;
         let stale = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let replay = json!({"opening":opening,"attempt":CommandReceiptId::generate()});
@@ -289,7 +293,12 @@ impl<D: Database> Matrix<'_, D> {
         }
         self.version += 1;
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "SUBLEDGER_SYNC_STALE"
         );
         let mut wrong = self.checkpoint(8_540_000, 3_900_000, 0)?;
@@ -302,13 +311,20 @@ impl<D: Database> Matrix<'_, D> {
         let mut body: Value = serde_json::from_str(&bad_digest.body)?;
         body["openReceivablesMinor"] = json!("0");
         let bad = signed_payload(&self.key, 0, &body);
-        bad_digest.body = bad["body"].as_str().unwrap().into();
-        bad_digest.signature = bad["signature"].as_str().unwrap().into();
+        bad_digest.body = bad["body"].as_str().ok_or("missing body")?.into();
+        bad_digest.signature = bad["signature"].as_str().ok_or("missing signature")?.into();
         assert!(self.save(bad_digest).await.is_err());
         let signed = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let mut raced = self.checkpoint(8_540_000, 3_900_000, 0)?;
         raced.version -= 1;
-        assert_eq!(self.save(raced).await.unwrap_err().status, 409);
+        assert_eq!(
+            self.save(raced)
+                .await
+                .err()
+                .ok_or("expected the signed operation to be refused")?
+                .status,
+            409
+        );
         assert_eq!(self.save(signed).await?["outcome"], "VERIFIED");
         let row = self.inspect(json!({"currency":"RUB"})).await?["checkpoint"].clone();
         assert_eq!(row["gl_ar"], "8540000");
@@ -322,7 +338,12 @@ impl<D: Database> Matrix<'_, D> {
         );
         self.revalue(&ship).await?;
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "SUBLEDGER_SYNC_STALE"
         );
         assert_eq!(
@@ -333,9 +354,10 @@ impl<D: Database> Matrix<'_, D> {
         assert_eq!(fx["net_fx"], "89");
         assert_eq!(fx["gl_ar"], "8540089");
         let mut other_service = service(&self.ctx, &self.key);
-        let other = Arc::get_mut(&mut other_service).unwrap();
+        let other = Arc::get_mut(&mut other_service).ok_or("new service already shared")?;
         other.source.subscriber_ref = "regional".into();
         let mut other = Matrix {
+            setup: self.setup,
             db: self.db,
             bus: self.bus,
             read: self.read,
@@ -351,16 +373,21 @@ impl<D: Database> Matrix<'_, D> {
         assert!(self.save(rub).await.is_err());
         other.save(other.checkpoint(0, 0, 0)?).await?;
         Arc::get_mut(&mut other.svc)
-            .unwrap()
+            .ok_or("service still shared after checkpoint")?
             .checkpoint_route
             .as_mut()
-            .unwrap()
+            .ok_or("missing checkpoint route")?
             .currencies
             .insert(CurrencyCode::USD);
         other.svc.prepare(other.bus, other.read, &other.ctx).await?;
 
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "SUBLEDGER_SYNC_STALE"
         );
         other
@@ -388,7 +415,7 @@ impl<D: Database> Matrix<'_, D> {
         // Simulate restoring the organisation's coverage declaration before its stream.
         let id = other.inspect(json!({})).await?["streamId"]
             .as_str()
-            .unwrap()
+            .ok_or("missing stream ID")?
             .to_owned();
         let rename = |a: &str, b: &str| {
             format!(
@@ -399,7 +426,12 @@ impl<D: Database> Matrix<'_, D> {
         let absent = PrefixedUlid::generate("ext")?.to_string();
         self.db.execute(&rename(&id, &absent)).await?;
         assert_eq!(
-            hard_close(self).await.unwrap_err().violations[0].code,
+            hard_close(self)
+                .await
+                .err()
+                .ok_or("hard close accepted outstanding debt")?
+                .violations[0]
+                .code,
             "SUBLEDGER_SYNC_STALE"
         );
         self.db.execute(&rename(&absent, &id)).await?;
@@ -419,7 +451,8 @@ impl<D: Database> Matrix<'_, D> {
                 json!({"opening":state["openings"][0]["id"],"attempt":CommandReceiptId::generate()})
             )
             .await
-            .unwrap_err()
+            .err()
+            .ok_or("expected the signed operation to be refused")?
             .status,
             403
         );

@@ -9,25 +9,20 @@ mod delivery_tests;
 mod exposure_checks;
 #[path = "finbridge_matrix_native.rs"]
 mod matrix_native;
-#[path = "finbridge_credit_release.rs"]
-mod release;
+use aifina_testkit::finbridge::release;
 #[path = "finbridge_settlement_smoke.rs"]
 mod settlement_checks;
 use super::journal_host::initialize;
 use crate::adapters::NativeSemanticQuery;
 use aifina_core::{ActorKind, CommandReceiptId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
-use aifina_store_sqlite::adapters::finbridge::service::{
-    INGEST, REPLAY, Service, SubscriptionSource, TrustedSource,
-};
+use aifina_store_sqlite::adapters::finbridge::service::{INGEST, REPLAY, Service};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-use aifina_store_sqlite::adapters::finbridge::service::CheckpointRoute;
-#[path = "../../../aifina-store-sqlite/src/adapters/finbridge/tests/settlement_inputs.rs"]
-mod inputs;
-use inputs::*;
+use aifina_store_sqlite::adapters::finbridge::fixtures::{facts::*, service};
+use aifina_testkit::finbridge::inputs::*;
 
 #[tokio::test]
 async fn authenticated_native_delivery_quarantine_replay_and_refusal()
@@ -245,12 +240,7 @@ async fn capture_cases(
         let preset = if usn {
             let (seed, _) = aifina_testkit::usn_scenario::seed(&org)?;
             db.execute_batch(&seed)?;
-            db.execute_batch(&format!(
-                include_str!("finbridge_capture_bank.sql"),
-                org = org,
-                gross = gross,
-                digest = "b".repeat(64)
-            ))?;
+            db.execute_batch(&capture_bank_sql(&org, gross))?;
             "ru_usn_vat_general"
         } else {
             "ru_osno_vat_22"

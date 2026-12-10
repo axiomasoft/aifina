@@ -1,10 +1,17 @@
 //! Signed selections run through the same command/query entry points on both engines.
-use super::{Database, Service, SigningKey, Value, delivery, jcs_sha256_hex, json, signed_payload};
+use super::{
+    Database, Service,
+    facts::{delivery, signed_payload},
+};
+use crate::adapters::finbridge::service::{INGEST, SignedCollection};
 use aifina_core::TenantCtx;
+use aifina_core::jcs_sha256_hex;
 use aifina_ports::{CommandBus, SemanticQuery};
-use aifina_store_sqlite::adapters::finbridge::service::{INGEST, SignedCollection};
+use ed25519_dalek::SigningKey;
+use serde_json::{Value, json};
 use std::sync::Arc;
-pub(super) fn range(svc: &Service, after: i64, facts: &[Value]) -> Value {
+/// Build the cursor bounds for the supplied collection.
+pub fn range(svc: &Service, after: i64, facts: &[Value]) -> Value {
     let mut page = json!(svc.source.envelope("finbridge.accounting.page.v1"));
     page["limit"] = json!(3);
     page["count"] = json!(facts.len());
@@ -14,7 +21,12 @@ pub(super) fn range(svc: &Service, after: i64, facts: &[Value]) -> Value {
         .map_or_else(|| json!(after.to_string()), |f| f["cursorSeq"].clone());
     page
 }
-pub(super) fn member(key: &SigningKey, cursor: i64, outside: bool) -> Value {
+/// Build an opaque or out-of-range signed member.
+#[expect(
+    clippy::expect_used,
+    reason = "the signed fixture builder returns a JSON fact body"
+)]
+pub fn member(key: &SigningKey, cursor: i64, outside: bool) -> Value {
     let proof = delivery(key, 0, |f| {
         f["cursorSeq"] = json!(cursor.to_string());
         if outside {
@@ -23,27 +35,35 @@ pub(super) fn member(key: &SigningKey, cursor: i64, outside: bool) -> Value {
             f["specRevision"] = json!("2027-02");
         }
     });
-    serde_json::from_str(proof["body"].as_str().unwrap()).unwrap()
+    serde_json::from_str(proof["body"].as_str().expect("signed fact body"))
+        .expect("retained fixture fact")
 }
-pub(super) fn page(
-    svc: &Service,
-    key: &SigningKey,
-    after: i64,
-    facts: &[Value],
-) -> SignedCollection {
+/// Build a signed collection with its original selection.
+#[expect(
+    clippy::expect_used,
+    reason = "the collection builder signs both envelope fields immediately above"
+)]
+pub fn page(svc: &Service, key: &SigningKey, after: i64, facts: &[Value]) -> SignedCollection {
     let mut wire = range(svc, after, facts);
     wire["facts"] = json!(facts);
     let signed = signed_payload(key, after, &wire);
     SignedCollection {
         after,
         limit: 3,
-        body: signed["body"].as_str().unwrap().into(),
-        signature: signed["signature"].as_str().unwrap().into(),
+        body: signed["body"]
+            .as_str()
+            .expect("signed collection body")
+            .into(),
+        signature: signed["signature"]
+            .as_str()
+            .expect("collection signature")
+            .into(),
         manifest: None,
     }
 }
 
-pub(super) async fn exercise(
+/// Verify collection progress, retention, refusals and retry on the supplied bus.
+pub async fn exercise(
     db: &impl Database,
     svc: &Arc<Service>,
     key: &SigningKey,
@@ -66,7 +86,8 @@ pub(super) async fn exercise(
         let p = svc.prefix(query, ctx).await?;
         assert_eq!((p.processed, p.pending, p.confirmed), (cursor, cursor, 0));
         assert_eq!(
-            serde_json::from_str::<Value>(proof.last().unwrap())?["collection"],
+            serde_json::from_str::<Value>(proof.last().ok_or("missing stored collection proof")?)?
+                ["collection"],
             json!(c)
         );
         previous = proof;
@@ -80,18 +101,37 @@ pub(super) async fn exercise(
     let legacy_page = json!(selection.page_member(0));
     assert!(svc.dispatch(bus, ctx, INGEST, legacy_page).await.is_err());
     let ingest = svc.ingest_collection(bus, ctx, &selection);
-    assert_eq!(ingest.await.unwrap_err().detail, "REFUSED_GL_RANGE");
+    assert_eq!(
+        ingest
+            .await
+            .err()
+            .ok_or("expected the signed operation to be refused")?
+            .detail,
+        "REFUSED_GL_RANGE"
+    );
     let filter = json!({"retained":true});
     let retained = svc.inspect(query, ctx, filter).await?.data;
     assert_eq!(retained["collection"], json!(selection));
     assert_eq!(retained["index"], 1);
     let changed = page(svc, key, 4, &facts[2..]);
-    let conflict = svc.ingest_collection(bus, ctx, &changed).await.unwrap_err();
+    let conflict = svc
+        .ingest_collection(bus, ctx, &changed)
+        .await
+        .err()
+        .ok_or("expected the signed operation to be refused")?;
     assert_eq!(conflict.status, 409);
     let single = signed_payload(key, 4, &facts[2]);
-    let conflict = svc.dispatch(bus, ctx, INGEST, single).await.unwrap_err();
+    let conflict = svc
+        .dispatch(bus, ctx, INGEST, single)
+        .await
+        .err()
+        .ok_or("expected the signed operation to be refused")?;
     assert_eq!(conflict.status, 409);
-    let retry = svc.resume(bus, query, ctx).await.unwrap_err();
+    let retry = svc
+        .resume(bus, query, ctx)
+        .await
+        .err()
+        .ok_or("expected the signed operation to be refused")?;
     assert_eq!(retry.detail, "REFUSED_GL_RANGE");
     let progress = svc.prefix(query, ctx).await?;
     assert_eq!(
@@ -100,7 +140,8 @@ pub(super) async fn exercise(
     );
     Ok(())
 }
-pub(super) fn old_key(
+/// Reconstruct the historical receipt key for the authenticated collection.
+pub fn old_key(
     ctx: &TenantCtx,
     svc: &Service,
     identity: &Value,

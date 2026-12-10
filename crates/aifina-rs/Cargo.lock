@@ -958,12 +958,12 @@ dependencies = [
 name = "aifina-testkit"
 version = "0.1.0"
 dependencies = [
+ "aifina-bridges",
  "aifina-core",
  "aifina-ledger",
  "aifina-pack-ru-connector",
  "aifina-ports",
  "aifina-schema-gen",
- "aifina-store-pg",
  "base64 0.23.1",
  "ed25519-dalek",
  "futures-util",
@@ -973,7 +973,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlx",
  "wasm-encoder 0.228.0",
  "wit-component 0.263.0",
  "wit-parser 0.263.0",

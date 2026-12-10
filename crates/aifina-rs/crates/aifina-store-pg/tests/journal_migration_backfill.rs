@@ -7,9 +7,11 @@ use aifina_store_pg::{
     PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool, apply_data_plane_p23_migrations,
     apply_journal_migration,
 };
-use aifina_testkit::{TestPg19, metadata_database};
+pub mod support;
+use aifina_testkit::TestPg19;
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
+use support::metadata_database;
 
 const ADMIN_PW: &str = "journal_backfill_admin";
 const ORG_A: &str = "org_01J00000000000000000000A01";

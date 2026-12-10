@@ -101,7 +101,7 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
         let balance = PrefixedUlid::generate("bnk")?;
         let db = tx.conn()?;
         let matched_entries = db.execute(
-            include_str!("finbridge_discrepancy_fixture.sql"),
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::DISCREPANCY_FIXTURE,
             (
                 id.as_str(),
                 day,
@@ -114,7 +114,7 @@ pub(super) async fn exercise(s: &mut Scenario<'_>) -> Result {
         )?;
         assert_eq!(matched_entries, 1);
         let gl: i64 = db.query_row(
-            include_str!("../../../aifina-store-sqlite/sql/fx_revaluation/spot_balance.sql"),
+            aifina_store_sqlite::adapters::finbridge::fixtures::sql::SPOT_BALANCE,
             (org, "RSBU", "51", "RUB", day),
             |r| r.get(0),
         )?;

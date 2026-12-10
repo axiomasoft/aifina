@@ -1,6 +1,6 @@
 use super::*;
 
-impl<D: Database> Matrix<'_, D> {
+impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     pub(super) async fn admission(&self) -> Result {
         let payment = self.fact(0, |f| f["money"]["amount"] = json!("0.01"));
         let mut tenant = self.ctx.clone();
@@ -14,7 +14,8 @@ impl<D: Database> Matrix<'_, D> {
                 self.svc
                     .inspect(self.read, &ctx, json!({}))
                     .await
-                    .unwrap_err()
+                    .err()
+                    .ok_or("expected the signed operation to be refused")?
                     .status,
                 403
             );
@@ -22,16 +23,22 @@ impl<D: Database> Matrix<'_, D> {
                 self.svc
                     .dispatch(self.bus, &ctx, INGEST, payment.clone())
                     .await
-                    .unwrap_err()
+                    .err()
+                    .ok_or("expected the signed operation to be refused")?
                     .status,
                 403
             );
         }
-        let mut body: Value = serde_json::from_str(payment["body"].as_str().unwrap())?;
+        let mut body: Value =
+            serde_json::from_str(payment["body"].as_str().ok_or("missing body")?)?;
         body["money"]["amount"] = json!("0.02");
         let bad = signed_payload(&SigningKey::from_bytes(&[14; 32]), 0, &body);
         assert_eq!(
-            self.command(INGEST, bad).await.unwrap_err().code,
+            self.command(INGEST, bad)
+                .await
+                .err()
+                .ok_or("expected the signed operation to be refused")?
+                .code,
             "aifina.finbridge.signature"
         );
         for (proof, outcome) in [
@@ -79,7 +86,7 @@ impl<D: Database> Matrix<'_, D> {
         rate: &str,
         expected: &str,
     ) -> Result {
-        let sql = include_str!("finbridge_credit_register.sql")
+        let sql = super::super::sql::CREDIT_REGISTER
             .replace("?1", &format!("'{credit}'"))
             .replace("?2", &format!("'{rate}'"));
         self.db.expect(&format!("WITH ukd(n,orig,g,v,base,tax,period,day) AS ({sql}) SELECT n||'/'||orig||'/'||g||'/'||v||'/'||base||'/'||tax||'/'||period||'/'||day FROM ukd"),&[expected]).await?;
@@ -94,7 +101,7 @@ impl<D: Database> Matrix<'_, D> {
         self.db.expect("SELECT (SELECT count(*) FROM ru_vat_sales_book)||'/'||(SELECT count(*) FROM ru_vat_purchase_book)||'/'||(SELECT count(*) FROM ru_vat_book_line_rate)||'/'||(SELECT count(*) FROM ru_vat_invoice)", &["5/2/7/4"]).await?;
         self.db
             .expect(
-                &include_str!("finbridge_matrix_books.sql")
+                &include_str!("matrix_books.sql")
                     .replace("?1", self.ctx.tenant_id.as_str())
                     .replace("?2", self.ctx.org_id.as_str())
                     .replace("?3", zero_allocation)
@@ -119,7 +126,9 @@ impl<D: Database> Matrix<'_, D> {
         assert_eq!(observation["invoiceFactRef"], ship);
         assert_eq!(observation["observeFrom"], "2026-04-07");
         assert_eq!(observation["observeUntil"], "2031-04-07");
-        let group = observation["observationGroupId"].as_str().unwrap();
+        let group = observation["observationGroupId"]
+            .as_str()
+            .ok_or("missing observationGroupId")?;
         self.db.expect(&format!("SELECT CAST(count(*) AS TEXT) FROM finbridge_fact_posting_group m JOIN finbridge_inbox_fact f ON f.source_fact_ref=m.source_fact_ref AND f.org_id=m.org_id WHERE m.posting_group_id='{group}' AND f.posting_group_id<>m.posting_group_id AND f.fact_kind='write_off.recorded'"), &["1"]).await?;
         let cash = if self.svc.simplified_tax {
             &[
@@ -138,7 +147,9 @@ impl<D: Database> Matrix<'_, D> {
         let [row] = rows.as_slice() else {
             return Err("ambiguous Q2 threshold".into());
         };
-        let (count, gross) = row.split_once('/').unwrap();
+        let (count, gross) = row
+            .split_once('/')
+            .ok_or("missing separator in evidence row")?;
         Ok((count.parse()?, gross.parse()?))
     }
 
@@ -152,9 +163,7 @@ impl<D: Database> Matrix<'_, D> {
         let opening = self.threshold().await?;
         if self.svc.simplified_tax {
             assert_eq!(opening, (3, 28_400_020_100));
-            self.db
-                .execute(include_str!("finbridge_july_cash.sql"))
-                .await?;
+            self.db.execute(super::super::sql::JULY_CASH).await?;
             let july = self.fact(0, |f| {
                 change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J3");
                 f["money"]["amount"] = json!("1.22");
@@ -215,7 +224,9 @@ impl<D: Database> Matrix<'_, D> {
             self.db.execute(&install).await?;
             let result = self.command(INGEST, capture.clone()).await;
             self.db.execute(&drop).await?;
-            let e = result.unwrap_err();
+            let e = result
+                .err()
+                .ok_or("expected the signed operation to be refused")?;
             assert!(e.detail.contains("matrix rollback"), "{table}: {e:?}");
             let actual = self.state().await?;
             for ((table, rows), (_, want)) in actual.iter().zip(&before) {
@@ -314,7 +325,7 @@ impl<D: Database> Matrix<'_, D> {
                 .rows(&format!("SELECT line_5_payment_docs_jcs{invoice_sql}"))
                 .await?[0],
         )?;
-        payments.sort_by_key(|row| row["number"].as_str().unwrap().to_owned());
+        payments.sort_by_key(|row| row["number"].as_str().map(str::to_owned));
         assert_eq!(payments.len(), 2);
         let mut links = vec![];
         for (row, (reference, num, day, minor)) in payments.iter().zip([
@@ -322,7 +333,9 @@ impl<D: Database> Matrix<'_, D> {
             (card, "FB-2", "2026-04-03", "122"),
         ]) {
             let ids=self.db.rows(&format!("SELECT i.source_document_id||'/'||v.id FROM fin_open_item i JOIN ru_vat_advance_ledger a ON a.open_item_id=i.id JOIN ru_vat_invoice v ON v.id=a.vat_invoice_id WHERE v.number='{num}'")).await?;
-            let (document, advance) = ids[0].split_once('/').unwrap();
+            let (document, advance) = ids[0]
+                .split_once('/')
+                .ok_or("missing separator in evidence row")?;
             assert_eq!(
                 row,
                 &json!({"documentId":document,"advanceInvoiceId":advance,"sourceFactRef":reference,"number":num,"date":day,"gross":{"minor":minor,"currency":"RUB"}})
@@ -380,7 +393,9 @@ impl<D: Database> Matrix<'_, D> {
         self.db.execute(&install).await?;
         let result = self.command(INGEST, fact.clone()).await;
         self.db.execute(&drop).await?;
-        let err = result.unwrap_err();
+        let err = result
+            .err()
+            .ok_or("expected the signed operation to be refused")?;
         assert!(
             format!("{} {}", err.code, err.detail)
                 .to_lowercase()

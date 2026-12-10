@@ -5,9 +5,7 @@ use aifina_testkit::{tax_history, vat_scenario::fixtures};
 use rusqlite::{Connection, TransactionBehavior, ffi, params, types::Value};
 use zeroize::Zeroizing;
 
-#[path = "../../../../aifina-testkit/fixtures/vat_advance/fixture.rs"]
-mod fixture;
-use fixture::*;
+use aifina_testkit::vat_advance::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const FRESH: &str =

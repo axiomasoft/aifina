@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
@@ -55,7 +58,7 @@ tracing = { workspace = true }
 aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 base64.workspace = true
 zip = { workspace = true }
-aifina-testkit = { workspace = true, features = ["pg"] }
+aifina-testkit = { workspace = true, features = ["finbridge"] }
 aifina-api = { workspace = true }
 aifina-schema-gen = { workspace = true }
 axum = { workspace = true }

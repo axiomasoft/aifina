@@ -1,6 +1,6 @@
 //! Signed release and immutable posting evidence survive a runtime pool restart under FORCE RLS.
 use aifina_core::{PrefixedUlid, TenantCtx};
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 use aifina_testkit::tax_guards;
 use aifina_testkit::{TestPg19, document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
 use sqlx::{AssertSqlSafe, Row};

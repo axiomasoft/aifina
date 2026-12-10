@@ -18,7 +18,7 @@ use aifina_store_pg::{
 use aifina_testkit::TestPg19;
 use serde_json::{Value, json};
 
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "coa_pg_restart/rls_and_guards.rs"]
 mod rls_and_guards;
 #[path = "coa_pg_restart/scenarios.rs"]

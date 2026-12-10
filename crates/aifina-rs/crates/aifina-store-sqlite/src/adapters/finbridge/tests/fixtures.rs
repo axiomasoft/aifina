@@ -29,7 +29,9 @@ pub(super) fn signed_fact(
     c: &TenantCtx,
     index: usize,
 ) -> TestResult<(ValidatedFact, &'static str, &'static str)> {
-    let mut lines = include_str!("subledger_facts.txt").lines().skip(2 * index);
+    let mut lines = aifina_bridges::finbridge::fixtures::facts::SUBLEDGER_FACTS
+        .lines()
+        .skip(2 * index);
     let sig = lines.next().unwrap();
     let raw = lines.next().unwrap();
     Ok((

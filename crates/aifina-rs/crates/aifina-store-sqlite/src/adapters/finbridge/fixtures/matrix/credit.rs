@@ -1,30 +1,7 @@
 //! Historical rounding and installment credits through the same signed bus on both stores.
 use super::*;
 
-impl<D: Database> Matrix<'_, D> {
-    async fn install_rounding(&self, signed_at: i64, old: &str, mode: &str) -> Result<String> {
-        let mut next = build_ru_vat_release(signed_at)?;
-        super::super::release::configure(&mut next, mode, 2)?;
-        self.db.execute(&format!("INSERT INTO regc_package(id,created_at,version,channel,scope,
-            content_schema_version,signature_meta,manifest_hash,pack_kind)
-            SELECT '{}',created_at,'{}',channel,scope,content_schema_version,signature_meta,'{}',pack_kind
-            FROM regc_package WHERE manifest_hash='{old}'", aifina_core::TaxId::generate(), next.version, next.digest)).await?;
-        owner(self.bus, &self.owner, "tax.install_pack", next.request).await?;
-        self.db
-            .expect(
-                &format!(
-                    "SELECT r.rounding_mode FROM tax_pack_install p
-            JOIN tax_rule r ON r.pack_install_id=p.id AND r.org_id=p.org_id
-            WHERE p.org_id='{}' AND p.status='ACTIVE' AND p.content_sha256='{}'
-            AND r.tax_code='ru.vat.22_122.advance' AND r.superseded_at IS NULL",
-                    self.ctx.org_id, next.digest
-                ),
-                &[mode],
-            )
-            .await?;
-        Ok(next.digest)
-    }
-
+impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
     async fn credit_shipment(&mut self, deferred: bool) -> Result<String> {
         let invoice = self.fact(2, |f| {
             let (aggregate, doc) = if deferred {
@@ -78,7 +55,15 @@ impl<D: Database> Matrix<'_, D> {
                 owner(self.bus,&self.owner,op,json!({"periodDate":day,"bookCode":"RSBU","expectedEpoch":epoch,"reason":"quarter completed"})).await?;
             }
         }
-        self.install_rounding(signed_at, historical, "HALF_UP")
+        self.setup
+            .install_rounding(
+                self.db,
+                self.bus,
+                &self.owner,
+                signed_at,
+                historical,
+                "HALF_UP",
+            )
             .await?;
         for (aggregate, doc, name, vat, remaining) in [
             (
@@ -144,7 +129,15 @@ impl<D: Database> Matrix<'_, D> {
         original_pack: &str,
     ) -> Result {
         let ship = self.credit_shipment(true).await?;
-        self.install_rounding(signed_at, original_pack, "HALF_EVEN")
+        self.setup
+            .install_rounding(
+                self.db,
+                self.bus,
+                &self.owner,
+                signed_at,
+                original_pack,
+                "HALF_EVEN",
+            )
             .await?;
         let dates = format!(
             "SELECT recognition_date||'/'||pending_minor FROM finbridge_installment
@@ -213,8 +206,7 @@ impl<D: Database> Matrix<'_, D> {
                 "2026-04-30/MGMT/1", "2026-04-30/NU/1", "2026-04-30/RSBU/1",
                 "2026-06-30/MGMT/1", "2026-06-30/NU/1", "2026-06-30/RSBU/1",
             ]).await?;
-        let totals =
-            include_str!("finbridge_credit_totals.sql").replace("?1", &format!("'{ship}'"));
+        let totals = super::super::sql::CREDIT_TOTALS.replace("?1", &format!("'{ship}'"));
         self.db.expect(&format!("WITH totals(bu,nu,mgmt,rev_bu,rev_nu,rev_mgmt,deferred) AS ({totals})
             SELECT bu||'/'||nu||'/'||mgmt||'/'||rev_bu||'/'||rev_nu||'/'||rev_mgmt||'/'||deferred FROM totals"),
             &["2/2/2/-2/-2/-2/0"]).await?;
