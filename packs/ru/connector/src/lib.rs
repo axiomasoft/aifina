@@ -18,6 +18,7 @@ pub mod on_docnpno_503_knd1184076;
 pub mod payroll_adjustment;
 pub mod payroll_attendance;
 pub mod payroll_settlement;
+pub mod payroll_statutory;
 pub mod payroll_tax;
 pub mod primary_print;
 pub mod procurement;

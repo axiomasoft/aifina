@@ -14,6 +14,8 @@ use crate::{BUNDLED_MANIFEST_JCS, BUNDLED_VAT_RULES_JSON, bad_pack, bundled_arch
 
 #[cfg(test)]
 mod payroll_smoke;
+/// Payroll statutory XSD schemas, `KsRuleAst` rules, and form mappings for `.atcp`.
+pub mod payroll_statutory;
 mod payroll_tax;
 #[cfg(test)]
 mod payroll_tax_smoke;
@@ -122,6 +124,7 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
     {
         attrs[name] = value;
     }
+    payroll_statutory::inject(&mut archive, &mut attrs)?;
     archive.files.insert(
         ATTRS.into(),
         canonicalize_jcs_bytes(&attrs).map_err(bad_pack)?,

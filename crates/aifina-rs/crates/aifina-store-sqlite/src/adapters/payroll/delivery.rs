@@ -14,6 +14,10 @@ use aifina_ports::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
+#[cfg(test)]
+#[path = "statutory_reporting_smoke.rs"]
+mod statutory_reporting_smoke;
+
 /// Payroll egress in the opened local organization's encrypted store.
 pub struct SqliteDeliveryClaims<'a> {
     host: &'a SqliteLifecycleHost,

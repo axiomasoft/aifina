@@ -1,0 +1,159 @@
+# schema: aifina.studio/v2
+# Managed Forms 2.0 workbench for RU ZUP statutory payroll reporting (6-NDFL, RSV 5.08, PSV, EFS-1).
+form:
+  schema_id: payroll.zup_statutory_workbench
+  revision_id: cst_01J9Z8Y7X6W5V4T3S2R1Q0P9N8
+  entity_ref: payroll.statutory_return
+  title: Statutory Payroll Workbench (6-NDFL / RSV / PSV / EFS-1)
+  slots:
+    - doc.payroll_statutory.tabs
+  nodes:
+    - id: tb_statutory
+      component: AfToolbar
+      actions:
+        - actionId: act_compile_statutory
+          label: Compile & Precheck
+          emphasis: primary
+          command: payroll.statutory_compile
+          shortcut: Ctrl+Shift+C
+        - actionId: act_submit_tks
+          label: Sign & Submit FNS (TKS)
+          emphasis: secondary
+          command: ru.tks_submit
+          requiresHumanProof: true
+        - actionId: act_submit_efs1
+          label: Sign & Submit EFS-1 (SFR)
+          emphasis: secondary
+          command: hr.efs1_submit_signed
+          requiresHumanProof: true
+    - id: flt_statutory
+      component: AfFilterBar
+      filters:
+        - key: form_code
+          label: Statutory Form
+          kind: enum
+        - key: reporting_period
+          label: Reporting Period
+          kind: text
+        - key: status
+          label: Qualification Status
+          kind: enum
+    - id: kpi_refusals
+      component: AfKpi
+      label: Critical KS Refusals
+      metricKey: statutory.ks_critical_refusals
+    - id: grid_snapshots
+      component: AfDataGrid
+      queryRef: tax_return_snapshot
+      rowHeightPx: 36
+      pinnedLeftCols: 2
+      columns:
+        - key: form_code
+          title: Form
+          kind: badge
+          widthPx: 110
+        - key: reporting_period
+          title: Period
+          kind: text
+          widthPx: 110
+        - key: status
+          title: Status
+          kind: badge
+          widthPx: 150
+        - key: cel_critical_refusal_count
+          title: KS Refusals
+          kind: text
+          widthPx: 110
+        - key: xsd_sha256
+          title: XSD Digest
+          kind: text
+          widthPx: 200
+    - id: grid_ks_findings
+      component: AfDataGrid
+      queryRef: tax_control_finding
+      rowHeightPx: 36
+      columns:
+        - key: rule_code
+          title: KS Code
+          kind: badge
+          widthPx: 180
+        - key: severity
+          title: Severity
+          kind: badge
+          widthPx: 110
+        - key: detail
+          title: Diagnostic
+          kind: text
+          widthPx: 420
+    - id: grid_ndfl_drilldown
+      component: AfDataGrid
+      queryRef: pay_ndfl_ledger
+      rowHeightPx: 36
+      pinnedLeftCols: 1
+      columns:
+        - key: kbk
+          title: KBK (20 digits)
+          kind: text
+          widthPx: 190
+        - key: ens_window
+          title: ENS Window
+          kind: badge
+          widthPx: 110
+        - key: gross_base
+          title: Gross Base
+          kind: money
+          widthPx: 140
+        - key: calculated
+          title: Calculated PIT
+          kind: money
+          widthPx: 140
+        - key: withheld
+          title: Withheld PIT
+          kind: money
+          widthPx: 140
+    - id: grid_calc_drilldown
+      component: AfDataGrid
+      queryRef: pay_calc_register
+      rowHeightPx: 36
+      pinnedLeftCols: 1
+      columns:
+        - key: for_period_month
+          title: For Month
+          kind: text
+          widthPx: 110
+        - key: component_code
+          title: Component
+          kind: badge
+          widthPx: 140
+        - key: pit_income_code
+          title: Income Code
+          kind: text
+          widthPx: 110
+        - key: amount
+          title: Accrual Amount
+          kind: money
+          widthPx: 150
+    - id: grid_efs1_outbox
+      component: AfDataGrid
+      queryRef: hr_efs1_outbox
+      rowHeightPx: 36
+      columns:
+        - key: event_code
+          title: Event
+          kind: badge
+          widthPx: 130
+        - key: event_date
+          title: Event Date
+          kind: date
+          widthPx: 120
+        - key: status
+          title: Delivery Status
+          kind: badge
+          widthPx: 140
+    - id: rpt_statutory_skd
+      component: AfReportSkd
+      reportCode: payroll.statutory_reconciliation
+      enableDrillDown: true
+      exportFormats:
+        - xlsx_streaming
+        - pdf_a2u
