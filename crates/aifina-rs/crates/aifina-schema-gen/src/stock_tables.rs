@@ -2,6 +2,9 @@
 mod reconciliation;
 #[cfg(test)]
 mod reconciliation_tests;
+mod traceability;
+#[cfg(test)]
+mod traceability_tests;
 
 use crate::{
     ColumnSpec,
@@ -110,11 +113,13 @@ pub fn tables() -> Vec<TableSpec> {
     ];
     reconciliation::register_indexes(&mut tables);
     tables.extend(reconciliation::tables());
+    tables.extend(traceability::tables());
     tables
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
     reconciliation::constraints(name, ddl);
+    traceability::constraints(name, ddl);
     if matches!(
         name,
         MOVEMENT | STATE | reconciliation::SHORT | reconciliation::LINE

@@ -40,6 +40,7 @@ pub mod psn {
     /// Day-prorated patent calculation and `20M -> 15M -> 10M` cross-limit evaluator.
     pub mod patent_and_cross_limit;
 }
+pub mod rnpt_tax_router;
 mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
@@ -53,6 +54,7 @@ use crate::math::PackErr;
 /// Execute one country procedure against a host-prefetched snapshot (native or WIT).
 pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOut>, PackErr> {
     match code {
+        "ru.traceability.route" => rnpt_tax_router::run(snapshot),
         "RU_USN_THRESHOLD_EVAL"
         | "RU_USN_TAX_AND_IP_CALC"
         | "RU_USN_KUDIR_LATTICE"
