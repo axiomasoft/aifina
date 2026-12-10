@@ -4952,6 +4952,114 @@ CREATE TABLE IF NOT EXISTS imp_doc_sync_state (
 CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_current_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id) WHERE (is_active);
 CREATE UNIQUE INDEX IF NOT EXISTS imp_doc_donor_version_uq ON imp_doc_sync_state (tenant_id, org_id, donor_id, source_doc_id, version_hash_sha256);
 
+-- Table: inv_stock_movement
+CREATE TABLE IF NOT EXISTS inv_stock_movement (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    item_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    custody TEXT NOT NULL COLLATE BINARY CHECK (custody IN ('OWN','IN_TRANSIT_AGENT','CONSIGNMENT_OFF_BALANCE','CUSTOMER_MATERIALS_OFF_BALANCE')),
+    basis_id TEXT NOT NULL COLLATE BINARY CHECK (length(basis_id) BETWEEN 30 AND 31),
+    qty_micro INTEGER NOT NULL CHECK (qty_micro <> 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_variant_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_stock_movement_upd BEFORE UPDATE ON inv_stock_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_stock_movement_del BEFORE DELETE ON inv_stock_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_cost_lot_state
+CREATE TABLE IF NOT EXISTS inv_cost_lot_state (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    item_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_id) BETWEEN 30 AND 31),
+    item_variant_id TEXT NOT NULL COLLATE BINARY CHECK (length(item_variant_id) BETWEEN 30 AND 31),
+    warehouse_id TEXT NOT NULL COLLATE BINARY CHECK (length(warehouse_id) BETWEEN 30 AND 31),
+    custody TEXT NOT NULL COLLATE BINARY CHECK (custody IN ('OWN','IN_TRANSIT_AGENT','CONSIGNMENT_OFF_BALANCE','CUSTOMER_MATERIALS_OFF_BALANCE')),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    method TEXT NOT NULL COLLATE BINARY CHECK (method IN ('FIFO','AVCO')),
+    movement_id TEXT NOT NULL COLLATE BINARY CHECK (length(movement_id) BETWEEN 30 AND 31),
+    root_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(root_lot_id) BETWEEN 30 AND 31),
+    opening_lot_id TEXT COLLATE BINARY CHECK ((opening_lot_id IS NULL OR (length(opening_lot_id) BETWEEN 30 AND 31))),
+    lot_seq INTEGER NOT NULL CHECK (lot_seq > 0),
+    orig_acquisition_date TEXT NOT NULL COLLATE BINARY CHECK (length(orig_acquisition_date) = 10 AND date(orig_acquisition_date, '+0 days') IS orig_acquisition_date),
+    trace_ref TEXT COLLATE BINARY,
+    orig_qty_micro INTEGER NOT NULL CHECK (orig_qty_micro > 0),
+    orig_cost_minor INTEGER NOT NULL CHECK (orig_cost_minor >= 0),
+    orig_reserve_minor INTEGER NOT NULL CHECK (orig_reserve_minor >= 0),
+    remaining_qty_micro INTEGER NOT NULL CHECK (remaining_qty_micro BETWEEN 0 AND orig_qty_micro),
+    remaining_cost_minor INTEGER NOT NULL CHECK (remaining_cost_minor >= 0),
+    remaining_reserve_minor INTEGER NOT NULL CHECK (remaining_reserve_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,item_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,item_variant_id) REFERENCES cst_record(org_id,id),
+    FOREIGN KEY (org_id,warehouse_id) REFERENCES cst_record(org_id,id),
+    UNIQUE (org_id,lot_seq),
+    UNIQUE (org_id,id,lot_seq),
+    UNIQUE (org_id,opening_lot_id),
+    FOREIGN KEY (org_id,opening_lot_id) REFERENCES inv_cost_lot(org_id,id),
+    FOREIGN KEY (org_id,root_lot_id) REFERENCES inv_cost_lot_state(org_id,id),
+    FOREIGN KEY (org_id,movement_id) REFERENCES inv_stock_movement(org_id,id),
+    CHECK (remaining_qty_micro <> 0 OR (remaining_cost_minor = 0 AND remaining_reserve_minor = 0))
+) STRICT;
+CREATE INDEX IF NOT EXISTS inv_item_layers_idx ON inv_cost_lot_state (org_id, item_id, orig_acquisition_date, lot_seq);
+CREATE TRIGGER IF NOT EXISTS trg_stock_origin BEFORE UPDATE OF id,org_id,item_id,item_variant_id,warehouse_id,custody,account_id,currency,method,movement_id,root_lot_id,opening_lot_id,lot_seq,orig_acquisition_date,trace_ref,orig_qty_micro,orig_cost_minor,orig_reserve_minor ON inv_cost_lot_state BEGIN SELECT RAISE(ABORT,'ERR_STOCK_ORIGIN_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_stock_state_delete BEFORE DELETE ON inv_cost_lot_state BEGIN SELECT RAISE(ABORT,'ERR_STOCK_ORIGIN_IMMUTABLE'); END;
+
+-- Table: inv_cost_consumption
+CREATE TABLE IF NOT EXISTS inv_cost_consumption (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    movement_id TEXT NOT NULL COLLATE BINARY CHECK (length(movement_id) BETWEEN 30 AND 31),
+    lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(lot_id) BETWEEN 30 AND 31),
+    take_qty_micro INTEGER NOT NULL CHECK (take_qty_micro > 0),
+    returned_qty_micro INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty_micro BETWEEN 0 AND take_qty_micro),
+    cost_minor INTEGER NOT NULL CHECK (cost_minor >= 0),
+    reserve_minor INTEGER NOT NULL CHECK (reserve_minor >= 0),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id,movement_id,lot_id),
+    FOREIGN KEY (org_id,movement_id) REFERENCES inv_stock_movement(org_id,id),
+    FOREIGN KEY (org_id,lot_id) REFERENCES inv_cost_lot_state(org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_cost_consumption_upd BEFORE UPDATE ON inv_cost_consumption BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_cost_consumption_del BEFORE DELETE ON inv_cost_consumption BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_cost_adjustment
+CREATE TABLE IF NOT EXISTS inv_cost_adjustment (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    movement_id TEXT NOT NULL COLLATE BINARY CHECK (length(movement_id) BETWEEN 30 AND 31),
+    lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(lot_id) BETWEEN 30 AND 31),
+    kind TEXT NOT NULL COLLATE BINARY CHECK (kind = 'AVCO_POOL_REBALANCE'),
+    delta_minor INTEGER NOT NULL CHECK (delta_minor <> 0),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id,movement_id,lot_id),
+    FOREIGN KEY (org_id,movement_id) REFERENCES inv_stock_movement(org_id,id),
+    FOREIGN KEY (org_id,lot_id) REFERENCES inv_cost_lot_state(org_id,id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_cost_adjustment_upd BEFORE UPDATE ON inv_cost_adjustment BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_cost_adjustment_del BEFORE DELETE ON inv_cost_adjustment BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: inv_lot_lineage
+CREATE TABLE IF NOT EXISTS inv_lot_lineage (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    parent_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(parent_lot_id) BETWEEN 30 AND 31),
+    parent_lot_seq INTEGER NOT NULL,
+    child_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(child_lot_id) BETWEEN 30 AND 31),
+    child_lot_seq INTEGER NOT NULL,
+    qty_micro INTEGER NOT NULL CHECK (qty_micro > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id,parent_lot_id,parent_lot_seq) REFERENCES inv_cost_lot_state(org_id,id,lot_seq),
+    FOREIGN KEY (org_id,child_lot_id,child_lot_seq) REFERENCES inv_cost_lot_state(org_id,id,lot_seq),
+    CHECK (parent_lot_seq < child_lot_seq)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_lot_lineage_upd BEFORE UPDATE ON inv_lot_lineage BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_inv_lot_lineage_del BEFORE DELETE ON inv_lot_lineage BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: agt_session
 CREATE TABLE IF NOT EXISTS agt_session (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),

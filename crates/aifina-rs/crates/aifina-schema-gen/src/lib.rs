@@ -90,6 +90,7 @@ pub mod migration_tables;
 pub mod month_close_tables;
 pub mod payroll_tables;
 pub mod settlement_tables;
+pub mod stock_tables;
 pub mod universal_journal_tables;
 pub use fx_revaluation_tables::is_fx_revaluation_table;
 pub use month_close_tables::is_month_close_table;
