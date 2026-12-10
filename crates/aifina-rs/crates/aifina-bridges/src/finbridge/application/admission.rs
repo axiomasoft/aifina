@@ -380,9 +380,24 @@ impl SignedDelivery {
                 .nth(self.index())
                 .ok_or_else(|| FactError::Contract("invalid page index".into()));
         }
+        Self::indexed(members, self.index())
+    }
+
+    /// Select a member after verifying the complete stored container and its order.
+    pub fn admit_indexed(
+        &self,
+        source: &SubscriptionSource,
+    ) -> Result<AdmittedDelivery, FactError> {
+        Self::indexed(self.inspect(source)?, self.index())
+    }
+
+    fn indexed(
+        members: Vec<CollectionMember>,
+        index: usize,
+    ) -> Result<AdmittedDelivery, FactError> {
         members
             .into_iter()
-            .nth(self.index())
+            .nth(index)
             .ok_or_else(|| FactError::Contract("invalid member index".into()))?
             .delivery
     }

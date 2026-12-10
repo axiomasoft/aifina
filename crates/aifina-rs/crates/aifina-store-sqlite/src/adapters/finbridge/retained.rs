@@ -185,13 +185,25 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             let by_payload = key == &payload_cmd.idempotency_key;
             // A different cache key can also mean a changed disclosure grant. Only
             // discard it when the stored envelope explicitly identifies a different route.
-            let body = raw.get("collection").unwrap_or(raw)["body"].as_str();
-            let wire = body.and_then(|s| serde_json::from_str::<Value>(s).ok());
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            let container = raw.get("collection").unwrap_or(raw);
+            let wire: Option<Value> = match container["manifest"].as_str() {
+                Some(header) => URL_SAFE_NO_PAD
+                    .decode(header)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+                None => container["body"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str(s).ok()),
+            };
             let route = source.source.envelope("");
             if wire.is_some_and(|w| {
-                route
-                    .iter()
-                    .any(|(&k, &v)| k != "schema" && w.get(k).is_some_and(|field| field != v))
+                route.iter().any(|(&k, &v)| {
+                    k != "schema"
+                        && w.get(k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|field| field != v)
+                })
             }) {
                 if by_previous || by_payload {
                     return Err(denied());

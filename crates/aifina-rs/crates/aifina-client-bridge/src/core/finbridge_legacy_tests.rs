@@ -213,3 +213,82 @@ async fn legacy_history(first: Option<&str>) -> TestResult {
     assert_eq!(rows.len(), 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn historical_refusal_recovers_only_its_signed_prefix_and_subscriber() -> TestResult {
+    for is_archive in [false, true] {
+        let (_root, dir, seal, org, init) = initialize().await?;
+        let ctx = seed(&init.core.engine).await?;
+        let key = SigningKey::from_bytes(&[13; 32]);
+        let svc = service(&ctx, &key);
+        let signed = delivery(&key, 0, |f| f["cursorSeq"] = json!("8"));
+        let mut bad: Value = serde_json::from_str(signed["body"].as_str().unwrap())?;
+        bad["money"]["amount"] = json!("2.00");
+        let facts = [member(&key, 2, false), bad, member(&key, 19, false)];
+        let old = if is_archive {
+            let mut collection = json!(archive(&svc, &key, &facts));
+            collection["after"] = json!(0);
+            json!({"kind":"collection","collection":collection,"index":0})
+        } else {
+            let mut page = json!(scenario::page(&svc, &key, 0, &facts).page_member(0));
+            page["after"] = json!(0);
+            page
+        };
+        let code = "aifina.finbridge.digest_mismatch";
+        let result = json!({"aggregateId":ctx.org_id,"outcome":code,"evidence":old});
+        let tx = init.core.engine.host.begin_immediate_write().await?;
+        let receipt_id = CommandReceiptId::generate();
+        tx.conn()?.execute("INSERT INTO local_cmd_receipt(org_id,idempotency_key,cmd_receipt_id,aggregate_id,new_version,command_type,payload_jcs,committed_at_utc_ms,result_jcs) VALUES (?1,?2,?3,?1,1,'finbridge.ingest',?4,1,?5)",
+            (ctx.org_id.as_str(),scenario::old_key(&ctx,&svc,&old)?,receipt_id.as_str(),canonicalize_jcs_string(&old)?,canonicalize_jcs_string(&result)?))?;
+        tx.commit()?;
+        drop(svc);
+        let core = retained::reopen(init, dir, org, seal).await?;
+        let svc = service(&ctx, &key);
+        let gateway = Arc::default();
+        if is_archive {
+            let mut other = service(&ctx, &key);
+            Arc::get_mut(&mut other)
+                .unwrap()
+                .source
+                .subscriber_ref
+                .push_str("-other");
+            let (state, worker) = host(&core.engine, &other, &ctx, &gateway)?;
+            gateway.expect(&other, 0, Some(&facts[2..]), None, &key);
+            gateway.expect(&other, 19, None, Some(receipt(&other, 19)), &key);
+            worker.tick(&state).await?;
+            assert_eq!(
+                other
+                    .prefix(state.semantic_query.as_ref(), &ctx)
+                    .await?
+                    .confirmed,
+                19
+            );
+        }
+        let (state, worker) = host(&core.engine, &svc, &ctx, &gateway)?;
+        gateway.expect(&svc, 2, None, Some(receipt(&svc, 2)), &key);
+        for _ in 0..2 {
+            assert!(
+                worker
+                    .tick(&state)
+                    .await
+                    .unwrap_err()
+                    .detail
+                    .contains("digest mismatch")
+            );
+            let hit = svc
+                .dispatch(state.command_bus.as_ref(), &ctx, INGEST, old.clone())
+                .await?;
+            assert_eq!(hit.cmd_receipt_id, receipt_id);
+            assert_eq!(hit.data["outcome"], code);
+            let data = svc
+                .inspect(state.semantic_query.as_ref(), &ctx, json!({}))
+                .await?
+                .data;
+            assert_eq!(data["processed"], "2");
+            assert_eq!(data["confirmed"], "2");
+            assert_eq!(data["effectVersion"], "1");
+            assert_eq!(data["openings"].as_array().unwrap().len(), 1);
+        }
+    }
+    Ok(())
+}

@@ -104,7 +104,11 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 for row in rest {
                     let other: SignedDelivery =
                         serde_json::from_str(&row["signature_evidence_jcs"]).map_err(invalid)?;
-                    linked.push(other.admit(&source.source).map_err(admission_error)?);
+                    linked.push(
+                        other
+                            .admit_indexed(&source.source)
+                            .map_err(admission_error)?,
+                    );
                 }
                 (
                     serde_json::from_str(&first["signature_evidence_jcs"]).map_err(invalid)?,
@@ -137,7 +141,17 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 }
             }
         }
-        let member = match proof.admit(&source.source).map_err(admission_error) {
+        let indexed = replay.is_some()
+            || (slot.is_some()
+                && service::SELECTION
+                    .try_with(|input| matches!(input, retained::Input::Historical(_)))
+                    .unwrap_or(false));
+        let admitted = if indexed {
+            proof.admit_indexed(&source.source)
+        } else {
+            proof.admit(&source.source)
+        };
+        let member = match admitted.map_err(admission_error) {
             Ok(member) => member,
             Err(error) if service::authenticated_refusal(&error) =>
                 return canonicalize_jcs_string(&serde_json::json!({"aggregateId":ctx.org_id, "outcome":error.code,"evidence":proof})).map_err(invalid),

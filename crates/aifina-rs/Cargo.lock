@@ -852,6 +852,7 @@ dependencies = [
  "aifina-wasm-host",
  "android-native-keyring-store",
  "argon2",
+ "base64 0.23.1",
  "bip39",
  "blake3",
  "chacha20poly1305",

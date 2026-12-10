@@ -13,6 +13,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 
 [dependencies]
+base64.workspace = true
 aifina-bridges.workspace = true
 aifina-crypto-gost.workspace = true
 tempfile.workspace = true

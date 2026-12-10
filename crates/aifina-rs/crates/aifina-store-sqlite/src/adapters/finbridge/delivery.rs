@@ -197,11 +197,21 @@ impl Service {
         if index > members.len() {
             return Err(invalid("invalid retained index"));
         }
-        for index in index..members.len() {
+        let digest = aifina_core::jcs_sha256_hex(collection).map_err(invalid)?;
+        let owner = grant(ctx)?;
+        for (index, member) in members.iter().enumerate().skip(index) {
             let mut command_ctx = ctx.clone();
             command_ctx.correlation_id = CommandReceiptId::generate();
-            let payload = json!(collection.member(index, None));
-            let receipt = self.dispatch(bus, &command_ctx, INGEST, payload).await?;
+            if let Ok(delivery) = &member.delivery {
+                authorize_member(ctx, delivery)?;
+            }
+            let payload = json!({"selection":&digest,"index":index,"grant":&owner});
+            let receipt = SELECTION
+                .scope(
+                    collection.clone(),
+                    self.send(bus, &command_ctx, INGEST, payload),
+                )
+                .await?;
             match receipt.data["outcome"].as_str() {
                 Some("POSTED" | "QUARANTINED" | "DUPLICATE") => (),
                 Some(code) => return Err(invalid(code)),
