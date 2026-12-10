@@ -55,6 +55,7 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 axum.workspace = true
 tower.workspace = true
 lopdf.workspace = true

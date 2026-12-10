@@ -23,6 +23,7 @@ aifina-render.workspace = true
 tokio.workspace = true
 base64.workspace = true
 cel.workspace = true
+aifina-bridges.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true
 aifina-pack-ru-wasm.workspace = true

@@ -30,6 +30,8 @@ pub const CANONICAL_PROBLEM_CODES: &[ProblemCodeSpec] = catalog! {
     "validation.boundary_arg_forbidden" => "validation:boundary-arg-forbidden", 400, ValidationFailure, false,
         "Boundary Context Argument Forbidden in Payload",
         "Remove org_id/orgId/tenant_id/tenantId/actor_id/actorId from JSON body and query; tenant context is derived strictly from auth session.";
+    "auth.sibling_token_replayed" => "auth:sibling-token-replayed", 401, PermissionFailure, false,
+        "Sibling token replayed", "Request a fresh sibling launch.";
     "auth.unauthenticated" => "auth:unauthenticated", 401, PermissionFailure, false,
         "Authentication Required",
         "Supply a valid OAuth 2.1 Bearer token, X-Flex-Sibling-Token (TTL <= 45s), or X-Axioma-Wire-Signature.";

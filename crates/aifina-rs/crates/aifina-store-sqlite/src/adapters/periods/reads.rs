@@ -1,8 +1,14 @@
 //! SQLite semantic read views for tax period locks, amendment deltas, VAT registers, and lot lineage.
 use super::db_err;
 use aifina_core::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::adapters::{
+    journal_queries::{VatRegisterAccess, VatRegisterFilter},
+    settlement_queries::{CreatedCursor, PageSize, page_boundary},
+};
+use aifina_ports::QueryPage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub(crate) fn read_tax_period(
     conn: &Connection,
@@ -82,6 +88,34 @@ pub(crate) fn read_amended_deltas(
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
+    if rows.is_empty() {
+        return Ok(json!([]));
+    }
+    // One query for the links of every delta of the document, instead of one per delta.
+    let mut links_by_delta: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut lstmt = conn
+        .prepare_cached(include_str!(
+            "../../../sql/periods/queries/read_snapshot_links.sql"
+        ))
+        .map_err(db_err)?;
+    let link_rows = lstmt
+        .query_map(params![ctx.org_id.as_str(), doc_id.as_str()], |lr| {
+            Ok((
+                lr.get::<_, String>(1)?,
+                json!({
+                    "id": lr.get::<_, String>(0)?,
+                    "filingUnitId": lr.get::<_, String>(2)?,
+                    "packSha256": lr.get::<_, String>(3)?,
+                    "ruleSnapshotHash": lr.get::<_, String>(4)?,
+                    "linkedAtMs": lr.get::<_, i64>(5)?,
+                }),
+            ))
+        })
+        .map_err(db_err)?;
+    for link in link_rows {
+        let (delta_id, link) = link.map_err(db_err)?;
+        links_by_delta.entry(delta_id).or_default().push(link);
+    }
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let (
@@ -106,24 +140,7 @@ pub(crate) fn read_amended_deltas(
         let curr = CurrencyCode::parse(&curr_str).map_err(db_err)?;
         let base = Money::new(base_minor, curr).map_err(db_err)?;
         let tax = Money::new(tax_minor, curr).map_err(db_err)?;
-        let mut lstmt = conn
-            .prepare_cached(include_str!(
-                "../../../sql/periods/queries/read_snapshot_links.sql"
-            ))
-            .map_err(db_err)?;
-        let links = lstmt
-            .query_map(params![ctx.org_id.as_str(), &id], |lr| {
-                Ok(json!({
-                    "id": lr.get::<_, String>(0)?,
-                    "filingUnitId": lr.get::<_, String>(2)?,
-                    "packSha256": lr.get::<_, String>(3)?,
-                    "ruleSnapshotHash": lr.get::<_, String>(4)?,
-                    "linkedAtMs": lr.get::<_, i64>(5)?,
-                }))
-            })
-            .map_err(db_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_err)?;
+        let links = links_by_delta.remove(&id).unwrap_or_default();
         out.push(json!({
             "id": id,
             "sourceDocumentId": sdoc,
@@ -150,60 +167,92 @@ pub(crate) fn read_amended_deltas(
 pub(crate) fn read_vat_register(
     conn: &Connection,
     ctx: &TenantCtx,
-    doc_id: Option<&DocumentId>,
-    vat_period: Option<&str>,
-) -> Result<Value, ProblemDetails> {
+    filter: &VatRegisterFilter,
+) -> Result<QueryPage, ProblemDetails> {
     if ctx.visible_direction_ids != "*" {
-        return Ok(json!([]));
+        return Ok(QueryPage {
+            data: json!([]),
+            next_cursor: None,
+        });
     }
-    let mut stmt = conn
-        .prepare_cached(include_str!(
-            "../../../sql/periods/queries/read_vat_register.sql"
-        ))
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map(
-            params![ctx.org_id.as_str(), doc_id.map(|d| d.as_str()), vat_period],
-            |r| {
-                let curr_str: String = r.get(9)?;
-                let amt_minor: i64 = r.get(10)?;
-                Ok((
-                    curr_str,
-                    amt_minor,
-                    json!({
-                        "id": r.get::<_, String>(0)?,
-                        "sourceDocumentId": r.get::<_, String>(1)?,
-                        "originalEntryId": r.get::<_, Option<String>>(2)?,
-                        "sourceEntryId": r.get::<_, Option<String>>(3)?,
-                        "adjustmentKind": r.get::<_, String>(4)?,
-                        "entryRole": r.get::<_, String>(5)?,
-                        "partyRole": r.get::<_, String>(6)?,
-                        "vatPeriod": r.get::<_, String>(7)?,
-                        "vatSheetKind": r.get::<_, String>(8)?,
-                        "taxPointDateOverride": r.get::<_, Option<String>>(11)?,
-                        "appliedRateNum": r.get::<_, i64>(12)?,
-                        "appliedRateDen": r.get::<_, i64>(13)?,
-                        "appliedRuleVersionId": r.get::<_, String>(14)?,
-                        "buyerConsentId": r.get::<_, Option<String>>(15)?,
-                        "cancelsRegisterEntryId": r.get::<_, Option<String>>(16)?,
-                        "snapshotFilingUnitId": r.get::<_, Option<String>>(17)?,
-                        "packSha256": r.get::<_, String>(18)?,
-                        "ruleSnapshotHash": r.get::<_, String>(19)?,
-                    }),
-                ))
-            },
-        )
+    let (after_ms, after_id) = filter
+        .cursor
+        .as_ref()
+        .map_or(CreatedCursor::START, |cursor| {
+            (cursor.created_at_ms(), cursor.id())
+        });
+    let org = ctx.org_id.as_str();
+    let document = filter.document_id.as_ref().map(DocumentId::as_str);
+    let period = filter.vat_period.as_deref();
+    let limit = filter.page_size.map_or(-1, PageSize::fetch_limit);
+    let (sql, binds) = match filter.access() {
+        VatRegisterAccess::ByDocument => (
+            include_str!("../../../sql/periods/queries/vat_register_by_document.sql"),
+            params![org, after_ms, after_id, limit, document, period],
+        ),
+        VatRegisterAccess::ByPeriod => (
+            include_str!("../../../sql/periods/queries/vat_register_by_period.sql"),
+            params![org, after_ms, after_id, limit, period],
+        ),
+        VatRegisterAccess::Scan => (
+            include_str!("../../../sql/periods/queries/vat_register_scan.sql"),
+            params![org, after_ms, after_id, limit],
+        ),
+    };
+    let mut stmt = conn.prepare_cached(sql).map_err(db_err)?;
+    let mut rows = stmt
+        .query_map(binds, |r| {
+            let curr_str: String = r.get(9)?;
+            let amt_minor: i64 = r.get(10)?;
+            let id: String = r.get(0)?;
+            let created_at_ms: i64 = r.get(20)?;
+            Ok((
+                curr_str,
+                amt_minor,
+                created_at_ms,
+                id,
+                json!({
+                    "sourceDocumentId": r.get::<_, String>(1)?,
+                    "originalEntryId": r.get::<_, Option<String>>(2)?,
+                    "sourceEntryId": r.get::<_, Option<String>>(3)?,
+                    "adjustmentKind": r.get::<_, String>(4)?,
+                    "entryRole": r.get::<_, String>(5)?,
+                    "partyRole": r.get::<_, String>(6)?,
+                    "vatPeriod": r.get::<_, String>(7)?,
+                    "vatSheetKind": r.get::<_, String>(8)?,
+                    "taxPointDateOverride": r.get::<_, Option<String>>(11)?,
+                    "appliedRateNum": r.get::<_, i64>(12)?,
+                    "appliedRateDen": r.get::<_, i64>(13)?,
+                    "appliedRuleVersionId": r.get::<_, String>(14)?,
+                    "buyerConsentId": r.get::<_, Option<String>>(15)?,
+                    "cancelsRegisterEntryId": r.get::<_, Option<String>>(16)?,
+                    "snapshotFilingUnitId": r.get::<_, Option<String>>(17)?,
+                    "packSha256": r.get::<_, String>(18)?,
+                    "ruleSnapshotHash": r.get::<_, String>(19)?,
+                }),
+            ))
+        })
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
+    let next_cursor = page_boundary(&mut rows, filter.page_size)
+        .map(|(_, _, ms, id, _)| {
+            PrefixedUlid::parse(id).map(|id| String::from(CreatedCursor::new(*ms, id)))
+        })
+        .transpose()
+        .map_err(db_err)?;
     let mut out = Vec::with_capacity(rows.len());
-    for (curr_str, amt_minor, mut obj) in rows {
+    for (curr_str, amt_minor, _, id, mut obj) in rows {
         let curr = CurrencyCode::parse(&curr_str).map_err(db_err)?;
         let amt = Money::new(amt_minor, curr).map_err(db_err)?;
         obj["vatAmount"] = serde_json::to_value(amt).map_err(db_err)?;
+        obj["id"] = id.into();
         out.push(obj);
     }
-    Ok(Value::Array(out))
+    Ok(QueryPage {
+        data: Value::Array(out),
+        next_cursor,
+    })
 }
 
 pub(crate) fn read_lot_lineage_view(
@@ -216,4 +265,33 @@ pub(crate) fn read_lot_lineage_view(
     }
     let graph = super::amendments::read_lot_lineage(conn, ctx, lot_id)?;
     serde_json::to_value(graph).map_err(db_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Connection, Result, params};
+
+    #[test]
+    fn vat_quarter_cursor_seeks_in_period_index_without_sorting() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(include_str!(
+            "../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
+        ))?;
+        let mut stmt = conn.prepare(concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../../sql/periods/queries/vat_register_by_period.sql")
+        ))?;
+        let plan = stmt
+            .query_map(params!["org", 100, "id", 2, "2026-Q1"], |r| {
+                r.get::<_, String>(3)
+            })?
+            .collect::<Result<Vec<_>>>()?
+            .join("\n");
+        assert!(
+            plan.contains("fin_vat_register_period_idx") && plan.contains("(created_at_ms,id)>"),
+            "{plan}"
+        );
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        Ok(())
+    }
 }

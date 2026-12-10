@@ -2,6 +2,13 @@
 //! recursive Boundary-Free Payload Law, `X-Flex-Sibling-Token` (Ed25519 JWS 45s + JTI replay),
 //! and `X-Axioma-Wire-Signature` (Ed25519 over method, target, timestamp, nonce and JCS body).
 
+#[cfg(test)]
+use crate::ApiState;
+#[cfg(test)]
+#[path = "../../tests/support/sibling_host.rs"]
+pub(crate) mod sibling_host;
+#[cfg(test)]
+mod sibling_smoke;
 mod signatures;
 pub use signatures::JtiReplayStore;
 pub use signatures::SiblingJwsClaims;
@@ -9,16 +16,17 @@ pub use signatures::SiblingJwsHeader;
 pub use signatures::VerifiedSiblingIdentity;
 pub use signatures::WIRE_SIGNATURE_MAX_SKEW_SECS;
 pub use signatures::WireSignatureInput;
+#[cfg(test)]
+pub(crate) use signatures::sibling_token_tests::token as sibling_test_token;
 pub use signatures::verify_axioma_wire_signature;
-pub use signatures::verify_flex_sibling_token;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use aifina_authz::BoundaryFreePayloadValidator;
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, TenantId,
-    canonicalize_jcs_bytes, scan_json_strict,
+    CommandReceiptId, LexicalJsonError, OrgId, ProblemDetails, canonicalize_jcs_bytes,
+    scan_json_strict,
 };
 use axum::body::Body;
 use axum::http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
@@ -28,6 +36,36 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Verify the original internal-ID contract for callers supplying their own epoch and replay guard.
+pub fn verify_flex_sibling_token(
+    compact_jws: &str,
+    verifying_keys: &HashMap<String, VerifyingKey>,
+    replay_store: &JtiReplayStore,
+    policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
+    now_epoch_secs: i64,
+) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
+    use aifina_bridges::flexcrm::{Identity, invalid, verify};
+    let verified = verify(compact_jws, verifying_keys, now_epoch_secs)?;
+    let Identity::Local(tenant_id, org_id, actor_id) = verified.identity() else {
+        return Err(invalid("external identity requires sibling admission"));
+    };
+    verified.check_epoch(policy_epoch_for_org(org_id))?;
+    let claims = verified.legacy_claims()?;
+    replay_store
+        .check_and_insert(&claims.jti, now_epoch_secs)
+        .map_err(|e| match e.status {
+            401 => aifina_bridges::flexcrm::replayed(),
+            _ => aifina_bridges::flexcrm::unavailable(e.detail),
+        })?;
+    Ok(VerifiedSiblingIdentity {
+        tenant_id: tenant_id.clone(),
+        org_id: org_id.clone(),
+        actor_id: actor_id.clone(),
+        actor_kind: verified.actor_kind(),
+        claims,
+    })
+}
 
 /// Canonical JSON media type (`application/json; charset=utf-8`).
 pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
@@ -61,7 +99,12 @@ pub struct SuccessEnvelope<T: Serialize> {
     pub meta: ResponseMeta,
 }
 
-const STATIC_JCS_PROBLEM_500: &[u8] = br#"{"category":"infra","code":"aifina.infra.upstream_unavailable","detail":"JCS serialization failed","retryable":false,"status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:upstream-unavailable"}"#;
+tokio::task_local! {
+    pub(crate) static REQUEST_CORRELATION_ID: CommandReceiptId;
+}
+
+const INTERNAL_ERROR_DETAIL: &str = "Internal server error";
+const STATIC_JCS_PROBLEM_500: &[u8] = br#"{"category":"infra","code":"aifina.infra.upstream_unavailable","detail":"Internal server error","retryable":false,"status":500,"title":"JCS Serialization Error","type":"urn:aifina:problem:infra:upstream-unavailable"}"#;
 
 fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
     let mut resp = Response::new(Body::from(body_bytes));
@@ -73,12 +116,10 @@ fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
     resp
 }
 
-fn jcs_serialization_error_response(err_detail: &str) -> Response<Body> {
-    let problem = ProblemDetails::from_code(
-        "aifina.infra.upstream_unavailable",
-        format!("JCS response serialization failed: {err_detail}"),
-    )
-    .with_status(500);
+fn wire_error_response(err: impl std::fmt::Display) -> Response<Body> {
+    let mut problem =
+        ProblemDetails::from_code("aifina.infra.upstream_unavailable", err.to_string());
+    redact_internal_detail(&mut problem);
     let bytes =
         canonicalize_jcs_bytes(&problem).unwrap_or_else(|_| STATIC_JCS_PROBLEM_500.to_vec());
     build_static_500_problem_response(bytes)
@@ -97,7 +138,7 @@ pub fn jcs_json_response<T: Serialize>(
 ) -> Response<Body> {
     let bytes = match canonicalize_jcs_bytes(payload) {
         Ok(b) => b,
-        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+        Err(err) => return wire_error_response(err),
     };
     let mut builder = Response::builder()
         .status(status)
@@ -109,7 +150,24 @@ pub fn jcs_json_response<T: Serialize>(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
+        .unwrap_or_else(wire_error_response)
+}
+
+/// Keep driver diagnostics in the server log under the same ID the client receives.
+fn redact_internal_detail(problem: &mut ProblemDetails) {
+    let correlation_id = problem.correlation_id.get_or_insert_with(|| {
+        REQUEST_CORRELATION_ID
+            .try_with(ToString::to_string)
+            .unwrap_or_else(|_| next_correlation_id().to_string())
+    });
+    tracing::error!(
+        code = %problem.code,
+        correlation_id = %correlation_id,
+        detail = %problem.detail,
+        "internal error returned to client"
+    );
+    problem.status = 500;
+    problem.detail = INTERNAL_ERROR_DETAIL.to_owned();
 }
 
 /// Serializes a [`ProblemDetails`] strictly via RFC 8785 JCS as `application/problem+json; charset=utf-8`.
@@ -126,13 +184,42 @@ pub fn jcs_problem_response_with_headers(
     allow_header: Option<&str>,
 ) -> Response<Body> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = match canonicalize_jcs_bytes(problem) {
+    let mut redacted;
+    let problem = if status == StatusCode::INTERNAL_SERVER_ERROR {
+        redacted = problem.clone();
+        redact_internal_detail(&mut redacted);
+        &redacted
+    } else {
+        problem
+    };
+    #[derive(serde::Serialize)]
+    struct ResponseProblem<'a> {
+        #[serde(flatten)]
+        problem: &'a ProblemDetails,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'a str>,
+    }
+    let reason = problem
+        .violations
+        .iter()
+        .find(|v| v.field == "reason")
+        .map(|v| v.code.as_str());
+    let bytes = match canonicalize_jcs_bytes(&ResponseProblem { problem, reason }) {
         Ok(b) => b,
-        Err(err) => return jcs_serialization_error_response(&err.to_string()),
+        Err(err) => return wire_error_response(err),
     };
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, PROBLEM_JSON_CONTENT_TYPE);
+    if problem.code == "aifina.auth.policy_epoch_stale"
+        && let Some(epoch) = problem
+            .violations
+            .iter()
+            .find(|v| v.field == "aifina_policy_epoch" && v.code == "current_epoch")
+        && let Ok(epoch) = epoch.message.parse::<u64>()
+    {
+        builder = builder.header("X-Axioma-Current-Policy-Epoch", epoch);
+    }
     if let Some(secs) = retry_after_secs
         && let Ok(hv) = HeaderValue::from_str(&secs.to_string())
     {
@@ -145,7 +232,7 @@ pub fn jcs_problem_response_with_headers(
     }
     builder
         .body(Body::from(bytes))
-        .unwrap_or_else(|_| build_static_500_problem_response(STATIC_JCS_PROBLEM_500.to_vec()))
+        .unwrap_or_else(wire_error_response)
 }
 
 /// Runs the strict lexical JSON scanner BEFORE `serde_json` deserialization (`P1.5 §3.4`).
@@ -194,4 +281,84 @@ pub fn check_boundary_free_query(raw_query: Option<&str>) -> Result<(), ProblemD
 #[must_use]
 pub fn next_correlation_id() -> CommandReceiptId {
     CommandReceiptId::generate()
+}
+
+#[cfg(test)]
+mod problem_response_tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    async fn body_json(response: Response<Body>) -> Result<Value, Box<dyn std::error::Error>> {
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    #[tokio::test]
+    async fn internal_error_detail_stays_on_the_server() -> Result<(), Box<dyn std::error::Error>> {
+        let leaked =
+            "error returned from database: invalid input syntax for type bigint: \"7701234567\"";
+        let response = jcs_problem_response(
+            &ProblemDetails::from_code("aifina.ledger.storage_error", leaked).with_status(500),
+        );
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body_json(response).await?;
+        assert_eq!(body["detail"], "Internal server error");
+        assert!(
+            body["correlationId"]
+                .as_str()
+                .is_some_and(|id| CommandReceiptId::parse(id).is_ok())
+        );
+        assert_eq!(body["code"], "aifina.ledger.storage_error");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_internal_problem_responses_preserve_details_and_headers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (code, status, detail) in [
+            (
+                "aifina.validation.invalid_payload",
+                422,
+                "amount must be a string",
+            ),
+            (
+                "aifina.infra.upstream_unavailable",
+                503,
+                "OS vault unavailable",
+            ),
+        ] {
+            let problem = ProblemDetails::from_code(code, detail).with_status(status);
+            let retry_after = (status == 503).then_some(5);
+            let response = jcs_problem_response_with_headers(&problem, retry_after, None);
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                retry_after.map(|_| "5")
+            );
+            assert_eq!(body_json(response).await?, serde_json::to_value(problem)?);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    #[tokio::test]
+    async fn quarantine_refusal_preserves_reason_and_repair_hint() {
+        let p = aifina_ledger::domain::month_close::precheck::SubledgerDebt::Quarantine.refusal();
+        let response = jcs_problem_response(&p);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_JSON_CONTENT_TYPE);
+        let b = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["code"], "aifina.ledger.period_closed");
+        assert_eq!(v["reason"], "finbridge_quarantine_non_empty");
+        assert!(v["hint"].as_str().unwrap().contains("reconcile"));
+    }
 }

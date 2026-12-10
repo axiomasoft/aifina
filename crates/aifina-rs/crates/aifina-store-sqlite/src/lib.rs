@@ -31,8 +31,19 @@ pub mod three_slot_keystore;
 
 /// SQLite 3.54 `STRICT` DDL for P2.3 local epoch, CDC, runtime lineage, offline sync, and
 /// generated full-schema write-admission + CDC triggers across 100% of tenant tables.
-pub const SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/sqlite_p23_full.sql"));
+pub const SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str = concat!(
+    include_str!(concat!(
+        env!("OUT_DIR"),
+        "/sqlite_before_attendance_cdc.sql"
+    )),
+    include_str!(concat!(env!("OUT_DIR"), "/attendance_cdc.sql")),
+);
+
+#[cfg(test)]
+const PRE_ATTENDANCE_CDC_SQL: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/sqlite_before_attendance_cdc.sql"
+));
 
 /// Paired SQLite 3.54 `STRICT` DDL for P2.7 partner TX2 tables (`agt_autonomy_grants`,
 /// `partner_confirmation_tokens`, `partner_handover_step_log`).

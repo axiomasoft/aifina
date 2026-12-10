@@ -3,6 +3,8 @@ pub mod agent_events;
 pub mod assistant_local;
 pub mod assistant_metering;
 pub mod coa;
+pub mod finbridge;
+pub mod flexcrm;
 pub mod hitl;
 pub mod journal;
 mod lease;
@@ -30,6 +32,7 @@ pub fn apply_data_plane_migrations(
     conn: &rusqlite::Connection,
 ) -> Result<(), crate::standalone_db_opener::SqliteOpenError> {
     metadata::apply_metadata_migration(conn)?;
+    finbridge::install(conn)?;
     schema_upgrade::migration_ingest(conn)?;
     coa::apply_coa_dimensions_migration(conn)?;
     journal::apply_journal_migration(conn)?;

@@ -56,7 +56,6 @@ use crate::wire::{
     JSON_CONTENT_TYPE, check_boundary_free_json, check_boundary_free_query,
     is_boundary_exempt_route, jcs_problem_response, jcs_problem_response_with_headers,
     next_correlation_id, parse_json_body_strict, verify_axioma_wire_signature,
-    verify_flex_sibling_token,
 };
 
 /// Hard streaming HTTP request body ceiling (`4 MiB`).
@@ -308,6 +307,7 @@ pub async fn nine_barrier_pipeline(
         traceparent.clone(),
     ));
 
+    let fut = crate::wire::REQUEST_CORRELATION_ID.scope(correlation_id.clone(), fut);
     let mut resp = match tokio::time::timeout(deadline, fut).await {
         Ok(r) => r,
         Err(_) => jcs_problem_response(

@@ -81,6 +81,15 @@ pub(crate) fn apply(
         )
         .now_or_never()
         .ok_or_else(|| db_err("asynchronous SQLite read"))??;
+        if let Some(debt) = crate::adapters::finbridge::close_debt(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            org,
+        )
+        .now_or_never()
+        .ok_or_else(|| db_err("SQLite close evidence yielded"))??
+        {
+            return Err(debt.refusal());
+        }
     }
     let book = cmd.book_code.as_str();
     let date = cmd.period_date.to_string();

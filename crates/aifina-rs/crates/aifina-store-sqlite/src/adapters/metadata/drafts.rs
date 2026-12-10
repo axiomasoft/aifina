@@ -30,7 +30,9 @@ impl DocumentRepository for Repository<'_> {
         group: aifina_ledger::domain::journal::PostingGroup,
         key: &str,
     ) -> Result<(), ProblemDetails> {
-        crate::adapters::journal::commit_document(self.conn, self.ctx, group, key, self.now).await
+        crate::adapters::journal::commit_document(self.conn, self.ctx, group, key, self.now)
+            .await
+            .map(|_| ())
     }
 
     async fn reversal_draft(

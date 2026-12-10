@@ -123,6 +123,7 @@ impl PrecheckAuditEngine {
             &mut facts.open_finbridge_quarantines,
             live.open_finbridge_quarantines,
         );
+        facts.subledger_debt = live.subledger_debt.or(facts.subledger_debt);
         merge_facts(&mut facts.open_transit_5701, live.open_transit_5701);
         merge_facts(&mut facts.non_working_dates, live.non_working_dates);
         merge_facts(
@@ -196,6 +197,9 @@ impl PrecheckAuditEngine {
         for gap in &facts.bank_51_gap_refs {
             blk("MC-18", gap.clone(), "bank statement gap".into());
         }
+        if let Some(debt) = facts.subledger_debt {
+            blk("MC-21", debt.reason().into(), debt.refusal().detail);
+        }
         for q_id in &facts.open_finbridge_quarantines {
             blk("MC-21", q_id.to_string(), "open quarantine".into());
         }
@@ -258,4 +262,49 @@ fn merge_facts<T: Ord>(target: &mut Vec<T>, live: Vec<T>) {
     target.extend(live);
     target.sort_unstable();
     target.dedup();
+}
+
+/// Live close impediment supplied by the organization-wide subledger reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SubledgerDebt {
+    /// An unresolved accounting fact.
+    Quarantine,
+    /// A signed balance disagrees with the ledger.
+    Drift,
+    /// Incomplete or outdated checkpoint coverage.
+    Stale,
+}
+
+impl SubledgerDebt {
+    /// Stable reason shared by MC-21 and direct Hard Close.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Quarantine => "finbridge_quarantine_non_empty",
+            Self::Drift => "DRIFT_DETECTED",
+            Self::Stale => "SUBLEDGER_SYNC_STALE",
+        }
+    }
+
+    /// The caller can repair the debt and retry without changing the period epoch.
+    pub fn refusal(self) -> aifina_core::ProblemDetails {
+        let hint = match self {
+            Self::Quarantine => {
+                "Resolve the open FinBridge facts and reconcile each required currency."
+            }
+            Self::Drift => {
+                "Investigate the account-62 differences and reconcile the corrected postings."
+            }
+            Self::Stale => {
+                "Catch up to the signed donor tail and reconcile each configured stream and currency."
+            }
+        };
+        aifina_core::ProblemDetails::from_code("aifina.ledger.period_closed", self.reason())
+            .with_status(409)
+            .with_hint(hint)
+            .with_violations(vec![aifina_core::ProblemViolation {
+                field: "reason".into(),
+                code: self.reason().into(),
+                message: hint.into(),
+            }])
+    }
 }

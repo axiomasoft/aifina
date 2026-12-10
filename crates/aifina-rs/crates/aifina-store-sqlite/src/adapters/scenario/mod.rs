@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(Param::from($v)),*]} }
 mod admission;
+pub mod flexcrm;
+#[cfg(test)]
+mod flexcrm_smoke;
 use admission::{Plan, Signed, Step};
 use aifina_treasury::autopilot::PostingDecision;
 
@@ -27,7 +30,7 @@ pub const DIGEST: &str = "scenario.bank.review_digest";
 
 /// Only the three registered mutations may enter the writer.
 pub fn command(key: &str) -> bool {
-    matches!(key, START | EXECUTE | RESUME)
+    matches!(key, START | EXECUTE | RESUME) || flexcrm::direction(key).is_some()
 }
 
 /// Required role ability on both transports.
@@ -35,6 +38,9 @@ pub fn ability(key: &str) -> Option<&'static str> {
     match key {
         START | EXECUTE => Some("bank.statement.post"),
         RESUME => Some("ledger.entry.reverse"),
+        flexcrm::STEP | flexcrm::COMPENSATE => Some("doc.primary.draft"),
+        flexcrm::SETTLEMENT => Some("treasury.calendar.read"),
+        flexcrm::ACTS => Some("doc.primary.read"),
         DIGEST => Some("bank.statement.read"),
         _ => None,
     }
@@ -101,6 +107,9 @@ pub async fn apply(
     aifina_tax::adapters::dispatch::authorize(ctx, ability(cmd), !pg)?;
     aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
+    if let Some(phase) = flexcrm::direction(cmd) {
+        return flexcrm::effect(db, ctx, phase, raw, key, now).await;
+    }
     let (plan, index, status, requested) = if cmd == START {
         let signed: Signed = serde_json::from_str(raw).map_err(invalid)?;
         signed.verify(ctx, now)?;
@@ -345,6 +354,11 @@ pub fn sqlite(
     now: i64,
 ) -> Result<String, ProblemDetails> {
     let db = tx.conn().map_err(invalid)?;
+    if flexcrm::direction(cmd).is_some() {
+        return flexcrm::local_write(tx, ctx, cmd, raw, key, now)
+            .map(|r| r.data)
+            .and_then(|v| canonicalize_jcs_string(&v).map_err(invalid));
+    }
     let fingerprint = aifina_core::jcs_sha256_hex(&(cmd, raw)).map_err(invalid)?;
     let envelope = aifina_ports::CommandEnvelope {
         command_key: cmd.into(),

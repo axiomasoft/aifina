@@ -68,7 +68,7 @@ pub(super) async fn provision(
     let date = req.start;
     let year = i64::from(date.inner().year());
     let currency = preset.currency.as_str();
-    let windows = income_windows(db, org, date, currency, now, "").await?;
+    let windows = income_windows(db, org, date, currency, now, "", None).await?;
     let prior = windows
         .get("prior")
         .map(|v| v.parse::<i64>())
@@ -159,10 +159,18 @@ pub(super) async fn income_windows(
     ccy: &str,
     now: i64,
     exclude: &str,
+    period_end: Option<&str>,
 ) -> Result<Row> {
     let year = date.inner().year();
+    let bank_date = date.to_string();
     let sql = format!(
-        "SELECT CAST(SUM(CASE WHEN d.economic_date<$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS prior,CAST(SUM(CASE WHEN d.economic_date>=$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS current FROM doc_header d WHERE d.org_id=$1 AND d.currency=$2 AND d.economic_date BETWEEN $4 AND $5 AND d.posted_at<=$6 AND d.id<>$7 AND d.status='POSTED' AND d.doc_type IN ({}) AND EXISTS (SELECT 1 FROM fin_journal_entry j JOIN fin_entry_seal s ON s.org_id=j.org_id AND s.entry_id=j.id WHERE j.org_id=d.org_id AND j.document_id=d.id AND j.book_code='RSBU' AND s.sealed_at<=$6)",
+        "SELECT CAST(SUM(CASE WHEN d.economic_date<$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS prior,
+            CAST(SUM(CASE WHEN d.economic_date BETWEEN $3 AND $5 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS current,
+            CAST(SUM(CASE WHEN d.economic_date>=$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS live
+         FROM doc_header d WHERE d.org_id=$1 AND d.currency=$2 AND d.economic_date BETWEEN $4 AND $8
+           AND d.posted_at<=$6 AND d.id<>$7 AND d.status='POSTED' AND d.doc_type IN ({})
+           AND EXISTS (SELECT 1 FROM fin_journal_entry j JOIN fin_entry_seal s ON s.org_id=j.org_id AND s.entry_id=j.id
+                       WHERE j.org_id=d.org_id AND j.document_id=d.id AND j.book_code='RSBU' AND s.sealed_at<=$6)",
         super::cash::CASH_TYPES
     );
     one(
@@ -173,9 +181,10 @@ pub(super) async fn income_windows(
             ccy.into(),
             format!("{year:04}-01-01").into(),
             format!("{:04}-01-01", year - 1).into(),
-            date.to_string().into(),
+            bank_date.as_str().into(),
             now.into(),
             exclude.into(),
+            period_end.unwrap_or(&bank_date).into(),
         ],
     )
     .await

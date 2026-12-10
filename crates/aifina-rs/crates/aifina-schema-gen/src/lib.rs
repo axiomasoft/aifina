@@ -35,6 +35,7 @@ pub mod bank_statement_tables;
 pub mod bank_tables;
 mod coa_dimensions_tables;
 pub mod edo_tables;
+pub mod finbridge_tables;
 pub mod lease_tables;
 pub mod legal_tables;
 mod metadata_tables;
@@ -162,3 +163,5 @@ mod studio_tests {
         Ok(())
     }
 }
+
+pub mod flexcrm;

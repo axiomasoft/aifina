@@ -247,6 +247,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "\n-- === Auto-generated Write-Admission & CDC Triggers (all tenant tables) ===\n",
     );
 
+    let mut attendance_triggers = String::new();
+    let mut finbridge_triggers = String::new();
     for spec in baseline_table_specs() {
         if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
             continue;
@@ -280,13 +282,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             spec.primary_key.clone()
         };
-        if is_core_org {
-            emit_core_org_admission_triggers(&mut full, &cols);
+        let triggers = if matches!(
+            spec.name,
+            "seam_attendance_inbox" | "pay_timesheet_t13" | "pay_retro_recalc_queue"
+        ) {
+            &mut attendance_triggers
         } else {
-            emit_admission_triggers(&mut full, spec.name, spec.rls.shared_nullable_org);
+            &mut full
+        };
+        let start = triggers.len();
+        if is_core_org {
+            emit_core_org_admission_triggers(triggers, &cols);
+        } else {
+            emit_admission_triggers(triggers, spec.name, spec.rls.shared_nullable_org);
         }
         emit_cdc_triggers(
-            &mut full,
+            triggers,
             spec.name,
             spec.rls.org_column,
             &pk_cols,
@@ -294,6 +305,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             spec.rls.shared_nullable_org,
             is_core_org,
         );
+        if spec.name.starts_with("finbridge_") {
+            finbridge_triggers.push_str(&triggers[start..]);
+        }
     }
 
     for extra in EXTRA_TABLES {
@@ -312,6 +326,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
-    fs::write(out_dir.join("sqlite_p23_full.sql"), full)?;
+    fs::write(out_dir.join("finbridge_cdc.sql"), finbridge_triggers)?;
+    fs::write(out_dir.join("sqlite_before_attendance_cdc.sql"), full)?;
+    fs::write(out_dir.join("attendance_cdc.sql"), attendance_triggers)?;
     Ok(())
 }

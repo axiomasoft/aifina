@@ -69,6 +69,7 @@ impl DualDbDdlCompiler {
         crate::asset_tables::append_constraints(t.name, &mut out, true);
         out.push_str(crate::agent_tables::foreign_keys(t.name));
         out.push_str(crate::legal_tables::foreign_keys(t.name));
+        crate::finbridge_tables::append_constraints(t, &mut out);
         crate::migration_tables::append_foreign_keys(t.name, &mut out);
         out.push_str(crate::metadata_tables::foreign_keys(t.name));
         crate::primary_doc_tables::append_constraints(t.name, &mut out);
@@ -196,6 +197,15 @@ impl DualDbDdlCompiler {
             ));
         }
 
+        // The admission registry belongs to the cluster control plane, which has its own roles.
+        if (t.schema, t.name) == ("aifina_cp", "auth_jti_seen") {
+            out.push_str("ALTER TABLE aifina_cp.auth_jti_seen OWNER TO aifina_cp_owner;
+                REVOKE ALL ON aifina_cp.auth_jti_seen FROM PUBLIC;
+                GRANT SELECT, INSERT, UPDATE, DELETE ON aifina_cp.auth_jti_seen TO aifina_cp_runtime;
+");
+            return Ok(out);
+        }
+
         // Ownership + Paired ENABLE + FORCE RLS strictly compiled via rls_compiler (0 hand-written policies)
         out.push_str(&compile_pg19_rls_block(t));
 
@@ -261,6 +271,7 @@ impl DualDbDdlCompiler {
             ));
         }
 
+        crate::finbridge_tables::append_history_guards(t, &mut out, true);
         out.push_str(crate::agent_tables::guards(t.name, true));
         if t.name == "kk_legal_cross_ref_edges" {
             out.push_str(&crate::legal_tables::pg_installer());

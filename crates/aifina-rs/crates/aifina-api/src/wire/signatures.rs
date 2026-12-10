@@ -1,46 +1,7 @@
 use super::*;
+use aifina_core::{ActorId, ActorKind, TenantId};
 
-/// Protected JWS header for `X-Flex-Sibling-Token` (`S03.02 §3.1`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SiblingJwsHeader {
-    /// Strictly `"EdDSA"`.
-    pub alg: String,
-    /// Strictly `"Ed25519"`.
-    pub crv: String,
-    /// Signing key identifier.
-    pub kid: String,
-    /// Strictly `"axioma.sibling+jwt"`.
-    pub typ: String,
-}
-
-/// Claims payload inside `X-Flex-Sibling-Token` (`TTL <= 45s`, `±5s` clock skew).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SiblingJwsClaims {
-    /// Issuer: strictly `"urn:axioma:flexcrm"`.
-    pub iss: String,
-    /// Audience: strictly `"urn:axioma:aifina"`.
-    pub aud: String,
-    /// Single-use replay-protected token ID (`60s` window).
-    pub jti: String,
-    /// Issued-at Unix epoch seconds.
-    pub iat: i64,
-    /// Expiration Unix epoch seconds (`exp - iat <= 45`).
-    pub exp: i64,
-    /// Target tenant/account ID.
-    pub account_id: String,
-    /// Target organization/company ID.
-    pub company_id: String,
-    /// Authenticated subject/actor ID.
-    pub subject_id: String,
-    /// Active role ID (`|active_persona| == 1`).
-    pub active_role_id: String,
-    /// FlexCRM policy epoch.
-    pub crm_policy_epoch: u64,
-    /// Expected AiFina policy epoch (mismatch -> `409 aifina.auth.policy_epoch_stale`).
-    pub aifina_policy_epoch: u64,
-    /// Actor kind (`"human"`, `"ai"`, `"service"`).
-    pub actor_kind: String,
-}
+pub use aifina_bridges::flexcrm::{SiblingJwsClaims, SiblingJwsHeader};
 
 /// Thread-safe `JtiReplayStore` enforcing single-use `jti` within a 60-second window.
 #[derive(Debug, Default)]
@@ -52,15 +13,13 @@ impl JtiReplayStore {
     /// Replay retention window in seconds (`60s`).
     pub const WINDOW_SECONDS: i64 = 60;
 
-    /// Records `jti` if unseen within the active 60-second window; returns `Err` on replay.
+    /// Claims a legacy sibling identifier in the compatibility facade.
     pub fn check_and_insert(&self, jti: &str, now_epoch_secs: i64) -> Result<(), ProblemDetails> {
-        self.check_and_insert_within(jti, now_epoch_secs, Self::WINDOW_SECONDS)
-            .map_err(|_| {
-                ProblemDetails::from_code(
-                    "aifina.auth.unauthenticated",
-                    format!("X-Flex-Sibling-Token jti `{jti}` replayed within 60s window"),
-                )
-            })
+        self.check_and_insert_within(
+            &format!("sibling:{jti}"),
+            now_epoch_secs,
+            Self::WINDOW_SECONDS,
+        )
     }
 
     /// Records `key` for `window_secs` seconds; returns `Err` when it is already recorded.
@@ -104,169 +63,6 @@ pub struct VerifiedSiblingIdentity {
     pub actor_kind: ActorKind,
     /// Original verified JWS claims payload.
     pub claims: SiblingJwsClaims,
-}
-
-/// Verifies an `X-Flex-Sibling-Token` Ed25519 JWS (`TTL <= 45s`, `±5s` clock skew, anti-replay `60s`,
-/// strict identity claim parsing with zero fallback defaults, and per-organization `aifina_policy_epoch`
-/// check -> `409`).
-pub fn verify_flex_sibling_token(
-    compact_jws: &str,
-    verifying_keys: &HashMap<String, VerifyingKey>,
-    replay_store: &JtiReplayStore,
-    policy_epoch_for_org: impl FnOnce(&OrgId) -> u64,
-    now_epoch_secs: i64,
-) -> Result<VerifiedSiblingIdentity, ProblemDetails> {
-    let parts: Vec<&str> = compact_jws.split('.').collect();
-    if parts.len() != 3 {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "X-Flex-Sibling-Token must be compact 3-part JWS",
-        ));
-    }
-    let header_bytes = URL_SAFE_NO_PAD.decode(parts[0]).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid JWS header base64url",
-        )
-    })?;
-    let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid JWS payload base64url",
-        )
-    })?;
-    let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid JWS signature base64url",
-        )
-    })?;
-
-    let header: SiblingJwsHeader = serde_json::from_slice(&header_bytes).map_err(|_| {
-        ProblemDetails::from_code("aifina.auth.unauthenticated", "malformed JWS header JSON")
-    })?;
-    if header.alg != "EdDSA" || header.crv != "Ed25519" || header.typ != "axioma.sibling+jwt" {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "unsupported JWS alg/crv/typ in X-Flex-Sibling-Token",
-        ));
-    }
-    let Some(vk) = verifying_keys.get(&header.kid) else {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("unknown sibling signing kid `{}`", header.kid),
-        ));
-    };
-    let sig_arr: [u8; 64] = sig_bytes.as_slice().try_into().map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid Ed25519 signature length",
-        )
-    })?;
-    let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let sig = Signature::from_bytes(&sig_arr);
-    vk.verify_strict(signing_input.as_bytes(), &sig)
-        .map_err(|_| {
-            ProblemDetails::from_code(
-                "aifina.auth.unauthenticated",
-                "X-Flex-Sibling-Token Ed25519 signature verification failed",
-            )
-        })?;
-
-    let claims: SiblingJwsClaims = serde_json::from_slice(&payload_bytes).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "malformed sibling JWS claims",
-        )
-    })?;
-    if claims.iss != "urn:axioma:flexcrm" || claims.aud != "urn:axioma:aifina" {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid iss/aud in X-Flex-Sibling-Token",
-        ));
-    }
-    let ttl = claims.exp.saturating_sub(claims.iat);
-    if ttl <= 0 || ttl > 45 {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("X-Flex-Sibling-Token TTL {ttl}s violates strict <= 45s cap"),
-        ));
-    }
-    // Enforce ±5s clock skew tolerance around [iat, exp].
-    // Saturating: a signed token with `exp` near `i64::MAX` must be rejected, not overflow-panic.
-    if now_epoch_secs < claims.iat.saturating_sub(5)
-        || now_epoch_secs > claims.exp.saturating_add(5)
-    {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "X-Flex-Sibling-Token expired or not yet valid (outside ±5s skew)",
-        ));
-    }
-    if claims.jti.trim().is_empty() {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "X-Flex-Sibling-Token missing jti",
-        ));
-    }
-    if claims.active_role_id.trim().is_empty() {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.permission_denied",
-            "PersonaContext violation: |active_persona| must equal 1",
-        ));
-    }
-
-    // Strictly parse all signed identity claims BEFORE policy-epoch evaluation (zero default substitution!).
-    let tenant_id = TenantId::parse(&claims.account_id).map_err(|e| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("invalid account_id in X-Flex-Sibling-Token: {e}"),
-        )
-    })?;
-    let org_id = OrgId::parse(&claims.company_id).map_err(|e| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("invalid company_id in X-Flex-Sibling-Token: {e}"),
-        )
-    })?;
-    let actor_id = ActorId::parse(&claims.subject_id).map_err(|e| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            format!("invalid subject_id in X-Flex-Sibling-Token: {e}"),
-        )
-    })?;
-    let actor_kind = match claims.actor_kind.as_str() {
-        "human" => ActorKind::Human,
-        "ai" => ActorKind::Ai,
-        "service" => ActorKind::Service,
-        _ => {
-            return Err(ProblemDetails::from_code(
-                "aifina.auth.unauthenticated",
-                "invalid actor_kind in X-Flex-Sibling-Token",
-            ));
-        }
-    };
-
-    replay_store.check_and_insert(&claims.jti, now_epoch_secs)?;
-
-    // Check `aifina_policy_epoch` strictly against the CLAIMED organization's active epoch!
-    let current_policy_epoch = policy_epoch_for_org(&org_id);
-    if claims.aifina_policy_epoch != current_policy_epoch {
-        return Err(ProblemDetails::from_code(
-            "aifina.auth.policy_epoch_stale",
-            format!(
-                "sibling token aifina_policy_epoch {} != active {} for org `{}`",
-                claims.aifina_policy_epoch, current_policy_epoch, org_id
-            ),
-        ));
-    }
-
-    Ok(VerifiedSiblingIdentity {
-        tenant_id,
-        org_id,
-        actor_id,
-        actor_kind,
-        claims,
-    })
 }
 
 /// Maximum accepted distance between a wire signature timestamp and the server clock.
@@ -615,14 +411,18 @@ mod wire_signature_tests {
 }
 
 #[cfg(test)]
-mod sibling_token_tests {
+pub(super) mod sibling_token_tests {
     use super::*;
     use ed25519_dalek::{Signer as _, SigningKey};
 
-    fn token(iat: i64, exp: i64) -> (String, HashMap<String, VerifyingKey>) {
+    pub(crate) fn token(
+        iat: i64,
+        exp: i64,
+        edit: impl FnOnce(&mut Value),
+    ) -> (String, HashMap<String, VerifyingKey>) {
         let key = SigningKey::from_bytes(&[9u8; 32]);
         let header = r#"{"alg":"EdDSA","crv":"Ed25519","kid":"k","typ":"axioma.sibling+jwt"}"#;
-        let claims = serde_json::json!({
+        let mut claims = serde_json::json!({
             "iss": "urn:axioma:flexcrm", "aud": "urn:axioma:aifina", "jti": "j1",
             "iat": iat, "exp": exp,
             "account_id": "ten_01J00000000000000000000001",
@@ -630,8 +430,16 @@ mod sibling_token_tests {
             "subject_id": "usr_01J00000000000000000000001",
             "active_role_id": "role", "crm_policy_epoch": 1, "aifina_policy_epoch": 1,
             "actor_kind": "human",
-        })
-        .to_string();
+        });
+        edit(&mut claims);
+        let claims = if claims["account_id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("ten_"))
+        {
+            claims.to_string().into_bytes()
+        } else {
+            canonicalize_jcs_bytes(&claims).unwrap()
+        };
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header),
@@ -647,7 +455,7 @@ mod sibling_token_tests {
     #[test]
     fn a_signed_token_with_extreme_timestamps_is_rejected_without_panicking() {
         for (iat, exp) in [(i64::MAX - 10, i64::MAX), (i64::MIN, i64::MIN + 10)] {
-            let (jws, keys) = token(iat, exp);
+            let (jws, keys) = token(iat, exp, |_| {});
             let result = verify_flex_sibling_token(
                 &jws,
                 &keys,
@@ -662,7 +470,7 @@ mod sibling_token_tests {
     #[test]
     fn a_fresh_signed_token_is_accepted() {
         let now = 1_800_000_000;
-        let (jws, keys) = token(now, now + 30);
+        let (jws, keys) = token(now, now + 30, |_| {});
         assert!(
             verify_flex_sibling_token(&jws, &keys, &JtiReplayStore::default(), |_| 1, now).is_ok()
         );

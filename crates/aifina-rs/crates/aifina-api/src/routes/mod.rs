@@ -2,6 +2,9 @@
 
 pub(crate) mod analytics;
 pub(crate) mod assets;
+pub(crate) mod attendance;
+#[cfg(test)]
+mod attendance_smoke;
 pub(crate) mod bank_acquiring;
 pub(crate) mod bank_connections;
 pub(crate) mod bank_payment_orders;
@@ -11,6 +14,10 @@ mod bank_smoke;
 pub(crate) mod bank_statements;
 pub(crate) mod edo;
 pub mod entitlements;
+pub(crate) mod flexcrm;
+pub(crate) mod flexcrm_saga;
+#[cfg(test)]
+mod flexcrm_smoke;
 pub(crate) mod leases;
 pub(crate) mod migration;
 pub(crate) mod migration_ingest;

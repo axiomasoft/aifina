@@ -1,0 +1,9 @@
+SELECT id
+FROM finbridge_stream
+WHERE tenant_id=$1
+  AND org_id=$2
+  AND tenant_ref=$3
+  AND installation_ref=$4
+  AND environment=$5
+  AND seller_ref=$6
+  AND subscriber_ref=$7

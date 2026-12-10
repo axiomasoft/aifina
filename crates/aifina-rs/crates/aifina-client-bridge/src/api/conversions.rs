@@ -104,3 +104,36 @@ impl KeystoreUnlockCredential {
         }
     }
 }
+
+impl std::fmt::Debug for KeystoreUnlockCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |secret: &Option<String>| secret.as_ref().map(|_| "<redacted>");
+        f.debug_struct("KeystoreUnlockCredential")
+            .field("kind", &self.kind)
+            .field("password", &redacted(&self.password))
+            .field("mnemonic_24_words", &redacted(&self.mnemonic_24_words))
+            .field("new_master_password", &redacted(&self.new_master_password))
+            .field("rebind_os_vault", &self.rebind_os_vault)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod credential_debug_tests {
+    use super::KeystoreUnlockCredential;
+
+    #[test]
+    fn debug_never_prints_unlock_secrets() {
+        let credential = KeystoreUnlockCredential::recovery_mnemonic(
+            "abandon ability able about above absent absorb abstract".to_owned(),
+            Some("correct horse battery staple".to_owned()),
+            false,
+        );
+        let master =
+            KeystoreUnlockCredential::master_password("master-password-sentinel".to_owned(), true);
+        let printed = format!("{credential:?} {master:?}");
+        assert!(!printed.contains("master-password-sentinel"));
+        assert!(!printed.contains("abandon") && !printed.contains("horse"));
+        assert!(printed.contains("<redacted>"));
+    }
+}

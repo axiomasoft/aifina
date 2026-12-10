@@ -31,6 +31,31 @@ impl PinnedSettlementClear {
     }
 }
 
+/// Evidence available to the registration transaction.
+pub enum AdvanceEvidence<'a> {
+    /// Existing VAT-debit pin, or a standalone positive advance.
+    VatDebit(&'a str, Option<&'a PrefixedUlid>),
+    /// Authenticated capture and cutoff supplied by the internal writer.
+    #[non_exhaustive]
+    Capture(
+        &'a super::rounded_advance::RoundedAdvanceCapture<'a>,
+        &'a aifina_core::TenantCtx,
+        i64,
+    ),
+}
+
+/// Proven source of the advance sales-book row.
+pub enum AdvancePosition {
+    /// Original or standalone sealed VAT entry.
+    VatDebit(Option<PrefixedUlid>, JournalEntryId),
+    /// Rounded-zero lot, sealed cash entry and verified payment document.
+    RoundedCash(
+        PrefixedUlid,
+        JournalEntryId,
+        super::rounded_advance::PaymentDocument,
+    ),
+}
+
 /// Provenance of an advance and its settlement legs inside the active posting transaction.
 #[expect(async_fn_in_trait, reason = "Transaction-bound settlement port")]
 pub trait VatSettlementPort {
@@ -47,9 +72,8 @@ pub trait VatSettlementPort {
         src: &CommittedTaxSource,
         party: &PartyId,
         contract: &PrefixedUlid,
-        vat_subaccount: &str,
-        requested: Option<&PrefixedUlid>,
-    ) -> Result<Option<(PrefixedUlid, JournalEntryId)>, ProblemDetails>;
+        evidence: AdvanceEvidence<'_>,
+    ) -> Result<Option<AdvancePosition>, ProblemDetails>;
 
     /// Reads the exact cleared position, shipment obligation and sealed statutory VAT allocation.
     async fn pinned_settlement(
@@ -90,9 +114,22 @@ impl<D: VatSqlDriver> VatSettlementPort for SqlRuVatRepo<D> {
         src: &CommittedTaxSource,
         party: &PartyId,
         contract: &PrefixedUlid,
-        vat_subaccount: &str,
-        requested: Option<&PrefixedUlid>,
-    ) -> Result<Option<(PrefixedUlid, JournalEntryId)>, ProblemDetails> {
+        evidence: AdvanceEvidence<'_>,
+    ) -> Result<Option<AdvancePosition>, ProblemDetails> {
+        let (vat_subaccount, requested) = match evidence {
+            AdvanceEvidence::Capture(cap, ctx, now) => {
+                return self
+                    .rounded_position(src, party, contract, cap, ctx, now)
+                    .await
+                    .map(Some);
+            }
+            AdvanceEvidence::VatDebit(account, item) => (account, item),
+        };
+        if src.vat.minor <= 0 || src.reporting_vat.minor < 0 {
+            return Err(mismatch(
+                "rounded-zero advance requires authenticated capture evidence",
+            ));
+        }
         let sql = "SELECT oi.id,oi.party_id,oi.contract_id,oi.currency,oi.orig_vat_minor,oi.orig_amount_minor, \
                    je.id AS vat_entry,je.functional_currency,jl.amount_minor,jl.base_amount_minor \
             FROM fin_open_item oi \
@@ -131,8 +168,8 @@ impl<D: VatSqlDriver> VatSettlementPort for SqlRuVatRepo<D> {
                 "settlement advance and its sealed VAT must match the committed tax event",
             ));
         }
-        Ok(Some((
-            row.s("id")?.parse().map_err(db_err)?,
+        Ok(Some(AdvancePosition::VatDebit(
+            Some(row.s("id")?.parse().map_err(db_err)?),
             JournalEntryId::parse(&row.s("vat_entry")?).map_err(db_err)?,
         )))
     }

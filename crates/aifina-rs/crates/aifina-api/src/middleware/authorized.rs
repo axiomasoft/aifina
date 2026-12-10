@@ -16,10 +16,36 @@ pub(super) async fn dispatch(
     let path = request.uri().path();
     // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
     let mutating = is_mutating_idempotent_route(method, path);
+    let mut local_receipt = None;
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
     let mut matching_preserved_claim: Option<ActiveIdempotencyClaim> = None;
 
-    if mutating {
+    use crate::routes::flexcrm_saga;
+    let sibling = request
+        .extensions()
+        .get::<aifina_bridges::flexcrm::saga::Subject>()
+        .cloned()
+        .filter(|_| path == "/mcp/v1" || flexcrm_saga::command(path).is_some());
+    if let Some(signed) = request
+        .extensions()
+        .get::<aifina_store_sqlite::adapters::flexcrm::attendance::Admission>()
+    {
+        if let Err(e) = crate::routes::attendance::check(&state, tenant_ctx, signed, now_secs).await
+        {
+            return jcs_problem_response(&e);
+        }
+    } else if let Some(cmd) = flexcrm_saga::command(path) {
+        if let Err(e) = flexcrm_saga::check(
+            &state,
+            tenant_ctx,
+            &ctx.parsed_body,
+            request.headers(),
+            cmd,
+            now_secs,
+        ) {
+            return jcs_problem_response(&e);
+        }
+    } else if mutating {
         let raw_key = request
             .headers()
             .get("Idempotency-Key")
@@ -37,6 +63,13 @@ pub(super) async fn dispatch(
 
         let command_key = format!("{} {}", method.as_str(), route_template);
         let mut route_params = extract_route_params(&route_template, path);
+        if path == crate::workers::finbridge::PATH {
+            route_params.extend([
+                ("actor".into(), tenant_ctx.actor_id.to_string()),
+                ("role".into(), tenant_ctx.active_role_id.clone()),
+                ("policy".into(), tenant_ctx.policy_epoch.to_string()),
+            ]);
+        }
         if is_export_route(path) && ctx.parsed_body.get("viewKey").is_some() {
             let scoped =
                 match crate::authz_queries::report_context(&state.authz, tenant_ctx, now_secs) {
@@ -131,6 +164,24 @@ pub(super) async fn dispatch(
                     return resp;
                 }
             }
+        } else if route_template == crate::routes::flexcrm::PATH {
+            if let Some(host) = state.sibling.sqlite.as_deref() {
+                let store = aifina_store_sqlite::adapters::flexcrm::deals::LocalDeals(
+                    host,
+                    now_secs.saturating_mul(1000),
+                );
+                match store.replay(tenant_ctx, &idemp_key, &fingerprint).await {
+                    Ok(Some(receipt)) => {
+                        return crate::routes::flexcrm::receipt_response(tenant_ctx, receipt);
+                    }
+                    Err(p) => return jcs_problem_response(&p),
+                    Ok(None) => {}
+                }
+            }
+            local_receipt = Some(crate::routes::flexcrm::LocalReceipt {
+                key: idemp_key,
+                fingerprint,
+            });
         } else {
             match state.idempotency.probe_replay(
                 tenant_ctx.org_id.as_str(),
@@ -376,13 +427,20 @@ pub(super) async fn dispatch(
         .as_ref()
         .and_then(|p| p.assertion_expires_at_secs)
         .map(|s| s.saturating_mul(1000));
+    if let Some(receipt) = local_receipt {
+        request.extensions_mut().insert(receipt);
+    }
     request.extensions_mut().insert(ctx);
-    crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
+    let host = state.sibling.sqlite.clone();
+    let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {
             aifina_store_pg::with_authz_valid_until_ms(valid_until_ms, next.run(request)).await
         } else {
             next.run(request).await
         }
-    })
-    .await
+    });
+    match sibling {
+        Some(subject) => flexcrm_saga::scope(subject, host, dispatch).await,
+        None => dispatch.await,
+    }
 }

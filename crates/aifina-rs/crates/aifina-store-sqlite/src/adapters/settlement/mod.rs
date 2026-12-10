@@ -1,5 +1,6 @@
 //! SQLite 3.54+ STRICT transaction-bound settlement repository, migration, authorizer, and queries.
 
+pub mod advance_lock;
 mod codec;
 mod fx;
 mod journal_bridge;
@@ -87,6 +88,11 @@ pub fn dispatch(
     }
     let config = SettlementConfig::new(1000, 5_000)?;
     let request_hash = jcs_sha256_hex(payload).map_err(db_err)?;
+    if key == "settlement.payment.post"
+        && let Some(receipt) = advance_lock::replay(conn, ctx, idempotency, &request_hash)?
+    {
+        return Ok(Some(receipt));
+    }
     let raw_jcs = canonicalize_jcs_string(payload).map_err(db_err)?;
     let ru_coord =
         crate::adapters::ru_vat::load_optional_ru_coordinator(conn, ctx.org_id.as_str())?;
@@ -99,6 +105,11 @@ pub fn dispatch(
     };
     let result = fut.ok_or_else(|| db_err("SQLite settlement operation yielded"))??;
     if let Some(raw) = &result {
+        if key == "settlement.payment.post" {
+            advance_lock::write(&mut repo, &raw_jcs, raw, advance_lock::signing_key)
+                .now_or_never()
+                .ok_or_else(|| db_err("SQLite payment projection yielded"))??;
+        }
         let receipt: Value = serde_json::from_str(raw).map_err(db_err)?;
         let entry = receipt["entryId"].as_str().unwrap_or(ctx.org_id.as_str());
         conn.execute(

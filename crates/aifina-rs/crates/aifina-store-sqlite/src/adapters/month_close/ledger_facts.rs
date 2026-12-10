@@ -32,6 +32,15 @@ pub(super) fn load_live_precheck_facts(
         )
         .map_err(db_err)?;
     let mut facts = PrecheckFacts {
+        subledger_debt: {
+            use futures_util::FutureExt;
+            crate::adapters::finbridge::close_debt(
+                &mut crate::adapters::tax::transaction::Transaction(conn),
+                org,
+            )
+            .now_or_never()
+            .ok_or_else(|| db_err("SQLite close evidence yielded"))??
+        },
         trial_balance_imbalance_minor,
         ..PrecheckFacts::default()
     };

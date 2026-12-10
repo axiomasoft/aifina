@@ -40,6 +40,12 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp p2.7 partners migration failed: {e}"))
         })?;
+    let registry = aifina_schema_gen::flexcrm::replay_schema(true)
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    sqlx::raw_sql(AssertSqlSafe(registry))
+        .execute(admin_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     Ok(())
 }
 
@@ -64,6 +70,7 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
     crate::adapters::coa::apply_coa_dimensions_migration(admin_pool).await?;
     crate::apply_journal_migration(admin_pool).await?;
     crate::apply_settlement_migration(admin_pool).await?;
+    crate::adapters::finbridge::migration::install(admin_pool).await?;
     crate::apply_month_close_migration(admin_pool).await?;
     crate::adapters::tax::migrate(admin_pool).await?;
     crate::adapters::ru_vat::migrate(admin_pool).await?;

@@ -77,6 +77,30 @@ async fn book_epoch_survives_native_restart() -> Result<(), String> {
     Ok(())
 }
 
+/// `fin.vat_register#page` walks the register by keyset cursor and meets every row once, in the
+/// order of the unpaged read.
+async fn verify_vat_register_paging(
+    read: impl AsyncFn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
+) -> Result<(), String> {
+    use serde_json::json;
+
+    let all = read("fin.vat_register", json!({})).await?;
+    let rows = all.as_array().ok_or("expected an unpaged VAT register")?;
+    assert!(rows.len() >= 2);
+    let mut filters = json!({"pageSize": 1});
+    for (index, expected) in rows.iter().enumerate() {
+        let page = read("fin.vat_register#page", filters.clone()).await?;
+        assert_eq!(page["data"], json!([expected]));
+        let cursor = page.get("nextCursor").ok_or("missing nextCursor")?;
+        if index + 1 == rows.len() {
+            assert!(cursor.is_null());
+        } else {
+            filters["cursor"] = cursor.as_str().ok_or("missing continuation cursor")?.into();
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Result<(), String> {
     let (root, dir, seal, org, init) = initialize().await?;
@@ -128,6 +152,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_native_restart() -> Resul
             callbacks!(query, reopened),
         )
         .await?;
+    verify_vat_register_paging(callbacks!(query, reopened)).await?;
 
     shutdown_graceful(&reopened, 5000)
         .await

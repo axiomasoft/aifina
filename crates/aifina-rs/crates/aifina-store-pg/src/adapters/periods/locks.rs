@@ -35,12 +35,26 @@ pub(crate) async fn apply(
     let cmd: LockCommand = serde_json::from_str(raw).map_err(parse_err)?;
     cmd.validate(key, ctx)?;
     if key == "ledger.period.hard_close" {
+        let org = ctx.org_id.as_str();
+        aifina_store_sqlite::adapters::finbridge::lock_close(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            org,
+        )
+        .await?;
         aifina_pack_ru_bank::statement::check_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx,
             cmd.period_date,
         )
         .await?;
+        if let Some(debt) = aifina_store_sqlite::adapters::finbridge::close_debt(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            org,
+        )
+        .await?
+        {
+            return Err(debt.refusal());
+        }
     }
     sqlx::query(include_str!("../../../sql/periods/lock_command.sql"))
         .bind(key)

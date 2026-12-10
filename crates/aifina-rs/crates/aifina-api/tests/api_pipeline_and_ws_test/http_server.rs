@@ -1,4 +1,6 @@
 use super::*;
+#[path = "../support/sibling_host.rs"]
+mod sibling_host;
 
 struct CountingCommandBus {
     dispatches: Arc<AtomicU64>,
@@ -29,6 +31,7 @@ impl CommandBus for CountingCommandBus {
 }
 
 pub(super) struct TestServer {
+    _sibling_dir: tempfile::TempDir,
     pub(super) addr: SocketAddr,
     pub(super) state: Arc<ApiState>,
     pub(super) command_dispatches: Arc<AtomicU64>,
@@ -77,13 +80,15 @@ pub(super) async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServe
 
     state_inner.default_tenant_id = tenant_id.clone();
     state_inner.default_org_id = org_id.clone();
+    let (sibling_dir, _) = sibling_host::configure(&mut state_inner)
+        .await
+        .map_err(|e| e.to_string())?;
     let state = Arc::new(state_inner);
 
     let human_token = "tok_human_001".to_owned();
     let ai_token = "tok_ai_001".to_owned();
     let service_token = "tok_service_001".to_owned();
     for (uid, role_id) in [
-        (&actor_id, "builtin.chief_accountant"),
         (&ai_actor_id, "builtin.accountant"),
         (&svc_actor_id, "builtin.chief_accountant"),
     ] {
@@ -160,6 +165,7 @@ pub(super) async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServe
     });
 
     Ok(TestServer {
+        _sibling_dir: sibling_dir,
         addr,
         state,
         command_dispatches,

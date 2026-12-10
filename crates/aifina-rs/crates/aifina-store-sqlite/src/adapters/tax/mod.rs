@@ -17,6 +17,10 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     let legacy:bool=conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='rule_key') AND NOT EXISTS (SELECT 1 FROM pragma_table_info('tax_rule') WHERE name='org_id') AS legacy",[],|row|row.get("legacy")).map_err(backend)?;
     let mut sql = aifina_schema_gen::tax_tables::catalog_upgrade_sql(false, legacy)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    sql.push_str(
+        &aifina_schema_gen::flexcrm::replay_schema(false)
+            .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
+    );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
     sql.push_str(
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
@@ -47,13 +51,15 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 }
 
 pub(crate) mod transaction;
+use aifina_bridges::flexcrm::deal;
 use aifina_pack_ru_bank::storage as bank;
 use aifina_pack_ru_connector::bfo;
 use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::INTAKE)
+    (key == ocr::INTAKE || key == deal::CREATE)
         .then_some("doc.primary.draft")
+        .or_else(|| super::flexcrm::attendance::ability(key))
         .or_else(|| bfo::ability(key))
         .or_else(|| assets_repo::command_ability(key))
         .or_else(|| archive::command_ability(key))
@@ -65,8 +71,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::GET)
+    (key == ocr::GET || key == deal::LIST)
         .then_some("doc.primary.read")
+        .or_else(|| (key == deal::BIND).then_some("doc.primary.draft"))
         .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
         .or_else(|| assets_repo::query_ability(key))
         .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
@@ -95,9 +102,22 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(failure("active transaction required"));
     }
+    if super::flexcrm::attendance::ability(key).is_some() {
+        return Err(aifina_bridges::flexcrm::denied());
+    }
     aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(failure)?;
-    let result = if bfo::ability(key).is_some() {
+    let result = if key == deal::CREATE {
+        let mut repo = super::metadata::Repository {
+            conn,
+            ctx,
+            now,
+            sandbox: false,
+        };
+        super::flexcrm::deals::create(&mut repo, ctx, payload, idempotency, now)
+            .now_or_never()
+            .ok_or_else(|| failure("SQLite deal write yielded"))??
+    } else if bfo::ability(key).is_some() {
         super::ru_tks::bfo::command(conn, ctx, key, &raw, now)?
     } else if assets_repo::command_ability(key).is_some() {
         assets_repo::command(&mut transaction::Transaction(conn), ctx, key, &raw, now)
@@ -205,6 +225,9 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if matches!(key, deal::LIST | deal::BIND) {
+        return super::flexcrm::deals::query(tx, ctx, key, filters, now).await;
+    }
     if key == bfo::VIEW {
         return bfo::query(tx, ctx, &canonicalize_jcs_string(filters).map_err(failure)?).await;
     }
@@ -261,3 +284,5 @@ pub async fn query_in_tx(
 
 #[cfg(test)]
 mod asset_quarter_smoke;
+#[cfg(test)]
+mod selected_cash_tests;

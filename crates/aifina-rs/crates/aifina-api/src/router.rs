@@ -23,8 +23,7 @@ use endpoints::{
 
 pub(crate) use export::{serve_artifact, serve_pinned_artifact};
 use payments::{
-    handle_batch_sign_payments, handle_finbridge_wakeup, handle_flexcrm_deal_invoices,
-    handle_submit_statutory_report,
+    handle_batch_sign_payments, handle_finbridge_wakeup, handle_submit_statutory_report,
 };
 
 use crate::authz_runtime::AuthzRuntime;
@@ -126,6 +125,8 @@ type AuthorityDrDepsTuple = (
 
 /// Shared application state powering `aifina-api`.
 pub struct ApiState {
+    /// Online subscriptions bound by the composition root. Empty on the default host.
+    pub finbridge: Vec<Arc<crate::workers::finbridge::Subscription>>,
     pub(crate) ukep: Option<Arc<aifina_pack_ru_connector::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,
@@ -147,7 +148,8 @@ pub struct ApiState {
     pub idempotency: IdempotencyCoordinator,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
-    /// Anti-replay 60s JTI store for `X-Flex-Sibling-Token`.
+    pub(crate) sibling: crate::production::flexcrm::SiblingHost,
+    /// Process-local wire signature nonce store.
     pub jti_replay_store: JtiReplayStore,
     /// Trusted Ed25519 keys for `X-Flex-Sibling-Token`.
     pub sibling_verifying_keys: HashMap<String, VerifyingKey>,
@@ -278,8 +280,12 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(handle_finbridge_wakeup),
         )
         .route(
-            "/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",
-            get(handle_flexcrm_deal_invoices),
+            crate::routes::attendance::PATH,
+            post(crate::routes::attendance::import),
+        )
+        .route(
+            crate::routes::flexcrm::PATH,
+            get(crate::routes::flexcrm::list).post(crate::routes::flexcrm::create),
         )
         .route(
             "/api/v1/cas/uploads",

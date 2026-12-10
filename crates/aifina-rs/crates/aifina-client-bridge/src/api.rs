@@ -2,6 +2,8 @@
 //! CST+DCO. The desktop and mobile hosts share a managed runtime and WAL checkpoint lifecycle.
 
 mod conversions;
+mod finbridge;
+pub use finbridge::import_finbridge_archive;
 pub mod grid;
 pub use grid::{apply_form_edit, fetch_grid_window};
 mod standalone;
@@ -251,7 +253,9 @@ pub enum KeystoreUnlockKind {
 }
 
 /// Explicit unlock credential selecting one of the 3 independent keystore slots (0 `freezed`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// Generated IntoDart and SseEncode move the owned strings out of this DTO, which precludes
+// implementing Drop here. Debug redacts them, and the unlock path uses Zeroizing when consuming them.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[frb(non_opaque)]
 pub struct KeystoreUnlockCredential {
     /// Selected keystore slot.

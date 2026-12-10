@@ -94,6 +94,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-analytics",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-ci",
  "aifina-config-payroll",
  "aifina-core",
@@ -176,6 +177,24 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "aifina-bridges"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-tax",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -561,6 +580,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-assets",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
@@ -722,7 +742,6 @@ dependencies = [
  "typst",
  "typst-layout",
  "typst-pdf",
- "zip",
 ]
 
 [[package]]
@@ -759,6 +778,7 @@ dependencies = [
  "aifina-analytics",
  "aifina-api",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -780,6 +800,7 @@ dependencies = [
  "aifina-treasury",
  "aifina-wasm-host",
  "axum",
+ "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -803,6 +824,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -811,6 +833,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-analytics",
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-docs",
@@ -832,6 +855,7 @@ dependencies = [
  "aifina-wasm-host",
  "android-native-keyring-store",
  "argon2",
+ "base64 0.23.1",
  "bip39",
  "blake3",
  "chacha20poly1305",
@@ -978,8 +1002,6 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
- "wit-component 0.263.0",
- "wit-parser 0.263.0",
 ]
 
 [[package]]

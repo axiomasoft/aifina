@@ -3,6 +3,8 @@
 
 mod agent_bench;
 mod evidence;
+mod review;
+mod review_inputs;
 
 use aifina_ci::CiError;
 use aifina_core::{canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict};
@@ -29,6 +31,9 @@ pub enum Error {
         /// Diagnostic from the child.
         stderr: String,
     },
+    /// The supervisor inputs do not establish an independent approval pair (D6-4).
+    #[error("double review: {0}")]
+    Review(String),
     /// A filesystem or process I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -41,6 +46,7 @@ impl Error {
             Self::Ci(error) => error.exit_code(),
             Self::Child { code, .. } => *code,
             Self::Io(_) => 1,
+            Self::Review(_) => 64,
         }
     }
 }
@@ -113,8 +119,17 @@ pub fn run(args: Vec<String>) -> Result<()> {
             println!("evidence_digest = {hash}");
             Ok(())
         }
+        ["verify-double-review", "--candidate-sha", sha, "--evidence", file]
+        | ["verify-double-review", "--evidence", file, "--candidate-sha", sha] => {
+            let state = std::env::var_os("AIFINA_SUPERVISOR_STATE_DIR")
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| Error::Review("missing AIFINA_SUPERVISOR_STATE_DIR".into()))?;
+            let result = review::verify(&root, Path::new(&state), sha, Path::new(file))?;
+            println!("{}", aifina_core::canonicalize_jcs_string(&result).map_err(invalid)?);
+            Ok(())
+        }
         _ => Err(CiError::InvalidArgs(
-            "expected agent-bench or m1-qualify --candidate-sha SHA --emit-evidence FILE".into(),
+            "expected agent-bench | m1-qualify --candidate-sha SHA --emit-evidence FILE | verify-double-review --candidate-sha SHA --evidence FILE".into(),
         )
         .into()),
     }

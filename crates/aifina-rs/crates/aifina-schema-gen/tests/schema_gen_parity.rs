@@ -358,6 +358,7 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     let up_pg = upgrade_sql(UpgradeTarget::Postgres)?;
     let up_sq = upgrade_sql(UpgradeTarget::Sqlite {
         legacy_snapshot_objects: None,
+        legacy_advance_objects: None,
     })?;
     assert!(
         up_pg.contains("ru_vat_invoice")

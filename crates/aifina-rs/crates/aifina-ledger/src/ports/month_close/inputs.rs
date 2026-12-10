@@ -47,6 +47,7 @@ impl MonthCloseInputs {
                 trial_balance_imbalance_minor: optional(facts.trial_balance_imbalance_minor)?,
                 missing_subkonto_lines: facts.missing_subkonto_lines,
                 bank_51_gap_refs: facts.bank_51_gap_refs,
+                subledger_debt: facts.subledger_debt,
                 open_finbridge_quarantines: facts.open_finbridge_quarantines,
                 open_transit_5701: facts.open_transit_5701,
                 non_working_dates: facts.non_working_dates,

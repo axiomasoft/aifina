@@ -33,7 +33,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let (st_unsigned_crm, _, _) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-99/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
         &[("Authorization", &human_auth)],
         Vec::new(),
     )
@@ -200,7 +200,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let (st_orgb_stale, _, b_orgb_stale) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
         &[("X-Flex-Sibling-Token", &stale_orgb_jws)],
         Vec::new(),
     )
@@ -219,7 +219,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
     let (st_orgb_ok, _, b_orgb_ok) = http_request(
         srv.addr,
         Method::GET,
-        "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+        "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
         &[("X-Flex-Sibling-Token", &fresh_orgb_jws)],
         Vec::new(),
     )
@@ -247,7 +247,7 @@ async fn test_r2_regression_seams_human_proof_sibling_org_epoch_ws_lossless_and_
         let (st_bad_id, _, _) = http_request(
             srv.addr,
             Method::GET,
-            "/api/v1/seams/flexcrm/deals/deal-b/invoices",
+            "/api/v1/seams/flexcrm/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
             &[("X-Flex-Sibling-Token", &bad_jws)],
             Vec::new(),
         )

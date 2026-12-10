@@ -1,11 +1,12 @@
 use super::*;
 
-fn authenticate_sibling_token(
+use aifina_bridges::flexcrm::saga::Subject;
+
+async fn authenticate_sibling_token(
     state: &ApiState,
     headers: &axum::http::HeaderMap,
     correlation_id: CommandReceiptId,
-    now_secs: i64,
-) -> Result<TenantCtx, ProblemDetails> {
+) -> Result<(TenantCtx, Subject), ProblemDetails> {
     let sibling_hv = headers.get("X-Flex-Sibling-Token").ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
@@ -18,31 +19,29 @@ fn authenticate_sibling_token(
             "invalid UTF-8 in X-Flex-Sibling-Token",
         )
     })?;
-    let verified = verify_flex_sibling_token(
+    use aifina_bridges::flexcrm::{SiblingAdmission, verify};
+    let now_ms = state.clock_override_epoch_secs().map_or_else(
+        || jiff::Timestamp::now().as_millisecond(),
+        |s| s.saturating_mul(1000),
+    );
+    let launch = verify(
         token,
         &state.sibling_verifying_keys,
-        &state.jti_replay_store,
-        |org_id| state.current_policy_epoch(org_id),
-        now_secs,
+        now_ms.div_euclid(1000),
     )?;
-    Ok(TenantCtx {
-        tenant_id: verified.tenant_id,
-        org_id: verified.org_id,
-        actor_id: verified.actor_id,
-        actor_kind: verified.actor_kind,
-        session_id: aifina_core::SessionId::generate(),
-        active_role_id: verified.claims.active_role_id,
-        policy_epoch: verified.claims.aifina_policy_epoch,
-        staff_epoch: 1,
-        correlation_id,
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-    })
+    let subject = Subject::from(&launch);
+    let mut ctx = state.admit(launch, now_ms, correlation_id).await?;
+    ctx.visible_direction_ids = state
+        .authz
+        .compile_snapshot_for_ctx(&ctx, now_ms.div_euclid(1000))?
+        .direction_scope
+        .join(",");
+    Ok((ctx, subject))
 }
 
 pub(super) async fn authenticate_and_verify_persona(
     state: &ApiState,
-    parts: &axum::http::request::Parts,
+    parts: &mut axum::http::request::Parts,
     path: &str,
     raw_body: &[u8],
     correlation_id: CommandReceiptId,
@@ -54,11 +53,37 @@ pub(super) async fn authenticate_and_verify_persona(
     ),
     ProblemDetails,
 > {
+    if path.starts_with("/api/v1/metadata/commands/")
+        && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
+        && aifina_store_sqlite::adapters::flexcrm::attendance::ability(&key).is_some()
+    {
+        return Err(aifina_bridges::flexcrm::denied());
+    }
     let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
     if path.starts_with("/api/v1/seams/") {
+        if parts.method == Method::POST && path == crate::routes::attendance::PATH {
+            let host = &state.sibling.attendance;
+            let kid = verify_axioma_wire_signature(
+                headers,
+                parts.method.as_str(),
+                parts.uri.path_and_query().map_or(path, |q| q.as_str()),
+                raw_body,
+                &host.keys,
+                &state.jti_replay_store,
+                now_secs,
+            )?;
+            let ctx = host.context(state, &kid, correlation_id, now_secs)?;
+            parts.extensions.insert(
+                aifina_store_sqlite::adapters::flexcrm::attendance::Admission::signed(
+                    &ctx, raw_body,
+                )?,
+            );
+            return Ok((ctx, None));
+        }
         if path.starts_with("/api/v1/seams/flexcrm/") {
-            let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+            let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
+            parts.extensions.insert(subject);
             return Ok((ctx, None));
         }
         // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
@@ -75,6 +100,16 @@ pub(super) async fn authenticate_and_verify_persona(
             &state.jti_replay_store,
             now_secs,
         )?;
+        if path == crate::workers::finbridge::PATH {
+            let ctx = crate::workers::finbridge::authenticate(
+                state,
+                parts,
+                raw_body,
+                &kid,
+                correlation_id,
+            )?;
+            return Ok((ctx, None));
+        }
         let org_id = state.default_org_id.clone();
         return Ok((
             TenantCtx {
@@ -96,7 +131,12 @@ pub(super) async fn authenticate_and_verify_persona(
 
     // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if headers.contains_key("X-Flex-Sibling-Token") {
-        let ctx = authenticate_sibling_token(state, headers, correlation_id, now_secs)?;
+        if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
+            return Err(aifina_bridges::flexcrm::denied()
+                .with_hint("Use the registered FlexCRM seam for writes."));
+        }
+        let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
+        parts.extensions.insert(subject);
         return Ok((ctx, None));
     }
 

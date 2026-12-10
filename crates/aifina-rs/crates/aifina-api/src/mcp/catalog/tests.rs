@@ -147,7 +147,7 @@ async fn mcp_catalog_and_annotations_invariants() {
             let expected: Vec<_> = catalog
                 .iter()
                 .filter(|(_, t)| {
-                    matches!(t.id, ToolId::Federation(_))
+                    matches!(t.id, ToolId::Federation(1..=3 | 6))
                         && snapshot.has_effective_ability(t.ability)
                 })
                 .map(|(n, _)| n)

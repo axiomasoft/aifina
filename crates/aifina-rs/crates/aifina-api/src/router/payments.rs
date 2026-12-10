@@ -1,7 +1,7 @@
 use super::{ApiState, dispatch_idempotent_command};
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::tenancy::{TaxHygieneAdvisorySignal, TreasurerSessionObservation};
-use crate::wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response};
+use crate::wire::jcs_problem_response;
 use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string};
 use axum::body::Body;
 use axum::extract::{Extension, Path as AxumPath, State};
@@ -278,40 +278,20 @@ pub(super) async fn handle_submit_statutory_report(
 pub(super) async fn handle_finbridge_wakeup(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
+    Extension(subscription): Extension<Arc<crate::workers::finbridge::Subscription>>,
 ) -> Response<Body> {
-    dispatch_idempotent_command(
-        state,
-        pctx,
-        "seams.finbridge.wakeup",
-        StatusCode::OK,
-        |body| {
-            json!({
-                "acknowledged": true,
-                "cursorSeq": body.get("cursorSeq").cloned().unwrap_or_else(|| json!("0")),
-            })
-        },
-    )
-    .await
-}
-
-pub(super) async fn handle_flexcrm_deal_invoices(
-    AxumPath(deal_uuid): AxumPath<String>,
-    Extension(pctx): Extension<PipelineRequestContext>,
-) -> Response<Body> {
-    let env = SuccessEnvelope {
-        data: json!({
-            "dealUuid": deal_uuid,
-            "orgId": pctx.tenant_ctx.org_id.to_string(),
-            "role": pctx.tenant_ctx.active_role_id,
-            "invoices": [],
-        }),
-        meta: ResponseMeta {
-            request_id: pctx.tenant_ctx.correlation_id.to_string(),
-            cmd_receipt_id: None,
-            idempotency_replayed: false,
-            policy_epoch: pctx.tenant_ctx.policy_epoch,
-            next_cursor: None,
-        },
-    };
-    jcs_json_response(StatusCode::OK, &env, &[])
+    let response = subscription
+        .service
+        .with_wakeup(dispatch_idempotent_command(
+            state,
+            pctx,
+            aifina_store_sqlite::adapters::finbridge::service::WAKEUP,
+            StatusCode::ACCEPTED,
+            |_| json!({"status":"QUEUED"}),
+        ))
+        .await;
+    if response.status() == StatusCode::ACCEPTED {
+        subscription.wake.notify_one();
+    }
+    response
 }
