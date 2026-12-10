@@ -1,0 +1,54 @@
+{
+  "eaeu_countries": {
+    "BY": {
+      "iso2": "BY",
+      "oksm": "112",
+      "kvo_b2c_art147": "48"
+    },
+    "KZ": {
+      "iso2": "KZ",
+      "oksm": "398",
+      "kvo_b2c_art147": "49"
+    },
+    "AM": {
+      "iso2": "AM",
+      "oksm": "051",
+      "kvo_b2c_art147": "50"
+    },
+    "KG": {
+      "iso2": "KG",
+      "oksm": "417",
+      "kvo_b2c_art147": "51"
+    }
+  },
+  "eaeu_policy": {
+    "windows": {
+      "buyout_upd_days": "7",
+      "statform_working_days": "10",
+      "import_knd1151088_day": "20",
+      "vat_0pct_confirm_days": "180",
+      "statform_max_lines": "999",
+      "rounding_mode": "HALF_UP"
+    },
+    "accounts": {
+      "recalc_vat_role": "68.22",
+      "import_indirect_vat_role": "68.42"
+    },
+    "forms": {
+      "statform_schema": "schemas/fts_statform_pp891.xsd",
+      "statform_schema_id": "FTS_STATFORM_PP891",
+      "statform_format_version": "PP_RF_891",
+      "import_knd": "1151088",
+      "buyout_kvo": "01",
+      "b2c_art147_kvos": "48 49 50 51",
+      "b2c_art147_ru_vat_applicable": "false",
+      "b2c_art147_vat_section": "7"
+    },
+    "fallback_rates": {
+      "OSNO_22": "22/100",
+      "OSNO_10": "10/100",
+      "USN_5": "5/100",
+      "USN_7": "7/100"
+    }
+  }
+}
