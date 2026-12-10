@@ -24,11 +24,7 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
         let old = old.transaction()?;
         old.execute_batch(&previous)?;
         // This deployment had admission and CDC enabled on the predecessor tables.
-        let previous_cdc = crate::PRE_ATTENDANCE_CDC_SQL.replace(
-            include_str!(concat!(env!("OUT_DIR"), "/finbridge_cdc.sql")),
-            "",
-        );
-        old.execute_batch(&previous_cdc)?;
+        crate::adapters::schema_upgrade::install_predecessor_cdc(&old)?;
         old.execute("INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES ('cur_01ARZ3NDEKTSV4RRFFQ69G5FAV','EUR','978',2,'HALF_UP','HALF_UP',1)",[])?;
         assert!(objects(&old)?.is_empty());
         old.commit()?;
@@ -52,6 +48,10 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
             "seam_attendance_inbox",
             "pay_timesheet_t13",
             "pay_retro_recalc_queue",
+            "hr_position_occupancy",
+            "hr_pay_period_tranche",
+            "inv_stock_movement",
+            "inv_unbilled_receipt_link",
             "procurement_contract",
             "procurement_event_log",
             "treasury_shield_incident",

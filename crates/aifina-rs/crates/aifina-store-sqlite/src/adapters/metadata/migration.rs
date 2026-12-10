@@ -70,6 +70,16 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
         conn.execute_batch(include_str!("../../../sql/metadata/upgrade_identities.sql"))
             .map_err(backend)?;
     }
+    let line_objects = if legacy {
+        let objects =
+            crate::adapters::schema_upgrade::table_indexes_and_triggers(conn, "doc_line")?;
+        // Rename before creating any new foreign keys that point to the canonical doc_line.
+        conn.execute_batch("ALTER TABLE doc_line RENAME TO legacy_document_lines")
+            .map_err(backend)?;
+        objects
+    } else {
+        Vec::new()
+    };
     for spec in baseline_table_specs() {
         let ddl = DualDbDdlCompiler::compile_sqlite_strict(&spec).map_err(backend)?;
         conn.execute_batch(&ddl).map_err(backend)?;
@@ -88,14 +98,11 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
     if legacy {
         conn.execute_batch(include_str!("../../../sql/metadata/documents.sql"))
             .map_err(backend)?;
-        let line = baseline_table_specs()
-            .into_iter()
-            .find(|t| t.name == "doc_line")
-            .ok_or_else(|| backend("missing doc_line manifest"))?;
-        conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&line).map_err(backend)?)
-            .map_err(backend)?;
         conn.execute_batch(include_str!("../../../sql/metadata/restore_lines.sql"))
             .map_err(backend)?;
+        for ddl in line_objects {
+            conn.execute_batch(&ddl).map_err(backend)?;
+        }
         let mut stmt = conn
             .prepare(include_str!("../../../sql/metadata/previous_numbers.sql"))
             .map_err(backend)?;

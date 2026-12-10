@@ -17,8 +17,9 @@ pub(crate) fn install(conn: &Connection) -> Result<(), SqliteOpenError> {
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='uq_finbridge_quarantine_economic' AND tbl_name='finbridge_quarantine')",
         [], |row| row.get(0),
     ).map_err(backend)?;
-    for spec in finbridge_tables::tables() {
-        let sql = DualDbDdlCompiler::compile_sqlite_strict(&spec).map_err(backend)?;
+    let tables = finbridge_tables::tables();
+    for spec in &tables {
+        let sql = DualDbDdlCompiler::compile_sqlite_strict(spec).map_err(backend)?;
         if deployed && spec.name == "finbridge_quarantine" {
             rebuild_openings(conn, &sql)?;
         } else {
@@ -52,11 +53,8 @@ pub(crate) fn install(conn: &Connection) -> Result<(), SqliteOpenError> {
     if incomplete {
         return Err(backend("incomplete FinBridge primary group backfill"));
     }
-    super::super::schema_upgrade::install_cdc_if_enabled(
-        conn,
-        include_str!(concat!(env!("OUT_DIR"), "/finbridge_cdc.sql")),
-    )
-    .map_err(backend)?;
+    super::super::schema_upgrade::install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
+        .map_err(backend)?;
     Ok(())
 }
 

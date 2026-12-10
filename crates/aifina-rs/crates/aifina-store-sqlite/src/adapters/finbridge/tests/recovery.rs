@@ -100,17 +100,7 @@ async fn exercise(upgrade: bool) -> TestResult {
     let installed = if upgrade {
         let db = Connection::open_in_memory()?;
         db.execute_batch(&installed::deployed_ddl()?)?;
-        let cdc = installed::predecessor_cdc(&db)?;
-        // c1 had the same fenced columns on every existing table.
-        let start = cdc
-            .find(
-                "CREATE TRIGGER IF NOT EXISTS trg_finbridge_economic_identity_write_admission_ins",
-            )
-            .unwrap();
-        let end = cdc
-            .find("CREATE TRIGGER IF NOT EXISTS trg_finbridge_quarantine_write_admission_ins")
-            .unwrap();
-        db.execute_batch(&format!("{}{}", &cdc[..start], &cdc[end..]))?;
+        crate::adapters::schema_upgrade::install_predecessor_cdc(&db)?;
         db
     } else {
         fresh

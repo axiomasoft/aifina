@@ -36,7 +36,11 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     conn.execute_batch(&sql).map_err(backend)?;
     super::schema_upgrade::install_cdc_if_enabled(
         conn,
-        include_str!(concat!(env!("OUT_DIR"), "/procurement_cdc.sql")),
+        [
+            "procurement_contract",
+            "procurement_event_log",
+            "treasury_shield_incident",
+        ],
     )
     .map_err(backend)?;
     super::schema_upgrade::rename_prefixed_column(conn, "auth_jti_seen", "sibling_policy_epoch")
