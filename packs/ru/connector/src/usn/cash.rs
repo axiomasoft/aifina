@@ -252,7 +252,8 @@ pub(super) async fn commit(
     } else {
         current
     };
-    let windows = income_windows(db, org, date, ccy, now, doc).await?;
+    let period_end = selected.map(|_| field(&period, "period_end")).transpose()?;
+    let windows = income_windows(db, org, date, ccy, now, doc, period_end).await?;
     let income = |k| {
         windows
             .get(k)
@@ -298,6 +299,14 @@ pub(super) async fn commit(
     if kind != expected && !(kind == "cash_refund" && vat == 0 && gross.minor < 0) {
         return Err(invalid("cash document does not match effective VAT mode"));
     }
+    let threshold_net = if selected.is_some() {
+        income("live")?
+            .unwrap_or_default()
+            .checked_add(decision.net_receipt.minor)
+            .ok_or_else(|| invalid("cash period income overflow"))?
+    } else {
+        decision.ytd_income_ex_vat.minor
+    };
     let event =
         aifina_tax::adapters::events::commit(db, ctx, &input, idem, Some(window), now).await?;
     let effective = decision.effective_from.to_string();
@@ -325,9 +334,9 @@ pub(super) async fn commit(
     }
     .insert(db, ctx)
     .await?;
-    // The universal commit counted gross cash. Replace that projection with the signed net YTD.
+    // The universal commit counted gross cash. Keep its event count and apply the net cash projection.
     let updated=db.execute("UPDATE tax_threshold_state SET gross_amount_minor=$4,status=CASE WHEN $4>threshold_minor THEN 'BREACHED' ELSE 'BELOW' END,breached_at_ms=CASE WHEN $4>threshold_minor THEN COALESCE(breached_at_ms,$5) ELSE NULL END WHERE org_id=$1 AND filing_unit_id=$2 AND window_key=$3",
-        vec![org.into(),unit.as_str().into(),window.into(),decision.ytd_income_ex_vat.minor.into(),now.into()]).await?;
+        vec![org.into(),unit.as_str().into(),window.into(),threshold_net.into(),now.into()]).await?;
     if updated != 1 {
         return Err(invalid("missing or ambiguous threshold window"));
     }

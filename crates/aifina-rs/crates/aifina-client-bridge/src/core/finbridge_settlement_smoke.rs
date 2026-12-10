@@ -46,6 +46,7 @@ pub(super) async fn lifecycle(
     }
     if service.simplified_tax {
         db.execute_batch(include_str!("finbridge_settlement_cash_setup.sql"))?;
+        db.execute_batch(include_str!("finbridge_july_cash.sql"))?;
     }
     let tiny = source(&delivery(signer, 0, |_| {}));
     assert_eq!(position(&tx, &tiny)?, (1, 1, 0, 0));

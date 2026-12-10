@@ -139,6 +139,24 @@ impl<D: Database> Matrix<'_, D> {
             })
         };
         let opening = self.threshold().await?;
+        if self.svc.simplified_tax {
+            assert_eq!(opening, (3, 28_400_020_100));
+            self.db
+                .execute(include_str!("finbridge_july_cash.sql"))
+                .await?;
+            let july = self.fact(0, |f| {
+                change_identity(f, "pay_01JEF901A2B3C4D5E6F7G8H9J3");
+                f["money"]["amount"] = json!("1.22");
+                f["billiumLegalDocId"] = json!("9007199254741210");
+                f["economicDate"] = json!("2026-07-01");
+            });
+            self.post(july, &[("51", "62.02", 122), ("76.АВ", "68.02", 22)])
+                .await?;
+            self.check_income("FB-4", "2026-07-01", 100, 28_400_020_200)
+                .await?;
+            self.check_july_threshold().await?;
+            assert_eq!(self.threshold().await?, opening);
+        }
         let reference = self
             .post(
                 ordinary(self),
@@ -149,7 +167,8 @@ impl<D: Database> Matrix<'_, D> {
             .await?;
         self.db.expect(&format!("SELECT CAST(count(*) AS TEXT) FROM finbridge_fact_posting_group WHERE source_fact_ref='{reference}'"),&["1"]).await?;
         self.deliver(&ordinary(self), "DUPLICATE").await?;
-        self.check_income("FB-ORD", 6_000_000).await?;
+        self.check_income("FB-ORD", "2026-04-02", 6_000_000, 28_406_020_001)
+            .await?;
         let ordinary_threshold = self.threshold().await?;
 
         let capture = self.fact(0, |f| {
@@ -198,7 +217,13 @@ impl<D: Database> Matrix<'_, D> {
                 ],
             )
             .await?;
-        self.check_income("FB-MAX", 819_672_131_147_540).await?;
+        self.check_income(
+            "FB-MAX",
+            "2026-04-02",
+            819_672_131_147_540,
+            819_700_537_167_541,
+        )
+        .await?;
         self.lot(
             &reference,
             999_999_999_999_999,
@@ -222,19 +247,38 @@ impl<D: Database> Matrix<'_, D> {
             ],
             "live Q2 threshold (count, RUB minor) after ordinary and split captures"
         );
+        if self.svc.simplified_tax {
+            self.check_july_threshold().await?;
+            self.db.expect("SELECT t.status FROM tax_threshold_state t JOIN tax_event e
+                ON e.filing_unit_id=t.filing_unit_id AND e.org_id=t.org_id AND e.reporting_period=t.window_key
+                JOIN ru_usn_kudir_entry k ON k.org_id=e.org_id AND k.tax_event_id=e.id
+                WHERE k.primary_doc_ref_text='FB-MAX' AND t.breached_at_ms=e.recorded_at_ms", &["BREACHED"]).await?;
+        }
         Ok(())
     }
-    async fn check_income(&self, number: &str, net: i64) -> Result {
+    async fn check_july_threshold(&self) -> Result {
+        self.db
+            .expect(
+                "SELECT tx_count||'/'||gross_amount_minor||'/'||status FROM tax_threshold_state
+            WHERE window_key='2026-Q3' AND breached_at_ms IS NULL",
+                &["1/28400020200/BELOW"],
+            )
+            .await
+    }
+    async fn check_income(&self, number: &str, day: &str, net: i64, ytd: i64) -> Result {
         let expected = if self.svc.simplified_tax {
-            vec![net.to_string()]
+            vec![format!("{net}/{ytd}")]
         } else {
             vec![]
         };
-        let rows=self.db.rows(&format!("SELECT CAST(k.income_gr4_minor AS TEXT) FROM ru_usn_kudir_entry k
+        let rows=self.db.rows(&format!("SELECT k.income_gr4_minor||'/'||k.ytd_income_minor FROM ru_usn_kudir_entry k
+         JOIN tax_event e ON e.org_id=k.org_id AND e.id=k.tax_event_id AND e.filing_unit_id=k.filing_unit_id
+         JOIN fin_entry_seal seal ON seal.org_id=k.org_id AND seal.entry_id=k.source_entry_id AND seal.sealed_at<=e.recorded_at_ms
+         JOIN finbridge_inbox_fact f ON f.org_id=e.org_id AND f.tenant_id=e.tenant_id AND e.idempotency_key=f.source_fact_ref||':tax'
          JOIN fin_open_item i ON i.source_entry_id=k.source_entry_id AND i.org_id=k.org_id
          JOIN ru_vat_advance_ledger a ON a.open_item_id=i.id AND a.org_id=i.org_id
          JOIN ru_vat_invoice v ON v.id=a.vat_invoice_id AND v.tax_event_id=k.tax_event_id AND v.org_id=k.org_id
-         WHERE k.primary_doc_ref_text='{number}' AND k.operation_date='2026-04-02' AND k.currency_code='RUB' AND k.expense_gr5_minor=0")).await?;
+         WHERE k.primary_doc_ref_text='{number}' AND k.operation_date='{day}' AND e.economic_date=k.operation_date AND e.event_status='COMMITTED' AND k.currency_code='RUB' AND k.expense_gr5_minor=0")).await?;
         assert_eq!(rows, expected);
         Ok(())
     }

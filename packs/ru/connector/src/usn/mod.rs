@@ -184,7 +184,7 @@ async fn open_period(
     unit: &TaxId,
     date: &str,
 ) -> Result<Row> {
-    let row=one(db,"SELECT p.reporting_period,p.lock_status,p.pack_sha256,p.rule_snapshot_hash FROM tax_period_lock p JOIN tax_filing_unit u ON u.org_id=p.org_id AND u.id=p.filing_unit_id WHERE p.org_id=$1 AND u.tenant_id=$2 AND p.filing_unit_id=$3 AND p.period_start<=$4 AND p.period_end>=$4",
+    let row=one(db,"SELECT p.reporting_period,CAST(p.period_end AS TEXT) AS period_end,p.lock_status,p.pack_sha256,p.rule_snapshot_hash FROM tax_period_lock p JOIN tax_filing_unit u ON u.org_id=p.org_id AND u.id=p.filing_unit_id WHERE p.org_id=$1 AND u.tenant_id=$2 AND p.filing_unit_id=$3 AND p.period_start<=$4 AND p.period_end>=$4",
         vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),unit.as_str().into(),date.into()]).await?;
     if field(&row, "lock_status")? != "OPEN" {
         return Err(ProblemDetails::from_code(

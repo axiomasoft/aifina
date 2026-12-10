@@ -96,11 +96,37 @@ impl<D: Database> Matrix<'_, D> {
         }
         self.lot(&tiny, 1, 1, 0, 0).await?;
         self.lot(&card, 122, 122, 22, 22).await?;
-        let refund = self.fact(1, |f| {
-            f["money"]["amount"] = json!("0.01");
-            f["economicDate"] = json!("2026-04-10");
-        });
-        self.post(refund, &[("62.02", "51", 1)]).await?;
+        let refund = |m: &Self| {
+            m.fact(1, |f| {
+                f["money"]["amount"] = json!("0.01");
+                f["economicDate"] = json!("2026-04-10");
+                f["originalFactRef"] = json!(tiny);
+            })
+        };
+        let returned = self.post(refund(self), &[("62.02", "51", 1)]).await?;
+        if self.svc.simplified_tax {
+            let history = format!("SELECT k.id||'/'||e.id||'/'||k.source_entry_id AS evidence,
+                k.entry_category||'/'||k.income_gr4_minor||'/'||k.ytd_income_minor AS amounts,f.cursor_seq
+                FROM finbridge_inbox_fact f JOIN tax_event e ON e.tenant_id=f.tenant_id AND e.org_id=f.org_id
+                  AND e.idempotency_key=f.source_fact_ref||':tax' AND e.event_status='COMMITTED'
+                JOIN ru_usn_kudir_entry k ON k.org_id=e.org_id AND k.tax_event_id=e.id AND k.filing_unit_id=e.filing_unit_id
+                JOIN fin_entry_seal s ON s.org_id=k.org_id AND s.entry_id=k.source_entry_id AND s.sealed_at<=e.recorded_at_ms
+                WHERE f.source_fact_ref IN ('{tiny}','{card}','{returned}')");
+            self.db
+                .expect(
+                    &format!("SELECT amounts FROM ({history}) h ORDER BY cursor_seq"),
+                    &[
+                        "CASH_INCOME/1/28400020001",
+                        "CASH_INCOME/100/28400020101",
+                        "REFUND_INCOME_STORNO/-1/28400020100",
+                    ],
+                )
+                .await?;
+            let evidence = format!("SELECT evidence FROM ({history}) h ORDER BY cursor_seq");
+            let before = self.db.rows(&evidence).await?;
+            self.deliver(&refund(self), "DUPLICATE").await?;
+            assert_eq!(self.db.rows(&evidence).await?, before);
+        }
         self.lot(&tiny, 1, 0, 0, 0).await?;
         let correction = self.fact(8, |f| {
             f["originalFactRef"] = json!(card);
