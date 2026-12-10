@@ -1,14 +1,17 @@
 //! The string-typed `MoneyDto` and the typed `WireMoney` share one JSON/JCS form.
-use aifina_core::{CurrencyCode, Money, WireMoney, canonicalize_jcs_string};
+use aifina_core::{CurrencyCode, MAX_GL_MINOR, Money, WireMoney, canonicalize_jcs_string};
 use aifina_ports::wire::MoneyDto;
 
 #[test]
 fn money_dto_and_wire_money_canonicalize_identically() -> Result<(), Box<dyn std::error::Error>> {
-    for minor in [0_i64, -1, 1_250_050, -999_999_999_999_999] {
-        let money = Money::new(minor, CurrencyCode::parse("RUB")?)?;
-        let dto = canonicalize_jcs_string(&MoneyDto::from(money))?;
-        assert_eq!(dto, canonicalize_jcs_string(&WireMoney::from(money))?);
-        let back: WireMoney = serde_json::from_str(&dto)?;
+    for minor in [0_i64, -1, 1_250_050, -MAX_GL_MINOR, MAX_GL_MINOR] {
+        let money = Money::new(minor, CurrencyCode::RUB)?;
+        let dto = MoneyDto::from(money);
+        let jcs = canonicalize_jcs_string(&dto)?;
+        assert_eq!(Money::try_from(dto)?, money);
+        assert_eq!(jcs, format!(r#"{{"currency":"RUB","minor":"{minor}"}}"#));
+        assert_eq!(jcs, canonicalize_jcs_string(&WireMoney::from(money))?);
+        let back: WireMoney = serde_json::from_str(&jcs)?;
         assert_eq!(back, WireMoney::from(money));
     }
     Ok(())
@@ -16,17 +19,54 @@ fn money_dto_and_wire_money_canonicalize_identically() -> Result<(), Box<dyn std
 
 #[test]
 fn money_dto_rejects_non_canonical_strings() -> Result<(), Box<dyn std::error::Error>> {
-    for bad in ["", "12.50", "1e5", "0125", "-0", "99999999999999999999"] {
+    for bad in [
+        "", "+0", "+01", "+1", "-0", "0125", "12.50", "1e5", " 1", "x",
+    ] {
         let dto = MoneyDto {
             currency: "RUB".to_owned(),
             minor: bad.to_owned(),
         };
-        assert!(Money::try_from(dto).is_err(), "accepted {bad:?}");
+        assert!(serde_json::from_str::<WireMoney>(&canonicalize_jcs_string(&dto)?).is_err());
+        assert_eq!(
+            Money::try_from(dto),
+            Err("aifina.core.non_canonical_money_string".to_owned()),
+            "{bad:?}"
+        );
     }
-    let bad_currency = MoneyDto {
-        currency: "rub".to_owned(),
-        minor: "1".to_owned(),
+    Ok(())
+}
+
+#[test]
+fn money_dto_distinguishes_range_and_currency_errors() -> Result<(), Box<dyn std::error::Error>> {
+    for minor in ["9223372036854775808", "-9223372036854775809"] {
+        let dto = MoneyDto {
+            currency: "RUB".into(),
+            minor: minor.into(),
+        };
+        assert_eq!(
+            Money::try_from(dto),
+            Err("aifina.core.money_i64_overflow".into())
+        );
+    }
+    let dto = MoneyDto {
+        currency: "rub".into(),
+        minor: "1".into(),
     };
-    assert!(Money::try_from(bad_currency).is_err());
+    assert_eq!(
+        Money::try_from(dto),
+        Err("aifina.core.invalid_iso4217_currency".into())
+    );
+    for minor in [i64::MIN, -MAX_GL_MINOR - 1, MAX_GL_MINOR + 1, i64::MAX] {
+        let dto = MoneyDto {
+            currency: "RUB".into(),
+            minor: minor.to_string(),
+        };
+        let wire: WireMoney = serde_json::from_str(&canonicalize_jcs_string(&dto)?)?;
+        assert_eq!(wire, WireMoney::new(minor, CurrencyCode::RUB));
+        assert_eq!(
+            Money::try_from(dto),
+            Err("aifina.core.money_out_of_gl_range".into())
+        );
+    }
     Ok(())
 }
