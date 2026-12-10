@@ -3771,6 +3771,135 @@ CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger_stmt BEFORE UPDATE OR DEL
 DROP TRIGGER IF EXISTS trg_worm_pay_contrib_rsv_buckets_ledger_trunc ON public.pay_contrib_rsv_buckets_ledger;
 CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger_trunc BEFORE TRUNCATE ON public.pay_contrib_rsv_buckets_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.pay_gl_subledger_link
+CREATE TABLE IF NOT EXISTS public.pay_gl_subledger_link (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    register_id TEXT COLLATE "C" NOT NULL CHECK (register_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    leg_kind TEXT COLLATE "C" NOT NULL CHECK (length(trim(leg_kind)) > 0),
+    journal_entry_id TEXT COLLATE "C" NOT NULL CHECK (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    amount_minor BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, register_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_gl_subledger_link_reg_leg_uq ON public.pay_gl_subledger_link (org_id, register_id, leg_kind);
+CREATE INDEX IF NOT EXISTS pay_gl_subledger_link_entry_idx ON public.pay_gl_subledger_link (org_id, journal_entry_id);
+CALL axioma.install_paired_force_rls('public', 'pay_gl_subledger_link', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_gl_subledger_link ON public.pay_gl_subledger_link;
+CREATE TRIGGER trg_worm_pay_gl_subledger_link BEFORE UPDATE OR DELETE ON public.pay_gl_subledger_link FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_gl_subledger_link_stmt ON public.pay_gl_subledger_link;
+CREATE TRIGGER trg_worm_pay_gl_subledger_link_stmt BEFORE UPDATE OR DELETE ON public.pay_gl_subledger_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_gl_subledger_link_trunc ON public.pay_gl_subledger_link;
+CREATE TRIGGER trg_worm_pay_gl_subledger_link_trunc BEFORE TRUNCATE ON public.pay_gl_subledger_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_garnishment_order
+CREATE TABLE IF NOT EXISTS public.pay_garnishment_order (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    writ_number TEXT COLLATE "C" NOT NULL CHECK (length(trim(writ_number)) > 0),
+    basis_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(basis_ref)) > 0),
+    recipient_party_id TEXT COLLATE "C" NOT NULL CHECK (recipient_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    claim_kind TEXT COLLATE "C" NOT NULL CHECK (length(trim(claim_kind)) > 0),
+    priority_queue BIGINT NOT NULL CHECK (priority_queue BETWEEN 1 AND 4),
+    preserve_subsistence_pm BOOLEAN NOT NULL DEFAULT FALSE,
+    share_bps BIGINT CHECK (share_bps IS NULL OR share_bps BETWEEN 1 AND 7000),
+    fixed_pm_multiple_nano BIGINT CHECK (fixed_pm_multiple_nano IS NULL OR fixed_pm_multiple_nano > 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    initial_debt_minor BIGINT CHECK (initial_debt_minor IS NULL OR initial_debt_minor > 0),
+    remaining_debt_minor BIGINT CHECK (remaining_debt_minor IS NULL OR remaining_debt_minor >= 0),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED','REVOKED')),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, recipient_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((share_bps IS NULL) <> (fixed_pm_multiple_nano IS NULL)),
+    CHECK (priority_queue > 1 OR NOT preserve_subsistence_pm),
+    CHECK ((initial_debt_minor IS NULL) = (remaining_debt_minor IS NULL)),
+    CHECK (remaining_debt_minor IS NULL OR (initial_debt_minor IS NOT NULL AND remaining_debt_minor <= initial_debt_minor)),
+    CHECK (status <> 'COMPLETED' OR (remaining_debt_minor IS NOT NULL AND remaining_debt_minor = 0))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_garnishment_order_writ_uq ON public.pay_garnishment_order (org_id, person_id, writ_number);
+CALL axioma.install_paired_force_rls('public', 'pay_garnishment_order', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_garnishment_order_trunc ON public.pay_garnishment_order;
+CREATE TRIGGER trg_worm_pay_garnishment_order_trunc BEFORE TRUNCATE ON public.pay_garnishment_order FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_fssp_withholding_log
+CREATE TABLE IF NOT EXISTS public.pay_fssp_withholding_log (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    garnishment_order_id TEXT COLLATE "C" NOT NULL CHECK (garnishment_order_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tranche_id TEXT COLLATE "C" NOT NULL CHECK (tranche_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    calendar_month TEXT COLLATE "C" NOT NULL CHECK (length(calendar_month) = 7),
+    income_code TEXT COLLATE "C" NOT NULL CHECK (income_code IN ('1','2','3','4','5')),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    withheld_minor BIGINT NOT NULL CHECK (withheld_minor >= 0),
+    over_withheld_carry_minor BIGINT NOT NULL DEFAULT 0 CHECK (over_withheld_carry_minor >= 0),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    basis_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(basis_ref)) > 0),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, garnishment_order_id) REFERENCES pay_garnishment_order (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, tranche_id) REFERENCES hr_pay_period_tranche (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_fssp_log_order_tranche_uq ON public.pay_fssp_withholding_log (org_id, garnishment_order_id, tranche_id);
+CREATE INDEX IF NOT EXISTS pay_fssp_log_person_month_idx ON public.pay_fssp_withholding_log (org_id, person_id, calendar_month);
+CALL axioma.install_paired_force_rls('public', 'pay_fssp_withholding_log', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_fssp_withholding_log ON public.pay_fssp_withholding_log;
+CREATE TRIGGER trg_worm_pay_fssp_withholding_log BEFORE UPDATE OR DELETE ON public.pay_fssp_withholding_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_fssp_withholding_log_stmt ON public.pay_fssp_withholding_log;
+CREATE TRIGGER trg_worm_pay_fssp_withholding_log_stmt BEFORE UPDATE OR DELETE ON public.pay_fssp_withholding_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_pay_fssp_withholding_log_trunc ON public.pay_fssp_withholding_log;
+CREATE TRIGGER trg_worm_pay_fssp_withholding_log_trunc BEFORE TRUNCATE ON public.pay_fssp_withholding_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.pay_bank_salary_registry
+CREATE TABLE IF NOT EXISTS public.pay_bank_salary_registry (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    person_id TEXT COLLATE "C" NOT NULL CHECK (person_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    direction_id TEXT COLLATE "C" NOT NULL CHECK (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sensitive BOOLEAN NOT NULL DEFAULT TRUE CHECK (is_sensitive),
+    tranche_id TEXT COLLATE "C" NOT NULL CHECK (tranche_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    income_code_20 TEXT COLLATE "C" NOT NULL CHECK (income_code_20 IN ('1','2','3','4','5')),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3),
+    payable_minor BIGINT NOT NULL CHECK (payable_minor >= 0),
+    withheld_minor BIGINT NOT NULL DEFAULT 0 CHECK (withheld_minor >= 0),
+    field_24_vzs TEXT COLLATE "C",
+    draft_payment_order_id TEXT COLLATE "C" CHECK ((draft_payment_order_id IS NULL OR (draft_payment_order_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    remitted_payment_order_id TEXT COLLATE "C" CHECK ((remitted_payment_order_id IS NULL OR (remitted_payment_order_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    remitted_on TEXT COLLATE "C" CHECK ((remitted_on IS NULL OR (axioma.is_valid_iso_date(remitted_on)))),
+    pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pack_sha256) = 64),
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, tranche_id) REFERENCES hr_pay_period_tranche (org_id, id) ON DELETE RESTRICT,
+    CHECK ((withheld_minor = 0 AND field_24_vzs IS NULL) OR (withheld_minor > 0 AND field_24_vzs IS NOT NULL)),
+    CHECK ((remitted_payment_order_id IS NULL) = (remitted_on IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pay_bank_salary_reg_tranche_code_uq ON public.pay_bank_salary_registry (org_id, tranche_id, income_code_20);
+CALL axioma.install_paired_force_rls('public', 'pay_bank_salary_registry', 'org_id', 'direction_id', 'is_sensitive', false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_pay_bank_salary_registry_trunc ON public.pay_bank_salary_registry;
+CREATE TRIGGER trg_worm_pay_bank_salary_registry_trunc BEFORE TRUNCATE ON public.pay_bank_salary_registry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.tax_jurisdiction
 CREATE TABLE IF NOT EXISTS public.tax_jurisdiction (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

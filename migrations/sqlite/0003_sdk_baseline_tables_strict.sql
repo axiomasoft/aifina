@@ -3007,6 +3007,119 @@ CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON pay_contrib_rs
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_upd BEFORE UPDATE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_del BEFORE DELETE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: pay_gl_subledger_link
+CREATE TABLE IF NOT EXISTS pay_gl_subledger_link (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    register_id TEXT NOT NULL COLLATE BINARY CHECK (length(register_id) BETWEEN 30 AND 31),
+    leg_kind TEXT NOT NULL COLLATE BINARY CHECK (length(trim(leg_kind)) > 0),
+    journal_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(journal_entry_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    amount_minor INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, register_id) REFERENCES pay_calc_register (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_gl_subledger_link_reg_leg_uq ON pay_gl_subledger_link (org_id, register_id, leg_kind);
+CREATE INDEX IF NOT EXISTS pay_gl_subledger_link_entry_idx ON pay_gl_subledger_link (org_id, journal_entry_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_gl_subledger_link_upd BEFORE UPDATE ON pay_gl_subledger_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_gl_subledger_link_del BEFORE DELETE ON pay_gl_subledger_link BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_garnishment_order
+CREATE TABLE IF NOT EXISTS pay_garnishment_order (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    writ_number TEXT NOT NULL COLLATE BINARY CHECK (length(trim(writ_number)) > 0),
+    basis_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(basis_ref)) > 0),
+    recipient_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(recipient_party_id) BETWEEN 30 AND 31),
+    claim_kind TEXT NOT NULL COLLATE BINARY CHECK (length(trim(claim_kind)) > 0),
+    priority_queue INTEGER NOT NULL CHECK (priority_queue BETWEEN 1 AND 4),
+    preserve_subsistence_pm INTEGER NOT NULL DEFAULT 0 CHECK (preserve_subsistence_pm IN (0, 1)),
+    share_bps INTEGER CHECK (share_bps IS NULL OR share_bps BETWEEN 1 AND 7000),
+    fixed_pm_multiple_nano INTEGER CHECK (fixed_pm_multiple_nano IS NULL OR fixed_pm_multiple_nano > 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    initial_debt_minor INTEGER CHECK (initial_debt_minor IS NULL OR initial_debt_minor > 0),
+    remaining_debt_minor INTEGER CHECK (remaining_debt_minor IS NULL OR remaining_debt_minor >= 0),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED','REVOKED')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, recipient_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((share_bps IS NULL) <> (fixed_pm_multiple_nano IS NULL)),
+    CHECK (priority_queue > 1 OR NOT preserve_subsistence_pm),
+    CHECK ((initial_debt_minor IS NULL) = (remaining_debt_minor IS NULL)),
+    CHECK (remaining_debt_minor IS NULL OR (initial_debt_minor IS NOT NULL AND remaining_debt_minor <= initial_debt_minor)),
+    CHECK (status <> 'COMPLETED' OR (remaining_debt_minor IS NOT NULL AND remaining_debt_minor = 0))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_garnishment_order_writ_uq ON pay_garnishment_order (org_id, person_id, writ_number);
+
+-- Table: pay_fssp_withholding_log
+CREATE TABLE IF NOT EXISTS pay_fssp_withholding_log (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    garnishment_order_id TEXT NOT NULL COLLATE BINARY CHECK (length(garnishment_order_id) BETWEEN 30 AND 31),
+    tranche_id TEXT NOT NULL COLLATE BINARY CHECK (length(tranche_id) BETWEEN 30 AND 31),
+    calendar_month TEXT NOT NULL COLLATE BINARY CHECK (length(calendar_month) = 7),
+    income_code TEXT NOT NULL COLLATE BINARY CHECK (income_code IN ('1','2','3','4','5')),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    withheld_minor INTEGER NOT NULL CHECK (withheld_minor >= 0),
+    over_withheld_carry_minor INTEGER NOT NULL DEFAULT 0 CHECK (over_withheld_carry_minor >= 0),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    basis_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(basis_ref)) > 0),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, garnishment_order_id) REFERENCES pay_garnishment_order (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, tranche_id) REFERENCES hr_pay_period_tranche (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_fssp_log_order_tranche_uq ON pay_fssp_withholding_log (org_id, garnishment_order_id, tranche_id);
+CREATE INDEX IF NOT EXISTS pay_fssp_log_person_month_idx ON pay_fssp_withholding_log (org_id, person_id, calendar_month);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_fssp_withholding_log_upd BEFORE UPDATE ON pay_fssp_withholding_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_fssp_withholding_log_del BEFORE DELETE ON pay_fssp_withholding_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: pay_bank_salary_registry
+CREATE TABLE IF NOT EXISTS pay_bank_salary_registry (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    person_id TEXT NOT NULL COLLATE BINARY CHECK (length(person_id) BETWEEN 30 AND 31),
+    direction_id TEXT NOT NULL COLLATE BINARY CHECK (length(direction_id) BETWEEN 30 AND 31),
+    is_sensitive INTEGER NOT NULL DEFAULT 1 CHECK (is_sensitive IN (0, 1) AND is_sensitive),
+    tranche_id TEXT NOT NULL COLLATE BINARY CHECK (length(tranche_id) BETWEEN 30 AND 31),
+    income_code_20 TEXT NOT NULL COLLATE BINARY CHECK (income_code_20 IN ('1','2','3','4','5')),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3),
+    payable_minor INTEGER NOT NULL CHECK (payable_minor >= 0),
+    withheld_minor INTEGER NOT NULL DEFAULT 0 CHECK (withheld_minor >= 0),
+    field_24_vzs TEXT COLLATE BINARY,
+    draft_payment_order_id TEXT COLLATE BINARY CHECK ((draft_payment_order_id IS NULL OR (length(draft_payment_order_id) BETWEEN 30 AND 31))),
+    remitted_payment_order_id TEXT COLLATE BINARY CHECK ((remitted_payment_order_id IS NULL OR (length(remitted_payment_order_id) BETWEEN 30 AND 31))),
+    remitted_on TEXT COLLATE BINARY CHECK ((remitted_on IS NULL OR (length(remitted_on) = 10 AND date(remitted_on, '+0 days') IS remitted_on))),
+    pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pack_sha256) = 64),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, person_id) REFERENCES hr_person (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, tranche_id) REFERENCES hr_pay_period_tranche (org_id, id) ON DELETE RESTRICT,
+    CHECK ((withheld_minor = 0 AND field_24_vzs IS NULL) OR (withheld_minor > 0 AND field_24_vzs IS NOT NULL)),
+    CHECK ((remitted_payment_order_id IS NULL) = (remitted_on IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS pay_bank_salary_reg_tranche_code_uq ON pay_bank_salary_registry (org_id, tranche_id, income_code_20);
+
 -- Table: tax_jurisdiction
 CREATE TABLE IF NOT EXISTS tax_jurisdiction (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
