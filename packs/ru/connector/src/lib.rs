@@ -18,6 +18,7 @@ pub mod primary_print;
 pub mod procurement;
 pub mod saby_4tuple_adapter;
 pub mod tax_demand_93nk_responder;
+pub mod trade_traceability;
 pub mod universal_message_cutoff_policy;
 pub mod universal_messages_us;
 pub mod upd_503_ukd_502;
