@@ -2,7 +2,8 @@
 
 use crate::{
     ColumnSpec as C, DualDbDdlCompiler, IndexSpec, LogicalType as T, MutabilityPolicy as Policy,
-    RlsConfig, SchemaGenError, TableSpec,
+    SchemaGenError, TableSpec,
+    dual_db_ddl_generator::{currency_code_with_default, ix, opt, req, tbl, uq, uqw},
 };
 use T::{
     BoolFlag as Bool, BusinessDate as Date, CanonicalText as Text, MoneyMinorI64 as Minor,
@@ -19,59 +20,8 @@ macro_rules! advance_original_constraint {
 /// Exact linked-received CHECK expected in an installed advance ledger.
 pub const ADVANCE_ORIGINAL_CONSTRAINT: &str = advance_original_constraint!();
 
-pub(crate) const fn req(n: &'static str, ty: T) -> C {
-    C::not_null(n, ty)
-}
-pub(crate) const fn opt(n: &'static str, ty: T) -> C {
-    C::nullable(n, ty)
-}
 const fn zmin(n: &'static str) -> C {
     C::not_null(n, Minor).with_default("0", "0")
-}
-pub(crate) const fn ccy() -> C {
-    C::not_null("currency_code", Text)
-        .with_default("'RUB'", "'RUB'")
-        .with_check("length(currency_code) = 3")
-}
-fn idx(
-    name: &'static str,
-    columns: Vec<&'static str>,
-    unique: bool,
-    where_clause: Option<&'static str>,
-) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique,
-        where_clause,
-    }
-}
-pub(crate) fn uq(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
-    idx(n, c, true, None)
-}
-pub(crate) fn ix(n: &'static str, c: Vec<&'static str>) -> IndexSpec {
-    idx(n, c, false, None)
-}
-pub(crate) fn uqw(n: &'static str, c: Vec<&'static str>, w: &'static str) -> IndexSpec {
-    idx(n, c, true, Some(w))
-}
-pub(crate) fn tbl(
-    name: &'static str,
-    rest: Vec<C>,
-    mutability: Policy,
-    indexes: Vec<IndexSpec>,
-) -> TableSpec {
-    let mut columns = vec![req("id", Id), req("org_id", Id)];
-    columns.extend(rest);
-    TableSpec {
-        schema: "public",
-        name,
-        columns,
-        primary_key: vec!["org_id", "id"],
-        mutability,
-        rls: RlsConfig::tenant(),
-        indexes,
-    }
 }
 
 fn book_tbl(
@@ -147,7 +97,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("line_5_payment_docs_jcs", Jcs).with_default("'[]'", "'[]'"),
                 req("line_5a_shipping_docs_jcs", Jcs).with_default("'[]'", "'[]'"),
                 req("line_5b_advance_sf_jcs", Jcs).with_default("'[]'", "'[]'"),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("net_minor", Minor),
                 req("vat_minor", Minor),
                 req("gross_minor", Minor),
@@ -169,7 +119,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 opt("col_7a_shipment_sf_ref", Text),
                 req("seller_party_id", Id),
                 req("accepted_on_date", Date),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("purchase_gross_minor", Minor),
                 req("deductible_vat_minor", Minor),
                 req("rnpt_trace_jcs", Jcs).with_default("'[]'", "'[]'"),
@@ -187,7 +137,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 opt("vat_invoice_id", Id),
                 opt("col_11a_advance_sf_line5b", Text),
                 opt("buyer_party_id", Id),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("sales_gross_minor", Minor),
             ]
             .into_iter()
@@ -213,7 +163,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("vat_rate_code", Text).with_check(
                     "vat_rate_code IN ('22', '22/122', '20', '20/120', '10', '10/110', '7', '7/107', '5', '5/105', '0', 'WITHOUT_VAT')",
                 ),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("base_minor", Minor),
                 req("vat_minor", Minor),
                 req("created_at_ms", Int),
@@ -228,7 +178,7 @@ pub fn new_tables() -> Vec<TableSpec> {
             "ru_vat_deduction_cap",
             vec![
                 req("vat_invoice_id", Id),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("orig_vat_minor", Minor).with_check("orig_vat_minor > 0"),
                 zmin("cum_deducted_minor").with_check("cum_deducted_minor >= 0"),
                 req("window_expires_on", Date),
@@ -245,7 +195,7 @@ pub fn new_tables() -> Vec<TableSpec> {
                 req("vat_invoice_id", Id),
                 opt("open_item_id", Id),
                 req("party_id", Id),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("orig_vat_minor", Minor),
                 req("open_vat_minor", Minor).with_check("open_vat_minor >= 0"),
                 req("updated_at_ms", Int),
@@ -269,7 +219,7 @@ pub fn new_tables() -> Vec<TableSpec> {
             vec![
                 req("vat_period", Text).with_check("length(vat_period) = 7"),
                 opt("stage_6v_snap_id", Id),
-                ccy(),
+                currency_code_with_default("'RUB'"),
                 req("exp_total_minor", Minor).with_check("exp_total_minor >= 0"),
                 req("exp_exempt_minor", Minor).with_check("exp_exempt_minor >= 0"),
                 req("ratio_exempt_ppm", Int).with_check("ratio_exempt_ppm BETWEEN 0 AND 1000000"),

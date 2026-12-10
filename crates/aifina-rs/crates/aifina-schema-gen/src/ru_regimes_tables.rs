@@ -3,7 +3,7 @@
 
 use crate::{
     DualDbDdlCompiler, LogicalType as T, MutabilityPolicy, SchemaGenError, TableSpec,
-    ru_vat_tables::{ccy, ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{currency_code_with_default, ix, opt, req, tbl, uq},
 };
 
 /// Filename of the RU regimes upgrade migration in each dialect.
@@ -30,7 +30,7 @@ pub fn tables() -> Vec<TableSpec> {
         u.clone(),
         req("origin_tax_year", I).with_check("origin_tax_year BETWEEN 2000 AND 2100"),
         opt("source_ledger_entry_id", U),
-        ccy(),
+        currency_code_with_default("'RUB'"),
         m("original_loss_minor", "original_loss_minor > 0"),
         m0("utilized_loss_minor", "utilized_loss_minor >= 0"),
         m("remaining_loss_minor", "remaining_loss_minor >= 0"),
@@ -60,7 +60,7 @@ pub fn tables() -> Vec<TableSpec> {
             "ausn_object",
             "ausn_object IN ('INCOME_8', 'INCOME_MINUS_EXP_20')",
         ),
-        ccy(),
+        currency_code_with_default("'RUB'"),
         req("bank_markup_deadline_on", D),
         opt("markup_submitted_at", I),
         m(
@@ -97,7 +97,7 @@ pub fn tables() -> Vec<TableSpec> {
         s("activity_code", "length(activity_code) > 0"),
         req("valid_from", D),
         req("valid_to", D),
-        ccy(),
+        currency_code_with_default("'RUB'"),
         m(
             "potential_annual_income_minor",
             "potential_annual_income_minor >= 0",

@@ -6,7 +6,7 @@ use crate::{
     },
     MutabilityPolicy::MutableTenant,
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 pub(crate) fn tables() -> Vec<TableSpec> {

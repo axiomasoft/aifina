@@ -224,6 +224,72 @@ pub struct TableSpec {
     pub indexes: Vec<IndexSpec>,
 }
 
+pub(crate) const fn req(name: &'static str, ty: LogicalType) -> ColumnSpec {
+    ColumnSpec::not_null(name, ty)
+}
+
+pub(crate) const fn opt(name: &'static str, ty: LogicalType) -> ColumnSpec {
+    ColumnSpec::nullable(name, ty)
+}
+
+pub(crate) const fn currency_code_with_default(default_sql: &'static str) -> ColumnSpec {
+    req("currency_code", LogicalType::CanonicalText)
+        .with_default(default_sql, default_sql)
+        .with_check("length(currency_code) = 3")
+}
+
+pub(crate) fn index(
+    name: &'static str,
+    columns: Vec<&'static str>,
+    unique: bool,
+    where_clause: Option<&'static str>,
+) -> IndexSpec {
+    IndexSpec {
+        name,
+        columns,
+        unique,
+        where_clause,
+    }
+}
+
+pub(crate) fn uq(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
+    index(name, columns, true, None)
+}
+
+pub(crate) fn ix(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
+    index(name, columns, false, None)
+}
+
+pub(crate) fn uqw(
+    name: &'static str,
+    columns: Vec<&'static str>,
+    where_clause: &'static str,
+) -> IndexSpec {
+    index(name, columns, true, Some(where_clause))
+}
+
+pub(crate) fn tbl(
+    name: &'static str,
+    fields: Vec<ColumnSpec>,
+    mutability: MutabilityPolicy,
+    indexes: Vec<IndexSpec>,
+) -> TableSpec {
+    let mut columns = vec![
+        req("id", LogicalType::PrefixedUlid),
+        req("org_id", LogicalType::PrefixedUlid),
+    ];
+    columns.extend(fields);
+    TableSpec {
+        schema: "public",
+        name,
+        columns,
+        primary_key: vec!["org_id", "id"],
+        mutability,
+        rls: RlsConfig::tenant(),
+        indexes,
+    }
+}
+
 /// Single-source compiler turning [`TableSpec`] definitions into PG 19 and SQLite STRICT SQL.
 pub struct DualDbDdlCompiler;
 

@@ -1,21 +1,14 @@
 //! Single-source PG 19 & SQLite STRICT table definitions for `M1 HR Lite` (`configs/payroll`)
 //! designed for zero `ALTER TABLE` upgrades when activating full ZUP in Phase 11 (`DDL 04 §5`).
 
-use crate::ru_vat_tables::ix;
 use crate::{
     ColumnSpec as C, IndexSpec, LogicalType as T, MutabilityPolicy as Policy, RlsConfig, TableSpec,
+    dual_db_ddl_generator::{ix, opt, req as col},
 };
 use T::{
     BoolFlag as Bool, BusinessDate as Date, CanonicalText as Text, DigestBlob as Blob,
     MoneyMinorI64 as Minor, PrefixedUlid as Id, SignedJcsText as Jcs, UnixEpochMsI64 as Int,
 };
-
-const fn col(n: &'static str, t: T) -> C {
-    C::not_null(n, t)
-}
-const fn opt(n: &'static str, t: T) -> C {
-    C::nullable(n, t)
-}
 
 mod attendance;
 #[cfg(test)]

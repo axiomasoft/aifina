@@ -14,7 +14,7 @@ use crate::{
     },
     MutabilityPolicy::{self, AppendOnlyWorm as Worm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq, uqw},
+    dual_db_ddl_generator::{opt, req, tbl, uq, uqw},
 };
 const MUTABLE: MutabilityPolicy = MutableTenant {
     allow_delete: false,

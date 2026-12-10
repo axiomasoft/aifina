@@ -1,4 +1,5 @@
 use super::*;
+use crate::dual_db_ddl_generator::{req, tbl, uq};
 
 pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
     let mut_no_del = MutabilityPolicy::MutableTenant {
@@ -324,10 +325,7 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
             },
-            vec![crate::ru_vat_tables::uq(
-                "imp_row_org_dedup_uq",
-                vec!["org_id", "dedup_hash"],
-            )],
+            vec![uq("imp_row_org_dedup_uq", vec!["org_id", "dedup_hash"])],
         ),
     ]
 }
@@ -335,7 +333,6 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
 impl TableSpec {
     /// Tenant-local supplier aliases. Installed with the primary-document extension.
     pub(crate) fn supplier_item_map() -> Self {
-        use crate::ru_vat_tables::{opt, req, tbl, uq};
         use LogicalType::{CanonicalText as Text, PrefixedUlid as Id};
         tbl(
             "doc_supplier_item_map",

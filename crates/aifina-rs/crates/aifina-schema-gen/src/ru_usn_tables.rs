@@ -1,7 +1,7 @@
 //! Simplified-tax source events, cumulative lot revisions and immutable book lines.
 use crate::{
     DualDbDdlCompiler, LogicalType, MutabilityPolicy, SchemaGenError, TableSpec,
-    ru_vat_tables::{ccy, ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{currency_code_with_default, ix, opt, req, tbl, uq, uqw},
 };
 
 /// Filename of the country connector upgrade in each dialect.
@@ -22,7 +22,7 @@ pub(crate) fn tables() -> Vec<TableSpec> {
             unit.clone(),
             root.clone(),
             req("item_variant_id", PrefixedUlid),
-            ccy(),
+            currency_code_with_default("'RUB'"),
             req("lattice_rev", UnixEpochMsI64)
                 .with_check("lattice_rev > 0")
                 .with_default("1", "1"),
@@ -58,7 +58,7 @@ pub(crate) fn tables() -> Vec<TableSpec> {
         req("delta_qty_rec_micro",QtyMicroI64),req("delta_sold_qty_micro",QtyMicroI64),req("delta_written_off_qty_micro",QtyMicroI64),
         req("delta_cost_net_minor",MoneyMinorI64),req("delta_input_vat_minor",MoneyMinorI64),req("delta_paid_minor",MoneyMinorI64)
     ],MutabilityPolicy::AppendOnlyWorm,vec![uq("ru_usn_event_source_uq",vec!["org_id","source_line_id"]),uq("ru_usn_event_rev_uq",vec!["org_id","lot_lattice_id","lattice_rev"])]);
-    let book = tbl("ru_usn_kudir_entry",vec![unit,opt("lot_lattice_id",PrefixedUlid),event,source,ccy(),
+    let book = tbl("ru_usn_kudir_entry",vec![unit,opt("lot_lattice_id",PrefixedUlid),event,source,currency_code_with_default("'RUB'"),
         req("book_section",CanonicalText).with_check("book_section IN ('SEC1_USN','SEC4_INSURANCE_REDUCTION','PATENT_INCOME_BOOK')"),
         req("tax_year",UnixEpochMsI64),req("quarter_no",UnixEpochMsI64).with_check("quarter_no BETWEEN 1 AND 4"),
         req("operation_date",BusinessDate),req("primary_doc_ref_text",CanonicalText),req("operation_content",CanonicalText),
@@ -66,7 +66,7 @@ pub(crate) fn tables() -> Vec<TableSpec> {
         req("income_gr4_minor",MoneyMinorI64),req("expense_gr5_minor",MoneyMinorI64),
         req("ytd_income_minor",MoneyMinorI64),opt("vat_mode",CanonicalText),opt("effective_from",BusinessDate),
     ],MutabilityPolicy::AppendOnlyWorm,vec![ix("ru_usn_kudir_period_idx",vec!["org_id","filing_unit_id","operation_date","id"]),
-        crate::ru_vat_tables::uqw("ru_usn_cash_source_uq",vec!["org_id","source_entry_id"],"lot_lattice_id IS NULL")]);
+        uqw("ru_usn_cash_source_uq",vec!["org_id","source_entry_id"],"lot_lattice_id IS NULL")]);
     vec![lot, journal, book]
 }
 

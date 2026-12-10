@@ -7,7 +7,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant, TemporalSupersedeOnly},
     TableSpec,
-    ru_vat_tables::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const ASSET: &str = "fa_asset";
