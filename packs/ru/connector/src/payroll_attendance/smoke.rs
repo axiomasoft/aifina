@@ -1,5 +1,5 @@
 use super::*;
-use aifina_bridges::flexcrm::attendance::AttendanceEnvelope;
+use aifina_bridges::sibling::attendance::AttendanceEnvelope;
 use serde_json::json;
 
 #[tokio::test]

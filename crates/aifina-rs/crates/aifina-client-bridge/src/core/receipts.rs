@@ -15,9 +15,9 @@ pub(super) fn replay(
     payload_jcs: &str,
     expected_version: Option<i64>,
 ) -> Result<Option<PortsCommandReceipt>, ProblemDetails> {
-    use aifina_store_sqlite::adapters::scenario::flexcrm;
-    if flexcrm::direction(&cmd.command_key).is_some() {
-        return flexcrm::local_replay(tx, ctx, cmd, payload_jcs);
+    use aifina_store_sqlite::adapters::scenario::sibling;
+    if sibling::direction(&cmd.command_key).is_some() {
+        return sibling::local_replay(tx, ctx, cmd, payload_jcs);
     }
     let stored = tx.conn().map_err(write_problem)?.query_row(
         "SELECT cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms, result_jcs

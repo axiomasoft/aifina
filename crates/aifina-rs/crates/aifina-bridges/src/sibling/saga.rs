@@ -1,4 +1,4 @@
-//! Frozen FlexCRM closing requests and their cross-runtime receipt keys.
+//! Frozen Sibling closing requests and their cross-runtime receipt keys.
 use super::{VerifiedLaunch, deal::invalid, denied, uuid_v7};
 use aifina_core::{
     ActorId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, jcs_sha256_hex,
@@ -11,16 +11,22 @@ use std::collections::BTreeSet;
 /// Stable subject and the signed CRM observation from this launch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Subject {
+    /// Identity namespace of the admitted placement.
+    #[serde(default = "super::default_external_system")]
+    pub external_system: String,
     /// Original signed identity, before local alias resolution.
     pub subject_id: String,
     /// External policy generation for audit.
-    pub crm_policy_epoch: u64,
+    #[serde(alias = "crm_policy_epoch")]
+    pub sibling_policy_epoch: u64,
 }
-impl From<&VerifiedLaunch> for Subject {
-    fn from(v: &VerifiedLaunch) -> Self {
+impl Subject {
+    /// Bind the signed subject to its admitted placement.
+    pub fn admitted(v: &VerifiedLaunch, placement: &super::Placement) -> Self {
         Self {
+            external_system: placement.external_system.clone(),
             subject_id: v.claims().subject_id.clone(),
-            crm_policy_epoch: v.claims().crm_policy_epoch,
+            sibling_policy_epoch: v.claims().sibling_policy_epoch,
         }
     }
 }
@@ -119,6 +125,7 @@ impl Plan {
         if self.tenant != ctx.tenant_id
             || self.org != ctx.org_id
             || self.actor != ctx.actor_id
+            || self.subject.external_system != subject.external_system
             || self.subject.subject_id != subject.subject_id
             || self.epoch > ctx.policy_epoch
         {

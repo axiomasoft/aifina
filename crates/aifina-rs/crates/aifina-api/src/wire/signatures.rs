@@ -1,7 +1,7 @@
 use super::*;
 use aifina_core::{ActorId, ActorKind, TenantId};
 
-pub use aifina_bridges::flexcrm::{SiblingJwsClaims, SiblingJwsHeader};
+pub use aifina_bridges::sibling::{SiblingJwsClaims, SiblingJwsHeader};
 
 /// Thread-safe `JtiReplayStore` enforcing single-use `jti` within a 60-second window.
 #[derive(Debug, Default)]
@@ -50,7 +50,7 @@ impl JtiReplayStore {
     }
 }
 
-/// Verified identity & claims extracted from a signed `X-Flex-Sibling-Token` Ed25519 JWS.
+/// Verified identity & claims extracted from a signed `X-Sibling-Token` Ed25519 JWS.
 #[derive(Debug, Clone)]
 pub struct VerifiedSiblingIdentity {
     /// Strictly parsed tenant ID (`ten_...`).
@@ -423,12 +423,12 @@ pub(super) mod sibling_token_tests {
         let key = SigningKey::from_bytes(&[9u8; 32]);
         let header = r#"{"alg":"EdDSA","crv":"Ed25519","kid":"k","typ":"axioma.sibling+jwt"}"#;
         let mut claims = serde_json::json!({
-            "iss": "urn:axioma:flexcrm", "aud": "urn:axioma:aifina", "jti": "j1",
+            "iss": "urn:axioma:sibling", "aud": "urn:axioma:aifina", "jti": "j1",
             "iat": iat, "exp": exp,
             "account_id": "ten_01J00000000000000000000001",
             "company_id": "org_01J00000000000000000000001",
             "subject_id": "usr_01J00000000000000000000001",
-            "active_role_id": "role", "crm_policy_epoch": 1, "aifina_policy_epoch": 1,
+            "active_role_id": "role", "sibling_policy_epoch": 1, "aifina_policy_epoch": 1,
             "actor_kind": "human",
         });
         edit(&mut claims);
@@ -456,7 +456,7 @@ pub(super) mod sibling_token_tests {
     fn a_signed_token_with_extreme_timestamps_is_rejected_without_panicking() {
         for (iat, exp) in [(i64::MAX - 10, i64::MAX), (i64::MIN, i64::MIN + 10)] {
             let (jws, keys) = token(iat, exp, |_| {});
-            let result = verify_flex_sibling_token(
+            let result = verify_sibling_token(
                 &jws,
                 &keys,
                 &JtiReplayStore::default(),
@@ -471,8 +471,6 @@ pub(super) mod sibling_token_tests {
     fn a_fresh_signed_token_is_accepted() {
         let now = 1_800_000_000;
         let (jws, keys) = token(now, now + 30, |_| {});
-        assert!(
-            verify_flex_sibling_token(&jws, &keys, &JtiReplayStore::default(), |_| 1, now).is_ok()
-        );
+        assert!(verify_sibling_token(&jws, &keys, &JtiReplayStore::default(), |_| 1, now).is_ok());
     }
 }

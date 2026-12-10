@@ -40,8 +40,12 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp p2.7 partners migration failed: {e}"))
         })?;
-    let registry = aifina_schema_gen::flexcrm::replay_schema(true)
+    let mut registry = aifina_schema_gen::sibling_replay::replay_schema(true)
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    registry.push_str(&crate::adapters::schema_upgrade::rename_prefixed_column(
+        "aifina_cp.auth_jti_seen",
+        "sibling_policy_epoch",
+    ));
     sqlx::raw_sql(AssertSqlSafe(registry))
         .execute(admin_pool)
         .await

@@ -1,5 +1,5 @@
 //! Shared SQL and primary-document operations on the host's receipt transaction.
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     deal::{self, DealInvoices, InvoiceRow, hidden, invalid},
     uuid_v7,
 };
@@ -32,9 +32,9 @@ async fn require_deal(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     verify_org(db, ctx).await?;
-    let links = db.rows("SELECT internal_id FROM ext_identity_link WHERE org_id=$1 AND external_system='FLEXCRM'
+    let links = db.rows("SELECT internal_id FROM ext_identity_link WHERE org_id=$1 AND external_system=$4
         AND entity_kind='deal' AND external_id=$2 AND COALESCE(valid_from,created_at)<=$3 AND (valid_to IS NULL OR valid_to>$3) LIMIT 2",
-        vec![ctx.org_id.as_str().into(),id.into(),now.into()]).await?;
+        vec![ctx.org_id.as_str().into(),id.into(),now.into(),super::external_system().into()]).await?;
     if links.len() != 1 {
         return Err(hidden());
     }
@@ -72,7 +72,7 @@ pub async fn create<T: PrimaryTransaction + IdentityRepository>(
     let doc: DocumentId = serde_json::from_value(saved["aggregateId"].clone()).map_err(failure)?;
     let registration = Registration {
         id: PrefixedUlid::generate("ext").map_err(failure)?,
-        external_system: ExternalSystemCode::parse("SIBLING").map_err(invalid)?,
+        external_system: ExternalSystemCode::parse(&super::external_system()).map_err(invalid)?,
         entity_kind: "deal_document".into(),
         external_id: format!("{deal}/{doc}"),
         external_bigint_id: None,
@@ -98,7 +98,7 @@ const ROWS: &str = "SELECT d.id,d.number,d.status,
  FROM doc_header d WHERE d.org_id=$1 AND d.id>$4
  AND ($5='*' OR replace(',' || $5 || ',', ',' || d.direction_id || ',', '') <> ',' || $5 || ',')
  AND EXISTS (SELECT 1 FROM ext_identity_link l WHERE l.org_id=d.org_id AND l.internal_id=d.id
- AND l.entity_kind='deal_document' AND l.external_system='FLEXCRM' AND l.external_id=$2 || '/' || d.id
+ AND l.entity_kind='deal_document' AND l.external_system=$6 AND l.external_id=$2 || '/' || d.id
  AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
  ORDER BY d.id LIMIT 51";
 
@@ -132,6 +132,7 @@ pub async fn query(
                 now.into(),
                 cursor.as_ref().map_or("", DocumentId::as_str).into(),
                 ctx.visible_direction_ids.as_str().into(),
+                super::external_system().into(),
             ],
         )
         .await?;

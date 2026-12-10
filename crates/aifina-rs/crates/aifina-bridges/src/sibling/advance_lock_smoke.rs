@@ -65,6 +65,7 @@ fn advance(
         RoundingMode::HalfUp,
     )?;
     Ok(PostedAdvance {
+        external_system: "SIBLING".into(),
         entry_id: JournalEntryId::generate(),
         invoice_id: DocumentId::generate(),
         contract_id: rule.contract_id.clone(),

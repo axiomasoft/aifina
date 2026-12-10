@@ -4,10 +4,88 @@ pub mod attendance;
 mod attendance_smoke;
 pub mod attendance_sql;
 use crate::standalone_db_opener::SqliteLifecycleHost;
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, replayed, unavailable,
 };
 pub mod deals;
+
+tokio::task_local! { static EXTERNAL_SYSTEM: String; }
+/// Apply a host-admitted namespace to CQRS operations within this request.
+pub async fn with_system<F: Future>(system: String, work: F) -> F::Output {
+    EXTERNAL_SYSTEM.scope(system, work).await
+}
+pub(super) fn external_system() -> String {
+    EXTERNAL_SYSTEM
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| aifina_bridges::sibling::default_external_system())
+}
+
+/// Capability and channel required by a seam command.
+pub struct SeamCommandSpec {
+    /// Registered command key.
+    pub key: &'static str,
+    /// Capability checked by the dispatcher.
+    pub ability: &'static str,
+    /// Requires a verified attendance envelope.
+    pub requires_signed_wire_admission: bool,
+}
+/// Registered command policies for both storage adapters.
+pub const COMMANDS: &[SeamCommandSpec] = &[
+    SeamCommandSpec {
+        key: aifina_bridges::sibling::deal::CREATE,
+        ability: "doc.primary.draft",
+        requires_signed_wire_admission: false,
+    },
+    SeamCommandSpec {
+        key: attendance::SUMMARY,
+        ability: "payroll.run.post",
+        requires_signed_wire_admission: true,
+    },
+    SeamCommandSpec {
+        key: attendance::RAW,
+        ability: "payroll.run.calculate",
+        requires_signed_wire_admission: true,
+    },
+];
+/// Capabilities and admission requirements shared by both database adapters.
+pub struct SeamCommandPolicy {
+    /// Registered writes and their required transport.
+    pub commands: &'static [SeamCommandSpec],
+    /// Registered reads and their required capabilities.
+    pub queries: &'static [(&'static str, &'static str)],
+}
+const POLICY: SeamCommandPolicy = SeamCommandPolicy {
+    commands: COMMANDS,
+    queries: &[
+        (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
+    ],
+};
+impl SeamCommandPolicy {
+    /// Requirements for a registered write.
+    pub fn command(&self, key: &str) -> Option<&SeamCommandSpec> {
+        self.commands.iter().find(|spec| spec.key == key)
+    }
+}
+/// Required capability for a registered command.
+pub fn command_ability(key: &str) -> Option<&'static str> {
+    POLICY.command(key).map(|p| p.ability)
+}
+/// Whether generic command dispatch must reject this key.
+pub fn requires_signed_wire_admission(key: &str) -> bool {
+    POLICY
+        .command(key)
+        .is_some_and(|p| p.requires_signed_wire_admission)
+}
+/// Required capability for a registered deal projection.
+pub fn query_ability(key: &str) -> Option<&'static str> {
+    POLICY
+        .queries
+        .iter()
+        .find(|(view, _)| *view == key)
+        .map(|(_, ability)| *ability)
+}
+
 pub mod identity;
 use aifina_core::{ActorId, ProblemDetails};
 use aifina_org::tenancy_hierarchy::ExternalSystemCode;
@@ -16,7 +94,7 @@ use rusqlite::{Connection, params};
 /// Require an accessible, migrated writer before enabling sibling authentication.
 pub async fn check_registry(host: &SqliteLifecycleHost) -> Result<(), ProblemDetails> {
     let tx = host.begin_immediate_write().await.map_err(unavailable)?;
-    tx.conn().map_err(unavailable)?.prepare("SELECT jti,expires_at_utc_ms,crm_policy_epoch,correlation_id FROM auth_jti_seen LIMIT 0").map_err(unavailable)?;
+    tx.conn().map_err(unavailable)?.prepare("SELECT jti,expires_at_utc_ms,sibling_policy_epoch,correlation_id FROM auth_jti_seen LIMIT 0").map_err(unavailable)?;
     tx.commit().map_err(unavailable)
 }
 
@@ -33,7 +111,7 @@ pub async fn resolve(
             [scope.org_id.as_str(),scope.tenant_id.as_str()], |row| row.get(0)).map_err(unavailable)?;
         return placed
             .then(|| actor.clone())
-            .ok_or_else(aifina_bridges::flexcrm::denied);
+            .ok_or_else(aifina_bridges::sibling::denied);
     }
     let mut ids = Vec::new();
     {
@@ -50,7 +128,7 @@ pub async fn resolve(
                         kind,
                         key,
                         now,
-                        ExternalSystemCode::parse("SIBLING")
+                        ExternalSystemCode::parse(&scope.external_system)
                             .map_err(unavailable)?
                             .as_sql_str(),
                         scope.tenant_id.as_str()
@@ -85,8 +163,8 @@ fn claim_in_tx(db: &Connection, claim: &Claim<'_>, now: i64) -> Result<(), Probl
         .checked_add(RETENTION_MS)
         .ok_or_else(|| unavailable("clock overflow"))?;
     const UPSERT: &str = "INSERT INTO auth_jti_seen
-        (jti,expires_at_utc_ms,crm_policy_epoch,correlation_id) VALUES(?1,?2,?3,?4)
-        ON CONFLICT(jti) DO UPDATE SET crm_policy_epoch=excluded.crm_policy_epoch,
+        (jti,expires_at_utc_ms,sibling_policy_epoch,correlation_id) VALUES(?1,?2,?3,?4)
+        ON CONFLICT(jti) DO UPDATE SET sibling_policy_epoch=excluded.sibling_policy_epoch,
         correlation_id=excluded.correlation_id, expires_at_utc_ms=excluded.expires_at_utc_ms
         WHERE auth_jti_seen.expires_at_utc_ms <= ?5";
     let count = db
@@ -95,7 +173,7 @@ fn claim_in_tx(db: &Connection, claim: &Claim<'_>, now: i64) -> Result<(), Probl
             params![
                 claim.jti,
                 expiry,
-                claim.crm_policy_epoch.to_string(),
+                claim.sibling_policy_epoch.to_string(),
                 claim.correlation_id.as_str(),
                 now
             ],
@@ -132,11 +210,11 @@ mod sibling_replay_smoke {
         let file = tempfile::NamedTempFile::new()?;
         let mut first = Connection::open(file.path())?;
         let mut second = Connection::open(file.path())?;
-        first.execute_batch(&aifina_schema_gen::flexcrm::replay_schema(false)?)?;
+        first.execute_batch(&aifina_schema_gen::sibling_replay::replay_schema(false)?)?;
         let correlation = aifina_core::CommandReceiptId::generate();
         let claim = Claim {
             jti: "launch",
-            crm_policy_epoch: 7,
+            sibling_policy_epoch: 7,
             correlation_id: &correlation,
         };
         let attempt = |db: &mut Connection, now| {

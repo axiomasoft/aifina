@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::{Uuid, Variant, Version};
 
-/// Protected JWS header for `X-Flex-Sibling-Token` (`S03.02 §3.1`).
+/// Protected JWS header for `X-Sibling-Token` (`S03.02 §3.1`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiblingJwsHeader {
@@ -23,12 +23,12 @@ pub struct SiblingJwsHeader {
     pub typ: String,
 }
 
-/// Claims payload inside `X-Flex-Sibling-Token` (`TTL <= 45s`, `±5s` clock skew).
+/// Claims payload inside `X-Sibling-Token` (`TTL <= 45s`, `±5s` clock skew).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiblingJwsClaims<E = u64> {
-    /// Issuer: strictly `"urn:axioma:flexcrm"`.
+    /// Issuer admitted by the host policy.
     pub iss: String,
-    /// Audience: strictly `"urn:axioma:aifina"`.
+    /// Audience required by the host policy.
     pub aud: String,
     /// Single-use replay-protected token ID (`60s` window).
     pub jti: String,
@@ -44,8 +44,9 @@ pub struct SiblingJwsClaims<E = u64> {
     pub subject_id: String,
     /// Active role ID (`|active_persona| == 1`).
     pub active_role_id: String,
-    /// FlexCRM policy epoch.
-    pub crm_policy_epoch: u64,
+    /// Sibling policy epoch.
+    #[serde(alias = "crm_policy_epoch")]
+    pub sibling_policy_epoch: u64,
     /// Expected AiFina policy epoch (mismatch -> `409 aifina.auth.policy_epoch_stale`).
     pub aifina_policy_epoch: E,
     /// Actor kind (`"human"`, `"ai"`, `"service"`).
@@ -124,10 +125,28 @@ pub fn uuid_v7(id: &str) -> Result<Uuid, ProblemDetails> {
     Ok(uuid)
 }
 
+/// Trusted issuers and expected recipient of sibling launch tokens.
+#[derive(Clone, Debug)]
+pub struct SiblingPolicy {
+    /// Issuers admitted by this host.
+    pub allowed_issuers: Vec<String>,
+    /// Required token audience.
+    pub audience: String,
+}
+impl Default for SiblingPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_issuers: vec!["urn:axioma:sibling".into()],
+            audience: "urn:axioma:aifina".into(),
+        }
+    }
+}
+
 /// Authenticate the compact JWS over its original segments and validate its claims.
 pub fn verify(
     token: &str,
     keys: &HashMap<String, VerifyingKey>,
+    policy: &SiblingPolicy,
     now: i64,
 ) -> Result<VerifiedLaunch, ProblemDetails> {
     let (signed, sig) = token
@@ -163,8 +182,8 @@ pub fn verify(
     if epoch.is_some() && (claims.aifina_policy_epoch.is_none() || minimum.is_some()) {
         return Err(invalid("invalid epoch conditions"));
     }
-    if claims.iss != "urn:axioma:flexcrm"
-        || claims.aud != "urn:axioma:aifina"
+    if !policy.allowed_issuers.contains(&claims.iss)
+        || claims.aud != policy.audience
         || claims.jti.trim().is_empty()
         || !(1..=45).contains(&claims.exp.saturating_sub(claims.iat))
         || !(claims.iat.saturating_sub(5)..=claims.exp.saturating_add(5)).contains(&now)

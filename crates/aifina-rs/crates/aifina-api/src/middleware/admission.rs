@@ -1,4 +1,6 @@
 use super::*;
+use aifina_bridges::sibling::saga::Subject;
+use aifina_store_sqlite::adapters::sibling::with_system;
 
 pub(super) async fn execute_barriers_2_to_9(
     state: Arc<ApiState>,
@@ -10,7 +12,6 @@ pub(super) async fn execute_barriers_2_to_9(
     let request_start = std::time::Instant::now();
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
-
     let route_template = req
         .extensions()
         .get::<MatchedPath>()
@@ -105,7 +106,7 @@ pub(super) async fn execute_barriers_2_to_9(
         }
     }
 
-    if let Err(e) = crate::routes::treasury::admit(
+    let admission = crate::routes::treasury::admit(
         &state,
         &tenant_ctx,
         method.as_str(),
@@ -113,9 +114,12 @@ pub(super) async fn execute_barriers_2_to_9(
         &path,
         &mut parsed_body,
         now_secs,
-    )
-    .await
-    {
+    );
+    let admission = match parts.extensions.get::<Subject>() {
+        Some(s) => with_system(s.external_system.clone(), admission).await,
+        None => admission.await,
+    };
+    if let Err(e) = admission {
         return jcs_problem_response(&e);
     }
     let bank_notice =

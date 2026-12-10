@@ -1,6 +1,6 @@
 //! Dated payroll policy, identity and T-13 projections on the admitted connection.
 use super::{attendance::*, identity};
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     Placement,
     attendance::{AttendanceBatch, Payload},
     deal::invalid,
@@ -29,7 +29,8 @@ async fn identity(
     );
     let mut links = Vec::new();
     let org = ctx.org_id.as_str();
-    let args = bind![org, kind, key, at, "FLEXCRM", ctx.tenant_id.as_str()];
+    let system = super::external_system();
+    let args = bind![org, kind, key, at, system.as_str(), ctx.tenant_id.as_str()];
     for r in db.rows(&sql, args).await? {
         let optional_time = |col: &str| r.get(col).map(|v| v.parse()).transpose().map_err(invalid);
         links.push((
@@ -43,6 +44,7 @@ async fn identity(
         ));
     }
     let scope = Placement {
+        external_system: system,
         org_id: ctx.org_id.clone(),
         tenant_id: ctx.tenant_id.clone(),
         account_id: String::new(),

@@ -34,7 +34,7 @@ pub const CANONICAL_PROBLEM_CODES: &[ProblemCodeSpec] = catalog! {
         "Sibling token replayed", "Request a fresh sibling launch.";
     "auth.unauthenticated" => "auth:unauthenticated", 401, PermissionFailure, false,
         "Authentication Required",
-        "Supply a valid OAuth 2.1 Bearer token, X-Flex-Sibling-Token (TTL <= 45s), or X-Axioma-Wire-Signature.";
+        "Supply a valid OAuth 2.1 Bearer token, X-Sibling-Token (TTL <= 45s), or X-Axioma-Wire-Signature.";
     "auth.permission_denied" => "auth:permission-denied", 403, PermissionFailure, false,
         "Permission Denied by PDP",
         "Inspect decisionRef via /api/v1/personas/decisions/{decisionRef}/explain or switch active persona.";

@@ -61,7 +61,7 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            if aifina_store_sqlite::adapters::scenario::flexcrm::view(&query.view_key) {
+            if aifina_store_sqlite::adapters::scenario::sibling::view(&query.view_key) {
                 aifina_tax::adapters::dispatch::authorize(
                     ctx,
                     aifina_store_sqlite::adapters::scenario::ability(&query.view_key),

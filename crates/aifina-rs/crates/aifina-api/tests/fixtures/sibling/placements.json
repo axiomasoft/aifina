@@ -1,5 +1,6 @@
 [
   {
+    "external_system": "EXT_DEALS",
     "account_id": "01963a80-7c10-7000-8000-112233445566",
     "company_id": "01963a80-7c10-7000-8000-aabbccddeeff",
     "tenant_id": "ten_01J00000000000000000000001",
@@ -15,6 +16,7 @@
     ]
   },
   {
+    "external_system": "EXT_DEALS",
     "account_id": "01963a80-7c10-7000-8000-112233445566",
     "company_id": "01963a80-7c10-7000-8000-000000000001",
     "tenant_id": "ten_01J00000000000000000000001",

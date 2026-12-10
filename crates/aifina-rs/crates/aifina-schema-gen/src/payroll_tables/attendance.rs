@@ -1,4 +1,4 @@
-//! FlexCRM payroll revision evidence and personal attendance facts.
+//! External payroll attendance revision evidence and personal attendance facts.
 use super::*;
 
 fn unique(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {

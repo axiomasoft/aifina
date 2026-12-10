@@ -1,6 +1,6 @@
-use super::flexcrm::{self, LocalSaga};
+use super::sibling::{self, LocalSaga};
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use aifina_bridges::flexcrm::saga::{Step, Subject};
+use aifina_bridges::sibling::saga::{Step, Subject};
 use aifina_core::{CommandReceiptId, SessionId, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, scenario::Direction};
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ impl Fixture {
             )?;
         }
         tx.conn()?.execute_batch(include_str!(
-            "../../../../aifina-api/tests/fixtures/flexcrm/identities.sql"
+            "../../../../aifina-api/tests/fixtures/sibling/identities.sql"
         ))?;
         tx.commit()?;
         let v: Value = serde_json::from_str(VECTOR)?;
@@ -61,16 +61,17 @@ impl Fixture {
         ctx.policy_epoch = epoch;
         let key = self
             .step
-            .key(flexcrm::direction(cmd).expect("registered operation"))?;
+            .key(sibling::direction(cmd).expect("registered operation"))?;
         let envelope = CommandEnvelope {
             command_key: cmd.into(),
             idempotency_key: key,
             payload: json!(self.step),
         };
-        flexcrm::admitted(
+        sibling::admitted(
             Subject {
+                external_system: "SIBLING".into(),
                 subject_id: subject.into(),
-                crm_policy_epoch: epoch,
+                sibling_policy_epoch: epoch,
             },
             LocalSaga(&self.host, 1000).dispatch(&ctx, envelope),
         )
@@ -87,21 +88,21 @@ async fn closing_request_survives_session_rotation() -> Result<(), Error> {
         key
     );
     assert_ne!(key, f.step.key(Direction::Compensate)?);
-    let initial = f.call(flexcrm::STEP, "signed-user", 4).await?;
-    let replay = f.call(flexcrm::STEP, "signed-user", 5).await?;
+    let initial = f.call(sibling::STEP, "signed-user", 4).await?;
+    let replay = f.call(sibling::STEP, "signed-user", 5).await?;
     assert!(replay.idempotency_replayed);
     assert_eq!(initial.cmd_receipt_id, replay.cmd_receipt_id);
     f.step.steps.push("another".into());
-    let changed = f.call(flexcrm::STEP, "signed-user", 5).await;
+    let changed = f.call(sibling::STEP, "signed-user", 5).await;
     assert_eq!(changed.unwrap_err().status, 409);
     f.step.steps.pop();
-    let reversed = f.call(flexcrm::COMPENSATE, "signed-user", 5).await?;
-    let replay = f.call(flexcrm::COMPENSATE, "signed-user", 6).await?;
+    let reversed = f.call(sibling::COMPENSATE, "signed-user", 5).await?;
+    let replay = f.call(sibling::COMPENSATE, "signed-user", 6).await?;
     assert_eq!(initial.data["draftId"], reversed.data["draftId"]);
     assert_eq!(reversed.data, replay.data);
     assert!(replay.idempotency_replayed);
     for (subject, epoch) in [("another-user", 5), ("signed-user", 3)] {
-        let retry = f.call(flexcrm::COMPENSATE, subject, epoch).await;
+        let retry = f.call(sibling::COMPENSATE, subject, epoch).await;
         assert_eq!(retry.unwrap_err().status, 403);
     }
     let tx = f.host.begin_immediate_write().await?;
@@ -117,10 +118,10 @@ async fn closing_request_survives_session_rotation() -> Result<(), Error> {
 async fn compensation_before_execute_is_terminal() -> Result<(), Error> {
     let f = Fixture::new().await?;
     assert_eq!(
-        f.call(flexcrm::COMPENSATE, "signed-user", 4).await?.data["status"],
+        f.call(sibling::COMPENSATE, "signed-user", 4).await?.data["status"],
         "compensated_tombstone"
     );
-    let late = f.call(flexcrm::STEP, "signed-user", 5).await;
+    let late = f.call(sibling::STEP, "signed-user", 5).await;
     assert_eq!(late.unwrap_err().status, 409);
     let tx = f.host.begin_immediate_write().await?;
     let counts:(i64,i64,i64,i64)=tx.conn()?.query_row("SELECT count(*),(SELECT count(*) FROM doc_draft_entry),(SELECT count(*) FROM fin_journal_entry),(SELECT count(*) FROM cmd_receipt) FROM agt_idempotency_records WHERE lease_status='compensated_tombstone'",[],|r|r.try_into())?;

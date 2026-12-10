@@ -81,7 +81,7 @@ pub async fn exercise(
     let lot = id("lot")?;
     let mut dimensions = Vec::new();
     for (kind, target) in [("ITEM", &item), ("WAREHOUSE", &wh), ("COST_LOT", &lot)] {
-        dispatch(Call::new("org.identity.register",kind,json!({"id":id("lnk")?,"externalSystem":"FLEXCRM","entityKind":kind,"externalId":kind,"internalId":target,"validFrom":1000}))).await?;
+        dispatch(Call::new("org.identity.register",kind,json!({"id":id("lnk")?,"externalSystem":"EXT_CRM","entityKind":kind,"externalId":kind,"internalId":target,"validFrom":1000}))).await?;
         dimensions.push(json!({"dimTypeCode":kind,"targetUlid":target}));
     }
     dispatch(Call::new(

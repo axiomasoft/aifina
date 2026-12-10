@@ -11,7 +11,7 @@ use aifina_core::{
 use aifina_ledger::domain::coa::BookScope;
 use aifina_pack_ru_connector::payroll_attendance::{AttendanceTransaction, PayrollAccount};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use aifina_store_sqlite::adapters::flexcrm::{
+use aifina_store_sqlite::adapters::sibling::{
     attendance::{Admission, write},
     attendance_sql,
 };
@@ -64,10 +64,10 @@ impl CommandBus for AttendanceWriter<'_> {
     ) -> BoxFuture<'a, Result<CommandReceipt>> {
         Box::pin(async move {
             if crate::current_pg_sandbox_mode() {
-                return Err(aifina_bridges::flexcrm::denied());
+                return Err(aifina_bridges::sibling::denied());
             }
             let digest =
-                jcs_sha256_hex(&cmd.payload).map_err(aifina_bridges::flexcrm::deal::invalid)?;
+                jcs_sha256_hex(&cmd.payload).map_err(aifina_bridges::sibling::deal::invalid)?;
             let route = self
                 .router
                 .resolve(ctx.org_id.as_str())
@@ -102,7 +102,7 @@ impl CommandBus for AttendanceWriter<'_> {
                 })
             })
             .await
-            .map_err(aifina_bridges::flexcrm::unavailable)?
+            .map_err(aifina_bridges::sibling::unavailable)?
         })
     }
 }

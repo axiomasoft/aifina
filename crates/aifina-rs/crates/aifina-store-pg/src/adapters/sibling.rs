@@ -1,12 +1,12 @@
 //! Read scoped identity on the primary and claim launch credentials on the shared control plane.
 pub mod attendance;
 use crate::{PlacementRouter, TenantPrologueCtx, begin_read_tx};
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, denied, replayed, unavailable,
 };
 use aifina_core::{ActorId, ProblemDetails};
 use aifina_org::tenancy_hierarchy::ExternalSystemCode;
-use aifina_store_sqlite::adapters::flexcrm::identity;
+use aifina_store_sqlite::adapters::sibling::identity;
 use sqlx::PgPool;
 
 /// Verify that the runtime can operate the migrated cluster registry before enabling the seam.
@@ -47,7 +47,7 @@ pub async fn resolve(
     let ctx = TenantPrologueCtx {
         tenant_id: scope.tenant_id.to_string(),
         org_id: org.into(),
-        actor_id: "sys:flexcrm".into(),
+        actor_id: "sys:sibling".into(),
         active_persona: "external_auditor".into(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
@@ -65,7 +65,7 @@ pub async fn resolve(
             .bind(key)
             .bind(now)
             .bind(
-                ExternalSystemCode::parse("SIBLING")
+                ExternalSystemCode::parse(&scope.external_system)
                     .map_err(unavailable)?
                     .as_sql_str(),
             )
@@ -83,8 +83,8 @@ pub async fn resolve(
 pub async fn claim(cp: &PgPool, claim: &Claim<'_>, now: i64) -> Result<(), ProblemDetails> {
     let mut tx = cp.begin().await.map_err(unavailable)?;
     const UPSERT: &str = "INSERT INTO aifina_cp.auth_jti_seen
-        (jti,expires_at_utc_ms,crm_policy_epoch,correlation_id) VALUES($1,$2,$3,$4)
-        ON CONFLICT(jti) DO UPDATE SET crm_policy_epoch=excluded.crm_policy_epoch,
+        (jti,expires_at_utc_ms,sibling_policy_epoch,correlation_id) VALUES($1,$2,$3,$4)
+        ON CONFLICT(jti) DO UPDATE SET sibling_policy_epoch=excluded.sibling_policy_epoch,
         correlation_id=excluded.correlation_id, expires_at_utc_ms=excluded.expires_at_utc_ms
         WHERE auth_jti_seen.expires_at_utc_ms <= $5";
     let expiry = now
@@ -93,7 +93,7 @@ pub async fn claim(cp: &PgPool, claim: &Claim<'_>, now: i64) -> Result<(), Probl
     let count = sqlx::query(UPSERT)
         .bind(claim.jti)
         .bind(expiry)
-        .bind(claim.crm_policy_epoch.to_string())
+        .bind(claim.sibling_policy_epoch.to_string())
         .bind(claim.correlation_id.as_str())
         .bind(now)
         .execute(&mut *tx)

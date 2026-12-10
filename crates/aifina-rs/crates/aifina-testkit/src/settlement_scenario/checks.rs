@@ -337,7 +337,7 @@ pub(super) async fn verify_extra_dim_permutation(
         dispatch(Call::new(
             "org.identity.register",
             &format!("id-{kind}"),
-            json!({"id": id("lnk")?, "externalSystem": "FLEXCRM", "entityKind": kind, "externalId": kind, "internalId": target, "validFrom": 1000}),
+            json!({"id": id("lnk")?, "externalSystem": "EXT_CRM", "entityKind": kind, "externalId": kind, "internalId": target, "validFrom": 1000}),
         ))
         .await?;
     }

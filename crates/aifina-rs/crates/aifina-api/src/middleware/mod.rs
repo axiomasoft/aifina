@@ -2,7 +2,7 @@
 //!
 //! 1. `OtelTraceLayer` — W3C `traceparent` + `CorrelationId` (`cmd_...`)
 //! 2. `DeadlineAndSizeLayer` — streaming `<= 4 MiB` cap (chunked-safe -> `413`) + `<= 25s` deadline (`504`)
-//! 3. `AuthnContextLayer` — OAuth 2.1 Bearer, `X-Flex-Sibling-Token`, `X-Axioma-Wire-Signature`
+//! 3. `AuthnContextLayer` — OAuth 2.1 Bearer, `X-Sibling-Token`, `X-Axioma-Wire-Signature`
 //! 4. `PersonaContextLayer` — `|active_persona| == 1`, `policy_epoch` (`409`), `staff_epoch` (`403`)
 //! 5. `PdpAndRlsPrologueLayer` — lexical JSON scan, recursive Boundary-Free Payload Law (`400`),
 //!    `ai_forbidden` (`403`), 8-GUC transaction prologue

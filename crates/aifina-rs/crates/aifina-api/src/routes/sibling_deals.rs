@@ -1,17 +1,17 @@
-//! FlexCRM deal invoices use the sibling identity and the admitted data-plane writer.
+//! Sibling deal invoices use the sibling identity and the admitted data-plane writer.
 use crate::{
     ApiState,
     middleware::{PipelineRequestContext, current_epoch_secs},
     router::dispatch_idempotent_command,
     wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
 };
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     deal::{self, CreatedInvoice},
     uuid_v7,
 };
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
-use aifina_store_sqlite::adapters::flexcrm::deals::{LocalCommand, LocalDeals};
+use aifina_store_sqlite::adapters::sibling::deals::{LocalCommand, LocalDeals};
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
@@ -25,7 +25,7 @@ pub(crate) struct LocalReceipt {
     pub key: String,
     pub fingerprint: String,
 }
-pub(crate) const PATH: &str = "/api/v1/seams/flexcrm/deals/{dealUuid}/invoices";
+pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 
 async fn query(
     state: &ApiState,
@@ -47,7 +47,7 @@ async fn query(
     } else if state.placement_router.is_some() {
         state.semantic_query.execute(ctx, request).await
     } else {
-        Err(aifina_bridges::flexcrm::unavailable("missing deal store"))
+        Err(aifina_bridges::sibling::unavailable("missing deal store"))
     }
 }
 pub(super) async fn admit(
@@ -100,7 +100,7 @@ pub(super) async fn admit(
 pub(crate) struct Page {
     cursor: Option<String>,
 }
-#[utoipa::path(get,path="/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",operation_id="flexcrm_list_deal_invoices",tag="flexcrm",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("cursor"=Option<String>,Query)),responses((status=200,description="Visible invoice register with exact money and archive references"),(status=404,description="Unknown deal")))]
+#[utoipa::path(get,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_list_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("cursor"=Option<String>,Query)),responses((status=200,description="Visible invoice register with exact money and archive references"),(status=404,description="Unknown deal")))]
 pub(crate) async fn list(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -116,7 +116,7 @@ pub(crate) async fn list(
         query(&s, &c.tenant_ctx, deal::LIST, &id, page.cursor).await,
     )
 }
-#[utoipa::path(post,path="/api/v1/seams/flexcrm/deals/{dealUuid}/invoices",operation_id="flexcrm_create_deal_invoice",tag="flexcrm",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="Confirmed directionId, primary document and optional renderData"),responses((status=201,description="Deal invoice draft saved with command receipt"),(status=404,description="Unknown deal or direction")))]
+#[utoipa::path(post,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_create_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="Confirmed directionId, primary document and optional renderData"),responses((status=201,description="Deal invoice draft saved with command receipt"),(status=404,description="Unknown deal or direction")))]
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -153,7 +153,7 @@ pub(crate) fn receipt_response(ctx: &TenantCtx, receipt: aifina_ports::CommandRe
             invoice_id,
             cmd_receipt_id: receipt.cmd_receipt_id,
         },
-        Err(e) => return jcs_problem_response(&aifina_bridges::flexcrm::unavailable(e)),
+        Err(e) => return jcs_problem_response(&aifina_bridges::sibling::unavailable(e)),
     };
     let env = SuccessEnvelope {
         data: json!({"invoiceId":invoice.invoice_id}),

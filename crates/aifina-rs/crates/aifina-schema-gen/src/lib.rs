@@ -164,4 +164,4 @@ mod studio_tests {
     }
 }
 
-pub mod flexcrm;
+pub mod sibling_replay;

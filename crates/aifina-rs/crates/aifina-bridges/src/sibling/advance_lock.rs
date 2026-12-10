@@ -1,4 +1,4 @@
-//! Historical RUB valuation of FlexCRM advances and their signed settlement event.
+//! Historical RUB valuation of Sibling advances and their signed settlement event.
 use super::{deal::invalid, unavailable, uuid_v7};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
@@ -24,6 +24,8 @@ pub const TOPIC: &str = "aifina.invoice.payment_settled.v1";
 /// Original balances of the posted advance and its issued invoice.
 #[derive(Deserialize)]
 pub struct PostedAdvance {
+    /// Namespace of the matched invoice link.
+    pub external_system: String,
     /// Settlement journal entry, used to derive the external event ID.
     pub entry_id: JournalEntryId,
     /// Linked invoice issued for the CRM deal.

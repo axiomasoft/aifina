@@ -11,7 +11,7 @@ pub fn replay_schema(postgres: bool) -> Result<String, SchemaGenError> {
         name: "auth_jti_seen",
         columns: vec![
             ColumnSpec::not_null("jti", LogicalType::CanonicalText),
-            ColumnSpec::not_null("crm_policy_epoch", LogicalType::CanonicalText),
+            ColumnSpec::not_null("sibling_policy_epoch", LogicalType::CanonicalText),
             ColumnSpec::not_null("correlation_id", LogicalType::PrefixedUlid),
             ColumnSpec::not_null("expires_at_utc_ms", LogicalType::UnixEpochMsI64),
         ],

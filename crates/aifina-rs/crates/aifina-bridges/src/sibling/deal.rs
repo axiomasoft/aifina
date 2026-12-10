@@ -1,4 +1,4 @@
-//! Wire projections for the FlexCRM deal invoice slot.
+//! Wire projections for the Sibling deal invoice slot.
 use aifina_core::{CommandReceiptId, DocumentId, OrgId, WireMoney};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -55,11 +55,11 @@ pub struct CreatedInvoice {
 }
 
 /// Register a primary draft and its deal identity in one command.
-pub const CREATE: &str = "flexcrm.create_deal_invoice";
+pub const CREATE: &str = "sibling.deal.create_invoice";
 /// Scoped invoice register.
-pub const LIST: &str = "flexcrm.deal_invoices";
+pub const LIST: &str = "sibling.deal.list_invoices";
 /// Check deal membership before admitting a draft or replaying its receipt.
-pub const BIND: &str = "flexcrm.bind_deal";
+pub const BIND: &str = "sibling.deal.bind";
 /// Resolve resources without disclosing foreign identities.
 pub fn hidden() -> aifina_core::ProblemDetails {
     aifina_core::ProblemDetails::from_code(

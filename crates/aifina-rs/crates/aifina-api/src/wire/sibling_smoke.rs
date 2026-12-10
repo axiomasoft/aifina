@@ -33,8 +33,9 @@ fn signed(ttl: i64, minimum: u64) -> (String, HashMap<String, VerifyingKey>) {
         }
         c.as_object_mut().unwrap().remove("aifina_policy_epoch");
         c["aifina_epoch_min"] = json!(minimum);
+        c["iss"] = json!("urn:customer:directory");
         c["active_role_id"] = json!("role_chief_accountant");
-        c["crm_policy_epoch"] = json!(19);
+        c["sibling_policy_epoch"] = json!(19);
     })
 }
 
@@ -68,7 +69,7 @@ impl Fixture {
             .clone()
             .oneshot(
                 Request::get(PATH)
-                    .header("X-Flex-Sibling-Token", signed(ttl, minimum).0)
+                    .header("X-Sibling-Token", signed(ttl, minimum).0)
                     .body(Body::empty())?,
             )
             .await?)
@@ -78,6 +79,7 @@ impl Fixture {
 async fn setup() -> Result<Fixture, Error> {
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     let (dir, host) = sibling_host::configure(&mut state).await?;
+    state.sibling.policy.allowed_issuers = vec!["urn:customer:directory".into()];
     state.sibling_verifying_keys = signed(45, 1).1;
     state.set_clock_override_epoch_secs(Some(NOW));
     state.set_policy_epoch(
@@ -107,7 +109,7 @@ async fn signed_launch_uses_local_authority() -> Result<(), Error> {
     assert_eq!((ctx.policy_epoch, ctx.staff_epoch), (42, 1));
     let tx = fixture.host.begin_immediate_write().await?;
     let audit: (String, String) = tx.conn()?.query_row(
-        "SELECT crm_policy_epoch,correlation_id FROM auth_jti_seen WHERE jti='j1'",
+        "SELECT sibling_policy_epoch,correlation_id FROM auth_jti_seen WHERE jti='j1'",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;

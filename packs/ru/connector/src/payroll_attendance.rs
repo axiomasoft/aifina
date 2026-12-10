@@ -1,5 +1,5 @@
 //! Two-book attendance accrual and payout recognition in the caller's payroll transaction.
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     attendance::{AttendanceBatch, Payload, Summary, posting_date},
     deal::invalid,
 };

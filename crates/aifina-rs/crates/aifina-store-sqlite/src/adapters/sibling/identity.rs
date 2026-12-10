@@ -1,5 +1,5 @@
 //! Shared projection of the two identity tables for both database adapters.
-use aifina_bridges::flexcrm::{Placement, denied, invalid};
+use aifina_bridges::sibling::{Placement, denied, invalid};
 use aifina_core::{ActorId, PrefixedUlid, ProblemDetails};
 use aifina_org::{
     ExtIdentityAlias, ExtIdentityLink, resolve_temporal_identity_across_merges,
@@ -45,7 +45,7 @@ pub fn resolve(
     let [(id, key, internal, from, to, alias, merged)] = rows.as_slice() else {
         return Err(denied());
     };
-    let system = ExternalSystemCode::parse("SIBLING").map_err(invalid)?;
+    let system = ExternalSystemCode::parse(&scope.external_system).map_err(invalid)?;
     let link = ExtIdentityLink {
         id: PrefixedUlid::parse_with_prefix("ext", id).map_err(invalid)?,
         org_id: scope.org_id.clone(),

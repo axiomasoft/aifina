@@ -48,7 +48,7 @@ pub(crate) async fn saga(
         canonicalize_jcs_string(&cmd.payload).map_err(|e| PgStoreError::Backend(e.to_string()))?;
     let key = cmd.idempotency_key.as_str();
     let mut db = Transaction(tx.conn());
-    let saved = scenario::flexcrm::replay(&mut db, ctx, kind, &raw, key, now).await;
+    let saved = scenario::sibling::replay(&mut db, ctx, kind, &raw, key, now).await;
     if let Some(r) = saved.map_err(PgStoreError::Metadata)? {
         return Ok(r);
     }
@@ -81,7 +81,7 @@ pub(crate) async fn read(
 ) -> Result<aifina_ports::QueryPage, PgStoreError> {
     let mut db = Transaction(tx.conn());
     let now = jiff::Timestamp::now().as_millisecond();
-    scenario::flexcrm::query(&mut db, ctx, key, raw, true, now)
+    scenario::sibling::query(&mut db, ctx, key, raw, true, now)
         .await
         .map_err(PgStoreError::Metadata)
 }

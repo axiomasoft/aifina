@@ -5,14 +5,14 @@ use crate::{
     middleware::{PipelineRequestContext, current_epoch_secs},
     wire::{jcs_json_response, jcs_problem_response},
 };
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     deal::invalid,
     saga::{Step, Subject},
 };
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_sqlite::{
-    adapters::scenario::flexcrm as saga, standalone_db_opener::SqliteLifecycleHost,
+    adapters::scenario::sibling as saga, standalone_db_opener::SqliteLifecycleHost,
 };
 use axum::{
     Router,
@@ -24,8 +24,8 @@ use axum::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const STEP: &str = "/api/v1/seams/flexcrm/sagas/step";
-const COMPENSATE: &str = "/api/v1/seams/flexcrm/sagas/compensate";
+const STEP: &str = "/api/v1/seams/sibling/sagas/step";
+const COMPENSATE: &str = "/api/v1/seams/sibling/sagas/compensate";
 pub(crate) fn command(path: &str) -> Option<&'static str> {
     match path {
         STEP => Some(saga::STEP),
@@ -121,7 +121,7 @@ async fn invoke(s: Arc<ApiState>, c: PipelineRequestContext, h: HeaderMap, cmd: 
         Err(e) => jcs_problem_response(&e),
     }
 }
-#[utoipa::path(post,path="/api/v1/seams/flexcrm/sagas/step",tag="flexcrm",security(("siblingToken"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="run_id, scenario_id, ordered steps, step_id and payload.dealUuid"),responses((status=200,description="Committed closing request"),(status=409,description="Step already compensated or plan changed")))]
+#[utoipa::path(post,path="/api/v1/seams/sibling/sagas/step",tag="sibling",security(("siblingToken"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="run_id, scenario_id, ordered steps, step_id and payload.dealUuid"),responses((status=200,description="Committed closing request"),(status=409,description="Step already compensated or plan changed")))]
 pub(crate) async fn step(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -129,7 +129,7 @@ pub(crate) async fn step(
 ) -> Response {
     invoke(s, c, h, saga::STEP).await
 }
-#[utoipa::path(post,path="/api/v1/seams/flexcrm/sagas/compensate",tag="flexcrm",security(("siblingToken"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="Original run_id, scenario_id, steps, step_id and payload.dealUuid"),responses((status=200,description="Committed reversal or tombstone"),(status=409,description="Plan changed")))]
+#[utoipa::path(post,path="/api/v1/seams/sibling/sagas/compensate",tag="sibling",security(("siblingToken"=[])),params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="Original run_id, scenario_id, steps, step_id and payload.dealUuid"),responses((status=200,description="Committed reversal or tombstone"),(status=409,description="Plan changed")))]
 pub(crate) async fn compensate(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,

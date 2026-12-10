@@ -16,8 +16,8 @@ fn security_schemes() -> Value {
         SCHEME_SIBLING: {
             "type": "apiKey",
             "in": "header",
-            "name": "X-Flex-Sibling-Token",
-            "description": "FlexCRM Ed25519 JWS (`<= 45s` TTL, single-use `jti`)."
+            "name": "X-Sibling-Token",
+            "description": "Federated sibling Ed25519 JWS (<= 45s TTL, single-use jti)."
         },
         SCHEME_WIRE: {
             "type": "apiKey",
@@ -48,7 +48,7 @@ fn security_requirements(path: &str) -> Value {
         json!([])
     } else if path == crate::routes::attendance::PATH {
         json!([by(&[SCHEME_WIRE])])
-    } else if path.starts_with("/api/v1/seams/flexcrm/") {
+    } else if path.starts_with("/api/v1/seams/sibling/") {
         json!([by(&[SCHEME_SIBLING])])
     } else if path.starts_with("/api/v1/seams/") {
         json!([by(&[SCHEME_WIRE])])

@@ -19,7 +19,7 @@ pub(super) fn employment(db: &Connection) -> Result<(), Error> {
         INSERT INTO hr_pii_vault(id,org_id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES('vlt_00000000000000000000000001','{ORG}','per_00000000000000000000000001',hex(zeroblob(32)),X'01',1);
         INSERT INTO hr_person(id,org_id,hr_pii_vault_id,snils_blind_idx,created_at) VALUES('per_00000000000000000000000001','{ORG}','vlt_00000000000000000000000001',hex(zeroblob(32)),1);
         INSERT INTO hr_employment(id,org_id,person_id,direction_id,employment_kind,is_executive_secret,hired_on,created_at) VALUES('emp_00000000000000000000000001','{ORG}','per_00000000000000000000000001','dir_00000000000000000000000006','PRIMARY_TD',1,'2026-01-01',1);
-        INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES('ext_00000000000000000000000008','{ORG}',1,'FLEXCRM','employee','employment','emp_00000000000000000000000001');"))?;
+        INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES('ext_00000000000000000000000008','{ORG}',1,'SIBLING','employee','employment','emp_00000000000000000000000001');"))?;
     Ok(())
 }
 pub(super) fn count(db: &Connection, sql: &str) -> rusqlite::Result<i64> {

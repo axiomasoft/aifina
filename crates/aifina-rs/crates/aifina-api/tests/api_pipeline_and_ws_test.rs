@@ -7,7 +7,7 @@
 //!   recursive Boundary-Free Payload Law (`orgId` deeply nested -> `400`), query `?org_id=` -> `400`
 //! - MCP `/mcp/v1`: `GET`/`DELETE` -> `405 + Allow: POST`, `POST /mcp/v1` `rmcp` JSON-RPC -> `200`
 //! - `actor_kind = Ai` + `ai_forbidden` -> `403 aifina.auth.ai_execution_forbidden`
-//! - `X-Flex-Sibling-Token` (Ed25519 JWS <= 45s + JTI anti-replay + `policy_epoch`)
+//! - `X-Sibling-Token` (Ed25519 JWS <= 45s + JTI anti-replay + `policy_epoch`)
 //! - `X-Axioma-Wire-Signature` (Ed25519 over RFC 8785 JCS)
 //! - Canonical OpenAPI 3.1 JCS parity against committed `contracts/openapi/aifina-v1.openapi.json`
 //! - Two-step ticketed WS `/ws/v1/intents` (`?token`/`?ticket` -> `400`, single-use ticket,

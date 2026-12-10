@@ -1,11 +1,11 @@
-//! FlexCRM trust configuration and admission shared by REST and MCP.
+//! Sibling trust configuration and admission shared by REST and MCP.
 use crate::ApiState;
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     Claim, Identity, Placement, SiblingAdmission, VerifiedLaunch, denied, unavailable, uuid_v7,
 };
 use aifina_core::{CommandReceiptId, ProblemDetails, SessionId, TenantCtx, scan_json_strict};
-use aifina_store_pg::adapters::flexcrm as pg;
-use aifina_store_sqlite::{adapters::flexcrm as sqlite, standalone_db_opener::SqliteLifecycleHost};
+use aifina_store_pg::adapters::sibling as pg;
+use aifina_store_sqlite::{adapters::sibling as sqlite, standalone_db_opener::SqliteLifecycleHost};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct SiblingHost {
+    pub(crate) policy: aifina_bridges::sibling::SiblingPolicy,
     pub(crate) attendance: crate::routes::attendance::Host,
     placements: Vec<Placement>,
     pub(crate) sqlite: Option<Arc<SqliteLifecycleHost>>,
@@ -22,8 +23,14 @@ pub(crate) struct SiblingHost {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default = "default_issuers")]
+    allowed_issuers: Vec<String>,
     keys: HashMap<String, String>,
     placements: Vec<Placement>,
+}
+
+fn default_issuers() -> Vec<String> {
+    aifina_bridges::sibling::SiblingPolicy::default().allowed_issuers
 }
 
 impl ApiState {
@@ -52,7 +59,7 @@ impl ApiState {
                 .attendance
                 .configure(&std::fs::read(path).map_err(unavailable)?)?;
         }
-        let Some(path) = std::env::var_os("AIFINA_FLEXCRM_CONFIG") else {
+        let Some(path) = std::env::var_os("AIFINA_SIBLING_CONFIG") else {
             return Ok(());
         };
         let raw = std::fs::read(path).map_err(unavailable)?;
@@ -68,6 +75,7 @@ impl ApiState {
                 aifina_licensing::decode_ed25519_verifying_key_b64(&b64).map_err(unavailable)?;
             self.sibling_verifying_keys.insert(kid, key);
         }
+        self.sibling.policy.allowed_issuers = config.allowed_issuers;
         self.sibling.placements = config.placements;
         Ok(())
     }
@@ -79,6 +87,7 @@ fn validate(placements: &[Placement]) -> Result<(), ProblemDetails> {
         return Err(unavailable("missing sibling placement"));
     }
     for scope in placements {
+        aifina_org::ExternalSystemCode::parse(&scope.external_system).map_err(unavailable)?;
         uuid_v7(&scope.account_id).map_err(unavailable)?;
         uuid_v7(&scope.company_id).map_err(unavailable)?;
         if !pairs.insert((&scope.account_id, &scope.company_id)) {
@@ -94,7 +103,7 @@ impl SiblingAdmission for ApiState {
         launch: VerifiedLaunch,
         now_ms: i64,
         correlation_id: CommandReceiptId,
-    ) -> Result<TenantCtx, ProblemDetails> {
+    ) -> Result<(TenantCtx, aifina_bridges::sibling::saga::Subject), ProblemDetails> {
         let c = launch.claims();
         let mut scopes = self
             .sibling
@@ -138,7 +147,7 @@ impl SiblingAdmission for ApiState {
         launch.check_epoch(policy_epoch)?;
         let claim = Claim {
             jti: &c.jti,
-            crm_policy_epoch: c.crm_policy_epoch,
+            sibling_policy_epoch: c.sibling_policy_epoch,
             correlation_id: &correlation_id,
         };
         if let Some(cp) = router.and_then(|r| r.cp_pool()) {
@@ -148,19 +157,22 @@ impl SiblingAdmission for ApiState {
         } else {
             return Err(unavailable("missing sibling replay store"));
         }
-        tracing::info!(%correlation_id, crm_policy_epoch=c.crm_policy_epoch, policy_epoch, org_id=%scope.org_id, actor_id=%actor,"FlexCRM sibling launch admitted");
-        Ok(TenantCtx {
-            tenant_id: scope.tenant_id.clone(),
-            org_id: scope.org_id.clone(),
-            actor_id: actor,
-            actor_kind: launch.actor_kind(),
-            session_id,
-            active_role_id: persona.as_str().into(),
-            policy_epoch,
-            staff_epoch,
-            correlation_id,
-            visible_direction_ids: String::new(),
-            read_sensitive,
-        })
+        tracing::info!(%correlation_id, sibling_policy_epoch=c.sibling_policy_epoch, policy_epoch, org_id=%scope.org_id, actor_id=%actor,"Sibling launch admitted");
+        Ok((
+            TenantCtx {
+                tenant_id: scope.tenant_id.clone(),
+                org_id: scope.org_id.clone(),
+                actor_id: actor,
+                actor_kind: launch.actor_kind(),
+                session_id,
+                active_role_id: persona.as_str().into(),
+                policy_epoch,
+                staff_epoch,
+                correlation_id,
+                visible_direction_ids: String::new(),
+                read_sensitive,
+            },
+            aifina_bridges::sibling::saga::Subject::admitted(&launch, scope),
+        ))
     }
 }

@@ -3,7 +3,7 @@ use crate::{
     ApiConfig, ApiState, build_router,
     wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, sibling_test_token},
 };
-use aifina_bridges::flexcrm::deal::InvoiceRow;
+use aifina_bridges::sibling::deal::InvoiceRow;
 use aifina_core::{CurrencyCode, DocumentId, WireMoney};
 use axum::{
     Router,
@@ -29,14 +29,14 @@ async fn call(
         c["active_role_id"] = json!("role_chief_accountant");
         c["jti"] = json!(jti);
     });
-    let path = super::flexcrm::PATH.replace("{dealUuid}", deal);
+    let path = super::sibling_deals::PATH.replace("{dealUuid}", deal);
     let req = if body.is_some() {
         Request::post(path)
     } else {
         Request::get(path)
     }
-    .header("X-Flex-Sibling-Token", token)
-    .header("Idempotency-Key", "flexcrm-invoice-smoke")
+    .header("X-Sibling-Token", token)
+    .header("Idempotency-Key", "sibling-invoice-smoke")
     .header("Content-Type", "application/json")
     .body(Body::from(
         body.map(aifina_core::canonicalize_jcs_bytes)
@@ -133,7 +133,7 @@ async fn create_then_list_visible_invoice() -> Result<(), Error> {
 #[tokio::test]
 async fn deal_slot_wire_contract() -> Result<(), Error> {
     let spec: Value = serde_json::from_str(&crate::build_canonical_openapi_jcs())?;
-    let ops = &spec["paths"][super::flexcrm::PATH];
+    let ops = &spec["paths"][super::sibling_deals::PATH];
     for method in ["get", "post"] {
         assert_eq!(ops[method]["security"], json!([{"siblingToken":[]}]))
     }

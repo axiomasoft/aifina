@@ -148,10 +148,10 @@ pub struct ApiState {
     pub idempotency: IdempotencyCoordinator,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
-    pub(crate) sibling: crate::production::flexcrm::SiblingHost,
+    pub(crate) sibling: crate::production::sibling::SiblingHost,
     /// Process-local wire signature nonce store.
     pub jti_replay_store: JtiReplayStore,
-    /// Trusted Ed25519 keys for `X-Flex-Sibling-Token`.
+    /// Trusted Ed25519 keys for `X-Sibling-Token`.
     pub sibling_verifying_keys: HashMap<String, VerifyingKey>,
     /// Trusted Ed25519 keys for `X-Axioma-Wire-Signature`.
     pub wire_verifying_keys: HashMap<String, VerifyingKey>,
@@ -284,8 +284,8 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
             post(crate::routes::attendance::import),
         )
         .route(
-            crate::routes::flexcrm::PATH,
-            get(crate::routes::flexcrm::list).post(crate::routes::flexcrm::create),
+            crate::routes::sibling_deals::PATH,
+            get(crate::routes::sibling_deals::list).post(crate::routes::sibling_deals::create),
         )
         .route(
             "/api/v1/cas/uploads",

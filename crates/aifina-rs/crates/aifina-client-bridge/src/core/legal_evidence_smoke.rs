@@ -281,14 +281,14 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
         if name == CRM_TOOL {
             use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
             let h = json!({"alg":"EdDSA","crv":"Ed25519","typ":"axioma.sibling+jwt","kid":"crm"});
-            let c = json!({"iss":"urn:axioma:flexcrm","aud":"urn:axioma:aifina","jti":"legal-smoke","iat":now,"exp":now+40,"account_id":ctx.tenant_id,"company_id":org,"subject_id":ctx.actor_id,"active_role_id":"chief_accountant","crm_policy_epoch":1,"aifina_policy_epoch":1,"actor_kind":"human"});
+            let c = json!({"iss":"urn:axioma:sibling","aud":"urn:axioma:aifina","jti":"legal-smoke","iat":now,"exp":now+40,"account_id":ctx.tenant_id,"company_id":org,"subject_id":ctx.actor_id,"active_role_id":"chief_accountant","sibling_policy_epoch":1,"aifina_policy_epoch":1,"actor_kind":"human"});
             let signed = format!(
                 "{}.{}",
                 URL.encode(canonicalize_jcs_bytes(&h)?),
                 URL.encode(canonicalize_jcs_bytes(&c)?)
             );
             req = req.header(
-                "X-Flex-Sibling-Token",
+                "X-Sibling-Token",
                 format!(
                     "{signed}.{}",
                     URL.encode(signer.sign(signed.as_bytes()).to_bytes())

@@ -1,25 +1,25 @@
 use super::*;
 
-use aifina_bridges::flexcrm::saga::Subject;
+use aifina_bridges::sibling::saga::Subject;
 
 async fn authenticate_sibling_token(
     state: &ApiState,
     headers: &axum::http::HeaderMap,
     correlation_id: CommandReceiptId,
 ) -> Result<(TenantCtx, Subject), ProblemDetails> {
-    let sibling_hv = headers.get("X-Flex-Sibling-Token").ok_or_else(|| {
+    let sibling_hv = headers.get("X-Sibling-Token").ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
-            "missing mandatory X-Flex-Sibling-Token header for FlexCRM seam",
+            "missing mandatory X-Sibling-Token header for Sibling seam",
         )
     })?;
     let token = sibling_hv.to_str().map_err(|_| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
-            "invalid UTF-8 in X-Flex-Sibling-Token",
+            "invalid UTF-8 in X-Sibling-Token",
         )
     })?;
-    use aifina_bridges::flexcrm::{SiblingAdmission, verify};
+    use aifina_bridges::sibling::{SiblingAdmission, verify};
     let now_ms = state.clock_override_epoch_secs().map_or_else(
         || jiff::Timestamp::now().as_millisecond(),
         |s| s.saturating_mul(1000),
@@ -27,10 +27,10 @@ async fn authenticate_sibling_token(
     let launch = verify(
         token,
         &state.sibling_verifying_keys,
+        &state.sibling.policy,
         now_ms.div_euclid(1000),
     )?;
-    let subject = Subject::from(&launch);
-    let mut ctx = state.admit(launch, now_ms, correlation_id).await?;
+    let (mut ctx, subject) = state.admit(launch, now_ms, correlation_id).await?;
     ctx.visible_direction_ids = state
         .authz
         .compile_snapshot_for_ctx(&ctx, now_ms.div_euclid(1000))?
@@ -55,9 +55,9 @@ pub(super) async fn authenticate_and_verify_persona(
 > {
     if path.starts_with("/api/v1/metadata/commands/")
         && let Ok(Path(key)) = Path::<String>::from_request_parts(parts, state).await
-        && aifina_store_sqlite::adapters::flexcrm::attendance::ability(&key).is_some()
+        && aifina_store_sqlite::adapters::sibling::requires_signed_wire_admission(&key)
     {
-        return Err(aifina_bridges::flexcrm::denied());
+        return Err(aifina_bridges::sibling::denied());
     }
     let headers = &parts.headers;
     // Path A: Ecosystem seams enforce their MANDATORY cryptographic scheme (ZERO fallback to Bearer!).
@@ -73,15 +73,15 @@ pub(super) async fn authenticate_and_verify_persona(
                 &state.jti_replay_store,
                 now_secs,
             )?;
-            let ctx = host.context(state, &kid, correlation_id, now_secs)?;
+            let (ctx, system) = host.context(state, &kid, correlation_id, now_secs)?;
             parts.extensions.insert(
-                aifina_store_sqlite::adapters::flexcrm::attendance::Admission::signed(
-                    &ctx, raw_body,
+                aifina_store_sqlite::adapters::sibling::attendance::Admission::signed(
+                    &ctx, system, raw_body,
                 )?,
             );
             return Ok((ctx, None));
         }
-        if path.starts_with("/api/v1/seams/flexcrm/") {
+        if path.starts_with("/api/v1/seams/sibling/") {
             let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
             parts.extensions.insert(subject);
             return Ok((ctx, None));
@@ -129,11 +129,11 @@ pub(super) async fn authenticate_and_verify_persona(
         ));
     }
 
-    // Path B: Federated `X-Flex-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
-    if headers.contains_key("X-Flex-Sibling-Token") {
+    // Path B: Federated `X-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
+    if headers.contains_key("X-Sibling-Token") {
         if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
-            return Err(aifina_bridges::flexcrm::denied()
-                .with_hint("Use the registered FlexCRM seam for writes."));
+            return Err(aifina_bridges::sibling::denied()
+                .with_hint("Use the registered Sibling seam for writes."));
         }
         let (ctx, subject) = authenticate_sibling_token(state, headers, correlation_id).await?;
         parts.extensions.insert(subject);
@@ -147,7 +147,7 @@ pub(super) async fn authenticate_and_verify_persona(
         .ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.auth.unauthenticated",
-                "missing Authorization Bearer, X-Flex-Sibling-Token, or X-Axioma-Wire-Signature",
+                "missing Authorization Bearer, X-Sibling-Token, or X-Axioma-Wire-Signature",
             )
         })?;
     let token = super::strip_bearer_scheme(auth_header).ok_or_else(|| {

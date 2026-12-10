@@ -81,7 +81,7 @@ pub struct TenantAccountRecord {
     pub id: String,
     /// Unalienable owner identity.
     pub owner_identity_id: String,
-    /// Optional FlexCRM global UUID.
+    /// Optional Sibling global UUID.
     pub external_flex_account_uuid: Option<String>,
     /// Display name.
     pub display_name: String,

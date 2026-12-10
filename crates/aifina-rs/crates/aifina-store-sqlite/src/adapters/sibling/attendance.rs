@@ -1,7 +1,7 @@
 //! Shared atomic attendance writer. Only signed seam dispatch constructs a bound command.
 use super::attendance_sql;
 use crate::adapters::{settlement::SqliteSettlementRepository, tax::transaction::Transaction};
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     attendance::{AttendanceEnvelope, Mode, Payload, Revision},
     deal::invalid,
     denied,
@@ -26,17 +26,9 @@ pub(super) fn new_id() -> Result<String> {
     Ok(PrefixedUlid::generate("ext").map_err(invalid)?.to_string())
 }
 /// Internal command names also select the exact required capability.
-pub const SUMMARY: &str = "flexcrm.attendance.summary";
+pub const SUMMARY: &str = "payroll.attendance.summary";
 /// Personal attendance command, gated by the verified payroll configuration slot.
 pub const RAW: &str = "payroll.attendance.timesheet";
-/// Registered attendance commands.
-pub fn ability(key: &str) -> Option<&'static str> {
-    match key {
-        SUMMARY => Some("payroll.run.post"),
-        RAW => Some("payroll.run.calculate"),
-        _ => None,
-    }
-}
 /// Missing commercial configuration.
 pub fn missing_slot() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -49,6 +41,7 @@ pub fn missing_slot() -> ProblemDetails {
 /// Evidence derived from the signed body before downstream middleware processes it.
 #[derive(Clone)]
 pub struct Admission {
+    external_system: aifina_org::ExternalSystemCode,
     ctx: TenantCtx,
     key: &'static str,
     digest: String,
@@ -59,7 +52,7 @@ impl Admission {
         self.key
     }
     /// Bind the complete validated wire identity, verified principal and declared mode.
-    pub fn signed(ctx: &TenantCtx, body: &[u8]) -> Result<Self> {
+    pub fn signed(ctx: &TenantCtx, external_system: &str, body: &[u8]) -> Result<Self> {
         let envelope = AttendanceEnvelope::parse(body)?;
         let value: Value = serde_json::from_slice(body).map_err(invalid)?;
         let mode: Mode = serde_json::from_value(value["mode"].clone()).map_err(invalid)?;
@@ -68,6 +61,8 @@ impl Admission {
             Mode::RawTimesheetT13 => RAW,
         };
         Ok(Self {
+            external_system: aifina_org::ExternalSystemCode::parse(external_system)
+                .map_err(invalid)?,
             ctx: ctx.clone(),
             digest: envelope.digest().into(),
             key,
@@ -76,6 +71,18 @@ impl Admission {
 }
 /// Apply using the same settlement adapter as journal commands. Caller commits only on success.
 pub async fn write(
+    repo: &mut impl AttendanceTransaction,
+    admit: &Admission,
+    cmd: &CommandEnvelope,
+    now: i64,
+) -> Result<CommandReceipt> {
+    super::with_system(
+        admit.external_system.as_str().into(),
+        write_admitted(repo, admit, cmd, now),
+    )
+    .await
+}
+async fn write_admitted(
     repo: &mut impl AttendanceTransaction,
     admit: &Admission,
     cmd: &CommandEnvelope,
@@ -131,7 +138,7 @@ pub async fn write(
         receipt.idempotency_replayed = true;
         return Ok(receipt);
     };
-    let latest=db.rows("SELECT i.id,CAST(i.revision_no AS TEXT) AS revision,i.mode,i.posting_entry_id,i.obligation_id,r.result_json FROM seam_attendance_inbox i JOIN cmd_receipt r ON r.org_id=i.org_id AND r.payload_sha256=i.digest_sha256_hex AND r.command_type IN ('payroll.attendance.timesheet','flexcrm.attendance.summary') WHERE i.org_id=$1 AND i.period_month=$2 AND i.half_month_scope=$3 ORDER BY i.revision_no DESC LIMIT 1",bind![org,month,scope]).await?;
+    let latest=db.rows("SELECT i.id,CAST(i.revision_no AS TEXT) AS revision,i.mode,i.posting_entry_id,i.obligation_id,r.result_json FROM seam_attendance_inbox i JOIN cmd_receipt r ON r.org_id=i.org_id AND r.payload_sha256=i.digest_sha256_hex AND r.command_type IN ('payroll.attendance.timesheet','payroll.attendance.summary') WHERE i.org_id=$1 AND i.period_month=$2 AND i.half_month_scope=$3 ORDER BY i.revision_no DESC LIMIT 1",bind![org,month,scope]).await?;
     let previous = latest.first();
     batch.check_revision(
         previous
@@ -175,7 +182,7 @@ pub async fn write(
     let status = if closed { "QUEUED_RETRO" } else { "APPLIED" };
     let inbox = new_id()?;
     let mut db = repo.data();
-    db.execute("INSERT INTO ext_identity_link(org_id,id,external_system,entity_kind,external_id,internal_id,created_at,valid_from) VALUES($1,$2,'FLEXCRM','attendance_batch',$3,$4,$5,$5)",bind![org,new_id()?,uuid.as_str(),inbox.as_str(),now]).await?;
+    db.execute("INSERT INTO ext_identity_link(org_id,id,external_system,entity_kind,external_id,internal_id,created_at,valid_from) VALUES($1,$2,$6,'attendance_batch',$3,$4,$5,$5)",bind![org,new_id()?,uuid.as_str(),inbox.as_str(),now,admit.external_system.as_str()]).await?;
     db.execute("INSERT INTO seam_attendance_inbox(org_id,id,external_batch_uuid,period_month,half_month_scope,revision_no,mode,digest_sha256_hex,outcome,posting_entry_id,obligation_id,received_at_utc_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),$12)",bind![org,inbox.as_str(),uuid,month,scope,batch.revision_no,mode,admit.digest.as_str(),status,posting.as_ref().map_or("",|p|p.posting_entry_id.as_str()),posting.as_ref().and_then(|p|p.obligation_id.as_ref()).map_or("",|id|id.as_str()),now]).await?;
     let mut topic = admit.key;
     let mut snapshot_ref = None;
@@ -262,17 +269,21 @@ async fn attendance_closed_revision_queues_retro()
         db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table)?)?;
     }
     db.execute_batch(include_str!(
-        "../../../../aifina-api/tests/fixtures/flexcrm/identities.sql"
+        "../../../../aifina-api/tests/fixtures/sibling/identities.sql"
     ))?;
     db.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
     employment(db)?;
     let removed = PrefixedUlid::generate("emp")?;
     db.execute("INSERT INTO hr_employment(id,org_id,person_id,direction_id,employment_kind,is_executive_secret,hired_on,created_at) SELECT $1,org_id,person_id,direction_id,'INTERNAL_CONCURRENT',is_executive_secret,hired_on,created_at FROM hr_employment WHERE org_id=$2", [removed.as_str(),ORG])?;
-    db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES($1,$2,1,'FLEXCRM','removed','employment',$3)",[new_id()?.as_str(),ORG,removed.as_str()])?;
+    db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES($1,$2,1,'SIBLING','removed','employment',$3)",[new_id()?.as_str(),ORG,removed.as_str()])?;
     tx.commit()?;
     let run = async |body: Value| -> std::result::Result<CommandReceipt, Error> {
         let ctx = context()?;
-        let signed = Admission::signed(&ctx, &aifina_core::canonicalize_jcs_bytes(&body)?)?;
+        let signed = Admission::signed(
+            &ctx,
+            "SIBLING",
+            &aifina_core::canonicalize_jcs_bytes(&body)?,
+        )?;
         let cmd = CommandEnvelope {
             command_key: RAW.into(),
             idempotency_key: body["batchId"].as_str().ok_or("batchId")?.into(),

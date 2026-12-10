@@ -1,13 +1,13 @@
-//! Transactional FlexCRM projections and compensable closing requests.
+//! Transactional Sibling projections and compensable closing requests.
 use super::{ScenarioJournal, denied, invalid, one};
 use crate::adapters::{
     agent_events::{RUN, SESSION},
-    flexcrm::deals,
     hitl::lease,
+    sibling::deals,
     tax::transaction::Transaction,
 };
 use crate::standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost};
-use aifina_bridges::flexcrm::{
+use aifina_bridges::sibling::{
     advance_lock::TOPIC,
     deal,
     saga::{Plan, Step, Subject},
@@ -28,13 +28,13 @@ use futures_util::FutureExt;
 use serde_json::{Value, json};
 
 /// Execute an admitted external step.
-pub const STEP: &str = "flexcrm.saga.step";
+pub const STEP: &str = "sibling.saga.step";
 /// Compensate an admitted external step.
-pub const COMPENSATE: &str = "flexcrm.saga.compensate";
+pub const COMPENSATE: &str = "sibling.saga.compensate";
 /// Linked payments, invoice balances and signed advance events.
-pub const SETTLEMENT: &str = "flexcrm.deal_settlement";
+pub const SETTLEMENT: &str = "sibling.deal.settlement";
 /// Visible acts and transfer documents for one counterparty.
-pub const ACTS: &str = "flexcrm.party_acts";
+pub const ACTS: &str = "sibling.party.acts";
 /// Decode only registered mutation keys.
 pub fn direction(cmd: &str) -> Option<Direction> {
     match cmd {
@@ -50,7 +50,11 @@ pub fn view(key: &str) -> bool {
 tokio::task_local! { static SUBJECT: Subject; }
 /// Bind the verified subject only during a trusted sibling invocation.
 pub async fn admitted<F: Future>(subject: Subject, f: F) -> F::Output {
-    SUBJECT.scope(subject, f).await
+    crate::adapters::sibling::with_system(
+        subject.external_system.clone(),
+        SUBJECT.scope(subject, f),
+    )
+    .await
 }
 fn conflict() -> ProblemDetails {
     invalid("step already compensated or receipt changed").with_status(409)
@@ -69,12 +73,12 @@ async fn owned(
     if ctx.visible_direction_ids == "*" {
         return Ok(());
     }
-    let links=db.rows(&format!("SELECT l.id FROM ext_identity_link l WHERE l.org_id=$1 AND l.external_system='FLEXCRM'
+    let links=db.rows(&format!("SELECT l.id FROM ext_identity_link l WHERE l.org_id=$1 AND l.external_system=$5
         AND COALESCE(l.valid_from,l.created_at)<=$4 AND (l.valid_to IS NULL OR l.valid_to>$4) AND
         ((l.entity_kind='deal' AND l.external_id=$2 AND replace(',' || $3 || ',', ',' || l.internal_id || ',', '') <> ',' || $3 || ',')
         OR (l.entity_kind='deal_document' AND l.external_id=$2 || '/' || l.internal_id AND EXISTS
         (SELECT 1 FROM doc_header d WHERE d.org_id=l.org_id AND d.id=l.internal_id AND {VISIBLE}))) LIMIT 1"),
-        bind![ctx.org_id.as_str(),id,ctx.visible_direction_ids.as_str(),now]).await?;
+        bind![ctx.org_id.as_str(),id,ctx.visible_direction_ids.as_str(),now,crate::adapters::sibling::external_system()]).await?;
     if links.is_empty() {
         return Err(deal::hidden());
     }
@@ -253,7 +257,8 @@ pub(super) async fn effect<D: ScenarioJournal>(
                 ],
             )
             .await?)?;
-        let plan = canonicalize_jcs_string(&Plan::freeze(&step, ctx, subject)).map_err(invalid)?;
+        let plan =
+            canonicalize_jcs_string(&Plan::freeze(&step, ctx, subject.clone())).map_err(invalid)?;
         one(db.execute("INSERT INTO agt_scenario_runs(org_id,id,run_id,scenario_code,plan_jcs,total_steps,completed_steps,status) VALUES($1,$2,$2,$3,$4,$5,0,'running')",bind![org,run,step.scenario_id.as_str(),plan,i64::try_from(step.steps.len()).map_err(invalid)?]).await?)?;
     }
     let fingerprint = step.key(Direction::Execute)?;
@@ -262,11 +267,11 @@ pub(super) async fn effect<D: ScenarioJournal>(
             let draft = PrefixedUlid::generate("doc").map_err(invalid)?.to_string();
             let fields = canonicalize_jcs_string(&step.payload).map_err(invalid)?;
             one(db.execute("INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag)
-                VALUES($1,$2,$3,'PENDING_CHIEF_ACCOUNTANT','FLEXCRM',$4,1,$5,FALSE)",bind![org,draft.as_str(),now,fields,fingerprint.as_str()]).await?)?;
+                VALUES($1,$2,$3,'PENDING_CHIEF_ACCOUNTANT',$6,$4,1,$5,FALSE)",bind![org,draft.as_str(),now,fields,fingerprint.as_str(),subject.external_system.as_str()]).await?)?;
             ("executed", Some(draft))
         }
         Direction::Compensate => {
-            let rows=db.rows(&format!("SELECT id,journal_entry_id FROM doc_draft_entry WHERE org_id=$1 AND source='FLEXCRM' AND deal_fingerprint=$2{}",if D::PG{" FOR UPDATE"}else{""}),bind![org,fingerprint.as_str()]).await?;
+            let rows=db.rows(&format!("SELECT id,journal_entry_id FROM doc_draft_entry WHERE org_id=$1 AND source=$3 AND deal_fingerprint=$2{}",if D::PG{" FOR UPDATE"}else{""}),bind![org,fingerprint.as_str(),subject.external_system.as_str()]).await?;
             if let Some(d) = rows.first() {
                 if let Some(entry) = d.get("journal_entry_id") {
                     let rows = db
@@ -276,9 +281,9 @@ pub(super) async fn effect<D: ScenarioJournal>(
                         )
                         .await?;
                     let date = &rows.first().ok_or_else(denied)?["occurred_on"];
-                    super::journal(db,ctx,"ledger.red_storno",&json!({"entryId":entry,"occurredOn":date,"reason":"FlexCRM saga compensation","mode":"red_negative"}),key,now).await?;
+                    super::journal(db,ctx,"ledger.red_storno",&json!({"entryId":entry,"occurredOn":date,"reason":"Sibling saga compensation","mode":"red_negative"}),key,now).await?;
                 }
-                one(db.execute("UPDATE doc_draft_entry SET status='VOIDED_BY_SAGA',revision=revision+1 WHERE org_id=$1 AND id=$2 AND source='FLEXCRM' AND deal_fingerprint=$3",bind![org,d["id"].as_str(),fingerprint.as_str()]).await?)?;
+                one(db.execute("UPDATE doc_draft_entry SET status='VOIDED_BY_SAGA',revision=revision+1 WHERE org_id=$1 AND id=$2 AND source=$4 AND deal_fingerprint=$3",bind![org,d["id"].as_str(),fingerprint.as_str(),subject.external_system.as_str()]).await?)?;
                 ("reversed", Some(d["id"].clone()))
             } else {
                 ("compensated_tombstone", None)

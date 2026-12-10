@@ -3,7 +3,6 @@ pub(crate) mod agent_events;
 pub(crate) mod assistant_metering;
 pub mod coa;
 pub mod finbridge;
-pub mod flexcrm;
 pub mod journal;
 mod lease;
 pub mod metadata;
@@ -21,6 +20,7 @@ pub mod ru_vat;
 pub(crate) mod scenario;
 pub(crate) mod schema_upgrade;
 pub mod settlement;
+pub mod sibling;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;
