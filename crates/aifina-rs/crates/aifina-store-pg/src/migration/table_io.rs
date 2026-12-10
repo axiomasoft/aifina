@@ -117,6 +117,22 @@ pub async fn read_pg_table_canonical_rows(
     table_name: &str,
     bucket_filter: Option<&str>,
 ) -> Result<Vec<Value>, PgStoreError> {
+    let bucket = bucket_filter.map(str::to_owned);
+    read_pg_table_rows(
+        conn,
+        org_id,
+        table_name,
+        bucket.as_ref().map(std::slice::from_ref),
+    )
+    .await
+}
+
+pub(super) async fn read_pg_table_rows(
+    conn: &mut PgConnection,
+    org_id: &str,
+    table_name: &str,
+    buckets: Option<&[String]>,
+) -> Result<Vec<Value>, PgStoreError> {
     let meta = table_meta(table_name)?;
     let order_csv = meta
         .pk_cols
@@ -129,21 +145,22 @@ pub async fn read_pg_table_canonical_rows(
     } else {
         "to_jsonb(t)::text AS j"
     };
-    let sql = match bucket_filter {
+    let sql = match buckets {
         None => format!(
             "SELECT {proj} FROM public.{} t WHERE t.{} = $1 ORDER BY {order_csv}",
             meta.name, meta.org_col
         ),
         Some(_) => format!(
             "SELECT {proj} FROM public.{} t \
-             WHERE t.{} = $1 AND substr(t.{}, strpos(t.{}, '_') + 1, 6) = $2 ORDER BY {order_csv}",
+             WHERE t.{} = $1 AND COALESCE(substr(t.{}, strpos(t.{}, '_') + 1, 6), '000000') \
+             = ANY($2::text[]) ORDER BY {order_csv}",
             meta.name, meta.org_col, meta.bucket_col, meta.bucket_col
         ),
     };
 
     let mut q = sqlx::query(AssertSqlSafe(sql)).bind(org_id);
-    if let Some(bk) = bucket_filter {
-        q = q.bind(bk);
+    if let Some(keys) = buckets {
+        q = q.bind(keys);
     }
     let rows = q
         .fetch_all(conn)
@@ -300,9 +317,9 @@ pub async fn delete_pg_row(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    use aifina_schema_gen::baseline_table_specs;
+    use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 
     use super::{MIGRATION_TABLE_DAG, PgStoreError, b_opt, b_req, table_meta};
     use serde_json::{Value, json};
@@ -371,5 +388,43 @@ mod tests {
             dag_set.is_empty(),
             "unexpected migration tables: {dag_set:?}"
         );
+    }
+
+    #[test]
+    fn migration_dag_respects_foreign_keys_and_replay_guards()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(&compile_all_sqlite_migration(&baseline_table_specs())?)?;
+        let rank: BTreeMap<_, _> = MIGRATION_TABLE_DAG.iter().copied().zip(0..).collect();
+        let mut stmt = db.prepare(
+            r#"SELECT DISTINCT t.name, fk."table" FROM sqlite_schema t, pragma_foreign_key_list(t.name) fk
+               WHERE t.type = 'table' AND t.name <> fk."table""#,
+        )?;
+        let edges = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for edge in edges {
+            let (child, parent) = edge?;
+            if let (Some(c), Some(p)) = (rank.get(child.as_str()), rank.get(parent.as_str())) {
+                // These two commit-time FKs point back from a header to its completed contents.
+                let deferred = matches!(
+                    (child.as_str(), parent.as_str()),
+                    ("fin_journal_entry", "fin_entry_seal")
+                        | ("fin_settlement_batch", "fin_settlement_leg")
+                );
+                assert_eq!(
+                    p > c,
+                    deferred,
+                    "replay order for {child} referencing {parent}"
+                );
+            }
+        }
+        // SQLite checks journal contents on seal and rejects payroll postings to closed periods.
+        for (before, after) in [
+            ("fin_journal_line", "fin_entry_seal"),
+            ("fin_journal_corr_pair", "fin_entry_seal"),
+            ("pay_calc_register", "fin_period_lock"),
+        ] {
+            assert!(rank[before] < rank[after], "{before} must precede {after}");
+        }
+        Ok(())
     }
 }

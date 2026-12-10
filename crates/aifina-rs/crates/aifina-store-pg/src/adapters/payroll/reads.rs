@@ -11,6 +11,48 @@ use sqlx::{PgConnection, Row};
 
 use super::db_err;
 
+macro_rules! list_sql {
+    ($head:literal, $column:literal, $order:literal) => {
+        (
+            concat!(
+                include_str!(concat!("../../../sql/payroll/", $head)),
+                " ORDER BY ",
+                $order
+            ),
+            concat!(
+                include_str!(concat!("../../../sql/payroll/", $head)),
+                " AND ",
+                $column,
+                " = $2 ORDER BY ",
+                $order
+            ),
+        )
+    };
+}
+
+const PERSONS: (&str, &str) = list_sql!("persons_select.sql", "id", "created_at, id");
+const EMPLOYMENTS: (&str, &str) = list_sql!("employments_select.sql", "person_id", "hired_on, id");
+const EFS1_OUTBOX: (&str, &str) = list_sql!(
+    "efs1_outbox_select.sql",
+    "o.employment_id",
+    "o.created_at, o.id"
+);
+const REGISTER: (&str, &str) =
+    list_sql!("register_select.sql", "in_period_month", "created_at, id");
+
+async fn list_rows(
+    conn: &mut PgConnection,
+    (all, filtered): (&'static str, &'static str),
+    org: &str,
+    filter: Option<&str>,
+) -> Result<Vec<sqlx::postgres::PgRow>, ProblemDetails> {
+    let query = match filter {
+        Some(value) => sqlx::query(filtered).bind(org).bind(value),
+        None => sqlx::query(all).bind(org),
+    };
+    query.fetch_all(conn).await.map_err(db_err)
+}
+
 fn dir_allowed(ctx: &TenantCtx, dir: Option<&str>) -> bool {
     if ctx.visible_direction_ids == "*" {
         return true;
@@ -92,16 +134,7 @@ pub async fn execute_routed_query(
     Ok(page)
 }
 
-/// Capability required by HR / payroll read views.
-#[must_use]
-pub fn query_ability(key: &str) -> Option<&'static str> {
-    match key {
-        "hr.person.read" | "hr.employment.list" | "hr.efs1.outbox" => Some("hr.employee.read"),
-        "payroll.summary.read" => Some("payroll.summary.read"),
-        "payroll.register.read" | "hr.pii_vault.reveal" => Some("payroll.sensitive.read"),
-        _ => None,
-    }
-}
+pub use aifina_ports::ports::payroll::query_ability;
 
 /// Executes an HR / payroll `SemanticQuery` on the tenant-scoped PG connection.
 pub async fn query(
@@ -127,12 +160,7 @@ pub async fn query(
     let data = match key {
         "hr.person.read" => {
             let pid = filters.get("personId").and_then(Value::as_str);
-            let rows = sqlx::query(
-                "SELECT id,hr_pii_vault_id,snils_blind_idx,inn_blind_idx,tax_residency_kind,is_eio_director \
-                 FROM public.hr_person WHERE org_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY created_at, id",
-            )
-            .bind(org).bind(pid)
-            .fetch_all(&mut *conn).await.map_err(db_err)?;
+            let rows = list_rows(conn, PERSONS, org, pid).await?;
             let items: Vec<Value> = rows
                 .iter()
                 .map(|r| {
@@ -150,13 +178,7 @@ pub async fn query(
         }
         "hr.employment.list" => {
             let pid = filters.get("personId").and_then(Value::as_str);
-            let rows = sqlx::query(
-                "SELECT id,person_id,staffing_slot_id,direction_id,employment_kind,fte_fraction_bps,\
-                        is_executive_secret,hired_on,terminated_on \
-                 FROM public.hr_employment WHERE org_id=$1 AND ($2::text IS NULL OR person_id=$2) ORDER BY hired_on, id",
-            )
-            .bind(org).bind(pid)
-            .fetch_all(&mut *conn).await.map_err(db_err)?;
+            let rows = list_rows(conn, EMPLOYMENTS, org, pid).await?;
             let mut items = Vec::with_capacity(rows.len());
             for r in &rows {
                 let d: String = r.try_get("direction_id").map_err(db_err)?;
@@ -179,18 +201,7 @@ pub async fn query(
         }
         "hr.efs1.outbox" => {
             let eid = filters.get("employmentId").and_then(Value::as_str);
-            let rows = sqlx::query(
-                "SELECT o.id,o.employment_id,o.signed_event_id,o.event_code,o.gph_trauma_insured,\
-                        o.event_date,o.statutory_deadline_ts,CASE WHEN o.status='QUEUED' AND c.id IS NOT NULL \
-                        THEN CASE WHEN c.delivery_jcs IS NULL THEN 'DELIVERY_CLAIMED' ELSE 'DELIVERY_CONFIRMED' END \
-                        ELSE o.status END AS status,COALESCE(o.xml_vaulter_ref,c.xml_vaulter_ref) AS xml_vaulter_ref,e.direction_id \
-                 FROM public.hr_efs1_outbox o \
-                 LEFT JOIN hr_efs1_delivery_claim c ON c.org_id=o.org_id AND c.id=o.id \
-                         JOIN public.hr_employment e ON e.org_id=o.org_id AND e.id=o.employment_id \
-                 WHERE o.org_id=$1 AND ($2::text IS NULL OR o.employment_id=$2) ORDER BY o.created_at, o.id",
-            )
-            .bind(org).bind(eid)
-            .fetch_all(&mut *conn).await.map_err(db_err)?;
+            let rows = list_rows(conn, EFS1_OUTBOX, org, eid).await?;
             let mut items = Vec::new();
             for r in &rows {
                 let d: String = r.try_get("direction_id").map_err(db_err)?;
@@ -221,14 +232,7 @@ pub async fn query(
             }
             let cur = load_org_currency(conn, org).await?;
             let month = filters.get("inPeriodMonth").and_then(Value::as_str);
-            let rows = sqlx::query(
-                "SELECT id,person_id,employment_id,direction_id,in_period_month,for_period_month,\
-                        component_code,amount_minor,is_sensitive_entry,source_import_key,posted_entry_id \
-                 FROM public.pay_calc_register \
-                 WHERE org_id=$1 AND ($2::text IS NULL OR in_period_month=$2) ORDER BY created_at, id",
-            )
-            .bind(org).bind(month)
-            .fetch_all(&mut *conn).await.map_err(db_err)?;
+            let rows = list_rows(conn, REGISTER, org, month).await?;
             let mut items = Vec::with_capacity(rows.len());
             for r in &rows {
                 let d: Option<String> = r.try_get("direction_id").map_err(db_err)?;

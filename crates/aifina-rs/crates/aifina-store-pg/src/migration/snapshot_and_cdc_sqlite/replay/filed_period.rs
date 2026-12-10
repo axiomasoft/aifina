@@ -1,35 +1,9 @@
-use super::{MIGRATION_TABLE_DAG, replay_transaction, restore_snapshot_rows};
-use aifina_schema_gen::{DualDbDdlCompiler, ru_vat_tables};
+use super::{replay_transaction, restore_snapshot_rows, tests::read_tables};
 use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
 use aifina_testkit::{tax_history, vat_scenario::fixtures};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-#[test]
-fn vat_snapshot_visits_every_foreign_parent_before_its_children() -> TestResult {
-    let db = Connection::open_in_memory()?;
-    for spec in ru_vat_tables::new_tables() {
-        db.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
-        let pos = MIGRATION_TABLE_DAG
-            .iter()
-            .position(|name| *name == spec.name)
-            .ok_or(spec.name)?;
-        let mut stmt = db.prepare(
-            "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?1) WHERE \"table\"<>?1",
-        )?;
-        for parent in stmt.query_map([spec.name], |r| r.get::<_, String>(0))? {
-            let parent = parent?;
-            assert!(
-                MIGRATION_TABLE_DAG[..pos].contains(&parent.as_str()),
-                "{} precedes {parent}",
-                spec.name
-            );
-        }
-    }
-    Ok(())
-}
 
 fn store() -> TestResult<Connection> {
     let mut db = Connection::open_in_memory()?;
@@ -131,16 +105,17 @@ fn filed_snapshot_restores_main_book_with_its_tax_ledger_before_sealing() -> Tes
     src.execute(extra_entry, ["tax_01J0000000000000000000041X", historical])?;
     src.execute_batch(&fixtures::seal_vat_period_lock_sql(org, unit, "2025-Q4"))?;
     let read = |db: &Connection| {
-        [
-            "tax_period_lock",
-            "fin_tax_period_lock",
-            "tax_ledger_entry",
-            "ru_vat_invoice",
-            "ru_vat_sales_book",
-        ]
-        .into_iter()
-        .map(|t| Ok((t.to_owned(), read_sqlite_table_canonical_rows(db, org, t)?)))
-        .collect::<Result<BTreeMap<_, _>, String>>()
+        read_tables(
+            db,
+            org,
+            &[
+                "tax_period_lock",
+                "fin_tax_period_lock",
+                "tax_ledger_entry",
+                "ru_vat_invoice",
+                "ru_vat_sales_book",
+            ],
+        )
     };
     let snapshot = read(&src)?;
     assert!(

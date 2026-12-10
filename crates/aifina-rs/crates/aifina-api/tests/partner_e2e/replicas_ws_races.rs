@@ -24,7 +24,8 @@ use super::{
 };
 
 #[tokio::test]
-async fn p27_replicas_fail_closed_boot_ws_race_barriers_and_signal_loss() -> Result<(), String> {
+async fn replica_boot_requires_a_key_and_ws_revocation_survives_signal_loss() -> Result<(), String>
+{
     let cluster = PgPartnerCluster::start("ws_races").await?;
 
     // 1. Fail-closed boot WITHOUT partner assertion signing key -> MUST fail 503!

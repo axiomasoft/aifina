@@ -15,12 +15,12 @@ use hyper::{Method, StatusCode};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::fixtures::{P26PgHarness, build_signed_axlic, http_call, now_utc_secs};
+use super::fixtures::{EntitlementPgHarness, build_signed_axlic, http_call, now_utc_secs};
 
 #[tokio::test]
 async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -> Result<(), String>
 {
-    let h = P26PgHarness::start("aifina_p26_tamper").await?;
+    let h = EntitlementPgHarness::start("aifina_p26_tamper").await?;
     let now_s = now_utc_secs();
 
     // 1. Fail-closed startup checks without CP authority key / axlic verifying keys:

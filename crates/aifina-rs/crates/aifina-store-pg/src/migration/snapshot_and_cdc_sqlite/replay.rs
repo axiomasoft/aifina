@@ -3,11 +3,11 @@ use super::{apply_sqlite_digest_state_delta, clone_dek, open_sqlite_migrator};
 use crate::migration::snapshot_and_cdc::{CdcEventRow, MAX_MIGRATION_BATCH_ROWS, SnapshotPackage};
 use crate::migration::table_io::{MIGRATION_TABLE_DAG, table_meta};
 use crate::migration::table_io_sqlite::{
-    delete_sqlite_row, fetch_sqlite_row_by_pk, upsert_sqlite_row,
+    delete_sqlite_row, fetch_sqlite_row_by_pk, upsert_sqlite_row, write_sqlite_row,
 };
 use crate::pool_factory::PgStoreError;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -66,6 +66,12 @@ fn restore_snapshot_rows(
     tables: &BTreeMap<String, Vec<Value>>,
 ) -> Result<(), PgStoreError> {
     let mut final_states = Vec::new();
+    let versioned_employments: BTreeSet<_> = tables
+        .get("hr_position_occupancy")
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["employment_id"].as_str())
+        .collect();
     for &table in MIGRATION_TABLE_DAG {
         let Some(rows) = tables.get(table) else {
             continue;
@@ -73,10 +79,31 @@ fn restore_snapshot_rows(
         for batch in rows.chunks(MAX_MIGRATION_BATCH_ROWS) {
             for row in batch {
                 let previous = fetch_sqlite_row_by_pk(conn, org_id, table, row)?;
+                let stage_slot = table == "hr_employment"
+                    && !row["staffing_slot_id"].is_null()
+                    && row["id"]
+                        .as_str()
+                        .is_some_and(|id| versioned_employments.contains(id));
                 if replayed_sqlite_row_matches(table, previous.as_ref(), row)? {
-                    continue;
+                    if !stage_slot {
+                        continue;
+                    }
+                    let has_history = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM hr_position_occupancy WHERE org_id=?1 AND employment_id=?2)",
+                        (org_id, row["id"].as_str()), |r| r.get::<_, bool>(0),
+                    ).map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                    if has_history {
+                        continue;
+                    }
                 }
                 match table {
+                    "hr_employment" if stage_slot => {
+                        // The original slot counts towards capacity only for legacy employees
+                        // without occupancy history. Install that history before assigning it.
+                        let mut unassigned = row.clone();
+                        unassigned["staffing_slot_id"] = Value::Null;
+                        write_sqlite_row(conn, table, &unassigned, previous.as_ref())?;
+                    }
                     "doc_header" if row["status"] != "DRAFT" => {
                         let mut draft = row.clone();
                         draft["status"] = Value::String("DRAFT".into());
@@ -95,7 +122,7 @@ fn restore_snapshot_rows(
                     // evidence only after both journal and VAT main-book history are present.
                     "fin_tax_period_lock" if row["lock_status"] != "OPEN" => {}
                     _ => {
-                        upsert_sqlite_row(conn, table, row)?;
+                        write_sqlite_row(conn, table, row, previous.as_ref())?;
                         continue;
                     }
                 }
@@ -111,6 +138,8 @@ fn restore_snapshot_rows(
 
 #[cfg(test)]
 mod filed_period;
+#[cfg(test)]
+mod workforce_and_stock;
 
 pub(crate) async fn import_snapshot_sqlite(
     db_path: &Path,
@@ -241,7 +270,7 @@ pub(crate) async fn apply_cdc_sqlite(
                     "I" | "U" => {
                         if let Some(ref nr) = ev.new_row
                             && !replayed_sqlite_row_matches(&ev.table_name, prev.as_ref(), nr)? {
-                            upsert_sqlite_row(conn, &ev.table_name, nr)?;
+                            write_sqlite_row(conn, &ev.table_name, nr, prev.as_ref())?;
                         }
                     }
                     "D" => delete_sqlite_row(conn, &org, &ev.table_name, &ev.pk_tuple)?,
@@ -287,18 +316,39 @@ mod tests {
     use crate::migration::row_bucket_key;
     use aifina_store_sqlite::migration_cdc::read_sqlite_table_canonical_rows;
     use rusqlite::Connection;
+    use serde_json::Value;
     use std::collections::BTreeMap;
+
+    pub(super) fn baseline() -> rusqlite::Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!(
+            "../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
+        ))?;
+        Ok(db)
+    }
+
+    pub(super) fn read_tables(
+        db: &Connection,
+        org: &str,
+        tables: &[&str],
+    ) -> Result<BTreeMap<String, Vec<Value>>, String> {
+        tables
+            .iter()
+            .map(|&name| {
+                Ok((
+                    name.to_owned(),
+                    read_sqlite_table_canonical_rows(db, org, name)?,
+                ))
+            })
+            .collect()
+    }
 
     #[test]
     fn dimension_set_snapshot_replays_into_empty_baseline() -> Result<(), Box<dyn std::error::Error>>
     {
-        let baseline = include_str!(
-            "../../../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
-        );
         let org = "org_01J00000000000000000000001";
         let dimension = "dim_01K22200000000000000000001";
-        let source = Connection::open_in_memory()?;
-        source.execute_batch(baseline)?;
+        let source = baseline()?;
         source.execute(
             "INSERT INTO fin_dimension_set(id,org_id,created_at,canonical_blake3_hex,dims_jcs,dim_count)
              VALUES(?1,?2,1000,lower(hex(zeroblob(32))),'{}',1)", [dimension, org],
@@ -309,19 +359,10 @@ mod tests {
             [org, dimension],
         )?;
         let read = |db: &Connection| {
-            ["fin_dimension_set", "fin_dimension_set_entry"]
-                .into_iter()
-                .map(|name| {
-                    Ok((
-                        name.to_owned(),
-                        read_sqlite_table_canonical_rows(db, org, name)?,
-                    ))
-                })
-                .collect::<Result<BTreeMap<_, _>, String>>()
+            read_tables(db, org, &["fin_dimension_set", "fin_dimension_set_entry"])
         };
         let snapshot = read(&source)?;
-        let mut target = Connection::open_in_memory()?;
-        target.execute_batch(baseline)?;
+        let mut target = baseline()?;
         for _ in 0..2 {
             replay_transaction(&mut target, false, |db| {
                 restore_snapshot_rows(db, org, &snapshot)

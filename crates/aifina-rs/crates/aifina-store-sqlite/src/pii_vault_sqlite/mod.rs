@@ -17,13 +17,12 @@ use aifina_core::PrefixedUlid;
 use aifina_org::pii_vault::store_port::{FencedDestructionState, LoadedSubjectState};
 use aifina_org::pii_vault::{
     BlindIndexFieldKind, BlindIndexRecord, DestructionActRecord, DestructionAuditAttribution,
-    DestructionSlot, HoldBasis, KeySlot, PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore,
-    ReplayReport, RetentionHoldRecord, SignedWormActHistory, SubjectRecord, VaultCipherRecord,
-    VaultKeyRecord, VaultStatus, check_full_shred_eligibility,
-    check_sod10_litigation_release_vs_shred, compute_release_retain_until,
-    extend_retention_deadline,
+    DestructionSlot, HoldBasis, PiiVaultError, PiiVaultReadAuditEntry, PiiVaultStore, ReplayReport,
+    RetentionHoldRecord, SignedWormActHistory, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
+    VaultStatus, check_full_shred_eligibility, check_sod10_litigation_release_vs_shred,
+    compute_release_retain_until, extend_retention_deadline,
 };
-use aifina_ports::{BoxFuture, ExternalRetentionKeyringPort, SubjectKeySlotRef};
+use aifina_ports::{BoxFuture, ExternalRetentionKeyringPort};
 use ed25519_dalek::VerifyingKey;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 

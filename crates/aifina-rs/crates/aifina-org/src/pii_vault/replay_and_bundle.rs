@@ -12,10 +12,6 @@ pub use bundle::PiiVaultBundle;
 pub use bundle::export_pii_vault_bundle;
 pub use bundle::import_pii_vault_bundle_and_reapply;
 
-use std::fs;
-use std::io::Write;
-use std::path::Path;
-
 use aifina_core::canonicalize_jcs_bytes;
 use aifina_ports::{ExternalRetentionKeyringPort, SubjectKeySlotRef};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -24,9 +20,10 @@ use sha2::{Digest, Sha256};
 
 use crate::pii_vault::envelope_crypto::PiiEnvelopeCrypto;
 use crate::pii_vault::store_port::PiiVaultStore;
+use crate::pii_vault::vault_orchestrator::revoke_subject_keys;
 use crate::pii_vault::{
-    BlindIndexRecord, DestructionActRecord, DestructionSlot, KeySlot, PiiVaultError,
-    RetentionHoldRecord, SubjectRecord, VaultCipherRecord, VaultKeyRecord,
+    BlindIndexRecord, DestructionActRecord, PiiVaultError, RetentionHoldRecord, SubjectRecord,
+    VaultCipherRecord, VaultKeyRecord,
 };
 
 /// Durable write-ahead external WORM destruction history sink invoked strictly BEFORE
@@ -182,54 +179,6 @@ impl SignedWormActHistory {
         })
     }
 
-    /// Loads and parses a persisted [`SignedWormActHistory`] from `path`.
-    pub fn load_from_file(path: &Path) -> Result<Self, PiiVaultError> {
-        let bytes = fs::read(path).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "failed to read external WORM history '{}': {e}",
-                path.display()
-            ))
-        })?;
-        serde_json::from_slice(&bytes).map_err(|e| {
-            PiiVaultError::WormHistoryUnverifiable(format!(
-                "corrupted external WORM history '{}': {e}",
-                path.display()
-            ))
-        })
-    }
-
-    /// Atomically persists this [`SignedWormActHistory`] as canonical RFC 8785 JCS to `path`.
-    pub fn save_atomic_jcs(&self, path: &Path) -> Result<(), PiiVaultError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                PiiVaultError::Storage(format!("create WORM history parent dir: {e}"))
-            })?;
-        }
-        let jcs = canonicalize_jcs_bytes(self)
-            .map_err(|e| PiiVaultError::Storage(format!("WORM history JCS encode: {e}")))?;
-        let tmp = path.with_extension("worm.tmp");
-        {
-            let mut f = fs::File::create(&tmp)
-                .map_err(|e| PiiVaultError::Storage(format!("create WORM history tmp: {e}")))?;
-            f.write_all(&jcs)
-                .map_err(|e| PiiVaultError::Storage(format!("write WORM history tmp: {e}")))?;
-            f.sync_all()
-                .map_err(|e| PiiVaultError::Storage(format!("fsync WORM history tmp: {e}")))?;
-        }
-        fs::rename(&tmp, path)
-            .map_err(|e| PiiVaultError::Storage(format!("rename WORM history tmp: {e}")))?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = fs::File::open(parent)
-        {
-            dir.sync_all().map_err(|e| {
-                PiiVaultError::Storage(format!("fsync WORM history parent dir: {e}"))
-            })?;
-        }
-        Ok(())
-    }
-
     /// Appends one committed destruction act to an existing verified [`SignedWormActHistory`]
     /// (idempotently skipping duplicates by `(org_id, subject_id, destroyed_slot)`) and re-signs
     /// the updated chain head through `verified_through_utc_ms`.
@@ -361,27 +310,18 @@ pub async fn reapply_post_cutoff_destruction_acts<S: PiiVaultStore>(
         }
         report.verified_acts_scanned += 1;
 
-        // Also ensure external keyring slot(s) are permanently revoked!
-        if let Ok((_subj, keys, _ciphers, _holds)) = store
+        let keys = match store
             .load_subject_state(org_id, &entry.act.subject_id)
             .await
         {
-            for k in &keys {
-                let should_revoke = match entry.act.destroyed_slot {
-                    DestructionSlot::OptOperationalDek => k.key_slot == KeySlot::OptOperationalDek,
-                    DestructionSlot::AllSubjectKeys => true,
-                };
-                if should_revoke {
-                    let slot_ref = SubjectKeySlotRef::new(
-                        &k.org_id,
-                        &k.retention_bucket_id,
-                        &k.subject_id,
-                        k.key_slot.as_sql(),
-                    );
-                    keyring.revoke_subject_slot(&slot_ref)?;
-                }
+            Ok((_, keys, _, _)) => keys,
+            Err(PiiVaultError::SubjectNotFound(_)) => {
+                report.already_applied_count += 1;
+                continue;
             }
-        }
+            Err(err) => return Err(err),
+        };
+        revoke_subject_keys(keyring, &keys, entry.act.destroyed_slot)?;
 
         let mutated = store
             .replay_verified_destruction_act(&entry.act, &entry.journal_payload_jcs)

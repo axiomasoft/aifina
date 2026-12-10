@@ -6,7 +6,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    ru_vat_tables::{req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 /// Install after the agent run, party, bank account and command receipt tables.
@@ -41,7 +41,7 @@ pub fn tables() -> Vec<TableSpec> {
                 req("receipt_id", Id),
                 req("lease_status", Text)
                     .with_check("lease_status IN ('executed','compensated_tombstone','reversed')"),
-                crate::ru_vat_tables::opt("entry_id", Id),
+                opt("entry_id", Id),
             ],
             AppendOnlyWorm,
             vec![

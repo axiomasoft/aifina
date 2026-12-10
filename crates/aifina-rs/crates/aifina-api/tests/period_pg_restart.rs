@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 use authenticated_http::{http_post_as, open_http_host};
 #[path = "support/journal_host.rs"]
 mod journal_host;

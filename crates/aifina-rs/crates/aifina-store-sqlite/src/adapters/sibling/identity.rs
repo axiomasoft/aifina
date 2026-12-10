@@ -7,22 +7,13 @@ use aifina_org::{
 };
 
 /// Scope and time apply to both the alias and its surviving link. LIMIT 2 detects ambiguity.
-pub const LINK_SQL: &str = "WITH scope AS (
-    SELECT CAST($1 AS TEXT) org, CAST($2 AS TEXT) kind, CAST($3 AS TEXT) external,
-           CAST($4 AS BIGINT) instant, CAST($5 AS TEXT) system, CAST($6 AS TEXT) tenant
-), active AS (
-    SELECT l.*, s.external, s.instant FROM scope s JOIN core_organization o
-    ON o.id=s.org AND o.deleted_at IS NULL AND o.tenant_account_id=s.tenant JOIN ext_identity_link l
-    ON l.org_id=o.id AND l.external_system=s.system AND l.entity_kind=s.kind
-    WHERE COALESCE(l.valid_from,l.created_at)<=s.instant AND (l.valid_to IS NULL OR l.valid_to>s.instant)
-)
-SELECT id,external_id,internal_id,COALESCE(valid_from,created_at),valid_to,NULL AS alias_id,NULL AS merged_at
-FROM active WHERE external_id=external
-UNION ALL
-SELECT l.id,l.external_id,l.internal_id,COALESCE(l.valid_from,l.created_at),l.valid_to,a.id,a.merged_at
-FROM active l JOIN ext_identity_alias a ON a.org_id=l.org_id AND a.external_system=l.external_system
-AND a.entity_kind=l.entity_kind AND a.canonical_link_id=l.id AND a.canonical_internal_ulid=l.internal_id
-WHERE a.alias_external_id=l.external AND a.merged_at<=l.instant LIMIT 2";
+pub const LINK_SQL: &str = concat!(
+    "WITH scope AS (SELECT 0 AS ordinal, CAST($1 AS TEXT) org, CAST($2 AS TEXT) kind,
+        CAST($3 AS TEXT) external, CAST($4 AS BIGINT) instant, CAST($5 AS TEXT) system,
+        CAST($6 AS TEXT) tenant), ",
+    include_str!("../../../sql/queries/sibling_identity_candidates.sql"),
+    "SELECT id,external_id,internal_id,start,stop,alias_id,merged_at FROM links LIMIT 2"
+);
 
 /// Projection of a live link and optional alias from the same database snapshot.
 pub type LinkRow = (

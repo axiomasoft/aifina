@@ -20,7 +20,7 @@ use super::fixtures::{
 };
 
 #[tokio::test]
-async fn all_five_directions_migrator_rls_and_p23_sys_tables_isolated() -> Result<(), String> {
+async fn all_five_migration_directions_enforce_rls_on_tenant_system_tables() -> Result<(), String> {
     let pg = TestDatabases::migration("migration_directions", Some("aifina_p23_dst")).await?;
     let (su_src, su_dst) = bootstrap_pg_src_and_dst(&pg, "aifina_p23_dst").await?;
     let tmp = TempDirGuard::new("dir5")?;

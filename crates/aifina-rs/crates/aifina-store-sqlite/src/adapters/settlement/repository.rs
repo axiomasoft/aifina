@@ -15,9 +15,10 @@ use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilt
 use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::codec::{batch_from_row, leg_from_row, open_item_from_row, rounding_mode_as_str};
+use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
 use super::db_err;
 use super::locks::verify_writer_lock;
+use super::repo_helpers::attach_legs;
 
 pub(crate) struct SqliteSettlementRepository<'a> {
     pub(crate) conn: &'a Connection,
@@ -66,21 +67,6 @@ impl<'a> SqliteSettlementRepository<'a> {
     pub(crate) fn with_license_admission_epoch(mut self, epoch: Option<i64>) -> Self {
         self.license_admission_epoch = epoch;
         self
-    }
-
-    fn load_legs_for_batch(&self, batch_id: &str) -> Result<Vec<SettlementLeg>, ProblemDetails> {
-        let mut stmt = self
-            .conn
-            .prepare_cached(include_str!(
-                "../../../sql/settlement/queries/select_batch_legs.sql"
-            ))
-            .map_err(db_err)?;
-        let rows = stmt
-            .query_map(rusqlite::params![self.ctx.org_id.as_str(), batch_id], |r| {
-                Ok(leg_from_row(r))
-            })
-            .map_err(db_err)?;
-        rows.map(|r| r.map_err(db_err)?).collect()
     }
 }
 
@@ -177,16 +163,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         for r in rows {
             batches.push(r.map_err(db_err)??);
         }
-        let mut out = Vec::with_capacity(batches.len());
-        for (batch, is_unallocated) in batches {
-            let legs = self.load_legs_for_batch(batch.id.as_str())?;
-            out.push(SettlementBatchWithLegs {
-                batch,
-                legs,
-                is_unallocated,
-            });
-        }
-        Ok(out)
+        attach_legs(self.conn, self.ctx.org_id.as_str(), batches)
     }
 
     async fn load_batch(
@@ -209,13 +186,7 @@ impl SettlementRepository for SqliteSettlementRepository<'_> {
         let Some(parsed) = row else {
             return Ok(None);
         };
-        let (batch, is_unallocated) = parsed?;
-        let legs = self.load_legs_for_batch(batch.id.as_str())?;
-        Ok(Some(SettlementBatchWithLegs {
-            batch,
-            legs,
-            is_unallocated,
-        }))
+        Ok(attach_legs(self.conn, self.ctx.org_id.as_str(), vec![parsed?])?.pop())
     }
 
     async fn load_period_lock(

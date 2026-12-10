@@ -7,7 +7,11 @@ use aifina_ports::{
 };
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
 
 /// TLS-pinned operator ingress, provisioned by the host.
 #[derive(serde::Deserialize)]
@@ -26,6 +30,13 @@ pub struct Operators {
     pub astral: Option<OperatorEndpoint>,
     /// Kontur Extern standby gateway.
     pub kontur: OperatorEndpoint,
+}
+impl Operators {
+    pub(super) fn selected(&self) -> (&'static str, &OperatorEndpoint) {
+        self.astral
+            .as_ref()
+            .map_or(("KONTUR_EXTERN", &self.kontur), |e| ("ASTRAL_PLATFORM", e))
+    }
 }
 /// One short transaction on the admitted writer.
 #[derive(Clone)]
@@ -125,39 +136,17 @@ pub async fn deliver(
     custody: &dyn FileCustodyPort,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    let (provider, endpoint) = ops
-        .astral
-        .as_ref()
-        .map_or(("KONTUR_EXTERN", &ops.kontur), |e| ("ASTRAL_PLATFORM", e));
-    if let Claim::Send(raw) = store.transition(ctx, id, Transition::Inspect, now).await? {
-        verify_signatures(&raw, now)?;
-    }
-    let response = match store
-        .transition(ctx, id, Transition::Claim(provider), now)
-        .await?
-    {
-        Claim::Complete => return Ok(()),
-        Claim::Lookup => egress
-            .lookup_delivery_receipt(&ctx.org_id, id.as_str())
-            .await?
-            .ok_or_else(|| {
-                ProblemDetails::from_code(
-                    "aifina.tks.ack_unresolved",
-                    "delivery quarantined pending original operator acknowledgement",
-                )
-                .with_status(409)
-            })?,
-        Claim::Send(payload) => {
-            send(
-                egress,
-                &ctx.org_id,
-                id.as_str(),
-                provider,
-                endpoint,
-                payload.into_bytes(),
-            )
-            .await?
+    let verified = match store.transition(ctx, id, Transition::Inspect, now).await? {
+        Claim::Send(raw) => {
+            verify_signatures(&raw, now)?;
+            Some(raw)
         }
+        Claim::Lookup | Claim::Complete => None,
+    };
+    let claim = |provider| store.transition(ctx, id, Transition::Claim(provider), now);
+    let Some(response) = submit_or_lookup(&ctx.org_id, id, ops, egress, verified, claim).await?
+    else {
+        return Ok(());
     };
     if !(200..300).contains(&response.status_code) {
         return Err(invalid("operator acceptance unresolved"));
@@ -193,6 +182,48 @@ pub async fn deliver(
         .await?;
     Ok(())
 }
+async fn submit_or_lookup<F>(
+    org: &OrgId,
+    id: &TaxId,
+    ops: &Operators,
+    egress: &dyn EgressPort,
+    verified: Option<String>,
+    claim: impl FnOnce(&'static str) -> F,
+) -> Result<Option<EgressResponse>, ProblemDetails>
+where
+    F: Future<Output = Result<Claim, ProblemDetails>>,
+{
+    let (provider, endpoint) = ops.selected();
+    let request = verified
+        .map(|payload| endpoint.request(org, id.as_str(), provider, payload.into_bytes()))
+        .transpose()?;
+    match claim(provider).await? {
+        Claim::Complete => Ok(None),
+        Claim::Lookup => {
+            let response = egress
+                .lookup_delivery_receipt(org, id.as_str())
+                .await?
+                .ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.tks.ack_unresolved",
+                        "delivery quarantined pending original operator acknowledgement",
+                    )
+                    .with_status(409)
+                })?;
+            Ok(Some(response))
+        }
+        Claim::Send(payload) => {
+            let request = request
+                .filter(|request| request.body_bytes.as_deref() == Some(payload.as_bytes()))
+                .ok_or_else(|| invalid("claim differs from verified signed effect"))?;
+            egress
+                .send_signed_or_pinned_request(&request)
+                .await
+                .map(Some)
+        }
+    }
+}
+
 pub(crate) async fn send(
     egress: &dyn EgressPort,
     org: &OrgId,
@@ -201,27 +232,50 @@ pub(crate) async fn send(
     endpoint: &OperatorEndpoint,
     body: Vec<u8>,
 ) -> Result<EgressResponse, ProblemDetails> {
-    if !endpoint.uri.starts_with("https://")
-        || endpoint.pin.len() != 64
-        || !endpoint.pin.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(invalid("invalid pinned operator endpoint"));
+    let request = endpoint.request(org, key, provider, body)?;
+    egress.send_signed_or_pinned_request(&request).await
+}
+
+impl OperatorEndpoint {
+    pub(crate) fn validate(&self) -> Result<(), ProblemDetails> {
+        let syntax_violation = Cell::new(false);
+        let valid_url = url::Url::options()
+            .syntax_violation_callback(Some(&|_| syntax_violation.set(true)))
+            .parse(&self.uri)
+            .is_ok_and(|url| url.has_host() && url.fragment().is_none());
+        if !self.uri.starts_with("https://")
+            || !valid_url
+            || syntax_violation.get()
+            || self.pin.len() != 64
+            || !self.pin.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(invalid("invalid pinned operator endpoint"));
+        }
+        Ok(())
     }
-    egress
-        .send_signed_or_pinned_request(&EgressRequest {
+
+    pub(crate) fn request(
+        &self,
+        org: &OrgId,
+        key: &str,
+        provider: &str,
+        body: Vec<u8>,
+    ) -> Result<EgressRequest, ProblemDetails> {
+        self.validate()?;
+        Ok(EgressRequest {
             org_id: org.clone(),
             connector_key: provider.into(),
             method: EgressHttpMethod::Post,
-            target_uri: endpoint.uri.clone(),
+            target_uri: self.uri.clone(),
             headers: BTreeMap::from([
                 ("Idempotency-Key".into(), key.into()),
                 ("Content-Type".into(), "application/json".into()),
             ]),
             body_bytes: Some(body),
             enforce_draft_only_payload_guard: false,
-            tls_pin_sha256: Some(endpoint.pin.clone()),
+            tls_pin_sha256: Some(self.pin.clone()),
         })
-        .await
+    }
 }
 
 fn verify_signatures(raw: &str, now: i64) -> Result<(), ProblemDetails> {

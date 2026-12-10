@@ -13,7 +13,7 @@ mod treasury_tables;
 use crate::{
     LogicalType::{CanonicalText as Text, MoneyMinorI64, PrefixedUlid, UnixEpochMsI64 as Int},
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{req, tbl, uq},
+    dual_db_ddl_generator::{opt, req, tbl, uq},
 };
 
 const CONNECTION: &str = "bnk_connection";
@@ -36,7 +36,7 @@ pub fn tables() -> Vec<TableSpec> {
         tbl(
             CONNECTION,
             vec![
-                crate::ru_vat_tables::opt("igk_contract_id", PrefixedUlid),
+                opt("igk_contract_id", PrefixedUlid),
                 req("provider_code", Text).with_check("length(trim(provider_code)) > 0"),
                 req("proxyma_secret_ref", Text).with_check("length(trim(proxyma_secret_ref)) > 0"),
                 req("expires_at_ms", Int).with_default("0", "0"),

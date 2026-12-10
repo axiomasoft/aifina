@@ -5,7 +5,7 @@ use crate::{
         SignedJcsText as Jcs, UnixEpochMsI64 as Int,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{ccy, ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{currency_code_with_default, ix, opt, req, tbl, uq},
 };
 
 pub(super) fn tables() -> Vec<TableSpec> {
@@ -18,7 +18,7 @@ pub(super) fn tables() -> Vec<TableSpec> {
             req("regime", Text).with_check("regime IN ('44FZ','223FZ','275FZ')"),
             req("mode", Text).with_check("mode IN ('TREASURY_LS_44FZ','BANK_SUPPORT_223FZ','SPECIAL_55_IGK_275FZ')"),
             req("role", Text).with_check("role IN ('HEAD_CONTRACTOR','SUBCONTRACTOR_BUYER','SUBCONTRACTOR_SUPPLIER')"),
-            req("registry_number", Text), req("igk_code", Text), opt("account_id", Id), ccy(),
+            req("registry_number", Text), req("igk_code", Text), opt("account_id", Id), currency_code_with_default("'RUB'"),
             req("contract_total_minor", Minor).with_check("contract_total_minor >= 0"),
             req("advance_target_minor", Minor).with_check("advance_target_minor BETWEEN 0 AND contract_total_minor"),
             req("bid_security_minor", Minor).with_check("bid_security_minor >= 0"),

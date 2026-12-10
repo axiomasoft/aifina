@@ -16,12 +16,8 @@
 mod seal_file;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static SEAL_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -336,9 +332,7 @@ impl LocalAuthorityAnchor {
         };
         let signed = SignedAuthoritySeal::sign(payload, signing_key)?;
         signed.verify(&self.verifying_key)?;
-        Self::write_seal_atomic(&self.seal_path, &signed)?;
-        self.last_verified_seal = signed;
-        Ok(())
+        self.replace_seal(signed)
     }
 
     /// Immediately fences this live anchor into [`InstanceWriteMode::ClonedInstanceReadOnly`]
@@ -416,14 +410,13 @@ impl LocalAuthorityAnchor {
         };
         let signed = SignedAuthoritySeal::sign(payload, signing_key)?;
         signed.verify(&self.verifying_key)?;
-        Self::write_seal_atomic(&self.seal_path, &signed)?;
+        self.replace_seal(signed)?;
 
         local_state.lineage_id = new_active_lineage_id;
         local_state.writer_epoch = promoted_epoch;
         local_state.effect_seq = promoted_effect_seq;
         local_state.doc_numbers = reconciled_high_water;
 
-        self.last_verified_seal = signed;
         self.mode = InstanceWriteMode::ActiveWriter;
         self.mismatch_reason = None;
         Ok(next_allocatable)

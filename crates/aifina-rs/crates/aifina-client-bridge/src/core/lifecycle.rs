@@ -1,8 +1,19 @@
 use super::LocalCoreEngine;
 use crate::api::{ProblemDetailsDto, ShutdownReport};
+use aifina_store_sqlite::local_authority_anchor::InstanceWriteMode;
 use std::time::Duration;
 
 impl LocalCoreEngine {
+    /// Returns the current `LocalAuthorityAnchor` write mode (`ACTIVE_WRITER`,
+    /// `CLONED_INSTANCE_READ_ONLY`, or `FENCED_RECONCILIATION_MODE`).
+    #[must_use]
+    pub(crate) fn write_mode(&self) -> InstanceWriteMode {
+        self.authority
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .mode()
+    }
+
     pub(crate) async fn suspend_storage(&self) -> Result<ShutdownReport, ProblemDetailsDto> {
         let report = self.host.suspend_or_shutdown(false).await.map_err(|e| {
             ProblemDetailsDto::from_parts(

@@ -10,8 +10,10 @@ pub mod osno_close_adapter;
 pub mod psn_and_local_coordinator;
 
 use aifina_core::{
-    OrgId, PrefixedUlid, ProblemDetails, TaxId, TenantId, canonicalize_jcs_string, scan_json_strict,
+    BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TaxId, TenantId, canonicalize_jcs_string,
+    scan_json_strict,
 };
+use aifina_ledger::domain::month_close::period_end_date;
 use aifina_ports::OutboxEvent;
 use aifina_tax::domain::pack::{Manifest, PackData};
 use serde_json::{Map, Value, json};
@@ -353,22 +355,15 @@ fn decode_row(r: &SqlRow, spec: &str) -> Result<Value, ProblemDetails> {
     Ok(Value::Object(obj))
 }
 
-pub(crate) fn period_end_iso(p: &str) -> Result<String, ProblemDetails> {
-    if p.len() != 7 || p.as_bytes()[4] != b'-' {
-        return Err(bad_in(p));
-    }
-    let (yr, mo): (i16, i8) = (
-        p[0..4].parse().map_err(bad_in)?,
-        p[5..7].parse().map_err(bad_in)?,
-    );
-    Ok(jiff::civil::date(yr, mo, jiff::civil::date(yr, mo, 1).days_in_month()).to_string())
+fn reporting_date(period: &str) -> Result<BusinessDate, ProblemDetails> {
+    period_end_date(period).map_err(|e| bad_in(e.detail))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn capabilities_error_codes_and_period_ends_resolve() {
+    fn capabilities_and_error_codes_resolve() {
         assert_eq!(
             command_ability("ru.regimes.ausn.settle"),
             Some("tax.calculation.run")
@@ -381,7 +376,27 @@ mod tests {
         let e2 = map_regime_wasm_err("no verified regional pack coverage");
         assert_eq!(e1.code, "aifina.tax.declaration_exempt_on_ausn");
         assert_eq!(e2.code, "aifina.tax.territory_unverified_no_pack_coverage");
-        assert_eq!(period_end_iso("2026-02").expect("f"), "2026-02-28");
-        assert_eq!(period_end_iso("2028-02").expect("l"), "2028-02-29");
+    }
+
+    #[test]
+    fn osno_reporting_date_requires_a_civil_month() -> Result<(), ProblemDetails> {
+        assert_eq!(reporting_date("2026-02")?.to_string(), "2026-02-28");
+        assert_eq!(reporting_date("2028-02")?.to_string(), "2028-02-29");
+        for invalid in [
+            "",
+            "2026-2",
+            "2026-00",
+            "2026-13",
+            "2026/02",
+            "2026-02-01",
+            "+026-02",
+            "2026-+2",
+            "20€-02",
+        ] {
+            let err = reporting_date(invalid).expect_err("invalid reporting month");
+            assert_eq!(err.status, 422, "{invalid}");
+            assert_eq!(err.code, "aifina.tax.regimes_invalid", "{invalid}");
+        }
+        Ok(())
     }
 }

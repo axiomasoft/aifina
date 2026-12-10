@@ -9,7 +9,9 @@ use hyper::{Method, StatusCode};
 use serde_json::json;
 use utoipa::OpenApi as _;
 
-use super::fixtures::{P26PgHarness, build_signed_axlic, http_call, iso_from_epoch, now_utc_secs};
+use super::fixtures::{
+    EntitlementPgHarness, build_signed_axlic, http_call, iso_from_epoch, now_utc_secs,
+};
 
 #[tokio::test]
 async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -> Result<(), String>
@@ -17,7 +19,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     let ext_paths = &EntitlementsOpenApi::openapi().paths.paths;
     assert!(ext_paths.contains_key("/api/v1/org/entitlements"));
     assert!(ext_paths.contains_key("/api/v1/org/entitlements/activate-axlic"));
-    let h = P26PgHarness::start("aifina_p26_http").await?;
+    let h = EntitlementPgHarness::start("aifina_p26_http").await?;
     let (state, addr) = h.boot_server().await?;
     let now_s = now_utc_secs();
     let hdr = |tok: &str| -> String { format!("Bearer {tok}") };

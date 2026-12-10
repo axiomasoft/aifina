@@ -202,7 +202,9 @@ pub async fn dispatch_with_fx_and_coordinator<
         .map_err(|e| invalid_settlement("aifina.ledger.invalid_receipt", e.to_string()))
 }
 
-fn parse_payload<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, ProblemDetails> {
+pub(super) fn parse_payload<T: serde::de::DeserializeOwned>(
+    raw: &str,
+) -> Result<T, ProblemDetails> {
     serde_json::from_str(raw)
         .map_err(|e| invalid_settlement("aifina.validation.invalid_payload", e.to_string()))
 }

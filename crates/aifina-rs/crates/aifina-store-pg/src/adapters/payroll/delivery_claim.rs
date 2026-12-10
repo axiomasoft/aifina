@@ -1,10 +1,11 @@
 //! Short placement-fenced transactions around each statutory delivery transition.
-use super::adjustment::Result;
 use crate::{PgStoreError, PlacementRouter, token_bucket::PerOrgTokenBucket};
-use aifina_core::{OrgId, PrefixedUlid, TenantCtx};
+use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_pack_ru_connector::sedo::delivery::{Claim, DeliveryStore};
 pub use aifina_store_sqlite::adapters::payroll::delivery_claim::Admission;
 use aifina_store_sqlite::adapters::payroll::delivery_claim::claim_or_ack;
+
+type Result<T> = std::result::Result<T, ProblemDetails>;
 
 /// Delivery worker bound to the identity that queued the signed reply.
 pub struct PgClaims<'a>(

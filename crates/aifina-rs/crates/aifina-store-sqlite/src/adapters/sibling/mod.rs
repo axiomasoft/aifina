@@ -1,7 +1,7 @@
 //! Standalone sibling admission on the host's persistent writer.
 pub mod attendance;
-#[cfg(test)]
-mod attendance_smoke;
+#[cfg(any(test, feature = "sibling-test-fixtures"))]
+pub mod attendance_fixtures;
 pub mod attendance_sql;
 use crate::standalone_db_opener::SqliteLifecycleHost;
 use aifina_bridges::sibling::{

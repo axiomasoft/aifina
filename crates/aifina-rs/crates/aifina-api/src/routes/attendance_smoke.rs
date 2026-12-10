@@ -1,5 +1,3 @@
-#[path = "../../../aifina-store-sqlite/src/adapters/sibling/attendance_smoke.rs"]
-mod fixtures;
 use super::attendance::PATH;
 use crate::{
     ApiConfig, ApiState, build_router,
@@ -7,6 +5,7 @@ use crate::{
 };
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorKind, PrefixedUlid, canonicalize_jcs_bytes};
+use aifina_store_sqlite::adapters::sibling::attendance_fixtures::*;
 use aifina_store_sqlite::{
     adapters::{coa, journal, settlement},
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
@@ -19,7 +18,6 @@ use axum::{
     http::Request,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use fixtures::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;

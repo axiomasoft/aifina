@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 #[path = "support/journal_host.rs"]
 mod journal_host;
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 use journal_host::*;
 #[path = "journal_pg_restart/direct.rs"]
 mod direct;

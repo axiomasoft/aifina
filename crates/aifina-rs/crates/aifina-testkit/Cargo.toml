@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"], optional = true }
 futures-util.workspace = true
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
@@ -28,13 +29,11 @@ ed25519-dalek.workspace = true
 
 rust_xlsxwriter = { workspace = true, optional = true }
 wasm-encoder = { workspace = true, optional = true }
-aifina-store-pg = { workspace = true, optional = true }
-sqlx = { workspace = true, optional = true }
 
 # Fixtures with heavy or cyclic-looking dependencies are opt-in for the crates that use them.
 [features]
+finbridge = ["dep:aifina-bridges"]
 migration-archive = ["dep:rust_xlsxwriter"]
-pg = ["dep:aifina-store-pg", "dep:sqlx"]
 wasm-guest = ["dep:wasm-encoder"]
 
 [lints]

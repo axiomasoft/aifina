@@ -100,5 +100,7 @@ pub trait DocumentRepository {
 }
 pub mod journal;
 pub mod month_close;
+pub mod pagination;
 pub mod periods;
 pub mod settlement;
+pub mod settlement_queries;

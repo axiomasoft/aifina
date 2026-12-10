@@ -23,7 +23,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn p27_handover_authz_crash_resume_and_409_in_flight_tokens() -> Result<(), String> {
+async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Result<(), String> {
     let cluster = PgPartnerCluster::start("handover409").await?;
     let (rep_a, addr_a, cancel_a) = cluster.boot_production_replica().await?;
 

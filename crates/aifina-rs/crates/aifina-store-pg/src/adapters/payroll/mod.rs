@@ -1,22 +1,16 @@
 //! PostgreSQL 19 dependency-inverted `DynAsyncPayrollRepo` implementation for `configs/payroll`.
 
-#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/accrual.rs"]
-mod accrual;
-#[path = "../../../../aifina-store-sqlite/src/adapters/payroll/adjustment.rs"]
 mod adjustment;
-#[path = "benefits.rs"]
-mod case;
 pub(crate) mod delivery;
-pub(crate) use aifina_store_sqlite::adapters::payroll::benefits;
+pub(crate) use aifina_store_sqlite::adapters::payroll::{accrual, benefit_case as case, benefits};
 pub mod delivery_claim;
 mod mutations;
 pub mod reads;
-#[path = "adjustment.rs"]
-mod tranche;
 
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
+use aifina_pack_ru_connector::payroll_adjustment;
 use aifina_ports::BoxFuture;
 use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
@@ -66,7 +60,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-pub use case::command_ability;
+pub use aifina_ports::ports::payroll::command_ability;
 
 /// Dispatches an HR / payroll command inside PG TX2 via the host-injected [`PayrollCommandHandler`].
 pub async fn dispatch(
@@ -99,22 +93,21 @@ pub async fn dispatch(
     };
     if key == accrual::POST {
         aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
-        return accrual::order(&mut repo, payload, now_ms).await.map(Some);
+        let work: BoxFuture<'_, _> = Box::pin(accrual::order(&mut repo, ctx, payload, now_ms));
+        return work.await.map(Some);
     }
     if matches!(key, case::EVENT | case::REPLY) {
-        return case::run(&mut repo, h, key, payload, now_ms)
-            .await
-            .map(Some);
+        let work: BoxFuture<'_, _> = Box::pin(case::run(&mut repo, ctx, h, key, payload, now_ms));
+        return work.await.map(Some);
     }
-    if adjustment::handles(key, payload) {
-        return adjustment::run(&mut repo, h, key, payload, now_ms)
-            .await
-            .map(|(r, _)| Some(r));
+    if payroll_adjustment::handles(key, payload) {
+        let adjustment: BoxFuture<'_, _> = Box::pin(payroll_adjustment::run(
+            &mut repo, ctx, h, key, payload, now_ms,
+        ));
+        return adjustment.await.map(|(r, _)| Some(r));
     }
     h.dispatch_async(ctx, &mut repo, key, &raw, now_ms).await
 }
-
-use PgPayrollRepo as Writer;
 
 pub(super) struct PgPayrollRepo<'a> {
     pub(super) conn: &'a mut PgConnection,
@@ -123,9 +116,6 @@ pub(super) struct PgPayrollRepo<'a> {
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
 }
-
-use aifina_store_sqlite::adapters::finbridge::lock_close;
-use std::convert::identity as resolve;
 
 fn emp_from_row(r: &sqlx::postgres::PgRow) -> Result<HrEmploymentRecord, ProblemDetails> {
     Ok(HrEmploymentRecord {

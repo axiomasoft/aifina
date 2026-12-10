@@ -13,6 +13,27 @@ use crate::domain::fx::{
 use crate::domain::settlement::OpenItem;
 use crate::ports::settlement::SettlementRepository;
 
+/// Filter payload for `fin.fx_revaluations` semantic query.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FxRevaluationQueryFilter {
+    /// Optional accounting book (`RSBU` or `MGMT`).
+    #[serde(default)]
+    pub book_code: Option<BookScope>,
+    /// Optional open item ID.
+    #[serde(default)]
+    pub open_item_id: Option<PrefixedUlid>,
+    /// Optional Stage 2 close run ID.
+    #[serde(default)]
+    pub close_run_id: Option<PrefixedUlid>,
+    /// Optional foreign currency code.
+    #[serde(default)]
+    pub currency: Option<CurrencyCode>,
+    /// Optional valuation date.
+    #[serde(default)]
+    pub eval_date: Option<BusinessDate>,
+}
+
 /// Statutory CoA bindings for monetary FX and UE settlement accounts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

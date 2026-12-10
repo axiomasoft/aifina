@@ -1,15 +1,22 @@
 //! Source-scoped, atomic application of the pack's earnings plan on either writer.
-use super::{
-    adjustment::{Result, bind, conflict, field, invalid, one},
-    *,
+use super::adjustment::{Result, bind, conflict, field, invalid, one};
+use aifina_core::{
+    CurrencyCode, DateRange, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use aifina_core::{CurrencyCode, DateRange};
-use aifina_pack_ru_connector::earnings::accrual::{Accrual, Origin};
+use aifina_pack_ru_connector::{
+    earnings::accrual::{Accrual, Origin},
+    payroll_adjustment::{AdjustmentTransaction, require_slot},
+};
+use aifina_ports::ports::payroll::{
+    HrEmploymentRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
+    PayrollRepoReceipt,
+};
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-pub(super) const POST: &str = "payroll.average_earnings.post";
+/// Command key for posting an order-backed average-earnings accrual.
+pub const POST: &str = "payroll.average_earnings.post";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -17,26 +24,36 @@ struct Command {
     source_id: PrefixedUlid,
 }
 
-pub(super) async fn order(repo: &mut Writer<'_>, p: &Value, now: i64) -> Result<String> {
-    let ctx = repo.ctx;
+/// Posts an order-backed average-earnings calculation through the active payroll writer.
+pub async fn order(
+    repo: &mut impl AdjustmentTransaction,
+    ctx: &TenantCtx,
+    p: &Value,
+    now: i64,
+) -> Result<String> {
     let org = ctx.org_id.as_str();
     let denied = aifina_pack_ru_connector::tks::approval::forbidden;
     verify_org(&mut repo.data(), ctx).await?;
     if !ctx.read_sensitive
-        || !matches!(resolve(repo.query(PayrollRepoQuery::LoadEngineMode)).await?,PayrollRepoAnswer::EngineMode(m) if m=="ZUP_FULL")
+        || !matches!(
+            repo.payroll().query(PayrollRepoQuery::LoadEngineMode).await?,
+            PayrollRepoAnswer::EngineMode(m) if m == "ZUP_FULL"
+        )
     {
         return Err(denied());
     }
-    tranche::require_slot(repo, org).await?;
+    require_slot(repo, org).await?;
     let Command { source_id } = serde_json::from_value(p.clone()).map_err(invalid)?;
-    let mut db = repo.data();
-    lock_close(&mut db, org).await?;
-    db.lock(org, source_id.as_str()).await?;
-    let docs=db.rows("SELECT h.direction_id,h.economic_date,h.currency,h.ext,CAST(h.draft_revision AS TEXT) AS revision
+    repo.lock_period_close().await?;
+    let docs = {
+        let mut db = repo.data();
+        db.lock(org, source_id.as_str()).await?;
+        db.rows("SELECT h.direction_id,h.economic_date,h.currency,h.ext,CAST(h.draft_revision AS TEXT) AS revision
         FROM doc_header h JOIN core_organization o ON o.id=h.org_id AND o.functional_currency=h.currency
         WHERE h.org_id=$1 AND h.id=$2 AND h.doc_type='payroll.earnings.order' AND h.status='POSTED'
         AND ($3='*' OR replace(','||$3||',', ','||h.direction_id||',', '')<>','||$3||',')",
-        bind![org,source_id.as_str(),ctx.visible_direction_ids.as_str()]).await?;
+        bind![org,source_id.as_str(),ctx.visible_direction_ids.as_str()]).await?
+    };
     let doc = docs.first().ok_or_else(denied)?;
     let facts: Value = serde_json::from_str(&doc["ext"]).map_err(invalid)?;
     let start = doc["economic_date"].parse().map_err(invalid)?;
@@ -60,14 +77,20 @@ pub(super) async fn order(repo: &mut Writer<'_>, p: &Value, now: i64) -> Result<
         currency: doc["currency"].parse().map_err(invalid)?,
         now,
     };
-    post(repo, s, origin, &source_hash).await
+    post(repo, ctx, s, origin, &source_hash).await
 }
 
-async fn employee(repo: &mut Writer<'_>, id: &str, dir: &str) -> Result<HrEmploymentRecord> {
-    let PayrollRepoAnswer::Employment(Some(emp)) = resolve(repo.query(
-        PayrollRepoQuery::LoadEmployment(PrefixedUlid::parse(id).map_err(invalid)?),
-    ))
-    .await?
+async fn employee(
+    repo: &mut impl AdjustmentTransaction,
+    id: &str,
+    dir: &str,
+) -> Result<HrEmploymentRecord> {
+    let PayrollRepoAnswer::Employment(Some(emp)) = repo
+        .payroll()
+        .query(PayrollRepoQuery::LoadEmployment(
+            PrefixedUlid::parse(id).map_err(invalid)?,
+        ))
+        .await?
     else {
         return Err(invalid("missing employment"));
     };
@@ -78,14 +101,15 @@ async fn employee(repo: &mut Writer<'_>, id: &str, dir: &str) -> Result<HrEmploy
 }
 
 pub(super) async fn certificate(
-    repo: &mut Writer<'_>,
+    repo: &mut impl AdjustmentTransaction,
+    ctx: &TenantCtx,
     id: &PrefixedUlid,
     emp: &str,
     dir: &str,
     p: &Value,
     now: i64,
 ) -> Result<()> {
-    let org = repo.ctx.org_id.as_str();
+    let org = ctx.org_id.as_str();
     let currency: CurrencyCode = one(repo
         .data()
         .rows(
@@ -108,13 +132,18 @@ pub(super) async fn certificate(
     };
     let origin =
         Origin::Certificate(serde_json::from_value(p["benefit"].clone()).map_err(invalid)?);
-    let hash = repo.req_hash.clone();
-    post(repo, s, origin, &hash).await?;
+    let hash = repo.request_hash().to_owned();
+    post(repo, ctx, s, origin, &hash).await?;
     Ok(())
 }
 
-async fn post(repo: &mut Writer<'_>, s: Accrual<'_>, origin: Origin, hash: &str) -> Result<String> {
-    let ctx = repo.ctx;
+async fn post(
+    repo: &mut impl AdjustmentTransaction,
+    ctx: &TenantCtx,
+    s: Accrual<'_>,
+    origin: Origin,
+    hash: &str,
+) -> Result<String> {
     let (org, emp, dir, person, source) = (
         ctx.org_id.as_str(),
         s.employment.id.as_str(),
@@ -144,12 +173,15 @@ async fn post(repo: &mut Writer<'_>, s: Accrual<'_>, origin: Origin, hash: &str)
         return Err(conflict("posting period is closed"));
     }
     let posting = s.plan(&mut db, ctx, origin).await?;
+    drop(db);
     let plan = posting.earnings;
     let digest = hex::encode(plan.pack_digest);
     let mut entries = Vec::new();
     for journal in posting.journals {
-        let PayrollRepoReceipt::Entry(id) =
-            resolve(repo.mutate(PayrollRepoMutation::PostSensitiveEntry(journal), s.now)).await?
+        let PayrollRepoReceipt::Entry(id) = repo
+            .payroll()
+            .mutate(PayrollRepoMutation::PostSensitiveEntry(journal), s.now)
+            .await?
         else {
             return Err(invalid("missing sealed earnings entry"));
         };
@@ -164,7 +196,9 @@ async fn post(repo: &mut Writer<'_>, s: Accrual<'_>, origin: Origin, hash: &str)
                 .clone(),
         );
         register.push(row.id.clone());
-        resolve(repo.mutate(PayrollRepoMutation::InsertPayRegisterRow(row), s.now)).await?;
+        repo.payroll()
+            .mutate(PayrollRepoMutation::InsertPayRegisterRow(row), s.now)
+            .await?;
     }
     let mut db = repo.data();
     let mut recovery = None;

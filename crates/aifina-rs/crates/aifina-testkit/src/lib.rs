@@ -17,8 +17,6 @@ pub mod journal_grid;
 pub mod journal_history;
 pub mod journal_probe;
 pub mod journal_visibility;
-#[cfg(feature = "pg")]
-pub mod metadata_database;
 pub mod month_close_fixtures;
 pub mod month_close_scenario;
 pub mod payroll_egress;
@@ -32,4 +30,8 @@ pub mod tax_history;
 pub mod tax_reconcile;
 pub mod tax_scenario;
 pub mod usn_scenario;
+pub mod vat_advance;
 pub mod vat_scenario;
+
+#[cfg(feature = "finbridge")]
+pub mod finbridge;

@@ -1,5 +1,5 @@
 //! The HTTP handler, periodic worker and archive importer use the encrypted native buses.
-use super::{matrix_native::Database, *};
+use super::*;
 use aifina_api::{
     ApiConfig, ApiState,
     workers::finbridge::{FinBridgeTransport, Subscription},
@@ -8,6 +8,7 @@ use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{
     BoxFuture, CommandEnvelope, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse,
 };
+use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 use aifina_store_sqlite::adapters::finbridge::service::{CONFIRM, SignedCollection, WAKEUP};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -346,8 +347,7 @@ mod offline;
 #[path = "finbridge_retained_tests.rs"]
 mod retained;
 
-#[path = "finbridge_retained_scenario.rs"]
-mod scenario;
+use aifina_store_sqlite::adapters::finbridge::fixtures::retained as scenario;
 use scenario::{member, range};
 #[path = "finbridge_legacy_tests.rs"]
 pub(super) mod legacy;

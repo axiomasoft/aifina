@@ -1,11 +1,53 @@
 //! SQLite ownership verification, role bindings, storno ceiling, and restoration lookup helpers.
 
+use std::collections::BTreeMap;
+
 use aifina_core::{JournalEntryId, PartyId, PrefixedUlid, ProblemDetails};
+use aifina_ledger::adapters::settlement_queries::MAX_PAGE_SIZE;
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ledger::domain::settlement::{SettlementAccountMap, SettlementBatch, SettlementLeg};
+use aifina_ledger::domain::settlement::{
+    SettlementAccountMap, SettlementBatch, SettlementBatchWithLegs, SettlementLeg,
+};
 use rusqlite::{Connection, OptionalExtension};
 
+use super::codec::leg_from_row;
 use super::db_err;
+
+/// Load the legs of a page together. Legacy unpaged reads and rewinds may span several pages.
+pub(super) fn attach_legs(
+    conn: &Connection,
+    org: &str,
+    batches: Vec<(SettlementBatch, bool)>,
+) -> Result<Vec<SettlementBatchWithLegs>, ProblemDetails> {
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare_cached(include_str!(
+            "../../../sql/settlement/queries/select_legs_for_batches.sql"
+        ))
+        .map_err(db_err)?;
+    let mut by_batch: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for chunk in batches.chunks(MAX_PAGE_SIZE as usize) {
+        let ids: Vec<_> = chunk.iter().map(|(batch, _)| batch.id.as_str()).collect();
+        let ids_json = serde_json::to_string(&ids).map_err(db_err)?;
+        let mut rows = stmt
+            .query(rusqlite::params![org, ids_json])
+            .map_err(db_err)?;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let leg = leg_from_row(row)?;
+            by_batch.entry(leg.batch_id.clone()).or_default().push(leg);
+        }
+    }
+    Ok(batches
+        .into_iter()
+        .map(|(batch, is_unallocated)| SettlementBatchWithLegs {
+            legs: by_batch.remove(&batch.id).unwrap_or_default(),
+            batch,
+            is_unallocated,
+        })
+        .collect())
+}
 
 pub(super) fn verify_scope_ownership(
     conn: &Connection,

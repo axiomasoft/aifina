@@ -1,15 +1,14 @@
+use crate::support::metadata_database;
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
     ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool,
     TenantPrologueCtx, TenantTx, TenantTxPrologue, adapters::ru_vat,
     apply_data_plane_p23_migrations,
 };
-use aifina_testkit::{metadata_database, tax_history, vat_scenario::fixtures};
+use aifina_testkit::{tax_history, vat_scenario::fixtures};
 use sqlx::AssertSqlSafe;
 
-#[path = "../../../aifina-testkit/fixtures/vat_advance/fixture.rs"]
-mod fixture;
-use fixture::*;
+use aifina_testkit::vat_advance::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

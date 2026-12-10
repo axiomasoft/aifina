@@ -1,10 +1,9 @@
-#[path = "../../../aifina-store-sqlite/src/adapters/catering/fixtures.rs"]
-mod fixtures;
 use crate::{
     ApiConfig, ApiState, build_router,
     wire::{WireSignatureInput, sibling_host},
 };
 use aifina_core::{ActorKind, OrgId, canonicalize_jcs_bytes};
+use aifina_store_sqlite::adapters::catering::fixtures::*;
 use aifina_store_sqlite::{
     adapters::{coa, journal, settlement},
     licensing::{self, SqliteEntitlementStore, SqliteLicensingConfig},
@@ -22,7 +21,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use ed25519_dalek::{Signature, Signer};
-use fixtures::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;

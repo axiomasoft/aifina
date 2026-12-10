@@ -97,7 +97,7 @@ exit 0
 }
 
 #[tokio::test]
-async fn b3_replaced_staging_aup_rejected_by_digest_before_extraction_or_execution()
+async fn replaced_staging_aup_is_rejected_by_digest_before_extraction_or_execution()
 -> Result<(), String> {
     let v100 = semver::Version::parse("1.0.0").map_err(|e| e.to_string())?;
     let v110 = semver::Version::parse("1.1.0").map_err(|e| e.to_string())?;

@@ -106,7 +106,7 @@ fn affinity_allocator_enforces_dedicated_isolation_and_partner_two_pod_cap() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn m3_stale_partner_hint_cannot_defeat_two_pod_cap() -> Result<(), String> {
+async fn stale_partner_hint_cannot_defeat_two_pod_cap() -> Result<(), String> {
     let pg = shared_pg19()?;
     let su = bootstrap_pg19(pg).await?;
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {

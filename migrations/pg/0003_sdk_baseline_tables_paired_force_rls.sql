@@ -3153,6 +3153,7 @@ CREATE TABLE IF NOT EXISTS public.hr_person (
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_vault_uq ON public.hr_person (org_id, hr_pii_vault_id);
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_snils_uq ON public.hr_person (org_id, snils_blind_idx);
 CREATE UNIQUE INDEX IF NOT EXISTS hr_person_inn_dedup_uq ON public.hr_person (org_id, inn_blind_idx) WHERE (inn_blind_idx IS NOT NULL);
+CREATE INDEX IF NOT EXISTS hr_person_created_idx ON public.hr_person (org_id, created_at, id);
 CALL axioma.install_paired_force_rls('public', 'hr_person', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_hr_person_trunc ON public.hr_person;
 CREATE TRIGGER trg_worm_hr_person_trunc BEFORE TRUNCATE ON public.hr_person FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3197,6 +3198,8 @@ CREATE TABLE IF NOT EXISTS public.hr_employment (
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hr_employment_org_id_person_uq ON public.hr_employment (org_id, id, person_id);
+CREATE INDEX IF NOT EXISTS hr_employment_hired_idx ON public.hr_employment (org_id, hired_on, id);
+CREATE INDEX IF NOT EXISTS hr_employment_person_hired_idx ON public.hr_employment (org_id, person_id, hired_on, id);
 CALL axioma.install_paired_force_rls('public', 'hr_employment', 'org_id', 'direction_id', NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_hr_employment_trunc ON public.hr_employment;
 CREATE TRIGGER trg_worm_hr_employment_trunc BEFORE TRUNCATE ON public.hr_employment FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3249,6 +3252,8 @@ CREATE TABLE IF NOT EXISTS public.hr_efs1_outbox (
     FOREIGN KEY (org_id, employment_id) REFERENCES hr_employment (org_id, id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hr_efs1_signed_event_uq ON public.hr_efs1_outbox (org_id, signed_event_id, employment_id, event_code);
+CREATE INDEX IF NOT EXISTS hr_efs1_created_idx ON public.hr_efs1_outbox (org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS hr_efs1_employment_created_idx ON public.hr_efs1_outbox (org_id, employment_id, created_at, id);
 CALL axioma.install_paired_force_rls('public', 'hr_efs1_outbox', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_hr_efs1_outbox_trunc ON public.hr_efs1_outbox;
 CREATE TRIGGER trg_worm_hr_efs1_outbox_trunc BEFORE TRUNCATE ON public.hr_efs1_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -3290,6 +3295,8 @@ CREATE TABLE IF NOT EXISTS public.pay_calc_register (
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_displace_uq ON public.pay_calc_register (org_id, displaces_entry_id, in_period_month) WHERE (displaces_entry_id IS NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS pay_calc_import_key_uq ON public.pay_calc_register (org_id, source_import_key) WHERE (source_import_key IS NOT NULL);
 CREATE INDEX IF NOT EXISTS pay_calc_person_periods_idx ON public.pay_calc_register (org_id, person_id, in_period_month, for_period_month);
+CREATE INDEX IF NOT EXISTS pay_calc_created_idx ON public.pay_calc_register (org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS pay_calc_month_created_idx ON public.pay_calc_register (org_id, in_period_month, created_at, id);
 CALL axioma.install_paired_force_rls('public', 'pay_calc_register', 'org_id', 'direction_id', 'is_sensitive_entry', false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_pay_calc_register_trunc ON public.pay_calc_register;
 CREATE TRIGGER trg_worm_pay_calc_register_trunc BEFORE TRUNCATE ON public.pay_calc_register FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();

@@ -20,7 +20,8 @@ pub use matcher::{
     verify_inv_settle_zero,
 };
 pub use pinned_advance_vat::{
-    AdvanceVatGlDelta, AdvanceVatPostingPlan, PinnedAdvanceVatCoordinator,
+    AdvanceVatGlDelta, AdvanceVatPostingPlan, BatchVatClearingRecipient,
+    PinnedAdvanceVatCoordinator,
 };
 pub use telescopic_vat::TelescopicVatAllocator;
 pub use types::{

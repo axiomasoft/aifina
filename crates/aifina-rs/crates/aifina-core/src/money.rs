@@ -108,7 +108,8 @@ impl<'de> Deserialize<'de> for CurrencyCode {
     }
 }
 
-fn validate_canonical_int_string(s: &str) -> Result<(), MoneyError> {
+/// Accepts exactly `0` or `-?[1-9][0-9]*`, independently of the destination integer's range.
+pub fn validate_canonical_int_string(s: &str) -> Result<(), MoneyError> {
     if s.is_empty() {
         return Err(MoneyError::InvalidIntegerString(s.to_owned()));
     }

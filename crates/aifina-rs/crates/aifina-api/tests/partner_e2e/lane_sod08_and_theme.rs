@@ -17,7 +17,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn p27_live_server_lane_isolation_assertions_sod08_and_theme() -> Result<(), String> {
+async fn partner_lanes_enforce_assertion_scope_sod08_and_theme_permissions() -> Result<(), String> {
     let cluster = PgPartnerCluster::start("lane_theme").await?;
     let (rep, addr, cancel) = cluster.boot_production_replica().await?;
 

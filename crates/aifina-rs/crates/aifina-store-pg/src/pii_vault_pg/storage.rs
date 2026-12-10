@@ -99,6 +99,45 @@ impl PgPiiVaultStore {
         }
     }
 
+    /// Binds the schema probe and every WORM replay transaction to the admitted placement.
+    pub async fn for_boot_placement(
+        &self,
+        org_id: &str,
+        pod_id: &str,
+        epoch: i64,
+    ) -> Result<Self, PiiVaultError> {
+        let pool = match &self.source {
+            PgPoolSource::Static {
+                pool,
+                placement_epoch,
+            } if *placement_epoch == epoch => pool.clone(),
+            PgPoolSource::Routed(router) => {
+                let route = router
+                    .resolve(org_id)
+                    .await
+                    .map_err(|e| PiiVaultError::Storage(e.to_string()))?;
+                if route.pod_id != pod_id || route.placement_epoch != epoch {
+                    return Err(PiiVaultError::Storage(
+                        "PII vault placement changed during boot admission".into(),
+                    ));
+                }
+                route.rw_pool
+            }
+            PgPoolSource::Static { .. } => {
+                return Err(PiiVaultError::Storage(
+                    "PII vault epoch differs from boot placement".into(),
+                ));
+            }
+        };
+        Ok(Self::new(
+            pool,
+            &self.tenant_id,
+            &self.actor_id,
+            &self.active_persona,
+            epoch,
+        ))
+    }
+
     /// Toggles fault injection for durable `authz_read_audit` writes (proves fail-closed disclosure!).
     pub fn set_inject_audit_failure(&self, fail: bool) {
         self.inject_audit_failure.store(fail, Ordering::SeqCst);

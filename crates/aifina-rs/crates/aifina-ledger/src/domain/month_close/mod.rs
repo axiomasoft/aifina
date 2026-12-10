@@ -385,17 +385,18 @@ pub fn period_from_utc_ms(utc_ms: i64) -> Result<String, ProblemDetails> {
 
 /// Exact civil last day of `YYYY-MM` (leap-year accurate, timezone independent).
 pub fn period_end_date(period: &str) -> Result<BusinessDate, ProblemDetails> {
-    let y: i16 = period
-        .get(0..4)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| month_close_err("aifina.validation.invalid_payload", "bad year", 422))?;
-    let m: i8 = period
-        .get(5..7)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| month_close_err("aifina.validation.invalid_payload", "bad month", 422))?;
-    let first = BusinessDate::new(y, m, 1)
-        .map_err(|e| month_close_err("aifina.validation.invalid_payload", e.to_string(), 422))?;
-    BusinessDate::new(y, m, first.inner().days_in_month())
+    if period.len() != 7 {
+        return Err(month_close_err(
+            "aifina.validation.invalid_payload",
+            "expected YYYY-MM",
+            422,
+        ));
+    }
+    BusinessDate::parse(&format!("{period}-01"))
+        .and_then(|first| {
+            let date = first.inner();
+            BusinessDate::new(date.year(), date.month(), date.days_in_month())
+        })
         .map_err(|e| month_close_err("aifina.validation.invalid_payload", e.to_string(), 422))
 }
 

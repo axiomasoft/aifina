@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_r3_b1_cancelled_dispatch_after_commit_cannot_duplicate_write() -> Result<(), String> {
+async fn cancelled_dispatch_after_commit_cannot_duplicate_write() -> Result<(), String> {
     struct CommitThenHangCommandBus {
         committed_effects: Arc<AtomicU64>,
         committed_notify: Arc<tokio::sync::Notify>,

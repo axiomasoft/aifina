@@ -4,7 +4,7 @@ use crate::{
         BusinessDate, CanonicalText as Text, MoneyMinorI64, PrefixedUlid, SignedJcsText,
     },
     MutabilityPolicy, TableSpec,
-    ru_vat_tables::{opt, req, tbl},
+    dual_db_ddl_generator::{opt, req, tbl},
 };
 
 pub(super) const NAME: &str = "bnk_payment_order_58n";

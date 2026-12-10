@@ -11,6 +11,8 @@ mod snapshot;
 pub use snapshot::SqliteSnapshotWithBoundary;
 pub use snapshot::canonical_json_columns;
 pub use snapshot::export_sqlite_snapshot_with_boundary;
+pub use snapshot::export_sqlite_snapshot_with_sync_seq;
+pub use snapshot::read_sqlite_table_bucket_rows;
 pub use snapshot::read_sqlite_table_canonical_rows;
 
 use std::collections::{BTreeSet, HashSet};
@@ -272,8 +274,7 @@ mod tests {
     use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 
     #[test]
-    fn b2_fenced_sqlite_rejects_external_effect_intent_delete_and_b1_captures_core_org_cdc()
-    -> Result<(), String> {
+    fn sqlite_fence_blocks_effect_deletion_and_cdc_tracks_org_updates() -> Result<(), String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let base_sql =
             compile_all_sqlite_migration(&baseline_table_specs()).map_err(|e| e.to_string())?;

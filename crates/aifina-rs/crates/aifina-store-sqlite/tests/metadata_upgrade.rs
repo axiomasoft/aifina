@@ -14,12 +14,22 @@ fn predecessor(posted_by: Option<&str>) -> Result<Connection, String> {
 #[test]
 fn upgrade_preserves_posting_and_composite_line_reference() -> Result<(), String> {
     let mut c = predecessor(Some("usr_01J00000000000000000000011"))?;
+    c.execute_batch(
+        "CREATE INDEX line_amount_lookup ON doc_line(amount_minor);
+        CREATE TRIGGER line_amount_guard BEFORE UPDATE OF amount_minor ON doc_line
+        WHEN NEW.amount_minor < 0 BEGIN SELECT RAISE(ABORT,'negative amount'); END;",
+    )
+    .map_err(|e| e.to_string())?;
     let tx = c
         .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     apply_metadata_migration(&tx).map_err(|e| e.to_string())?;
     apply_metadata_migration(&tx).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
+    let parent: String = c.query_row("SELECT [table] FROM pragma_foreign_key_list('inv_unbilled_receipt_link') WHERE [from]='invoice_line_id' AND [to]='id'", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    assert_eq!(parent, "doc_line");
+    let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_schema WHERE tbl_name='doc_line' AND name IN ('inv_invoice_line_doc_uq','line_amount_lookup','line_amount_guard')", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    assert_eq!(objects, 3);
     let row=c.query_row("SELECT d.doc_number,d.posted_at,d.posted_by,l.document_id FROM doc_document d JOIN doc_line l ON l.org_id=d.org_id AND l.document_id=d.id",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?;
     assert_eq!(
         row,

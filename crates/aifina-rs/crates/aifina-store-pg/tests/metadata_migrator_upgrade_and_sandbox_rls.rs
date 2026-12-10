@@ -12,7 +12,8 @@ use aifina_testkit::TestPg19;
 use sqlx::AssertSqlSafe;
 use std::sync::OnceLock;
 
-use aifina_testkit::metadata_database as database;
+pub mod support;
+use support::metadata_database as database;
 
 const ADMIN_PW: &str = "meta_mig_admin";
 const MIG_PW: &str = "meta_mig_pw";

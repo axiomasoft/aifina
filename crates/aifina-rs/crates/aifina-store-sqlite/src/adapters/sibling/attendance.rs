@@ -252,10 +252,24 @@ pub fn local_write(
 }
 
 #[cfg(test)]
+fn seed_attendance(
+    db: &rusqlite::Connection,
+) -> std::result::Result<(), super::attendance_fixtures::Error> {
+    for table in aifina_schema_gen::baseline_table_specs() {
+        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table)?)?;
+    }
+    db.execute_batch(include_str!(
+        "../../../../aifina-api/tests/fixtures/sibling/identities.sql"
+    ))?;
+    db.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
+    super::attendance_fixtures::employment(db)
+}
+
+#[cfg(test)]
 #[tokio::test]
 async fn attendance_closed_revision_queues_retro()
--> std::result::Result<(), super::attendance_smoke::Error> {
-    use super::attendance_smoke::*;
+-> std::result::Result<(), super::attendance_fixtures::Error> {
+    use super::attendance_fixtures::*;
     use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
     let dir = tempfile::tempdir()?;
     let host = SqliteLifecycleHost::open(
@@ -267,14 +281,7 @@ async fn attendance_closed_revision_queues_retro()
     )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for table in aifina_schema_gen::baseline_table_specs() {
-        db.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table)?)?;
-    }
-    db.execute_batch(include_str!(
-        "../../../../aifina-api/tests/fixtures/sibling/identities.sql"
-    ))?;
-    db.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
-    employment(db)?;
+    seed_attendance(db)?;
     let removed = PrefixedUlid::generate("emp")?;
     db.execute("INSERT INTO hr_employment(id,org_id,person_id,direction_id,employment_kind,is_executive_secret,hired_on,created_at) SELECT $1,org_id,person_id,direction_id,'INTERNAL_CONCURRENT',is_executive_secret,hired_on,created_at FROM hr_employment WHERE org_id=$2", [removed.as_str(),ORG])?;
     db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES($1,$2,1,'SIBLING','removed','employment',$3)",[new_id()?.as_str(),ORG,removed.as_str()])?;
@@ -307,12 +314,17 @@ async fn attendance_closed_revision_queues_retro()
     tx.commit()?;
     let mut correction = batch(2);
     correction["employeeShifts"][0]["hoursScaled2"] = json!(675);
+    let mut earlier = correction["employeeShifts"][0].clone();
+    earlier["workDate"] = json!("2026-04-01");
+    correction["employeeShifts"] = json!([correction["employeeShifts"][0], earlier]);
     let r = run(correction.clone()).await?;
     assert_eq!(r.data["status"], "QUEUED_RETRO");
     assert_eq!(run(correction).await?.cmd_receipt_id, r.cmd_receipt_id);
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    let retro = "SELECT count(*) FROM pay_retro_recalc_queue WHERE status='PENDING_ZUP_RETRO' AND corrected_shifts_jcs->0->>'hoursScaled2'=675";
+    let retro = "SELECT count(*) FROM pay_retro_recalc_queue WHERE status='PENDING_ZUP_RETRO'
+        AND corrected_shifts_jcs->0->>'hoursScaled2'=675 AND corrected_shifts_jcs->0->>'workDate'='2026-04-15'
+        AND corrected_shifts_jcs->1->>'workDate'='2026-04-01'";
     assert_eq!(count(db, retro)?, 1);
     let removal = "SELECT count(*) FROM pay_retro_recalc_queue WHERE employment_id=$1 AND status='PENDING_ZUP_RETRO' AND corrected_shifts_jcs='[]'";
     let removed_jobs: i64 = db.query_row(removal, [removed.as_str()], |r| r.get(0))?;
@@ -327,5 +339,92 @@ async fn attendance_closed_revision_queues_retro()
         count(db, "SELECT amount_minor FROM pay_calc_register")?,
         12500
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn timesheet_batches_keep_duplicate_alias_outcome_across_chunks()
+-> std::result::Result<(), super::attendance_fixtures::Error> {
+    use super::attendance_fixtures::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    seed_attendance(&db)?;
+    let mut shifts = Vec::new();
+    for person in 0..17 {
+        let external = if person == 0 {
+            "employee".to_owned()
+        } else {
+            let external = format!("employee-{person}");
+            let id = PrefixedUlid::generate("emp")?;
+            db.execute("INSERT INTO hr_employment(id,org_id,person_id,direction_id,employment_kind,is_executive_secret,hired_on,created_at) SELECT $1,org_id,person_id,direction_id,'INTERNAL_CONCURRENT',is_executive_secret,hired_on,created_at FROM hr_employment WHERE org_id=$2 AND employment_kind='PRIMARY_TD'", [id.as_str(), ORG])?;
+            db.execute("INSERT INTO ext_identity_link(id,org_id,created_at,external_system,external_id,entity_kind,internal_id) VALUES($1,$2,1,'SIBLING',$3,'employment',$4)",[new_id()?.as_str(),ORG,&external,id.as_str()])?;
+            external
+        };
+        for day in 1..=30 {
+            shifts.push(json!({"employmentExtRef":external, "workDate":format!("2026-04-{day:02}"), "code":"Я", "hoursScaled2":800}));
+        }
+    }
+    db.execute("INSERT INTO ext_identity_alias(id,org_id,external_system,entity_kind,alias_external_id,canonical_link_id,canonical_internal_ulid,merged_at,created_at) SELECT $1,org_id,external_system,entity_kind,'former-employee',id,internal_id,1,1 FROM ext_identity_link WHERE org_id=$2 AND entity_kind='employment' AND external_id='employee'", [new_id()?.as_str(),ORG])?;
+    let mut duplicate = shifts[0].clone();
+    duplicate["employmentExtRef"] = json!("former-employee");
+    shifts.push(duplicate);
+    let counts = Arc::new([const { AtomicUsize::new(0) }; 3]);
+    let prepared = Arc::clone(&counts);
+    db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        let counter = match ctx.action {
+            AuthAction::Read {
+                table_name: "ext_identity_alias",
+                column_name: "alias_external_id",
+            } => 0,
+            AuthAction::Read {
+                table_name: "hr_employment",
+                column_name: "hired_on",
+            } => 1,
+            AuthAction::Insert {
+                table_name: "pay_timesheet_t13",
+            } => 2,
+            _ => return Authorization::Allow,
+        };
+        prepared[counter].fetch_add(1, Ordering::Relaxed);
+        Authorization::Allow
+    }))?;
+    let ctx = context()?;
+    let mut payload = batch(1);
+    payload["employeeShifts"] = Value::Array(shifts);
+    let signed = Admission::signed(
+        &ctx,
+        "SIBLING",
+        &aifina_core::canonicalize_jcs_bytes(&payload)?,
+    )?;
+    let cmd = CommandEnvelope {
+        command_key: RAW.into(),
+        idempotency_key: "attendance".into(),
+        payload,
+    };
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut repo =
+        SqliteSettlementRepository::new(&tx, &ctx, 1, signed.digest.clone(), &cmd.idempotency_key);
+    let error = write(&mut repo, &signed, &cmd, 1)
+        .await
+        .expect_err("repeated employment and date");
+    assert_eq!(error.detail, "duplicate attendance day");
+    assert_eq!(count(&tx, "SELECT count(*) FROM pay_timesheet_t13")?, 510);
+    tx.rollback()?;
+    assert_eq!(count(&db, "SELECT count(*) FROM pay_timesheet_t13")?, 0);
+    for (name, counter) in ["identity reads", "employment reads", "timesheet inserts"]
+        .iter()
+        .zip(counts.iter())
+    {
+        let prepared = counter.load(Ordering::Relaxed);
+        assert!(
+            (1..=8).contains(&prepared),
+            "{prepared} {name} for 511 shifts"
+        );
+    }
     Ok(())
 }

@@ -1,27 +1,25 @@
 //! SQLite 3.54+ STRICT dependency-inverted `DynSyncPayrollRepo` implementation for `configs/payroll`.
 
-mod accrual;
+pub mod accrual;
 mod adjustment;
 #[cfg(test)]
 mod adjustment_smoke;
+pub mod benefit_case;
 pub mod benefits;
 mod calendar;
 #[cfg(test)]
 pub(crate) mod calendar_smoke;
-#[path = "../../../../aifina-store-pg/src/adapters/payroll/benefits.rs"]
-mod case;
 pub mod delivery;
 pub mod delivery_claim;
 mod mutations;
 #[cfg(test)]
 mod occupancy_smoke;
 pub mod reads;
-#[path = "../../../../aifina-store-pg/src/adapters/payroll/adjustment.rs"]
-mod tranche;
 
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
+use aifina_pack_ru_connector::payroll_adjustment;
 use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,
     PayrollCommandHandler, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
@@ -66,7 +64,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(status)
 }
 
-pub use case::command_ability;
+pub use aifina_ports::ports::payroll::command_ability;
 
 /// Dispatches an HR / payroll command inside SQLite `BEGIN IMMEDIATE` via [`PayrollCommandHandler`].
 pub fn dispatch(
@@ -103,19 +101,19 @@ pub fn dispatch(
     use futures_util::FutureExt;
     if key == accrual::POST {
         aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
-        return accrual::order(&mut repo, payload, now_ms)
+        return accrual::order(&mut repo, ctx, payload, now_ms)
             .now_or_never()
             .ok_or_else(|| db_err("local earnings posting yielded"))?
             .map(Some);
     }
-    if matches!(key, case::EVENT | case::REPLY) {
-        return case::run(&mut repo, h, key, payload, now_ms)
+    if matches!(key, benefit_case::EVENT | benefit_case::REPLY) {
+        return benefit_case::run(&mut repo, ctx, h, key, payload, now_ms)
             .now_or_never()
             .ok_or_else(|| db_err("local event yielded"))?
             .map(Some);
     }
-    let (out, record) = if adjustment::handles(key, payload) {
-        let (result, record) = adjustment::run(&mut repo, h, key, payload, now_ms)
+    let (out, record) = if payroll_adjustment::handles(key, payload) {
+        let (result, record) = payroll_adjustment::run(&mut repo, ctx, h, key, payload, now_ms)
             .now_or_never()
             .ok_or_else(|| db_err("SQLite payroll operation yielded"))??;
         (Some(result), record)
@@ -140,8 +138,6 @@ pub fn dispatch(
     Ok(out)
 }
 
-use SqlitePayrollRepo as Writer;
-
 pub(super) struct SqlitePayrollRepo<'a> {
     pub(super) conn: &'a Connection,
     pub(super) ctx: &'a TenantCtx,
@@ -149,9 +145,6 @@ pub(super) struct SqlitePayrollRepo<'a> {
     pub(super) idempotency: &'a str,
     pub(super) group_seq: u32,
 }
-
-use crate::adapters::finbridge::lock_close;
-use std::future::ready as resolve;
 
 fn emp_from_row(r: &Row<'_>) -> Result<HrEmploymentRecord, ProblemDetails> {
     Ok(HrEmploymentRecord {

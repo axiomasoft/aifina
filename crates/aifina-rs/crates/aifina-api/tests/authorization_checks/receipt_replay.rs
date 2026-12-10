@@ -46,8 +46,7 @@ impl CommandBus for IdempotentReplayTestBus {
 }
 
 #[tokio::test]
-async fn round3_b3_m3_m4_step_a_dual_control_replay_latch_and_sticky_payroll() -> Result<(), String>
-{
+async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Result<(), String> {
     let shutdown = CancellationToken::new();
     let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let state = Arc::new(ApiState::with_inner_cqrs(

@@ -199,8 +199,7 @@ impl LocalCoreEngine {
 
         let mut rollback = BootstrapRollbackGuard::new();
 
-        // Atomically create external `seal.jcs` & `authority.key` strictly without overwriting
-        // any pre-existing anchor (`O_CREAT|O_EXCL` / `hard_link`, returning 409 on conflict).
+        // Each external anchor acquires its final name only after the complete file is synced.
         let anchor = LocalAuthorityAnchor::initialize_new(
             seal_path.clone(),
             &base_dir,

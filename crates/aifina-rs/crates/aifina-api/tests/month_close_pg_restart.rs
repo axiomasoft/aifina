@@ -43,7 +43,7 @@ use payroll_checks::exercise_pg_egress_and_direction_summary;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use aifina_testkit::metadata_database as database;
+use aifina_store_pg::metadata_database as database;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use journal_host::*;
@@ -328,7 +328,8 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
 }
 
 #[tokio::test]
-async fn concurrent_close_replacement_fault_rollback_and_p36_upgrade() -> Result<(), String> {
+async fn concurrent_close_replacement_fault_rollback_and_journal_schema_upgrade()
+-> Result<(), String> {
     let pg = shared_pg()?;
     let org_c = ctx();
     let admin = ensure_schema_and_orgs(pg, &[&org_c], 15, 3).await?;

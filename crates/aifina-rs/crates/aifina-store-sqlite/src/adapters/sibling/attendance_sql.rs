@@ -2,18 +2,48 @@
 use super::{attendance::*, identity};
 use aifina_bridges::sibling::{
     Placement,
-    attendance::{AttendanceBatch, Payload},
+    attendance::{AttendanceBatch, Payload, Shift},
     deal::invalid,
     denied,
 };
 use aifina_core::{
-    BusinessDate, PrefixedUlid, TenantCtx, canonicalize_jcs_string, domain::temporal::TemporalSlice,
+    BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    domain::temporal::TemporalSlice,
 };
+use aifina_docs::storage::batch::value_batches;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_pack_ru_connector::payroll_attendance::PayrollAccount;
-use aifina_tax::ports::TaxStorePort;
+use aifina_tax::ports::{Param, TaxStorePort};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+fn placement(ctx: &TenantCtx) -> Placement {
+    Placement {
+        external_system: super::external_system(),
+        org_id: ctx.org_id.clone(),
+        tenant_id: ctx.tenant_id.clone(),
+        account_id: String::new(),
+        company_id: String::new(),
+        principals: Vec::new(),
+    }
+}
+
+fn unresolved() -> ProblemDetails {
+    invalid("unresolved dated attendance identity")
+}
+
+fn link_row(r: &BTreeMap<String, String>) -> Result<identity::LinkRow> {
+    let optional_time = |col: &str| r.get(col).map(|v| v.parse()).transpose().map_err(invalid);
+    Ok((
+        r.get("id").ok_or_else(unresolved)?.clone(),
+        r["external_id"].clone(),
+        r["internal_id"].clone(),
+        r["start"].parse().map_err(invalid)?,
+        optional_time("stop")?,
+        r.get("alias").cloned(),
+        optional_time("merged")?,
+    ))
+}
 
 async fn identity(
     db: &mut impl TaxStorePort,
@@ -27,32 +57,22 @@ async fn identity(
         "WITH links(id,external_id,internal_id,start,stop,alias,merged) AS ({}) SELECT id,external_id,internal_id,CAST(start AS TEXT) AS start,CAST(stop AS TEXT) AS stop,alias,CAST(merged AS TEXT) AS merged FROM links",
         identity::LINK_SQL
     );
-    let mut links = Vec::new();
-    let org = ctx.org_id.as_str();
-    let system = super::external_system();
-    let args = bind![org, kind, key, at, system.as_str(), ctx.tenant_id.as_str()];
-    for r in db.rows(&sql, args).await? {
-        let optional_time = |col: &str| r.get(col).map(|v| v.parse()).transpose().map_err(invalid);
-        links.push((
-            r["id"].clone(),
-            r["external_id"].clone(),
-            r["internal_id"].clone(),
-            r["start"].parse().map_err(invalid)?,
-            optional_time("stop")?,
-            r.get("alias").cloned(),
-            optional_time("merged")?,
-        ));
-    }
-    let scope = Placement {
-        external_system: system,
-        org_id: ctx.org_id.clone(),
-        tenant_id: ctx.tenant_id.clone(),
-        account_id: String::new(),
-        company_id: String::new(),
-        principals: Vec::new(),
-    };
-    identity::resolve(&scope, links, kind, key, at)
-        .map_err(|_| invalid("unresolved dated attendance identity"))
+    let scope = placement(ctx);
+    let args = bind![
+        ctx.org_id.as_str(),
+        kind,
+        key,
+        at,
+        scope.external_system.as_str(),
+        ctx.tenant_id.as_str()
+    ];
+    let links = db
+        .rows(&sql, args)
+        .await?
+        .iter()
+        .map(link_row)
+        .collect::<Result<_>>()?;
+    identity::resolve(&scope, links, kind, key, at).map_err(|_| unresolved())
 }
 fn visible(ctx: &TenantCtx, dir: &str, secret: bool) -> Result<()> {
     if (ctx.visible_direction_ids == "*" || ctx.visible_direction_ids.split(',').any(|d| d == dir))
@@ -124,6 +144,59 @@ pub async fn deadline(
     }
     found.ok_or_else(|| invalid("missing active payout deadline"))
 }
+
+async fn employment_rows(
+    db: &mut impl TaxStorePort,
+    scope: &Placement,
+    shifts: &[Shift],
+) -> Result<Vec<BTreeMap<String, String>>> {
+    // The caller reports an unrepresentable midnight in input order, after the valid prefix.
+    let requests = (0_i64..)
+        .zip(shifts)
+        .map_while(|(ordinal, s)| {
+            let at = s.work_date.to_utc_midnight_ms().ok()?;
+            Some(Ok([
+                ordinal.into(),
+                s.employment_ext_ref.as_str().into(),
+                at.into(),
+                s.work_date.to_string().into(),
+            ]))
+        })
+        .fuse();
+    let mut rows = Vec::with_capacity(shifts.len());
+    for batch in value_batches(requests) {
+        let (values, mut args) = batch?;
+        // Four binds per shift leave three of the shared 999 parameters for the placement.
+        let sql = format!(concat!(
+            "WITH shifts(ordinal,external,instant,work_date) AS (VALUES {values}), scope AS (
+                SELECT s.*, ${org} AS org, ${tenant} AS tenant, ${system} AS system, 'employment' AS kind
+                FROM shifts s), ",
+            include_str!("../../../sql/queries/sibling_identity_candidates.sql"),
+            include_str!("../../../sql/payroll/attendance_employment.sql")
+        ), values=values, org=args.len()+1, tenant=args.len()+2, system=args.len()+3);
+        args.extend(bind![
+            scope.org_id.as_str(),
+            scope.tenant_id.as_str(),
+            scope.external_system.as_str()
+        ]);
+        rows.extend(db.rows(&sql, args).await?);
+    }
+    Ok(rows)
+}
+
+async fn insert_rows(
+    db: &mut impl TaxStorePort,
+    insert: &str,
+    rows: impl Iterator<Item = Result<[Param; 10]>>,
+) -> Result<()> {
+    for batch in value_batches(rows) {
+        let (values, args) = batch?;
+        db.execute(&format!("{insert} VALUES {values}"), args)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Write versioned rows or personal retro inputs. The latest applied inbox selects the open snapshot.
 pub(super) async fn timesheet(
     db: &mut impl TaxStorePort,
@@ -158,39 +231,76 @@ pub(super) async fn timesheet(
         }
     }
     let mut dates = std::collections::BTreeSet::new();
+    let scope = placement(ctx);
     for chunk in shifts.chunks(500) {
-        for s in chunk {
-            let emp = identity(db, ctx, "employment", &s.employment_ext_ref, s.work_date)
-                .await?
-                .to_string();
+        let mut rows = employment_rows(db, &scope, chunk).await?.into_iter();
+        let mut writes = Vec::new();
+        let validated = chunk.iter().try_for_each(|s| -> Result<()> {
+            let at = s.work_date.to_utc_midnight_ms().map_err(invalid)?;
+            let row = rows.next().ok_or_else(unresolved)?;
+            let emp = identity::resolve(
+                &scope,
+                vec![link_row(&row)?],
+                "employment",
+                &s.employment_ext_ref,
+                at,
+            )
+            .map_err(|_| unresolved())?
+            .to_string();
             if !dates.insert((emp.clone(), s.work_date)) {
                 return Err(invalid("duplicate attendance day"));
             }
-            let rows=db.rows("SELECT direction_id,CASE WHEN is_executive_secret THEN '1' ELSE '0' END AS secret FROM hr_employment WHERE org_id=$1 AND id=$2 AND hired_on<=$3 AND (terminated_on IS NULL OR terminated_on>=$3)",bind![org,emp.as_str(),s.work_date.to_string()]).await?;
-            let row = rows
-                .first()
+            let dir = row
+                .get("direction_id")
                 .ok_or_else(|| invalid("employment inactive on work date"))?;
-            let (dir, secret) = (row["direction_id"].as_str(), row["secret"] == "1");
+            let secret = row["secret"] == "1";
             visible(ctx, dir, secret)?;
             let person = people
                 .entry(emp.clone())
-                .or_insert_with(|| (dir.into(), secret, Vec::new()));
-            person.0 = dir.into();
+                .or_insert_with(|| (dir.clone(), secret, Vec::new()));
+            person.0.clone_from(dir);
             person.1 |= secret;
             if closed {
                 person.2.push(
                     json!({"workDate":s.work_date,"code":s.code,"hoursScaled2":s.hours_scaled2}),
                 );
             } else {
-                db.execute("INSERT INTO pay_timesheet_t13(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,work_date,revision_no,code,hours_scaled_2) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",bind![org,new_id()?,inbox,emp,dir,aifina_tax::ports::Param::Bool(secret),s.work_date.to_string(),batch.revision_no,s.code.as_str(),s.hours_scaled2]).await?;
+                writes.push([
+                    org.into(),
+                    new_id()?.into(),
+                    inbox.into(),
+                    emp.into(),
+                    dir.as_str().into(),
+                    Param::Bool(secret),
+                    s.work_date.to_string().into(),
+                    batch.revision_no.into(),
+                    s.code.as_str().into(),
+                    s.hours_scaled2.into(),
+                ]);
             }
-        }
+            Ok(())
+        });
+        // An earlier accepted shift can still fail a database constraint before a later input error.
+        insert_rows(db, "INSERT INTO pay_timesheet_t13(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,work_date,revision_no,code,hours_scaled_2)", writes.into_iter().map(Ok)).await?;
+        validated?;
     }
     let snapshot = reference(&people)?;
     if closed {
-        for (emp, (dir, secret, rows)) in people {
-            db.execute("INSERT INTO pay_retro_recalc_queue(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,affected_period_month,trigger_revision_no,corrected_shifts_jcs,created_at_utc_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",bind![org,new_id()?,inbox,emp,dir,aifina_tax::ports::Param::Bool(secret),batch.period_month.as_str(),batch.revision_no,canonicalize_jcs_string(&rows).map_err(invalid)?,now]).await?;
-        }
+        let queue = people.into_iter().map(|(emp, (dir, secret, rows))| {
+            Ok([
+                org.into(),
+                new_id()?.into(),
+                inbox.into(),
+                emp.into(),
+                dir.into(),
+                Param::Bool(secret),
+                batch.period_month.as_str().into(),
+                batch.revision_no.into(),
+                canonicalize_jcs_string(&rows).map_err(invalid)?.into(),
+                now.into(),
+            ])
+        });
+        insert_rows(db, "INSERT INTO pay_retro_recalc_queue(org_id,id,inbox_id,employment_id,direction_id,is_sensitive,affected_period_month,trigger_revision_no,corrected_shifts_jcs,created_at_utc_ms)", queue).await?;
     }
     Ok(snapshot)
 }

@@ -1,16 +1,8 @@
 //! Modular domain builders for the AiFina 2.0 baseline [`TableSpec`] registry (`DDL 01 §2.2-2.3`).
 
 use crate::dual_db_ddl_generator::{
-    ColumnSpec, IndexSpec, LogicalType, MutabilityPolicy, RlsConfig, TableSpec,
+    ColumnSpec, IndexSpec, LogicalType, MutabilityPolicy, RlsConfig, TableSpec, opt, req as col,
 };
-
-fn col(name: &'static str, ty: LogicalType) -> ColumnSpec {
-    ColumnSpec::not_null(name, ty)
-}
-
-fn opt(name: &'static str, ty: LogicalType) -> ColumnSpec {
-    ColumnSpec::nullable(name, ty)
-}
 
 fn std_tenant(
     name: &'static str,
