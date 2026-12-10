@@ -121,7 +121,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     doc.as_str().into(),
                     issue.to_string().into(),
                     gross.currency.as_str().into(),
-                    gross.checked_sub(vat).map_err(invalid)?.minor.into(),
+                    gross.minor.into(),
                     vat.minor.into(),
                     now.into(),
                 ],

@@ -36,10 +36,19 @@ pub(super) fn service(ctx: &aifina_core::TenantCtx, signer: &SigningKey) -> Arc<
         role: ctx.active_role_id.clone(),
         vat_rules: BTreeMap::from([(
             "STANDARD_TAXABLE".into(),
-            (
-                "ru.vat.22_122.advance".into(),
-                vec!["VAT_22_122".into(), "VAT_22".into()],
-            ),
+            BTreeMap::from([
+                (
+                    "ru.vat.20_120.advance.pre2026".into(),
+                    vec![
+                        "VAT_20_120_ARCHIVE_2025".into(),
+                        "VAT_20_ARCHIVE_2025".into(),
+                    ],
+                ),
+                (
+                    "ru.vat.22_122.advance".into(),
+                    vec!["VAT_22_122".into(), "VAT_22".into()],
+                ),
+            ]),
         )]),
         simplified_tax: false,
         source: SubscriptionSource {
@@ -174,11 +183,11 @@ pub(super) async fn configure(
     ctx: &aifina_core::TenantCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let accounts: Value = serde_json::from_str(include_str!("settlement_accounts.json"))?;
-    let profile = |jcs: &str| json!({"profileJcs":jcs,"currency":"RUB","effectiveOn":"2026-01-01"});
+    let profile = |jcs: &str| json!({"profileJcs":jcs,"currency":"RUB","effectiveOn":"2025-01-01"});
     let statutory =
         include_str!("../../../../../../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
     let management = include_str!("../../../../../aifina-ledger/assets/coa/mgmt_baseline.jcs.json");
-    let roles = json!({"effectiveOn":"2026-01-01","accounts":accounts});
+    let roles = json!({"effectiveOn":"2025-01-01","accounts":accounts});
     let article = json!({"id":"art_01J00000000000000000000002","name":"Services","articleKind":"PNL_REV","nuDeductibleMode":"DEDUCTIBLE_100","isSensitive":false});
     let direction = json!({"id":"dir_01J00000000000000000000002","name":"Services"});
     for (key, payload) in [

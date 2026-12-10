@@ -115,38 +115,67 @@ impl SettlementRegister<'_> {
                 };
                 use aifina_tax::domain::{
                     entry_kind::EntryKind,
-                    quote::{Quote, Rule, rule_hash},
+                    quote::{Quote, Rule},
                 };
-                let (_, _, terms, quote): (
-                    serde::de::IgnoredAny,
+                let (input, _, terms, quote): (
+                    aifina_tax::adapters::records::TaxContext,
                     serde::de::IgnoredAny,
                     BTreeMap<TaxId, Rule>,
                     Quote,
                 ) = serde_json::from_str(&r.s("context_snapshot_jcs")?).map_err(invalid)?;
-                let [leg] = quote.legs.as_slice() else {
-                    return Err(invalid("shipment requires a single signed output VAT rule"));
-                };
-                let rule = terms
-                    .get(&leg.rule_id)
-                    .ok_or_else(|| invalid("missing committed rate terms"))?;
-                let gross_denominator = i128::from(rule.rate_den) + i128::from(rule.rate_num);
-                let signed: aifina_tax::domain::pack::PackData =
+                let signed =
                     serde_json::from_str(&installed.s("pack_data_jcs")?).map_err(invalid)?;
-                let dated = signed.rules.iter().filter(|r| {
-                    r.valid_from <= p.posting_date && r.valid_to.is_none_or(|d| d > p.posting_date)
-                });
-                if rule_hash(dated)? != quote.rule_snapshot_hash
+                let (leg, rule) = super::signed_quote::matched_rule(
+                    &signed,
+                    p.posting_date,
+                    &terms,
+                    &quote,
+                    &r.s("rule_snapshot_hash")?,
+                )?;
+                let installed_rules = repo
+                    .0
+                    .fetch_all(
+                        include_str!("../../../sql/finbridge/shipment_quote_rule.sql"),
+                        [
+                            ctx.tenant_id.as_str(),
+                            ctx.org_id.as_str(),
+                            src.tax_event_id.as_str(),
+                            &rule.rule_code,
+                        ]
+                        .map(|s| SqlParam::Text(s.into()))
+                        .into(),
+                    )
+                    .await?;
+                let [output] = installed_rules.as_slice() else {
+                    return Err(invalid("missing or ambiguous dated shipment rule"));
+                };
+                let gross_rule = terms
+                    .get(&TaxId::parse(pin.rule_version_id.as_str()).map_err(invalid)?)
+                    .ok_or_else(|| invalid("missing committed gross VAT terms"))?;
+                if output.s("id")? != leg.rule_id.as_str()
+                    || input.filing_unit_id != *unit
+                    || input.source_doc_id != *doc
+                    || gross_rule.entry_kind != EntryKind::TaxAdvance
+                    || (
+                        gross_rule.rate_num,
+                        gross_rule.rate_den,
+                        gross_rule.rounding_mode,
+                    ) != (pin.rate.num(), pin.rate.den(), pin.rounding)
                     || r.s("pack_sha256")? != pin.pack_sha256
                     || rule.rounding_mode != pin.rounding
-                    || i128::from(rule.rate_num) * i128::from(pin.rate.den())
-                        != gross_denominator * i128::from(pin.rate.num())
-                    || rule.rule_code != format!("ru.vat.{}.direct", rule.rate_num)
+                    || rule.rate_den != 100
+                    || rule.rate_num <= 0
+                    || rule.rate_num != gross_rule.rate_num
+                    || rule.rate_num.checked_add(rule.rate_den) != Some(gross_rule.rate_den)
                     || rule.entry_kind != EntryKind::TaxOutput
                     || leg.entry_kind != EntryKind::TaxOutput
-                    || rule_hash(terms.values())? != quote.rule_snapshot_hash
-                    || r.s("rule_snapshot_hash")? != quote.rule_snapshot_hash
+                    || quote.basis.amount != src.net
+                    || quote.basis.reporting_amount != src.net
+                    || leg.base != src.net
+                    || leg.reporting_base != src.net
                     || leg.tax != book.amount
                     || leg.reporting_tax != book.amount
+                    || src.filing_unit_id != *unit
                     || src.source_doc_id != *doc
                     || src.economic_date != p.posting_date
                     || src.gross != self.gross

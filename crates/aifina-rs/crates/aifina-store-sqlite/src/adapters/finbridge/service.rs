@@ -8,7 +8,7 @@ use aifina_ports::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Internal service operations. No ingress is registered for these keys.
 pub const INGEST: &str = "finbridge.ingest";
@@ -83,8 +83,8 @@ impl SignedDelivery {
 
 /// Independently provisioned binding passed by the native/server composition root.
 pub struct Service {
-    /// Configured donor tax classes mapped to installed rule codes and accepted hints.
-    pub vat_rules: std::collections::BTreeMap<String, (String, Vec<String>)>,
+    /// Exact candidate rule codes per donor class, with hints specific to each dated rule.
+    pub vat_rules: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Whether bank-date cash-basis income registration is required.
     pub simplified_tax: bool,
     /// Authenticated service principal.

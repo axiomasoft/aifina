@@ -34,6 +34,7 @@ pub fn issued_shipment_conflict() -> ProblemDetails {
     .with_status(409)
 }
 mod read;
+mod signed_quote;
 mod snapshot;
 pub use read::read_local;
 pub mod service;

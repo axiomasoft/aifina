@@ -84,6 +84,39 @@ impl<D: JournalTx> FinBridgeStore<D> {
         })
     }
 
+    async fn dated_vat_rule(
+        &mut self,
+        service: &Service,
+        class: &str,
+        date: BusinessDate,
+        now: i64,
+    ) -> Result<VatRule> {
+        let candidates = service
+            .vat_rules
+            .get(class)
+            .ok_or_else(|| invalid("unconfigured taxability class"))?;
+        let mut matched = None;
+        for (code, hints) in candidates {
+            let rows = self
+                .rows(
+                    include_str!("../../../sql/finbridge/posting_rate.sql"),
+                    [code.as_str().into(), date.to_string().into(), now.into()],
+                )
+                .await?;
+            match rows.as_slice() {
+                [] => continue,
+                [r] if matched.is_none() => {
+                    matched = Some(VatRule {
+                        pinned: decode_rate(r, code, date)?,
+                        hint_codes: hints.clone(),
+                    })
+                }
+                _ => return Err(invalid("ambiguous signed VAT rule")),
+            }
+        }
+        matched.ok_or_else(|| invalid("missing signed VAT rule"))
+    }
+
     pub(super) async fn snapshot(
         &mut self,
         ctx: &TenantCtx,
@@ -237,23 +270,8 @@ impl<D: JournalTx> FinBridgeStore<D> {
             (Some(OriginalEffect::Allocation(l)), _) | (_, Some(l)) => l.rule.clone(),
             (Some(OriginalEffect::Invoice { vat, .. }), _) => vat.clone(),
             _ => {
-                let (code, hints) = service
-                    .vat_rules
-                    .get(&d.tax_context.taxability_class)
-                    .ok_or_else(|| invalid("unconfigured taxability class"))?;
-                let rows = self
-                    .rows(
-                        include_str!("../../../sql/finbridge/posting_rate.sql"),
-                        [code.as_str().into(), date.to_string().into(), now.into()],
-                    )
-                    .await?;
-                let [r] = rows.as_slice() else {
-                    return Err(invalid("missing or ambiguous signed VAT rule"));
-                };
-                VatRule {
-                    pinned: decode_rate(r, code, date)?,
-                    hint_codes: hints.clone(),
-                }
+                self.dated_vat_rule(service, &d.tax_context.taxability_class, date, now)
+                    .await?
             }
         };
         let bank_sql = format!(

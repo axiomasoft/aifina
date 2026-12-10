@@ -231,29 +231,26 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let num = installed.rate_num;
         let den = installed.rate_den;
         let rate_code = rate_code_from_rule(Some((code, num, den)))?;
-        let [leg] = quote.legs.as_slice() else {
-            return Err(invalid("expected one matched advance quote leg"));
+        let (leg, historical) = super::signed_quote::matched_rule(
+            &pack,
+            f.economic_date,
+            &rules,
+            &quote,
+            &r["rule_snapshot_hash"],
+        )?;
+        let gross_hint = match (num, den) {
+            (20, 120) => "VAT_20_120_ARCHIVE_2025".into(),
+            _ => format!("VAT_{num}_{den}"),
         };
-        let historical = rules
-            .get(&leg.rule_id)
-            .ok_or_else(|| invalid("missing matched historical rule"))?;
-        let signed = pack.rules.iter().filter(|rule| {
-            rule.valid_from <= f.economic_date && rule.valid_to.is_none_or(|d| d > f.economic_date)
-        });
         if super::snapshot::decode_rate(r, code, f.economic_date)? != *pin
             || r["tax_code"] != *code
             || installed.entry_kind != EntryKind::TaxAdvance
-            || code != &format!("ru.vat.{num}_{den}.advance")
+            || num <= 0
+            || num.checked_add(100) != Some(den)
             || (num, den, installed.rounding_mode) != (pin.rate.num(), pin.rate.den(), pin.rounding)
             || r["vat_rate_code"] != rate_code
-            || !receipt
-                .vat_rule
-                .hint_codes
-                .contains(&format!("VAT_{num}_{den}"))
+            || !receipt.vat_rule.hint_codes.contains(&gross_hint)
             || rule_hash([historical])? != rule_hash([&installed])?
-            || rule_hash(signed)? != quote.rule_snapshot_hash
-            || rule_hash(rules.values())? != quote.rule_snapshot_hash
-            || r["rule_snapshot_hash"] != quote.rule_snapshot_hash
             || input.source_doc_id.as_str() != r["source_doc_id"]
             || input.filing_unit_id.as_str() != r["filing_unit_id"]
             || quote.basis.amount != gross

@@ -118,7 +118,7 @@ pub(super) async fn lifecycle(
     next.simplified_tax = service.simplified_tax;
     next.vat_rules.insert(
         "STANDARD_TAXABLE".into(),
-        ("ru.vat.5_105.advance".into(), vec!["VAT_5_105".into()]),
+        BTreeMap::from([("ru.vat.5_105.advance".into(), vec!["VAT_5_105".into()])]),
     );
     for outcome in ["POSTED", "ALREADY_RESOLVED"] {
         let replay =
