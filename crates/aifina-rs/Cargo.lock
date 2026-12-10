@@ -774,6 +774,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-stock"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aifina-store-pg"
 version = "0.1.0"
 dependencies = [

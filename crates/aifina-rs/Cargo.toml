@@ -41,6 +41,7 @@ members = [
     "crates/aifina-ledger",
     "crates/aifina-analytics",
     "crates/aifina-assets",
+    "crates/aifina-stock",
     "crates/aifina-docs",
     "crates/aifina-tax",
     "crates/aifina-treasury",
