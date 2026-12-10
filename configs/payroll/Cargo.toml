@@ -12,9 +12,11 @@ publish.workspace = true
 [dependencies]
 aifina-authz.workspace = true
 aifina-core.workspace = true
+aifina-ledger.workspace = true
 aifina-org.workspace = true
 aifina-ports.workspace = true
 futures-util.workspace = true
+jiff.workspace = true
 hex.workspace = true
 hmac.workspace = true
 quick-xml.workspace = true

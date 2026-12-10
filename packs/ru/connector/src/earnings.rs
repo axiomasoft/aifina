@@ -1,0 +1,47 @@
+//! Resolve the signed installation and contract on the admitted writer connection.
+use crate::{bad_pack, sedo::conflict};
+use aifina_config_payroll::application::earnings::{EarningsPlan, Snapshot, calculate};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_tax::{adapters::dispatch::verify_org, domain::pack::PackData, ports::TaxStorePort};
+
+/// Assemble the dated earnings effects from the verified snapshot and pinned installation.
+pub async fn plan(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    s: &Snapshot<'_>,
+    expected: Option<[u8; 32]>,
+) -> Result<EarningsPlan, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let e = s.employment;
+    let direction = e.direction_id.as_str();
+    let scope = &ctx.visible_direction_ids;
+    let visible = scope == "*" || scope.split(',').any(|v| v == direction);
+    if !ctx.read_sensitive || !visible {
+        return Err(crate::tks::approval::forbidden());
+    }
+    let args = [
+        ctx.tenant_id.as_str(),
+        ctx.org_id.as_str(),
+        e.id.as_str(),
+        e.person_id.as_str(),
+        direction,
+        s.currency.as_str(),
+    ];
+    let rows = db
+        .rows(
+            include_str!("earnings/active_policy.sql"),
+            args.into_iter().map(Into::into).collect(),
+        )
+        .await?;
+    let [row] = rows.as_slice() else {
+        return Err(conflict("expected one active payroll pack"));
+    };
+    let field = |key| row.get(key).ok_or_else(|| bad_pack(key));
+    let mut digest = [0; 32];
+    hex::decode_to_slice(field("content_sha256")?, &mut digest).map_err(bad_pack)?;
+    if expected.is_some_and(|v| v != digest) {
+        return Err(conflict("payroll pack changed"));
+    }
+    let data: PackData = serde_json::from_str(field("pack_data_jcs")?).map_err(bad_pack)?;
+    calculate(s, &data.catalog_attrs, digest)
+}

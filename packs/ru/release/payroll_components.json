@@ -143,5 +143,58 @@
       "VOLUNTARY_OFFSET": "true",
       "COURT_PROVEN_FAULT": "true"
     }
+  },
+  "average_editions": {
+    "2014-04-02": {
+      "policy": "average",
+      "severance": "period",
+      "decree": "922"
+    },
+    "2025-09-01": {
+      "policy": "average",
+      "severance": "annual",
+      "decree": "540"
+    }
+  },
+  "earnings_rules": {
+    "average": {
+      "full_days_scaled": "293000",
+      "rounding": "HALF_UP",
+      "free_unpaid_days": "14",
+      "round_month_days": "15",
+      "full_year_months": "11",
+      "withhold_bps": "2000",
+      "exempt_grounds": "TK77_1_8,TK81_1_1,TK81_1_2,TK81_1_4,TK83_1_1,TK83_1_2,TK83_1_5,TK83_1_6,TK83_1_7",
+      "main_group": "RES_MAIN_5STEP",
+      "climate_group": "RES_RKSN_2STEP",
+      "vacation": "80",
+      "travel": "50",
+      "sickness": "100",
+      "compensation": "80",
+      "severance": "80",
+      "vacation_code": "2012",
+      "compensation_code": "2013",
+      "travel_code": "2000",
+      "sickness_code": "2300",
+      "climate_code": "2006",
+      "severance_code": "2014"
+    }
+  },
+  "employer_benefits": {
+    "2026": {
+      "cap_y2": "{\"currency\":\"RUB\",\"minor\":\"222500000\"}",
+      "cap_y1": "{\"currency\":\"RUB\",\"minor\":\"275900000\"}",
+      "minimum": "{\"currency\":\"RUB\",\"minor\":\"2709300\"}",
+      "full_months": "96",
+      "middle_months": "60",
+      "full_bps": "10000",
+      "middle_bps": "8000",
+      "initial_bps": "6000",
+      "divisor": "730",
+      "employer_days": "3",
+      "rounding": "HALF_UP",
+      "employer_causes": "01,02",
+      "fund_causes": "03,04,05,06,07,08,09,10,11,12,13,14,15"
+    }
   }
 }

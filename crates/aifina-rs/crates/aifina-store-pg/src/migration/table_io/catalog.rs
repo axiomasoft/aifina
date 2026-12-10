@@ -129,6 +129,10 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "hr_efs1_delivery_claim",
     "pay_calc_register",
     "pay_npd_receipt",
+    "hr_leave_working_year_ledger",
+    "pay_sedo_eln_case",
+    "pay_sedo_message_log",
+    "pay_vacation_reserve_9601_snap",
     // Primary documents and signed EDO envelopes depend on the document header and HR vault.
     "doc_primary_header",
     "doc_primary_line",
