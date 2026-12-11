@@ -1,8 +1,11 @@
 //! Month close consumes the same revision and expense calculation as standalone posting.
-use super::*;
-use aifina_assets::depreciation_engine::{Production, depreciate};
-use aifina_core::WireMoney;
-use aifina_docs::storage::batch::value_batches;
+use super::helpers::{Result, domain, id, invalid, value_batches};
+use super::revision;
+use crate::{
+    depreciation_engine::{Production, depreciate},
+    model::AssetDepreciationEntry,
+};
+use aifina_core::{BusinessDate, OrgId, PrefixedUlid, WireMoney};
 use aifina_ledger::{
     domain::{
         month_close::{
@@ -13,10 +16,11 @@ use aifina_ledger::{
     },
     ports::month_close::LoadedCloseBundle,
 };
+use aifina_ports::{DualDbSqlTx, SqlParam};
 
 pub(super) async fn charge(
-    db: &mut impl TaxStorePort,
-    r: &Stored,
+    db: &mut impl DualDbSqlTx,
+    r: &revision::Stored,
     end: BusinessDate,
     now: i64,
 ) -> Result<AssetDepreciationEntry> {
@@ -29,7 +33,7 @@ fn charge_row(
     revision: &PrefixedUlid,
     e: &AssetDepreciationEntry,
     now: i64,
-) -> Result<[Param; 10]> {
+) -> Result<[SqlParam; 10]> {
     Ok([
         e.key.org_id.as_str().into(),
         e.key.asset_id.as_str().into(),
@@ -45,25 +49,28 @@ fn charge_row(
 }
 
 async fn insert_charges(
-    db: &mut impl TaxStorePort,
-    rows: impl Iterator<Item = Result<[Param; 10]>>,
+    db: &mut impl DualDbSqlTx,
+    rows: impl Iterator<Item = Result<[SqlParam; 10]>>,
 ) -> Result<()> {
     for batch in value_batches(rows) {
         let (values, args) = batch?;
-        let sql = format!("INSERT INTO fa_depreciation_entry(org_id,asset_id,id,revision_id,period_end,bu_minor,nu_minor,
-            closing_nbv_minor,closing_nu_minor,recorded_at) VALUES {values} ON CONFLICT(org_id,asset_id,period_end) DO NOTHING");
+        let sql = format!(
+            "INSERT INTO fa_depreciation_entry(org_id,asset_id,id,revision_id,period_end,bu_minor,nu_minor,
+            closing_nbv_minor,closing_nu_minor,recorded_at) VALUES {values} ON CONFLICT(org_id,asset_id,period_end) DO NOTHING"
+        );
         db.execute(&sql, args).await?;
     }
     Ok(())
 }
+
 /// Freeze asset charges in the statutory close transaction, before the GL stages run.
 pub async fn close_period(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     org: &OrgId,
     end: BusinessDate,
     now: i64,
 ) -> Result<()> {
-    db.lock(org.as_str(), "assets.register").await?;
+    db.lock_entity(org.as_str(), "assets.register").await?;
     let revisions = revision::effective(db, org, end, false).await?;
     insert_charges(
         db,
@@ -74,9 +81,10 @@ pub async fn close_period(
     )
     .await
 }
+
 /// Populate stage 1A and stage 9 from the effective schedules during preview and execution.
 pub async fn load_schedules(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     org: &OrgId,
     end: BusinessDate,
     bundle: &mut LoadedCloseBundle,

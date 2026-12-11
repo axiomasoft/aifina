@@ -1,6 +1,12 @@
 //! Translate stored estimates and the public schedule into the domain revision.
-use super::*;
-use aifina_core::CurrencyCode;
+use super::helpers::{Result, conflict, invalid, text};
+use crate::model::*;
+use aifina_core::{
+    AssetId, BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails,
+    domain::temporal::ValidInterval,
+};
+use aifina_ports::{DualDbSqlTx, SqlRow};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -9,6 +15,7 @@ pub(super) struct Estimate {
     life_months: u32,
     method: String,
 }
+
 impl Estimate {
     pub(super) fn book(&self) -> Result<BookEstimate> {
         Ok(BookEstimate {
@@ -18,6 +25,7 @@ impl Estimate {
         })
     }
 }
+
 fn method(code: &str) -> Result<DepreciationMethod> {
     match code {
         "LINEAR" => Ok(DepreciationMethod::Linear),
@@ -25,6 +33,7 @@ fn method(code: &str) -> Result<DepreciationMethod> {
         _ => Err(invalid("unsupported depreciation method")),
     }
 }
+
 pub(super) fn class(code: &str) -> Result<AssetClass> {
     match code {
         "FIXED" => Ok(AssetClass::Fixed),
@@ -32,42 +41,47 @@ pub(super) fn class(code: &str) -> Result<AssetClass> {
         _ => Err(invalid("unknown asset class")),
     }
 }
-pub(super) fn money(row: &Row, key: &str) -> Result<Money> {
+
+pub(super) fn money(row: &SqlRow, key: &str) -> Result<Money> {
     Money::new(
-        field(row, key)?.parse().map_err(invalid)?,
-        CurrencyCode::parse(field(row, "currency")?).map_err(invalid)?,
+        text(row, key)?.parse().map_err(invalid)?,
+        CurrencyCode::parse(text(row, "currency")?).map_err(invalid)?,
     )
     .map_err(invalid)
 }
+
 pub(super) struct Stored {
     pub(super) id: PrefixedUlid,
     pub(super) revision: AssetRevision,
     pub(super) bonus: u16,
 }
+
 const COLUMNS: &str =
     "r.id,r.asset_id,a.asset_class,a.currency_code AS currency,r.valid_from,r.valid_to,
 CAST(r.opening_minor AS TEXT) AS opening,CAST(r.salvage_minor AS TEXT) AS salvage,
 CAST(r.life_months AS TEXT) AS life,r.method,r.nu_start,CAST(r.nu_basis_minor AS TEXT) AS basis,
 CAST(r.nu_life_months AS TEXT) AS nu_life,CAST(r.nu_amort_bonus_bps AS TEXT) AS bonus";
+
 const FROM: &str = "FROM fa_asset_revision r JOIN fa_asset a ON a.id=r.asset_id AND a.org_id=r.org_id WHERE r.org_id=$1";
+
 impl Stored {
-    fn read(org: &OrgId, row: &Row) -> Result<Self> {
-        let day = |k| BusinessDate::parse(field(row, k)?).map_err(invalid);
-        let months = |k| field(row, k)?.parse().map_err(invalid);
+    fn read(org: &OrgId, row: &SqlRow) -> Result<Self> {
+        let day = |k| BusinessDate::parse(text(row, k)?).map_err(invalid);
+        let months = |k| text(row, k)?.parse().map_err(invalid);
         Ok(Self {
-            id: PrefixedUlid::parse(field(row, "id")?).map_err(invalid)?,
-            bonus: field(row, "bonus")?.parse().map_err(invalid)?,
+            id: PrefixedUlid::parse(text(row, "id")?).map_err(invalid)?,
+            bonus: text(row, "bonus")?.parse().map_err(invalid)?,
             revision: AssetRevision {
                 key: AssetKey {
                     org_id: org.clone(),
-                    asset_id: AssetId::parse(field(row, "asset_id")?).map_err(invalid)?,
+                    asset_id: AssetId::parse(text(row, "asset_id")?).map_err(invalid)?,
                 },
-                class: class(field(row, "asset_class")?)?,
+                class: class(text(row, "asset_class")?)?,
                 valid: ValidInterval {
                     valid_from: day("valid_from")?,
                     valid_to: row
-                        .get("valid_to")
-                        .map(|s| BusinessDate::parse(s))
+                        .os("valid_to")?
+                        .map(|s| BusinessDate::parse(&s))
                         .transpose()
                         .map_err(invalid)?,
                 },
@@ -75,7 +89,7 @@ impl Stored {
                 estimate: BookEstimate {
                     salvage: money(row, "salvage")?,
                     months: months("life")?,
-                    method: method(field(row, "method")?)?,
+                    method: method(text(row, "method")?)?,
                 },
                 tax: TaxSchedule {
                     start: day("nu_start")?,
@@ -86,22 +100,36 @@ impl Stored {
         })
     }
 }
+
 pub(super) async fn find(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     org: &OrgId,
     asset: &AssetId,
     date: Option<BusinessDate>,
     known: Option<i64>,
 ) -> Result<Stored> {
-    let rows=db.rows(&format!("SELECT {COLUMNS} {FROM} AND r.asset_id=$2 AND r.recorded_at<=$3 AND (r.superseded_at IS NULL OR r.superseded_at>$3) AND ($4='' OR (r.valid_from<=$4 AND (r.valid_to IS NULL OR r.valid_to>$4))) ORDER BY r.valid_from DESC LIMIT 1"),vec![org.as_str().into(),asset.as_str().into(),known.unwrap_or(i64::MAX).into(),date.map(|d|d.to_string()).unwrap_or_default().into()]).await?;
+    let rows = db
+        .query_rows(
+            &format!(
+                "SELECT {COLUMNS} {FROM} AND r.asset_id=$2 AND r.recorded_at<=$3 AND (r.superseded_at IS NULL OR r.superseded_at>$3) AND ($4='' OR (r.valid_from<=$4 AND (r.valid_to IS NULL OR r.valid_to>$4))) ORDER BY r.valid_from DESC LIMIT 1"
+            ),
+            vec![
+                org.as_str().into(),
+                asset.as_str().into(),
+                known.unwrap_or(i64::MAX).into(),
+                date.map(|d| d.to_string()).unwrap_or_default().into(),
+            ],
+        )
+        .await?;
     let row = rows.first().ok_or_else(|| {
         ProblemDetails::from_code("aifina.resource.not_found", "asset revision unavailable")
             .with_status(404)
     })?;
     Stored::read(org, row)
 }
+
 pub(super) async fn effective(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     org: &OrgId,
     end: BusinessDate,
     opening_td: bool,
@@ -112,15 +140,17 @@ pub(super) async fn effective(
     } else {
         "NULL"
     };
-    let sql = format!("SELECT {COLUMNS}, {opening} AS td {FROM}
-        AND r.superseded_at IS NULL AND r.valid_from<=$2 AND (r.valid_to IS NULL OR r.valid_to>$2) ORDER BY r.asset_id");
-    db.rows(&sql, vec![org.as_str().into(), end.to_string().into()])
+    let sql = format!(
+        "SELECT {COLUMNS}, {opening} AS td {FROM}
+        AND r.superseded_at IS NULL AND r.valid_from<=$2 AND (r.valid_to IS NULL OR r.valid_to>$2) ORDER BY r.asset_id"
+    );
+    db.query_rows(&sql, vec![org.as_str().into(), end.to_string().into()])
         .await?
         .iter()
         .map(|r| {
             Ok((
                 Stored::read(org, r)?,
-                r.get("td")
+                r.os("td")?
                     .map(|v| v.parse())
                     .transpose()
                     .map_err(invalid)?
@@ -129,8 +159,9 @@ pub(super) async fn effective(
         })
         .collect()
 }
+
 pub(super) async fn insert(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     r: &AssetRevision,
     id: &PrefixedUlid,
     bonus: u16,

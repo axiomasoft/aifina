@@ -1,8 +1,55 @@
-//! Reconcile the bank's daily closing balance against its dedicated GL account.
+//! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::statement_balance`.
 use super::*;
-use aifina_core::{BusinessDate, WireMoney};
-use aifina_ports::BankStatementEntryStatus;
-use aifina_treasury::{dedup::StatementRow, reconciler::DailyBalanceReconciler};
+use aifina_core::{BusinessDate, CurrencyCode, WireMoney};
+use aifina_treasury::adapters::sql::statement_balance::{self, BalanceStore};
+use aifina_treasury::dedup::StatementRow;
+
+struct BalanceAdapter<'a, S>(&'a mut S);
+
+impl<S: StatementStore> aifina_ports::DualDbSqlTx for BalanceAdapter<'_, S> {
+    fn lock_entity(
+        &mut self,
+        org_id: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        self.0.lock_entity(org_id, key)
+    }
+
+    fn query_rows(
+        &mut self,
+        sql: &str,
+        args: Vec<aifina_ports::SqlParam>,
+    ) -> impl Future<Output = Result<Vec<aifina_ports::SqlRow>, ProblemDetails>> + Send {
+        self.0.query_rows(sql, args)
+    }
+
+    fn execute(
+        &mut self,
+        sql: &str,
+        args: Vec<aifina_ports::SqlParam>,
+    ) -> impl Future<Output = Result<u64, ProblemDetails>> + Send {
+        self.0.execute(sql, args)
+    }
+
+    fn verify_org(
+        &mut self,
+        ctx: &TenantCtx,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        self.0.verify_org(ctx)
+    }
+}
+
+impl<S: StatementStore> BalanceStore for BalanceAdapter<'_, S> {
+    fn account_balance(
+        &mut self,
+        org: &str,
+        code: &str,
+        currency: CurrencyCode,
+        day: BusinessDate,
+    ) -> impl Future<Output = Result<i64, ProblemDetails>> + Send {
+        self.0.account_balance(org, code, currency, day)
+    }
+}
 
 pub(super) async fn reconcile(
     db: &mut impl StatementStore,
@@ -11,105 +58,21 @@ pub(super) async fn reconcile(
     balances: &[WireMoney; 2],
     rows: &[StatementRow],
 ) -> Result<(), ProblemDetails> {
-    let [opening, closing] = *balances;
-    let org = scope.org.as_str();
-    // The mapping belongs to the organization. Bank files and model replies cannot select the ledger account.
-    let settings = db
-        .rows(
-            "SELECT CAST(settings AS TEXT) AS settings FROM core_organization WHERE id=$1",
-            vec![org.into()],
-        )
-        .await?;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Settings {
-        bank_ledger_accounts: BTreeMap<String, PrefixedUlid>,
-    }
-    let settings: Settings = serde_json::from_str(
-        settings
-            .first()
-            .and_then(|r| r.get("settings"))
-            .ok_or_else(|| invalid("organization settings"))?,
+    statement_balance::reconcile(
+        &mut BalanceAdapter(db),
+        &scope.org,
+        &scope.account,
+        day,
+        balances,
+        rows,
     )
-    .map_err(invalid)?;
-    let gl = settings
-        .bank_ledger_accounts
-        .get(scope.account.as_str())
-        .ok_or_else(|| invalid("missing bank ledger mapping"))?;
-    if settings
-        .bank_ledger_accounts
-        .values()
-        .filter(|other| *other == gl)
-        .count()
-        != 1
-    {
-        return Err(invalid("shared bank ledger mapping"));
-    }
-    let ccy = opening.currency;
-    let accounts=db.rows(
-        "SELECT code FROM fin_account WHERE org_id=$1 AND id=$2 AND currency=$3 AND book_scope IN ('RSBU','SHARED')",
-        vec![org.into(),gl.as_str().into(),ccy.as_str().into()],
-    ).await?;
-    let code = accounts
-        .first()
-        .and_then(|r| r.get("code"))
-        .ok_or_else(|| invalid("unavailable bank ledger account"))?;
-    let gl_minor = db.account_balance(org, code, ccy, day).await?;
-    let mut inflow = 0_i64;
-    let mut outflow = 0_i64;
-    for row in rows.iter().filter(|r| {
-        r.entry.booking_date == day && r.entry.status == BankStatementEntryStatus::PostedSettled
-    }) {
-        let sum = if row.entry.is_credit {
-            &mut inflow
-        } else {
-            &mut outflow
-        };
-        *sum = sum
-            .checked_add(
-                WireMoney::from(row.entry.amount)
-                    .minor_in(ccy)
-                    .map_err(invalid)?,
-            )
-            .ok_or_else(|| invalid("bank movement overflow"))?;
-    }
-    let wire = |n| WireMoney::new(n, ccy);
-    let balance = DailyBalanceReconciler::reconcile(
-        opening,
-        wire(inflow),
-        wire(outflow),
-        closing,
-        wire(gl_minor),
-    )
-    .map_err(invalid)?;
-    db.execute("INSERT INTO bnk_daily_balance(org_id,id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(org_id,account_id,balance_date,currency_code) DO UPDATE SET opening_minor=excluded.opening_minor,inflow_minor=excluded.inflow_minor,outflow_minor=excluded.outflow_minor,closing_minor=excluded.closing_minor,gl_closing_minor=excluded.gl_closing_minor,movement_variance_minor=excluded.movement_variance_minor,variance_minor=excluded.variance_minor,status=excluded.status",
-        vec![org.into(),PaymentId::generate().as_str().into(),scope.account.as_str().into(),day.to_string().into(),ccy.as_str().into(),opening.minor.into(),inflow.into(),outflow.into(),closing.minor.into(),gl_minor.into(),balance.movement_variance.minor.into(),balance.gl_variance.minor.into(),balance.status().into()]).await?;
-    Ok(())
+    .await
 }
 
 pub(super) async fn stored(
-    db: &mut impl TaxStorePort,
+    db: &mut impl aifina_ports::DualDbSqlTx,
     scope: &StatementScope,
     period: DateRange,
 ) -> Result<Vec<(BusinessDate, [WireMoney; 2])>, ProblemDetails> {
-    let rows=db.rows(
-        "SELECT balance_date,currency_code,CAST(opening_minor AS TEXT) AS opening,CAST(closing_minor AS TEXT) AS closing
-         FROM bnk_daily_balance WHERE org_id=$1 AND account_id=$2 AND balance_date BETWEEN $3 AND $4 ORDER BY balance_date",
-        vec![scope.org.as_str().into(),scope.account.as_str().into(),period.start().to_string().into(),period.end().to_string().into()],
-    ).await?;
-    rows.into_iter()
-        .map(|r| {
-            let ccy = r["currency_code"].parse().map_err(invalid)?;
-            let money = |s: &str| {
-                r[s].parse()
-                    .map(|n| WireMoney::new(n, ccy))
-                    .map_err(invalid)
-            };
-            Ok((
-                BusinessDate::parse(&r["balance_date"]).map_err(invalid)?,
-                [money("opening")?, money("closing")?],
-            ))
-        })
-        .collect()
+    statement_balance::stored(db, &scope.org, &scope.account, period).await
 }

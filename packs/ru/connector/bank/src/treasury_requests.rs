@@ -1,123 +1,107 @@
-//! Payment requests and their immutable unsigned instructions in the caller's writer transaction.
-mod budget;
-mod lifecycle;
-mod projection;
-use std::collections::BTreeMap;
-
-use crate::treasury_shield::mismatch;
-use crate::{
-    payment_orders,
-    statement::StatementStore,
-    storage::{Row, encode, optional_row},
+//! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::treasury_requests`.
+use crate::{payment_orders, statement::StatementStore};
+use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
+pub use aifina_treasury::adapters::sql::treasury_requests::{
+    APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE, LIMITS,
+    MANAGE, PREFLIGHT_DIR, READ, SETTLE, TreasurySqlHost, command_ability, query,
 };
-use aifina_authz::{
-    AdaptiveSodEngine, SodAuditRecord, SodAuditSink, SodExecutionContext, SodGovernanceMode,
-};
-use aifina_core::{ActorId, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_tax::ports::TaxStorePort;
-use aifina_treasury::{
-    bdds_guard::Reservation,
-    payment_request::{PaymentRequestDraft, PaymentRequestService, PaymentRequestState},
-};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use aifina_treasury::dedup::StatementRow;
+use serde_json::Value;
+use std::path::Path;
 
-/// Create a budgeted request.
-pub const CREATE: &str = "treasury.payment_request.create";
-/// Approve and materialize an unsigned local order.
-pub const APPROVE: &str = "treasury.payment_request.approve";
-/// Release the unpaid reservation.
-pub const CANCEL: &str = "treasury.payment_request.cancel";
-/// Allocate a settled statement debit.
-pub const SETTLE: &str = "treasury.payment_request.settle";
-/// Collect admitted local draft orders for a single payer.
-pub const BATCH: &str = "treasury.batch_build_payment_orders";
-/// Set the ceiling of a budget line.
-pub const MANAGE: &str = "treasury.bdds_limit.manage";
-/// Calendar projection in day, organization and account order.
-pub const CALENDAR: &str = "treasury.calendar";
-/// Immutable facts for the approval authorization barrier.
-pub const BINDING: &str = "treasury.payment_request.binding";
-/// Budget commitments and expenditure.
-pub const LIMITS: &str = "treasury.bdds_limits";
-/// Capability shared by the calendar and budget projections.
-pub const READ: &str = "treasury.calendar.read";
-
-/// Authorization facts resolved by the server before entering its tenant transaction.
-pub struct ApprovalContext {
-    /// Physical person resolved from the verified session.
-    pub principal: ActorId,
-    /// Organization's governance mode.
-    pub mode: SodGovernanceMode,
-    /// Snapshot of the verified account latches and prior steps.
-    pub engine: AdaptiveSodEngine,
-    /// Prior warehouse or primary-document step bound to this request.
-    pub prior_step: Option<(String, String)>,
-    /// Verified payroll preparation steps for the selected batch.
-    pub payroll_preparers: BTreeMap<String, ActorId>,
-    /// MFA verified by the authorization boundary.
-    pub mfa_verified: bool,
-    /// Organization's three-way-match threshold.
-    pub match_threshold: Option<i64>,
-}
-tokio::task_local! {
-    /// Server authorization context. Never deserialized from a request.
-    pub static AUTHORIZATION: ApprovalContext;
-}
-tokio::task_local! {
-    /// Trusted payee evidence location configured by the bank runtime.
-    pub static PREFLIGHT_DIR: std::path::PathBuf;
+pub(crate) fn invalid(detail: impl std::fmt::Display) -> ProblemDetails {
+    crate::storage::invalid(detail)
 }
 
-pub(super) fn command_ability(key: &str) -> Option<&'static str> {
-    match key {
-        CREATE => Some(CREATE),
-        APPROVE => Some(APPROVE),
-        MANAGE => Some(MANAGE),
-        CANCEL => Some(APPROVE),
-        SETTLE => Some("bank.statement.post"),
-        BATCH => Some("bank.draft.create"),
-        _ => None,
+struct Host<'a, S>(&'a mut S);
+
+impl<S: StatementStore> DualDbSqlTx for Host<'_, S> {
+    fn lock_entity(
+        &mut self,
+        org_id: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        self.0.lock_entity(org_id, key)
+    }
+
+    fn query_rows(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> impl Future<Output = Result<Vec<SqlRow>, ProblemDetails>> + Send {
+        self.0.query_rows(sql, args)
+    }
+
+    fn execute(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> impl Future<Output = Result<u64, ProblemDetails>> + Send {
+        self.0.execute(sql, args)
+    }
+
+    fn verify_org(
+        &mut self,
+        ctx: &TenantCtx,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        self.0.verify_org(ctx)
     }
 }
 
-pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
-        .with_status(422)
-}
-fn inaccessible() -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.auth.permission_denied",
-        "Treasury resource outside authorized scope",
-    )
-    .with_status(403)
-}
+impl<S: StatementStore> TreasurySqlHost for Host<'_, S> {
+    fn bank_ledger_account_sql(&self) -> &'static str {
+        S::BANK_LEDGER_ACCOUNT
+    }
 
-pub(crate) fn field<'a>(row: &'a Row, key: &str) -> Result<&'a str, ProblemDetails> {
-    row.get(key)
-        .map(String::as_str)
-        .ok_or_else(|| invalid(format!("Missing treasury field {key}")))
-}
-pub(crate) fn parsed<T: std::str::FromStr>(row: &Row, key: &str) -> Result<T, ProblemDetails>
-where
-    T::Err: std::fmt::Display,
-{
-    field(row, key)?.parse().map_err(invalid)
-}
-fn money(row: &Row, key: &str) -> Result<Money, ProblemDetails> {
-    Money::new(parsed(row, key)?, parsed(row, "currency_code")?).map_err(invalid)
-}
+    fn lock_budget(
+        &mut self,
+        org: &str,
+        id: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        self.0.lock_budget(org, id)
+    }
 
-fn identity(ctx: &TenantCtx) -> Result<ActorId, ProblemDetails> {
-    AUTHORIZATION
-        .try_with(|a| a.principal.clone())
-        .or_else(|_| {
-            if ctx.active_role_id == "standalone_owner" {
-                Ok(ctx.actor_id.clone())
-            } else {
-                Err(inaccessible())
-            }
-        })
+    fn validate_payment_order(
+        &self,
+        form: &Value,
+    ) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
+        payment_orders::validated_form(form)
+    }
+
+    fn preflight_payee(
+        &self,
+        dir: &Path,
+        ctx: &TenantCtx,
+        payee_id: &PartyId,
+        order: &ValidatedPaymentOrder58n,
+        now: i64,
+    ) -> Result<(), ProblemDetails> {
+        crate::payment_preflight::check(dir, ctx, payee_id, order, now)
+    }
+
+    async fn create_payment_order(
+        &mut self,
+        ctx: &TenantCtx,
+        body: &str,
+    ) -> Result<(), ProblemDetails> {
+        payment_orders::create(self.0, ctx, body).await.map(|_| ())
+    }
+
+    async fn load_statement_row(
+        &mut self,
+        ctx: &TenantCtx,
+        id: &PrefixedUlid,
+    ) -> Result<Option<StatementRow>, ProblemDetails> {
+        Ok(crate::statement::rows::load(
+            self.0,
+            ctx,
+            "AND id=$2",
+            vec![ctx.org_id.as_str().into(), id.as_str().into()],
+        )
+        .await?
+        .pop())
+    }
 }
 
 pub(super) async fn command(
@@ -127,271 +111,6 @@ pub(super) async fn command(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    match key {
-        CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw).await,
-        BATCH => lifecycle::batch(db, ctx, raw, now).await,
-        MANAGE => budget::manage(db, ctx, raw).await,
-        CREATE => create(db, ctx, raw, now).await,
-        APPROVE => approve(db, ctx, raw, now).await,
-        _ => Err(invalid("Unknown treasury operation")),
-    }
+    aifina_treasury::adapters::sql::treasury_requests::command(&mut Host(db), ctx, key, raw, now)
+        .await
 }
-
-fn preflight(
-    ctx: &TenantCtx,
-    draft: &PaymentRequestDraft,
-    form: &Value,
-    now: i64,
-) -> Result<bool, ProblemDetails> {
-    let order = payment_orders::validated_form(form)?;
-    if order.order_id.as_str() != draft.id.as_str()
-        || order.amount != draft.amount
-        || order.payee_account20 != draft.payee_account
-        || order.document_date != draft.planned_day
-        || order.priority_58n != draft.statutory_priority_21
-    {
-        return Err(mismatch(draft, "Payment form does not match the request"));
-    }
-    let dir = PREFLIGHT_DIR
-        .try_with(Clone::clone)
-        .ok()
-        .or_else(|| std::env::var_os("AIFINA_BANK_PREFLIGHT_DIR").map(Into::into))
-        .ok_or_else(|| invalid("Payee registry unavailable"))?;
-    match crate::payment_preflight::check(&dir, ctx, &draft.payee_id, &order, now) {
-        Ok(()) => Ok(false),
-        Err(e) if e.code == "aifina.bank.bec_account_quarantined" => Ok(true),
-        Err(e) => Err(e),
-    }
-}
-
-async fn create(
-    db: &mut impl StatementStore,
-    ctx: &TenantCtx,
-    raw: &str,
-    now: i64,
-) -> Result<String, ProblemDetails> {
-    let principal = identity(ctx)?;
-    let mut body: Value = serde_json::from_str(raw).map_err(invalid)?;
-    let obj = body
-        .as_object_mut()
-        .ok_or_else(|| invalid("Expected payment request"))?;
-    let mut form = obj.remove("form");
-    // Command envelopes from the pure core may already carry the verified identity.
-    if let Some(op) = obj.remove("operation")
-        && op != "create"
-    {
-        return Err(invalid("Command operation mismatch"));
-    }
-    obj.entry("orgId").or_insert(json!(ctx.org_id));
-    obj.entry("initiator").or_insert(json!(principal));
-    let d: PaymentRequestDraft = serde_json::from_value(body).map_err(invalid)?;
-    let req = PaymentRequestService::new(d, &ctx.org_id, &principal, false)?;
-    let d = req.draft();
-    let line = budget::locked(db, ctx, d.limit_id.as_str()).await?;
-    if field(&line, "currency_code")? != d.amount.currency.as_str()
-        || !d
-            .planned_day
-            .to_string()
-            .starts_with(field(&line, "period_month")?)
-    {
-        return Err(invalid("Payment date or currency outside budget line"));
-    }
-    crate::treasury_shield::request(db, ctx, d, form.as_mut()).await?;
-    let is_held = match &form {
-        Some(f) => preflight(ctx, d, f, now)?,
-        None => true,
-    };
-    let status = if is_held { "BEC_HOLD" } else { "DRAFT" };
-    let org = ctx.org_id.as_str();
-    let sql="INSERT INTO trs_payment_request (org_id,id,limit_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,earmarked_contract,planned_day,statutory_priority_21,priority_bucket,amount_minor,paid_minor,state,bec_quarantine_hold)
-        SELECT $1,$2,$3,b.id,p.id,$6,$7,$8,nullif($9,''),$10,$11,$12,$13,0,$14,$15
-        FROM bnk_account b JOIN party_party p ON p.org_id=b.org_id WHERE b.org_id=$1 AND b.id=$4 AND p.id=$5 AND b.currency_code=$8 AND p.is_active";
-    let args = vec![
-        org.into(),
-        d.id.as_str().into(),
-        d.limit_id.as_str().into(),
-        d.payer_account_id.as_str().into(),
-        d.payee_id.as_str().into(),
-        principal.as_str().into(),
-        d.payee_account.as_str().into(),
-        d.amount.currency.as_str().into(),
-        d.earmarked_contract
-            .as_ref()
-            .map_or("", PrefixedUlid::as_str)
-            .into(),
-        d.planned_day.to_string().into(),
-        i64::from(d.statutory_priority_21).into(),
-        i64::from(d.priority_bucket).into(),
-        d.amount.minor.into(),
-        status.into(),
-        i64::from(is_held).into(),
-    ];
-    if db.execute(sql, args).await? != 1 {
-        return Err(inaccessible());
-    }
-    if let Some(f) = form {
-        db.execute(
-            "INSERT INTO trs_payment_instruction(org_id,id,form_jcs) VALUES ($1,$2,$3)",
-            vec![org.into(), d.id.as_str().into(), encode(&f)?.into()],
-        )
-        .await?;
-    }
-    encode(&json!({"aggregateId":d.id,"status":status}))
-}
-
-#[derive(Default)]
-struct Audit(Vec<SodAuditRecord>);
-impl SodAuditSink for Audit {
-    fn record_in_tx(&mut self, entry: SodAuditRecord) -> Result<(), ProblemDetails> {
-        self.0.push(entry);
-        Ok(())
-    }
-}
-
-async fn governance(
-    db: &mut impl StatementStore,
-    ctx: &TenantCtx,
-    sod: &mut SodExecutionContext,
-) -> Result<AdaptiveSodEngine, ProblemDetails> {
-    let org = ctx.org_id.as_str();
-    let engine = AUTHORIZATION.try_with(|a| {
-        sod.mode = Some(a.mode);
-        sod.solo_mfa_verified = a.mfa_verified;
-        if let Some((person, step)) = &a.prior_step {
-            sod.prior_step_principal_id = Some(person.clone());
-            sod.prior_step_ability = Some(step.clone());
-        }
-        sod.three_way_match_limit_minor = a.match_threshold;
-        a.engine.clone()
-    });
-    Ok(match engine {
-        Ok(engine) => engine,
-        Err(_) => {
-            let mode=db.rows("SELECT value AS mode FROM org_setting WHERE org_id=$1 AND key='authz.governance_mode'",vec![org.into()]).await?.pop().unwrap_or_default();
-            sod.mode = Some(match mode.get("mode").map(String::as_str) {
-                Some("SOLO_FASTTRACK") => SodGovernanceMode::SoloFasttrack,
-                None | Some("CONTROLLED_MATRIX") => SodGovernanceMode::ControlledMatrix,
-                _ => return Err(invalid("Invalid organization governance mode")),
-            });
-            AdaptiveSodEngine::default()
-        }
-    })
-}
-
-async fn persist_audit(
-    db: &mut impl StatementStore,
-    ctx: &TenantCtx,
-    audit: Audit,
-    now: i64,
-) -> Result<(), ProblemDetails> {
-    let org = ctx.org_id.as_str();
-    for event in audit.0 {
-        db.execute("INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,initiator_user_id,action,object_type,object_id,reason,correlation_id) VALUES($1,$2,$3,$4,$5,$6,$7,'trs_payment_request',$8,$9,$10)",
-            vec![org.into(),PrefixedUlid::generate("aud").map_err(invalid)?.to_string().into(),now.into(),encode(&ctx.actor_kind)?.trim_matches('"').into(),ctx.actor_id.as_str().into(),event.principal_id.into(),event.action.into(),event.object_id.into(),event.reason.into(),ctx.correlation_id.as_str().into()]).await?;
-    }
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Approval {
-    id: PaymentId,
-    form: Option<Value>,
-    amount: Option<Money>,
-    bank_account: Option<String>,
-    resource_id: Option<String>,
-}
-
-async fn approve(
-    db: &mut impl StatementStore,
-    ctx: &TenantCtx,
-    raw: &str,
-    now: i64,
-) -> Result<String, ProblemDetails> {
-    let input: Approval = serde_json::from_str(raw).map_err(invalid)?;
-    let org = ctx.org_id.as_str();
-    let id = input.id.as_str();
-    let keys = || vec![org.into(), id.into()];
-    let (pending, mut budget, saved_form) = lifecycle::load(db, ctx, &input.id).await?;
-    if !matches!(
-        pending.state(),
-        PaymentRequestState::Draft
-            | PaymentRequestState::BecHold
-            | PaymentRequestState::EscalatedCfo
-    ) {
-        return Err(invalid("Payment is no longer pending"));
-    }
-    let d = pending.draft().clone();
-    let principal = identity(ctx)?;
-    if ctx.active_role_id != "standalone_owner"
-        && (input.amount != Some(d.amount)
-            || input.bank_account.as_deref() != Some(&d.payee_account)
-            || input.resource_id.as_deref() != Some(id))
-    {
-        return Err(invalid("Approval binding must match stored payment"));
-    }
-    let mut form = if let Some(saved) = saved_form.as_deref() {
-        let saved = serde_json::from_str(saved).map_err(invalid)?;
-        if input.form.as_ref().is_some_and(|f| f != &saved) {
-            return Err(mismatch(&d, "Payment form is immutable"));
-        }
-        saved
-    } else {
-        input
-            .form
-            .ok_or_else(|| invalid("Missing payment instruction"))?
-    };
-    crate::treasury_shield::request(db, ctx, &d, Some(&mut form)).await?;
-    projection::check_funding_account(db, ctx, &d).await?;
-    let held = preflight(ctx, &d, &form, now)?;
-    if held {
-        db.execute("UPDATE trs_payment_request SET state='BEC_HOLD',bec_quarantine_hold=1 WHERE org_id=$1 AND id=$2",keys()).await?;
-        return encode(&json!({"aggregateId":id,"status":"BEC_HOLD"}));
-    }
-    let mut sod = SodExecutionContext::new(
-        ctx.org_id.clone(),
-        principal.to_string(),
-        APPROVE,
-        "trs_payment_request",
-        id,
-        now / 1000,
-    );
-    let mut engine = governance(db, ctx, &mut sod).await?;
-    // Independent preflight has confirmed the exact destination, including for previously held rows.
-    let mut request =
-        PaymentRequestService::restore(d, PaymentRequestState::Draft, BTreeMap::new())?;
-    let mut audit = Audit::default();
-    let result = request.approve(&mut budget, &mut engine, &sod, None, &mut audit)?;
-    persist_audit(db, ctx, audit, now).await?;
-    let state = json!(request.state());
-    let status = state.as_str().ok_or_else(|| invalid("Invalid state"))?;
-    let sql =
-        "UPDATE trs_payment_request SET state=$3,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2";
-    db.execute(sql, vec![org.into(), id.into(), status.into()])
-        .await?;
-    if result != Reservation::EscalatedCfo {
-        if saved_form.is_none() {
-            db.execute(
-                "INSERT INTO trs_payment_instruction(org_id,id,form_jcs) VALUES($1,$2,$3)",
-                vec![org.into(), id.into(), encode(&form)?.into()],
-            )
-            .await?;
-        }
-        let d = request.draft();
-        let body =
-            encode(&json!({"form":form,"accountId":d.payer_account_id,"payeePartyId":d.payee_id}))?;
-        payment_orders::create(db, ctx, &body).await?;
-        db.execute(
-            "UPDATE trs_bdds_limit SET reserved_minor=$3 WHERE org_id=$1 AND id=$2",
-            vec![
-                org.into(),
-                request.draft().limit_id.as_str().into(),
-                budget.balances().0.minor.into(),
-            ],
-        )
-        .await?;
-    }
-    encode(&json!({"aggregateId":id,"status":state,"overBudget":result==Reservation::Signalled}))
-}
-
-pub(super) use projection::query;

@@ -1,10 +1,12 @@
 //! Dated treasury facts held in the existing organization-owned information register.
-use super::*;
-use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, RoundingMode};
-use aifina_treasury::forecast::{
+use super::super::helpers::{Row, field, invalid};
+use crate::forecast::{
     ar_bayesian_scorer::Receivable,
     query::{CoverAction, CoverOption},
     tax_piggy_bank::{OutflowKind, ScheduledOutflow},
+};
+use aifina_core::{
+    BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, RoundingMode, WireMoney,
 };
 use serde::Deserialize;
 
@@ -77,6 +79,7 @@ struct CollectionTerms {
     red_zsk: bool,
     accelerated_collection: Option<IncrementalCash>,
 }
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IncrementalCash {
@@ -125,9 +128,9 @@ pub(super) fn invoice(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PayrollTerms {
-    /// Scheduled net cash after amounts already covered by approved requests.
     uncovered_net_pay: WireMoney,
 }
+
 pub(super) fn payroll(
     row: &Row,
     ccy: CurrencyCode,

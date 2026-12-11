@@ -76,16 +76,20 @@ dependencies = [
 name = "aifina-analytics"
 version = "0.1.0"
 dependencies = [
+ "aifina-assets",
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
  "aifina-tax",
  "base64 0.23.1",
  "cel",
+ "hex",
  "hmac 0.12.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -163,7 +167,9 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "aifina-treasury",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -478,10 +484,12 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "aifina-render",
  "aifina-studio",
  "aifina-tax",
  "aifina-testkit",
  "aifina-wasm-host",
+ "base64 0.23.1",
  "blake3",
  "serde",
  "serde_json",
@@ -699,6 +707,7 @@ dependencies = [
 name = "aifina-pack-ru-connector"
 version = "0.1.0"
 dependencies = [
+ "aifina-analytics",
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
@@ -1191,6 +1200,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

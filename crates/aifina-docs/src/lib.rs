@@ -1,6 +1,7 @@
 //! Primary-document accounting facts, validation and application ports.
 #![forbid(unsafe_code)]
 
+pub mod application;
 pub mod archive;
 pub mod commands;
 pub mod model;

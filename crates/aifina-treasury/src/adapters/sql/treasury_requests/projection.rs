@@ -1,17 +1,35 @@
 //! Only scoped, approved outstanding payments enter calendar cells.
-use super::*;
-use aifina_core::BusinessDate;
-use aifina_treasury::payment_calendar::{
-    AccountDay, AccountRestriction, CalendarCell, CalendarMovement, PaymentCalendarMatrixService,
+use super::super::helpers::{encode, field, inaccessible, invalid, money, query_text_rows};
+use super::{BINDING, LIMITS, budget};
+use crate::{
+    payment_calendar::{
+        AccountDay, AccountRestriction, CalendarCell, CalendarMovement,
+        PaymentCalendarMatrixService,
+    },
+    payment_request::PaymentRequestDraft,
 };
+use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+
 pub(super) async fn check_funding_account(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     d: &PaymentRequestDraft,
 ) -> Result<(), ProblemDetails> {
-    let rows=db.rows("SELECT c.igk_contract_id, (SELECT MAX(f.maturity_day) FROM trs_financial_contract f WHERE f.org_id=b.org_id AND f.account_id=b.id AND f.contract_kind='DEPOSIT_IRREVOCABLE' AND f.start_day<=$3) AS maturity
-        FROM bnk_account b JOIN bnk_connection c ON c.org_id=b.org_id AND c.id=b.connection_id WHERE b.org_id=$1 AND b.id=$2",
-        vec![ctx.org_id.as_str().into(),d.payer_account_id.as_str().into(),d.planned_day.to_string().into()]).await?;
+    let rows = query_text_rows(
+        db,
+        "SELECT c.igk_contract_id, (SELECT MAX(f.maturity_day) FROM trs_financial_contract f WHERE f.org_id=b.org_id AND f.account_id=b.id AND f.contract_kind='DEPOSIT_IRREVOCABLE' AND f.start_day<=$3) AS maturity
+         FROM bnk_account b JOIN bnk_connection c ON c.org_id=b.org_id AND c.id=b.connection_id WHERE b.org_id=$1 AND b.id=$2",
+        vec![
+            ctx.org_id.as_str().into(),
+            d.payer_account_id.as_str().into(),
+            d.planned_day.to_string().into(),
+        ],
+    )
+    .await?;
     let r = rows.first().ok_or_else(inaccessible)?;
     if let Some(contract) = r.get("igk_contract_id") {
         AccountRestriction::Earmarked(contract.parse().map_err(invalid)?)
@@ -24,13 +42,14 @@ pub(super) async fn check_funding_account(
     Ok(())
 }
 
-pub(crate) async fn query(
-    db: &mut impl TaxStorePort,
+/// Query treasury payment calendar, binding, or BDDS limits.
+pub async fn query(
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     key: &str,
     filters: &str,
 ) -> Result<String, ProblemDetails> {
-    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
+    db.verify_org(ctx).await?;
     let args = budget::scope_args(ctx);
     if key == BINDING {
         #[derive(Deserialize)]
@@ -44,7 +63,10 @@ pub(crate) async fn query(
         );
         let mut args = args;
         args.push(target.id.as_str().into());
-        let r = db.rows(&sql, args).await?.pop().ok_or_else(inaccessible)?;
+        let r = query_text_rows(db, &sql, args)
+            .await?
+            .pop()
+            .ok_or_else(inaccessible)?;
         return encode(
             &json!({"bankAccount":field(&r,"payee_account")?,"amount":money(&r,"amount")?}),
         );
@@ -56,23 +78,26 @@ pub(crate) async fn query(
             budget::BALANCES
         );
         let mut lines = Vec::new();
-        for r in db.rows(&sql, args).await? {
+        for r in query_text_rows(db, &sql, args).await? {
             lines.push(json!({"id":r["id"],"articleId":r["article_id"],"directionId":r["direction_id"],"periodMonth":r["period_month"],"policy":r["policy"],
                 "limit":money(&r,"ceiling")?,"reserved":money(&r,"reserved")?,"consumed":money(&r,"consumed")?}));
         }
         return encode(&lines);
     }
-    let sql=format!("{} SELECT p.id,p.planned_day,p.payer_account_id,p.currency_code,CAST(p.amount_minor-p.paid_minor AS TEXT) AS outstanding,
+    let sql = format!(
+        "{} SELECT p.id,p.planned_day,p.payer_account_id,p.currency_code,CAST(p.amount_minor-p.paid_minor AS TEXT) AS outstanding,
         CAST(p.statutory_priority_21 AS TEXT) AS priority,CAST(p.priority_bucket AS TEXT) AS bucket,p.earmarked_contract,c.igk_contract_id,
         CAST(b.opening_minor AS TEXT) AS opening
         FROM trs_payment_request p JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id
         JOIN bnk_account a ON a.org_id=p.org_id AND a.id=p.payer_account_id
         JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
         LEFT JOIN bnk_daily_balance b ON b.org_id=p.org_id AND b.account_id=a.id AND b.balance_date=p.planned_day AND b.currency_code=p.currency_code AND $3 AND $2='*'
-        WHERE p.state IN ('APPROVED_IN_CALENDAR','PARTIALLY_PAID') AND p.bec_quarantine_hold=0",budget::VISIBLE);
+        WHERE p.state IN ('APPROVED_IN_CALENDAR','PARTIALLY_PAID') AND p.bec_quarantine_hold=0",
+        budget::VISIBLE
+    );
     let mut cells = BTreeMap::new();
     let mut known_openings = std::collections::BTreeSet::new();
-    for row in db.rows(&sql, args).await? {
+    for row in query_text_rows(db, &sql, args).await? {
         let amount = money(&row, "outstanding")?;
         let key = CalendarCell {
             day: BusinessDate::parse(field(&row, "planned_day")?).map_err(invalid)?,

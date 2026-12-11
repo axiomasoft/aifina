@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 uuid.workspace = true
+aifina-analytics.workspace = true
 aifina-pack-ru-bank.workspace = true
 url.workspace = true
 aifina-docs.workspace = true

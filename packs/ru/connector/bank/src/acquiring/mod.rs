@@ -1,6 +1,5 @@
 //! Shared acquisition reconciliation in the receipt transaction on both stores.
 mod evidence;
-mod journal;
 mod settlement;
 use crate::{
     statement::StatementStore,
@@ -18,8 +17,10 @@ use aifina_treasury::acquiring::{
         AcquiringReconciliationEngine, MatchReferences, RegistryEvidence, SettlementMatch,
     },
 };
+pub use aifina_treasury::adapters::sql::acquiring_journal::{
+    AcquiringJournal, JournalMapping, group,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use journal::{AcquiringJournal, JournalMapping, group};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

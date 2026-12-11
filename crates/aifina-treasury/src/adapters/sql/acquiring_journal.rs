@@ -1,6 +1,9 @@
 //! Emit one balanced group using the active chart at the settlement date.
-use super::*;
-use aifina_core::{QtyMicro, domain::temporal::TemporalSlice};
+use crate::acquiring::posting_service::Posting;
+use aifina_core::{
+    BusinessDate, CurrencyCode, JournalEntryId, Money, PaymentId, ProblemDetails, QtyMicro,
+    TenantCtx, domain::temporal::TemporalSlice,
+};
 use aifina_ledger::{
     domain::{
         coa::{BookScope, LegInput, LegSide},
@@ -9,7 +12,14 @@ use aifina_ledger::{
     },
     ports::coa::CoaRepository,
 };
-use aifina_treasury::acquiring::posting_service::Posting;
+use aifina_ports::DualDbSqlTx;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+fn invalid(detail: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.validation.invalid_payload", detail.to_string())
+        .with_status(422)
+}
 
 /// Effective journal mapping from organization settings for one receiving account.
 #[derive(Default, Deserialize)]
@@ -19,10 +29,11 @@ pub struct JournalMapping {
     #[serde(skip)]
     tax_only: Vec<Posting>,
     #[serde(skip)]
-    currency: Option<aifina_core::CurrencyCode>,
+    currency: Option<CurrencyCode>,
     #[serde(skip)]
     valued: Vec<(String, String, Money, Money)>,
 }
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountMapping {
@@ -30,9 +41,10 @@ struct AccountMapping {
     #[serde(default)]
     hot_slots: HotDimensionSlots,
 }
+
 impl JournalMapping {
     /// Separate income-tax valuations are posted only to the statutory journal.
-    pub fn with_tax_postings(currency: aifina_core::CurrencyCode, tax_only: Vec<Posting>) -> Self {
+    pub fn with_tax_postings(currency: CurrencyCode, tax_only: Vec<Posting>) -> Self {
         Self {
             tax_only,
             currency: Some(currency),
@@ -43,7 +55,7 @@ impl JournalMapping {
     /// Map an event with independently recognized financial and statutory tax amounts.
     pub fn from_valuations(
         entries: Vec<(String, String, Money, Money)>,
-        currency: aifina_core::CurrencyCode,
+        currency: CurrencyCode,
     ) -> Self {
         Self {
             valued: entries,
@@ -65,8 +77,9 @@ impl JournalMapping {
         book.insert(statutory.into(), account);
     }
 
-    pub(super) async fn load(
-        db: &mut impl TaxStorePort,
+    /// Load effective journal mappings for a receiving bank account from organization settings.
+    pub async fn load(
+        db: &mut impl DualDbSqlTx,
         ctx: &TenantCtx,
         account: &PaymentId,
     ) -> Result<Self, ProblemDetails> {
@@ -76,16 +89,24 @@ impl JournalMapping {
             #[serde(default)]
             acquiring_ledger: BTreeMap<String, JournalMapping>,
         }
-        let row=db.rows("SELECT CAST(o.settings AS TEXT) AS settings FROM core_organization o JOIN bnk_account a ON a.org_id=o.id
-           WHERE o.id=$1 AND a.id=$2 AND a.currency_code='RUB' AND o.functional_currency=a.currency_code",
-           vec![ctx.org_id.as_str().into(),account.as_str().into()]).await?.pop().ok_or_else(||invalid("incompatible receiving account"))?;
-        let mut settings: Settings = serde_json::from_str(&row["settings"]).map_err(invalid)?;
+        let row = db
+            .query_rows(
+                "SELECT CAST(o.settings AS TEXT) AS settings FROM core_organization o JOIN bnk_account a ON a.org_id=o.id
+                 WHERE o.id=$1 AND a.id=$2 AND o.functional_currency=a.currency_code",
+                vec![ctx.org_id.as_str().into(), account.as_str().into()],
+            )
+            .await?
+            .pop()
+            .ok_or_else(|| invalid("incompatible receiving account"))?;
+        let mut settings: Settings =
+            serde_json::from_str(row.text("settings")?).map_err(invalid)?;
         Ok(settings
             .acquiring_ledger
             .remove(account.as_str())
             .unwrap_or_default())
     }
 }
+
 /// Transaction-bound port implemented by the two bank writers.
 pub trait AcquiringJournal {
     /// Seal the posting on this writer and return its statutory header identity.
@@ -97,7 +118,7 @@ pub trait AcquiringJournal {
         legs: &[Posting],
         key: &str,
         now: i64,
-    ) -> impl Future<Output = Result<aifina_core::JournalEntryId, ProblemDetails>> + Send;
+    ) -> impl Future<Output = Result<JournalEntryId, ProblemDetails>> + Send;
 }
 
 /// Resolve effective account versions for both required book emissions.
@@ -110,7 +131,7 @@ pub async fn group(
     now: i64,
 ) -> Result<PostingGroup, ProblemDetails> {
     let bridge = ReconBridgeCode::Identical;
-    let currency = mapping.currency.unwrap_or(aifina_core::CurrencyCode::RUB);
+    let currency = mapping.currency.unwrap_or(CurrencyCode::RUB);
     let zero = Money::zero(currency);
     let slice = TemporalSlice {
         valid_on: date,

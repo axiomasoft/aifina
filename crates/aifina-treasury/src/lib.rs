@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acquiring;
+pub mod adapters;
 pub mod autopilot;
 pub mod bdds_guard;
 pub mod categorization_memory;

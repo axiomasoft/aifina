@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-ledger.workspace = true
+aifina-treasury.workspace = true
 
 [lints]
 workspace = true

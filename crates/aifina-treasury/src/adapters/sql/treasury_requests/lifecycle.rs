@@ -1,7 +1,21 @@
-use super::*;
-use crate::storage::{ID_CHUNK, bind_ids};
-use aifina_treasury::bdds_guard::BddsBudgetGuard;
-use std::collections::BTreeSet;
+use super::super::helpers::{
+    ID_CHUNK, Row, bind_ids, encode, field, inaccessible, invalid, optional_row, parsed,
+    query_text_rows,
+};
+use super::{
+    AUTHORIZATION, Audit, BATCH, CANCEL, SETTLE, TreasurySqlHost, budget, governance, identity,
+    persist_audit, preflight,
+};
+use crate::{
+    bdds_guard::BddsBudgetGuard,
+    payment_request::{PaymentRequestDraft, PaymentRequestService},
+    treasury_commands::{BatchCandidate, TreasuryCommand},
+};
+use aifina_authz::SodExecutionContext;
+use aifina_core::{Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::BankStatementEntryStatus;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REQUEST_FIELDS: &str = "p.id AS request_id,p.limit_id,p.payer_account_id,p.payee_id,
     p.initiator_principal_id,p.payee_account,p.currency_code AS request_currency,p.earmarked_contract,
@@ -9,7 +23,7 @@ const REQUEST_FIELDS: &str = "p.id AS request_id,p.limit_id,p.payer_account_id,p
     CAST(p.amount_minor AS TEXT) AS amount,p.state,p.settled_rows_jcs";
 
 pub(super) async fn load(
-    db: &mut impl StatementStore,
+    db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
     request_id: &PaymentId,
 ) -> Result<(PaymentRequestService, BddsBudgetGuard, Option<String>), ProblemDetails> {
@@ -21,6 +35,7 @@ pub(super) async fn load(
         vec![org.into(), id.into()],
     )
     .await?
+    .map(|r| r.to_text_map())
     .ok_or_else(inaccessible)?;
     let line_id = field(&line, "limit_id")?;
     db.lock_budget(org, line_id).await?;
@@ -33,6 +48,7 @@ pub(super) async fn load(
     );
     let mut row = optional_row(db, &sql, args)
         .await?
+        .map(|r| r.to_text_map())
         .ok_or_else(inaccessible)?;
     let budget = budget::guard(ctx, &row)?;
     Ok((
@@ -82,12 +98,11 @@ fn restore(
 }
 
 pub(super) async fn apply(
-    db: &mut impl StatementStore,
+    db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
 ) -> Result<String, ProblemDetails> {
-    use aifina_treasury::treasury_commands::TreasuryCommand;
     let cmd: TreasuryCommand = serde_json::from_str(raw).map_err(invalid)?;
     let (id, statement) = match (key, cmd) {
         (CANCEL, TreasuryCommand::Cancel { id }) => (id, None),
@@ -95,36 +110,36 @@ pub(super) async fn apply(
         _ => return Err(invalid("Treasury command key and operation disagree")),
     };
     let org = ctx.org_id.as_str();
-    db.lock(org, id.as_str()).await?;
+    db.lock_entity(org, id.as_str()).await?;
     let (mut req, mut budget, _) = load(db, ctx, &id).await?;
     if let Some(tx) = statement {
-        db.lock(org, tx.as_str()).await?;
-        let rows=db.rows("SELECT id FROM trs_payment_request WHERE org_id=$1 AND id<>$2 AND replace(settled_rows_jcs,$3,'')<>settled_rows_jcs",
-            vec![org.into(),id.as_str().into(),encode(&tx)?.into()]).await?;
+        db.lock_entity(org, tx.as_str()).await?;
+        let rows = query_text_rows(
+            db,
+            "SELECT id FROM trs_payment_request WHERE org_id=$1 AND id<>$2 AND replace(settled_rows_jcs,$3,'')<>settled_rows_jcs",
+            vec![org.into(), id.as_str().into(), encode(&tx)?.into()],
+        )
+        .await?;
         if !rows.is_empty() {
             return Err(invalid("Statement debit already allocated"));
         }
-        let movement = crate::statement::rows::load(
-            db,
-            ctx,
-            "AND id=$2",
-            vec![org.into(), tx.as_str().into()],
-        )
-        .await?
-        .pop()
-        .ok_or_else(inaccessible)?;
+        let movement = db
+            .load_statement_row(ctx, &tx)
+            .await?
+            .ok_or_else(inaccessible)?;
         let order = optional_row(
             db,
             "SELECT order_jcs FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2",
             vec![org.into(), id.as_str().into()],
         )
         .await?
+        .map(|r| r.to_text_map())
         .ok_or_else(inaccessible)?;
-        let order = payment_orders::validated_form(
+        let order = db.validate_payment_order(
             &serde_json::from_str(field(&order, "order_jcs")?).map_err(invalid)?,
         )?;
         if movement.expired
-            || movement.entry.status != aifina_ports::BankStatementEntryStatus::PostedSettled
+            || movement.entry.status != BankStatementEntryStatus::PostedSettled
             || movement.entry.counterparty_inn != order.payee_inn
         {
             return Err(invalid(
@@ -133,13 +148,12 @@ pub(super) async fn apply(
         }
         req.settle(&mut budget, &movement)?;
     } else {
-        // A provider may already own the draft. Fence cancellation against its submission.
-        let in_flight = db
-            .rows(
-                "SELECT id FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2 AND state<>'DRAFT'",
-                vec![org.into(), id.as_str().into()],
-            )
-            .await?;
+        let in_flight = query_text_rows(
+            db,
+            "SELECT id FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2 AND state<>'DRAFT'",
+            vec![org.into(), id.as_str().into()],
+        )
+        .await?;
         if !in_flight.is_empty() {
             return Err(invalid("Bank submission already started"));
         }
@@ -157,18 +171,26 @@ pub(super) async fn apply(
     )
     .await?;
     let state = json!(req.state());
-    db.execute("UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
-        vec![org.into(),id.as_str().into(),state.as_str().ok_or_else(||invalid("Invalid state"))?.into(),req.paid().minor.into(),encode(req.settled_rows())?.into()]).await?;
+    db.execute(
+        "UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
+        vec![
+            org.into(),
+            id.as_str().into(),
+            state.as_str().ok_or_else(|| invalid("Invalid state"))?.into(),
+            req.paid().minor.into(),
+            encode(req.settled_rows())?.into(),
+        ],
+    )
+    .await?;
     encode(&json!({"aggregateId":id,"status":state,"paid":req.paid()}))
 }
 
 pub(super) async fn batch(
-    db: &mut impl StatementStore,
+    db: &mut impl TreasurySqlHost,
     ctx: &TenantCtx,
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    use aifina_treasury::treasury_commands::{BatchCandidate, TreasuryCommand};
     let TreasuryCommand::BatchBuildPaymentOrders(batch) =
         serde_json::from_str(raw).map_err(invalid)?
     else {
@@ -187,7 +209,7 @@ pub(super) async fn batch(
         let ids = bind_ids(&mut args, distinct.into_iter());
         let sql =
             format!("SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id IN ({ids})");
-        let rows = db.rows(&sql, args).await?;
+        let rows = query_text_rows(db, &sql, args).await?;
         if rows.len() != count {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.tax_hygiene_cross_inn_ban",
@@ -201,9 +223,13 @@ pub(super) async fn batch(
     for limit in &limits {
         db.lock_budget(org, limit).await?;
     }
-    let inn=db.rows("SELECT i.value FROM core_organization o JOIN party_identifier i ON i.org_id=o.id AND i.party_id=o.self_party_id
-        JOIN party_identifier_scheme s ON s.id=i.scheme_id WHERE o.id=$1 AND s.scheme_key='ru.inn' AND i.superseded_at IS NULL AND i.valid_from<=$2 AND (i.valid_to IS NULL OR i.valid_to>$2)",
-        vec![org.into(),now.into()]).await?;
+    let inn = query_text_rows(
+        db,
+        "SELECT i.value FROM core_organization o JOIN party_identifier i ON i.org_id=o.id AND i.party_id=o.self_party_id
+         JOIN party_identifier_scheme s ON s.id=i.scheme_id WHERE o.id=$1 AND s.scheme_key='ru.inn' AND i.superseded_at IS NULL AND i.valid_from<=$2 AND (i.valid_to IS NULL OR i.valid_to>$2)",
+        vec![org.into(), now.into()],
+    )
+    .await?;
     let [payer] = inn.as_slice() else {
         return Err(invalid("Expected one current payer identifier"));
     };
@@ -213,14 +239,18 @@ pub(super) async fn batch(
         let mut args = budget::scope_args(ctx);
         args.push(principal.as_ref().map_or("", |id| id.as_str()).into());
         let ids = bind_ids(&mut args, chunk.iter().map(|id| id.as_str()));
-        let sql = request_projection("o.order_jcs,a.person",
-            &format!("LEFT JOIN bnk_payment_order_58n o ON o.org_id=p.org_id AND o.id=p.id AND o.state='DRAFT'
-            LEFT JOIN (SELECT DISTINCT object_id,coalesce(initiator_user_id,actor_id) AS person
-                FROM sys_audit_record WHERE org_id=$1 AND object_id IN ({ids})
-                AND action IN ('payroll.run.calculate','payroll.run.post') AND coalesce(initiator_user_id,actor_id)=$4
-            ) a ON a.object_id=p.id
-            WHERE p.org_id=$1 AND p.id IN ({ids})"));
-        let rows = db.rows(&sql, args).await?;
+        let sql = request_projection(
+            "o.order_jcs,a.person",
+            &format!(
+                "LEFT JOIN bnk_payment_order_58n o ON o.org_id=p.org_id AND o.id=p.id AND o.state='DRAFT'
+                LEFT JOIN (SELECT DISTINCT object_id,coalesce(initiator_user_id,actor_id) AS person
+                    FROM sys_audit_record WHERE org_id=$1 AND object_id IN ({ids})
+                    AND action IN ('payroll.run.calculate','payroll.run.post') AND coalesce(initiator_user_id,actor_id)=$4
+                ) a ON a.object_id=p.id
+                WHERE p.org_id=$1 AND p.id IN ({ids})"
+            ),
+        );
+        let rows = query_text_rows(db, &sql, args).await?;
         let by_id: BTreeMap<_, _> = rows
             .iter()
             .map(|r| Ok((field(r, "request_id")?, r)))
@@ -234,7 +264,7 @@ pub(super) async fn batch(
             let req = restore(ctx, id, row)?;
             let form = serde_json::from_str(row.get("order_jcs").ok_or_else(inaccessible)?)
                 .map_err(invalid)?;
-            let held = preflight(ctx, req.draft(), &form, now)?;
+            let held = preflight(db, ctx, req.draft(), &form, now)?;
             if req.paid().minor != 0 {
                 return Err(invalid("Original draft exceeds remaining commitment"));
             }

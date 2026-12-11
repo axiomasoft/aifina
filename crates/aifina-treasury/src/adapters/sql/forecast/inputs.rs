@@ -1,8 +1,8 @@
-use super::*;
-use crate::{ru_ens_piggy_bank as ens, statement::StatementStore};
-use aifina_treasury::{
+use super::super::helpers::{field, invalid, query_text_rows};
+use super::{ForecastTaxRules, number};
+use crate::{
     forecast::{
-        ForecastInputs,
+        CashGapForecastQuery, ForecastInputs,
         b2c_projector::PendingSettlement,
         free_cash_b0::CashPosition,
         tax_piggy_bank::{OutflowKind, ScheduledOutflow},
@@ -10,11 +10,15 @@ use aifina_treasury::{
     payment_calendar::AccountRestriction,
     payment_request::PaymentRequestState,
 };
+use aifina_core::{Money, ProblemDetails, TenantCtx};
+use aifina_ports::DualDbSqlTx;
 
-pub(super) async fn load<S: StatementStore>(
-    db: &mut S,
+pub(crate) async fn load(
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     q: &CashGapForecastQuery,
+    bank_ledger_account: &str,
+    rules: &dyn ForecastTaxRules,
 ) -> Result<ForecastInputs, ProblemDetails> {
     let end = q
         .as_of_day
@@ -23,21 +27,21 @@ pub(super) async fn load<S: StatementStore>(
     let first = q.as_of_day.checked_add_days(1).map_err(invalid)?;
     let history = q.as_of_day.checked_add_days(-55).map_err(invalid)?;
     let sql =
-        include_str!("inputs.sql").replace("/* mapped ledger account */", S::BANK_LEDGER_ACCOUNT);
-    let facts = db
-        .rows(
-            &sql,
-            vec![
-                ctx.org_id.as_str().into(),
-                ctx.tenant_id.as_str().into(),
-                q.currency.as_str().into(),
-                q.as_of_day.to_string().into(),
-                end.to_string().into(),
-                history.to_string().into(),
-                first.to_utc_midnight_ms().map_err(invalid)?.into(),
-            ],
-        )
-        .await?;
+        include_str!("inputs.sql").replace("/* mapped ledger account */", bank_ledger_account);
+    let facts = query_text_rows(
+        db,
+        &sql,
+        vec![
+            ctx.org_id.as_str().into(),
+            ctx.tenant_id.as_str().into(),
+            q.currency.as_str().into(),
+            q.as_of_day.to_string().into(),
+            end.to_string().into(),
+            history.to_string().into(),
+            first.to_utc_midnight_ms().map_err(invalid)?.into(),
+        ],
+    )
+    .await?;
     if !facts.iter().any(|r| {
         r.get("kind").is_some_and(|k| k == "jurisdiction")
             && r.get("status").is_some_and(|s| s == "RU")
@@ -116,7 +120,7 @@ pub(super) async fn load<S: StatementStore>(
                 if inputs
                     .calendar
                     .overrides
-                    .insert(day()?, ens::working(field(&row, "status")?)?)
+                    .insert(day()?, rules.is_working(field(&row, "status")?)?)
                     .is_some()
                 {
                     return Err(invalid("Ambiguous statutory calendar date"));
@@ -130,7 +134,7 @@ pub(super) async fn load<S: StatementStore>(
                 let (kind, outstanding) = match kind {
                     "tax" => (
                         OutflowKind::EnsTax,
-                        ens::outstanding(amount()?, number(&row, "held")?)?,
+                        rules.outstanding_tax(amount()?, number(&row, "held")?)?,
                     ),
                     "installment" => (OutflowKind::Contract, amount()?),
                     _ => (
@@ -162,12 +166,11 @@ pub(super) async fn load<S: StatementStore>(
     }
     for row in &inputs.outflows {
         if row.kind == OutflowKind::EnsTax {
-            ens::verify_due(&inputs.calendar, first, end, row)?;
+            rules.verify_due(&inputs.calendar, first, end, row)?;
         }
     }
-    // Statutory injury premiums are payroll debits outside the unified tax account.
     for mut payment in injury_payments {
-        ens::verify_due(&inputs.calendar, first, end, &payment)?;
+        rules.verify_due(&inputs.calendar, first, end, &payment)?;
         payment.due_day = inputs
             .calendar
             .payment_workday(first.max(payment.due_day))?;

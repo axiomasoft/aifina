@@ -1,34 +1,32 @@
-//! Shared asset operations enlisted in the authenticated store transaction.
+//! Shared asset operations enlisted in the authenticated Dual-DB store transaction.
 mod close;
+mod helpers;
 pub mod lease;
 mod revision;
-use crate::upd_503_ukd_502::invalid;
-use aifina_assets::{
+
+use crate::{
     capex_and_commissioning::{CapitalCostSource, CipCostItem, CommissionPolicy, commission_asset},
     commands::{EffectiveChange, JournalEffect, ReviseAsset, Valuation},
     model::*,
     temporal_revision::{dispose_asset, supersede},
 };
 use aifina_core::{
-    BusinessDate, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
+    BusinessDate, Money, PrefixedUlid, TenantCtx, canonicalize_jcs_value,
     domain::temporal::ValidInterval,
 };
-use aifina_docs::storage::batch::value_batches;
-use aifina_pack_ru_bank::acquiring::AcquiringJournal;
-use aifina_ports::QueryPage;
-use aifina_tax::{
-    adapters::dispatch::verify_org,
-    ports::{Param, TaxStorePort},
+use aifina_ports::{DualDbSqlTx, QueryPage, SqlParam};
+use aifina_treasury::{
+    acquiring::posting_service::Posting, adapters::sql::acquiring_journal::AcquiringJournal,
 };
-use aifina_treasury::acquiring::posting_service::Posting;
 pub use close::{close_period, load_schedules};
-use revision::{Estimate, Stored, find, insert};
+use helpers::{
+    INSERT_OUTBOX, Result, conflict, domain, full_scope, id, invalid, locked, statutory_book, text,
+    value_batches,
+};
+use revision::{Estimate, find, insert};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
-type Result<T> = std::result::Result<T, ProblemDetails>;
-type Row = BTreeMap<String, String>;
 /// Capability for mutations on the statutory asset register.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     matches!(
@@ -42,55 +40,43 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     .then_some("assets.lifecycle.post")
     .or_else(|| lease::command_ability(key))
 }
+
 /// Enforce whole-register access before accepting a new command or replaying its receipt.
 pub fn check_register_scope(ctx: &TenantCtx, key: &str) -> Result<()> {
-    if command_ability(key).is_some()
-        || aifina_pack_ru_bank::storage::command_ability(key).is_some()
-    {
-        aifina_pack_ru_bank::storage::full_scope(ctx)?;
+    if command_ability(key).is_some() {
+        full_scope(ctx)?;
     }
     Ok(())
 }
+
 /// Capability for projections of asset balances and immutable charges.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     matches!(key, "assets.list" | "assets.card" | "leases.list").then_some("assets.card.read")
 }
-fn field<'a>(r: &'a Row, k: &str) -> Result<&'a str> {
-    r.get(k).map(String::as_str).ok_or_else(|| invalid(k))
-}
-fn id(prefix: &str) -> Result<PrefixedUlid> {
-    PrefixedUlid::generate(prefix).map_err(invalid)
-}
-fn conflict(detail: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.assets.overlap_violation", detail).with_status(409)
-}
-fn locked() -> ProblemDetails {
-    ProblemDetails::from_code("aifina.ledger.period_closed", "asset period already closed")
-        .with_status(409)
-}
-fn domain(e: AssetError) -> ProblemDetails {
-    match e {
-        AssetError::Overlap(_) => conflict("OverlapViolation"),
-        AssetError::PeriodLocked => locked(),
-        _ => invalid(format!("{e:?}")),
-    }
-}
-async fn closed_period(db: &mut impl TaxStorePort, org: &str, date: BusinessDate) -> Result<bool> {
-    let locks = db.rows("SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND lock_status<>'OPEN' AND period_id>=substr($2,1,7) LIMIT 1",
-        vec![org.into(), date.to_string().into()]).await?;
+
+async fn closed_period(db: &mut impl DualDbSqlTx, org: &str, date: BusinessDate) -> Result<bool> {
+    let book = statutory_book(db, org).await?;
+    let locks = db
+        .query_rows(
+            "SELECT period_id FROM fin_period_lock WHERE org_id=$1 AND book_code=$2 AND lock_status<>'OPEN' AND period_id>=substr($3,1,7) LIMIT 1",
+            vec![org.into(), book.into(), date.to_string().into()],
+        )
+        .await?;
     Ok(!locks.is_empty())
 }
 
-async fn scope(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<()> {
-    aifina_pack_ru_bank::storage::full_scope(ctx)?;
-    verify_org(db, ctx).await
+async fn scope(db: &mut impl DualDbSqlTx, ctx: &TenantCtx) -> Result<()> {
+    full_scope(ctx)?;
+    db.verify_org(ctx).await
 }
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Target {
     asset_id: AssetId,
     effective_on: BusinessDate,
 }
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Commission {
@@ -103,6 +89,7 @@ struct Commission {
     nu_life_months: u32,
     nu_amort_bonus_bps: u16,
 }
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Change {
@@ -110,6 +97,7 @@ struct Change {
     estimate: Option<Estimate>,
     recoverable: Option<Money>,
 }
+
 async fn receipt(
     db: &mut impl AcquiringJournal,
     ctx: &TenantCtx,
@@ -142,7 +130,6 @@ async fn receipt(
         )
     };
     let asset = &t.asset_id;
-
     canonicalize_jcs_value(
         &json!({"aggregateId":asset,"revisionId":revision,"effects":effects,"entryId":entry}),
     )
@@ -150,7 +137,7 @@ async fn receipt(
 }
 
 async fn commission(
-    db: &mut (impl TaxStorePort + AcquiringJournal),
+    db: &mut (impl DualDbSqlTx + AcquiringJournal),
     ctx: &TenantCtx,
     t: &Target,
     input: Commission,
@@ -178,7 +165,8 @@ async fn commission(
     for batch in value_batches(wanted) {
         let (values, args) = batch?;
         let expected = args.len() / 4;
-        let sql = format!("WITH wanted(org,id,day,n) AS (VALUES {values}), source AS (
+        let sql = format!(
+            "WITH wanted(org,id,day,n) AS (VALUES {values}), source AS (
             SELECT w.*,l.id AS cost_id,l.document_id,l.amount_minor AS cost,0 AS priority
             FROM wanted w JOIN doc_line l ON l.org_id=w.org AND l.id=w.id
             UNION ALL
@@ -190,15 +178,16 @@ async fn commission(
             FROM source s JOIN doc_header d ON d.org_id=s.org AND d.id=s.document_id
             JOIN core_organization o ON o.id=d.org_id AND o.functional_currency=d.currency
             WHERE d.status='POSTED' AND d.economic_date<=s.day
-        ) SELECT cost_id AS id,CAST(cost AS TEXT) AS cost,currency FROM ranked WHERE rank=1 ORDER BY n");
-        let rows = db.rows(&sql, args).await?;
+        ) SELECT cost_id AS id,CAST(cost AS TEXT) AS cost,currency FROM ranked WHERE rank=1 ORDER BY n"
+        );
+        let rows = db.query_rows(&sql, args).await?;
         if rows.len() != expected {
             return Err(invalid("posted capital cost line unavailable"));
         }
         for r in rows {
             costs.push(CipCostItem {
                 key: key.clone(),
-                id: PrefixedUlid::parse(field(&r, "id")?).map_err(invalid)?,
+                id: PrefixedUlid::parse(text(&r, "id")?).map_err(invalid)?,
                 cost: revision::money(&r, "cost")?,
             });
         }
@@ -242,12 +231,18 @@ async fn commission(
             date.as_str().into(),
             effect.debit.into(),
             item.cost.minor.into(),
-            Param::Bool(result.no_partial_split),
+            SqlParam::Bool(result.no_partial_split),
         ])
     });
     for batch in value_batches(items) {
         let (values, args) = batch?;
-        db.execute(&format!("INSERT INTO cip_cost_item_08 (org_id,id,asset_id,cost_date,account_code,cost_minor,no_partial_split) VALUES {values}"),args).await?;
+        db.execute(
+            &format!(
+                "INSERT INTO cip_cost_item_08 (org_id,id,asset_id,cost_date,account_code,cost_minor,no_partial_split) VALUES {values}"
+            ),
+            args,
+        )
+        .await?;
     }
     let version = id("rev")?;
     insert(db, &revision, &version, policy.nu_amort_bonus_bps, now).await?;
@@ -256,7 +251,7 @@ async fn commission(
 
 /// Apply a lifecycle command within the command bus writer and receipt transaction.
 pub async fn command(
-    db: &mut (impl TaxStorePort + AcquiringJournal),
+    db: &mut (impl DualDbSqlTx + AcquiringJournal),
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
@@ -268,9 +263,18 @@ pub async fn command(
     }
     let t: Target = serde_json::from_str(raw).map_err(invalid)?;
     let org = &ctx.org_id;
-    db.lock(org.as_str(), "assets.register").await?;
+    db.lock_entity(org.as_str(), "assets.register").await?;
     let closed = closed_period(db, org.as_str(), t.effective_on).await?;
-    let posted=db.rows("SELECT period_end FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND period_end>=$3 LIMIT 1",vec![org.as_str().into(),t.asset_id.as_str().into(),t.effective_on.to_string().into()]).await?;
+    let posted = db
+        .query_rows(
+            "SELECT period_end FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND period_end>=$3 LIMIT 1",
+            vec![
+                org.as_str().into(),
+                t.asset_id.as_str().into(),
+                t.effective_on.to_string().into(),
+            ],
+        )
+        .await?;
     if closed || !posted.is_empty() {
         return Err(locked());
     }
@@ -351,7 +355,7 @@ pub async fn command(
     let updated = db
         .execute(
             "UPDATE fa_asset_revision SET superseded_by_id=$1,superseded_at=$2
-         WHERE org_id=$3 AND asset_id=$4 AND id=$5 AND superseded_by_id IS NULL",
+             WHERE org_id=$3 AND asset_id=$4 AND id=$5 AND superseded_by_id IS NULL",
             vec![
                 replacement.as_str().into(),
                 now.into(),
@@ -379,7 +383,7 @@ pub async fn command(
         )
         .await?;
         db.execute(
-            crate::archive::INSERT_OUTBOX,
+            INSERT_OUTBOX,
             vec![
                 event.event_id.as_str().into(),
                 org.as_str().into(),
@@ -394,9 +398,10 @@ pub async fn command(
     }
     receipt(db, ctx, &t, &replacement, &effects, now).await
 }
+
 /// Read the collection or a business/system-time card and its immutable monthly charges.
 pub async fn query(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     key: &str,
     filters: &str,
@@ -407,7 +412,16 @@ pub async fn query(
         return lease::query(db, ctx, filters).await;
     }
     let data = if key == "assets.list" {
-        json!(db.rows("SELECT id,asset_class,currency_code,disposed_on FROM fa_asset WHERE org_id=$1 ORDER BY id",vec![org.as_str().into()]).await?)
+        let rows: Vec<_> = db
+            .query_rows(
+                "SELECT id,asset_class,currency_code,disposed_on FROM fa_asset WHERE org_id=$1 ORDER BY id",
+                vec![org.as_str().into()],
+            )
+            .await?
+            .into_iter()
+            .map(|r| r.to_text_map())
+            .collect();
+        json!(rows)
     } else {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -422,16 +436,25 @@ pub async fn query(
             known_at: known,
         } = serde_json::from_str(filters).map_err(invalid)?;
         let r = find(db, org, &asset, date, known).await?;
-        let entries=db.rows("SELECT revision_id,period_end,CAST(bu_minor AS TEXT) AS bu,CAST(nu_minor AS TEXT) AS nu
-            FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND (recorded_at<=$3 OR (recorded_at IS NULL AND $3=9223372036854775807))
-            AND ($4='' OR period_end<=$4) ORDER BY period_end",
-            vec![org.as_str().into(),asset.as_str().into(),known.unwrap_or(i64::MAX).into(),date.map(|d|d.to_string()).unwrap_or_default().into()]).await?;
+        let entries = db
+            .query_rows(
+                "SELECT revision_id,period_end,CAST(bu_minor AS TEXT) AS bu,CAST(nu_minor AS TEXT) AS nu
+                 FROM fa_depreciation_entry WHERE org_id=$1 AND asset_id=$2 AND (recorded_at<=$3 OR (recorded_at IS NULL AND $3=9223372036854775807))
+                 AND ($4='' OR period_end<=$4) ORDER BY period_end",
+                vec![
+                    org.as_str().into(),
+                    asset.as_str().into(),
+                    known.unwrap_or(i64::MAX).into(),
+                    date.map(|d| d.to_string()).unwrap_or_default().into(),
+                ],
+            )
+            .await?;
         let mut charges = vec![];
         for e in entries {
             let amount = |k| -> Result<Value> {
-                Ok(json!({"minor":field(&e,k)?,"currency":r.revision.opening.currency}))
+                Ok(json!({"minor":text(&e,k)?,"currency":r.revision.opening.currency}))
             };
-            charges.push(json!({"periodEnd":field(&e,"period_end")?,"revisionId":field(&e,"revision_id")?,"bu":amount("bu")?,"nu":amount("nu")?}));
+            charges.push(json!({"periodEnd":text(&e,"period_end")?,"revisionId":text(&e,"revision_id")?,"bu":amount("bu")?,"nu":amount("nu")?}));
         }
         json!({"assetId":asset,"revisionId":r.id,"opening":r.revision.opening,"salvage":r.revision.estimate.salvage,"lifeMonths":r.revision.estimate.months,"validFrom":r.revision.valid.valid_from,"validTo":r.revision.valid.valid_to,"charges":charges})
     };

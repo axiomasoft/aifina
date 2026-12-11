@@ -30,3 +30,4 @@ pub mod consolidation;
 pub mod drilldown;
 pub mod month_close;
 pub mod reports;
+pub mod statements;

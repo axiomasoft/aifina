@@ -1,6 +1,7 @@
 //! Asset commissioning, temporal estimates and depreciation calculations.
 #![forbid(unsafe_code)]
 
+pub mod adapters;
 pub mod bfo_balancer;
 pub mod capex_and_commissioning;
 pub mod commands;

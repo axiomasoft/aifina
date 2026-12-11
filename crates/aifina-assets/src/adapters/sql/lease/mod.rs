@@ -1,9 +1,8 @@
 //! Lease command and projection handlers on the admitted tenant transaction.
 mod persistence;
-use super::{
-    AcquiringJournal, Result, TaxStorePort, TenantCtx, conflict, domain, field, invalid, locked,
-};
-use aifina_assets::{
+use super::closed_period;
+use super::helpers::{Result, conflict, domain, invalid, locked, text};
+use crate::{
     commands::EffectiveChange,
     lease::{
         LeaseKey, LeaseRepository, LeaseTerms,
@@ -12,8 +11,11 @@ use aifina_assets::{
     },
     model::AssetKey,
 };
-use aifina_core::{AssetId, BusinessDate, PrefixedUlid, ProblemDetails, canonicalize_jcs_value};
-use aifina_ports::QueryPage;
+use aifina_core::{
+    AssetId, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
+};
+use aifina_ports::{DualDbSqlTx, QueryPage, SqlRow};
+use aifina_treasury::adapters::sql::acquiring_journal::AcquiringJournal;
 use persistence::Repository;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,8 +51,8 @@ fn missing() -> ProblemDetails {
         .with_status(404)
 }
 
-fn snapshot(row: &super::Row) -> Result<Lease> {
-    serde_json::from_str(field(row, "state_jcs")?).map_err(invalid)
+fn snapshot(row: &SqlRow) -> Result<Lease> {
+    serde_json::from_str(text(row, "state_jcs")?).map_err(invalid)
 }
 
 fn summary(lease: &Lease) -> Value {
@@ -60,7 +62,7 @@ fn summary(lease: &Lease) -> Value {
 }
 
 pub(super) async fn command(
-    db: &mut (impl TaxStorePort + AcquiringJournal),
+    db: &mut (impl DualDbSqlTx + AcquiringJournal),
     ctx: &TenantCtx,
     operation: &str,
     raw: &str,
@@ -71,8 +73,8 @@ pub(super) async fn command(
         return Err(invalid("expected lse_ contractId"));
     }
     let org = ctx.org_id.as_str();
-    db.lock(org, target.contract_id.as_str()).await?;
-    if super::closed_period(db, org, target.effective_on).await? {
+    db.lock_entity(org, target.contract_id.as_str()).await?;
+    if closed_period(db, org, target.effective_on).await? {
         return Err(locked());
     }
     let input: Input = serde_json::from_str(raw).map_err(invalid)?;
@@ -83,14 +85,14 @@ pub(super) async fn command(
             .ok_or_else(|| invalid("assetId required for recognition"))?
     } else {
         let row = db
-            .rows(
+            .query_rows(
                 "SELECT asset_id FROM fa_lease_contract WHERE org_id=$1 AND id=$2",
                 vec![org.into(), input.contract_id.as_str().into()],
             )
             .await?
             .pop()
             .ok_or_else(missing)?;
-        let stored = AssetId::parse(field(&row, "asset_id")?).map_err(invalid)?;
+        let stored = AssetId::parse(text(&row, "asset_id")?).map_err(invalid)?;
         if input.asset_id.as_ref().is_some_and(|id| id != &stored) {
             return Err(invalid("conflicting asset identity"));
         }
@@ -146,7 +148,7 @@ pub(super) async fn command(
 }
 
 pub(super) async fn query(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     filters: &str,
 ) -> Result<QueryPage> {
@@ -157,7 +159,7 @@ pub(super) async fn query(
     }
     let filter: Filter = serde_json::from_str(filters).map_err(invalid)?;
     let rows = db
-        .rows(
+        .query_rows(
             "SELECT state_jcs FROM fa_lease_state WHERE org_id=$1 AND ($2='' OR id=$2) ORDER BY id",
             vec![
                 ctx.org_id.as_str().into(),

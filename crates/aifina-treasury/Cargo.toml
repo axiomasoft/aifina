@@ -19,3 +19,4 @@ aifina-core.workspace = true
 aifina-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
