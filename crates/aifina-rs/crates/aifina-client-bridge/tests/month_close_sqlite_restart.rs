@@ -18,7 +18,9 @@ use aifina_core::{
 };
 use aifina_store_sqlite::rusqlite::params;
 use aifina_testkit::document_scenario::Call;
-use aifina_testkit::month_close_fixtures::{march_stage_data, rub_json, valid_snils};
+use aifina_testkit::month_close_fixtures::{
+    march_stage_data, rub_json, seed_weekday_production_calendar_sql, valid_snils,
+};
 use aifina_testkit::month_close_scenario::{
     exercise_month_close_and_payroll, seed_month_close_tax_pack_sql,
 };
@@ -135,6 +137,8 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
             params![org.as_str()],
         )
         .map_err(|e| e.to_string())?;
+        conn.execute_batch(&seed_weekday_production_calendar_sql("RU", 2026)?)
+            .map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT OR REPLACE INTO fin_period_lock (org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at) \
              VALUES (?1,'RSBU','2026-03','OPEN',?2,'usr_01J00000000000000000000001',1000)",

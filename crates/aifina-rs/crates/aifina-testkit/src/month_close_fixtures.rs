@@ -45,6 +45,40 @@ pub fn seed_month_close_tax_pack_sql() -> String {
     )
 }
 
+/// SQL seeding a `COUNTRY` jurisdiction with the given code and a production calendar for
+/// `year` in which Saturdays and Sundays are `WEEKEND` and every other day is `WORKING`.
+///
+/// The month-close scenario hires staff, and P11.1b resolves each signed-order deadline from the
+/// production calendar (fail-closed when a day is missing). Statutory holidays come from the
+/// signed RU pack; the scenario only needs every date to resolve, so weekdays are enough here.
+pub fn seed_weekday_production_calendar_sql(
+    country_code: &str,
+    year: i16,
+) -> Result<String, String> {
+    let jur = new_id("jur")?;
+    let mut rows = Vec::new();
+    let mut day = jiff::civil::date(year, 1, 1);
+    while day.year() == year {
+        let kind = match day.weekday() {
+            jiff::civil::Weekday::Saturday | jiff::civil::Weekday::Sunday => "WEEKEND",
+            _ => "WORKING",
+        };
+        rows.push(format!(
+            "('{}','{jur}',1,'{year}-01-01',1,'{day}','{kind}',{year},'{}')",
+            new_id("cal")?,
+            new_id("src")?
+        ));
+        day = day.tomorrow().map_err(|e| e.to_string())?;
+    }
+    Ok(format!(
+        "INSERT INTO ref_jurisdiction(id,created_at,valid_from,recorded_at,kind,code,path,name_i18n)
+         VALUES('{jur}',1,'{year}-01-01',1,'COUNTRY','{country_code}','/{country_code}','{{}}');
+         INSERT INTO ref_production_calendar(id,jurisdiction_id,created_at,valid_from,recorded_at,cal_date,day_kind,year,legal_source_id)
+         VALUES {};",
+        rows.join(",")
+    ))
+}
+
 /// Compiles the actual P3.6 accepted predecessor schema (including Universal Journal, Settlement,
 /// Periods, and FX Revaluation tables, excluding ONLY the 10 new P3.7 MonthClose + HR/Payroll tables).
 pub fn predecessor_p36_schema(postgres: bool) -> Result<String, String> {

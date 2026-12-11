@@ -5,7 +5,10 @@ use super::{
 };
 use aifina_core::TenantCtx;
 use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
-use aifina_testkit::{TestPg19, month_close_scenario::seed_month_close_tax_pack_sql};
+use aifina_testkit::{
+    TestPg19, month_close_fixtures::seed_weekday_production_calendar_sql,
+    month_close_scenario::seed_month_close_tax_pack_sql,
+};
 use std::sync::Arc;
 
 pub(super) async fn open_with_payroll(
@@ -36,6 +39,12 @@ pub(super) async fn ensure_schema_and_orgs(
         .get_or_try_init(|| async {
             let boot = initialize(pg, &[]).await?;
             sqlx::raw_sql(sqlx::AssertSqlSafe(seed_month_close_tax_pack_sql()))
+                .execute(&boot)
+                .await
+                .map_err(|e| e.to_string())?;
+            // `seed_pg_org_and_accounts` places every org in the `ZZ` jurisdiction.
+            let calendar = seed_weekday_production_calendar_sql("ZZ", 2026)?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(calendar))
                 .execute(&boot)
                 .await
                 .map_err(|e| e.to_string())?;
