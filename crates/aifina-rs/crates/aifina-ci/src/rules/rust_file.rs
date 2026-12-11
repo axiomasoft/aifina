@@ -84,6 +84,7 @@ pub(super) fn scan_rust_file(
     path: &Path,
     patterns: &CompiledPatterns,
     scanning_canary: bool,
+    cfg_test_module: bool,
     hits: &mut Vec<LintHit>,
 ) -> Result<(), CiError> {
     let content = read_utf8_file(path)?;
@@ -93,7 +94,9 @@ pub(super) fn scan_rust_file(
         detail: e.to_string(),
     })?;
 
-    let ctx = RustFileContext::from_rel(rel, scanning_canary);
+    let mut ctx = RustFileContext::from_rel(rel, scanning_canary);
+    // Out-of-line `#[cfg(test)] mod x;` targets are test code like `tests/` files.
+    ctx.is_test_file |= cfg_test_module && !scanning_canary;
 
     // L17 Reuse First Guard (> 250 non-empty LOC low-level infra without ADR or approved crate)
     check_reuse_first_loc(rel, &content, &parsed, ctx, hits);

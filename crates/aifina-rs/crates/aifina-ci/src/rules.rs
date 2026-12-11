@@ -22,6 +22,7 @@ use crate::{CiError, LintHit, read_utf8_file, relative_slash_path, sort_hits};
 mod clients;
 mod rust_file;
 mod sql;
+mod test_modules;
 
 use clients::{
     scan_canary_cargo_toml, scan_dart_file, scan_package_json, scan_pubspec_yaml, scan_ts_file,
@@ -177,6 +178,7 @@ pub fn lint_path(scan_root: &Path) -> Result<Vec<LintHit>, CiError> {
         files.push(path.to_path_buf());
     }
     files.sort();
+    let cfg_test_files = test_modules::cfg_test_module_files(&files)?;
 
     for path in files {
         let rel = relative_slash_path(scan_root, &path)?;
@@ -216,7 +218,10 @@ pub fn lint_path(scan_root: &Path) -> Result<Vec<LintHit>, CiError> {
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match ext {
-            "rs" => scan_rust_file(&rel, &path, &patterns, scanning_canary, &mut hits)?,
+            "rs" => {
+                let cfg_test = cfg_test_files.contains(&path);
+                scan_rust_file(&rel, &path, &patterns, scanning_canary, cfg_test, &mut hits)?;
+            }
             "sql" => scan_sql_file(&rel, &path, &patterns, &mut hits)?,
             "dart" => scan_dart_file(&rel, &path, &patterns, &mut hits)?,
             "ts" | "tsx" => scan_ts_file(&rel, &path, &patterns, &mut hits)?,
