@@ -280,3 +280,45 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 `TaxPackHost` задаёт лимит 15 мс перед вызовом экспорта в функции `arm` (`crates/aifina-rs/crates/aifina-wasm-host/src/tax_pack_host.rs`). Функция `component_failed` преобразует ошибки выполнения, включая истечение дедлайна, в HTTP 422. По `plan/decisions/01-platform-stack-rust-and-3-contours.md` истечение дедлайна требует отката и ответа `INFRA_RETRYABLE` (503).
 
 Предлагается сохранить лимит 15 мс и различать причины `Trap::Interrupt`. Повтор разрешён при истечении дедлайна после отката, с тем же ключом идемпотентности и ограничением числа попыток. Для прерывания по отзыву пакета повтор запрещён. Ошибки гостевого кода сохраняют статус 422.
+
+## 33. Бинарник гейтов `aifina-ci` тянет за собой HTTP-сервер
+
+После P12.5b у `aifina-ci` появились обычные зависимости `aifina-chaos` и `aifina-vopr` (их вызывает `qualification_cli.rs`, а через него `h10_coverage_gate.rs`). `aifina-chaos` зависит от `aifina-api`, поэтому шаг `Build the gate binaries` в `lint (aifina-ci gates)` компилирует API, typst и wasmtime. В запуске `48714785747` шаг шёл около 4 мин, а в `48336800761` до P12 около 1 мин 50 с. Вдобавок шард `domain`, где лежит `aifina-ci`, теперь собирает почти весь граф.
+
+Предлагается перенести `qualification_cli` и прогон VOPR/chaos из `h10_coverage_gate` в `aifina-qualification`, который уже зависит от `aifina-ci`. Тогда у `aifina-ci` останутся только зависимости статических гейтов, а `aifina-release-gate` и `aifina-qualification` можно будет перенести в шард `storage` или `api`.
+
+## 34. Хранилище SQLite зависит от конфигураций `trade` и `marketplaces`
+
+`aifina-ci workspace-boundaries` на `main` сообщает о двух новых нарушениях R1: `aifina-store-sqlite -> aifina-config-trade` (P10.2b: `TradePolicy`, `unbilled`, `stocktake`, `marking`, `gs1`) и `aifina-store-sqlite -> aifina-config-marketplaces` (P10.6b: `report`, `compliance`, `reconciliation`). Это та же схема, что и исключения пункта 10: адаптер хранилища подключает продуктовую конфигурацию напрямую. В список исключений эти строки не добавлены: по правилу файла список только сокращается. Поэтому гейт остаётся красным, пока не принято решение.
+
+Варианты:
+
+- вынести используемые чистые типы и расчёты (ключи команд `stocktake::*`, `unbilled`, `fingerprint`, `reconcile_bank`) в доменный крейт ниже хранилищ, а конфигурации оставить композиционным слоем;
+- или перенести SQL-адаптеры склада и отчётов селлеров в сами конфигурации за портом, как планируется для пакетов в пункте 10.
+
+## 35. Тестовые фикстуры подключаются через `#[path]` из чужих крейтов
+
+R8 на `main` сообщает о пяти новых выходах `#[path]` за пределы крейта:
+
+- `configs/payroll/.../earnings/smoke.rs` и `packs/ru/connector/src/sedo/smoke.rs` включают `aifina-testkit/fixtures/payroll/earnings.rs`, который сам импортирует `super::{EarningsMonth, ...}`. Файл компилируется в двух крейтах с разным `super`;
+- `aifina-api/.../statutory_delivery/smoke.rs` включает `aifina-store-sqlite/src/adapters/payroll/benefits/fixture.rs`;
+- `aifina-store-sqlite/.../benefits/smoke.rs` включает `aifina-ledger/tests/support/month_close_policy.rs`;
+- `aifina-store-sqlite/src/adapters/stock_reconciliation_tests.rs` включает `aifina-client-bridge/tests/support/journal_host.rs`. Ради этого теста у `aifina-store-sqlite` есть dev-зависимость от `aifina-client-bridge`, который сам зависит от `aifina-store-sqlite`, и тест собирает вторую копию хранилища.
+
+Предлагается разнести по одному правилу, как в пункте 12: чистые данные (`month_close_policy`, payroll-фикстура) уходят в `aifina-testkit` или в сам крейт-владелец за флагом `test-fixtures` без `expect`. Сквозные тесты, которым нужен клиентский мост (`receipt_covers_short_once`), переезжают в `aifina-client-bridge`, тогда dev-зависимость хранилища от моста исчезнет.
+
+## 36. OCI-образы из `deploy/oci` не собираются
+
+Ни один job не собирает `deploy/oci/Containerfile.*`, и по содержимому сборка не пройдёт:
+
+- в `rust:1.99.1-slim-bookworm` нет `cargo-auditable`, а `cargo auditable build` вызывается в обоих Rust-образах;
+- `aifina-xml-xsd` ищет архив libxml2 в vendor-cache или системный libxml2 через pkg-config, а в slim-образе нет ни того, ни другого;
+- в `Containerfile.aifina-web` задано `NODE_ENV=production` до `npm ci`, поэтому `typescript` и `vite` из devDependencies не ставятся и `npm run build` не найдёт `tsc`. Node 22.14 при этом расходится с `NODE_VERSION` 26.14.0 в CI;
+- базовые образы закреплены тегами, а не дайджестами, хотя заголовки обещают воспроизводимую сборку.
+
+Предлагается исправить файлы и добавить job `build (oci)` с `docker buildx build` без публикации. Его стоит запускать только на `main` и вручную, потому что релизная сборка Rust занимает много времени. В этой ветке источники apt в образе песочницы переведены на https.
+
+## 37. Два нарушения линтера в `packs/ru` требуют решения владельца домена
+
+- L03, `packs/ru/connector/src/marketplaces/mod.rs:183`: список обязательных ключей релиза содержит код ставки `seller_tax_rates.default.22/122`. Ставки в коде пакета запрещены с P1.7, они приходят из подписанного релиза. Можно проверять, что `seller_tax_rates.default` не пуст и каждая запись корректна, либо перенести список обязательных ключей в данные релиза.
+- L06, `packs/ru/connector/src/payroll_adjustment/tranche.rs:65`: `SUM` по `pay_calc_register` с `LEFT JOIN fin_journal_entry`, где журнал нужен только для проверки проводки. Эвристика L06 видит агрегат рядом с таблицей журнала. Проверку проводки можно вынести во второй запрос или согласовать узкое исключение правила для соединений без агрегирования столбцов журнала.
