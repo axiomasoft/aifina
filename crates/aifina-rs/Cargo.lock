@@ -602,7 +602,6 @@ dependencies = [
  "aifina-stock",
  "aifina-tax",
  "cel",
- "jiff 0.2.46",
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
@@ -957,7 +956,6 @@ dependencies = [
  "aifina-api",
  "aifina-authz",
  "aifina-bridges",
- "aifina-config-trade",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -1187,7 +1185,6 @@ dependencies = [
  "rand_chacha 0.9.0",
  "rusqlite",
  "serde",
- "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
