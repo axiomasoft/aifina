@@ -73,6 +73,7 @@ members = [
     "packs/ru/wasm",
     "packs/ae/wasm",
     "packs/ru/connector",
+    "packs/ru/pack-builder",
     "packs/ru/connector/worker",
     "packs/ru/connector/bank",
     "packs/ru/transport-gov",

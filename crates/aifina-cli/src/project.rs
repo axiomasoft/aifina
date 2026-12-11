@@ -78,10 +78,8 @@ fn check() -> Result<Value> {
     Ok(json!({"files":entries,"digest":jcs_sha256_hex(&entries).map_err(invalid)?}))
 }
 pub(super) fn replay(id: &str, path: &Path) -> Result<Value> {
-    use aifina_wasm_host::{
-        DeploymentProfile, WasmHostRuntime,
-        posting_sandbox::{PostingEvent, PostingSandbox},
-    };
+    use aifina_docs::posting_sandbox::{PostingEvent, PostingSandbox};
+    use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
     let document = DocumentId::parse(id).map_err(invalid)?;
     let data =
         parse(&fs::read_to_string(tools::file(&format!("fixtures/{id}.json"))?).map_err(invalid)?)?;
@@ -214,6 +212,7 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
         }
         ["studio", "promote", rest @ ..] => return commands::studio_promote::run(rest),
         ["sdk", "package", rest @ ..] => return commands::sdk_package::run(rest),
+        ["pack", "build", rest @ ..] => return commands::pack_build::run(rest),
         ["dev"] => {
             fs::create_dir_all(".aifina").map_err(invalid)?;
             loop {
@@ -225,7 +224,7 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
         }
         _ => {
             return Err(invalid(
-                "expected init, add page|hook, dev, check --json, inspect sdk, test, replay, pack, publish, upgrade, studio promote, sdk package or mcp dev",
+                "expected init, add page|hook, dev, check --json, inspect sdk, test, replay, pack, pack build, publish, upgrade, studio promote, sdk package or mcp dev",
             ));
         }
     }

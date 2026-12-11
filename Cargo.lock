@@ -284,13 +284,20 @@ name = "aifina-cli"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
  "aifina-ports",
+ "aifina-reghub",
+ "aifina-render",
  "aifina-schema-gen",
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-studio",
+ "aifina-tax",
  "aifina-wasm-host",
+ "aifina-xml-xsd",
  "base64 0.23.1",
+ "cel",
  "ed25519-dalek",
  "hex",
  "jsonschema",
@@ -303,6 +310,7 @@ dependencies = [
  "walkdir",
  "wasmparser 0.263.0",
  "wit-parser 0.263.0",
+ "zip",
 ]
 
 [[package]]
@@ -759,6 +767,25 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zip",
+]
+
+[[package]]
+name = "aifina-pack-ru-pack-builder"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-pack-ru-wasm",
+ "aifina-parser-sandbox",
+ "aifina-tax",
+ "aifina-tax-host",
+ "aifina-wasm-host",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "zip",
 ]
 
