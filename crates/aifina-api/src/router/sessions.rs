@@ -1,16 +1,35 @@
-use super::{ApiState, BearerSession, PartnerSessionBinding};
+use super::{ApiState, BearerSession, PartnerSessionBinding, WireKeyBinding};
 use crate::middleware::KillSwitchSnapshot;
 use crate::tenancy::{
     PartnerClientGrantRecord, TaxHygieneAdvisorySignal, TreasurerSessionObservation,
 };
-use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId};
+use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId, TenantId};
 use aifina_ports::{EntitlementMode, HumanActorProof};
+use ed25519_dalek::VerifyingKey;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 /// Upper bound on retained tax hygiene advisories (oldest are dropped first).
 const MAX_RETAINED_TAX_HYGIENE_ADVISORIES: usize = 1_024;
 
 impl ApiState {
+    /// Registers an Ed25519 wire key and the single organization it may authenticate as.
+    ///
+    /// The generic `X-Axioma-Wire-Signature` seam reads this binding and never falls back to
+    /// [`ApiState::default_org_id`]. A key present only in `wire_verifying_keys` still verifies
+    /// and is rejected.
+    pub fn bind_wire_key(
+        &mut self,
+        kid: impl Into<String>,
+        verifying_key: VerifyingKey,
+        tenant_id: TenantId,
+        org_id: OrgId,
+    ) {
+        let kid = kid.into();
+        self.wire_verifying_keys.insert(kid.clone(), verifying_key);
+        self.wire_key_bindings
+            .insert(kid, WireKeyBinding { tenant_id, org_id });
+    }
+
     /// Registers an authenticated OAuth 2.1 Bearer token session.
     pub fn register_bearer_session(&self, token: impl Into<String>, session: BearerSession) {
         if let Ok(mut guard) = self.policy_epochs.lock() {

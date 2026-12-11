@@ -1,0 +1,39 @@
+# Known Squawk findings in the committed PostgreSQL migrations (.github/scripts/squawk-migrations.sh).
+#
+# Format: <rule> <file> <count>. Shrink-only: the check fails on a finding missing here, on a
+# count that no longer occurs, and on a line that grows against the base commit. Never raise
+# a count to make a new migration pass; fix the migration (or aifina-schema-gen) instead.
+#
+# Every entry is emitted by aifina-schema-gen, so the fix belongs in the generator and lands
+# with a regenerated migration (QUALITY-PROPOSALS.md section 53):
+# - require-lock-timeout / require-statement-timeout: no file sets `lock_timeout` before the
+#   DDL, so a deploy that waits behind a long transaction blocks every query on that table.
+# - ban-drop-constraint / require-concurrent-index-deletion (0003): the trailing hand-written
+#   block drops and re-adds three constraints and drops one index on every re-apply, taking
+#   ACCESS EXCLUSIVE locks and re-validating the tables each deploy.
+# - require-concurrent-index-creation (migrations/pg/0014-0017): the indexes follow a CREATE TABLE
+#   in the same file, but these files carry no BEGIN/COMMIT, so Squawk cannot see that the
+#   table is new. Wrapping them in a transaction like 0002/0003 clears it.
+
+ban-drop-constraint infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql 3
+ban-drop-constraint migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql 3
+require-concurrent-index-creation migrations/pg/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql 6
+require-concurrent-index-creation migrations/pg/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql 6
+require-concurrent-index-creation migrations/pg/0016_ru_regcloud_law_watch_hitl_and_tuf.sql 1
+require-concurrent-index-creation migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql 4
+require-concurrent-index-deletion infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-concurrent-index-deletion migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-lock-timeout infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql 1
+require-lock-timeout infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-lock-timeout migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-lock-timeout migrations/pg/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql 1
+require-lock-timeout migrations/pg/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql 1
+require-lock-timeout migrations/pg/0016_ru_regcloud_law_watch_hitl_and_tuf.sql 1
+require-lock-timeout migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql 1
+require-statement-timeout infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql 1
+require-statement-timeout infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-statement-timeout migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql 1
+require-statement-timeout migrations/pg/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql 1
+require-statement-timeout migrations/pg/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql 1
+require-statement-timeout migrations/pg/0016_ru_regcloud_law_watch_hitl_and_tuf.sql 1
+require-statement-timeout migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql 1

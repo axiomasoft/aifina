@@ -22,29 +22,22 @@ pack-ru = [
     "dep:aifina-pack-ru-transport-bank",
     "dep:aifina-pack-ru-transport-edo",
     "dep:aifina-pack-ru-transport-gov",
-    "dep:aifina-pack-ru-transport-skzi",
 ]
 test-hooks = []
 
 [dependencies]
 axioma-client-bridge.workspace = true
 aifina-api.workspace = true
-aifina-assets.workspace = true
 aifina-parser-worker.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true
 aifina-docs.workspace = true
-aifina-treasury.workspace = true
-axioma-archive.workspace = true
 axioma-banking.workspace = true
 axioma-edo.workspace = true
-axioma-integrations.workspace = true
-axioma-ocr.workspace = true
 axioma-submission.workspace = true
 aifina-pack-ru-transport-bank = { workspace = true, optional = true }
 aifina-pack-ru-transport-edo = { workspace = true, optional = true }
 aifina-pack-ru-transport-gov = { workspace = true, optional = true }
-aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
 base64.workspace = true
 aifina-authz.workspace = true
 ring = "0.17.14"

@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    aifina_core::ensure_product_catalog_registered();
     if std::env::args().any(|arg| arg == "--dump-openapi") {
         let jcs = build_canonical_openapi_jcs();
         println!("{jcs}");

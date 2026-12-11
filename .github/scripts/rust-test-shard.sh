@@ -9,18 +9,18 @@
 set -euo pipefail
 
 declare -A SHARDS=(
-  # libsqlite3-sys is crates/aifina-libsqlite3-sys, the workspace patch of the crates.io name.
   [domain]="aifina-core aifina-ports aifina-authz aifina-ledger aifina-tax aifina-treasury aifina-stock
     aifina-assets aifina-analytics aifina-parties aifina-docs aifina-studio aifina-licensing
     aifina-partners aifina-migration aifina-olap aifina-render aifina-crypto-gost
     aifina-xml-xsd aifina-schema-gen aifina-ci aifina-ctx aifina-qualification aifina-wasm-host
     aifina-tax-host aifina-bridges aifina-config-trade aifina-config-marketplaces aifina-config-construction
-    aifina-reghub aifina-release-gate aifina-testkit libsqlite3-sys"
+    aifina-reghub aifina-release-gate aifina-testkit"
   [storage]="aifina-store-pg aifina-store-sqlite aifina-org aifina-config-payroll
     aifina-client-bridge aifina-launcher aifina-cli aifina-config-holding aifina-oem-uniffi aifina-vopr"
   [api]="aifina-api aifina-server aifina-chaos"
   [packs]="aifina-parser-sandbox aifina-parser-worker aifina-pack-common-wasm aifina-pack-ru-wasm aifina-pack-ae-wasm
-    aifina-pack-ru-connector aifina-law-watch-worker aifina-pack-ru-bank"
+    aifina-pack-ru-pack-builder aifina-pack-ru-transport-bank aifina-pack-ru-transport-edo
+    aifina-pack-ru-transport-gov aifina-pack-ru-transport-skzi axioma-content-watch-worker"
 )
 
 if [[ "${1:-}" == "--check" ]]; then

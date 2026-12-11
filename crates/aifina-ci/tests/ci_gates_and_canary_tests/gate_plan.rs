@@ -3,7 +3,9 @@ use super::*;
 fn collect_transitive_ancestors(plan_dir: &Path, target: &str) -> Result<String, String> {
     use std::collections::{BTreeSet, VecDeque};
     let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::from([target.to_owned()]);
+    // `aifina-gate.sh` always requires P1.7 and its own accepted ancestors, even when a card
+    // (such as a refined P10.x spec without a dependency row) does not reach P1.7 itself.
+    let mut queue = VecDeque::from([target.to_owned(), "P1.7".to_owned()]);
     while let Some(id) = queue.pop_front() {
         let mut found = None;
         for phase_entry in std::fs::read_dir(plan_dir.join("phases")).map_err(|e| e.to_string())? {

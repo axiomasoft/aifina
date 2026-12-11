@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-publish = false
+publish.workspace = true
 description = "RU EDO operator transport plugins (Diadoc V8, Saby 4-Tuple, GIS EPD) and .atcp-backed RuUsCutoffPolicy"
 
 [lints]

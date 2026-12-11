@@ -89,7 +89,11 @@ jobs:
             pg:
               - "infra/pg19/**"
               - "migrations/pg/**"
+              - "packs/**/migrations/pg/**"
+              - ".squawk.toml"
+              - "tools/ci/squawk-migrations.allow"
               - ".github/scripts/pg19-migrations-smoke.sh"
+              - ".github/scripts/squawk-migrations.sh"
               - ".github/workflows/ci.yml"
 
   workflow-lint:
@@ -390,7 +394,8 @@ jobs:
             "$ARTIFACTS/aifina-ci/aifina-ci" zero-skip --cargo-report "$log"
           done
 
-  # Applies the committed SQL; whether it matches aifina-schema-gen is the repo-gates check.
+  # Lints and applies the committed SQL; whether it matches aifina-schema-gen is the
+  # repo-gates check.
   pg-migrations:
     name: test (pg19 migrations)
     needs: changes
@@ -403,6 +408,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Install Squawk
+        env:
+          SQUAWK_VERSION: "2.75.0"
+          SQUAWK_SHA256: def514307e277cb4cd3a9de2c5c7b8eb1b600d02466afe45266b55737a2d6cc0
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/bin/squawk" \
+            "https://github.com/sbdchd/squawk/releases/download/v$SQUAWK_VERSION/squawk-linux-x64"
+          echo "$SQUAWK_SHA256  $RUNNER_TEMP/bin/squawk" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/squawk"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Lock-safety lint (CREATE INDEX without CONCURRENTLY, NOT NULL and type changes on
+      # existing tables, constraints without NOT VALID, missing lock_timeout). The findings
+      # the generator emits today are listed, shrink-only, in tools/ci/squawk-migrations.allow.
+      - name: Squawk (zero-downtime migration lint)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: .github/scripts/squawk-migrations.sh "$BASE"
       - name: Apply infra/pg19 migrations twice as aifina_migrator
         run: .github/scripts/pg19-migrations-smoke.sh "$PG19_IMAGE@$PG19_DIGEST"
 

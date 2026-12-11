@@ -7,7 +7,7 @@ import sys
 import tempfile
 from threading import Timer
 
-catalog = Path(__file__).resolve().parents[5] / "plan/examples/schemas/aifina-dev-mcp-tools.v1.schema.json"
+catalog = Path(__file__).resolve().parents[3] / "plan/examples/schemas/aifina-dev-mcp-tools.v1.schema.json"
 schema = json.loads(catalog.read_text())
 with subprocess.Popen([sys.argv[1], "mcp", "dev"], stdin=subprocess.PIPE,
                       stdout=subprocess.PIPE, text=True) as server:

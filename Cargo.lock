@@ -124,11 +124,8 @@ dependencies = [
  "aifina-xml-xsd",
  "arc-swap",
  "axioma-api",
- "axioma-archive",
  "axioma-banking",
  "axioma-edo",
- "axioma-integrations",
- "axioma-ocr",
  "axioma-submission",
  "axum",
  "base64 0.23.1",
@@ -161,6 +158,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "utoipa",
  "utoipa-axum",
  "zeroize",
@@ -191,7 +189,6 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -318,7 +315,6 @@ dependencies = [
  "walkdir",
  "wasmparser 0.263.0",
  "wit-parser 0.263.0",
- "zip",
 ]
 
 [[package]]
@@ -326,7 +322,6 @@ name = "aifina-client-bridge"
 version = "0.1.0"
 dependencies = [
  "aifina-api",
- "aifina-assets",
  "aifina-authz",
  "aifina-config-payroll",
  "aifina-core",
@@ -339,20 +334,15 @@ dependencies = [
  "aifina-pack-ru-transport-bank",
  "aifina-pack-ru-transport-edo",
  "aifina-pack-ru-transport-gov",
- "aifina-pack-ru-transport-skzi",
  "aifina-parser-worker",
  "aifina-ports",
  "aifina-render",
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-testkit",
- "aifina-treasury",
- "axioma-archive",
  "axioma-banking",
  "axioma-client-bridge",
  "axioma-edo",
- "axioma-integrations",
- "axioma-ocr",
  "axioma-submission",
  "axum",
  "base64 0.23.1",
@@ -461,7 +451,6 @@ version = "0.1.0"
 dependencies = [
  "axioma-core",
  "hex",
- "serde",
  "serde_json",
 ]
 
@@ -712,9 +701,7 @@ dependencies = [
  "jiff 0.2.46",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
- "url",
 ]
 
 [[package]]
@@ -751,7 +738,6 @@ dependencies = [
  "aifina-ports",
  "aifina-render",
  "aifina-tax",
- "aifina-xml-xsd",
  "axioma-submission",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -878,9 +864,7 @@ dependencies = [
  "axioma-ports",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "utoipa",
- "zeroize",
 ]
 
 [[package]]
@@ -1048,15 +1032,8 @@ dependencies = [
  "aifina-tax-host",
  "aifina-testkit",
  "aifina-treasury",
- "aifina-wasm-host",
- "axioma-archive",
- "axioma-banking",
- "axioma-edo",
- "axioma-integrations",
  "axioma-mode-migration",
- "axioma-ocr",
  "axioma-store-pg",
- "axioma-submission",
  "axum",
  "base64 0.23.1",
  "blake3",
@@ -1124,13 +1101,7 @@ dependencies = [
  "aifina-xml-xsd",
  "android-native-keyring-store",
  "argon2",
- "axioma-archive",
- "axioma-banking",
- "axioma-edo",
- "axioma-integrations",
- "axioma-ocr",
  "axioma-store-sqlite",
- "axioma-submission",
  "base64 0.23.1",
  "bip39",
  "blake3",
@@ -1238,6 +1209,8 @@ dependencies = [
  "sha2 0.10.9",
  "wasm-encoder 0.228.0",
  "wasmtime",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]
@@ -1283,7 +1256,6 @@ dependencies = [
  "axioma-banking",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -1869,19 +1841,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axioma-archive"
-version = "0.2.0"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "blake3",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "axioma-authz"
 version = "0.2.0"
 dependencies = [
@@ -2107,23 +2066,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axioma-ocr"
-version = "0.2.0"
-dependencies = [
- "axioma-authz",
- "axioma-core",
- "axioma-parser-sandbox",
- "axioma-ports",
- "base64 0.23.1",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "axioma-olap"
 version = "0.2.0"
 dependencies = [
@@ -2147,27 +2089,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "axioma-parser-sandbox"
-version = "0.2.0"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "axioma-xml-xsd",
- "base64 0.23.1",
- "hex",
- "image",
- "libc",
- "nix",
- "quick-xml 0.41.0",
- "rxing",
- "seccompiler",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2346,28 +2267,6 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
-]
-
-[[package]]
-name = "axioma-xml-xsd"
-version = "0.2.0"
-dependencies = [
- "axioma-core",
- "axioma-ports",
- "blake3",
- "calamine",
- "cc",
- "csv",
- "encoding_rs",
- "hex",
- "jiff 0.2.46",
- "quick-xml 0.41.0",
- "rust_decimal",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "zip",
 ]
 
 [[package]]

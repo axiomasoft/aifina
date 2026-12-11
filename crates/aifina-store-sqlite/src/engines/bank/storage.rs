@@ -69,7 +69,7 @@ pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
     if key == crate::engines::bank::treasury_requests::APPROVE {
         let v: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
         if v["status"] == "BEC_HOLD" {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.bank.bec_account_quarantined",
                 "Beneficiary requires independent confirmation",
             ));

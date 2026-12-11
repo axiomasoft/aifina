@@ -20,7 +20,7 @@ pub fn guard_mutation(
     today: BusinessDate,
 ) -> Result<(), ProblemDetails> {
     if retain_until.is_none_or(|end| today <= end) {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.archive.legal_hold_locked",
             format!("{operation:?} blocked by archive retention"),
         )

@@ -583,6 +583,10 @@ CREATE TABLE IF NOT EXISTS public.core_organization (
     settings                TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (settings::jsonb IS NOT NULL),
     period_locked_until     BIGINT,
     deleted_at              BIGINT,
+    entity_timezone         TEXT COLLATE "C" NOT NULL DEFAULT 'UTC',
+    region_pod              TEXT COLLATE "C",
+    search_norm             TEXT COLLATE "C" NOT NULL DEFAULT '',
+    _unknown_fields         TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (_unknown_fields::jsonb IS NOT NULL),
     CHECK (org_kind <> 'VIRTUAL_ELIMINATION' OR self_party_id IS NULL)
 );
 

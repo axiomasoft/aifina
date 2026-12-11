@@ -252,7 +252,7 @@ impl PaymentRequestService {
             evidence.verify_payment_scope(&d.org_id, d.id.as_str())?;
         }
         if self.state == PaymentRequestState::BecHold {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.bank.bec_account_quarantined",
                 "Beneficiary awaiting independent verification",
             ));

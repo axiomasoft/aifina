@@ -53,6 +53,15 @@ pub struct PartnerSessionBinding {
     pub lane_role: Option<aifina_partners::conveyor::ConveyorRole>,
 }
 
+/// Tenant and organization one `X-Axioma-Wire-Signature` kid is allowed to authenticate as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireKeyBinding {
+    /// Control-plane tenant that owns the key.
+    pub tenant_id: TenantId,
+    /// Organization the signature authenticates as.
+    pub org_id: OrgId,
+}
+
 /// Authenticated OAuth 2.1 Bearer session descriptor stored in [`ApiState`].
 #[derive(Debug, Clone)]
 pub struct BearerSession {
@@ -160,6 +169,8 @@ pub struct ApiState {
     pub sibling_verifying_keys: HashMap<String, VerifyingKey>,
     /// Trusted Ed25519 keys for `X-Axioma-Wire-Signature`.
     pub wire_verifying_keys: HashMap<String, VerifyingKey>,
+    /// Organization binding for each wire `kid`. A verified key with no entry stays unauthenticated.
+    pub wire_key_bindings: HashMap<String, WireKeyBinding>,
     /// Default tenant ID for seam calls.
     pub default_tenant_id: TenantId,
     /// Default org ID for seam calls.

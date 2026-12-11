@@ -259,7 +259,7 @@ pub async fn compile(
 pub fn check_receipt(raw: &str) -> Result<(), ProblemDetails> {
     let v: Value = serde_json::from_str(raw).map_err(invalid)?;
     if v.get("outcome").and_then(Value::as_str) == Some("CriticalRefused") {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.tax.ks_critical_refusal",
             "critical statutory control ratio refusal recorded",
         )

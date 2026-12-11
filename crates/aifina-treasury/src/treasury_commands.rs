@@ -127,7 +127,7 @@ impl BatchBuildPaymentOrdersCommand {
             .iter()
             .any(|c| c.request.draft().org_id != ctx.org_id)
         {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.tax_hygiene_cross_inn_ban",
                 "Batch exceeds the authenticated organization",
             ));
@@ -144,7 +144,7 @@ impl BatchBuildPaymentOrdersCommand {
                 return Err(invalid("Missing, duplicate or mismatched batch identity"));
             }
             if c.bec_quarantine_hold || c.request.state() == PaymentRequestState::BecHold {
-                return Err(ProblemDetails::from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.bank.bec_account_quarantined",
                     "Batch contains a quarantined payment",
                 ));

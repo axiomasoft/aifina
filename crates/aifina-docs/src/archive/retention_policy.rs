@@ -56,7 +56,7 @@ pub fn extend_hold(
     proposed: Option<BusinessDate>,
 ) -> Result<Option<BusinessDate>, ProblemDetails> {
     if proposed.is_some_and(|end| current.is_none_or(|old| end < old)) {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.archive.legal_hold_locked",
             "retention horizon cannot be shortened",
         )

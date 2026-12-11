@@ -1,0 +1,243 @@
+# Deep bug hunting on demand only: no schedule, no push or pull_request trigger. The owner
+# dispatches it when a change deserves the extra minutes; `checks` picks one job or all.
+#   schemathesis  fuzz the OpenAPI contract against the router on a real PG 19 database
+#   mutants       mutation testing of the money, ledger and tax crates (cargo-mutants)
+#   flaky         run test shards several times on one build and report unstable tests
+# Miri is deliberately absent: every unsafe block in the workspace is FFI or a syscall
+# (libsqlite3, libxml2, libcades, libc memfd/statfs, Wasmtime deserialize, WinAPI), which
+# Miri cannot execute, and the domain crates forbid unsafe (QUALITY-PROPOSALS.md section 54).
+name: deep-checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: Deep check to run
+        type: choice
+        options: [all, schemathesis, mutants, flaky]
+        default: all
+      schemathesis-max-examples:
+        description: "schemathesis: generated cases per operation and phase"
+        type: number
+        default: 25
+      schemathesis-path-regex:
+        description: "schemathesis: only operations whose path matches (empty = all)"
+        type: string
+        default: ""
+      mutants-packages:
+        description: "mutants: packages to mutate, space separated"
+        type: string
+        default: aifina-core aifina-ledger aifina-tax
+      mutants-base:
+        description: "mutants: only lines changed since this branch (empty = every mutant, 8 runners)"
+        type: string
+        default: main
+      flaky-shard:
+        description: "flaky: test shard to repeat (.github/scripts/rust-test-shard.sh)"
+        type: choice
+        options: [domain, storage, api, packs, all]
+        default: domain
+      flaky-runs:
+        description: "flaky: runs per shard on the same build"
+        type: choice
+        options: ["3", "5"]
+        default: "3"
+
+permissions: {}
+
+concurrency:
+  group: deep-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: short
+  MANIFEST: Cargo.toml
+  # Same pins as ci.yml.
+  PG19_IMAGE: postgres:19.0-trixie
+  PG19_DIGEST: sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+
+jobs:
+  schemathesis:
+    name: schemathesis (OpenAPI contract)
+    if: inputs.checks == 'all' || inputs.checks == 'schemathesis'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SCHEMATHESIS_IMAGE: schemathesis/schemathesis:4.35.3@sha256:2ecd870f728df128546c8515c75f37060879ba998c19913a5fd1fdfe631ae3b5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-key: schemathesis
+      - name: Build the contract fuzz host
+        run: cargo build --manifest-path "$MANIFEST" --locked -p aifina-api --example contract_fuzz_host
+      - name: Start PG 19 and the contract fuzz host
+        run: .github/scripts/contract-fuzz-host.sh start "$PG19_IMAGE@$PG19_DIGEST"
+      # --checks all also covers ignored_auth (endpoints that answer without the token) and
+      # response_schema_conformance (handlers drifting from the generated contract).
+      - name: Schemathesis
+        env:
+          MAX_EXAMPLES: ${{ inputs.schemathesis-max-examples }}
+          PATH_REGEX: ${{ inputs.schemathesis-path-regex }}
+        run: |
+          work="$RUNNER_TEMP/schemathesis"
+          filter=()
+          if [[ -n "$PATH_REGEX" ]]; then filter=(--include-path-regex "$PATH_REGEX"); fi
+          # Writable working dir for the uid-mapped container (Hypothesis keeps its cache there).
+          docker run --rm --network host --user "$(id -u)" -w /report -e HOME=/report \
+            -v "$PWD/contracts/openapi:/schema:ro" -v "$work:/report" \
+            "$SCHEMATHESIS_IMAGE" run /schema/aifina-v1.openapi.json \
+            --url "http://127.0.0.1:8080" \
+            --header "Authorization: Bearer $(cat "$work/token")" \
+            --checks all --max-examples "$MAX_EXAMPLES" --workers 4 \
+            --report junit,har --report-dir /report "${filter[@]}"
+      - name: Stop the host
+        if: always()
+        run: .github/scripts/contract-fuzz-host.sh stop
+      - name: Keep the Schemathesis report and host log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schemathesis-report
+          path: |
+            ${{ runner.temp }}/schemathesis/*.xml
+            ${{ runner.temp }}/schemathesis/*.har
+            ${{ runner.temp }}/schemathesis/host.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  mutants:
+    name: mutants (${{ matrix.shard }})
+    if: inputs.checks == 'all' || inputs.checks == 'mutants'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # A diff run tests a handful of mutants; every mutant of the three crates is ~4000.
+        shard: ${{ fromJSON(inputs.mutants-base == '' && '[0,1,2,3,4,5,6,7]' || '[0]') }}
+    env:
+      SHARDS: ${{ inputs.mutants-base == '' && 8 || 1 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-key: mutants
+          libxml2: "false"
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-mutants@27.1.0
+      # Each mutant runs only the tests of its own package (the cargo-mutants default),
+      # so these pure crates need neither Docker nor the parser sandbox. An empty diff
+      # makes cargo-mutants exit 0 without testing anything.
+      - name: cargo mutants
+        env:
+          PACKAGES: ${{ inputs.mutants-packages }}
+          BASE: ${{ inputs.mutants-base }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          args=(--no-shuffle --shard "$SHARD/$SHARDS" --jobs 2 --timeout-multiplier 3 --output "$RUNNER_TEMP")
+          for package in $PACKAGES; do args+=(--package "$package"); done
+          if [[ -n "$BASE" ]]; then
+            git diff "origin/$BASE...HEAD" > "$RUNNER_TEMP/changes.diff"
+            args+=(--in-diff "$RUNNER_TEMP/changes.diff")
+          fi
+          cargo mutants "${args[@]}"
+      - name: Summarize missed mutants
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out="$RUNNER_TEMP/mutants.out"
+          [[ -d "$out" ]] || exit 0
+          {
+            echo "### cargo-mutants shard $SHARD/$SHARDS"
+            for kind in missed timeout unviable caught; do
+              echo "- $kind: $(wc -l < "$out/$kind.txt" 2>/dev/null || echo 0)"
+            done
+            if [[ -s "$out/missed.txt" ]]; then
+              echo; echo '```'; cat "$out/missed.txt"; echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the mutants report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutants.out
+          retention-days: 7
+          if-no-files-found: ignore
+
+  flaky:
+    name: flaky (rust ${{ matrix.shard }})
+    if: inputs.checks == 'all' || inputs.checks == 'flaky'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.flaky-shard == 'all' && '["domain","storage","api","packs"]' || format('["{0}"]', inputs.flaky-shard)) }}
+    env:
+      AIFINA_PARSER_WORKER_BIN: ${{ github.workspace }}/target/debug/aifina-parser-worker
+      AIFINA_CGROUP_LEAF_BASE: /sys/fs/cgroup/aifina-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same preparation and cache as the matching rust-test shard in ci.yml.
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: wasm32-wasip2
+          cache-key: test-${{ matrix.shard }}
+      - name: Prepare the parser sandbox host
+        run: .github/scripts/sandbox-host.sh
+      - name: Pull the pinned PG19 image for the Docker test fixtures
+        run: |
+          docker pull "$PG19_IMAGE@$PG19_DIGEST"
+          docker tag "$PG19_IMAGE@$PG19_DIGEST" "$PG19_IMAGE"
+      - name: Build the parser worker, the RU WASI component and aifina-ci
+        run: |
+          cargo build --manifest-path "$MANIFEST" --locked -p aifina-parser-sandbox -p aifina-parser-worker -p aifina-ci --bins
+          cargo build --manifest-path "$MANIFEST" --locked --release --target wasm32-wasip2 -p aifina-pack-ru-wasm
+      # No retries and no fail-fast: every run executes every test, and the report compares
+      # the runs test by test.
+      - name: Run the shard ${{ inputs.flaky-runs }} times
+        env:
+          SHARD: ${{ matrix.shard }}
+          RUNS: ${{ inputs.flaky-runs }}
+        run: |
+          .github/scripts/sandbox-host.sh --enter
+          read -r -a packages <<< "$(.github/scripts/rust-test-shard.sh "$SHARD")"
+          mkdir -p "$RUNNER_TEMP/flaky"
+          for run in $(seq "$RUNS"); do
+            echo "::group::run $run"
+            cargo test --manifest-path "$MANIFEST" --locked --no-fail-fast "${packages[@]}" \
+              > "$RUNNER_TEMP/flaky/run-$run.log" 2>&1 || echo "run $run had failures"
+            echo "::endgroup::"
+          done
+      - name: Flaky-test report
+        run: |
+          set -o pipefail
+          target/debug/aifina-ci flaky-report "$RUNNER_TEMP"/flaky/run-*.log | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the run logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flaky-${{ matrix.shard }}
+          path: ${{ runner.temp }}/flaky
+          retention-days: 7
+          if-no-files-found: error

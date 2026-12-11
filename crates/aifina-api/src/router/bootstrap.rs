@@ -43,6 +43,7 @@ impl ApiState {
     /// and WORM `FileCustodyPort` implementations.
     #[must_use]
     pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
+        aifina_core::ensure_product_catalog_registered();
         let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
         let authz = AuthzRuntime::default();
         let clock_override = Arc::new(AtomicI64::new(-1));
@@ -91,6 +92,7 @@ impl ApiState {
             sibling: Default::default(),
             sibling_verifying_keys: HashMap::new(),
             wire_verifying_keys: HashMap::new(),
+            wire_key_bindings: HashMap::new(),
             default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
             default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
             command_bus,
@@ -167,6 +169,7 @@ impl ApiState {
         production_fail_closed: bool,
         shutdown_token: CancellationToken,
     ) -> Self {
+        aifina_core::ensure_product_catalog_registered();
         let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
         let authz = AuthzRuntime::default();
         let clock_override = Arc::new(AtomicI64::new(-1));
@@ -255,6 +258,7 @@ impl ApiState {
             sibling: Default::default(),
             sibling_verifying_keys: HashMap::new(),
             wire_verifying_keys: HashMap::new(),
+            wire_key_bindings: HashMap::new(),
             default_tenant_id: TenantId::from_parts(1_700_000_000_000, 0, 1),
             default_org_id: OrgId::from_parts(1_700_000_000_000, 0, 1),
             command_bus: wrapped_bus,

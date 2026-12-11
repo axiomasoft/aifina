@@ -29,6 +29,8 @@ wasmtime = { workspace = true }
 [dev-dependencies]
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 wasm-encoder = { workspace = true }
+wit-component = { workspace = true }
+wit-parser = { workspace = true }
 
 [lints]
 workspace = true

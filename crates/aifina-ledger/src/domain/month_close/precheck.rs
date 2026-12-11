@@ -298,7 +298,7 @@ impl SubledgerDebt {
                 "Catch up to the signed donor tail and reconcile each configured stream and currency."
             }
         };
-        aifina_core::ProblemDetails::from_code("aifina.ledger.period_closed", self.reason())
+        aifina_core::problem_from_code("aifina.ledger.period_closed", self.reason())
             .with_status(409)
             .with_hint(hint)
             .with_violations(vec![aifina_core::ProblemViolation {

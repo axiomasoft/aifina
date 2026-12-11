@@ -126,7 +126,7 @@ pub fn submit_signature(
     }
     verify_mfa(s.proof)?;
     if s.session_org != &s.target.org || s.session_inn != s.target.principal_inn {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.auth.tax_hygiene_cross_inn_ban",
             "Signing session belongs to another legal entity",
         ));

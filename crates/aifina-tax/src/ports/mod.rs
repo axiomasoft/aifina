@@ -29,6 +29,11 @@ pub trait TaxStorePort: DualDbSqlTx {
         pack: &str,
     ) -> impl Future<Output = Result<Vec<u8>, ProblemDetails>> + Send;
 
+    /// SQL for one JSON parameter. SQLite stores it with `json()`; PostgreSQL overrides this with a `jsonb` cast.
+    fn json_value_sql(&self, index: usize) -> String {
+        format!("json(CAST(${index} AS TEXT))")
+    }
+
     /// Serialize a natural key until the transaction completes.
     fn lock(
         &mut self,

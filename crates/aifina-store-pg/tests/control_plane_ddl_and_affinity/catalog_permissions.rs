@@ -18,6 +18,7 @@ async fn control_plane_tables_owners_and_epoch_checks() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let expected_names: BTreeSet<&str> = [
+        "auth_jti_seen",
         "cp_account_ai_credit_budget",
         "cp_account_ai_credit_reservation",
         "cp_account_entitlement",

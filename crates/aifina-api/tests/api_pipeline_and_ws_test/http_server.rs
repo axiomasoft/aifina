@@ -62,9 +62,6 @@ pub(super) async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServe
     state_inner
         .sibling_verifying_keys
         .insert("sib-kid-1".to_owned(), sibling_sk.verifying_key());
-    state_inner
-        .wire_verifying_keys
-        .insert("wire-kid-1".to_owned(), wire_sk.verifying_key());
 
     let tenant_id = TenantId::parse("ten_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let org_id = OrgId::parse("org_01J00000000000000000000001").map_err(|e| e.to_string())?;
@@ -80,6 +77,9 @@ pub(super) async fn spawn_test_server(mut config: ApiConfig) -> Result<TestServe
 
     state_inner.default_tenant_id = tenant_id.clone();
     state_inner.default_org_id = org_id.clone();
+    let wire_tenant = state_inner.default_tenant_id.clone();
+    let wire_org = state_inner.default_org_id.clone();
+    state_inner.bind_wire_key("wire-kid-1", wire_sk.verifying_key(), wire_tenant, wire_org);
     let (sibling_dir, _) = sibling_host::configure(&mut state_inner)
         .await
         .map_err(|e| e.to_string())?;

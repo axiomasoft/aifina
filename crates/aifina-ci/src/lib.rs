@@ -7,6 +7,7 @@
 pub mod canary_gate;
 pub mod clean_core_gate;
 pub mod corpus_and_writeset;
+pub mod flaky_report;
 pub mod h10_coverage_gate;
 pub mod jcs_gate;
 pub mod json_schema_gate;
@@ -30,6 +31,9 @@ pub const EXIT_CANARY_SILENT_FAILURE: i32 = 11;
 
 /// Exit code emitted when `zero-skip` detects skipped/ignored tests or zero executed tests.
 pub const EXIT_ZERO_SKIP_VIOLATION: i32 = 12;
+
+/// Exit code emitted when `flaky-report` finds a flaky or broken test across repeated runs.
+pub const EXIT_FLAKY_TESTS: i32 = 13;
 
 /// Exit code emitted when `H10` coverage or `src/` tree integrity check fails.
 pub const EXIT_COVERAGE_GATE_FAILURE: i32 = 15;
@@ -142,6 +146,10 @@ pub enum CiError {
     #[error("ZERO_SKIP_VIOLATION: {0}")]
     ZeroSkip(String),
 
+    /// Repeated test runs disagree or a test never passes (`EXIT 13`).
+    #[error("FLAKY_TESTS: {0}")]
+    FlakyTests(String),
+
     /// H10 coverage or `src/` tree integrity gate failed (`EXIT 15`).
     #[error("H10_COVERAGE_GATE_FAILED: {0}")]
     CoverageGate(String),
@@ -167,6 +175,7 @@ impl CiError {
             Self::Corpus(_) => 42,
             Self::Canary(_) => EXIT_CANARY_SILENT_FAILURE,
             Self::ZeroSkip(_) => EXIT_ZERO_SKIP_VIOLATION,
+            Self::FlakyTests(_) => EXIT_FLAKY_TESTS,
             Self::CoverageGate(_) => EXIT_COVERAGE_GATE_FAILURE,
             Self::InvalidArgs(_) => EXIT_INVALID_CLI_OR_DAG,
             _ => 1,

@@ -336,7 +336,7 @@ async fn handle_partner_tax_batch_sign(
             .is_empty()
     }) {
         return jcs_problem_response(
-            &ProblemDetails::from_code(
+            &aifina_core::problem_from_code(
                 "aifina.auth.mchd_required",
                 "tax declaration signing requires active MChD 003 mchd_guid",
             )

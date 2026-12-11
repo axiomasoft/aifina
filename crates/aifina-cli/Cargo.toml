@@ -40,7 +40,6 @@ hex.workspace = true
 walkdir.workspace = true
 wasmparser.workspace = true
 wit-parser.workspace = true
-zip.workspace = true
 
 [lints]
 workspace = true

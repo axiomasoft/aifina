@@ -1,0 +1,7 @@
+# Squawk, the zero-downtime lint for the PostgreSQL migrations
+# (.github/scripts/squawk-migrations.sh). Every default rule stays on.
+pg_version = "19.0"
+# The generated files manage their own transaction: 0002/0003 carry BEGIN/COMMIT, so Squawk
+# already treats indexes on tables they create as safe. Assuming an outer transaction would
+# flag those BEGIN/COMMIT pairs as nesting instead.
+assume_in_transaction = false

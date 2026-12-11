@@ -35,7 +35,7 @@ impl AccountRestriction {
         linked: Option<&PrefixedUlid>,
     ) -> Result<(), ProblemDetails> {
         match self {
-            Self::Earmarked(id) if Some(id) != linked => Err(ProblemDetails::from_code(
+            Self::Earmarked(id) if Some(id) != linked => Err(aifina_core::problem_from_code(
                 "aifina.treasury.earmarked_igk_violation",
                 "Expense must match the earmarked contract",
             )),

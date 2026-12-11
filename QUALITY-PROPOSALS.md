@@ -388,3 +388,47 @@ R8 на `main` сообщает о пяти новых выходах `#[path]` 
 
 - `load_calendar` (`seller_reports/eaeu.rs`) при каждом проведении отчёта с линиями ЕАЭС читает весь календарь юрисдикции за все годы. Выборку можно ограничить окном от минимальной даты линий до максимального срока политики (180 дней и 10 рабочих дней). Для этого нужна функция политики, которая отдаёт это окно.
 - Годовые выборки 6-НДФЛ и РСВ (`payroll_statutory/prefetch.rs`) фильтруют по `cash_date LIKE 'YYYY%'` и `for_period_month LIKE 'YYYY%'`. При 5 годах истории замер на PG 19 дал 16,9 против 10,9 мс с индексом `(org_id, cash_date)` и диапазоном. Для РСВ индекс замедлил запрос с 24,8 до 34,7 мс, потому что выбирается около 20% строк. Индекс оправдан только при длинной истории. Тогда же стоит заменить `LIKE` на диапазон, потому что SQLite не использует индекс для `LIKE` с регистрозависимым сравнением.
+
+## 53. Сгенерированные миграции PG держат блокировки без `lock_timeout`
+
+Squawk в джобе `test (pg19 migrations)` нашёл в миграциях, которые выпускает `aifina-schema-gen`, три вида проблем. Сейчас они записаны в `tools/ci/squawk-migrations.allow`. Список только сокращается, поэтому новые находки валят CI.
+
+- Ни один файл не задаёт `SET lock_timeout` и `SET statement_timeout` перед DDL. Повторный деплой выполняет `DROP TRIGGER`/`CREATE TRIGGER` для каждой таблицы. Если в это время идёт долгая транзакция, деплой встаёт в очередь за `ACCESS EXCLUSIVE`, а следом за ним встают все запросы к таблице.
+- Хвост `0003` (из `crates/aifina-store-pg/sql/metadata/catalogs.sql`) на каждом применении удаляет и заново добавляет три ограничения (`chk_party_person_privacy`, `ext_identity_active_range`, `article_classification`) и удаляет индекс `ext_identity_link_uq`. Каждый раз это `ACCESS EXCLUSIVE` и полная перепроверка таблиц.
+- В файлах `migrations/pg/0014`–`0017` нет `BEGIN`/`COMMIT`, поэтому Squawk не видит, что индекс строится на только что созданной таблице.
+
+Предлагается, чтобы генератор открывал каждый файл строками `SET lock_timeout = '5s'; SET statement_timeout = ...;` (значения решает владелец), оборачивал файлы `0014`–`0017` в транзакцию, как `0002`/`0003`, и добавлял ограничения из хвоста только при их отсутствии (через `pg_constraint`) или как `NOT VALID` с отдельным `VALIDATE`. После регенерации строки исчезнут из списка исключений.
+
+## 54. Miri не подключён: в рабочем пространстве нет чистого `unsafe`
+
+Для `deep-checks` проверялось, какие модули с `unsafe` можно гонять под Miri. Все блоки `unsafe` вызывают FFI или системные вызовы: `axioma-libsqlite3-sys` и `standalone_db_opener.rs` (SQLite3MC), `aifina-xml-xsd` (libxml2), `aifina-crypto-gost` (libcades), `axioma-wasm-host` (`memfd_create`, `fcntl`, `Component::deserialize`), `storage_safety_gate` (`statfs`), Windows-бэкенды и сгенерированный `frb_generated.rs`. Miri не исполняет внешние функции, а доменные крейты объявляют `#![forbid(unsafe_code)]`. Джоба Miri проверяла бы пустое множество, поэтому её нет. Причина записана в шапке `deep-checks.yml`.
+
+Если появится чистый `unsafe` (свой аллокатор, `MaybeUninit`, разбор байтов через указатели), такой модуль стоит вынести в отдельный крейт без FFI и добавить джобу `cargo miri test -p <crate>` на nightly.
+
+## 55. Первые находки Schemathesis и cargo-mutants
+
+Локальный прогон `deep-checks`: PG 19.0, `contract_fuzz_host`, Schemathesis 4.35.3, `--checks all --max-examples 5`, seed `115524194464170737891440416595868210828`. Проверены все 101 операции, найдено 244 уникальных расхождения. Ошибок 500 нет. Единственный 5xx — `503 aifina.bank.unavailable` на `POST /api/v1/bank/sbp/qr`, потому что у хоста нет конфигурации банковского шлюза. Это ожидаемо.
+
+- `POST /api/v1/personas/ws-ticket` отвечает 201 с конвертом `{"data": {...}, "meta": {...}}`, а в контракте описан голый объект `{ticket, expiresAtEpochSeconds, subprotocol}` (ST108). Конверт `data/meta` не отражён в схеме ответа.
+- ST103 (121 случай): у многих операций описаны только успешные коды. Ответы Problem 401/403/404/409/422/503 в контракте отсутствуют.
+- ST105 (3 случая): ошибки приходят как `application/problem+json`, а контракт обещает `application/json` (`push-draft`, `ledger/manual-operations`, `seams/finbridge/wakeup`).
+- ST202 (102 случая): схема принимает запросы, которые обработчик отклоняет. Например, в параметрах пути нет шаблона Prefixed ULID, поэтому любой `assetId` проходит по схеме, а сервер его отвергает.
+- ST204 (16 случаев): на незаявленный метод приходит не `405` с заголовком `Allow`.
+
+Предлагается, чтобы генератор OpenAPI добавлял общие ответы Problem (`application/problem+json`), конверт `data/meta` и шаблоны ULID для идентификаторов. Тогда расхождения закроются на уровне схемы, а `deep-checks` станет зелёным. Снимок `aifina-v1.openapi.json` генерируется, править его вручную нельзя.
+
+`cargo mutants` на `axioma-core/src/money/scale.rs` (13 мутантов): все три замены `CurrencyScale::minor_units_per_major_i64` (на `0`, `1`, `-1`) выживают, значит ни один тест не проверяет результат этой функции.
+
+## 56. Рефакторинг U1–U4 оставил нарушения границ и анти-деградационных правил
+
+Коммиты U1.1–U4.1 перенесли код между крейтами. Запись в `tools/ci/workspace-boundaries.allow` не добавлена: файл только сужается, а правило и код должен менять владелец.
+
+Исправлено: `R5` для `aifina-pack-ru-transport-edo` и `aifina-pack-ru-transport-skzi` (`publish = false` заменён на `publish.workspace = true`). Остающиеся нарушения R1/R3/R8 и L03/L06/L10/L17 требуют решения владельца; порядок устранения: сначала R8 и L10 (механические, без изменения поведения), затем R1/R3 вместе с решением по портам, затем L03/L06.
+
+## 57. Таблицы `DialectScope::PostgresOnly` вне `MIGRATION_TABLE_DAG`
+
+PG-бутстрап `0002` получил колонки `core_organization`, а `aifina-store-sqlite::schema_upgrade` добавляет колонки `core_organization`, `fin_journal_entry` и `tax_return_snapshot` при обновлении. Остаётся решение владельца по таблицам `sync_tenant_seq`, `sync_devices`, `sync_command_inbox`, `sync_changelog`, `sync_conflicts`, `sync_snapshots`, `sync_merkle_anchors` (`DialectScope::PostgresOnly`): переносить ли их отдельным PG-путём при смене пода (shared -> dedicated).
+
+## 58. После DR-клейма организация остаётся под забором 423
+
+`pitr_dr_promotion::pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded` (`aifina-api`) падает на шаге после `ClaimDisasterRecoveryWriterCommand`: обычная мутация получает `423 aifina.sys.fenced_reconciliation`. Клейм возвращает 200, но в `handle_claim_dr_writer` (`crates/aifina-api/src/cas_sync_routes.rs`) при включённом `placement_router` забор снимается только если повторная `verify_authority_boot_admission` прошла, а она после PITR снова не проходит и оставляет организацию под забором. Нужно решение: какой признак после успешного клейма разрешает запись (новая линия, clearance) и кто снимает забор. Тест не ослаблялся.

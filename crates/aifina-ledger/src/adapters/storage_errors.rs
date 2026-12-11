@@ -22,11 +22,13 @@ pub fn journal(error: impl ToString) -> ProblemDetails {
     } else {
         "aifina.ledger.storage_error"
     };
-    ProblemDetails::from_code(code, detail).with_status(if code == "aifina.ledger.storage_error" {
-        500
-    } else {
-        409
-    })
+    aifina_core::problem_from_code(code, detail).with_status(
+        if code == "aifina.ledger.storage_error" {
+            500
+        } else {
+            409
+        },
+    )
 }
 
 /// Classifies a metadata constraint failure on either storage engine.

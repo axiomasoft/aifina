@@ -25,7 +25,7 @@ pub(super) fn conflict(detail: &str) -> ProblemDetails {
 }
 
 pub(super) fn locked() -> ProblemDetails {
-    ProblemDetails::from_code("aifina.ledger.period_closed", "asset period already closed")
+    aifina_core::problem_from_code("aifina.ledger.period_closed", "asset period already closed")
         .with_status(409)
 }
 

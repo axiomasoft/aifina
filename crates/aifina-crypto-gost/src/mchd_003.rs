@@ -116,7 +116,7 @@ struct Parsed {
 }
 
 fn rej(m: impl Into<String>) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.edo.mchd_invalid_or_revoked", m)
+    aifina_core::problem_from_code("aifina.edo.mchd_invalid_or_revoked", m)
 }
 fn e503(m: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.infra.upstream_unavailable", m).with_status(503)

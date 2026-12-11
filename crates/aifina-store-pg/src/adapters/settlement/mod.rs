@@ -80,7 +80,7 @@ fn pg_problem(state: Option<&str>, constraint: Option<&str>, message: &str) -> P
         (_, _, "ERR_STORNO_ANALYTIC_MISMATCH") => ("aifina.ledger.storno_analytic_mismatch", 422),
         _ => ("aifina.ledger.storage_error", 500),
     };
-    ProblemDetails::from_code(code, "Settlement database operation failed").with_status(status)
+    aifina_core::problem_from_code(code, "Settlement database operation failed").with_status(status)
 }
 
 /// Dispatches a registered settlement command inside the caller's admitted PostgreSQL TX2.

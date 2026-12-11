@@ -11,6 +11,10 @@ use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
 
 use crate::tenant_tx::dual_db_sql::{bind_sql_params, decode_pg_rows, verify_org_pg};
 
+pub(crate) fn pg_json_value_sql(index: usize) -> String {
+    format!("CAST(${index} AS jsonb)")
+}
+
 pub(crate) struct Transaction<'a>(pub &'a mut PgConnection);
 
 impl DualDbSqlTx for Transaction<'_> {
@@ -54,6 +58,10 @@ impl DualDbSqlTx for Transaction<'_> {
 impl TaxStorePort for Transaction<'_> {
     const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
 
+    fn json_value_sql(&self, index: usize) -> String {
+        pg_json_value_sql(index)
+    }
+
     async fn rows(
         &mut self,
         sql: &str,
@@ -87,5 +95,15 @@ impl TaxStorePort for Transaction<'_> {
             .fetch_one(&mut *self.0)
             .await
             .map_err(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pg_json_value_sql;
+
+    #[test]
+    fn pg_tax_json_value_is_a_jsonb_cast() {
+        assert_eq!(pg_json_value_sql(2), "CAST($2 AS jsonb)");
     }
 }

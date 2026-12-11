@@ -82,8 +82,10 @@ exceptions = [
     { allow = ["0BSD"], crate = "roman-numerals-rs" },
     { allow = ["CC0-1.0", "Unlicense"], crate = "sqlite3mc-src" },
     { allow = ["MIT-0"], crate = "borrow-or-share" },
-    # CDLA-Permissive-2.0: the Mozilla CA bundle used by rustls.
+    # CDLA-Permissive-2.0: the Mozilla CA bundle used by rustls (webpki-root-certs feeds
+    # rustls-platform-verifier in aifina-launcher).
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
     # MPL-2.0: Mozilla UniFFI 0.31.0 polyglot OEM FFI crates (aifina-oem-uniffi only).
     { allow = ["MPL-2.0"], crate = "uniffi" },
     { allow = ["MPL-2.0"], crate = "uniffi_core" },
@@ -149,6 +151,8 @@ skip = [
     { crate = "inout:<0.2", reason = "0.1.4 via cipher" },
     { crate = "jiff:<1", reason = "0.2.46 via aifina-api, aifina-ci, aifina-client-bridge and others" },
     { crate = "jiff-core:<1", reason = "0.1.8 via jiff" },
+    { crate = "jni:<0.22", reason = "0.21.1 via android-native-keyring-store (2.0.0 still needs ^0.21); 0.22 via rustls-platform-verifier" },
+    { crate = "jni-sys:<0.4", reason = "0.3.1 via jni 0.21" },
     { crate = "md-5:<0.11", reason = "0.10.6 via flutter_rust_bridge_macros" },
     { crate = "miniz_oxide:<0.9", reason = "0.8.9 via png" },
     { crate = "nom:<8", reason = "7.1.3 via cel" },

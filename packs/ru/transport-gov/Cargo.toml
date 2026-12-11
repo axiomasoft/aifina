@@ -22,7 +22,6 @@ aifina-parties.workspace = true
 aifina-ports.workspace = true
 aifina-render.workspace = true
 aifina-tax.workspace = true
-aifina-xml-xsd.workspace = true
 axioma-submission.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true

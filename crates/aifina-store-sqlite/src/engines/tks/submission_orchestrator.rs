@@ -123,7 +123,7 @@ async fn load(
     };
     let snapshot: Snapshot = serde_json::from_value(json!(row)).map_err(invalid)?;
     if snapshot.refusals != "0" || snapshot.status != "READY_FOR_SIGN" {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.tax.ks_critical_refusal",
             "snapshot is not ready for signature",
         )

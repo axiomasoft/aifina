@@ -86,7 +86,7 @@ pub fn prepare_shipment(
             return Err(invalid("foreign lot or duplicate accepted KIZ"));
         }
         if channel != Channel::Fbo && (!full || unit.scanned != Some(unit.accepted)) {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.marking.fbs_kiz_scan_required",
                 "full scan must match the accepted KIZ",
             ));

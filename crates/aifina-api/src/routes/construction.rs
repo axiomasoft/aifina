@@ -46,7 +46,7 @@ async fn ks_packages(
     let (env, accepted) = match raw_jcs(&headers, &pctx).and_then(|raw| {
         let env = KsPackageEnvelope::parse(&raw)?;
         if env.gen_contractor_fee_netted.is_some_and(|f| f.minor != 0) {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.construction.netting_gen_fee_prohibited",
                 "netting general contractor fee inside KS-2 is prohibited",
             )
@@ -156,8 +156,9 @@ mod tests {
     async fn wire_seam_envelopes_and_studio_forms() -> Result<(), Box<dyn std::error::Error>> {
         let sk = test_signing_key();
         let mut st = ApiState::new(ApiConfig::default(), Default::default());
-        st.wire_verifying_keys
-            .insert("cns".into(), sk.verifying_key());
+        let tenant_id = st.default_tenant_id.clone();
+        let org_id = st.default_org_id.clone();
+        st.bind_wire_key("cns", sk.verifying_key(), tenant_id, org_id);
         st.set_clock_override_epoch_secs(Some(NOW));
         let st = Arc::new(st);
         let app = build_router(Arc::clone(&st));

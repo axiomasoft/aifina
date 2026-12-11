@@ -30,7 +30,7 @@ pub fn storage_problem(error: impl ToString) -> ProblemDetails {
         "I3_STORNO_OVERFLOW" => ("aifina.ledger.storno_overflow", 409),
         _ => ("aifina.ledger.storage_error", 500),
     };
-    ProblemDetails::from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Columns projected by each store's effective tax rule query.

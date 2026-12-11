@@ -349,7 +349,7 @@ impl PiiVaultError {
     pub fn to_problem_details(&self) -> ProblemDetails {
         match self {
             Self::LegalHoldLocked(msg) => {
-                ProblemDetails::from_code("aifina.archive.legal_hold_locked", msg.clone())
+                aifina_core::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
             }
             Self::AiExecutionForbidden(msg) => {
                 ProblemDetails::from_code("aifina.auth.ai_execution_forbidden", msg.clone())
@@ -365,7 +365,7 @@ impl PiiVaultError {
                 format!("subject slot fenced while destruction operation {op} is pending"),
             ),
             Self::AlreadyShredded(msg) => {
-                ProblemDetails::from_code("aifina.archive.legal_hold_locked", msg.clone())
+                aifina_core::problem_from_code("aifina.archive.legal_hold_locked", msg.clone())
                     .with_status(409)
             }
             Self::InvalidIdentifier(msg) => {

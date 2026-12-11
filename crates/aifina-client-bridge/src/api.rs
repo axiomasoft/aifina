@@ -293,6 +293,7 @@ pub async fn initialize_local_core(
     master_password: String,
     authority_seal_dir: String,
 ) -> Result<InitializedLocalCore, ProblemDetailsDto> {
+    aifina_core::ensure_product_catalog_registered();
     standalone::initialize_local_core(
         app_data_dir,
         org_id,
@@ -313,6 +314,7 @@ pub async fn open_local_core(
     credential: KeystoreUnlockCredential,
     authority_seal_dir: String,
 ) -> Result<RustOpaque<AifinaLocalCore>, ProblemDetailsDto> {
+    aifina_core::ensure_product_catalog_registered();
     standalone::open_local_core(
         app_data_dir,
         org_id,

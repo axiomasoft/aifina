@@ -7,4 +7,6 @@ node_modules/
 apps/aifina-web/dist/
 apps/aifina-web/dist-embed/
 /target/
+# Local Schemathesis runs (deep-checks workflow) write their cache here.
+/.schemathesis/
 crates/aifina-xml-xsd/vendor/libxml2-2.15.4/

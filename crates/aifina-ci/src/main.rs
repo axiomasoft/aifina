@@ -4,6 +4,7 @@
 //! - `lint` / `lint-workspace`
 //! - `canary` / `canary-gate` (`EXIT 11`)
 //! - `zero-skip` / `test-zero-skip` (`EXIT 12`)
+//! - `flaky-report <run.log>...` (`EXIT 13`)
 //! - `pooler-tx-lint`
 //! - `json-schema` / `json-schema-gate`
 //! - `jcs-gate`
@@ -15,7 +16,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aifina_ci::canary_gate::run_canary_gate;
@@ -23,6 +24,7 @@ use aifina_ci::clean_core_gate::run_clean_core_gate;
 use aifina_ci::corpus_and_writeset::{
     check_workspace_dag_and_deny, verify_corpus_lock, verify_write_set,
 };
+use aifina_ci::flaky_report::{build_report, parse_cargo_test_log};
 use aifina_ci::jcs_gate::run_jcs_gate;
 use aifina_ci::json_schema_gate::run_json_schema_gate;
 use aifina_ci::pii_ledger_leak_gate::run_pii_ledger_leak_gate;
@@ -30,7 +32,7 @@ use aifina_ci::pooler_tx_lint::run_pooler_tx_lint;
 use aifina_ci::rules::{lint_path, run_ddl_parity_check};
 use aifina_ci::workspace_boundaries::{ALLOW_LIST, run_workspace_boundaries};
 use aifina_ci::zero_skip::{run_zero_skip_gate, run_zero_skip_with_cargo_args};
-use aifina_ci::{CiError, discover_repo_root};
+use aifina_ci::{CiError, discover_repo_root, read_utf8_file};
 
 fn main() -> ExitCode {
     match run_cli() {
@@ -47,7 +49,7 @@ fn run_cli() -> Result<(), CiError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(subcmd) = args.first().map(String::as_str) else {
         return Err(CiError::InvalidArgs(
-            "usage: aifina-ci <lint|canary|zero-skip|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity|statutory-gate|workspace-boundaries> [flags]".to_owned(),
+            "usage: aifina-ci <lint|canary|zero-skip|flaky-report|pooler-tx-lint|json-schema|jcs-gate|verify-corpus-lock|verify-write-set|ddl-parity|statutory-gate|workspace-boundaries|clean-core> [flags]".to_owned(),
         ));
     };
     let rest = &args[1..];
@@ -128,6 +130,28 @@ fn run_cli() -> Result<(), CiError> {
                 summary.executed, summary.passed, summary.skipped
             );
             Ok(())
+        }
+        "flaky-report" => {
+            let runs = rest
+                .iter()
+                .map(|path| {
+                    let log = read_utf8_file(Path::new(path))?;
+                    parse_cargo_test_log(&log)
+                        .map_err(|e| CiError::FlakyTests(format!("{path}: {e}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let report = build_report(&runs)?;
+            println!("{}", report.to_markdown());
+            if report.is_clean() {
+                Ok(())
+            } else {
+                Err(CiError::FlakyTests(format!(
+                    "{} flaky and {} broken test(s) over {} runs",
+                    report.flaky.len(),
+                    report.broken.len(),
+                    report.runs
+                )))
+            }
         }
         "pooler-tx-lint" => {
             let path = parse_opt_value(rest, "--path")?

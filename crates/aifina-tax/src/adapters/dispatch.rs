@@ -42,10 +42,11 @@ pub fn authorize(
     {
         return Ok(());
     }
-    Err(
-        ProblemDetails::from_code("aifina.authz.access_denied", "role lacks tax capability")
-            .with_status(403),
-    )
+    let detail = match ability {
+        Some(ability) => format!("role lacks capability {ability}"),
+        None => "role lacks capability".to_owned(),
+    };
+    Err(ProblemDetails::from_code("aifina.authz.access_denied", detail).with_status(403))
 }
 fn parse<T: DeserializeOwned>(s: &str) -> Result<T, ProblemDetails> {
     serde_json::from_str(s).map_err(missing)
@@ -199,5 +200,49 @@ pub fn check_receipt(command: &str, raw: &str) -> Result<(), ProblemDetails> {
         ("tax.compile_return", Some("CriticalRefused")) => "aifina.tax.ks_critical_refusal",
         _ => return Ok(()),
     };
-    Err(ProblemDetails::from_code(code, "refusal recorded in the tax audit log").with_status(422))
+    Err(
+        aifina_core::problem_from_code(code, "refusal recorded in the tax audit log")
+            .with_status(422),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+
+    use super::*;
+
+    fn ctx(role: &str) -> TenantCtx {
+        TenantCtx {
+            org_id: OrgId::generate(),
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            tenant_id: TenantId::generate(),
+            session_id: SessionId::generate(),
+            active_role_id: role.to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".into(),
+            read_sensitive: false,
+        }
+    }
+
+    #[test]
+    fn refusal_names_the_missing_capability() -> Result<(), String> {
+        let owner = ctx("owner");
+        let missing = authorize(&owner, Some("ledger.coa.manage"), false)
+            .err()
+            .ok_or("owner must not manage the chart")?;
+        if missing.code != "aifina.authz.access_denied"
+            || missing.detail != "role lacks capability ledger.coa.manage"
+        {
+            return Err(format!("{}: {}", missing.code, missing.detail));
+        }
+        authorize(&owner, Some("tax.register.read"), false)
+            .map_err(|e| format!("{}: {}", e.code, e.detail))?;
+        authorize(&ctx("chief_accountant"), Some("ledger.coa.manage"), false)
+            .map_err(|e| format!("{}: {}", e.code, e.detail))?;
+        Ok(())
+    }
 }

@@ -1,10 +1,18 @@
 //! Typed country-pack calls over an already verified component.
-use aifina_wasm_host::{HostStoreState, WasmHostRuntime, WorkloadClass, create_sandboxed_store};
-use std::sync::{Arc, atomic::AtomicU8};
+use aifina_wasm_host::{
+    HostStoreState, PluginRuntimeState, WasmHostRuntime, WorkloadClass, create_sandboxed_store,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use std::time::{Duration, Instant};
 use wasmtime::{Store, component::Component};
 
 pub(crate) mod component_cache;
+
+#[cfg(test)]
+mod trap_mapping;
 
 #[expect(
     missing_docs,
@@ -27,6 +35,39 @@ fn arm(store: &mut Store<HostStoreState>) -> wasmtime::Result<()> {
     store.set_epoch_deadline(1);
     store.set_fuel(50_000_000)
 }
+
+/// Build the guest. Load failures before a store exists stay raw; later errors keep the store
+/// so a deadline interrupt can be told apart from `HardRevoked`.
+fn instantiate_guest(
+    runtime: &WasmHostRuntime,
+    component: &Component,
+    org: &str,
+    at_ms: u64,
+    seed: [u8; 32],
+    kill: Arc<AtomicU8>,
+) -> Result<TaxPackHost, (wasmtime::Error, Option<Store<HostStoreState>>)> {
+    let engine = runtime.batch_engine();
+    let linker = wasmtime::component::Linker::new(engine);
+    let mut store = match create_sandboxed_store(
+        engine,
+        WorkloadClass::BatchPack,
+        org.to_owned(),
+        at_ms,
+        seed,
+        kill,
+    ) {
+        Ok(store) => store,
+        Err(err) => return Err((err, None)),
+    };
+    if let Err(err) = arm(&mut store) {
+        return Err((err, Some(store)));
+    }
+    match bindings::CountryTaxPack::instantiate(&mut store, component, &linker) {
+        Ok(guest) => Ok(TaxPackHost { guest, store }),
+        Err(err) => Err((err, Some(store))),
+    }
+}
+
 impl TaxPackHost {
     /// Instantiate the component on the batch engine with no database or ambient host imports.
     pub fn from_component(
@@ -37,19 +78,7 @@ impl TaxPackHost {
         seed: [u8; 32],
         kill: Arc<AtomicU8>,
     ) -> wasmtime::Result<Self> {
-        let engine = runtime.batch_engine();
-        let linker = wasmtime::component::Linker::new(engine);
-        let mut store = create_sandboxed_store(
-            engine,
-            WorkloadClass::BatchPack,
-            org.to_owned(),
-            at_ms,
-            seed,
-            kill,
-        )?;
-        arm(&mut store)?;
-        let guest = bindings::CountryTaxPack::instantiate(&mut store, component, &linker)?;
-        Ok(Self { guest, store })
+        instantiate_guest(runtime, component, org, at_ms, seed, kill).map_err(|(err, _)| err)
     }
     /// Remaining fuel after the last export call (each export re-arms 50,000,000 fuel).
     pub fn remaining_fuel(&self) -> wasmtime::Result<u64> {
@@ -91,15 +120,19 @@ impl TaxPackHost {
         now: i64,
     ) -> Result<Self, aifina_core::ProblemDetails> {
         let (runtime, component) = component_cache::load(wasm, digest)?;
-        Self::from_component(
+        let at_ms = u64::try_from(now).map_err(component_failed)?;
+        instantiate_guest(
             runtime,
             &component,
             org,
-            u64::try_from(now).map_err(component_failed)?,
+            at_ms,
             [0; 32],
             Arc::new(AtomicU8::new(0)),
         )
-        .map_err(component_failed)
+        .map_err(|(err, store)| match store {
+            Some(store) => map_guest_error(err, &store),
+            None => component_failed(err),
+        })
     }
     /// Stream a large return through the guest resource; reset limits before every guest entry.
     #[expect(
@@ -179,6 +212,36 @@ pub fn component_failed(e: impl ToString) -> aifina_core::ProblemDetails {
         .with_status(422)
 }
 
+/// Deadline `Trap::Interrupt` is retryable infrastructure after rollback. The same trap with
+/// `HardRevoked` is a killed pack and must not be retried. Every other trap stays 422.
+fn map_guest_error(
+    err: wasmtime::Error,
+    store: &Store<HostStoreState>,
+) -> aifina_core::ProblemDetails {
+    if err.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt) {
+        let revoked = store.data().kill_state.load(Ordering::Acquire)
+            == PluginRuntimeState::HardRevoked as u8;
+        if revoked {
+            return aifina_core::ProblemDetails::from_code(
+                "aifina.plugin.incompatible_or_parked",
+                err.to_string(),
+            )
+            .with_status(503)
+            .with_retryable(false)
+            .with_hint(
+                "Retry without the revoked plugin or install a patched release from RegHub.",
+            );
+        }
+        return aifina_core::ProblemDetails::from_code("INFRA_RETRYABLE", err.to_string())
+            .with_status(503)
+            .with_retryable(true)
+            .with_hint(
+                "Transient CPU contention (INFRA_RETRYABLE). Retry with the same Idempotency-Key.",
+            );
+    }
+    component_failed(err)
+}
+
 impl TaxPackHost {
     /// Run a period procedure and return its ledger deltas as one JCS array.
     pub fn run_period_procedure_jcs(
@@ -188,7 +251,7 @@ impl TaxPackHost {
     ) -> Result<String, aifina_core::ProblemDetails> {
         let deltas = self
             .run_period_procedure(code, batch)
-            .map_err(component_failed)?;
+            .map_err(|err| map_guest_error(err, &self.store))?;
         let values=deltas.into_iter().map(|d|serde_json::json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect::<Vec<_>>();
         aifina_core::canonicalize_jcs_string(&values).map_err(component_failed)
     }
@@ -236,12 +299,12 @@ impl TaxPackHost {
                     Ok(())
                 },
             )
-            .map_err(component_failed)?;
+            .map_err(|err| map_guest_error(err, &self.store))?;
             return Ok(payload);
         }
         let output = self
             .compile_return(form, version, period, &boxes, batch)
-            .map_err(component_failed)?;
+            .map_err(|err| map_guest_error(err, &self.store))?;
         if output.form_code != form || output.format_version != version {
             return Err(component_failed("incorrect return format"));
         }

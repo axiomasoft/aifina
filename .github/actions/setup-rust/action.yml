@@ -1,8 +1,8 @@
 name: Set up the AiFina Rust workspace
 description: >-
-  Installs the toolchain pinned in rust-toolchain.toml, fetches the
-  checksum-verified libxml2 release that aifina-xml-xsd builds statically, and restores
-  the Cargo cache. Jobs run Cargo from the repository root (as tools/bin/*-gate.sh do)
+  Fetches the pinned erp-sdk sources the workspace uses by path, installs the toolchain
+  pinned in rust-toolchain.toml, fetches the checksum-verified libxml2 release that
+  aifina-xml-xsd builds statically, and restores the Cargo cache. Jobs run Cargo from the repository root (as tools/bin/*-gate.sh do)
   so the root .cargo/config.toml applies; rustup only reads rust-toolchain.toml from the
   working directory upwards, so the pinned channel becomes the runner default.
 
@@ -23,6 +23,21 @@ inputs:
 runs:
   using: composite
   steps:
+    # The workspace depends on axioma-* crates by path (../packages/erp-sdk, see Cargo.toml),
+    # outside the repository checkout. The repository is public; the commit is pinned here.
+    - name: Fetch the pinned erp-sdk sources next to the repository
+      shell: bash
+      env:
+        ERP_SDK_REF: 1e0f797b3834da755df9a45b5321a6d4497023eb
+      run: |
+        set -euo pipefail
+        dest="$(dirname "$GITHUB_WORKSPACE")/packages/erp-sdk"
+        mkdir -p "$dest"
+        git -C "$dest" init --quiet
+        git -C "$dest" fetch --quiet --depth 1 https://github.com/axiomasoft/erp-sdk.git "$ERP_SDK_REF"
+        git -C "$dest" checkout --quiet --detach FETCH_HEAD
+        test "$(git -C "$dest" rev-parse HEAD)" = "$ERP_SDK_REF"
+
     - name: Install the pinned Rust toolchain
       shell: bash
       env:

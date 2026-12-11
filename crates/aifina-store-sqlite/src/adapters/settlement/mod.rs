@@ -66,7 +66,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     } else {
         ("aifina.ledger.storage_error", 500)
     };
-    ProblemDetails::from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Dispatches a registered settlement command inside the caller's active `BEGIN IMMEDIATE` TX.

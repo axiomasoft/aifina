@@ -34,7 +34,7 @@ fn ctx() -> TenantCtx {
         actor_kind: ActorKind::Human,
         tenant_id: TenantId::generate(),
         session_id: SessionId::generate(),
-        active_role_id: "owner".into(),
+        active_role_id: "chief_accountant".into(),
         policy_epoch: 1,
         staff_epoch: 1,
         correlation_id: CommandReceiptId::generate(),

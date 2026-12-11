@@ -168,7 +168,63 @@ pub(super) async fn assert_visibility_and_audit(
     assert_eq!(st_pa_mcp, StatusCode::FORBIDDEN);
     assert_eq!(v_pa_mcp["code"], json!("aifina.auth.permission_denied"));
 
-    // B7 + M4: ExternalAuditor calling aifina.payroll.summary writes WORM audit AND triggers sticky rollup on dir_small!
+    // B7 + M4: two people rolled into overhead are an identifiable pool. ExternalAuditor has
+    // `payroll.summary.read` but not `payroll.sensitive.read`, so MCP must refuse the call.
+    // `summary_for_egress` still records sticky suppression before that refusal.
+    let aud_before_denied = state
+        .authz
+        .with_lock(|st| Ok(st.read_audit_log.len()))
+        .map_err(|e| e.to_string())?;
+    let (st_denied, v_denied, _) = send_http(
+        addr,
+        Method::POST,
+        "/mcp/v1",
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "aifina.payroll.summary"),
+            ("Authorization", "Bearer tok_aud"),
+        ],
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "aifina.payroll.summary", "arguments": {} }
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_denied,
+        StatusCode::FORBIDDEN,
+        "identifiable overhead pool must stay unpublished: {v_denied}"
+    );
+    assert_eq!(v_denied["code"], json!("aifina.auth.permission_denied"));
+    let aud_after_denied = state
+        .authz
+        .with_lock(|st| Ok(st.read_audit_log.len()))
+        .map_err(|e| e.to_string())?;
+    assert_eq!(aud_after_denied, aud_before_denied);
+
+    // A third suppressed contributor from another direction makes the overhead pool pass
+    // k >= 3 and the 50% dominance check. Only then does the auditor read succeed and get audited.
+    state
+        .authz
+        .with_lock(|st| {
+            st.payroll_rows
+                .entry(org_a.as_str().to_owned())
+                .or_default()
+                .push(PayrollAccrualInput {
+                    org_id: org_a.clone(),
+                    fiscal_year: 2026,
+                    direction_id: Some("dir_tiny".to_owned()),
+                    cost_account: "20".to_owned(),
+                    person_id: "pty_pool".to_owned(),
+                    gross_minor: 100_000,
+                    is_executive_secret: false,
+                });
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
     let aud_before_mcp = state
         .authz
         .with_lock(|st| Ok(st.read_audit_log.len()))
@@ -185,7 +241,7 @@ pub(super) async fn assert_visibility_and_audit(
         ],
         Some(json!({
             "jsonrpc": "2.0",
-            "id": 11,
+            "id": 14,
             "method": "tools/call",
             "params": { "name": "aifina.payroll.summary", "arguments": {} }
         })),

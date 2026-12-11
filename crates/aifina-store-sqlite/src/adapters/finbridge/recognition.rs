@@ -63,7 +63,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         if self.period(date).await?.state
             != aifina_ledger::domain::settlement::PeriodLockState::Open
         {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.period_closed",
                 "recognition period closed",
             )

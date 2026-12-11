@@ -55,7 +55,7 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
     } else {
         ("aifina.ledger.storage_error", 500)
     };
-    ProblemDetails::from_code(code, detail).with_status(status)
+    aifina_core::problem_from_code(code, detail).with_status(status)
 }
 
 /// Redacts HR PII from outbox/changelog payloads with a host-keyed HMAC and runs pre-TX egress

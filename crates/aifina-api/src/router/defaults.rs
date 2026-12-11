@@ -252,7 +252,7 @@ impl FileCustodyPort for InMemoryFileCustody {
             if let Ok(holds) = self.holds.lock()
                 && holds.contains_key(&key)
             {
-                return Err(ProblemDetails::from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.archive.legal_hold_locked",
                     format!("blob `{}` is protected by 402-FZ WORM/Legal Hold", key.1),
                 ));

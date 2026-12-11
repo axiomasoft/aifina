@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 axioma-core = { workspace = true }
-serde = { workspace = true }
 
 [dev-dependencies]
 hex = { workspace = true }

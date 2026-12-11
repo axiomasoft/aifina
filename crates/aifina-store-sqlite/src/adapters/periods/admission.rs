@@ -109,7 +109,7 @@ fn admit_close_run_entry(
             ])
             .map_err(super::db_err)?;
         } else if matches!(status.as_str(), "HARD_CLOSED" | "BFO_APPROVED_SEALED") {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.ledger.period_closed",
                 "ERR_PERIOD_CLOSED",
             )

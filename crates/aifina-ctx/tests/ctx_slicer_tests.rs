@@ -108,7 +108,7 @@ fn ast_facts_build_is_byte_deterministic_and_within_budgets() -> Result<(), Stri
     assert_eq!(disk_facts, facts_a);
 
     // L1 locate <= 2560 bytes
-    let loc = locate_query(&disk_facts, "CommandBus").map_err(|e| e.to_string())?;
+    let loc = locate_query(&disk_facts, "BankConnectorPort").map_err(|e| e.to_string())?;
     assert!(
         loc.len() <= MAX_LOCATE_BYTES,
         "locate exceeded {MAX_LOCATE_BYTES} bytes: {}",
@@ -126,8 +126,9 @@ fn ast_facts_build_is_byte_deterministic_and_within_budgets() -> Result<(), Stri
         slice.len()
     );
     assert!(slice_ms < 150, "slice took {slice_ms} ms (>= 150 ms)");
-    assert!(slice.contains("CommandBus"));
-    assert!(slice.contains("SemanticQuery"));
+    // `CommandBus` and `SemanticQuery` moved to `axioma-ports` in erp-sdk (E1.1); the slicer
+    // indexes this repository only, so the ports-crate probe uses a port defined here.
+    assert!(slice.contains("BankConnectorPort"));
     Ok(())
 }
 

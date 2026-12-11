@@ -211,7 +211,7 @@ pub(super) async fn batch(
             format!("SELECT limit_id FROM trs_payment_request WHERE org_id=$1 AND id IN ({ids})");
         let rows = query_text_rows(db, &sql, args).await?;
         if rows.len() != count {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.auth.tax_hygiene_cross_inn_ban",
                 "All orders must belong to the same payer",
             ));

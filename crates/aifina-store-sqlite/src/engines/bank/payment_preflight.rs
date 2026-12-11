@@ -52,7 +52,7 @@ pub(crate) fn check(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let denied = || {
-        ProblemDetails::from_code(
+        aifina_core::problem_from_code(
             "aifina.bank.payment_58n_invalid",
             "missing, expired or adverse payee preflight evidence",
         )

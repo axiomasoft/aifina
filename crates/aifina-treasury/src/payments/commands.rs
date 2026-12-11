@@ -49,7 +49,7 @@ pub fn preflight_draft(
 
 fn admit(facts: PayeePreflightFacts) -> Result<PaymentOrderState, ProblemDetails> {
     if facts.account_change == AccountChange::Unconfirmed {
-        return Err(ProblemDetails::from_code(
+        return Err(aifina_core::problem_from_code(
             "aifina.bank.bec_account_quarantined",
             "The destination account change requires independent confirmation",
         ));

@@ -16,11 +16,8 @@ aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true
 aifina-docs.workspace = true
 aifina-treasury.workspace = true
-axioma-archive.workspace = true
 axioma-banking.workspace = true
 axioma-edo.workspace = true
-axioma-integrations.workspace = true
-axioma-ocr.workspace = true
 axioma-submission.workspace = true
 aifina-config-payroll = { workspace = true }
 aifina-analytics.workspace = true
@@ -83,5 +80,7 @@ sqlx = { workspace = true }
 tokio-tungstenite = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+# examples/contract_fuzz_host.rs logs request failures for the Schemathesis job.
+tracing-subscriber = { workspace = true }
 [lints]
 workspace = true

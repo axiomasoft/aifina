@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 fn denied(reason: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.treasury.earmarked_igk_violation", reason)
+    aifina_core::problem_from_code("aifina.treasury.earmarked_igk_violation", reason)
         .with_status(422)
         .with_hint("Сверьте договор, статью, реквизиты и назначение с согласованной заявкой.")
 }

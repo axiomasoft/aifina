@@ -245,8 +245,7 @@ pub async fn enforce_tax_hygiene_art86_barrier(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .ok_or_else(|| {
-                            ProblemDetails::from_code(
-                                "aifina.auth.mchd_required",
+                            aifina_core::problem_from_code("aifina.auth.mchd_required",
                                 "partner_l0_gateway requires non-empty `partnerFirmId` and active MChD 003",
                             )
                         })?
