@@ -270,7 +270,9 @@ sqlcipher-src                = "=421.0.0"
 sqlx                         = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
 sea-query                    = { version = "1.0.2", default-features = false, features = ["backend-postgres", "derive", "thread-safe"] }
 sea-query-sqlx               = { version = "0.9.1", default-features = false, features = ["sqlx-postgres"] }
-proptest                     = "1.6"
+# No fork/timeout: no test runs proptest cases in a subprocess, and rusty-fork pulled
+# a second quick-error (1.x next to image-webp's 2.x) that the bans check rejects.
+proptest                     = { version = "1.6", default-features = false, features = ["std", "bit-set"] }
 hkdf                         = "0.12"
 bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
 flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool", "backtrace", "log"] }
