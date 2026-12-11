@@ -35,6 +35,7 @@ pub mod bank_statement_tables;
 pub mod bank_tables;
 pub mod catering_tables;
 mod coa_dimensions_tables;
+pub mod construction_tables;
 pub mod edo_tables;
 pub mod finbridge_tables;
 pub mod holding_tables;

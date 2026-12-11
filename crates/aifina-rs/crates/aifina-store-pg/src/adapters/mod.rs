@@ -3,6 +3,7 @@ pub(crate) mod agent_events;
 pub(crate) mod assistant_metering;
 pub mod catering;
 pub mod coa;
+pub mod construction;
 pub mod finbridge;
 /// Holding consolidation `TenantTx` elimination writer and PG 19 `ROLLUP`/`CUBE` reads.
 pub mod holding;

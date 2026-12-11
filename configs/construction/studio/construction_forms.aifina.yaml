@@ -1,0 +1,159 @@
+# schema: aifina.studio/v2
+# Managed Forms 2.0 workbench for Construction PBU 2/2008, KS-2/KS-3 acceptance, retainage, and M-15 tolling.
+form:
+  schema_id: construction.pbu2_workbench
+  revision_id: cst_01J9Z8Y7X6W5V4T3S2R1Q0P9C1
+  entity_ref: construction.contract_pbu2
+  title: Construction PBU 2/2008 & KS-2/KS-3 Workbench
+  slots:
+    - doc.construction_pbu2.tabs
+  nodes:
+    - id: tb_construction
+      component: AfToolbar
+      actions:
+        - actionId: act_progress_close
+          label: Run PBU 2 Progress Close
+          emphasis: primary
+          command: construction.progress_close
+          shortcut: Ctrl+Shift+P
+        - actionId: act_apply_ks_package
+          label: Admit KS-2 / KS-3 Package
+          emphasis: secondary
+          command: construction.ks_package_apply
+        - actionId: act_apply_m15_report
+          label: Admit M-15 Tolling Report
+          emphasis: secondary
+          command: construction.m15_report_apply
+    - id: flt_construction
+      component: AfFilterBar
+      filters:
+        - key: contractor_role
+          label: Party Role
+          kind: enum
+        - key: status
+          label: Contract Status
+          kind: enum
+        - key: effective_period
+          label: Estimate Period
+          kind: text
+    - id: kpi_unbilled_asset
+      component: AfKpi
+      label: Unbilled Contract Asset
+      metricKey: construction.unbilled_asset_total
+    - id: grid_contracts
+      component: AfDataGrid
+      queryRef: cns_contract_pbu2
+      rowHeightPx: 36
+      pinnedLeftCols: 1
+      columns:
+        - key: contractor_role
+          title: Role
+          kind: badge
+          widthPx: 150
+        - key: total_contract_rev_net
+          title: Contract Price Net
+          kind: money
+          widthPx: 150
+        - key: expected_total_cost
+          title: Expected Cost
+          kind: money
+          widthPx: 150
+        - key: unbilled_asset
+          title: Unbilled Asset
+          kind: money
+          widthPx: 140
+        - key: deferred_vat
+          title: Deferred VAT
+          kind: money
+          widthPx: 130
+        - key: loss_provision
+          title: Loss Provision
+          kind: money
+          widthPx: 140
+        - key: status
+          title: Status
+          kind: badge
+          widthPx: 140
+    - id: grid_ks2_acts
+      component: AfDataGrid
+      queryRef: cns_ks2_act
+      rowHeightPx: 36
+      pinnedLeftCols: 1
+      columns:
+        - key: act_number
+          title: Act No
+          kind: text
+          widthPx: 120
+        - key: signed_on
+          title: Signed On
+          kind: date
+          widthPx: 120
+        - key: acceptance_mode
+          title: Mode
+          kind: badge
+          widthPx: 160
+        - key: works_net
+          title: Accepted Net
+          kind: money
+          widthPx: 140
+        - key: vat_full
+          title: Output VAT
+          kind: money
+          widthPx: 130
+        - key: withheld_retainage
+          title: Retainage
+          kind: money
+          widthPx: 130
+        - key: payable_ks3
+          title: Payable KS-3
+          kind: money
+          widthPx: 140
+    - id: grid_retentions
+      component: AfDataGrid
+      queryRef: cns_retentions
+      rowHeightPx: 36
+      columns:
+        - key: retention_side
+          title: Side
+          kind: badge
+          widthPx: 160
+        - key: retained_amount
+          title: Retained
+          kind: money
+          widthPx: 140
+        - key: open_retained
+          title: Open Balance
+          kind: money
+          widthPx: 140
+        - key: status
+          title: Status
+          kind: badge
+          widthPx: 170
+    - id: grid_davalsky_m15
+      component: AfDataGrid
+      queryRef: cns_davalsky_m15
+      rowHeightPx: 36
+      columns:
+        - key: m15_number
+          title: M-15 No
+          kind: text
+          widthPx: 120
+        - key: item_code
+          title: Item Code
+          kind: text
+          widthPx: 130
+        - key: accounting_side
+          title: Custody Side
+          kind: badge
+          widthPx: 170
+        - key: collateral_value
+          title: Collateral Value
+          kind: money
+          widthPx: 150
+    - id: rpt_construction_skd
+      component: AfReportSkd
+      reportCode: construction.pbu2_reconciliation
+      enableDrillDown: true
+      exportFormats:
+        - xlsx_streaming
+        - pdf_a2u

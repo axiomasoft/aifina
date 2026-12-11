@@ -4,6 +4,9 @@ pub mod assistant_local;
 pub mod assistant_metering;
 pub mod catering;
 pub mod coa;
+pub mod construction;
+#[cfg(test)]
+mod construction_smoke;
 pub mod finbridge;
 pub mod hitl;
 /// Holding consolidation perimeter, mirror drafts, ICMR, shadow URP, and `MGMT_ELIM` persistence.

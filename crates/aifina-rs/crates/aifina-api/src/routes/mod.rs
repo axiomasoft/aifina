@@ -15,6 +15,7 @@ pub(crate) mod bank_statements;
 pub(crate) mod catering;
 #[cfg(test)]
 mod catering_smoke;
+pub(crate) mod construction;
 pub(crate) mod edo;
 pub mod entitlements;
 pub(crate) mod holding;

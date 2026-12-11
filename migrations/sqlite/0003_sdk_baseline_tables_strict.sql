@@ -6609,6 +6609,180 @@ CREATE TABLE IF NOT EXISTS mkt_eaeu_import_statement_165nk (
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_queue_uq ON mkt_eaeu_import_statement_165nk (org_id, queue_id);
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_eaeu_165nk_line_uq ON mkt_eaeu_import_statement_165nk (org_id, report_line_id);
 
+-- Table: cns_contract_pbu2
+CREATE TABLE IF NOT EXISTS cns_contract_pbu2 (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    contractor_role TEXT NOT NULL COLLATE BINARY CHECK (contractor_role IN ('GENERAL_CONTRACTOR','SUBCONTRACTOR','DEVELOPER')),
+    progress_method TEXT NOT NULL COLLATE BINARY DEFAULT 'COST_TO_COST' CHECK (progress_method IN ('COST_TO_COST')),
+    wip_alloc_method TEXT NOT NULL COLLATE BINARY DEFAULT 'ESTIMATE_SHARE' CHECK (wip_alloc_method IN ('ESTIMATE_SHARE','DIRECT_STAGE')),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    estimate_rev_no INTEGER NOT NULL DEFAULT 1 CHECK (estimate_rev_no >= 1),
+    total_contract_rev_net_minor INTEGER NOT NULL CHECK (total_contract_rev_net_minor > 0),
+    expected_total_cost_minor INTEGER NOT NULL CHECK (expected_total_cost_minor > 0),
+    incurred_direct_cost_minor INTEGER NOT NULL DEFAULT 0 CHECK (incurred_direct_cost_minor >= 0),
+    cum_billed_net_minor INTEGER NOT NULL DEFAULT 0 CHECK (cum_billed_net_minor >= 0),
+    unbilled_asset_minor INTEGER NOT NULL DEFAULT 0 CHECK (unbilled_asset_minor >= 0),
+    unbilled_net_minor INTEGER NOT NULL DEFAULT 0 CHECK (unbilled_net_minor >= 0),
+    overbilled_liab_minor INTEGER NOT NULL DEFAULT 0 CHECK (overbilled_liab_minor >= 0),
+    deferred_vat_minor INTEGER NOT NULL DEFAULT 0 CHECK (deferred_vat_minor >= 0),
+    loss_provision_minor INTEGER NOT NULL DEFAULT 0 CHECK (loss_provision_minor >= 0),
+    tax_wip_minor INTEGER NOT NULL DEFAULT 0 CHECK (tax_wip_minor >= 0),
+    retainage_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (retainage_rate_bps BETWEEN 0 AND 3000),
+    gen_service_fee_bps INTEGER NOT NULL DEFAULT 0 CHECK (gen_service_fee_bps BETWEEN 0 AND 10000),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED_CLOSED')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    CHECK (unbilled_asset_minor = 0 OR overbilled_liab_minor = 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_contract_pbu2_contract ON cns_contract_pbu2 (org_id, contract_id);
+
+-- Table: cns_contract_estimate_rev
+CREATE TABLE IF NOT EXISTS cns_contract_estimate_rev (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pbu2_contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(pbu2_contract_id) BETWEEN 30 AND 31),
+    contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(contract_id) BETWEEN 30 AND 31),
+    rev_no INTEGER NOT NULL CHECK (rev_no >= 1),
+    effective_period TEXT NOT NULL COLLATE BINARY CHECK (length(effective_period) = 7),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    contract_price_net_minor INTEGER NOT NULL CHECK (contract_price_net_minor > 0),
+    expected_total_cost_minor INTEGER NOT NULL CHECK (expected_total_cost_minor > 0),
+    smeta421_digest TEXT NOT NULL COLLATE BINARY CHECK (length(smeta421_digest) = 64),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_estimate_rev_period ON cns_contract_estimate_rev (org_id, contract_id, effective_period);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_contract_estimate_rev_upd BEFORE UPDATE ON cns_contract_estimate_rev BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_contract_estimate_rev_del BEFORE DELETE ON cns_contract_estimate_rev BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cns_ks2_act
+CREATE TABLE IF NOT EXISTS cns_ks2_act (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pbu2_contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(pbu2_contract_id) BETWEEN 30 AND 31),
+    stage_number INTEGER NOT NULL CHECK (stage_number >= 1),
+    act_number TEXT NOT NULL COLLATE BINARY,
+    signed_on TEXT NOT NULL COLLATE BINARY CHECK (length(signed_on) = 10 AND date(signed_on, '+0 days') IS signed_on),
+    acceptance_mode TEXT NOT NULL COLLATE BINARY DEFAULT 'BILATERAL' CHECK (acceptance_mode IN ('BILATERAL','PARTIAL_WITH_PROTOCOL','UNILATERAL_753_4')),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    claimed_net_minor INTEGER NOT NULL CHECK (claimed_net_minor > 0),
+    accepted_net_minor INTEGER NOT NULL CHECK (accepted_net_minor >= 0),
+    disputed_net_minor INTEGER NOT NULL DEFAULT 0 CHECK (disputed_net_minor >= 0),
+    works_net_minor INTEGER NOT NULL CHECK (works_net_minor >= 0),
+    vat_full_minor INTEGER NOT NULL CHECK (vat_full_minor >= 0),
+    works_gross_minor INTEGER NOT NULL CHECK (works_gross_minor >= 0),
+    released_nu_wip_minor INTEGER NOT NULL DEFAULT 0 CHECK (released_nu_wip_minor >= 0),
+    withheld_retainage_minor INTEGER NOT NULL DEFAULT 0 CHECK (withheld_retainage_minor >= 0),
+    payable_ks3_minor INTEGER NOT NULL CHECK (payable_ks3_minor >= 0),
+    smeta421_digest TEXT NOT NULL COLLATE BINARY CHECK (length(smeta421_digest) = 64),
+    edo_envelope_ref TEXT NOT NULL COLLATE BINARY,
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    CHECK (accepted_net_minor <= claimed_net_minor),
+    CHECK (disputed_net_minor = claimed_net_minor - accepted_net_minor),
+    CHECK (works_net_minor = accepted_net_minor),
+    CHECK (works_net_minor + vat_full_minor = works_gross_minor),
+    CHECK (payable_ks3_minor = works_gross_minor - withheld_retainage_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_ks2_act_stage ON cns_ks2_act (org_id, pbu2_contract_id, stage_number);
+CREATE INDEX IF NOT EXISTS ix_cns_ks2_act_date ON cns_ks2_act (org_id, signed_on);
+
+-- Table: cns_retentions
+CREATE TABLE IF NOT EXISTS cns_retentions (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    ks2_act_id TEXT NOT NULL COLLATE BINARY CHECK (length(ks2_act_id) BETWEEN 30 AND 31),
+    retention_side TEXT NOT NULL COLLATE BINARY CHECK (retention_side IN ('CONTRACTOR_ASSET','CUSTOMER_LIABILITY')),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    retained_amount_minor INTEGER NOT NULL CHECK (retained_amount_minor > 0),
+    open_retained_minor INTEGER NOT NULL CHECK (open_retained_minor >= 0),
+    retainage_release_date TEXT NOT NULL COLLATE BINARY CHECK (length(retainage_release_date) = 10 AND date(retainage_release_date, '+0 days') IS retainage_release_date),
+    ukd_doc_id TEXT COLLATE BINARY CHECK ((ukd_doc_id IS NULL OR (length(ukd_doc_id) BETWEEN 30 AND 31))),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'HELD_WARRANTY' CHECK (status IN ('HELD_WARRANTY','PARTIALLY_RELEASED','RELEASED_TO_AR_AP','PRICE_REDUCTION_UKD','DAMAGE_CLAIM_76_02','WRITTEN_OFF_LIMITATION')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, ks2_act_id) REFERENCES cns_ks2_act (org_id, id) ON DELETE RESTRICT,
+    CHECK (open_retained_minor <= retained_amount_minor),
+    CHECK (status <> 'PRICE_REDUCTION_UKD' OR ukd_doc_id IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_cns_retentions_act ON cns_retentions (org_id, ks2_act_id);
+
+-- Table: cns_retention_movement
+CREATE TABLE IF NOT EXISTS cns_retention_movement (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    retention_id TEXT NOT NULL COLLATE BINARY CHECK (length(retention_id) BETWEEN 30 AND 31),
+    movement_kind TEXT NOT NULL COLLATE BINARY CHECK (movement_kind IN ('RELEASED_TO_AR_AP','PARTIALLY_RELEASED','PRICE_REDUCTION_UKD','DAMAGE_CLAIM_76_02','WRITTEN_OFF_LIMITATION')),
+    movement_date TEXT NOT NULL COLLATE BINARY CHECK (length(movement_date) = 10 AND date(movement_date, '+0 days') IS movement_date),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    applied_minor INTEGER NOT NULL CHECK (applied_minor > 0),
+    open_after_minor INTEGER NOT NULL CHECK (open_after_minor >= 0),
+    ukd_doc_id TEXT COLLATE BINARY CHECK ((ukd_doc_id IS NULL OR (length(ukd_doc_id) BETWEEN 30 AND 31))),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, retention_id) REFERENCES cns_retentions (org_id, id) ON DELETE RESTRICT,
+    CHECK (movement_kind <> 'PRICE_REDUCTION_UKD' OR ukd_doc_id IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_cns_ret_mov_parent ON cns_retention_movement (org_id, retention_id, created_at);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_retention_movement_upd BEFORE UPDATE ON cns_retention_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_retention_movement_del BEFORE DELETE ON cns_retention_movement BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cns_davalsky_m15
+CREATE TABLE IF NOT EXISTS cns_davalsky_m15 (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pbu2_contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(pbu2_contract_id) BETWEEN 30 AND 31),
+    accounting_side TEXT NOT NULL COLLATE BINARY CHECK (accounting_side IN ('CONTRACTOR_OFF_BALANCE','CUSTOMER_TOLLING')),
+    m15_number TEXT NOT NULL COLLATE BINARY,
+    transfer_date TEXT NOT NULL COLLATE BINARY CHECK (length(transfer_date) = 10 AND date(transfer_date, '+0 days') IS transfer_date),
+    item_code TEXT NOT NULL COLLATE BINARY,
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    transferred_qty_micro INTEGER NOT NULL CHECK (transferred_qty_micro > 0),
+    consumed_qty_micro INTEGER NOT NULL DEFAULT 0 CHECK (consumed_qty_micro >= 0),
+    returned_qty_micro INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty_micro >= 0),
+    bought_out_qty_micro INTEGER NOT NULL DEFAULT 0 CHECK (bought_out_qty_micro >= 0),
+    overrun_qty_micro INTEGER NOT NULL DEFAULT 0 CHECK (overrun_qty_micro >= 0),
+    collateral_value_minor INTEGER NOT NULL CHECK (collateral_value_minor >= 0),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    CHECK (consumed_qty_micro + returned_qty_micro + bought_out_qty_micro <= transferred_qty_micro)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_davalsky_m15_ref ON cns_davalsky_m15 (org_id, pbu2_contract_id, m15_number, item_code);
+
+-- Table: cns_machinery_esm7_log
+CREATE TABLE IF NOT EXISTS cns_machinery_esm7_log (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    pbu2_contract_id TEXT NOT NULL COLLATE BINARY CHECK (length(pbu2_contract_id) BETWEEN 30 AND 31),
+    log_date TEXT NOT NULL COLLATE BINARY CHECK (length(log_date) = 10 AND date(log_date, '+0 days') IS log_date),
+    machine_code TEXT NOT NULL COLLATE BINARY,
+    machine_hours_milli INTEGER NOT NULL CHECK (machine_hours_milli > 0),
+    currency_code TEXT NOT NULL COLLATE BINARY DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    allocated_cost_minor INTEGER NOT NULL CHECK (allocated_cost_minor >= 0),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_cns_esm7_contract_date ON cns_machinery_esm7_log (org_id, pbu2_contract_id, log_date);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_upd BEFORE UPDATE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_del BEFORE DELETE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 -- Table: grp_perimeter
 CREATE TABLE IF NOT EXISTS grp_perimeter (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
