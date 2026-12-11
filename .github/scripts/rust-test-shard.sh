@@ -24,7 +24,7 @@ declare -A SHARDS=(
 )
 
 if [[ "${1:-}" == "--check" ]]; then
-  manifest="${2:-crates/aifina-rs/Cargo.toml}"
+  manifest="${2:-Cargo.toml}"
   expected=$(cargo metadata --manifest-path "$manifest" --no-deps --format-version 1 --locked \
     | jq -r '.packages[].name' | sort)
   # shellcheck disable=SC2086 # word splitting of the package lists is intended

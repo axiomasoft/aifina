@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn primary_doc_advance_validates_inside_sandbox() -> Result<(), Box<dyn std::error::Error>> {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../crates/aifina-rs/crates/aifina-testkit/fixtures/primary_document/create.json"
+            "../../../../crates/aifina-testkit/fixtures/primary_document/create.json"
         ))?;
         let (host, _schemas) = offline_validator()?;
         let xml = upd(

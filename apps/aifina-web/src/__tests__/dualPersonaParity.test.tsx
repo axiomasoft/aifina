@@ -2,7 +2,7 @@
 import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect,it} from 'vitest';
-import fixture from '../../../../crates/aifina-rs/crates/aifina-studio/tests/fixtures/dual_persona.json';
+import fixture from '../../../../crates/aifina-studio/tests/fixtures/dual_persona.json';
 import {App} from '../App';
 import {type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
 

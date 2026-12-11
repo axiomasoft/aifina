@@ -1,5 +1,5 @@
 rust_input: crate::api
-rust_root: ../../crates/aifina-rs/crates/aifina-client-bridge
+rust_root: ../../crates/aifina-client-bridge
 dart_output: packages/aifina_bridge/lib/src/rust
 dart_entrypoint_class_name: AifinaRustLib
 dart_preamble: "// ignore_for_file: inference_failure_on_instance_creation"

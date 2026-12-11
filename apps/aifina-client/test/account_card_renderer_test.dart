@@ -23,7 +23,7 @@ class _Forms implements ManagedFormTransport {
 
 void main(){
   testWidgets('Account card shows server footer and keeps the editor focused on acknowledgement',(t)async{
-    final file=File('../../crates/aifina-rs/crates/aifina-studio/src/adapters/account_card.json');
+    final file=File('../../crates/aifina-studio/src/adapters/account_card.json');
     final raw=jsonDecode(file.readAsStringSync()) as Json;
     final forms=_Forms();
     await t.pumpWidget(AifinaApp(session:BootstrappedAifinaClient(

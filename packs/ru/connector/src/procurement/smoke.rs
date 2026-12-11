@@ -51,7 +51,7 @@ fn procurement_posting_with_advance() -> Result<(), Box<dyn std::error::Error>> 
     let cost = posting::cost_basis("2026-04-15".parse()?, &costs)?;
     assert_eq!(cost.minor, 750000000);
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../crates/aifina-rs/crates/aifina-testkit/fixtures/primary_document/create.json"
+        "../../../../../crates/aifina-testkit/fixtures/primary_document/create.json"
     ))?;
     let mut title: SellerTitle =
         serde_json::from_value(fixture["renderData"]["sellerTitle"].clone())?;

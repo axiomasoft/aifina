@@ -17,7 +17,7 @@
    - All writes go through `CommandBus`; all analytics/reads through `SemanticQuery`. `crates/aifina-ports` has 0 `axum`/`sqlx`/`rusqlite`/`tokio`.
    - External legal/bank actions (`submitSignedContainer`, `pushPaymentOrderDraft`) require `HumanActorProof`; 0 auto-debit methods.
 4. **Build & Runtime:**
-   - Core/Server/Launcher builds: Cargo workspace (`crates/aifina-rs`, Rust Edition 2024, `rustc >= 1.99.1`), `aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1` on SQLite `>= 3.54`), `aifina-store-pg` (`sqlx 0.9` + PG 19 `FORCE RLS`).
+   - Core/Server/Launcher builds: Cargo workspace (root `Cargo.toml`, `crates/aifina-*`, Rust Edition 2024, `rustc >= 1.99.1`), `aifina-store-sqlite` (`rusqlite` + `sqlite3mc 2.7.1` on SQLite `>= 3.54`), `aifina-store-pg` (`sqlx 0.9` + PG 19 `FORCE RLS`).
    - Web client builds: `apps/aifina-web` (Vite + React 19 + `tsc --strict`; never `dart2js` or Flutter Web).
    - Never add `serverpod`, `build_runner`, `freezed`, `json_serializable`, `duckdb` (on M1), `serde_jcs 0.1`, or hand-rolled infra >250 LOC without ADR.
 5. **Reuse First, Universal Core & Clean Naming:**
@@ -28,7 +28,7 @@
    - Context slicer: `aifina-ctx` (`crates/aifina-ctx`, replacing `tools/ctx/bin/ctx.dart` in `P1.7`)
    - Repo gate: `tools/bin/aifina-gate.sh`
    - **ZERO MUTATION TESTING:** Never write or run mutation tests (`cargo-mutants`, `rls-mutations`, mutant suites) anywhere in this plan unless explicitly instructed by the owner.
-   - **SCOPED CARD GATE:** On each card, run `cargo fmt --manifest-path crates/aifina-rs/Cargo.toml --all -- --check`, `cargo clippy --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates> --all-targets -- -D warnings`, and `cargo test --manifest-path crates/aifina-rs/Cargo.toml -p <touched_crates>` ONLY (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` was touched, or `tsc --noEmit` ONLY if `apps/aifina-web` was touched). Never run full `--workspace` or unrelated crate E2E tests on every card; full workspace check (`--workspace`) runs once at Phase GREEN.
+   - **SCOPED CARD GATE:** On each card, run `cargo fmt --all -- --check`, `cargo clippy -p <touched_crates> --all-targets -- -D warnings`, and `cargo test -p <touched_crates>` ONLY (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` was touched, or `tsc --noEmit` ONLY if `apps/aifina-web` was touched). Never run full `--workspace` or unrelated crate E2E tests on every card; full workspace check (`--workspace`) runs once at Phase GREEN.
    - **CLEAN DOMAIN NAMING (NO PHASE/ROUND PREFIXES):** Never name files, modules, structs, or tests after plan phases or review rounds (`p27_`, `p31_`, `r2_`, `round2_`). Always use clean, permanent domain names (e.g. `ledger_red_storno_test`, `metadata_gapless_num_test`).
    - **4-LAYER CLEAN/HEXAGONAL & FAST TESTS (Phase 03+):** Follow `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (`domain / ports / application / adapters`, `<= 400–500 LOC` per file, config-driven, reuse existing workspace primitives). Keep 90% of tests in fast domain crates (`< 2s`, no Docker); for PG19 tests share 1 `OnceLock` container per test file and debug single tests via `-- <test_name>`.
 7. **Minimal-Change Discipline & Progressive Context (On-Demand Only):**

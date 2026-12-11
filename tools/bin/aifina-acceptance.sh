@@ -14,7 +14,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${AIFINA_REPO_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
-MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
+MANIFEST="$REPO_DIR/Cargo.toml"
 EVIDENCE_DIR="${AIFINA_EVIDENCE_DIR:-$REPO_DIR/build/release-evidence}"
 
 STAGE=""
@@ -153,8 +153,8 @@ assert_no_matches rg -n 'panic\s*=\s*"abort"' "$MANIFEST"
 
 SBOM_ARGS=(
   audit-sbom
-  --cargo-lock "$REPO_DIR/crates/aifina-rs/Cargo.lock"
-  --deny-toml "$REPO_DIR/crates/aifina-rs/deny.toml"
+  --cargo-lock "$REPO_DIR/Cargo.lock"
+  --deny-toml "$REPO_DIR/deny.toml"
   --emit-cyclonedx "$EVIDENCE_DIR/cyclonedx.sbom.jcs.json"
   --emit-spdx "$EVIDENCE_DIR/spdx.sbom.jcs.json"
 )

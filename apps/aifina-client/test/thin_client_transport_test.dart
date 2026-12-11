@@ -642,8 +642,8 @@ String? _locateCompiledBridgeLibrary() {
     ],
     '/home/vostrikov/.local/state/aifina-supervisor/cargo-target/debug/$fileName',
     '/home/vostrikov/.local/state/aifina-supervisor/cargo-target/release/$fileName',
-    '../../crates/aifina-rs/target/debug/$fileName',
-    '../../crates/aifina-rs/target/release/$fileName',
+    '../../target/debug/$fileName',
+    '../../target/release/$fileName',
   ];
 
   for (final String path in candidates) {

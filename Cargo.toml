@@ -1,0 +1,372 @@
+# =============================================================================
+# AiFina 2.0 — Unified Rust Cargo Workspace (`Cargo.toml`)
+# Normative Sources: `plan/00-ARCHITECTURE-OVERRIDE.md`,
+#                    `plan/specs/v2/01..08-*.md`,
+#                    `plan/examples/rust/Cargo.workspace.toml`
+# =============================================================================
+
+[workspace]
+resolver = "3"
+members = [
+    # --- Layer 0: Core Foundation (`unsafe_code = "forbid"`, 0 I/O, 0 runtime deps) ---
+    "crates/aifina-core",
+    "crates/aifina-ports",
+    "crates/aifina-authz",
+
+    # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
+    "crates/aifina-libsqlite3-sys",
+    "crates/aifina-schema-gen",
+    "crates/aifina-store-pg",
+    "crates/aifina-store-sqlite",
+    "crates/aifina-launcher",
+    "crates/aifina-client-bridge",
+    "crates/aifina-oem-uniffi",
+    "crates/aifina-api",
+    "crates/aifina-server",
+    "crates/aifina-wasm-host",
+    "crates/aifina-parser-sandbox",
+    "crates/aifina-parser-worker",
+    "crates/aifina-tax-host",
+    "crates/aifina-render",
+    "crates/aifina-xml-xsd",
+    "crates/aifina-crypto-gost",
+    "crates/aifina-olap",
+    "crates/aifina-ci",
+    "crates/aifina-qualification",
+    "crates/aifina-release-gate",
+    "crates/aifina-ctx",
+    "crates/aifina-cli",
+    "crates/aifina-vopr",
+    "crates/aifina-chaos",
+
+    # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
+    "crates/aifina-org",
+    "crates/aifina-parties",
+    "crates/aifina-ledger",
+    "crates/aifina-analytics",
+    "crates/aifina-assets",
+    "crates/aifina-stock",
+    "crates/aifina-docs",
+    "crates/aifina-tax",
+    "crates/aifina-treasury",
+    "crates/aifina-studio",
+    "crates/aifina-testkit",
+
+
+    # --- Layer 2B: Platform Modules ---
+    "crates/aifina-licensing",
+    "crates/aifina-partners",
+    "crates/aifina-bridges",
+    "crates/aifina-migration",
+    "crates/aifina-reghub",
+
+    # --- Layer 8: Industry Configurations & Country Packs ---
+    "configs/construction",
+    "configs/holding",
+    "configs/payroll",
+    "configs/marketplaces/crates/aifina-config-marketplaces",
+    "configs/trade/crates/aifina-config-trade",
+    "packs/common/wasm",
+    "packs/ru/wasm",
+    "packs/ae/wasm",
+    "packs/ru/connector",
+    "packs/ru/connector/worker",
+    "packs/ru/connector/bank",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+authors = ["Axioma Platform Team <platform@axiomasoft.ru>"]
+repository = "https://github.com/axiomasoft/aifina"
+publish = false
+
+# -----------------------------------------------------------------------------
+# Single `links = "sqlite3"` Owner Patch (`sqlite3mc 2.7.1` over SQLite `3.54.1`)
+# -----------------------------------------------------------------------------
+[patch.crates-io]
+libsqlite3-sys = { path = "crates/aifina-libsqlite3-sys" }
+
+# -----------------------------------------------------------------------------
+# Workspace-Wide Safety & Zero-Panic / Zero-Float Lints
+# -----------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+# flutter_rust_bridge macros emit `cfg(frb_expand)` in aifina-client-bridge.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+result_large_err = "allow"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+
+# -----------------------------------------------------------------------------
+# Pinned Workspace Dependency Graph (Normative `specs/v2/01 §4.1` Pins)
+# -----------------------------------------------------------------------------
+[workspace.dependencies]
+# 0. Internal workspace crates
+aifina-core           = { path = "crates/aifina-core", default-features = false }
+aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+aifina-authz          = { path = "crates/aifina-authz", default-features = false }
+aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
+aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
+aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
+aifina-launcher       = { path = "crates/aifina-launcher", default-features = false }
+aifina-org            = { path = "crates/aifina-org", default-features = false }
+aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
+aifina-api            = { path = "crates/aifina-api", default-features = false }
+aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
+aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
+aifina-parser-worker  = { path = "crates/aifina-parser-worker", default-features = false }
+aifina-tax-host       = { path = "crates/aifina-tax-host", default-features = false }
+aifina-render         = { path = "crates/aifina-render", default-features = false }
+aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = false }
+aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
+aifina-olap           = { path = "crates/aifina-olap", default-features = false }
+aifina-ci             = { path = "crates/aifina-ci", default-features = false }
+aifina-vopr           = { path = "crates/aifina-vopr", default-features = false }
+aifina-release-gate   = { path = "crates/aifina-release-gate", default-features = false }
+aifina-chaos          = { path = "crates/aifina-chaos", default-features = false }
+aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
+aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
+aifina-partners       = { path = "crates/aifina-partners", default-features = false }
+aifina-bridges        = { path = "crates/aifina-bridges", default-features = false }
+aifina-migration      = { path = "crates/aifina-migration", default-features = false }
+aifina-reghub         = { path = "crates/aifina-reghub", default-features = false }
+
+aifina-parties        = { path = "crates/aifina-parties", default-features = false }
+aifina-stock          = { path = "crates/aifina-stock", default-features = false }
+aifina-assets         = { path = "crates/aifina-assets", default-features = false }
+aifina-ledger         = { path = "crates/aifina-ledger", default-features = false }
+aifina-analytics      = { path = "crates/aifina-analytics", default-features = false }
+aifina-docs           = { path = "crates/aifina-docs", default-features = false }
+aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
+aifina-tax            = { path = "crates/aifina-tax", default-features = false }
+aifina-studio         = { path = "crates/aifina-studio", default-features = false }
+aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
+aifina-config-construction = { path = "configs/construction", default-features = false }
+aifina-config-holding = { path = "configs/holding", default-features = false }
+aifina-config-payroll = { path = "configs/payroll", default-features = false }
+aifina-config-marketplaces = { path = "configs/marketplaces/crates/aifina-config-marketplaces" }
+aifina-config-trade = { path = "configs/trade/crates/aifina-config-trade" }
+aifina-pack-common-wasm  = { path = "packs/common/wasm", default-features = false }
+aifina-pack-ru-wasm      = { path = "packs/ru/wasm", default-features = false }
+aifina-pack-ru-bank = { path = "packs/ru/connector/bank", default-features = false }
+aifina-pack-ru-connector = { path = "packs/ru/connector", default-features = false }
+
+# 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
+reqwest            = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots"] }
+tokio              = { version = "1.43", features = ["full"] }
+tokio-util         = { version = "0.7", features = ["rt", "io"] }
+jiff               = "0.2"
+axum               = { version = "0.8.9", features = ["multipart", "ws", "macros"] }
+tower              = "0.5"
+utoipa             = { version = "6.0", features = ["axum_extras", "jiff_0_2"] }
+rmcp               = { version = "=3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server", "transport-io"] }
+arc-swap           = "1.7"
+base64             = "0.23"
+bytes              = "1"
+http-body-util     = "0.1"
+futures-util       = "0.3"
+
+# 2. Deterministic WASI 0.2 Plugin & Country Pack Sandbox (`aifina-wasm-host`)
+wasmtime           = { version = "=51.0.1", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
+wasmtime-wasi      = { version = "=51.0.1", default-features = false, features = ["p2"] }
+wasmparser         = "0.263"
+wit-bindgen        = { version = "0.57.1", default-features = false, features = ["macros", "realloc"] }
+# Allocator and mem* intrinsics for the no_std country pack guests (packs/*/wasm).
+dlmalloc           = { version = "0.2", features = ["global"] }
+rlibc              = "1"
+
+# 3. Document Rendering (`aifina-render`): Typst 0.15.1 PDF/A-2u/3u + lopdf XMP + rust_xlsxwriter
+typst              = "=0.15.1"
+typst-layout       = "=0.15.1"
+typst-pdf          = "=0.15.1"
+lopdf              = { version = "0.48", default-features = false }
+rust_xlsxwriter    = { version = "=0.105.0", default-features = false, features = ["constant_memory", "zmij"] }
+qrcode             = { version = "0.14", default-features = false, features = ["svg"] }
+rxing              = { version = "0.9", default-features = false, features = ["encoders", "pdf417", "encoding_rs"] }
+rust_decimal       = { version = "1.36", features = ["serde-with-str", "maths"] }
+rustix             = { version = "1.0", features = ["fs"] }
+
+# 4. XML/XSD & Tabular Parsing (`aifina-xml-xsd` inside `aifina-parser-sandbox`)
+quick-xml          = { version = "0.41.0", features = ["serialize"] }
+encoding_rs        = "0.8"
+uppsala            = "=0.12.1"
+calamine           = "0.39.0"
+zip                = { version = "9", default-features = false, features = ["deflate"] }
+
+# 5. Arrow / Parquet Vectorized Analytics (`aifina-olap` + `aifina-migration`)
+arrow              = { version = "60.2", default-features = false, features = ["ipc", "ipc_compression"] }
+parquet            = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
+
+# 6. Cryptography 63-FZ & PKI (`aifina-crypto-gost` behind `CryptoProvider`)
+cryptoki           = "0.12.1"
+streebog           = "0.11"
+sha1               = "0.11"
+sha2               = "0.10"
+der                = { version = "0.8.3", features = ["alloc", "oid"] }
+x509-cert          = "0.3.1"
+cms                = "0.2.3"
+ed25519-dalek      = { version = "2.1", default-features = false, features = ["std"] }
+chacha20poly1305   = "0.10"
+argon2             = "0.5"
+blake3             = "1.5"
+zeroize            = { version = "1.8", features = ["derive"] }
+
+# 7. Zero-Float CEL, RFC 8785 JCS (440 vec), Serialization & Observability
+aho-corasick             = "1.1.5"
+cel                      = { version = "=0.16.1", default-features = false, features = ["parser_pratt"] }
+serde_json_canonicalizer = "=0.4.1"
+jsonschema               = { version = "0.29", default-features = false }
+serde                    = { version = "1.0", features = ["derive"] }
+serde_json               = { version = "1.0", features = ["preserve_order"] }
+uuid                     = { version = "=1.29.3", features = ["serde"] }
+syn                      = { version = "2.0", features = ["full", "visit"] }
+proc-macro2              = { version = "1.0", features = ["span-locations"] }
+toml                     = "0.8"
+walkdir                  = "2.5"
+regex                    = "1"
+hmac                     = "0.12"
+hex                      = "0.4"
+subtle                   = "2.6"
+thiserror                = "2.0"
+tracing                  = "0.1"
+tracing-subscriber       = { version = "0.3", features = ["env-filter", "json"] }
+
+# 8. OS Sandboxing (`aifina-parser-sandbox`), Keyring, SQLite3MC, FRB & TUF Launcher
+nix                          = { version = "0.32", features = ["process", "signal", "fs"] }
+seccompiler                  = "0.5"
+libc                         = "0.2"
+rand_chacha                  = "0.9"
+getrandom                    = "0.4"
+windows-sys                  = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+apple-native-keyring-store   = { version = "1.0.3", features = ["protected", "keychain"] }
+security-framework           = "3.7.0"
+oo7                          = { version = "0.7.0", default-features = false, features = ["tokio", "native_crypto"] }
+linux-keyutils-keyring-store = "1.0.0"
+android-native-keyring-store = "1.0.0"
+ndk-context                  = "=0.1.1"
+jni                          = "=0.21.1"
+rusqlite                     = { version = "=0.43.0", default-features = false, features = ["functions", "vtab", "backup", "blob", "limits", "modern_sqlite", "cache"] }
+libsqlite3-sys               = { version = "=0.40.0", default-features = false }
+sqlite3mc-src                = "=207.1.0"
+sqlcipher-src                = "=421.0.0"
+sqlx                         = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
+sea-query                    = { version = "1.0.2", default-features = false, features = ["backend-postgres", "derive", "thread-safe"] }
+sea-query-sqlx               = { version = "0.9.1", default-features = false, features = ["sqlx-postgres"] }
+# No fork/timeout: no test runs proptest cases in a subprocess, and rusty-fork pulled
+# a second quick-error (1.x next to image-webp's 2.x) that the bans check rejects.
+proptest                     = { version = "1.6", default-features = false, features = ["std", "bit-set"] }
+hkdf                         = "0.12"
+bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
+flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool", "backtrace", "log"] }
+uniffi                       = { version = "=0.31.0", default-features = false }
+tough                        = "0.24.0"
+semver                       = "1.0"
+url                          = "2.5"
+keyring-core                 = "1.1"
+
+# 9. Test-only helpers shared by several crates
+tempfile                     = "3"
+hyper                        = { version = "1", features = ["client", "http1"] }
+hyper-util                   = { version = "0.1", features = ["tokio"] }
+tokio-tungstenite            = "0.26"
+wasm-encoder                 = "0.228"
+wit-component                = "0.263"
+wit-parser                   = "0.263"
+
+# -----------------------------------------------------------------------------
+# Crate Feature-Gate & Sandbox Matrix Metadata
+# -----------------------------------------------------------------------------
+[workspace.metadata.aifina.feature_gates]
+libsqlite3-sys        = ["default = [\"sqlite3mc\"]", "fallback-sqlcipher = [\"dep:sqlcipher-src\"]"]
+aifina-store-sqlite   = ["default = [\"storage-safety-gate\"]"]
+aifina-crypto-gost    = ["default = [\"rustcrypto-inspect\"]", "pkcs11-hardware = [\"dep:cryptoki\"]", "cryptopro-libcades = []"]
+aifina-xml-xsd        = ["default = [\"libxml2-sandboxed\"]", "ci-shadow-uppsala = [\"dep:uppsala\"]"]
+aifina-client-bridge  = ["default = [\"native-c-abi\"]"]
+aifina-parser-sandbox = ["bwrap-mandatory-args = [\"--die-with-parent\", \"--new-session\", \"--unshare-all\", \"--unshare-net\", \"--cap-drop\", \"ALL\", \"--tmpfs\", \"/tmp\", \"--tmpfs\", \"/run\"]"]
+banned_crates         = ["serde_jcs", "chrono", "duckdb", "gost3410", "sea-orm", "rquickjs", "cel-interpreter", "serde_yaml", "serde_yml"]
+
+# -----------------------------------------------------------------------------
+# Hardened Production Release Profile
+# -----------------------------------------------------------------------------
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "none"
+overflow-checks = true
+
+# Keep dev/test builds lean: debug = 0 avoids DWARF bloat while incremental speeds up edit cycles.
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.test]
+debug = 0
+incremental = true
+
+# Optimize pure crypto, SQLite3MC & RFC 8785 JCS hot loops in dev/test builds so
+# encrypted SQLite restart tests and sub-second gates don't pay opt-level=0 overhead.
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.dev.package.blake3]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.streebog]
+opt-level = 2
+
+[profile.dev.package.rusqlite]
+opt-level = 2
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.serde_json_canonicalizer]
+opt-level = 3
+
+# Cranelift compiles the 1.4 MiB RU pack component on its first use inside an HTTP write,
+# which the 4500 ms fenced-write ceiling bounds. At opt-level 0 that took about 1.5 s on
+# 8 cores (0.3 s optimized) and pushed vat_pg_restart past the ceiling on CI runners.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
+# Exercise the CEL interpreter within the same 100 µs per-predicate budget as release builds.
+[profile.dev.package.cel]
+opt-level = 3

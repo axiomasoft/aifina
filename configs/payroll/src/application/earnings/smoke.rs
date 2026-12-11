@@ -1,5 +1,5 @@
 use super::*;
-#[path = "../../../../../crates/aifina-rs/crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+#[path = "../../../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
 use aifina_core::BusinessDate;
 #[test]

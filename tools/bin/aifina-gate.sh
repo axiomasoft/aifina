@@ -49,7 +49,7 @@ REPO_DIR="${AIFINA_REPO_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 cd "$REPO_DIR"
 "$SCRIPT_DIR/check-clean-core.sh"
 
-MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
+MANIFEST="$REPO_DIR/Cargo.toml"
 PLAN_DIR="${AIFINA_PLAN_DIR:-$REPO_DIR/plan}"
 
 task="${AIFINA_GATE_CARD:-}"

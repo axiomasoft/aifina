@@ -1,0 +1,195 @@
+# =============================================================================
+# AiFina 2.0 — cargo-deny Policy (`deny.toml`)
+# Normative Source: `plan/specs/v2/01-rust-erp-sdk-structure-naming-and-pins.md` (§4.1)
+# =============================================================================
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# Each ignore names one advisory that cannot be fixed by an upgrade yet, says why
+# the code path is not reachable, and says when to drop it.
+ignore = [
+    # curve25519-dalek 4.1.3 (via ed25519-dalek 2.2): only the AVX-512 backend is wrong,
+    # and 4.x selects it only on nightly. CI and release builds use the pinned stable
+    # toolchain. Drop with the ed25519-dalek 3 upgrade (curve25519-dalek >= 5.1).
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only in curve25519-dalek 4.x; we build on stable" },
+    # quick-xml 0.38.4 (via typst 0.15.1 -> hayagriva -> citationberg): parses CSL styles
+    # only when a template calls bibliography(). Our own XML parsing uses quick-xml 0.41.
+    # typst is pinned to =0.15.1 by spec v2/01 and that is the latest release.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 is reachable only through Typst bibliography CSL parsing; typst =0.15.1 is pinned" },
+    { id = "RUSTSEC-2026-0195", reason = "NsReader in quick-xml 0.38 is reachable only through Typst bibliography CSL parsing; typst =0.15.1 is pinned" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Apache-2.0 WITH LLVM-exception",
+]
+# The allow-list above is the spec v2/01 section 4.1 policy. These crates carry other
+# permissive licenses; each one is allowed for that crate only, so a new crate with the
+# same license still fails.
+exceptions = [
+    # Unicode-3.0: ICU4X and the Unicode data tables (via url/idna and typst).
+    { allow = ["Unicode-3.0"], crate = "icu_collator" },
+    { allow = ["Unicode-3.0"], crate = "icu_collator_data" },
+    { allow = ["Unicode-3.0"], crate = "icu_collections" },
+    { allow = ["Unicode-3.0"], crate = "icu_locale" },
+    { allow = ["Unicode-3.0"], crate = "icu_locale_core" },
+    { allow = ["Unicode-3.0"], crate = "icu_locale_data" },
+    { allow = ["Unicode-3.0"], crate = "icu_locale_fallback" },
+    { allow = ["Unicode-3.0"], crate = "icu_locale_fallback_data" },
+    { allow = ["Unicode-3.0"], crate = "icu_normalizer" },
+    { allow = ["Unicode-3.0"], crate = "icu_normalizer_data" },
+    { allow = ["Unicode-3.0"], crate = "icu_properties" },
+    { allow = ["Unicode-3.0"], crate = "icu_properties_data" },
+    { allow = ["Unicode-3.0"], crate = "icu_provider" },
+    { allow = ["Unicode-3.0"], crate = "icu_provider_blob" },
+    { allow = ["Unicode-3.0"], crate = "icu_segmenter" },
+    { allow = ["Unicode-3.0"], crate = "icu_segmenter_data" },
+    { allow = ["Unicode-3.0"], crate = "litemap" },
+    { allow = ["Unicode-3.0"], crate = "potential_utf" },
+    { allow = ["Unicode-3.0"], crate = "tinystr" },
+    { allow = ["Unicode-3.0"], crate = "writeable" },
+    { allow = ["Unicode-3.0"], crate = "yoke" },
+    { allow = ["Unicode-3.0"], crate = "yoke-derive" },
+    { allow = ["Unicode-3.0"], crate = "zerofrom" },
+    { allow = ["Unicode-3.0"], crate = "zerofrom-derive" },
+    { allow = ["Unicode-3.0"], crate = "zerotrie" },
+    { allow = ["Unicode-3.0"], crate = "zerovec" },
+    { allow = ["Unicode-3.0"], crate = "zerovec-derive" },
+    { allow = ["Unicode-3.0"], crate = "unicode-ident" },
+    { allow = ["Unicode-3.0"], crate = "unicode-normalization" },
+    { allow = ["Unicode-3.0"], crate = "unicode-properties" },
+    # Zlib: hashing, slot maps and the pure-Rust zlib backend.
+    { allow = ["Zlib"], crate = "foldhash" },
+    { allow = ["Zlib"], crate = "slotmap" },
+    { allow = ["Zlib"], crate = "zlib-rs" },
+    # CC0-1.0 / Unlicense / 0BSD / MIT-0: public-domain style licenses.
+    { allow = ["CC0-1.0"], crate = "bip39" },
+    { allow = ["CC0-1.0"], crate = "bitcoin_hashes" },
+    { allow = ["CC0-1.0"], crate = "hex-conservative" },
+    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
+    { allow = ["0BSD"], crate = "roman-numerals-rs" },
+    { allow = ["CC0-1.0", "Unlicense"], crate = "sqlite3mc-src" },
+    { allow = ["MIT-0"], crate = "borrow-or-share" },
+    # CDLA-Permissive-2.0: the Mozilla CA bundle used by rustls.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # MPL-2.0: Mozilla UniFFI 0.31.0 polyglot OEM FFI crates (aifina-oem-uniffi only).
+    { allow = ["MPL-2.0"], crate = "uniffi" },
+    { allow = ["MPL-2.0"], crate = "uniffi_core" },
+    { allow = ["MPL-2.0"], crate = "uniffi_internal_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_meta" },
+    { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
+]
+
+[bans]
+# Disallow duplicate versions across the graph (including `arrow` and `quick-xml`)
+multiple-versions = "deny"
+wildcards = "deny"
+# Workspace path dependencies carry no version; they are never published (publish = false).
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    { name = "serde_jcs" },
+    # arrow and parquet use chrono for temporal kernels, rxing for barcode metadata.
+    # Our code must not depend on chrono directly.
+    { name = "chrono", wrappers = ["arrow-arith", "arrow-array", "arrow-cast", "parquet", "rxing"] },
+    { name = "duckdb" },
+    { name = "gost3410" },
+    { name = "sea-orm" },
+    { name = "rquickjs" },
+    { name = "cel-interpreter" },
+    # typst 0.15.1 (pinned) reads YAML bibliographies through hayagriva.
+    { name = "serde_yaml", wrappers = ["hayagriva", "typst-library"] },
+    { name = "serde_yml" },
+]
+# Older versions that upstream crates still pin. Only versions below the newest one in
+# the graph are skipped, so a new duplicate of any crate still fails. Regenerate the
+# list from `cargo deny check bans` after dependency upgrades and drop entries that
+# no longer match (cargo-deny warns about unmatched skips).
+skip = [
+    { crate = "atoi:<3", reason = "2.0.0 via sqlx-postgres" },
+    { crate = "base64:<0.23", reason = "0.22.1 via android-native-keyring-store, axum, hayro-svg and others" },
+    { crate = "bit-set:<0.11", reason = "0.8.0 via fancy-regex" },
+    { crate = "bit-vec:<0.10", reason = "0.8.0 via bit-set" },
+    { crate = "block-buffer:<0.12", reason = "0.10.4 via digest" },
+    { crate = "chacha20:<0.10", reason = "0.9.1 via chacha20poly1305" },
+    { crate = "cipher:<0.5", reason = "0.4.4 via chacha20, chacha20poly1305" },
+    { crate = "const-oid:<0.10", reason = "0.9.6 via cms, der, x509-cert" },
+    { crate = "cpufeatures:<0.3", reason = "0.2.17 via argon2, chacha20, curve25519-dalek and others" },
+    { crate = "crypto-common:<0.2", reason = "0.1.7 via aead, cipher, digest and others" },
+    { crate = "darling:<0.24", reason = "0.20.11 via sea-query-derive" },
+    { crate = "darling_core:<0.24", reason = "0.20.11 via darling, darling_macro" },
+    { crate = "darling_macro:<0.24", reason = "0.20.11 via darling" },
+    { crate = "der:<0.8", reason = "0.7.10 via aifina-crypto-gost, cms, spki and others" },
+    { crate = "der_derive:<0.8", reason = "0.7.3 via der" },
+    { crate = "digest:<0.11", reason = "0.10.7 via blake2, curve25519-dalek, hmac and others" },
+    { crate = "fancy-regex:<0.16", reason = "0.14.0 via jsonschema" },
+    { crate = "fearless_simd:<1", reason = "0.4.1 via hayro-jpeg2000, vello_common" },
+    { crate = "foldhash:<0.2", reason = "0.1.5 via hashbrown" },
+    { crate = "getrandom:<0.4", reason = "0.2.17 via rand_core, ring; 0.3.4 via rand_core" },
+    { crate = "gimli:<0.34", reason = "0.33.0 via cranelift-codegen, wasmtime-environ, wasmtime-internal-cranelift" },
+    { crate = "hashbrown:<0.17", reason = "0.15.5 via petgraph; 0.16.1 via gimli, hashlink, sqlx-core" },
+    { crate = "hashlink:<0.12", reason = "0.11.1 via sqlx-core; rusqlite cache uses 0.12" },
+    { crate = "hayro-ccitt:<0.4", reason = "0.3.0 via hayro-syntax" },
+    { crate = "heck:<0.5", reason = "0.4.1 via sea-query-derive" },
+    { crate = "hkdf:<0.13", reason = "0.12.4 via aifina-org, aifina-store-sqlite" },
+    { crate = "hmac:<0.13", reason = "0.12.1 via aifina-analytics, aifina-client-bridge, aifina-config-payroll and others" },
+    { crate = "inout:<0.2", reason = "0.1.4 via cipher" },
+    { crate = "jiff:<1", reason = "0.2.46 via aifina-api, aifina-ci, aifina-client-bridge and others" },
+    { crate = "jiff-core:<1", reason = "0.1.8 via jiff" },
+    { crate = "md-5:<0.11", reason = "0.10.6 via flutter_rust_bridge_macros" },
+    { crate = "miniz_oxide:<0.9", reason = "0.8.9 via png" },
+    { crate = "nom:<8", reason = "7.1.3 via cel" },
+    { crate = "num-bigint:<0.5", reason = "0.4.8 via chinese-number, num, num-rational" },
+    { crate = "object:<0.40", reason = "0.39.1 via ar_archive_writer" },
+    { crate = "pem-rfc7468:<1", reason = "0.7.0 via der" },
+    { crate = "quick-xml:<0.42", reason = "0.38.4 via citationberg; 0.41.0 via aifina-config-payroll, aifina-crypto-gost, aifina-pack-ru-connector and others" },
+    { crate = "r-efi:<6", reason = "5.3.0 via getrandom" },
+    { crate = "rand:<0.10", reason = "0.8.8 via lipsum; 0.9.5 via num-bigint-dig, tungstenite" },
+    { crate = "rand_chacha:<0.9", reason = "0.3.1 via lipsum" },
+    { crate = "rand_core:<0.10", reason = "0.6.4 via crypto-common, password-hash, rand and others; 0.9.5 via rand, rand_chacha" },
+    { crate = "sha1:<0.11", reason = "0.10.7 via axum, tungstenite" },
+    { crate = "sha2:<0.11", reason = "0.10.9 via aifina-analytics, aifina-api, aifina-ci and others" },
+    { crate = "spki:<0.8", reason = "0.7.3 via cms, x509-cert" },
+    { crate = "syn:<3", reason = "2.0.119 via aifina-ci, aifina-ctx, aifina-studio and others" },
+    { crate = "thiserror:<2", reason = "1.0.69 via jni" },
+    { crate = "thiserror-impl:<2", reason = "1.0.69 via thiserror" },
+    { crate = "typed-path:<0.13", reason = "0.9.3 via tough" },
+    { crate = "untrusted:<0.9", reason = "0.7.1 via aws-lc-rs, tough" },
+    { crate = "wasm-encoder:<0.263", reason = "0.247.0 via wasm-metadata, wit-component" },
+    { crate = "wasm-metadata:<0.263", reason = "0.247.0 via wit-bindgen-rust, wit-component" },
+    { crate = "wasmparser:<0.263", reason = "0.239.0 via wasmi; 0.247.0 via wasm-encoder, wasm-metadata, wit-component and others" },
+    { crate = "weezl:<0.2", reason = "0.1.12 via gif" },
+    { crate = "windows-sys:<0.61", reason = "0.45.0 via jni; 0.52.0 via ring" },
+    { crate = "windows-targets:<0.52", reason = "0.42.2 via windows-sys" },
+    { crate = "windows_aarch64_gnullvm:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_aarch64_msvc:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_i686_gnu:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_i686_msvc:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_x86_64_gnu:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_x86_64_gnullvm:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "windows_x86_64_msvc:<0.52", reason = "0.42.2 via windows-targets" },
+    { crate = "winnow:<1", reason = "0.7.15 via toml_edit" },
+    { crate = "wit-component:<0.263", reason = "0.247.0 via wit-bindgen-rust" },
+    { crate = "wit-parser:<0.263", reason = "0.247.0 via wit-bindgen-core, wit-component" },
+    { crate = "x509-cert:<0.3", reason = "0.2.5 via cms" },
+]
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

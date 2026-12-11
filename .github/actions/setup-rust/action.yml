@@ -1,6 +1,6 @@
 name: Set up the AiFina Rust workspace
 description: >-
-  Installs the toolchain pinned in crates/aifina-rs/rust-toolchain.toml, fetches the
+  Installs the toolchain pinned in rust-toolchain.toml, fetches the
   checksum-verified libxml2 release that aifina-xml-xsd builds statically, and restores
   the Cargo cache. Jobs run Cargo from the repository root (as tools/bin/*-gate.sh do)
   so the root .cargo/config.toml applies; rustup only reads rust-toolchain.toml from the
@@ -30,7 +30,7 @@ runs:
         TARGETS: ${{ inputs.targets }}
       run: |
         set -euo pipefail
-        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/aifina-rs/rust-toolchain.toml)
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
         [[ -n "$channel" ]] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
         args=(--profile minimal)
         for component in $COMPONENTS; do args+=(--component "$component"); done
@@ -68,7 +68,7 @@ runs:
       if: inputs.cache-key != ''
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        workspaces: crates/aifina-rs -> target
+        workspaces: . -> target
         shared-key: ${{ inputs.cache-key }}
         # Reserve Cargo cache writes for main to avoid per-branch copies.
         save-if: ${{ github.ref == 'refs/heads/main' }}

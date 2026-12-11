@@ -11,12 +11,14 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
     RUSTFLAGS="--remap-path-prefix=/src=/aifina -C strip=none"
 
 WORKDIR /src
-COPY crates/aifina-rs/ crates/aifina-rs/
+COPY Cargo.toml Cargo.lock rust-toolchain.toml deny.toml clippy.toml ./
+COPY .cargo/ .cargo/
+COPY crates/ crates/
 COPY configs/ configs/
 COPY packs/ packs/
 
 RUN cargo auditable build \
-      --manifest-path crates/aifina-rs/Cargo.toml \
+      --manifest-path Cargo.toml \
       --release \
       --locked \
       --bin aifina-server
@@ -33,7 +35,7 @@ ENV RUST_LOG="info" \
     AIFINA_LISTEN_ADDR="0.0.0.0:8080"
 
 USER 65532:65532
-COPY --from=builder --chown=65532:65532 /src/crates/aifina-rs/target/release/aifina-server /usr/local/bin/aifina-server
+COPY --from=builder --chown=65532:65532 /src/target/release/aifina-server /usr/local/bin/aifina-server
 
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/aifina-server"]

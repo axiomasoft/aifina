@@ -6,4 +6,5 @@ build/
 node_modules/
 apps/aifina-web/dist/
 apps/aifina-web/dist-embed/
-crates/aifina-rs/crates/aifina-xml-xsd/vendor/libxml2-2.15.4/
+/target/
+crates/aifina-xml-xsd/vendor/libxml2-2.15.4/

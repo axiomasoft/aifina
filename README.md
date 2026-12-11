@@ -11,7 +11,7 @@ sudo apt-get update
 sudo apt-get install build-essential cmake patch tar xz-utils curl ca-certificates pkg-config util-linux bubblewrap
 ```
 
-Из корня репозитория закрепите версию Rust и общий кеш. В сессии супервизора используйте уже экспортированные значения. Если среда разрешает запись только в checkout, перед следующим блоком выполните `export CARGO_TARGET_DIR="$(pwd -P)/crates/aifina-rs/target"` в основном дереве и передайте полученный абсолютный путь каждому worktree.
+Из корня репозитория закрепите версию Rust и общий кеш. В сессии супервизора используйте уже экспортированные значения. Если среда разрешает запись только в checkout, перед следующим блоком выполните `export CARGO_TARGET_DIR="$(pwd -P)/target"` в основном дереве и передайте полученный абсолютный путь каждому worktree.
 
 ```bash
 export RUSTUP_TOOLCHAIN=1.99.1
@@ -59,7 +59,7 @@ export AIFINA_LIBXML2_TARBALL="$vendor_cache/libxml2-2.15.4.tar.xz"
         echo "$digest  $archive.part" | sha256sum --check
         mv "$archive.part" "$archive"
     fi
-) 9>"$vendor_cache/.libxml2.lock" && aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-xml-xsd
+) 9>"$vendor_cache/.libxml2.lock" && aifina_cargo build -p aifina-xml-xsd
 ```
 
 В изолированной среде тот же проверенный архив можно передать с машины супервизора. Для существующего gzip-архива укажите его абсолютный путь в `AIFINA_LIBXML2_TARBALL` и сверьте контрольную сумму именно этого файла с поставщиком.
@@ -79,15 +79,15 @@ export PKG_CONFIG_PATH="$libdir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LIBRARY_PATH="$libdir${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 pkg-config --modversion libxml-2.0
-aifina_cargo check --manifest-path crates/aifina-rs/Cargo.toml -p aifina-api -p aifina-client-bridge
+aifina_cargo check -p aifina-api -p aifina-client-bridge
 ```
 
 В системной сборке `XsdValidationReport.engine` возвращает `libxml2-system`. Для проверки версии динамической библиотеки сопоставьте вывод `ldd "$AIFINA_PARSER_WORKER_BIN"` с пакетом поставщика ОС. Сборка из закреплённого архива проверяет версию C-заголовка `21504`, включение XSD и отключение запрещённых возможностей. После успешной проверки worker возвращает `libxml2-2.15.4-patched`. Для проверки налоговых пакетов на чистом кеше заранее соберите worker в том же профиле. Дочерний процесс запускается рядом с тестовым бинарём или по явному пути. На Linux нужны `/usr/bin/bwrap` либо `/bin/bwrap` и делегированный процессу каталог cgroup v2 с доступом на запись и включёнными контроллерами `pids` и `memory`. Worker ищет такой каталог по `/proc/self/cgroup`. Для подготовленного администратором каталога можно задать его абсолютный путь в `AIFINA_CGROUP_LEAF_BASE`. Worker видит системные `/usr` и `/lib` и запускается с очищенным окружением. Для системного профиля в этих каталогах нужны runtime libxml2 и его зависимости. Распаковка dev-пакета в кеш обеспечивает линковку на машине, где этот runtime уже установлен.
 
 ```bash
-aifina_cargo build --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-worker --bin aifina-parser-worker
+aifina_cargo build -p aifina-parser-worker --bin aifina-parser-worker
 export AIFINA_PARSER_WORKER_BIN="$CARGO_TARGET_DIR/debug/aifina-parser-worker"
-aifina_cargo test --manifest-path crates/aifina-rs/Cargo.toml -p aifina-parser-sandbox --test sandbox_isolation_test test_sandbox_preflight_xsd_and_tabular_calamine_live -- --exact
+aifina_cargo test -p aifina-parser-sandbox --test sandbox_isolation_test test_sandbox_preflight_xsd_and_tabular_calamine_live -- --exact
 ```
 
 PG19 restart-тесты запускают Docker и поднимают собственные временные базы. Для теста партнёрского радара Docker-стенд сам подключает `pg_stat_statements`. На внешнем стенде `AIFINA_RLS_*` установите это расширение для PG19, добавьте его в `shared_preload_libraries` и перезапустите тестовый PostgreSQL. Нужны `compute_query_id=auto` или `on`, `pg_stat_statements.track=top` или `all` и `pg_stat_statements.track_utility=on`. Тестовый суперпользователь создаёт расширение в управляющей БД, заданной `AIFINA_RLS_PG19_DB`. SQLite3MC использует файловую БД в тестовом каталоге. При проверке лимита CEL в 100 мкс учитывается время вытеснения процесса планировщиком. Если нагруженный Linux-хост возвращает `aifina.tax.cel_dos_limit_exceeded`, для диагностики выберите свободное ядро из доступных процессу (`taskset -pc $$`) и закрепите на нём целевой restart-тест через `taskset -c <CPU>`. Сравнивайте прогоны с одним профилем Cargo и одинаковым лимитом.

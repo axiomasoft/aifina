@@ -32,7 +32,7 @@ fn resolve_wasm_path() -> PathBuf {
         return PathBuf::from(target).join("wasm32-wasip2/release/aifina_pack_ru_wasm.wasm");
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm")
+        .join("../../../target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm")
 }
 
 #[test]

@@ -11,7 +11,7 @@ import {
   type UiSchemaV2,
 } from './transport/apiClient';
 
-import schemaJson from '../../../crates/aifina-rs/crates/aifina-studio/src/adapters/account_card.json';
+import schemaJson from '../../../crates/aifina-studio/src/adapters/account_card.json';
 import {AfFormRenderer} from './ui-schema/AfFormRenderer';
 import {apiTransport, type Filters,type FormTransport} from './grid/gridTransport';
 

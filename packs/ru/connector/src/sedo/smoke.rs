@@ -1,7 +1,7 @@
 use super::{Message, Phase, transition};
 use aifina_config_payroll::application::earnings::{Event, Snapshot};
 use aifina_core::{BusinessDate, PrefixedUlid};
-#[path = "../../../../../crates/aifina-rs/crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+#[path = "../../../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
 mod fixture;
 use crate::release_candidate::prepare_release;
 use aifina_config_payroll::application::earnings::{EarningsMonth, EarningsPart, SickCase};

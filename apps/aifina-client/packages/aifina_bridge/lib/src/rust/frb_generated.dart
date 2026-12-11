@@ -83,7 +83,7 @@ class AifinaRustLib
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
         stem: 'aifina_client_bridge',
-        ioDirectory: '../../../../crates/aifina-rs/crates/aifina-client-bridge/target/release/',
+        ioDirectory: '../../../../crates/aifina-client-bridge/target/release/',
         webPrefix: 'pkg/',
         wasmBindgenName: 'wasm_bindgen',
       );

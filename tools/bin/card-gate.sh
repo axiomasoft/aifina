@@ -13,7 +13,7 @@ REPO_DIR="${AIFINA_REPO_DIR:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 cd "$REPO_DIR"
 "$SCRIPT_DIR/check-clean-core.sh"
 
-MANIFEST="$REPO_DIR/crates/aifina-rs/Cargo.toml"
+MANIFEST="$REPO_DIR/Cargo.toml"
 PKGS=()
 BASE_REF="HEAD"
 MAX_ADDED_LOC=1800
@@ -114,7 +114,7 @@ echo "[4/6] Scoped Clippy (-D warnings)..."
 cargo clippy --manifest-path "$MANIFEST" "${PKGS[@]}" --all-targets -- -D warnings
 
 echo "[5/6] Diff-scoped aifina-ci lint (if prebuilt binary available)..."
-CI_BIN="${CARGO_TARGET_DIR:-$REPO_DIR/crates/aifina-rs/target}/debug/aifina-ci"
+CI_BIN="${CARGO_TARGET_DIR:-$REPO_DIR/target}/debug/aifina-ci"
 CHANGED_ALL=$(git -c core.quotepath=false diff --name-only --diff-filter=AMR "$BASE_REF" 2>/dev/null || true)
 UNTRACKED_ALL=$(git -c core.quotepath=false ls-files --others --exclude-standard 2>/dev/null || true)
 ALL_CHANGED=$(printf '%s\n%s\n' "$CHANGED_ALL" "$UNTRACKED_ALL" | awk 'NF && !seen[$0]++')

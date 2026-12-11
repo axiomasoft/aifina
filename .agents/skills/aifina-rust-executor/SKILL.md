@@ -26,7 +26,7 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 1. **Does it need to exist?** Drop anything not required by the card's `§6` acceptance criteria.
 2. **Reuse from workspace:** Use exact symbols from the card's Reuse Manifest, Stage 0 Scout brief, `plan/specs/v2/09-clean-hexagonal-and-shared-primitives.md` (§2), `aifina-testkit`, and `aifina-schema-gen`.
 3. **Reuse Rust std / Edition 2024 primitives:** Prefer `TryFrom`, checked integer ops, standard iterators, `NonZero*`.
-4. **Reuse pinned workspace crates (`crates/aifina-rs/Cargo.toml`):** `thiserror` for errors, `jiff 0.2` for dates/time (`chrono` is banned), `sea-query 1.0.2` + `sea-query-sqlx 0.9.1` for dynamic PG SQL, `utoipa 6.0` + `utoipa-axum 0.3` for HTTP + OpenAPI 3.1, `serde_json_canonicalizer` for RFC 8785 JCS.
+4. **Reuse pinned workspace crates (`Cargo.toml`):** `thiserror` for errors, `jiff 0.2` for dates/time (`chrono` is banned), `sea-query 1.0.2` + `sea-query-sqlx 0.9.1` for dynamic PG SQL, `utoipa 6.0` + `utoipa-axum 0.3` for HTTP + OpenAPI 3.1, `serde_json_canonicalizer` for RFC 8785 JCS.
 5. **Extract once (Rule of Two):** If the same non-trivial logic (6+ lines) appears in 2+ places in this card, extract a shared helper immediately.
 6. **Minimum idiomatic Rust:** Write the shortest clear code respecting `domain / ports / application / adapters` with clean permanent domain names (never `p31_`, `r2_`, `round2_`).
 7. **Consult [rust-idioms.md](./references/rust-idioms.md) on demand** only when designing a new cross-crate public API.
@@ -63,7 +63,7 @@ Before writing any new struct, helper, SQL wrapper, mapper, or test fixture, cli
 ## Mandatory Pre-Handoff Verification Loop
 1. Run `tools/bin/card-gate.sh -p <touched_crates> [--max-added-loc <budget>]` (plus `flutter analyze --fatal-infos --fatal-warnings && flutter test` ONLY if `apps/aifina-client` changed, or `tsc --noEmit` ONLY if `apps/aifina-web` changed).
 2. If any new file exceeds `480 LOC`, clone check fails, or diff-scoped `aifina-ci lint` fails, fix and re-run until green.
-3. Update `architecture/generated/ast-facts.json` if public exports changed (`cargo run --manifest-path crates/aifina-rs/Cargo.toml -p aifina-ctx -- build && ... verify-freshness`).
+3. Update `architecture/generated/ast-facts.json` if public exports changed (`cargo run -p aifina-ctx -- build && ... verify-freshness`).
 4. Confirm `git status` has zero stray/temp files and all `§6` checklist items have passing evidence.
 
 ## Handoff Receipt Format (Keep <= 40 Lines)

@@ -24,7 +24,7 @@ env:
   CARGO_NET_RETRY: "10"
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: short
-  MANIFEST: crates/aifina-rs/Cargo.toml
+  MANIFEST: Cargo.toml
   FLUTTER_VERSION: "3.50.2"
   NODE_VERSION: "26.14.0"
   # Same image the Rust PG19 fixtures start (aifina-testkit TestPg19); pinned by digest.
@@ -168,7 +168,7 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny@0.22.3,cargo-machete@0.10.1
-      # Advisories, licenses, bans and sources from crates/aifina-rs/deny.toml.
+      # Advisories, licenses, bans and sources from deny.toml.
       - run: cargo deny --manifest-path "$MANIFEST" check
       # Unused dependencies in every manifest, including packs/ and configs/.
       # Deliberate keeps are listed in [package.metadata.cargo-machete] with a reason.
@@ -203,7 +203,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aifina-ci
-          path: crates/aifina-rs/target/debug/aifina-ci
+          path: target/debug/aifina-ci
           retention-days: 1
           if-no-files-found: error
       - name: Gate scripts parse
@@ -214,27 +214,27 @@ jobs:
       - name: Test shards cover every workspace member
         run: .github/scripts/rust-test-shard.sh --check "$MANIFEST"
       - name: Canary gate (exit 11 on a silent rule)
-        run: crates/aifina-rs/target/debug/aifina-ci canary-gate --expect=17
+        run: target/debug/aifina-ci canary-gate --expect=17
       - name: Anti-decay lint L01..L17, country tokens, Reuse First, Thin UI
-        run: crates/aifina-rs/target/debug/aifina-ci lint-workspace
+        run: target/debug/aifina-ci lint-workspace
       - name: Statutory corpus lock
-        run: crates/aifina-rs/target/debug/aifina-ci verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
+        run: target/debug/aifina-ci verify-corpus-lock --manifest=tools/statutory_harness/vectors.lock.json
       - name: DDL parity
-        run: crates/aifina-rs/target/debug/aifina-ci ddl-parity --check-idempotent
+        run: target/debug/aifina-ci ddl-parity --check-idempotent
       - name: Transaction pooler lint (T13)
-        run: crates/aifina-rs/target/debug/aifina-ci pooler-tx-lint
+        run: target/debug/aifina-ci pooler-tx-lint
       # Layering, platform independence, manifest inheritance, lint tables, dev-only
       # testkit and #[path] escapes; known cases in tools/ci/workspace-boundaries.allow.
       - name: Workspace boundaries (R1..R8)
-        run: crates/aifina-rs/target/debug/aifina-ci workspace-boundaries
+        run: target/debug/aifina-ci workspace-boundaries
       - name: JSON Schema Draft 2020-12 gate
-        run: crates/aifina-rs/target/debug/aifina-ci json-schema-gate
+        run: target/debug/aifina-ci json-schema-gate
       - name: RFC 8785 JCS vectors
-        run: crates/aifina-rs/target/debug/aifina-ci jcs-gate --vectors=440
+        run: target/debug/aifina-ci jcs-gate --vectors=440
       - name: Generated migrations match aifina-schema-gen
-        run: crates/aifina-rs/target/debug/aifina-schema-gen --check
+        run: target/debug/aifina-schema-gen --check
       - name: Context slicer facts are fresh
-        run: crates/aifina-rs/target/debug/aifina-ctx verify-freshness
+        run: target/debug/aifina-ctx verify-freshness
 
   flutter-lint:
     name: lint (flutter)
@@ -296,7 +296,7 @@ jobs:
       matrix:
         shard: [domain, storage, api, packs]
     env:
-      AIFINA_PARSER_WORKER_BIN: ${{ github.workspace }}/crates/aifina-rs/target/debug/aifina-parser-worker
+      AIFINA_PARSER_WORKER_BIN: ${{ github.workspace }}/target/debug/aifina-parser-worker
       AIFINA_CGROUP_LEAF_BASE: /sys/fs/cgroup/aifina-ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -324,7 +324,7 @@ jobs:
       - name: Publish the RU component digest for release signing
         if: matrix.shard == 'packs'
         run: |
-          wasm=crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          wasm=target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
           pinned=$(jq -r .wasm_module_sha256 packs/ru/atcp/manifest.jcs.json)
           built=$(sha256sum "$wasm" | cut -d' ' -f1)
           {
@@ -340,7 +340,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ru-wasm-component
-          path: crates/aifina-rs/target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
+          path: target/wasm32-wasip2/release/aifina_pack_ru_wasm.wasm
           retention-days: 7
           if-no-files-found: error
       # --no-fail-fast runs every test binary of the shard, so one failure does not hide
@@ -415,7 +415,7 @@ jobs:
     permissions:
       contents: read
     env:
-      AIFINA_NATIVE_BRIDGE_LIB: ${{ github.workspace }}/crates/aifina-rs/target/debug/libaifina_client_bridge.so
+      AIFINA_NATIVE_BRIDGE_LIB: ${{ github.workspace }}/target/debug/libaifina_client_bridge.so
     defaults:
       run:
         working-directory: apps/aifina-client

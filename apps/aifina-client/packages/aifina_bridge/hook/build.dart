@@ -5,7 +5,7 @@ import 'package:flutter_rust_bridge_hooks/flutter_rust_bridge_hooks.dart';
 
 const String _kAssetName = 'src/rust/frb_generated.io.dart';
 const String _kCrateName = 'aifina_client_bridge';
-const String _kCrateRelPath = '../../../../crates/aifina-rs/crates/aifina-client-bridge';
+const String _kCrateRelPath = '../../../../crates/aifina-client-bridge';
 
 Future<void> main(List<String> args) async {
   await build(args, (BuildInput input, BuildOutputBuilder output) async {

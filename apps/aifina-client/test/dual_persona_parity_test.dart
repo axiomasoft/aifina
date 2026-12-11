@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Api implements PersonaTransport {
-  final fixture=jsonDecode(File('../../crates/aifina-rs/crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync()) as PersonaJson;
+  final fixture=jsonDecode(File('../../crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync()) as PersonaJson;
   final roles=[{'role':'owner','screenKey':'studio.owner_cockpit','title':'Owner Cockpit'},
     {'role':'chief_accountant','screenKey':'studio.chief_workbench','title':'Chief Accountant Workbench'}];
   final posts=<String>[],acks=<Completer<PersonaJson>>[];
@@ -15,7 +15,7 @@ class _Api implements PersonaTransport {
   Future<void> activate(String role) async {}
   @override
   Future<PersonaJson> load(String screen,[String term=''])async=>switch(screen){
-    'migration.wizard' => jsonDecode(File('../../crates/aifina-rs/crates/aifina-migration/src/opening/wizard.json').readAsStringSync()) as PersonaJson,
+    'migration.wizard' => jsonDecode(File('../../crates/aifina-migration/src/opening/wizard.json').readAsStringSync()) as PersonaJson,
     'studio.shell'=>{'active':roles.first,'destinations':roles},
     'studio.journal'=>{'journalEntryId':'jrn_01J00000000000000000000001'},
     'studio.palette'=>{'items':[{'id':'doc-1','label':'Paper 1'}]},

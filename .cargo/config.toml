@@ -3,5 +3,5 @@
 incremental = true
 
 [env]
-# Propagate the single workspace clippy.toml to every member crate under crates/aifina-rs.
-CLIPPY_CONF_DIR = { value = "crates/aifina-rs", relative = true }
+# Propagate the single workspace clippy.toml to every member crate.
+CLIPPY_CONF_DIR = { value = ".", relative = true }

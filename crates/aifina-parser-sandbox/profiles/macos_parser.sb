@@ -1,0 +1,23 @@
+;; crates/aifina-parser-sandbox/profiles/macos_parser.sb
+;; Strict deny-by-default Seatbelt profile (ZDI-26-451 mitigation).
+(version 1)
+(deny default)
+(deny network*)
+(deny file-write*)
+(deny process-fork)
+(allow process-exec (literal (param "WORKER_BIN")))
+(allow signal (target self))
+(allow file-read-metadata)
+(allow file-read*
+  (literal (param "WORKER_BIN"))
+  (subpath (param "SCHEMA_DIR"))
+  (subpath "/usr/lib")
+  (subpath "/System/Library/Frameworks")
+  (subpath "/System/Cryptexes/OS/usr/lib")
+  (literal "/dev/urandom")
+  (literal "/dev/null"))
+(allow sysctl-read
+  (sysctl-name "hw.activecpu")
+  (sysctl-name "hw.logicalcpu")
+  (sysctl-name "hw.pagesize")
+  (sysctl-name "kern.osrelease"))

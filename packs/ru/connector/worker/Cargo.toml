@@ -1,6 +1,6 @@
 [package]
 name = "aifina-law-watch-worker"
-workspace = "../../../../crates/aifina-rs"
+workspace = "../../../.."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
