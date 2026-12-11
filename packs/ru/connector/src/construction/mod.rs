@@ -10,6 +10,8 @@ use aifina_tax::domain::pack::PackData;
 
 use crate::bad_pack;
 
+/// Jurisdiction-neutral construction domain types re-exported for store adapters.
+pub use aifina_config_construction::domain;
 /// RSBU posting plan builders for PBU 2/2008, KS-2/KS-3, retainage, and M-15 tolling.
 pub mod posting;
 #[cfg(test)]

@@ -3,6 +3,7 @@ pub(crate) mod agent_events;
 pub(crate) mod assistant_metering;
 pub mod catering;
 pub mod coa;
+pub mod construction;
 pub mod finbridge;
 pub mod journal;
 mod lease;

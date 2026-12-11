@@ -1,0 +1,149 @@
+//! PostgreSQL 19 (`TenantTx` 8-GUC + Paired FORCE RLS) and SQLite writers for construction commands.
+
+use super::tax::transaction::Transaction;
+use crate::{PlacementRouter, TenantPrologueCtx, begin_write_tx, with_pg_custody_context};
+use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
+use aifina_pack_ru_connector::{
+    construction::RuConstructionPolicy, release_candidate::prepare_release,
+};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_store_sqlite::{
+    adapters::construction::{Admission, apply_command, local_tx},
+    standalone_db_opener::SqliteLifecycleHost,
+};
+
+fn policy_date(now_ms: i64) -> Result<BusinessDate, ProblemDetails> {
+    let ts = jiff::Timestamp::from_millisecond(now_ms).map_err(invalid)?;
+    let d = ts.to_zoned(jiff::tz::TimeZone::UTC).date();
+    BusinessDate::parse(&format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()))
+        .map_err(invalid)
+}
+
+/// PostgreSQL 19 construction writer routed through the 8-GUC [`TenantTx`] prologue.
+pub struct Writer<'a>(
+    pub &'a PlacementRouter,
+    pub &'a Admission,
+    pub i64,
+    pub bool,
+);
+
+impl CommandBus for Writer<'_> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            if crate::current_pg_sandbox_mode() {
+                return Err(denied());
+            }
+            let route = self
+                .0
+                .resolve(ctx.org_id.as_str())
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let prologue = TenantPrologueCtx::from_tenant_ctx(
+                ctx,
+                route.placement_epoch,
+                &ctx.visible_direction_ids,
+                ctx.read_sensitive,
+                false,
+            )
+            .map_err(|e| e.to_problem_details())?;
+            let (ctx, admit, now, permit) = (ctx.clone(), self.1.clone(), self.2, self.3);
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                runtime.block_on(with_pg_custody_context(ctx, permit, async move {
+                    let (_, pack) = prepare_release("2026.10.0", vec![])
+                        .map_err(unavailable)?
+                        .parse()?;
+                    let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
+                    let mut tx = begin_write_tx(&route.rw_pool, &prologue)
+                        .await
+                        .map_err(|e| e.to_problem_details())?;
+                    let mut store = Transaction(tx.conn());
+                    let receipt = apply_command(&mut store, &pol, &admit, &cmd, now).await?;
+                    tx.commit().await.map_err(|e| e.to_problem_details())?;
+                    Ok(receipt)
+                }))
+            })
+            .await
+            .map_err(unavailable)?
+        })
+    }
+}
+
+/// Standalone SQLite immediate-transaction writer for construction commands.
+pub struct LocalWriter<'a>(pub &'a SqliteLifecycleHost, pub &'a Admission, pub i64);
+
+impl CommandBus for LocalWriter<'_> {
+    fn dispatch<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let tx = self.0.begin_immediate_write().await.map_err(unavailable)?;
+            let (admit, now) = (self.1.clone(), self.2);
+            let rt = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let (_, pack) = prepare_release("2026.10.0", vec![])
+                    .map_err(unavailable)?
+                    .parse()?;
+                let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
+                let mut store = local_tx(&tx)?;
+                let receipt = rt.block_on(apply_command(&mut store, &pol, &admit, &cmd, now))?;
+                drop(store);
+                tx.commit().map_err(unavailable)?;
+                Ok(receipt)
+            })
+            .await
+            .map_err(unavailable)?
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::control_plane::migrations::data_plane_registers;
+    use aifina_licensing::op_registry::{
+        OperationLicenseClass, classify_command_operation, classify_http_operation,
+    };
+    use aifina_schema_gen::{DualDbDdlCompiler, construction_tables::TABLE_NAMES};
+
+    #[test]
+    fn pg_register_rls_and_slot_entitlement() -> Result<(), Box<dyn std::error::Error>> {
+        let regs: Vec<_> = data_plane_registers().collect();
+        for name in TABLE_NAMES {
+            let spec = regs
+                .iter()
+                .find(|t| t.name == name)
+                .ok_or_else(|| format!("missing {name} in data_plane_registers()"))?;
+            let pg = DualDbDdlCompiler::compile_pg19(spec)?;
+            assert!(
+                pg.contains(&format!(
+                    "CALL axioma.install_paired_force_rls('public', '{name}', 'org_id'"
+                )),
+                "{name} missing paired FORCE RLS installer call"
+            );
+        }
+        let expected = OperationLicenseClass::SlotScopedMutation {
+            required_slot: "conf:construction",
+        };
+        for path in [
+            "/api/v1/seams/construction/ks-packages",
+            "/api/v1/seams/construction/m15-reports",
+        ] {
+            assert_eq!(classify_http_operation("POST", path), expected);
+        }
+        for cmd in [
+            "construction.progress.close",
+            "seams.construction.ks_package.apply",
+            "seams.construction.m15_report.apply",
+        ] {
+            assert_eq!(classify_command_operation(cmd), expected);
+        }
+        Ok(())
+    }
+}

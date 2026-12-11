@@ -8120,6 +8120,208 @@ CALL axioma.install_paired_force_rls('public', 'mkt_eaeu_import_statement_165nk'
 DROP TRIGGER IF EXISTS trg_worm_mkt_eaeu_import_statement_165nk_trunc ON public.mkt_eaeu_import_statement_165nk;
 CREATE TRIGGER trg_worm_mkt_eaeu_import_statement_165nk_trunc BEFORE TRUNCATE ON public.mkt_eaeu_import_statement_165nk FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.cns_contract_pbu2
+CREATE TABLE IF NOT EXISTS public.cns_contract_pbu2 (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contractor_role TEXT COLLATE "C" NOT NULL CHECK (contractor_role IN ('GENERAL_CONTRACTOR','SUBCONTRACTOR','DEVELOPER')),
+    progress_method TEXT COLLATE "C" NOT NULL DEFAULT 'COST_TO_COST' CHECK (progress_method IN ('COST_TO_COST')),
+    wip_alloc_method TEXT COLLATE "C" NOT NULL DEFAULT 'ESTIMATE_SHARE' CHECK (wip_alloc_method IN ('ESTIMATE_SHARE','DIRECT_STAGE')),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    estimate_rev_no BIGINT NOT NULL DEFAULT 1 CHECK (estimate_rev_no >= 1),
+    total_contract_rev_net_minor BIGINT NOT NULL CHECK (total_contract_rev_net_minor > 0),
+    expected_total_cost_minor BIGINT NOT NULL CHECK (expected_total_cost_minor > 0),
+    incurred_direct_cost_minor BIGINT NOT NULL DEFAULT 0 CHECK (incurred_direct_cost_minor >= 0),
+    cum_billed_net_minor BIGINT NOT NULL DEFAULT 0 CHECK (cum_billed_net_minor >= 0),
+    unbilled_asset_minor BIGINT NOT NULL DEFAULT 0 CHECK (unbilled_asset_minor >= 0),
+    unbilled_net_minor BIGINT NOT NULL DEFAULT 0 CHECK (unbilled_net_minor >= 0),
+    overbilled_liab_minor BIGINT NOT NULL DEFAULT 0 CHECK (overbilled_liab_minor >= 0),
+    deferred_vat_minor BIGINT NOT NULL DEFAULT 0 CHECK (deferred_vat_minor >= 0),
+    loss_provision_minor BIGINT NOT NULL DEFAULT 0 CHECK (loss_provision_minor >= 0),
+    tax_wip_minor BIGINT NOT NULL DEFAULT 0 CHECK (tax_wip_minor >= 0),
+    retainage_rate_bps BIGINT NOT NULL DEFAULT 0 CHECK (retainage_rate_bps BETWEEN 0 AND 3000),
+    gen_service_fee_bps BIGINT NOT NULL DEFAULT 0 CHECK (gen_service_fee_bps BETWEEN 0 AND 10000),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED_CLOSED')),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT,
+    CHECK (unbilled_asset_minor = 0 OR overbilled_liab_minor = 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_contract_pbu2_contract ON public.cns_contract_pbu2 (org_id, contract_id);
+CALL axioma.install_paired_force_rls('public', 'cns_contract_pbu2', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_contract_pbu2_trunc ON public.cns_contract_pbu2;
+CREATE TRIGGER trg_worm_cns_contract_pbu2_trunc BEFORE TRUNCATE ON public.cns_contract_pbu2 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_contract_estimate_rev
+CREATE TABLE IF NOT EXISTS public.cns_contract_estimate_rev (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pbu2_contract_id TEXT COLLATE "C" NOT NULL CHECK (pbu2_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    contract_id TEXT COLLATE "C" NOT NULL CHECK (contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    rev_no BIGINT NOT NULL CHECK (rev_no >= 1),
+    effective_period TEXT COLLATE "C" NOT NULL CHECK (length(effective_period) = 7),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    contract_price_net_minor BIGINT NOT NULL CHECK (contract_price_net_minor > 0),
+    expected_total_cost_minor BIGINT NOT NULL CHECK (expected_total_cost_minor > 0),
+    smeta421_digest TEXT COLLATE "C" NOT NULL CHECK (length(smeta421_digest) = 64),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, contract_id) REFERENCES cat_contract (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_estimate_rev_period ON public.cns_contract_estimate_rev (org_id, contract_id, effective_period);
+CALL axioma.install_paired_force_rls('public', 'cns_contract_estimate_rev', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_contract_estimate_rev ON public.cns_contract_estimate_rev;
+CREATE TRIGGER trg_worm_cns_contract_estimate_rev BEFORE UPDATE OR DELETE ON public.cns_contract_estimate_rev FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_contract_estimate_rev_stmt ON public.cns_contract_estimate_rev;
+CREATE TRIGGER trg_worm_cns_contract_estimate_rev_stmt BEFORE UPDATE OR DELETE ON public.cns_contract_estimate_rev FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_contract_estimate_rev_trunc ON public.cns_contract_estimate_rev;
+CREATE TRIGGER trg_worm_cns_contract_estimate_rev_trunc BEFORE TRUNCATE ON public.cns_contract_estimate_rev FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_ks2_act
+CREATE TABLE IF NOT EXISTS public.cns_ks2_act (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pbu2_contract_id TEXT COLLATE "C" NOT NULL CHECK (pbu2_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    stage_number BIGINT NOT NULL CHECK (stage_number >= 1),
+    act_number TEXT COLLATE "C" NOT NULL,
+    signed_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(signed_on)),
+    acceptance_mode TEXT COLLATE "C" NOT NULL DEFAULT 'BILATERAL' CHECK (acceptance_mode IN ('BILATERAL','PARTIAL_WITH_PROTOCOL','UNILATERAL_753_4')),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    claimed_net_minor BIGINT NOT NULL CHECK (claimed_net_minor > 0),
+    accepted_net_minor BIGINT NOT NULL CHECK (accepted_net_minor >= 0),
+    disputed_net_minor BIGINT NOT NULL DEFAULT 0 CHECK (disputed_net_minor >= 0),
+    works_net_minor BIGINT NOT NULL CHECK (works_net_minor >= 0),
+    vat_full_minor BIGINT NOT NULL CHECK (vat_full_minor >= 0),
+    works_gross_minor BIGINT NOT NULL CHECK (works_gross_minor >= 0),
+    released_nu_wip_minor BIGINT NOT NULL DEFAULT 0 CHECK (released_nu_wip_minor >= 0),
+    withheld_retainage_minor BIGINT NOT NULL DEFAULT 0 CHECK (withheld_retainage_minor >= 0),
+    payable_ks3_minor BIGINT NOT NULL CHECK (payable_ks3_minor >= 0),
+    smeta421_digest TEXT COLLATE "C" NOT NULL CHECK (length(smeta421_digest) = 64),
+    edo_envelope_ref TEXT COLLATE "C" NOT NULL,
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    CHECK (accepted_net_minor <= claimed_net_minor),
+    CHECK (disputed_net_minor = claimed_net_minor - accepted_net_minor),
+    CHECK (works_net_minor = accepted_net_minor),
+    CHECK (works_net_minor + vat_full_minor = works_gross_minor),
+    CHECK (payable_ks3_minor = works_gross_minor - withheld_retainage_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_ks2_act_stage ON public.cns_ks2_act (org_id, pbu2_contract_id, stage_number);
+CREATE INDEX IF NOT EXISTS ix_cns_ks2_act_date ON public.cns_ks2_act (org_id, signed_on);
+CALL axioma.install_paired_force_rls('public', 'cns_ks2_act', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_ks2_act_trunc ON public.cns_ks2_act;
+CREATE TRIGGER trg_worm_cns_ks2_act_trunc BEFORE TRUNCATE ON public.cns_ks2_act FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_retentions
+CREATE TABLE IF NOT EXISTS public.cns_retentions (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ks2_act_id TEXT COLLATE "C" NOT NULL CHECK (ks2_act_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    retention_side TEXT COLLATE "C" NOT NULL CHECK (retention_side IN ('CONTRACTOR_ASSET','CUSTOMER_LIABILITY')),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    retained_amount_minor BIGINT NOT NULL CHECK (retained_amount_minor > 0),
+    open_retained_minor BIGINT NOT NULL CHECK (open_retained_minor >= 0),
+    retainage_release_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(retainage_release_date)),
+    ukd_doc_id TEXT COLLATE "C" CHECK ((ukd_doc_id IS NULL OR (ukd_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'HELD_WARRANTY' CHECK (status IN ('HELD_WARRANTY','PARTIALLY_RELEASED','RELEASED_TO_AR_AP','PRICE_REDUCTION_UKD','DAMAGE_CLAIM_76_02','WRITTEN_OFF_LIMITATION')),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, ks2_act_id) REFERENCES cns_ks2_act (org_id, id) ON DELETE RESTRICT,
+    CHECK (open_retained_minor <= retained_amount_minor),
+    CHECK (status <> 'PRICE_REDUCTION_UKD' OR ukd_doc_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS ix_cns_retentions_act ON public.cns_retentions (org_id, ks2_act_id);
+CALL axioma.install_paired_force_rls('public', 'cns_retentions', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_retentions_trunc ON public.cns_retentions;
+CREATE TRIGGER trg_worm_cns_retentions_trunc BEFORE TRUNCATE ON public.cns_retentions FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_retention_movement
+CREATE TABLE IF NOT EXISTS public.cns_retention_movement (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    retention_id TEXT COLLATE "C" NOT NULL CHECK (retention_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    movement_kind TEXT COLLATE "C" NOT NULL CHECK (movement_kind IN ('RELEASED_TO_AR_AP','PARTIALLY_RELEASED','PRICE_REDUCTION_UKD','DAMAGE_CLAIM_76_02','WRITTEN_OFF_LIMITATION')),
+    movement_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(movement_date)),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    applied_minor BIGINT NOT NULL CHECK (applied_minor > 0),
+    open_after_minor BIGINT NOT NULL CHECK (open_after_minor >= 0),
+    ukd_doc_id TEXT COLLATE "C" CHECK ((ukd_doc_id IS NULL OR (ukd_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, retention_id) REFERENCES cns_retentions (org_id, id) ON DELETE RESTRICT,
+    CHECK (movement_kind <> 'PRICE_REDUCTION_UKD' OR ukd_doc_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS ix_cns_ret_mov_parent ON public.cns_retention_movement (org_id, retention_id, created_at);
+CALL axioma.install_paired_force_rls('public', 'cns_retention_movement', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_retention_movement ON public.cns_retention_movement;
+CREATE TRIGGER trg_worm_cns_retention_movement BEFORE UPDATE OR DELETE ON public.cns_retention_movement FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_retention_movement_stmt ON public.cns_retention_movement;
+CREATE TRIGGER trg_worm_cns_retention_movement_stmt BEFORE UPDATE OR DELETE ON public.cns_retention_movement FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_retention_movement_trunc ON public.cns_retention_movement;
+CREATE TRIGGER trg_worm_cns_retention_movement_trunc BEFORE TRUNCATE ON public.cns_retention_movement FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_davalsky_m15
+CREATE TABLE IF NOT EXISTS public.cns_davalsky_m15 (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pbu2_contract_id TEXT COLLATE "C" NOT NULL CHECK (pbu2_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    accounting_side TEXT COLLATE "C" NOT NULL CHECK (accounting_side IN ('CONTRACTOR_OFF_BALANCE','CUSTOMER_TOLLING')),
+    m15_number TEXT COLLATE "C" NOT NULL,
+    transfer_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(transfer_date)),
+    item_code TEXT COLLATE "C" NOT NULL,
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    transferred_qty_micro BIGINT NOT NULL CHECK (transferred_qty_micro > 0),
+    consumed_qty_micro BIGINT NOT NULL DEFAULT 0 CHECK (consumed_qty_micro >= 0),
+    returned_qty_micro BIGINT NOT NULL DEFAULT 0 CHECK (returned_qty_micro >= 0),
+    bought_out_qty_micro BIGINT NOT NULL DEFAULT 0 CHECK (bought_out_qty_micro >= 0),
+    overrun_qty_micro BIGINT NOT NULL DEFAULT 0 CHECK (overrun_qty_micro >= 0),
+    collateral_value_minor BIGINT NOT NULL CHECK (collateral_value_minor >= 0),
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT,
+    CHECK (consumed_qty_micro + returned_qty_micro + bought_out_qty_micro <= transferred_qty_micro)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cns_davalsky_m15_ref ON public.cns_davalsky_m15 (org_id, pbu2_contract_id, m15_number, item_code);
+CALL axioma.install_paired_force_rls('public', 'cns_davalsky_m15', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_davalsky_m15_trunc ON public.cns_davalsky_m15;
+CREATE TRIGGER trg_worm_cns_davalsky_m15_trunc BEFORE TRUNCATE ON public.cns_davalsky_m15 FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cns_machinery_esm7_log
+CREATE TABLE IF NOT EXISTS public.cns_machinery_esm7_log (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    pbu2_contract_id TEXT COLLATE "C" NOT NULL CHECK (pbu2_contract_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    log_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(log_date)),
+    machine_code TEXT COLLATE "C" NOT NULL,
+    machine_hours_milli BIGINT NOT NULL CHECK (machine_hours_milli > 0),
+    currency_code TEXT COLLATE "C" NOT NULL DEFAULT 'RUB' CHECK (length(currency_code) = 3),
+    allocated_cost_minor BIGINT NOT NULL CHECK (allocated_cost_minor >= 0),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, pbu2_contract_id) REFERENCES cns_contract_pbu2 (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS ix_cns_esm7_contract_date ON public.cns_machinery_esm7_log (org_id, pbu2_contract_id, log_date);
+CALL axioma.install_paired_force_rls('public', 'cns_machinery_esm7_log', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log ON public.cns_machinery_esm7_log;
+CREATE TRIGGER trg_worm_cns_machinery_esm7_log BEFORE UPDATE OR DELETE ON public.cns_machinery_esm7_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_stmt ON public.cns_machinery_esm7_log;
+CREATE TRIGGER trg_worm_cns_machinery_esm7_log_stmt BEFORE UPDATE OR DELETE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_trunc ON public.cns_machinery_esm7_log;
+CREATE TRIGGER trg_worm_cns_machinery_esm7_log_trunc BEFORE TRUNCATE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
