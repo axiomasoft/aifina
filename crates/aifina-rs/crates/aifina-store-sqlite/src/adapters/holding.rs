@@ -273,13 +273,16 @@ pub fn post_elimination_snapshot(
 }
 
 /// Evaluates `CONSOL = SUM(MGMT_i) + MGMT_ELIM` over sealed entries filtered by `grp_perimeter`.
+///
+/// The member book is picked per perimeter row so `fin_journal_entry_org_period_idx` gets
+/// `(org_id, book_code, posting_period)` as its search key instead of scanning the member's history.
 pub fn query_consolidated_balances(
     c: &Connection,
     virt: &OrgId,
     per: &str,
     cur: CurrencyCode,
 ) -> Result<Vec<ConsolidatedAccountBalance>, ProblemDetails> {
-    let mut s = c.prepare("SELECT v.code, COALESCE(SUM(CASE WHEN e.book_code='MGMT' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0), COALESCE(SUM(CASE WHEN e.book_code='MGMT_ELIM' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0) FROM grp_perimeter p JOIN fin_journal_entry e ON e.org_id=p.member_org_id JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id WHERE p.org_id=?1 AND e.posting_period=?2 AND e.functional_currency=?3 AND ((p.is_elimination_entity=0 AND e.book_code='MGMT') OR (p.is_elimination_entity=1 AND e.book_code='MGMT_ELIM')) GROUP BY v.code ORDER BY v.code ASC").map_err(err)?;
+    let mut s = c.prepare("SELECT v.code, COALESCE(SUM(CASE WHEN e.book_code='MGMT' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0), COALESCE(SUM(CASE WHEN e.book_code='MGMT_ELIM' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0) FROM grp_perimeter p JOIN fin_journal_entry e ON e.org_id=p.member_org_id AND e.book_code=(CASE WHEN p.is_elimination_entity=1 THEN 'MGMT_ELIM' ELSE 'MGMT' END) JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id WHERE p.org_id=?1 AND e.posting_period=?2 AND e.functional_currency=?3 GROUP BY v.code ORDER BY v.code ASC").map_err(err)?;
     s.query_map(params![virt.as_str(), per, cur.as_str()], |r| {
         let (account_code, mgmt_net_minor, elim_net_minor): (String, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?);
