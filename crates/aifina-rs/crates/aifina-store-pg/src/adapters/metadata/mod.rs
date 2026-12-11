@@ -142,4 +142,5 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
     }
 }
 pub mod studio_index;
+pub mod studio_promote;
 pub(crate) mod studio_revision;

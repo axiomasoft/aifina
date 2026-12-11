@@ -6475,6 +6475,53 @@ CREATE POLICY studio_branch ON public.studio_index_job AS RESTRICTIVE FOR ALL TO
 DROP TRIGGER IF EXISTS trg_worm_studio_index_job_trunc ON public.studio_index_job;
 CREATE TRIGGER trg_worm_studio_index_job_trunc BEFORE TRUNCATE ON public.studio_index_job FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.studio_promote_run
+CREATE TABLE IF NOT EXISTS public.studio_promote_run (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL,
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    module_key TEXT COLLATE "C" NOT NULL,
+    ir_uid TEXT COLLATE "C" NOT NULL,
+    physical_table_name TEXT COLLATE "C" NOT NULL,
+    promotion_epoch BIGINT NOT NULL CHECK (promotion_epoch > 0),
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('PHASE1_EXPAND_DUAL_WRITE','PHASE2_BACKFILL_VERIFIED','PHASE3_CUTOVER_COMPLETE','ROLLED_BACK')),
+    read_from TEXT COLLATE "C" NOT NULL CHECK (read_from IN ('cst','plg')),
+    backfill_watermark_id TEXT COLLATE "C" CHECK ((backfill_watermark_id IS NULL OR (backfill_watermark_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    xor_sha256_cst BYTEA NOT NULL,
+    xor_sha256_plg BYTEA NOT NULL,
+    pre_cutover_xor_sha256 BYTEA,
+    post_cutover_xor_sha256 BYTEA,
+    started_at_ms BIGINT NOT NULL,
+    cutover_at_ms BIGINT,
+    PRIMARY KEY (org_id, is_sandbox, id)
+);
+CREATE INDEX IF NOT EXISTS studio_promote_run_target_idx ON public.studio_promote_run (org_id, is_sandbox, module_key, ir_uid);
+CALL axioma.install_paired_force_rls('public', 'studio_promote_run', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.studio_promote_run;
+CREATE POLICY studio_branch ON public.studio_promote_run AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_studio_promote_run_trunc ON public.studio_promote_run;
+CREATE TRIGGER trg_worm_studio_promote_run_trunc BEFORE TRUNCATE ON public.studio_promote_run FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ext_physical_name_map
+CREATE TABLE IF NOT EXISTS public.ext_physical_name_map (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    is_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
+    module_key TEXT COLLATE "C" NOT NULL,
+    ir_uid TEXT COLLATE "C" NOT NULL,
+    physical_table_name TEXT COLLATE "C" NOT NULL,
+    logical_key TEXT COLLATE "C" NOT NULL,
+    entity_kind TEXT COLLATE "C" NOT NULL,
+    storage_tier TEXT COLLATE "C" NOT NULL CHECK (storage_tier IN ('zero_ddl_cst','dual_write_promoting','plugin_physical')),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, module_key, ir_uid)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ext_physical_name_map_phys_uq ON public.ext_physical_name_map (org_id, physical_table_name);
+CALL axioma.install_paired_force_rls('public', 'ext_physical_name_map', 'org_id', NULL, NULL, false, false, true);
+DROP POLICY IF EXISTS studio_branch ON public.ext_physical_name_map;
+CREATE POLICY studio_branch ON public.ext_physical_name_map AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));
+DROP TRIGGER IF EXISTS trg_worm_ext_physical_name_map_trunc ON public.ext_physical_name_map;
+CREATE TRIGGER trg_worm_ext_physical_name_map_trunc BEFORE TRUNCATE ON public.ext_physical_name_map FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.imp_migration_run
 CREATE TABLE IF NOT EXISTS public.imp_migration_run (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

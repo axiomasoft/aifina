@@ -100,9 +100,12 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
         crate::migration_tables::append_tenant_policy(t, &mut policy);
         if t.rls.allow_in_sandbox
             && t.columns.iter().any(|c| c.name == "is_sandbox")
-            && (t.name.starts_with("cst_") || t.name.starts_with("studio_"))
+            && (t.name.starts_with("cst_")
+                || t.name.starts_with("studio_")
+                || t.name == "ext_physical_name_map"
+                || t.name.starts_with("plg_"))
         {
-            policy.push_str(&format!("DROP POLICY IF EXISTS studio_branch ON {s}.{n};\nCREATE POLICY studio_branch ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_app USING (is_sandbox = (SELECT axioma.is_sandbox())) WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));\n",s=t.schema,n=t.name));
+            policy.push_str(&compile_studio_branch_policy(t.schema, t.name));
         }
         policy
     } else {
@@ -114,6 +117,17 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
             n = t.name
         )
     }
+}
+
+/// Emits the restrictive `studio_branch` sandbox isolation policy for Studio and promoted tables.
+#[must_use]
+pub fn compile_studio_branch_policy(schema: &str, table: &str) -> String {
+    format!(
+        "DROP POLICY IF EXISTS studio_branch ON {schema}.{table};\n\
+         CREATE POLICY studio_branch ON {schema}.{table} AS RESTRICTIVE FOR ALL TO axioma_app \
+         USING (is_sandbox = (SELECT axioma.is_sandbox())) \
+         WITH CHECK (is_sandbox = (SELECT axioma.is_sandbox()));\n"
+    )
 }
 
 /// Compiles the full deterministic PostgreSQL 19.0 migration from the single-source [`TableSpec`] list.

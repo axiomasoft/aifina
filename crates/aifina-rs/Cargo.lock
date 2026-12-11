@@ -1000,11 +1000,13 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "aifina-schema-gen",
  "aifina-treasury",
  "arc-swap",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
+ "hex",
  "jsonschema",
  "oneyaml",
  "petgraph",
@@ -1012,6 +1014,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2 0.10.9",
  "syn 2.0.119",
  "tokio",
 ]

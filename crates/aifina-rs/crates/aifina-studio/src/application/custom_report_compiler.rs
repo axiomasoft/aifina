@@ -5,10 +5,28 @@ use aifina_core::{Money, ProblemDetails};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Transparent storage target for compiled [`CustomReport`] execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportStorageRoute {
+    /// Read from Zero-DDL `cst_record` / `cst_lines`.
+    ZeroDdlCst {
+        /// Fully qualified entity key (`module.entity`).
+        entity_key: String,
+    },
+    /// Read from promoted physical `plg_<short>_<uid8>` table.
+    PluginPhysical {
+        /// Validated physical table name.
+        table_name: String,
+        /// Active promotion epoch enforced by `plg_module_epoch`.
+        promotion_epoch: i64,
+    },
+}
+
 /// Signed report with one accumulator per declared measure.
 pub struct CustomReport {
     /// Fully qualified entity used in both parameterized branches.
     pub entity: String,
+    storage_route: ReportStorageRoute,
     measures: BTreeMap<String, Measure>,
 }
 struct Measure {
@@ -82,8 +100,43 @@ impl CustomReport {
         }
         Ok(Self {
             entity: entity.into(),
+            storage_route: ReportStorageRoute::ZeroDdlCst {
+                entity_key: entity.into(),
+            },
             measures,
         })
+    }
+
+    /// Current storage route (`ZeroDdlCst` prior to cutover, `PluginPhysical` post-cutover).
+    #[must_use]
+    pub fn storage_route(&self) -> &ReportStorageRoute {
+        &self.storage_route
+    }
+
+    /// Re-routes report execution to a promoted physical table or back to `cst_*`.
+    #[must_use]
+    pub fn with_storage_route(mut self, route: ReportStorageRoute) -> Self {
+        self.storage_route = route;
+        self
+    }
+
+    /// Computes the transparent read route for a given entity promotion state.
+    #[must_use]
+    pub fn route_for_state(
+        entity_key: &str,
+        physical_table_name: Option<&str>,
+        read_from_plg: bool,
+        promotion_epoch: i64,
+    ) -> ReportStorageRoute {
+        match (read_from_plg, physical_table_name) {
+            (true, Some(table)) if promotion_epoch > 0 => ReportStorageRoute::PluginPhysical {
+                table_name: table.to_owned(),
+                promotion_epoch,
+            },
+            _ => ReportStorageRoute::ZeroDdlCst {
+                entity_key: entity_key.to_owned(),
+            },
+        }
     }
     /// Accumulate each visible row exactly once at its own grain.
     pub fn accumulate(&mut self, branch: &str, data: &str) -> Result<(), ProblemDetails> {

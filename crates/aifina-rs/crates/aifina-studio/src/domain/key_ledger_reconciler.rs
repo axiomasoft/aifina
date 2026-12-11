@@ -5,35 +5,49 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+/// Lifecycle state of an IR key ledger identity.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub enum IrKeyState {
+    /// Live active declaration.
     Active,
+    /// Online Phase 1/2 dual-write promotion in progress.
     DualWritePromoting,
+    /// Deprecated column/entity retained read-only (`NULL`able compatibility).
     DeprecatedReadonly,
+    /// Permanently retired tombstone identity.
     RetiredTombstone,
 }
 
-#[derive(Deserialize)]
+/// Single persistent identity record inside [`IrKeyLedger`].
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
-    kind: String,
-    symbol: String,
-    parent_uid: Option<String>,
-    state: State,
-    promotion: Option<Promotion>,
+pub struct IrKeyEntry {
+    /// Immutable IR declaration kind.
+    pub kind: String,
+    /// Current logical symbol/key (mutable without renaming physical tables).
+    pub symbol: String,
+    /// Optional owning parent UUIDv7.
+    pub parent_uid: Option<String>,
+    /// Lifecycle state.
+    pub state: IrKeyState,
+    /// Optional promotion binding (`{ phase, physicalTableName }`).
+    pub promotion: Option<IrKeyPromotion>,
 }
-#[derive(Deserialize)]
+
+/// Optional promotion binding preserved in `axioma.ir.keys.v2`.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Promotion {
-    physical_table_name: String,
+pub struct IrKeyPromotion {
+    /// Deterministic promoted physical table name (`plg_<short>_<uid8>`).
+    pub physical_table_name: String,
 }
 
 /// Historical and live identities in axioma.ir.keys.v2, decoded after schema validation.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct IrKeyLedger {
     schema: String,
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, IrKeyEntry>,
 }
 
 /// Derive a bounded SQL name from the immutable module key and UUIDv7 suffix.
@@ -84,6 +98,18 @@ const KINDS: &[(&str, &str)] = &[
 ];
 
 impl IrKeyLedger {
+    /// Key ledger schema version string (`axioma.ir.keys.v2`).
+    #[must_use]
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// Persistent UUIDv7 entries keyed by immutable `irUid`.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, IrKeyEntry> {
+        &self.entries
+    }
+
     pub(crate) fn reconcile(
         &self,
         bundle: &Value,
@@ -101,7 +127,7 @@ impl IrKeyLedger {
                 return Err(super::ir_problem("IR_KIND_CHANGE_REQUIRES_NEW_UID"));
             }
             if new.state < old.state
-                && !(old.state == State::DualWritePromoting && new.state == State::Active)
+                && !(old.state == IrKeyState::DualWritePromoting && new.state == IrKeyState::Active)
             {
                 return Err(invalid("Invalid IR lifecycle transition"));
             }
@@ -124,7 +150,7 @@ impl IrKeyLedger {
                     if entry.kind != kind {
                         return Err(super::ir_problem("IR_KIND_CHANGE_REQUIRES_NEW_UID"));
                     }
-                    if entry.state == State::RetiredTombstone
+                    if entry.state == IrKeyState::RetiredTombstone
                         || !found.insert(uid)
                         || entry.parent_uid.as_deref() != parent_uid
                         || node["key"].as_str().is_some_and(|s| s != entry.symbol)
@@ -142,7 +168,7 @@ impl IrKeyLedger {
                 .parent_uid
                 .as_ref()
                 .is_some_and(|p| !self.entries.contains_key(p))
-                || (entry.state != State::RetiredTombstone
+                || (entry.state != IrKeyState::RetiredTombstone
                     && (!found.contains(uid.as_str())
                         || !symbols.insert((&entry.parent_uid, &entry.kind, &entry.symbol))))
             {

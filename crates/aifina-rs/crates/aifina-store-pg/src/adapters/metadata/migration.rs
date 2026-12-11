@@ -26,16 +26,20 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
             .map_err(backend)?;
     }
     if installed {
-        let ready: bool =
-            sqlx::query_scalar("SELECT to_regclass('public.studio_index_job') IS NOT NULL")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(backend)?;
+        let ready: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public.studio_index_job') IS NOT NULL \
+             AND to_regclass('public.studio_promote_run') IS NOT NULL \
+             AND to_regclass('public.ext_physical_name_map') IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(backend)?;
         if !ready {
-            for table in baseline_table_specs()
-                .into_iter()
-                .filter(|t| t.name.starts_with("studio_") || t.name.starts_with("cst_"))
-            {
+            for table in baseline_table_specs().into_iter().filter(|t| {
+                t.name.starts_with("studio_")
+                    || t.name.starts_with("cst_")
+                    || t.name == "ext_physical_name_map"
+            }) {
                 let ddl = DualDbDdlCompiler::compile_pg19(&table)
                     .map_err(|e| PgStoreError::Backend(e.to_string()))?;
                 sqlx::raw_sql(AssertSqlSafe(ddl))

@@ -5266,6 +5266,43 @@ CREATE TABLE IF NOT EXISTS studio_index_job (
     PRIMARY KEY (org_id, is_sandbox, entity_key, field_key)
 ) STRICT;
 
+-- Table: studio_promote_run
+CREATE TABLE IF NOT EXISTS studio_promote_run (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL CHECK (is_sandbox IN (0, 1)),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    module_key TEXT NOT NULL COLLATE BINARY,
+    ir_uid TEXT NOT NULL COLLATE BINARY,
+    physical_table_name TEXT NOT NULL COLLATE BINARY,
+    promotion_epoch INTEGER NOT NULL CHECK (promotion_epoch > 0),
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('PHASE1_EXPAND_DUAL_WRITE','PHASE2_BACKFILL_VERIFIED','PHASE3_CUTOVER_COMPLETE','ROLLED_BACK')),
+    read_from TEXT NOT NULL COLLATE BINARY CHECK (read_from IN ('cst','plg')),
+    backfill_watermark_id TEXT COLLATE BINARY CHECK ((backfill_watermark_id IS NULL OR (length(backfill_watermark_id) BETWEEN 30 AND 31))),
+    xor_sha256_cst BLOB NOT NULL,
+    xor_sha256_plg BLOB NOT NULL,
+    pre_cutover_xor_sha256 BLOB,
+    post_cutover_xor_sha256 BLOB,
+    started_at_ms INTEGER NOT NULL,
+    cutover_at_ms INTEGER,
+    PRIMARY KEY (org_id, is_sandbox, id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS studio_promote_run_target_idx ON studio_promote_run (org_id, is_sandbox, module_key, ir_uid);
+
+-- Table: ext_physical_name_map
+CREATE TABLE IF NOT EXISTS ext_physical_name_map (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    is_sandbox INTEGER NOT NULL DEFAULT 0 CHECK (is_sandbox IN (0, 1)),
+    module_key TEXT NOT NULL COLLATE BINARY,
+    ir_uid TEXT NOT NULL COLLATE BINARY,
+    physical_table_name TEXT NOT NULL COLLATE BINARY,
+    logical_key TEXT NOT NULL COLLATE BINARY,
+    entity_kind TEXT NOT NULL COLLATE BINARY,
+    storage_tier TEXT NOT NULL COLLATE BINARY CHECK (storage_tier IN ('zero_ddl_cst','dual_write_promoting','plugin_physical')),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, module_key, ir_uid)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ext_physical_name_map_phys_uq ON ext_physical_name_map (org_id, physical_table_name);
+
 -- Table: imp_migration_run
 CREATE TABLE IF NOT EXISTS imp_migration_run (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
