@@ -866,6 +866,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-release-gate"
+version = "0.1.0"
+dependencies = [
+ "aifina-ci",
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-studio",
+ "aifina-wasm-host",
+ "hex",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
 name = "aifina-render"
 version = "0.1.0"
 dependencies = [
