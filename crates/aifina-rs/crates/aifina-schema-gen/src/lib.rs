@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod dual_db_ddl_generator;
+pub mod promote_ddl;
 pub mod rls_compiler;
 pub mod rls_manifest;
 
@@ -85,6 +86,8 @@ pub fn is_metadata_table(name: &str) -> bool {
             | "studio_schema_revision"
             | "studio_index_job"
             | "studio_schema_head"
+            | "studio_promote_run"
+            | "ext_physical_name_map"
     )
 }
 pub mod fx_revaluation_tables;

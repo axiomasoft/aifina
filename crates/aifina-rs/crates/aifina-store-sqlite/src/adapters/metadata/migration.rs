@@ -22,16 +22,19 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
     if installed {
         let ready: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_index_job')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_index_job') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_promote_run') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ext_physical_name_map')",
                 [],
                 |row| row.get(0),
             )
             .map_err(backend)?;
         if !ready {
-            for table in baseline_table_specs()
-                .into_iter()
-                .filter(|t| t.name.starts_with("studio_") || t.name.starts_with("cst_"))
-            {
+            for table in baseline_table_specs().into_iter().filter(|t| {
+                t.name.starts_with("studio_")
+                    || t.name.starts_with("cst_")
+                    || t.name == "ext_physical_name_map"
+            }) {
                 let ddl = DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?;
                 conn.execute_batch(&ddl).map_err(backend)?;
             }

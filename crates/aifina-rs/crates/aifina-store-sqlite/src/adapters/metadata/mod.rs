@@ -150,4 +150,5 @@ pub fn dispatch(
     .ok_or_else(|| invalid("SQLite operation unexpectedly yielded"))?
 }
 pub mod studio_index;
+pub mod studio_promote;
 pub mod studio_revision;

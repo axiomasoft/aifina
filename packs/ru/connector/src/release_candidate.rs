@@ -93,6 +93,7 @@ pub fn prepare_release(version: &str, component: Vec<u8>) -> Result<Archive, Pro
             .map_err(bad_pack)?;
     let construction: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/construction_policy.json"))
+            .map_err(bad_pack)?;
     let holding: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("../../release/holding_policy.json"))
             .map_err(bad_pack)?;

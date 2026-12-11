@@ -1,13 +1,13 @@
 //! Zero-DDL extension storage and the versioned schema pointer.
 use super::{col, opt, table, unique};
 use crate::{
-    LogicalType as T,
+    IndexSpec, LogicalType as T,
     MutabilityPolicy::{AppendOnlyWorm as Worm, MutableTenant},
     TableSpec,
 };
 use T::{
-    BoolFlag as Bool, CanonicalText as Text, PrefixedUlid as Id, SearchableJson as Json,
-    UnixEpochMsI64 as Int,
+    BoolFlag as Bool, CanonicalText as Text, DigestBlob as Blob, PrefixedUlid as Id,
+    SearchableJson as Json, UnixEpochMsI64 as Int,
 };
 
 pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
@@ -140,7 +140,70 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
         &["entity_key", "field_key"],
         mutable,
     );
-    specs.extend([entity, field, lines, edges, movement, revision, head, jobs]);
+    let mut promote_run = scoped(
+        "studio_promote_run",
+        vec![
+            col("id", Id),
+            col("module_key", Text),
+            col("ir_uid", Text),
+            col("physical_table_name", Text),
+            col("promotion_epoch", Int).with_check("promotion_epoch > 0"),
+            col("state", Text).with_check(
+                "state IN ('PHASE1_EXPAND_DUAL_WRITE','PHASE2_BACKFILL_VERIFIED','PHASE3_CUTOVER_COMPLETE','ROLLED_BACK')",
+            ),
+            col("read_from", Text).with_check("read_from IN ('cst','plg')"),
+            opt("backfill_watermark_id", Id),
+            col("xor_sha256_cst", Blob),
+            col("xor_sha256_plg", Blob),
+            opt("pre_cutover_xor_sha256", Blob),
+            opt("post_cutover_xor_sha256", Blob),
+            col("started_at_ms", Int),
+            opt("cutover_at_ms", Int),
+        ],
+        &["id"],
+        mutable,
+    );
+    promote_run.indexes.push(IndexSpec {
+        name: "studio_promote_run_target_idx",
+        columns: vec!["org_id", "is_sandbox", "module_key", "ir_uid"],
+        unique: false,
+        where_clause: None,
+    });
+    let mut phys_map = table(
+        "ext_physical_name_map",
+        vec![
+            col("is_sandbox", Bool).with_default("FALSE", "0"),
+            col("module_key", Text),
+            col("ir_uid", Text),
+            col("physical_table_name", Text),
+            col("logical_key", Text),
+            col("entity_kind", Text),
+            col("storage_tier", Text).with_check(
+                "storage_tier IN ('zero_ddl_cst','dual_write_promoting','plugin_physical')",
+            ),
+            col("created_at_ms", Int),
+        ],
+        &["module_key", "ir_uid"],
+        mutable,
+    );
+    phys_map.rls.allow_in_sandbox = true;
+    phys_map.indexes.push(unique(
+        "ext_physical_name_map_phys_uq",
+        &["org_id", "physical_table_name"],
+        None,
+    ));
+    specs.extend([
+        entity,
+        field,
+        lines,
+        edges,
+        movement,
+        revision,
+        head,
+        jobs,
+        promote_run,
+        phys_map,
+    ]);
 }
 
 pub(super) fn foreign_keys(table: &str) -> &'static str {
