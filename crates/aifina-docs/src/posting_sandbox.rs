@@ -214,7 +214,8 @@ impl<'a> PostingSandbox<'a> {
                 line_id: PrefixedUlid::parse(&line.line_id)
                     .map_err(|e| HookFailure::Domain(e.to_string()))?,
                 account_id: AccountId::parse(&line.account_id)
-                    .map_err(|e| HookFailure::Domain(e.to_string()))?,
+                    .map_err(|e| HookFailure::Domain(e.to_string()))?
+                    .into(),
                 debit: money(line.debit)?,
                 credit: money(line.credit)?,
             });

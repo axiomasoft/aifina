@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+axioma-licensing = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }

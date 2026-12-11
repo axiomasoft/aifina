@@ -338,15 +338,15 @@ mod tests {
             order_id: order_id.clone(),
             document_number: "42".into(),
             document_date: BusinessDate::parse("2026-12-08")?,
-            payer_account: BankAccountRef::RuBikAcc {
-                bik: "044525225".into(),
+            payer_account: BankAccountRef::DomesticClearing {
+                routing_code: "044525225".into(),
                 account: "40702810000000000001".into(),
                 correspondent_account: None,
                 currency: CurrencyCode::RUB,
             },
             payee_party_id: PartyId::from_parts(1, 0, 6),
-            payee_account: BankAccountRef::RuBikAcc {
-                bik: "044525225".into(),
+            payee_account: BankAccountRef::DomesticClearing {
+                routing_code: "044525225".into(),
                 account: "40702810000000000002".into(),
                 correspondent_account: None,
                 currency: CurrencyCode::RUB,

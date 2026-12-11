@@ -5,19 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};
 
-/// Bank connection identifier (`pay_...` or prefixed ULID).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct BankConnectionId(pub PrefixedUlid);
-
-/// Settlement status of a bank statement transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BankStatementEntryStatus {
-    /// Intraday unconfirmed hold.
-    PendingHold,
-    /// Settled / posted operational day entry.
-    PostedSettled,
-}
+pub use axioma_ports::{BankConnectionId, BankStatementEntryStatus};
 
 /// Settlement network reported by the provider for a posted entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

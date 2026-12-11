@@ -83,7 +83,7 @@ fn copilot_studio_schemas_catalog_guard_smoke() -> Result<(), Box<dyn std::error
         ),
     ] {
         let schema_json: serde_json::Value = serde_json::from_slice(&bytes)?;
-        assert_eq!(schema_json["schemaVersion"], "aifina.ui/v2");
+        assert_eq!(schema_json["schemaVersion"], "axioma.ui/v2");
         assert_eq!(schema_json["schemaId"], key);
         guard
             .validate_document(&UiSchemaDocument {

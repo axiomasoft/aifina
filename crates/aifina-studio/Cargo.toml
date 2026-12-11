@@ -12,6 +12,7 @@ publish.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-schema-gen.workspace = true
+axioma-studio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

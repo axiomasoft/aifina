@@ -86,7 +86,7 @@ pub(crate) fn row_to_normalized(row: &StatementRow) -> NormalizedStatementRow {
     NormalizedStatementRow {
         scope: row.scope.clone(),
         id: row.id.clone(),
-        journal_entry_id: row.journal_entry_id.clone(),
+        journal_entry_id: row.journal_entry_id.clone().map(Into::into),
         entry: raw_to_normalized(&row.entry),
         econ_fp_sha256: row.econ_fp_sha256.clone(),
         dedup_slot_key: row.dedup_slot_key.clone(),
@@ -98,7 +98,9 @@ fn normalized_to_row(row: NormalizedStatementRow) -> StatementRow {
     StatementRow {
         scope: row.scope,
         id: row.id,
-        journal_entry_id: row.journal_entry_id,
+        journal_entry_id: row
+            .journal_entry_id
+            .and_then(|id| JournalEntryId::parse(id.as_str()).ok()),
         entry: normalized_to_raw(row.entry),
         econ_fp_sha256: row.econ_fp_sha256,
         dedup_slot_key: row.dedup_slot_key,

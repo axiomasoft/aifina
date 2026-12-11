@@ -1,18 +1,28 @@
 //! Reproducible RU VAT 2026 TUF-delegated `.atcp` release builder, Dual-DB seeds, and P4.1 upgrade fixtures.
 
-use std::io::{Cursor, Read, Write};
+#[cfg(feature = "ru-harness")]
+use std::io::Write;
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
 use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
 #[cfg(feature = "ru-harness")]
 use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
+#[cfg(feature = "ru-harness")]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(feature = "ru-harness")]
 use ed25519_dalek::{Signer, SigningKey};
-use serde_json::{Value, json};
+#[cfg(feature = "ru-harness")]
+use serde_json::Value;
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::ZipArchive;
+#[cfg(feature = "ru-harness")]
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use crate::tax_bundle::{Release, envelope};
+use crate::tax_bundle::Release;
+#[cfg(feature = "ru-harness")]
+use crate::tax_bundle::envelope;
 
 /// Seeded party, contract, and posted primary document IDs for RU VAT 2026 scenarios.
 pub const BUYER_PARTY: &str = "pty_01J00000000000000000000421";
@@ -147,6 +157,7 @@ fn sha(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+#[cfg(feature = "ru-harness")]
 fn link(raw: &str, version: u32) -> Value {
     json!({"version":version,"length":raw.len(),"hashes":{"sha256":sha(raw.as_bytes())}})
 }

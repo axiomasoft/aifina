@@ -39,8 +39,6 @@ members = [
     "crates/aifina-chaos",
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
-    "crates/axioma-integrations",
-    "crates/axioma-edo",
     "crates/aifina-org",
     "crates/aifina-parties",
     "crates/aifina-ledger",
@@ -50,7 +48,6 @@ members = [
     "crates/aifina-docs",
     "crates/aifina-tax",
     "crates/aifina-treasury",
-    "crates/axioma-banking",
     "crates/aifina-studio",
     "crates/aifina-testkit",
 
@@ -73,11 +70,7 @@ members = [
     "packs/ae/wasm",
     "packs/ru/pack-builder",
     "packs/ru/transport-gov",
-    "crates/axioma-archive",
-    "crates/axioma-ocr",
-    "crates/axioma-content-watch",
     "crates/axioma-content-watch-worker",
-    "crates/axioma-submission",
     "packs/ru/transport-edo",
     "packs/ru/transport-skzi",
     "packs/ru/transport-bank",
@@ -145,11 +138,26 @@ axioma-launcher       = { path = "../packages/erp-sdk/crates/axioma-launcher", d
 axioma-ci             = { path = "../packages/erp-sdk/crates/axioma-ci", default-features = false }
 axioma-ctx            = { path = "../packages/erp-sdk/crates/axioma-ctx", default-features = false }
 
+# 0a. External Axioma Platform ERP SDK v2 Tier 2 crates
+axioma-org            = { path = "../packages/erp-sdk/crates/axioma-org", default-features = false }
+axioma-parties        = { path = "../packages/erp-sdk/crates/axioma-parties", default-features = false }
+axioma-stock          = { path = "../packages/erp-sdk/crates/axioma-stock", default-features = false }
+axioma-studio         = { path = "../packages/erp-sdk/crates/axioma-studio", default-features = false }
+axioma-licensing      = { path = "../packages/erp-sdk/crates/axioma-licensing", default-features = false }
+axioma-partners       = { path = "../packages/erp-sdk/crates/axioma-partners", default-features = false }
+axioma-marketplace    = { path = "../packages/erp-sdk/crates/axioma-marketplace", default-features = false }
+axioma-analytics      = { path = "../packages/erp-sdk/crates/axioma-analytics", default-features = false }
+axioma-edo            = { path = "../packages/erp-sdk/crates/axioma-edo", default-features = false }
+axioma-banking        = { path = "../packages/erp-sdk/crates/axioma-banking", default-features = false }
+axioma-integrations   = { path = "../packages/erp-sdk/crates/axioma-integrations", default-features = false }
+axioma-archive        = { path = "../packages/erp-sdk/crates/axioma-archive", default-features = false }
+axioma-ocr            = { path = "../packages/erp-sdk/crates/axioma-ocr", default-features = false }
+axioma-content-watch  = { path = "../packages/erp-sdk/crates/axioma-content-watch", default-features = false }
+axioma-submission     = { path = "../packages/erp-sdk/crates/axioma-submission", default-features = false }
+
 # 0b. Internal workspace crates
-axioma-integrations   = { path = "crates/axioma-integrations", default-features = false }
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
-axioma-edo            = { path = "crates/axioma-edo", default-features = false }
 aifina-authz          = { path = "crates/aifina-authz", default-features = false }
 aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
 aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
@@ -184,7 +192,6 @@ aifina-ledger         = { path = "crates/aifina-ledger", default-features = fals
 aifina-analytics      = { path = "crates/aifina-analytics", default-features = false }
 aifina-docs           = { path = "crates/aifina-docs", default-features = false }
 aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
-axioma-banking        = { path = "crates/axioma-banking", default-features = false }
 aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
@@ -198,10 +205,6 @@ aifina-pack-ru-wasm      = { path = "packs/ru/wasm", default-features = false }
 aifina-pack-ru-pack-builder = { path = "packs/ru/pack-builder", default-features = false }
 aifina-pack-ru-transport-bank = { path = "packs/ru/transport-bank", default-features = false }
 aifina-pack-ru-transport-gov = { path = "packs/ru/transport-gov", default-features = false }
-axioma-archive        = { path = "crates/axioma-archive", default-features = false }
-axioma-ocr            = { path = "crates/axioma-ocr", default-features = false }
-axioma-content-watch  = { path = "crates/axioma-content-watch", default-features = false }
-axioma-submission     = { path = "crates/axioma-submission", default-features = false }
 aifina-pack-ru-transport-edo = { path = "packs/ru/transport-edo", default-features = false }
 aifina-pack-ru-transport-skzi = { path = "packs/ru/transport-skzi", default-features = false }
 

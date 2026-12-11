@@ -3,8 +3,8 @@
 
 pub use axioma_core::ulid::{
     ActorId, CommandReceiptId, CustomRecordId, DecisionRefId, DeviceId, DocumentId, ExtensionId,
-    OrgId, PartyId, PrefixedUlid, SECRET_TOKEN_BYTES, SecretToken, SecretTokenError, SessionId,
-    StockId, TenantId, UlidError, is_valid_prefix, platform,
+    OrgId, PartyId, PaymentId, PrefixedUlid, SECRET_TOKEN_BYTES, SecretToken, SecretTokenError,
+    SessionId, StockId, TenantId, UlidError, is_valid_prefix, platform,
 };
 
 #[doc(hidden)]
@@ -28,18 +28,13 @@ pub mod accounting {
         "jrn"
     );
     axioma_core::define_typed_id!(
-        /// Treasury / bank operation / payment order identifier (`pay_...`).
-        PaymentId,
-        "pay"
-    );
-    axioma_core::define_typed_id!(
         /// Tax event / rule / filing unit identifier (`tax_...`).
         TaxId,
         "tax"
     );
 }
 
-pub use accounting::{AccountId, AssetId, JournalEntryId, PaymentId, TaxId};
+pub use accounting::{AccountId, AssetId, JournalEntryId, TaxId};
 
 #[cfg(test)]
 mod tests {

@@ -1,30 +1,31 @@
 //! Layer 2A Core SDK Organization, L0..L3 Tenancy Hierarchy, Subdivision Paths,
 //! and Temporal External Identity Registry (`#![forbid(unsafe_code)]`, 0% DB/HTTP deps).
+//!
+//! Thin product facade over [`axioma_org`] adding the 152-FZ PII Vault (`pii_vault`),
+//! RKN-179 destruction act builder, and `evidence_files` persistence.
 
 #![forbid(unsafe_code)]
 
 pub mod pii_vault;
-pub mod tenancy_hierarchy;
 
-pub use domain::residency::{
+pub use axioma_org::domain::residency::{
     EntityTimezone, OrgResidencyMetadata, PodReplicationPolicy, RegionPod,
 };
-pub use tenancy_hierarchy::{
+pub use axioma_org::tenancy_hierarchy::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
     OrgKind, RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,
     reject_binary_uuid_as_prefixed_ulid, resolve_temporal_identity_across_merges,
     validate_non_overlapping_links,
 };
+pub use axioma_org::{
+    PG19_HIERARCHY_DDL, SQLITE_STRICT_HIERARCHY_DDL, application, domain, ports, tenancy_hierarchy,
+};
 
-/// PostgreSQL 19.0 Dual-DB parity DDL for `core_organization`, `ref_direction`,
-/// `ext_identity_link`, and `ext_identity_alias` with paired `FORCE RLS`.
-pub const PG19_HIERARCHY_DDL: &str =
-    include_str!("../sql/0001_core_org_direction_and_identity_link.sql");
-
-/// SQLite 3.54+ `STRICT` Dual-DB parity DDL for `core_organization`, `ref_direction`,
-/// `ext_identity_link`, and `ext_identity_alias`.
-pub const SQLITE_STRICT_HIERARCHY_DDL: &str =
-    include_str!("../sql/0001_core_org_direction_and_identity_link_sqlite.sql");
+/// Organization directory command registration and PII vault evidence files.
+pub mod adapters {
+    pub mod evidence_files;
+    pub use axioma_org::adapters::dispatch;
+}
 
 /// PostgreSQL 19.0 Dual-DB parity DDL for the 6-table 152-FZ PII Vault, `pii_vault_org_kek`,
 /// `pii_destruction_act` invoker view, legal-hold/completeness triggers, and paired `FORCE RLS`.
@@ -42,8 +43,3 @@ pub const SQLITE_STRICT_PII_VAULT_DDL: &str = concat!(
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-org";
-
-pub mod adapters;
-pub mod application;
-pub mod domain;
-pub mod ports;

@@ -1,7 +1,6 @@
-//! Parties metadata services.
+//! Parties metadata services (thin product facade over [`axioma_parties`]).
 #![forbid(unsafe_code)]
 
-pub mod adapters;
-pub mod application;
+pub use axioma_parties::{adapters, application};
 pub mod domain;
 pub mod ports;

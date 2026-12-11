@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 aifina-core.workspace = true
+axioma-stock.workspace = true
 thiserror.workspace = true
 
 [lints]

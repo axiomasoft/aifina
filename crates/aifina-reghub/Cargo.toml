@@ -10,11 +10,12 @@ publish.workspace = true
 
 [features]
 default = ["tuf"]
-tuf = ["dep:tough", "dep:futures-util", "dep:url"]
+tuf = ["axioma-marketplace/tuf"]
 
 [dependencies]
 aifina-core.workspace = true
 aifina-ports.workspace = true
+axioma-marketplace.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true

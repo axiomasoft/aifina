@@ -570,6 +570,7 @@ dependencies = [
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-ports",
+ "axioma-licensing",
  "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -647,6 +648,7 @@ dependencies = [
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-testkit",
+ "axioma-org",
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -844,6 +846,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "axioma-parties",
  "serde",
  "serde_json",
 ]
@@ -855,6 +858,7 @@ dependencies = [
  "aifina-core",
  "aifina-licensing",
  "aifina-ports",
+ "axioma-partners",
  "ed25519-dalek",
  "hex",
  "jiff 0.2.46",
@@ -897,6 +901,7 @@ dependencies = [
  "aifina-core",
  "aifina-ports",
  "arc-swap",
+ "axioma-marketplace",
  "base64 0.23.1",
  "ed25519-dalek",
  "futures-util",
@@ -1006,6 +1011,7 @@ name = "aifina-stock"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "axioma-stock",
  "thiserror 2.0.21",
 ]
 
@@ -1170,6 +1176,7 @@ dependencies = [
  "aifina-schema-gen",
  "aifina-treasury",
  "arc-swap",
+ "axioma-studio",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -1834,16 +1841,15 @@ dependencies = [
 
 [[package]]
 name = "axioma-archive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-core",
- "aifina-docs",
- "aifina-ports",
+ "axioma-core",
+ "axioma-ports",
+ "blake3",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tokio",
 ]
 
 [[package]]
@@ -1864,12 +1870,12 @@ dependencies = [
 
 [[package]]
 name = "axioma-banking"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-parties",
- "aifina-ports",
+ "axioma-authz",
+ "axioma-core",
+ "axioma-parties",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "jiff 0.2.46",
@@ -1883,9 +1889,9 @@ dependencies = [
 
 [[package]]
 name = "axioma-content-watch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-core",
+ "axioma-core",
  "serde",
  "sha2 0.10.9",
 ]
@@ -1929,11 +1935,11 @@ dependencies = [
 
 [[package]]
 name = "axioma-edo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ports",
+ "axioma-authz",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -1942,17 +1948,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "tokio",
  "url",
  "zip",
 ]
 
 [[package]]
 name = "axioma-integrations"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -1963,7 +1968,6 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "thiserror 2.0.21",
- "tokio",
  "uuid",
 ]
 
@@ -1994,6 +1998,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-licensing"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "jsonschema",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.10.9",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "axioma-marketplace"
+version = "0.2.0"
+dependencies = [
+ "arc-swap",
+ "axioma-core",
+ "axioma-ports",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tough",
+ "url",
+ "zstd",
+]
+
+[[package]]
 name = "axioma-mode-migration"
 version = "0.2.0"
 dependencies = [
@@ -2013,13 +2063,12 @@ dependencies = [
 
 [[package]]
 name = "axioma-ocr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-docs",
- "aifina-parser-sandbox",
- "aifina-ports",
+ "axioma-authz",
+ "axioma-core",
+ "axioma-parser-sandbox",
+ "axioma-ports",
  "base64 0.23.1",
  "hex",
  "serde",
@@ -2044,6 +2093,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-org"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "axioma-parser-sandbox"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-xml-xsd",
+ "base64 0.23.1",
+ "hex",
+ "image",
+ "libc",
+ "nix",
+ "quick-xml 0.41.0",
+ "rxing",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "axioma-parties"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "axioma-partners"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-licensing",
+ "axioma-ports",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "axioma-ports"
 version = "0.2.0"
 dependencies = [
@@ -2059,6 +2167,14 @@ dependencies = [
 name = "axioma-schema-gen"
 version = "0.2.0"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "axioma-stock"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
  "thiserror 2.0.21",
 ]
 
@@ -2127,17 +2243,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "axioma-submission"
-version = "0.1.0"
+name = "axioma-studio"
+version = "0.2.0"
 dependencies = [
- "aifina-authz",
- "aifina-core",
- "aifina-ports",
+ "arc-swap",
+ "axioma-core",
+ "axioma-ports",
+ "axioma-schema-gen",
+ "base64 0.23.1",
+ "cel",
+ "ed25519-dalek",
+ "hex",
+ "jsonschema",
+ "oneyaml",
+ "petgraph",
+ "proc-macro2",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.10.9",
+ "syn 2.0.119",
+ "tokio",
+]
+
+[[package]]
+name = "axioma-submission"
+version = "0.2.0"
+dependencies = [
+ "axioma-authz",
+ "axioma-core",
+ "axioma-ports",
  "hex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "tokio",
 ]
 
@@ -2162,6 +2301,28 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "axioma-xml-xsd"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "blake3",
+ "calamine",
+ "cc",
+ "csv",
+ "encoding_rs",
+ "hex",
+ "jiff 0.2.46",
+ "quick-xml 0.41.0",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
