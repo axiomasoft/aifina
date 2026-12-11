@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "atcp/2.0",
+  "jurisdiction": "RU",
+  "retentionYears": {
+    "accounting_primary_documents": 5,
+    "accounting_registers_and_bfo": 5,
+    "tax_accounting_registers": 5,
+    "vat_books_and_invoices": 5,
+    "vat_deduction_claim_window": 3,
+    "fixed_assets_and_depreciation": 6,
+    "loss_carryforward_evidence": 10,
+    "payroll_and_personnel_records": 50
+  },
+  "legalRefs": {
+    "402_fz": "402-FZ:art29",
+    "nk_rf_23": "NK_RF:art23:p1:sub8",
+    "nk_rf_172": "NK_RF:art172:p2",
+    "rosarchiv_236": "Rosarchiv_Order_236"
+  }
+}

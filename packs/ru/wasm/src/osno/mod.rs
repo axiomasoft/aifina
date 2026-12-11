@@ -6,6 +6,8 @@
 
 /// Appendix 5 Hamilton branch profit-tax allocator (`RU_OSNO_BRANCH_APP5`).
 pub mod branch_appendix5_allocator;
+/// Stage 8 OSNO FB/RB proportional allocation & close entry planner.
+pub mod osno_close_adapter;
 /// Corporate profit tax 25% + FIFO loss pool + 3-channel PBU 18/02 No. 121n engines.
 pub mod profit_tax_25_and_pbu18;
 

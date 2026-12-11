@@ -1,0 +1,104 @@
+{
+  "version": "2026.12.0",
+  "jurisdiction": "RU",
+  "currency": "RUB",
+  "coa_profile": {
+    "vat_payable": "68.02",
+    "vat_advance_received": "76.АВ",
+    "vat_advance_issued": "76.ВА",
+    "vat_input_overhead": "19.04",
+    "vat_input_os": "19.01",
+    "vat_input_nma": "19.02",
+    "cost_adjustment_default": "91.02",
+    "os_capex": "08.04",
+    "other_income": "91.01",
+    "other_expense": "91.02",
+    "bank_wire": "51",
+    "card_acquiring": "57.03",
+    "current_tax_expense": "99.01",
+    "profit_tax_payable": "68.04"
+  },
+  "vat": {
+    "shipment_sales_kvo": "01",
+    "advance_receipt_kvo": "02",
+    "advance_deduction_kvo": "22",
+    "statutory_limits": {
+      "rule_25th_cutoff_day": 25,
+      "deduction_window_years": 3,
+      "section3_ruble_rounding_max_minor": 50
+    },
+    "kvo_catalog": {
+      "01": { "book": "BOTH", "description": "Standard shipment or purchase" },
+      "02": { "book": "SALES", "description": "Advance payment received" },
+      "18": { "book": "SALES", "description": "UKD upward or downward adjustment" },
+      "21": { "book": "SALES", "description": "Advance VAT restoration" },
+      "22": { "book": "PURCHASE", "description": "Advance VAT deduction on shipment" },
+      "26": { "book": "SALES", "description": "Consolidated B2C/KKT retail" }
+    },
+    "rates": {
+      "20": { "rate_num": 20, "rate_den": 100, "valid_to": "2026-01-01" },
+      "20/120": { "rate_num": 20, "rate_den": 120, "valid_to": "2026-01-01" },
+      "22": { "rate_num": 22, "rate_den": 100, "valid_from": "2026-01-01" },
+      "22/122": { "rate_num": 22, "rate_den": 122, "valid_from": "2026-01-01" },
+      "10": { "rate_num": 10, "rate_den": 100 },
+      "10/110": { "rate_num": 10, "rate_den": 110 },
+      "7": { "rate_num": 7, "rate_den": 100 },
+      "7/107": { "rate_num": 7, "rate_den": 107 },
+      "5": { "rate_num": 5, "rate_den": 100 },
+      "5/105": { "rate_num": 5, "rate_den": 105 },
+      "0": { "rate_num": 0, "rate_den": 100 }
+    }
+  },
+  "usn": {
+    "policy": {
+      "currency": "RUB",
+      "rounding_mode": "HALF_UP"
+    },
+    "settlement_channel_roles": {
+      "bank_wire": "bank_wire",
+      "card_acquiring": "card_acquiring",
+      "sbp": "card_acquiring"
+    },
+    "qty_scaled11_to_micro_factor": "100000"
+  },
+  "usn_year": {
+    "2025": {
+      "exemption_minor": "6000000000",
+      "prior_exemption_minor": "6000000000",
+      "vat_5_ceiling_minor": "25000000000",
+      "vat_7_ceiling_minor": "45000000000",
+      "usn_loss_ceiling_minor": "45000000000"
+    },
+    "2026": {
+      "exemption_minor": "2000000000",
+      "prior_exemption_minor": "2000000000",
+      "vat_5_ceiling_minor": "27250000000",
+      "vat_7_ceiling_minor": "49050000000",
+      "usn_loss_ceiling_minor": "49050000000"
+    }
+  },
+  "osno": {
+    "fb_rate_num": 8,
+    "fb_rate_den": 100,
+    "rb_rate_num": 17,
+    "rb_rate_den": 100,
+    "it_rate_num": 5,
+    "it_rate_den": 100,
+    "loss_cap_num": 50,
+    "loss_cap_den": 100,
+    "rounding_mode": "WHOLE_UNIT_HALF_UP"
+  },
+  "psn": {
+    "currency": "RUB",
+    "rate_num": 6,
+    "rate_den": 100,
+    "short_patent_max_months": 6,
+    "rounding_mode": "WHOLE_UNIT_HALF_UP"
+  },
+  "psn_cross_cap": {
+    "2026": {
+      "cap_minor": "2000000000",
+      "prior_year_cap_minor": "2000000000"
+    }
+  }
+}

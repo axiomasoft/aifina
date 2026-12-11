@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::AtomicU8};
 use std::time::{Duration, Instant};
 use wasmtime::{Store, component::Component};
 
-mod component_cache;
+pub(crate) mod component_cache;
 
 #[expect(
     missing_docs,

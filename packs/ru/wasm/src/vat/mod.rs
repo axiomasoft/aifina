@@ -2,16 +2,36 @@
 
 #![forbid(unsafe_code)]
 
+/// Pure operational book projection planners for advance receipt and clearing.
+pub mod advance_book_planner;
+/// Pure advance clearing validator and FIFO allocation planner.
+pub mod advance_clearing;
+/// Pure advance rebooking validator and replacement purchase-book planner.
+pub mod advance_rebooking;
+/// Pure advance reclassification / storno validator and sales-book planner.
+pub mod advance_reclassification;
+/// Pure advance unallocation / reversal sheet routing and balance restoration validator.
+pub mod advance_unallocation;
+/// Pure Advance VAT 76 coordinator and PP No. 26 line `5b` / col `11a` / col `7a` builders.
+pub mod advance_vat_76_coordinator;
+/// Pure VAT codec, invariant validation, and rate-code derivation.
+pub mod codec;
 /// KKT FFD 1.2 receipt and UPD reconciler.
 pub mod fiscal_reconciler;
+/// Pure rounded-zero advance capture validator and net/VAT/gross calculator.
+pub mod rounded_advance;
 /// Art. 170 p. 4 / 4.1 5% separate VAT proportion engine.
 pub mod separate_5pct_ppm;
 /// Snapshot types and parser for Art. 170 separate VAT.
 pub mod separate_5pct_types;
+/// Pure Stage 6V Art. 170 outcome validation and item-split grouping planner.
+pub mod stage_6v_bridge;
 /// Art. 161 / 174.2 tax agent VAT engine.
 pub mod tax_agent_161;
 /// 2025 <-> 2026 VAT rate transition scenarios (FNS letters SD-4-3/11802@ & SD-4-3/20667@).
 pub mod transition_2025_2026;
+/// Pure Books 1137 / PP No. 26 rules: 4-date cutoff, 3-year deduction cap, Section 3 rounding.
+pub mod vat_books_1137_service;
 
 use alloc::format;
 use alloc::string::String;

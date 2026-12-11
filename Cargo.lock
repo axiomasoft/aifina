@@ -850,6 +850,7 @@ dependencies = [
  "encoding_rs",
  "proptest",
  "rlibc",
+ "sha2 0.10.9",
  "wit-bindgen",
 ]
 

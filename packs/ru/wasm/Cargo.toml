@@ -20,6 +20,10 @@ wit-bindgen = { workspace = true }
 [dependencies]
 aifina-pack-common-wasm.workspace = true
 encoding_rs.workspace = true
+sha2 = { workspace = true, default-features = false }
+
+[features]
+localization-v2 = []
 
 [dev-dependencies]
 aifina-core.workspace = true

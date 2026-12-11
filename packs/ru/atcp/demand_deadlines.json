@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "atcp/2.0",
+  "jurisdiction": "RU",
+  "deadlines": {
+    "fns_art93_doc_demand_business_days": 10,
+    "fns_art93_1_counterparty_demand_business_days": 5,
+    "fns_art88_cameral_explanation_business_days": 5,
+    "tks_receipt_confirmation_business_days": 6,
+    "vat_declaration_monthly_payment_day": 28,
+    "vat_declaration_quarterly_filing_day": 25
+  },
+  "legalRefs": {
+    "art88": "NK_RF:art88:p3",
+    "art93": "NK_RF:art93:p3",
+    "art93_1": "NK_RF:art93.1:p5",
+    "art174": "NK_RF:art174:p1"
+  }
+}

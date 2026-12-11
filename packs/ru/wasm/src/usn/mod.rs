@@ -2,7 +2,11 @@
 //! from the effective installed pack and monetary facts in the filing currency.
 #![forbid(unsafe_code)]
 
+pub mod asset_quarter;
+pub mod cash;
 mod kudir_category_lattice;
+pub mod lot;
+pub mod onboarding;
 mod tax_and_ip_contributions;
 mod threshold_state_machine;
 

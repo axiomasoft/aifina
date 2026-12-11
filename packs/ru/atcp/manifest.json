@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "atcp/2.0",
+  "packId": "pack.ru.localization.2026",
+  "jurisdiction": "RU",
+  "version": "2026.12.0",
+  "packSha256": "ad0d2903cdc4e4fbe086f9bff8c62611af0867e340496589b360fa0aa8ed57f9",
+  "effectivePeriod": {
+    "validFrom": "2026-01-01"
+  },
+  "networkAllowlist": [
+    "www.cbr.ru",
+    "www.nalog.gov.ru",
+    "publication.pravo.gov.ru"
+  ],
+  "casBlobs": [
+    {
+      "path": "edo_policy.json",
+      "sha256Hex": "29585de385c53f40f5c45af4e18aefc2220122dcaa085ac3aa344108e5d393b1",
+      "sizeBytes": 480,
+      "mediaType": "application/json"
+    },
+    {
+      "path": "demand_deadlines.json",
+      "sha256Hex": "b2dc3104c28747d1b1770feea5b624514028a40a31990ffa25bd7f7a05e72bbd",
+      "sizeBytes": 530,
+      "mediaType": "application/json"
+    },
+    {
+      "path": "official_feeds.json",
+      "sha256Hex": "b34de46d6d90d61c233056877fa3bd289dd5173c847b6d5e3ad4745977aa2f28",
+      "sizeBytes": 576,
+      "mediaType": "application/json"
+    },
+    {
+      "path": "retention_policy.json",
+      "sha256Hex": "dcdd67226a097bcef99e4e458ab385f306281b24da88051a3dd0fa3465175376",
+      "sizeBytes": 556,
+      "mediaType": "application/json"
+    },
+    {
+      "path": "tax_policies.json",
+      "sha256Hex": "fb0c6946469217d4eb205f692cac3210402d7660c9db85f6f1673a90074ab799",
+      "sizeBytes": 3304,
+      "mediaType": "application/json"
+    }
+  ],
+  "chunkedDictIndex": []
+}

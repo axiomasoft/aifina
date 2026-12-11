@@ -1,5 +1,6 @@
 //! Production `aifina-tax` pack adapters over the WASM component host and the parser sandbox.
 pub mod atcp_archive;
+pub mod localization_pack_host;
 pub mod tax_pack_host;
 
 use aifina_core::ProblemDetails;
