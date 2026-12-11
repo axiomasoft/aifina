@@ -14,6 +14,7 @@ pub mod authz_pg;
 pub mod control_plane;
 pub mod cqrs_adapters;
 pub mod custody;
+pub mod kernel;
 pub mod licensing;
 pub mod migration;
 pub mod outbox;
@@ -78,6 +79,12 @@ pub use cqrs_adapters::{
     with_pg_pre_commit_guard, with_pg_sandbox_mode, with_pg_tx_hook,
 };
 pub use custody::{PgFileCustody, with_pg_custody_context};
+pub use kernel::{
+    CAS_OID_HEX_LEN, KNOWN_POOLER_PORTS, PG_DIRECT_MIGRATOR_DEFAULT_PORT,
+    PG_MIGRATOR_MAX_LOCK_TIMEOUT_MS, PgDirectMigratorConfig, PgNotValidConstraintPlan,
+    compute_tenant_cas_oid, derive_tenant_cas_salt, sanitize_sqlx_error,
+    sanitize_sqlx_error_without_sql, tenant_cas_object_path, validate_safe_ddl_statement,
+};
 pub use licensing::{
     PgCreditLedgerState, PgEntitlementDiagnostics, PgEntitlementStore, PgLicensingConfig,
 };

@@ -1,0 +1,126 @@
+// AiFina 2.0 Canonical Transport Adapter WIT Contract (WASI 0.2 sync)
+// Normative source: plan/pre-pass2-architecture-unification/03-EXECUTION-CARDS-PRE-PASS2.md (MP-4 / P0.4)
+// Security Law:
+//   - `wasmtime-wasi-http` and `wasi:http/*` are EXPLICITLY BANNED.
+//   - All outbound network traffic MUST flow through host-mediated `http-proxy` enforcing
+//     manifest `network_allowlist`, SSRF DNS-rebinding guards, and sovereign TLS verification.
+//   - All private key operations MUST flow through host-mediated `crypto-signer` (0 raw keys in guest).
+
+package aifina:transport@2.0.0;
+
+interface http-proxy {
+    /// Allowed HTTP method for mediated external gateway calls.
+    enum http-method {
+        get,
+        post,
+        put,
+        patch,
+        delete,
+    }
+
+    /// Single HTTP header key/value pair.
+    record http-header {
+        name: string,
+        value: string,
+    }
+
+    /// Host-mediated allowlisted HTTP request (never direct `wasi:http`).
+    record proxy-request {
+        method: http-method,
+        /// Absolute HTTPS URL checked by host against signed manifest `network_allowlist`.
+        url: string,
+        headers: list<http-header>,
+        body: list<u8>,
+        timeout-ms: u32,
+        /// Mandatory idempotency key for mutating gateway requests.
+        idempotency-key: option<string>,
+    }
+
+    /// Host-mediated HTTP response.
+    record proxy-response {
+        status: u16,
+        headers: list<http-header>,
+        body: list<u8>,
+    }
+
+    /// Structured host egress error (SSRF/allowlist/TLS/timeout).
+    record proxy-error {
+        code: string,
+        detail: string,
+        retryable: bool,
+    }
+
+    /// Execute one allowlisted, SSRF-guarded HTTPS call via the host `EgressPort`.
+    send: func(request: proxy-request) -> result<proxy-response, proxy-error>;
+}
+
+interface crypto-signer {
+    /// Signature format requested from the host `CryptoProvider` / `DocumentSigningPort`.
+    enum signature-format {
+        detached-cms,
+        cades-bes,
+        ed25519-raw,
+    }
+
+    /// Host-mediated signing request referencing a key slot (never raw private key material).
+    record sign-request {
+        key-slot-id: string,
+        format: signature-format,
+        payload: list<u8>,
+        /// Optional server-verified HumanActorProof token ID when required by policy.
+        human-proof-id: option<string>,
+    }
+
+    /// Host-mediated signing output.
+    record sign-response {
+        signature-bytes: list<u8>,
+        certificate-thumbprint: string,
+        algorithm-oid: string,
+    }
+
+    /// Structured host crypto error.
+    record crypto-error {
+        code: string,
+        detail: string,
+    }
+
+    /// Request a detached signature from the host crypto boundary.
+    sign-detached: func(request: sign-request) -> result<sign-response, crypto-error>;
+
+    /// Compute a host-verified digest (`sha256` or `streebog256`) over `payload`.
+    digest: func(algorithm: string, payload: list<u8>) -> result<list<u8>, crypto-error>;
+}
+
+interface types {
+    /// Opaque adapter dispatch envelope (canonical RFC 8785 JCS).
+    record adapter-request {
+        action: string,
+        org-id: string,
+        correlation-id: string,
+        payload-jcs: string,
+        binary-attachment: option<list<u8>>,
+    }
+
+    /// Adapter execution result.
+    record adapter-response {
+        status: string,
+        payload-jcs: string,
+        binary-output: option<list<u8>>,
+    }
+
+    /// Structured adapter error.
+    record adapter-error {
+        code: string,
+        detail: string,
+        retryable: bool,
+    }
+}
+
+world adapter {
+    import http-proxy;
+    import crypto-signer;
+    use types.{adapter-error, adapter-request, adapter-response};
+
+    /// Execute one mediated external transport action using only `http-proxy` and `crypto-signer`.
+    export handle: func(request: adapter-request) -> result<adapter-response, adapter-error>;
+}

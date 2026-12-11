@@ -9,8 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-aifina-studio.workspace = true
 getrandom.workspace = true
+hmac = { workspace = true }
+subtle = { workspace = true }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmparser = { workspace = true }
@@ -28,8 +29,9 @@ tokio = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+tempfile = { workspace = true }
 wasm-encoder = { workspace = true }
+wit-parser = { workspace = true }
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
 # audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.
 [lints.rust]

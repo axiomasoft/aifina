@@ -91,11 +91,38 @@ impl WorkloadClass {
     }
 }
 
+/// Locked Wasmtime `51.0.1` determinism & pooling profile enforced on every engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasmtimeDeterminismFlags {
+    /// Cranelift NaN canonicalization (`true`).
+    pub cranelift_nan_canonicalization: bool,
+    /// Instruction fuel accounting (`true`).
+    pub consume_fuel: bool,
+    /// Relaxed SIMD disabled (`false`).
+    pub wasm_relaxed_simd: bool,
+    /// Copy-on-write linear memory initialization disabled (`false`).
+    pub memory_init_cow: bool,
+    /// Pooling allocator active (`true`).
+    pub pooling_allocator: bool,
+}
+
+/// Normative Wasmtime `51.0.1` determinism flags locked by [`build_hardened_engine`].
+pub const LOCKED_DETERMINISM_FLAGS: WasmtimeDeterminismFlags = WasmtimeDeterminismFlags {
+    cranelift_nan_canonicalization: true,
+    consume_fuel: true,
+    wasm_relaxed_simd: false,
+    memory_init_cow: false,
+    pooling_allocator: true,
+};
+
 /// Builds a hardened `wasmtime::Engine` for `HookEngine` or `BatchEngine` using `PoolingAllocationConfig`.
+///
+/// Determinism flags are unconditionally locked to [`LOCKED_DETERMINISM_FLAGS`]
+/// (`memory_init_cow(false)` regardless of the legacy `_replay_strict_cow_off` parameter).
 pub fn build_hardened_engine(
     profile: DeploymentProfile,
     workload: WorkloadClass,
-    replay_strict_cow_off: bool,
+    _replay_strict_cow_off: bool,
 ) -> wasmtime::Result<Engine> {
     let mut cfg = Config::new();
 
@@ -115,7 +142,7 @@ pub fn build_hardened_engine(
     cfg.wasm_backtrace_details(WasmBacktraceDetails::Disable);
     cfg.native_unwind_info(cfg!(windows));
 
-    cfg.memory_init_cow(!replay_strict_cow_off);
+    cfg.memory_init_cow(LOCKED_DETERMINISM_FLAGS.memory_init_cow);
     cfg.memory_may_move(false);
     cfg.memory_reservation_for_growth(0);
 

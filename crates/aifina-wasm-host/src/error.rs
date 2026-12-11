@@ -35,6 +35,17 @@ impl std::fmt::Display for WasmProblemDetails {
 
 impl std::error::Error for WasmProblemDetails {}
 
+impl WasmProblemDetails {
+    /// Converts this WASM execution problem into a canonical RFC 9457 [`aifina_core::ProblemDetails`].
+    #[must_use]
+    pub fn into_problem_details(self) -> aifina_core::ProblemDetails {
+        aifina_core::ProblemDetails::from_code(self.code, self.detail)
+            .with_status(self.status)
+            .with_retryable(self.retryable)
+            .with_hint(self.hint)
+    }
+}
+
 /// Top-level runtime initialization or policy error for `aifina-wasm-host`.
 #[derive(Debug, thiserror::Error)]
 pub enum WasmHostError {

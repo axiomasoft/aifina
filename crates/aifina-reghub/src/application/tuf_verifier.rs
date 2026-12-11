@@ -108,15 +108,21 @@ pub enum TufVerifyError {
     RevocationsInvalid(String),
 }
 
-/// Enforces `root >= 2-of-3` PureEdDSA Ed25519 across all 4 mandatory TUF roles.
+/// Enforces `root >= 2-of-3` PureEdDSA Ed25519 across all 4 mandatory TUF roles
+/// plus strict key-uniqueness (rejects duplicate `keyid`s in a role and duplicate
+/// Ed25519 public key material registered under multiple `keyid`s).
 pub fn validate_root_policy(root: &Root) -> Result<(), TufVerifyError> {
     let rej = TufVerifyError::RootPolicyRejected;
-    if root
-        .keys
-        .values()
-        .any(|k| !matches!(k, Key::Ed25519 { .. }))
-    {
-        return Err(rej("non-Ed25519 key forbidden".into()));
+    let mut seen_pubkeys = BTreeSet::new();
+    for key in root.keys.values() {
+        let Key::Ed25519 { keyval, .. } = key else {
+            return Err(rej("non-Ed25519 key forbidden".into()));
+        };
+        if !seen_pubkeys.insert(keyval.public.as_ref().to_vec()) {
+            return Err(rej(
+                "duplicate Ed25519 public key material across keyids".into()
+            ));
+        }
     }
     for rt in [
         RoleType::Root,
@@ -128,7 +134,11 @@ pub fn validate_root_policy(root: &Root) -> Result<(), TufVerifyError> {
             .roles
             .get(&rt)
             .ok_or_else(|| rej(format!("missing `{rt:?}`")))?;
-        let n = role.keyids.iter().collect::<BTreeSet<_>>().len();
+        let unique_keyids = role.keyids.iter().collect::<BTreeSet<_>>();
+        if unique_keyids.len() != role.keyids.len() {
+            return Err(rej(format!("duplicate keyid listed in role `{rt:?}`")));
+        }
+        let n = unique_keyids.len();
         let thr = role.threshold.get();
         if rt == RoleType::Root && (thr < MIN_ROOT_SIGNATURE_THRESHOLD || n < MIN_ROOT_KEY_COUNT) {
             return Err(rej(format!("root requires >= 2-of-3 (got {thr}-of-{n})")));
@@ -234,6 +244,12 @@ fn verify_revocations(raw: &[u8], root: &Root, sha: &str) -> Result<(), TufVerif
                     );
                 }
             }
+        }
+    }
+    let mut seen_sig_keyids = BTreeSet::new();
+    for s in &env.signatures {
+        if !seen_sig_keyids.insert(s.keyid.as_str()) {
+            return Err(re("duplicate keyid signature in revocations.json".into()));
         }
     }
     let ok = env.signatures.iter().any(|s| {
@@ -390,5 +406,36 @@ pub(crate) mod test_support {
             fs::write(md.join(f), b)?;
         }
         Ok(root_b)
+    }
+
+    #[test]
+    fn duplicate_keyid_and_duplicate_pubkey_in_root_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root_b = build_airgap_usb(tmp.path(), "pkg.afpkg", b"ok", 2, &[])?;
+        let mut parsed: Signed<Root> = serde_json::from_slice(&root_b)?;
+        assert!(validate_root_policy(&parsed.signed).is_ok());
+
+        // Duplicate keyid inside root role keyids list must be rejected.
+        let dup_id = parsed.signed.roles[&RoleType::Root].keyids[0].clone();
+        if let Some(r) = parsed.signed.roles.get_mut(&RoleType::Root) {
+            r.keyids.push(dup_id);
+        }
+        assert!(matches!(
+            validate_root_policy(&parsed.signed),
+            Err(TufVerifyError::RootPolicyRejected(_))
+        ));
+
+        // Duplicate Ed25519 public key bytes registered under two different keyids must be rejected.
+        let mut parsed2: Signed<Root> = serde_json::from_slice(&root_b)?;
+        let mut ids = parsed2.signed.roles[&RoleType::Root].keyids.clone();
+        let first_key = parsed2.signed.keys[&ids[0]].clone();
+        let second_id = ids.remove(1);
+        parsed2.signed.keys.insert(second_id, first_key);
+        assert!(matches!(
+            validate_root_policy(&parsed2.signed),
+            Err(TufVerifyError::RootPolicyRejected(_))
+        ));
+        Ok(())
     }
 }

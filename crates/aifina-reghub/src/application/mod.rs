@@ -3,6 +3,8 @@
 pub mod killswitch;
 pub mod moderation;
 pub mod mor_engine;
+pub mod pack_cas;
 pub mod receipt_reconciler;
+pub mod tuf_attestation_cache;
 #[cfg(feature = "tuf")]
 pub mod tuf_verifier;

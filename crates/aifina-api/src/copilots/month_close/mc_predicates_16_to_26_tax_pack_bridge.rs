@@ -1,7 +1,7 @@
 //! Load signed month-close controls for direct host consumers.
 use aifina_analytics::month_close::mc_predicates_16_to_26_tax_pack_bridge as rules;
 use aifina_core::ProblemDetails;
-use aifina_parser_sandbox::atcp_archive::read_pack;
+use aifina_tax_host::atcp_archive::read_pack;
 use ed25519_dalek::{Signature, VerifyingKey};
 pub use rules::TaxControls;
 

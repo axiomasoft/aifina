@@ -1,7 +1,7 @@
 //! The same WIT guest handles a compact XML filing, bounded streaming chunks, and hard quotas.
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 use aifina_wasm_host::{
-    DeploymentProfile, WasmHostRuntime, WorkloadClass, create_sandboxed_store,
-    tax_pack_host::TaxPackHost, validate_wasm_policy,
+    DeploymentProfile, WasmHostRuntime, WorkloadClass, create_sandboxed_store, validate_wasm_policy,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, atomic::AtomicU8};

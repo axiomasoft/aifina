@@ -8,10 +8,12 @@
 //!   (sole `#[allow(unsafe_code)]` FFI boundary in `win_appcontainer_runner.rs`).
 //! - IPC: `AFSB` v1 length-prefixed binary `stdin`/`stdout` framing (zero base64).
 
-mod bank_statement_worker;
 pub mod bwrap_runner;
+pub mod compat;
 pub mod ipc;
+pub mod os_sandbox_runner;
 pub mod plugin_proc;
+pub mod registry;
 pub mod seatbelt_runner;
 pub mod seccomp;
 pub mod tabular_batch;
@@ -34,10 +36,14 @@ pub use ipc::{
     IPC_MAGIC, IPC_VERSION, MAX_IPC_FRAME_BYTES, MAX_IPC_HEADER_BYTES, WorkerRequest,
     WorkerResponse, read_frame, write_frame,
 };
+pub use os_sandbox_runner::{
+    OsSandboxBackend, OsSandboxPolicy, OsSandboxRunner, verify_os_sandbox_policy,
+};
 pub use plugin_proc::{
     ERR_SANDBOX_OS_UNSUPPORTED, IsolatedProcError, IsolatedProcSpec, PluginProcessKillAction,
     TargetOs, build_isolated_proc_bwrap_argv, kill_isolated_proc_group, plan_kill_action,
 };
+pub use registry::{FnWorkerHandler, WorkerDispatchRegistry, WorkerHandler};
 pub use seatbelt_runner::{
     MACOS_SEATBELT_PROFILE, assert_seatbelt_profile_hardened, build_seatbelt_argv,
     filter_seatbelt_stderr,
@@ -301,6 +307,7 @@ impl TabularParserPort for SandboxedParserHost {
         })
     }
 }
-pub mod atcp_archive;
+/// Transitional re-export of `atcp_archive` (canonical owner is now `aifina_tax_host::atcp_archive`).
+pub use compat::atcp_archive;
 
 pub mod ocr_raster;

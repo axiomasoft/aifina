@@ -222,7 +222,10 @@ impl AxlicIssuerService {
                 channels: params.channels.clone(),
                 updates_until: params.updates_until.clone(),
                 law_watch_deltas_enabled: params.law_watch_deltas_enabled,
-                tks_submission_provider: params.tks_submission_provider,
+                delivery_channel: params
+                    .tks_submission_provider
+                    .as_delivery_channel()
+                    .to_owned(),
                 tks_submission_orgs_quota: params.tks_submission_orgs_quota,
                 stale_pack_read_write_allowed: true,
             },

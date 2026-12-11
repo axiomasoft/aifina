@@ -65,10 +65,14 @@ pub enum PolicyViolation {
     },
 }
 
+/// Explicitly banned WASI HTTP runtime crate; all guest egress MUST use `aifina:transport@2.0.0/http-proxy`.
+pub const BANNED_HTTP_CRATE: &str = "wasmtime-wasi-http";
+
 const FORBIDDEN_IMPORT_PREFIXES: &[&str] = &[
     "wasi:filesystem/",
     "wasi:sockets/",
     "wasi:http/",
+    "wasmtime-wasi-http",
     "wasi:cli/environment",
     "wasi:cli/exit",
     "wasi:cli/stdin",

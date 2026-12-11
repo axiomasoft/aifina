@@ -205,6 +205,20 @@ pub enum AotError {
     /// Linux `memfd_create` or `F_ADD_SEALS` failure.
     #[error("memfd_create / F_ADD_SEALS failed: {0}")]
     Memfd(String),
+    /// Local HMAC-SHA256 verification failed for cached `.cwasm` before `deserialize_file`.
+    #[error("local HMAC-SHA256 verification failed for cached .cwasm")]
+    LocalHmacInvalid,
+    /// Single `.cwasm` artifact exceeds the configured LRU cache byte quota.
+    #[error("cached .cwasm size {size_bytes} bytes exceeds local cache quota {max_bytes} bytes")]
+    CacheQuotaExceeded {
+        /// Artifact size in bytes.
+        size_bytes: u64,
+        /// Active cache quota in bytes.
+        max_bytes: u64,
+    },
+    /// Disk I/O or lock error in the local `.cwasm` cache.
+    #[error("local .cwasm cache I/O error: {0}")]
+    CacheIo(String),
 }
 
 /// Compiles a verified source `.wasm` component into `.cwasm` bytes and its [`AotCacheKey`].

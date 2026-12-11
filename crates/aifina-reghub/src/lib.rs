@@ -21,7 +21,12 @@ pub use application::mor_engine::{
     MoROrderRequest, MoROrderSettlement, MoRRefundOutcome, MoRRefundRequest,
     RationalTaxCommissionAdapter, RegHubMoRBillingEngine, SettledOrderEntry,
 };
+pub use application::pack_cas::{
+    CHUNKED_DICT_SHARDS, ChunkedDictionaryIndex, PackCasError, PackCasGcReport, PackCasStore,
+    PeriodPinnedPackProvider, StoredCasBlob, cas_blob_relative_path,
+};
 pub use application::receipt_reconciler::NpdReceiptHoldbackReconciler;
+pub use application::tuf_attestation_cache::{OfflineTufAttestationCache, TufAttestationRecord};
 #[cfg(feature = "tuf")]
 pub use application::tuf_verifier::{
     MIN_ROOT_KEY_COUNT, MIN_ROOT_SIGNATURE_THRESHOLD, RegHubTufRepositoryAndVerifier,

@@ -114,6 +114,7 @@ dependencies = [
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-studio",
+ "aifina-tax-host",
  "aifina-testkit",
  "aifina-treasury",
  "aifina-xml-xsd",
@@ -150,6 +151,7 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "utoipa-axum",
  "zeroize",
  "zip",
 ]
@@ -476,12 +478,16 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "aifina-studio",
  "aifina-tax",
+ "aifina-testkit",
+ "aifina-wasm-host",
  "blake3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "wasm-encoder 0.228.0",
 ]
 
 [[package]]
@@ -495,6 +501,8 @@ dependencies = [
  "hex",
  "jiff 0.2.46",
  "rustix",
+ "rustls",
+ "rustls-platform-verifier",
  "semver",
  "serde",
  "serde_json",
@@ -846,6 +854,7 @@ name = "aifina-reghub"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "aifina-ports",
  "arc-swap",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -863,6 +872,7 @@ dependencies = [
  "tokio",
  "tough",
  "url",
+ "zstd",
 ]
 
 [[package]]
@@ -1054,7 +1064,7 @@ dependencies = [
  "hex",
  "hkdf 0.12.4",
  "jiff 0.2.46",
- "jni",
+ "jni 0.21.1",
  "keyring-core",
  "libc",
  "libsqlite3-sys",
@@ -1130,7 +1140,19 @@ dependencies = [
  "aifina-core",
  "aifina-parser-sandbox",
  "aifina-tax",
+ "aifina-testkit",
  "aifina-wasm-host",
+ "aifina-xml-xsd",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "quick-xml 0.41.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "wasm-encoder 0.228.0",
+ "wasmtime",
 ]
 
 [[package]]
@@ -1195,23 +1217,25 @@ name = "aifina-wasm-host"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "aifina-studio",
- "aifina-testkit",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hex",
+ "hmac 0.12.1",
  "libc",
  "rand_chacha 0.9.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "wasm-encoder 0.228.0",
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]
@@ -1278,7 +1302,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c6349ddff23194f8fdce2ea8849380f5a4868c1648965b70e801e104cba9b3"
 dependencies = [
  "base64 0.22.1",
- "jni",
+ "jni 0.21.1",
  "keyring-core",
  "log",
  "ndk-context",
@@ -4576,6 +4600,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jni"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498"
+dependencies = [
+ "cfg-if",
+ "combine",
+ "jni-macros",
+ "jni-sys 0.4.1",
+ "log",
+ "simd_cesu8",
+ "thiserror 2.0.21",
+ "walkdir",
+ "windows-link",
+]
+
+[[package]]
+name = "jni-macros"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "simd_cesu8",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "jni-sys"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5405,6 +5459,12 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ordered-stream"
@@ -6526,6 +6586,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6534,6 +6606,33 @@ dependencies = [
  "web-time",
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "jni 0.22.4",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -6607,6 +6706,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
@@ -6968,6 +7073,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simd_cesu8"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d61a816cde498a2e06c57cadc42c3f2f149eadcaf9e18ab388d4190d683873"
+dependencies = [
+ "simdutf8",
+]
 
 [[package]]
 name = "simdutf8"
@@ -7766,9 +7880,9 @@ checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
 name = "tough"
-version = "0.24.0"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35b378d98765c2ae9cdc3e9963ea7e670da8cdd9ee39611b8d722083c7f1ac11"
+checksum = "a2d813f19ab566fcfa7e16ac9ccefa2a980d6c6969865cc6c0834e1e4804b235"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -8664,6 +8778,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "utoipa-axum"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865319162dc3d0032e1e40ed11bd49d5b78e8ef576740589fd6823e2e9977423"
+dependencies = [
+ "axum",
+ "pastey",
+ "tower-layer",
+ "tower-service",
+ "utoipa",
+]
+
+[[package]]
 name = "utoipa-gen"
 version = "6.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9257,6 +9384,15 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

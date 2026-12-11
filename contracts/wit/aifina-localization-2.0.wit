@@ -1,0 +1,79 @@
+// AiFina 2.0 Canonical Localization Calculation Pack WIT Contract (WASI 0.2 sync)
+// Normative source: plan/pre-pass2-architecture-unification/03-EXECUTION-CARDS-PRE-PASS2.md (MP-4 / P0.4)
+// Rules:
+//   - Zero floating-point types (`0` f32/f64; enforced statically by aifina-wasm-host).
+//   - Zero network/filesystem/WASI-HTTP imports (pure deterministic compute).
+//   - Zero N+1 host callbacks: host prefetches policy_snapshot_json and batch inputs once.
+
+package aifina:localization@2.0.0;
+
+interface types {
+    /// ISO 4217 minor units as signed 64-bit integer + 3-char uppercase currency code.
+    record money {
+        minor: s64,
+        currency: string,
+    }
+
+    /// Exact rational tax/policy rate (`den` MUST be > 0).
+    record rational-rate {
+        num: s64,
+        den: s64,
+    }
+
+    /// Explicit rounding mode (no implicit default anywhere in Core or Packs).
+    enum rounding-mode {
+        half-up,
+        half-even,
+        floor,
+        ceil,
+        whole-unit-half-up,
+    }
+
+    /// Single deterministic batch evaluation request (OpenFisca-style policy snapshot + facts).
+    record batch-eval-request {
+        /// Stable operation or rule-set code inside the localization pack.
+        operation-code: string,
+        /// Effective business date (`YYYY-MM-DD`).
+        effective-date: string,
+        /// Canonical RFC 8785 JCS policy snapshot loaded from signed `.atcp/2.0` data (0 hardcoded rates).
+        policy-snapshot-json: string,
+        /// Canonical RFC 8785 JCS batch of domain facts prefetched by the host.
+        batch-facts-jcs: string,
+    }
+
+    /// Deterministic output record produced for an evaluated item or aggregate.
+    record eval-output-item {
+        /// Logical item or rule identifier.
+        item-key: string,
+        /// Canonical RFC 8785 JCS result payload (all money/quantities encoded as decimal strings).
+        result-jcs: string,
+        /// Deterministic rule trace SHA-256 hex digest for audit provenance.
+        rule-trace-sha256: string,
+    }
+
+    /// Aggregated batch evaluation response.
+    record batch-eval-response {
+        /// Pack digest/version stamp echoed for provenance verification.
+        pack-version: string,
+        /// Ordered deterministic evaluation outputs.
+        items: list<eval-output-item>,
+        /// Canonical RFC 8785 JCS summary envelope.
+        summary-jcs: string,
+    }
+
+    /// Structured RFC 9457-aligned localization pack error.
+    record eval-error {
+        code: string,
+        detail: string,
+        hint: string,
+    }
+}
+
+world localization-pack {
+    use types.{batch-eval-request, batch-eval-response, eval-error};
+
+    /// Pure deterministic batch evaluation over a host-prefetched policy snapshot and fact batch.
+    export evaluate-batch: func(
+        request: batch-eval-request
+    ) -> result<batch-eval-response, eval-error>;
+}

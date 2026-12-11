@@ -66,7 +66,8 @@ pub use pii_vault_runtime::{
 };
 pub use production::PgServerConfig;
 pub use router::{
-    ApiConfig, ApiState, BearerSession, InMemoryFileCustody, PartnerSessionBinding, build_router,
+    ApiConfig, ApiState, AxiomaRouterBuilder, BearerSession, InMemoryFileCustody,
+    NINE_BARRIER_ORDER, PartnerSessionBinding, build_router, build_router_with_openapi,
 };
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,

@@ -5,11 +5,13 @@ pub mod adapters;
 pub mod application;
 pub mod axf_compiler;
 pub mod domain;
-pub mod personas;
 pub mod ports;
+pub mod product_shells;
 pub mod promote;
 
 pub use personas::{chief_workbench_schema, owner_cockpit_schema};
+/// Re-exported product-level persona shells moved out of generic `aifina-studio` core.
+pub use product_shells::personas;
 
 #[cfg(test)]
 mod studio_authoring_tests;

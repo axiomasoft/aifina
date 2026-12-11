@@ -17,7 +17,7 @@ pub(super) async fn install(
     local: bool,
 ) -> Result<String, ProblemDetails> {
     let request: Import = serde_json::from_value(input.clone()).map_err(invalid)?;
-    let pack = aifina_parser_sandbox::atcp_archive::decode_archive(&request.archive_base64, None)?;
+    let pack = aifina_tax_host::atcp_archive::decode_archive(&request.archive_base64, None)?;
     let digest = hex::encode(Sha256::digest(&pack.bytes));
     let rows=db.rows("SELECT id,signature_meta FROM regc_package WHERE pack_kind='legal_evidence' AND manifest_hash=$1",vec![digest.as_str().into()]).await?;
     let package = rows.first().ok_or_else(denied)?;

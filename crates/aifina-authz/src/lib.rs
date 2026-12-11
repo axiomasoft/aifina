@@ -25,11 +25,13 @@ mod persona_masks;
 pub mod persona_registry;
 mod pii_checksums;
 pub mod pii_scrubber;
+pub mod product_catalogs;
 mod role_store;
 pub mod sensitive_fls;
 mod snapshot_cache;
 pub mod sod_approvals;
 mod sod_rules;
+pub mod spi;
 pub mod xpia;
 
 pub use ability_catalog::{
@@ -61,10 +63,18 @@ pub use pii_scrubber::{
     MCP_MIN_PAYROLL_PEOPLE, PiiScrubber, ScrubbedOutput, StreamingPiiScrubber,
     guard_mcp_payroll_sample,
 };
+pub use product_catalogs::{
+    AifinaAbilityCatalog, AifinaPersonaCatalog, AifinaPiiPatternDetector, AifinaSodRuleCatalog,
+    DefaultKAnonymityGuard,
+};
 pub use sensitive_fls::{
     AuditReadTx, BankStatementRow, ERR_SENSITIVE_SCOPE_DENIED, JournalLineRow, MIN_K_ANONYMITY,
     MandatorySecurityRewriter, PayrollAccrualInput, PayrollPostingBucket, QuerySecurityMode,
     ReadAuditEntry, ReportingObligations, RewrittenBankResult, RewrittenJournalResult,
     SensitiveScopeDeniedError, StickyPayrollRouter, execute_fail_closed_audited_read,
     requires_audit_read,
+};
+pub use spi::{
+    AbilityCatalog, DetectedPiiSpan, KAnonymityGuard, KAnonymityVerdict, PersonaCatalog,
+    PiiPatternDetector, SodRuleCatalog,
 };

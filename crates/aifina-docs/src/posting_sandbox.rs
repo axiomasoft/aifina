@@ -1,24 +1,25 @@
 //! Synchronous document hooks on the shared, epoch-ticked micro-hook engine.
-use crate::{
-    HostStoreState, INIT_FUEL_BUDGET, MAX_HOOK_WASM_BYTES, PolicyViolation, WasmHostRuntime,
-    WorkloadClass, create_sandboxed_store, map_trap_to_rfc9457, validate_wasm_policy,
-};
 use aifina_core::{
     AccountId, CurrencyCode, DocumentId, ExtensionId, Money, OrgId, PrefixedUlid, ProblemDetails,
     WireMoney,
 };
 use aifina_studio::hooks::lifecycle_runner::{HookFailure, PostingDelta, PostingLine};
+use aifina_wasm_host::wasmparser::{self, Parser, Payload};
+use aifina_wasm_host::wasmtime::{self, Store, Trap, component::Component};
+use aifina_wasm_host::{
+    HostStoreState, INIT_FUEL_BUDGET, MAX_HOOK_WASM_BYTES, PolicyViolation, WasmHostRuntime,
+    WorkloadClass, create_sandboxed_store, map_trap_to_rfc9457, validate_wasm_policy,
+};
 use std::{
     sync::{Arc, atomic::AtomicU8},
     time::{Duration, Instant},
 };
-use wasmparser::{Parser, Payload};
-use wasmtime::{Store, Trap, component::Component};
 
 mod bindings {
-    wasmtime::component::bindgen!({
+    aifina_wasm_host::wasmtime::component::bindgen!({
         path: "../../contracts/wit/aifina-docs.wit",
         world: "doc-posting-hook",
+        wasmtime_crate: aifina_wasm_host::wasmtime,
     });
 }
 use bindings::aifina::docs::types as wit;
@@ -233,7 +234,8 @@ mod tests {
     const TOTAL: i64 = 9_007_199_254_740_993;
     #[test]
     fn posting_hook_wit_and_import_guard() -> Result<(), Box<dyn std::error::Error>> {
-        let runtime = WasmHostRuntime::new(crate::DeploymentProfile::OfficeDesktop4GiB, true)?;
+        let runtime =
+            WasmHostRuntime::new(aifina_wasm_host::DeploymentProfile::OfficeDesktop4GiB, true)?;
         for name in [
             "wasi:clocks/wall-clock@0.2.0",
             "wasi:random/random@0.2.0",

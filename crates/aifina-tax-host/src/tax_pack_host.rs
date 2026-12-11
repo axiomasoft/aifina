@@ -1,5 +1,5 @@
 //! Typed country-pack calls over an already verified component.
-use crate::{HostStoreState, WasmHostRuntime, WorkloadClass, create_sandboxed_store};
+use aifina_wasm_host::{HostStoreState, WasmHostRuntime, WorkloadClass, create_sandboxed_store};
 use std::sync::{Arc, atomic::AtomicU8};
 use std::time::{Duration, Instant};
 use wasmtime::{Store, component::Component};

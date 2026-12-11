@@ -17,7 +17,7 @@ use aifina_pack_ru_connector::vat::{
     sql_repo::VatSqlDriver,
 };
 use aifina_ports::{OutboxEvent, QueryPage};
-use aifina_wasm_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 

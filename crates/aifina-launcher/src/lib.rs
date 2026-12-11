@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod slot_ab_coordinator;
+pub mod sovereign_tls;
 pub mod tuf_aup_bundle_verifier;
 
 /// Crate identifier.

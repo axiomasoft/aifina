@@ -242,8 +242,8 @@ pub(crate) fn dispatch_worker_request(
             }
         }
         WorkerRequest::ParseBankStatement { catalog } => {
-            match crate::bank_statement_worker::parse(&catalog, body) {
-                Ok(file) => ok_body_response(&file),
+            match crate::compat::dispatch_legacy_bank_statement(&catalog, body) {
+                Ok(data) => ok_body_response(&data),
                 Err(problem) => err_response(&problem.code, problem.detail),
             }
         }

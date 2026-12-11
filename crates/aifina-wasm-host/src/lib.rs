@@ -17,8 +17,11 @@ pub mod executor;
 pub mod killswitch_hook;
 pub mod limiter;
 pub mod linker;
+pub mod local_cwasm_cache;
 pub mod policy;
-pub mod posting_sandbox;
+
+pub use wasmparser;
+pub use wasmtime;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,8 +39,9 @@ pub use aot_cache::{
 pub use engine::{
     BATCH_EPOCH_DEADLINE_TICKS, BATCH_FUEL_BUDGET, BATCH_MAX_MEMORY_BYTES, DeploymentProfile,
     EPOCH_TICK_MS, HOOK_EPOCH_DEADLINE_TICKS, HOOK_FUEL_BUDGET, HOOK_MAX_MEMORY_BYTES,
-    INIT_FUEL_BUDGET, KIB, MAX_HOSTCALL_FUEL_BYTES, MAX_RANDOM_BYTES, MAX_RESOURCE_HANDLES,
-    MAX_WASM_STACK_BYTES, MIB, OS_WORKER_STACK_BYTES, WorkloadClass, build_hardened_engine,
+    INIT_FUEL_BUDGET, KIB, LOCKED_DETERMINISM_FLAGS, MAX_HOSTCALL_FUEL_BYTES, MAX_RANDOM_BYTES,
+    MAX_RESOURCE_HANDLES, MAX_WASM_STACK_BYTES, MIB, OS_WORKER_STACK_BYTES,
+    WasmtimeDeterminismFlags, WorkloadClass, build_hardened_engine,
     kernel_release_allows_pagemap_scan, spawn_shared_epoch_ticker,
 };
 pub use error::{WasmHostError, WasmProblemDetails};
@@ -53,9 +57,10 @@ pub use linker::{
     ALLOWED_WASI_INTERFACES, DeterministicMonotonicClock, FixedWallClock, HostStoreState,
     PluginRuntimeState, configure_strict_7_interface_linker,
 };
+pub use local_cwasm_cache::{LOCAL_CWASM_CACHE_MAX_BYTES, LocalCwasmCache};
 pub use policy::{
-    MAX_BR_TABLE_TARGETS, MAX_HOOK_WASM_BYTES, MAX_JAVY_HOOK_BYTES, PolicyViolation,
-    validate_wasm_policy,
+    BANNED_HTTP_CRATE, MAX_BR_TABLE_TARGETS, MAX_HOOK_WASM_BYTES, MAX_JAVY_HOOK_BYTES,
+    PolicyViolation, validate_wasm_policy,
 };
 
 /// Crate identifier.
@@ -156,4 +161,6 @@ impl Drop for WasmHostRuntime {
         }
     }
 }
-pub mod tax_pack_host;
+
+#[cfg(test)]
+mod tests;

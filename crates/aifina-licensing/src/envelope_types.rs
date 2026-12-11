@@ -34,7 +34,11 @@ pub enum LeaseMode {
     PartnerWholesalePool,
 }
 
-/// Plane B TKS submission provider mode.
+/// Canonical open delivery channel identifier for offline XML + PDF417 export only.
+pub const DELIVERY_CHANNEL_OFFLINE_ONLY: &str = "offline_xml_pdf417_only";
+
+/// Legacy Plane B TKS submission provider enum retained for backwards compatibility with
+/// existing `.axlic` issuers; [`PlaneBRegcontentV1::delivery_channel`] accepts any open string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TksSubmissionProvider {
@@ -44,6 +48,18 @@ pub enum TksSubmissionProvider {
     KonturExternFailover,
     /// Offline XML + PDF417 export only.
     OfflineXmlPdf417Only,
+}
+
+impl TksSubmissionProvider {
+    /// Maps this legacy provider enum to its canonical open `delivery_channel` string.
+    #[must_use]
+    pub const fn as_delivery_channel(self) -> &'static str {
+        match self {
+            Self::AstralOemPrimary => "astral_oem_primary",
+            Self::KonturExternFailover => "kontur_extern_failover",
+            Self::OfflineXmlPdf417Only => DELIVERY_CHANNEL_OFFLINE_ONLY,
+        }
+    }
 }
 
 /// Plane C funding mode (`Tariffler`).
@@ -107,8 +123,10 @@ pub struct PlaneBRegcontentV1 {
     pub updates_until: String,
     /// Whether Law Watch operational deltas are enabled.
     pub law_watch_deltas_enabled: bool,
-    /// Configured TKS submission provider.
-    pub tks_submission_provider: TksSubmissionProvider,
+    /// Open delivery channel identifier (wire-compatible with legacy `tksSubmissionProvider`,
+    /// also accepts `deliveryChannel` alias and arbitrary country/partner channels).
+    #[serde(rename = "tksSubmissionProvider", alias = "deliveryChannel")]
+    pub delivery_channel: String,
     /// Quota of TKS-enabled organizations.
     pub tks_submission_orgs_quota: u32,
     /// `INV-REGC-9`: installed `.atcp` packs operate indefinitely after `updatesUntil`.

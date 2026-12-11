@@ -273,10 +273,16 @@ fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), TufVerifyError> {
 /// - EVERY key referenced by ANY of the 4 roles AND EVERY key in `root.keys` MUST be PureEdDSA
 ///   `Ed25519` (no RSA/ECDSA/weak algorithms in any role).
 pub fn validate_tuf_root_policy(root_signed: &Root) -> Result<(), TufVerifyError> {
+    let mut seen_pubkeys = BTreeSet::new();
     for (key_id, key) in &root_signed.keys {
-        if !matches!(key, Key::Ed25519 { .. }) {
+        let Key::Ed25519 { keyval, .. } = key else {
             return Err(TufVerifyError::RootPolicyRejected(format!(
                 "non-Ed25519 key '{key_id:?}' forbidden in TUF root keys map"
+            )));
+        };
+        if !seen_pubkeys.insert(keyval.public.as_ref().to_vec()) {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "duplicate Ed25519 public key material detected at key '{key_id:?}'"
             )));
         }
     }
@@ -293,6 +299,11 @@ pub fn validate_tuf_root_policy(root_signed: &Root) -> Result<(), TufVerifyError
             ))
         })?;
         let distinct_keyids: BTreeSet<_> = role.keyids.iter().collect();
+        if distinct_keyids.len() != role.keyids.len() {
+            return Err(TufVerifyError::RootPolicyRejected(format!(
+                "role '{role_type:?}' contains duplicate keyid entries"
+            )));
+        }
         let threshold = role.threshold.get();
         if threshold < 1 {
             return Err(TufVerifyError::RootPolicyRejected(format!(

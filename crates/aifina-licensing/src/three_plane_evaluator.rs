@@ -8,8 +8,9 @@ use aifina_core::{ProblemDetails, ProblemViolation};
 use serde::{Deserialize, Serialize};
 
 use crate::envelope_codec::{
-    EnvelopePayloadV1, InstanceContour, LeaseMode, TksSubmissionProvider, parse_iso_utc_epoch_secs,
+    EnvelopePayloadV1, InstanceContour, LeaseMode, parse_iso_utc_epoch_secs,
 };
+use crate::envelope_types::DELIVERY_CHANNEL_OFFLINE_ONLY;
 use crate::hw_quorum_shamir::{HwQuorumVerdict, HwTraitKind, verify_hw_quorum};
 
 /// Candidate organization for deterministic `maxActiveOrgs` ranking.
@@ -99,8 +100,9 @@ pub struct PlaneBVerdict {
     pub updates_expired: bool,
     /// `INV-REGC-9`: always `true` — installed `.atcp` packs continue operating indefinitely.
     pub stale_pack_read_write_allowed: bool,
-    /// Configured TKS provider.
-    pub tks_submission_provider: TksSubmissionProvider,
+    /// Configured open delivery channel (e.g. `"astral_oem_primary"`, `"offline_xml_pdf417_only"`, `"peppol_as4"`).
+    #[serde(rename = "deliveryChannel", alias = "tksSubmissionProvider")]
+    pub delivery_channel: String,
     /// TKS organization quota.
     pub tks_submission_orgs_quota: u32,
 }
@@ -258,7 +260,7 @@ impl ThreePlaneEvaluator {
                 updates_until_epoch_secs,
                 updates_expired,
                 stale_pack_read_write_allowed: pb.stale_pack_read_write_allowed,
-                tks_submission_provider: pb.tks_submission_provider,
+                delivery_channel: pb.delivery_channel.clone(),
                 tks_submission_orgs_quota: pb.tks_submission_orgs_quota,
             },
             plane_c: PlaneCVerdict {
@@ -326,7 +328,7 @@ impl ThreePlaneEvaluator {
         }
 
         if is_tks_submission {
-            if plane_b.tks_submission_provider == TksSubmissionProvider::OfflineXmlPdf417Only {
+            if plane_b.delivery_channel == DELIVERY_CHANNEL_OFFLINE_ONLY {
                 return Err(ProblemDetails::from_code(
                     "aifina.license.slot_not_entitled",
                     "Plane B TKS provider is configured as offline_xml_pdf417_only; cloud TKS gateway disabled",

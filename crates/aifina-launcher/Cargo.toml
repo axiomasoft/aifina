@@ -16,6 +16,8 @@ path = "src/main.rs"
 aifina-core = { workspace = true }
 aifina-store-sqlite = { workspace = true }
 tough = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = { workspace = true }
 rustix = { workspace = true }
 zip = { workspace = true }
 sha2 = { workspace = true }

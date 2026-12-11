@@ -5,6 +5,7 @@ pub mod grid_window;
 pub mod key_ledger_reconciler;
 pub mod metadata_kernel;
 pub mod schema_builder;
+pub mod slot_guard;
 
 use aifina_core::ProblemDetails;
 

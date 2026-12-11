@@ -16,7 +16,7 @@ use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_pack_ru_connector::vat::stage_6v_bridge::{
     PendingSeparateProp, build_separate_prop_row, map_wasm_art170_err,
 };
-use aifina_wasm_host::tax_pack_host::TaxPackHost;
+use aifina_tax_host::tax_pack_host::TaxPackHost;
 use futures_util::FutureExt;
 use rusqlite::Connection;
 

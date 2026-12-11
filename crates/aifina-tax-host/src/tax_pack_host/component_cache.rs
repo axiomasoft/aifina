@@ -1,10 +1,10 @@
 //! Process-private compiled components belonging to the shared batch engine.
 use super::component_failed as problem;
-use crate::{
+use aifina_core::ProblemDetails;
+use aifina_wasm_host::{
     DeploymentProfile, SignedCwasmEnvelope, WasmHostRuntime, WorkloadClass,
     load_verified_cwasm_ram, precompile_from_verified_wasm,
 };
-use aifina_core::ProblemDetails;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};

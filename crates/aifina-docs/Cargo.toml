@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 aifina-authz.workspace = true
+aifina-studio.workspace = true
+aifina-wasm-host.workspace = true
 blake3.workspace = true
 sha2.workspace = true
 aifina-tax.workspace = true
@@ -20,7 +22,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
 tokio.workspace = true
+wasm-encoder.workspace = true
 
 [lints]
 workspace = true

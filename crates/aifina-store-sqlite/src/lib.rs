@@ -19,6 +19,7 @@
 
 pub mod authority_keychain;
 pub mod encrypted_vacuum_backup;
+pub mod kernel;
 pub mod licensing;
 pub mod local_authority_anchor;
 pub mod local_vault_cas_adapter;
@@ -46,6 +47,10 @@ pub fn apply_sqlite_p27_partner_tx2_migrations(
 }
 
 /// Re-exported `rusqlite` crate linked against patched `sqlite3mc 2.7.1`.
+pub use kernel::{
+    MIN_MIGRATOR_BUSY_TIMEOUT_MS, SqliteMigrationBackup, create_vacuum_into_pre_backup,
+    enforce_single_writer_immediate_sql, execute_12_step_table_rebuild, sanitize_rusqlite_error,
+};
 pub use rusqlite;
 
 /// Crate identifier.

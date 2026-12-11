@@ -45,7 +45,7 @@ pub fn findings(
     if hex::encode(Sha256::digest(bytes)) != schedule.pack_sha256 {
         return Err(invalid("installed pack digest mismatch"));
     }
-    let archive = aifina_parser_sandbox::atcp_archive::read_pack(bytes)?;
+    let archive = aifina_tax_host::atcp_archive::read_pack(bytes)?;
     let rules = MonthCloseRules::from_verified_document(
         archive
             .files

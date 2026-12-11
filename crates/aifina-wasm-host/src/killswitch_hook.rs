@@ -4,7 +4,6 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use aifina_core::ProblemDetails;
-use aifina_studio::hooks::lifecycle_runner::HookFailure;
 
 use crate::{PluginRuntimeState, WasmHostRuntime};
 
@@ -28,13 +27,13 @@ pub struct PostingHookAbortDecision {
 pub struct PostingHookAbortGuard;
 
 impl PostingHookAbortGuard {
-    /// Classifies a [`HookFailure`] into a mandatory full-command abort decision.
+    /// Classifies a hook failure [`ProblemDetails`] into a mandatory full-command abort decision.
     #[must_use]
-    pub fn on_hook_failure(failure: HookFailure) -> PostingHookAbortDecision {
+    pub fn on_hook_failure(problem: ProblemDetails) -> PostingHookAbortDecision {
         PostingHookAbortDecision {
             rollback_savepoint: POSTING_HOOK_SAVEPOINT,
             abort_outer_command: true,
-            problem: failure.problem(),
+            problem,
         }
     }
 }
@@ -78,7 +77,7 @@ mod tests {
             "doc_1",
         );
         assert_eq!((tp.status, tp.retryable), (503, true));
-        let ta = PostingHookAbortGuard::on_hook_failure(HookFailure::Epoch);
+        let ta = PostingHookAbortGuard::on_hook_failure(tp.into_problem_details());
         assert!(
             ta.abort_outer_command
                 && ta.rollback_savepoint == POSTING_HOOK_SAVEPOINT
@@ -104,11 +103,7 @@ mod tests {
             (rp.code, rp.status, rp.retryable),
             ("aifina.plugin.incompatible_or_parked", 503, false)
         );
-        let ra = PostingHookAbortGuard::on_hook_failure(HookFailure::Host(Box::new(
-            ProblemDetails::from_code(rp.code, rp.detail)
-                .with_status(rp.status)
-                .with_retryable(rp.retryable),
-        )));
+        let ra = PostingHookAbortGuard::on_hook_failure(rp.into_problem_details());
         assert!(
             ra.abort_outer_command
                 && ra.problem.code == "aifina.plugin.incompatible_or_parked"

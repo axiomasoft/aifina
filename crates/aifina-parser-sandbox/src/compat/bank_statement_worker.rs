@@ -1,5 +1,5 @@
 //! Bank imports use the same resource-limited worker and AFSB framing as spreadsheets.
-use super::{SandboxedParserHost, WorkerRequest, extract_worker_payload};
+use crate::{SandboxedParserHost, WorkerRequest, extract_worker_payload};
 use aifina_core::ProblemDetails;
 use aifina_ports::{
     SandboxQuota,

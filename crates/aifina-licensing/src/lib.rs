@@ -15,7 +15,9 @@ pub mod envelope_types;
 pub mod gf256_297;
 pub mod hw_probe;
 pub mod hw_quorum_shamir;
+pub mod hwm_revocation;
 pub mod op_registry;
+pub mod operation_classifier;
 pub mod state_machine;
 pub mod three_plane_evaluator;
 
@@ -37,12 +39,18 @@ pub use envelope_codec::{
     evaluate_envelope_seq, evaluate_tariffler_policy_epoch, parse_and_verify_axlic,
     parse_iso_utc_epoch_secs,
 };
+pub use envelope_types::DELIVERY_CHANNEL_OFFLINE_ONLY;
 pub use hw_probe::{build_hw_binding_from_traits, parse_hw_traits_json, probe_local_hw_traits};
 pub use hw_quorum_shamir::{
     CANONICAL_HW_TRAITS, HW_QUORUM_THRESHOLD_K, HW_QUORUM_TOTAL_N, HwQuorumVerdict,
     HwRebindRequest, HwTraitKind, ShamirShare, compute_hw_trait_digest, reconstruct_secret_3_of_5,
     split_secret_3_of_5, split_secret_3_of_5_deterministic, verify_hw_quorum,
 };
+pub use hwm_revocation::{
+    ERR_DEVICE_REVOKED_WIPE, EpochRevocationHook, EpochRevocationVerdict, FourLayerLicenseHwmGuard,
+    SyncLicenseHwmInput, SyncLicenseHwmVerdict,
+};
+pub use operation_classifier::{AifinaOperationClassifier, OperationClassifier};
 pub use state_machine::{
     EntitlementEvaluationInput, EntitlementEvaluationResult, EntitlementStateMachine,
     OperationLicenseClass, PlaneAState, classify_command_operation, classify_http_operation,

@@ -1,9 +1,12 @@
 //! Production `aifina-tax` pack adapters over the WASM component host and the parser sandbox.
+pub mod atcp_archive;
+pub mod tax_pack_host;
+
 use aifina_core::ProblemDetails;
 use aifina_tax::adapters::dispatch::{InstallRequest, PackHost};
 use aifina_tax::domain::pack::Archive;
 use aifina_tax::ports::CountryTaxPackRunner;
-use aifina_wasm_host::tax_pack_host::{TaxPackHost, component_failed};
+pub use tax_pack_host::{LedgerDelta, ReturnOutput, TagAggregate, TaxPackHost, component_failed};
 
 /// A verified country-pack component serving the tax runner port.
 pub struct TaxPackRunner(TaxPackHost);
@@ -30,14 +33,11 @@ pub struct CountryPackHost;
 impl PackHost for CountryPackHost {
     type Runner = TaxPackRunner;
     fn archive(&self, req: &InstallRequest) -> Result<Archive, ProblemDetails> {
-        let aifina_parser_sandbox::atcp_archive::DecodedPack {
+        let crate::atcp_archive::DecodedPack {
             bytes,
             archive,
             module,
-        } = aifina_parser_sandbox::atcp_archive::decode_archive(
-            &req.archive,
-            req.module.as_deref(),
-        )?;
+        } = crate::atcp_archive::decode_archive(&req.archive, req.module.as_deref())?;
         if let Some(module) = &module {
             aifina_wasm_host::validate_wasm_policy(module, 16 << 20, true)
                 .map_err(component_failed)?;
@@ -51,7 +51,7 @@ impl PackHost for CountryPackHost {
         })
     }
     fn validate(&self, name: &str, xsd: &str, xml: &[u8]) -> Result<(), ProblemDetails> {
-        aifina_parser_sandbox::atcp_archive::validate_schema(name, xsd, xml)
+        crate::atcp_archive::validate_schema(name, xsd, xml)
     }
     fn component(
         &self,

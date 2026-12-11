@@ -8,10 +8,25 @@ use std::sync::Arc;
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use aifina_ports::CommandEnvelope;
 use aifina_store_pg::{
-    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PgStoreError,
-    PullCursor, TenantPrologueCtx, TenantTx, TenantTxPrologue,
-    assert_offline_push_command_admissible, pull_tenant_deltas,
+    ClaimDisasterRecoveryWriterCommand, OfflineOutboxPushItem, OfflinePushOutcome, PullCursor,
+    TenantPrologueCtx, TenantTx, TenantTxPrologue, assert_offline_push_command_admissible,
+    compute_tenant_cas_oid, derive_tenant_cas_salt, pull_tenant_deltas,
 };
+
+fn cas_tenant_master_salt() -> &'static [u8; 32] {
+    static MASTER: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    MASTER.get_or_init(|| {
+        let mut seed = [0u8; 32];
+        let _ = getrandom::fill(&mut seed);
+        seed
+    })
+}
+
+/// Computes the per-tenant HMAC-SHA256 CAS OID for a content digest (`0` cross-tenant oracle).
+pub(crate) fn tenant_hmac_cas_oid(tenant_id: &str, content_blake3_hex: &str) -> String {
+    let salt = derive_tenant_cas_salt(cas_tenant_master_salt(), tenant_id);
+    compute_tenant_cas_oid(&salt, content_blake3_hex.to_ascii_lowercase().as_bytes())
+}
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -57,13 +72,18 @@ pub(crate) async fn handle_cas_init_upload(
         }
     };
 
+    let tenant_cas_oid = tenant_hmac_cas_oid(pctx.tenant_ctx.tenant_id.as_str(), blake3_hex);
     match state.cas_store.init_upload(
         pctx.tenant_ctx.org_id.as_str(),
         upload_id,
         blake3_hex,
         total_bytes,
     ) {
-        Ok(meta) => jcs_json_response(StatusCode::CREATED, &meta, &[]),
+        Ok(meta) => jcs_json_response(
+            StatusCode::CREATED,
+            &meta,
+            &[("X-Tenant-Cas-Oid", tenant_cas_oid)],
+        ),
         Err(prob) => jcs_problem_response(&prob),
     }
 }
@@ -78,14 +98,21 @@ pub(crate) async fn handle_cas_head_upload(
         .cas_store
         .head_upload(pctx.tenant_ctx.org_id.as_str(), &upload_id)
     {
-        Ok(meta) => Response::builder()
-            .status(StatusCode::OK)
-            .header("Upload-Offset", meta.confirmed_offset.to_string())
-            .header("Upload-Length", meta.total_bytes.to_string())
-            .header("Upload-Complete", meta.complete.to_string())
-            .header("X-Upload-Blake3", meta.expected_blake3_hex)
-            .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty())),
+        Ok(meta) => {
+            let cas_oid = tenant_hmac_cas_oid(
+                pctx.tenant_ctx.tenant_id.as_str(),
+                &meta.expected_blake3_hex,
+            );
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("Upload-Offset", meta.confirmed_offset.to_string())
+                .header("Upload-Length", meta.total_bytes.to_string())
+                .header("Upload-Complete", meta.complete.to_string())
+                .header("X-Upload-Blake3", meta.expected_blake3_hex)
+                .header("X-Tenant-Cas-Oid", cas_oid)
+                .body(Body::empty())
+                .unwrap_or_else(|_| Response::new(Body::empty()))
+        }
         Err(prob) => jcs_problem_response(&prob),
     }
 }
@@ -144,6 +171,7 @@ pub(crate) async fn handle_cas_get_blob(
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
     let org_id = pctx.tenant_ctx.org_id.as_str();
+    let tenant_cas_oid = tenant_hmac_cas_oid(pctx.tenant_ctx.tenant_id.as_str(), &blob_id);
     let total_len = match state.cas_store.blob_len(org_id, &blob_id) {
         Ok(len) => len,
         Err(prob) => return jcs_problem_response(&prob),
@@ -170,6 +198,7 @@ pub(crate) async fn handle_cas_get_blob(
                     format!("bytes {start}-{end_inc}/{total_len}"),
                 )
                 .header(CONTENT_LENGTH, slice.len().to_string())
+                .header("X-Tenant-Cas-Oid", tenant_cas_oid.as_str())
                 .body(Body::from(slice))
                 .unwrap_or_else(|_| Response::new(Body::empty())),
             Err(prob) => jcs_problem_response(&prob),
@@ -194,6 +223,7 @@ pub(crate) async fn handle_cas_get_blob(
             .header(CONTENT_TYPE, "application/octet-stream")
             .header(ACCEPT_RANGES, "bytes")
             .header(CONTENT_LENGTH, all.len().to_string())
+            .header("X-Tenant-Cas-Oid", tenant_cas_oid.as_str())
             .body(Body::from(all))
             .unwrap_or_else(|_| Response::new(Body::empty())),
         Err(prob) => jcs_problem_response(&prob),
@@ -253,9 +283,8 @@ pub(crate) async fn handle_sync_pull_deltas(
     {
         Ok(p) => p,
         Err(e) => {
-            return jcs_problem_response(
-                &PgStoreError::Backend(e.to_string()).to_problem_details(),
-            );
+            let sanitized = aifina_store_pg::sanitize_sqlx_error_without_sql(&e);
+            return jcs_problem_response(&sanitized.to_problem_details());
         }
     };
     if let Err(e) = tx.commit().await {

@@ -401,19 +401,19 @@ pub(crate) async fn capture_post_commit_wal_lsn_on_conn_impl(
     Ok(lsn)
 }
 
-/// Maps a raw [`sqlx::Error`] into a canonical [`PgStoreError`] suitable for RFC 9457
-/// `ProblemDetails` translation without leaking sensitive existence-oracle details.
+/// Maps a raw [`sqlx::Error`] into a canonical [`PgStoreError`] wrapped through
+/// [`aifina_ports::SanitizedDbError`] so zero raw PostgreSQL `DETAIL`/`HINT` or row values leak.
 pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
     if let sqlx::Error::Database(ref db_err) = err {
         let code = db_err.code();
-        let msg = db_err.message();
+        let msg = crate::kernel::sanitized_error::scrub_pg_driver_message(db_err.message());
         if code.as_deref() == Some("42501") {
             return PgStoreError::RlsViolation(format!("{org_id}: {msg}"));
         }
         if code.as_deref() == Some("23514") && msg.contains("I3_INVALID_STORNO_TARGET") {
             return PgStoreError::InvalidStornoTarget;
         }
-        if let Some(stale) = module_epoch::map_module_epoch_error(msg, org_id) {
+        if let Some(stale) = module_epoch::map_module_epoch_error(&msg, org_id) {
             return stale;
         }
         if code.as_deref() == Some("55000")
@@ -430,9 +430,6 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         if msg.contains("AXIOMA_AUTHORITY_FENCED") {
             return PgStoreError::AuthorityFenced(format!("{org_id}: {msg}"));
         }
-        if let Some(stale) = module_epoch::map_module_epoch_error(msg, org_id) {
-            return stale;
-        }
         if code.as_deref() == Some("55000")
             || msg.contains("AXIOMA_PLACEMENT_FENCED")
             || msg.contains("ERR_WRITE_FENCE_CLOSED")
@@ -441,5 +438,6 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
             return PgStoreError::PlacementFenced(format!("{org_id}: {msg}"));
         }
     }
-    PgStoreError::Backend(err.to_string())
+    let sanitized = crate::kernel::sanitize_sqlx_error_without_sql(&err);
+    PgStoreError::Backend(sanitized.to_string())
 }

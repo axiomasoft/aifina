@@ -29,6 +29,7 @@ aifina-reghub.workspace = true
 aifina-render = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }
+aifina-tax-host = { workspace = true }
 aifina-parser-sandbox = { workspace = true }
 reqwest.workspace = true
 axum = { workspace = true }
@@ -36,6 +37,7 @@ tower = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
 rmcp = { workspace = true }
 arc-swap = { workspace = true }
 base64 = { workspace = true }
