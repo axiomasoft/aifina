@@ -82,6 +82,7 @@ impl DualDbDdlCompiler {
         crate::finbridge_tables::append_constraints(t, &mut out);
         crate::catering_tables::constraints(t.name, &mut out);
         crate::seller_report_tables::append_constraints(t.name, &mut out);
+        crate::holding_tables::append_constraints(t.name, &mut out);
         crate::migration_tables::append_foreign_keys(t.name, &mut out);
         crate::stock_tables::append_constraints(t.name, &mut out);
         out.push_str(crate::metadata_tables::foreign_keys(t.name));

@@ -248,6 +248,7 @@ pub const SQLITE_GUARDS: &str = concat!(
 
 pub(crate) fn references(table: &str) -> &'static str {
     match table {
+        "fin_journal_entry" => ",\n    UNIQUE (org_id, id, book_code)",
         "fin_soft_post_admission" => {
             ",\n    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),\n    CHECK ((close_run_id IS NULL AND length(trim(override_reason))>0 AND override_reason IS NOT NULL) OR (close_run_id IS NOT NULL AND override_reason IS NULL))"
         }

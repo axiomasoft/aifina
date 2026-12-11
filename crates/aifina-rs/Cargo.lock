@@ -305,6 +305,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-stock",
  "serde",
+]
 
 [[package]]
 name = "aifina-config-holding"

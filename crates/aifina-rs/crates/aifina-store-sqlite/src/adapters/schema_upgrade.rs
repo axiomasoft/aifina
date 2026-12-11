@@ -114,6 +114,7 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         .chain(aifina_schema_gen::legal_tables::tables())
         .chain(aifina_schema_gen::catering_tables::tables())
         .chain(aifina_schema_gen::seller_report_tables::tables())
+        .chain(aifina_schema_gen::holding_tables::tables())
         .collect();
     for spec in &tables {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)

@@ -1,0 +1,134 @@
+# schema: aifina.studio/v2
+# Managed Forms 2.0 workbench for holding ICMR matrix, tax_filing_unit tree, and consolidated reports.
+form:
+  schema_id: holding.consolidation_workbench
+  revision_id: cst_01J9Z9H8G7F6E5D4C3B2A1Z0Y9
+  entity_ref: holding.consolidation_run
+  title: Holding Consolidation & ICMR Workbench
+  slots:
+    - doc.holding_consolidation.tabs
+  nodes:
+    - id: tb_holding
+      component: AfToolbar
+      actions:
+        - actionId: act_reconcile_icmr
+          label: Reconcile ICMR Matrix
+          emphasis: secondary
+          command: holding.icmr_reconcile
+          shortcut: Ctrl+Shift+R
+        - actionId: act_run_elimination
+          label: Post MGMT_ELIM Snapshot
+          emphasis: primary
+          command: holding.consolidate
+          shortcut: Ctrl+Shift+E
+    - id: flt_holding
+      component: AfFilterBar
+      filters:
+        - key: posting_period
+          label: Posting Period
+          kind: text
+        - key: vgo_class
+          label: VGO Class
+          kind: enum
+        - key: match_status
+          label: ICMR Status
+          kind: enum
+        - key: filing_unit_id
+          label: Filing Unit
+          kind: text
+    - id: kpi_icmr_unresolved
+      component: AfKpi
+      label: Unresolved ICMR Pairs
+      metricKey: holding.icmr_unresolved_count
+    - id: grid_icmr_matrix
+      component: AfDataGrid
+      queryRef: grp_intercompany_pair
+      rowHeightPx: 36
+      pinnedLeftCols: 2
+      columns:
+        - key: posting_period
+          title: Period
+          kind: text
+          widthPx: 100
+        - key: vgo_class
+          title: VGO Class
+          kind: badge
+          widthPx: 180
+        - key: match_status
+          title: ICMR Status
+          kind: badge
+          widthPx: 210
+        - key: seller_net
+          title: Seller Net
+          kind: money
+          widthPx: 140
+        - key: buyer_net
+          title: Buyer Net
+          kind: money
+          widthPx: 140
+        - key: fx_cutoff_diff
+          title: FX Cutoff Diff
+          kind: money
+          widthPx: 140
+        - key: unresolved_diff
+          title: Unresolved Diff
+          kind: money
+          widthPx: 140
+    - id: grid_filing_unit_tree
+      component: AfDataGrid
+      queryRef: grp_perimeter
+      rowHeightPx: 36
+      pinnedLeftCols: 1
+      columns:
+        - key: member_org_id
+          title: Group Entity
+          kind: text
+          widthPx: 200
+        - key: root_filing_unit_id
+          title: Root Filing Unit
+          kind: text
+          widthPx: 200
+        - key: parent_filing_unit_id
+          title: Parent Filing Unit
+          kind: text
+          widthPx: 200
+        - key: functional_currency
+          title: Currency
+          kind: badge
+          widthPx: 100
+        - key: is_elimination_entity
+          title: Virtual Elimination
+          kind: badge
+          widthPx: 140
+    - id: grid_shadow_lot_urp
+      component: AfDataGrid
+      queryRef: grp_lot_group_cost
+      rowHeightPx: 36
+      columns:
+        - key: cost_lot_id
+          title: Cost Lot
+          kind: text
+          widthPx: 200
+        - key: c_ext_rem
+          title: External Cost
+          kind: money
+          widthPx: 140
+        - key: vat_cap_rem
+          title: Capitalized Tax
+          kind: money
+          widthPx: 140
+        - key: urp_rem
+          title: Unrealized Profit
+          kind: money
+          widthPx: 140
+        - key: group_impairment_rem
+          title: Group Impairment
+          kind: money
+          widthPx: 140
+    - id: rpt_consolidated_skd
+      component: AfReportSkd
+      reportCode: holding.consolidated_package
+      enableDrillDown: true
+      exportFormats:
+        - xlsx_streaming
+        - pdf_a2u
