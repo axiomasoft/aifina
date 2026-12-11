@@ -33,6 +33,7 @@ members = [
     "crates/aifina-olap",
     "crates/aifina-ci",
     "crates/aifina-qualification",
+    "crates/aifina-release-gate",
     "crates/aifina-ctx",
     "crates/aifina-cli",
 
@@ -123,6 +124,7 @@ aifina-authz          = { path = "crates/aifina-authz", default-features = false
 aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
 aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
 aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features = false }
+aifina-launcher       = { path = "crates/aifina-launcher", default-features = false }
 aifina-org            = { path = "crates/aifina-org", default-features = false }
 aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
 aifina-api            = { path = "crates/aifina-api", default-features = false }
@@ -135,6 +137,7 @@ aifina-xml-xsd        = { path = "crates/aifina-xml-xsd", default-features = fal
 aifina-crypto-gost    = { path = "crates/aifina-crypto-gost", default-features = false }
 aifina-olap           = { path = "crates/aifina-olap", default-features = false }
 aifina-ci             = { path = "crates/aifina-ci", default-features = false }
+aifina-release-gate   = { path = "crates/aifina-release-gate", default-features = false }
 aifina-ctx            = { path = "crates/aifina-ctx", default-features = false }
 aifina-licensing      = { path = "crates/aifina-licensing", default-features = false }
 aifina-partners       = { path = "crates/aifina-partners", default-features = false }
