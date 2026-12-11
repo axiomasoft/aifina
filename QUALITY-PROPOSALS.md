@@ -301,3 +301,11 @@ cargo +1.99.1 build --manifest-path crates/aifina-rs/Cargo.toml --locked \
 
 `compile_promote_ddl` теперь пропускает в ключ, индексы и RLS только объявленные столбцы. `extra_check` у столбца и `where_clause` у индекса по-прежнему подставляются в DDL как есть. Сейчас `physical_package_emitter` их не заполняет. Если Studio начнёт переносить в них пользовательские выражения, понадобится типизированное дерево условий вместо строк.
 
+## 45. Владелец не может развернуть план счетов через PG-шину команд
+
+После исправления `ends_with` и ключей P10/P12 тесты `aifina-api` `coa_pg_restart` и `month_close_pg_restart` доходят до `coa.profile.bootstrap` и получают 403 `role lacks tax capability`. Коммит `35c75698` добавил в `aifina-store-pg/src/cqrs_adapters/command.rs` проверку способности `ledger.coa.manage` для этой команды. Тесты работают от роли `owner`, а в `mask_for_owner` (`aifina-authz/src/persona_masks.rs`) этой способности нет по матрице Access 01 §4. Локальный клиент пропускает `standalone_owner`, поэтому расхождение видно только в PG. Нужно решение владельца матрицы: добавить `ledger.coa.manage` владельцу или перевести PG-сценарии на роль главного бухгалтера.
+
+## 46. MCP-сводка по зарплате отказывает там, где тест ждёт свёртку
+
+`authorization_checks_e2e::session_and_org_authorization_enforces_approval_and_sensitive_read_boundaries` падает на `sensitive_reports.rs:194`. Коммит `3bac76a1` добавил в `execute_payroll_summary_query` отказ 403 для канала `mcp_tool`, когда липкий маршрутизатор пометил корзину неразглашаемой. Тест ожидает 200, запись `AuditRead` и свёртку малого направления. Нужно выбрать одно правило: MCP получает свёрнутые корзины, как веб-интерфейс, или получает отказ, и тогда тест проверяет отказ и запись аудита.
+
