@@ -1,8 +1,16 @@
-//! Host-independent restaurant shift and stock evidence.
+//! Host-independent restaurant shift and stock evidence (thin Layer-1 adapter emitting
+//! `axioma-integrations` canonical facts).
 pub mod kitchen;
 pub mod shift;
 #[cfg(test)]
 mod smoke;
+
+use axioma_integrations::facts::FactTopic;
+
+/// Canonical fact topic emitted for operational shift closures.
+pub const CANONICAL_SHIFT_TOPIC: FactTopic = FactTopic::OperationalShiftClosed;
+/// Canonical fact topic emitted for natural-quantity kitchen/warehouse consumption.
+pub const CANONICAL_CONSUMPTION_TOPIC: FactTopic = FactTopic::InventoryConsumptionCommitted;
 
 use crate::sibling::deal::invalid;
 use aifina_core::{ProblemDetails, scan_json_strict};

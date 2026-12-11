@@ -1,6 +1,7 @@
 //! Core SDK [`SchemaModule`] definitions (`core.foundation`, `core.operations`, `core.sync`,
-//! `core.pack_pinning`, `core.cas`, `core.multi_country`).
+//! `core.pack_pinning`, `core.cas`, `core.multi_country`, `core.axioma_integrations`).
 
+pub mod integrations;
 pub mod multi_country;
 pub mod pinning_and_cas;
 pub mod sync;

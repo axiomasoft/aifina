@@ -44,6 +44,7 @@ const LEGACY_BASELINE_PREFIXES: &[&str] = &[
     "hr_",
     "imp_",
     "info_",
+    "integ_",
     "inv_",
     "kk_",
     "lease_",

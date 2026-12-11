@@ -9319,6 +9319,84 @@ CALL axioma.install_paired_force_rls('public', 'fin_accounting_period', 'org_id'
 DROP TRIGGER IF EXISTS trg_worm_fin_accounting_period_trunc ON public.fin_accounting_period;
 CREATE TRIGGER trg_worm_fin_accounting_period_trunc BEFORE TRUNCATE ON public.fin_accounting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.integ_webhook_receipt
+CREATE TABLE IF NOT EXISTS public.integ_webhook_receipt (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    provider_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(provider_code)) > 0),
+    webhook_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(webhook_id)) > 0),
+    signature_scheme TEXT COLLATE "C" NOT NULL,
+    payload_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(payload_sha256) = 64),
+    received_at_utc_ms BIGINT NOT NULL,
+    expires_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_integ_webhook_receipt_scheme CHECK (signature_scheme IN ('HMAC_SHA256','ED25519')),
+    CONSTRAINT chk_integ_webhook_receipt_window CHECK (expires_at_utc_ms >= received_at_utc_ms)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_integ_webhook_receipt_provider_id ON public.integ_webhook_receipt (org_id, provider_code, webhook_id);
+CREATE INDEX IF NOT EXISTS idx_integ_webhook_receipt_expiry ON public.integ_webhook_receipt (org_id, expires_at_utc_ms);
+CALL axioma.install_paired_force_rls('public', 'integ_webhook_receipt', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_integ_webhook_receipt_trunc ON public.integ_webhook_receipt;
+CREATE TRIGGER trg_worm_integ_webhook_receipt_trunc BEFORE TRUNCATE ON public.integ_webhook_receipt FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.integ_poll_cursor
+CREATE TABLE IF NOT EXISTS public.integ_poll_cursor (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    connector_key TEXT COLLATE "C" NOT NULL CHECK (length(trim(connector_key)) > 0),
+    stream_key TEXT COLLATE "C" NOT NULL CHECK (length(trim(stream_key)) > 0),
+    cursor_phase TEXT COLLATE "C" NOT NULL,
+    cursor_jcs TEXT COLLATE "C" NOT NULL CHECK ((cursor_jcs::jsonb IS NOT NULL)),
+    cursor_version BIGINT NOT NULL DEFAULT 1 CHECK (cursor_version >= 1),
+    next_poll_after_sec BIGINT NOT NULL DEFAULT 0 CHECK (next_poll_after_sec >= 0),
+    consecutive_failures BIGINT NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    updated_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, connector_key, stream_key),
+    CONSTRAINT chk_integ_poll_cursor_phase CHECK (cursor_phase IN ('INITIAL','OFFSET','OPAQUE_TOKEN','ASYNC_JOB','ARTIFACT_READY','COMPLETED'))
+);
+CREATE INDEX IF NOT EXISTS idx_integ_poll_cursor_due ON public.integ_poll_cursor (org_id, next_poll_after_sec);
+CALL axioma.install_paired_force_rls('public', 'integ_poll_cursor', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_integ_poll_cursor_trunc ON public.integ_poll_cursor;
+CREATE TRIGGER trg_worm_integ_poll_cursor_trunc BEFORE TRUNCATE ON public.integ_poll_cursor FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.integ_sibling_jti_claim
+CREATE TABLE IF NOT EXISTS public.integ_sibling_jti_claim (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    jti TEXT COLLATE "C" NOT NULL CHECK (length(trim(jti)) > 0),
+    issuer TEXT COLLATE "C" NOT NULL CHECK (length(trim(issuer)) > 0),
+    sibling_policy_epoch BIGINT NOT NULL CHECK (sibling_policy_epoch >= 0),
+    correlation_id TEXT COLLATE "C" NOT NULL CHECK (correlation_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    claimed_at_utc_ms BIGINT NOT NULL,
+    expires_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, jti),
+    CONSTRAINT chk_integ_sibling_jti_claim_window CHECK (expires_at_utc_ms > claimed_at_utc_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_integ_sibling_jti_claim_expiry ON public.integ_sibling_jti_claim (org_id, expires_at_utc_ms);
+CALL axioma.install_paired_force_rls('public', 'integ_sibling_jti_claim', 'org_id', NULL, NULL, false, true, false);
+DROP TRIGGER IF EXISTS trg_worm_integ_sibling_jti_claim_trunc ON public.integ_sibling_jti_claim;
+CREATE TRIGGER trg_worm_integ_sibling_jti_claim_trunc BEFORE TRUNCATE ON public.integ_sibling_jti_claim FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.integ_fact_subscription
+CREATE TABLE IF NOT EXISTS public.integ_fact_subscription (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    subscriber_key TEXT COLLATE "C" NOT NULL CHECK (length(trim(subscriber_key)) > 0),
+    fact_topic TEXT COLLATE "C" NOT NULL,
+    direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE',
+    last_fact_id TEXT COLLATE "C" CHECK ((last_fact_id IS NULL OR (last_fact_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    last_dispatched_at_utc_ms BIGINT,
+    created_at_utc_ms BIGINT NOT NULL,
+    updated_at_utc_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_integ_fact_subscription_topic CHECK (fact_topic LIKE 'urn:axioma:fact:%@v%'),
+    CONSTRAINT chk_integ_fact_subscription_status CHECK (status IN ('ACTIVE','PAUSED','DISABLED'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_integ_fact_subscription_key ON public.integ_fact_subscription (org_id, subscriber_key, fact_topic);
+CREATE INDEX IF NOT EXISTS idx_integ_fact_subscription_topic ON public.integ_fact_subscription (org_id, fact_topic, status);
+CALL axioma.install_paired_force_rls('public', 'integ_fact_subscription', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_integ_fact_subscription_trunc ON public.integ_fact_subscription;
+CREATE TRIGGER trg_worm_integ_fact_subscription_trunc BEFORE TRUNCATE ON public.integ_fact_subscription FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
