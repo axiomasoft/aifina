@@ -1110,6 +1110,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-vopr"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-schema-gen",
+ "aifina-stock",
+ "aifina-store-sqlite",
+ "blake3",
+ "jiff 0.2.46",
+ "proptest",
+ "rand_chacha 0.9.0",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aifina-wasm-host"
 version = "0.1.0"
 dependencies = [
