@@ -154,6 +154,14 @@ axioma-archive        = { path = "../packages/erp-sdk/crates/axioma-archive", de
 axioma-ocr            = { path = "../packages/erp-sdk/crates/axioma-ocr", default-features = false }
 axioma-content-watch  = { path = "../packages/erp-sdk/crates/axioma-content-watch", default-features = false }
 axioma-submission     = { path = "../packages/erp-sdk/crates/axioma-submission", default-features = false }
+axioma-api            = { path = "../packages/erp-sdk/crates/axioma-api", default-features = false }
+axioma-client-bridge  = { path = "../packages/erp-sdk/crates/axioma-client-bridge", default-features = false }
+axioma-oem-runtime    = { path = "../packages/erp-sdk/crates/axioma-oem-runtime", default-features = false }
+axioma-testkit        = { path = "../packages/erp-sdk/crates/axioma-testkit", default-features = false }
+axioma-vopr           = { path = "../packages/erp-sdk/crates/axioma-vopr", default-features = false }
+axioma-chaos          = { path = "../packages/erp-sdk/crates/axioma-chaos", default-features = false }
+axioma-cli            = { path = "../packages/erp-sdk/crates/axioma-cli", default-features = false }
+axioma-release-gate   = { path = "../packages/erp-sdk/crates/axioma-release-gate", default-features = false }
 
 # 0b. Internal workspace crates
 aifina-core           = { path = "crates/aifina-core", default-features = false }

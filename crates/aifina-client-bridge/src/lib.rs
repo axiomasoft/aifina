@@ -25,6 +25,10 @@ mod offline_license_integrity_tests;
 pub mod registries;
 pub mod runtime;
 
+pub use axioma_client_bridge::{
+    GridSessionError, GridSessionSnapshot, SyncEventBus, SyncEventSink, drive_non_blocking_sink,
+};
+
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-client-bridge";
 

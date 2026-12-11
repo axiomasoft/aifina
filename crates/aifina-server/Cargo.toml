@@ -18,6 +18,7 @@ pack-ru = [
 ]
 
 [dependencies]
+axioma-api = { workspace = true }
 aifina-api = { workspace = true }
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }

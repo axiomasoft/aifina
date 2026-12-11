@@ -39,6 +39,27 @@ pub struct TrustedMfaEvidence {
     pub bound_account: Option<String>,
 }
 
+impl TrustedMfaEvidence {
+    /// Converts into the platform-neutral [`axioma_authz::TrustedMfaEvidence`].
+    #[must_use]
+    pub fn to_axioma(&self) -> axioma_authz::TrustedMfaEvidence {
+        axioma_authz::TrustedMfaEvidence {
+            actor_user_id: self.actor_user_id.clone(),
+            session_id: self.session_id.clone(),
+            factor_kind: self.factor_kind.clone(),
+            verified: self.verified,
+            issued_at_epoch_seconds: self.issued_at_epoch_seconds,
+            resource_scope: self
+                .payment_scope
+                .as_ref()
+                .map(|(org, pay)| (org.clone(), pay.clone().into())),
+            bound_operation: self.bound_operation.clone(),
+            bound_amount_minor: self.bound_amount_minor,
+            bound_account: self.bound_account.clone(),
+        }
+    }
+}
+
 /// Operation binding expected for a `HumanActorProof` check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationProofBinding {

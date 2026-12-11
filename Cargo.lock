@@ -123,6 +123,7 @@ dependencies = [
  "aifina-treasury",
  "aifina-xml-xsd",
  "arc-swap",
+ "axioma-api",
  "axioma-archive",
  "axioma-banking",
  "axioma-edo",
@@ -348,6 +349,7 @@ dependencies = [
  "aifina-treasury",
  "axioma-archive",
  "axioma-banking",
+ "axioma-client-bridge",
  "axioma-edo",
  "axioma-integrations",
  "axioma-ocr",
@@ -991,6 +993,7 @@ dependencies = [
  "aifina-ports",
  "aifina-store-pg",
  "aifina-wasm-host",
+ "axioma-api",
  "axioma-banking",
  "axioma-edo",
  "axioma-submission",
@@ -1840,6 +1843,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-api"
+version = "0.2.0"
+dependencies = [
+ "axioma-authz",
+ "axioma-core",
+ "axioma-ports",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "utoipa",
+ "utoipa-axum",
+]
+
+[[package]]
 name = "axioma-archive"
 version = "0.2.0"
 dependencies = [
@@ -1885,6 +1914,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "axioma-client-bridge"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-studio",
+ "flutter_rust_bridge",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

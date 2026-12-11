@@ -12,23 +12,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use aifina_api::ApiState;
+pub use axioma_api::{ServerReadiness, ShutdownPhase};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-
-/// Strict ordered phase labels recorded during [`GracefulShutdown::execute_ordered_shutdown`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShutdownPhase {
-    /// Phase 1: `/readyz` flipped to `503`.
-    ReadyzSet503,
-    /// Phase 2: HTTP listener stopped accepting new connections & drained (`<= 20 s`).
-    HttpAcceptStoppedAndDrained,
-    /// Phase 3: Active in-flight transactions drained (`<= 10 s`).
-    ActiveTxDrained,
-    /// Phase 4: Active WebSocket connections closed with `1001 Going Away`.
-    WsClosedGoingAway,
-    /// Phase 5: Storage & runtime pools closed cleanly.
-    PoolsClosed,
-}
 
 /// Cross-platform shutdown coordinator enforcing the strict 5-phase drain sequence.
 #[derive(Clone)]

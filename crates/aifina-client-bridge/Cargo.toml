@@ -27,6 +27,7 @@ pack-ru = [
 test-hooks = []
 
 [dependencies]
+axioma-client-bridge.workspace = true
 aifina-api.workspace = true
 aifina-assets.workspace = true
 aifina-parser-worker.workspace = true

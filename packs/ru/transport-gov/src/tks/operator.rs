@@ -163,12 +163,13 @@ impl<S: DeliveryStore + Send + Sync> TaxSubmissionPort for TksOperator<'_, S> {
                 "signatureB64": STANDARD.encode(sig),
                 "mchd": mchd
             });
+            let axioma_evidence = self.evidence.to_axioma();
             let approval = SubmissionApprovalGuard::verify(
                 self.ctx,
                 ABILITY,
                 &payload,
                 proof.clone(),
-                self.evidence,
+                &axioma_evidence,
                 self.delegated_by_ai,
                 (self.clock)() / 1000,
             )?;

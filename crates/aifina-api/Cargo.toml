@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+axioma-api.workspace = true
 aifina-assets.workspace = true
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
