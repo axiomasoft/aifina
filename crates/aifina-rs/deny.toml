@@ -84,6 +84,13 @@ exceptions = [
     { allow = ["MIT-0"], crate = "borrow-or-share" },
     # CDLA-Permissive-2.0: the Mozilla CA bundle used by rustls.
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # MPL-2.0: Mozilla UniFFI 0.31.0 polyglot OEM FFI crates (aifina-oem-uniffi only).
+    { allow = ["MPL-2.0"], crate = "uniffi" },
+    { allow = ["MPL-2.0"], crate = "uniffi_core" },
+    { allow = ["MPL-2.0"], crate = "uniffi_internal_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_meta" },
+    { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
 ]
 
 [bans]

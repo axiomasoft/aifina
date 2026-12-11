@@ -1,5 +1,6 @@
 //! Local developer command entrypoints.
 #![forbid(unsafe_code)]
+mod commands;
 mod dev_mcp;
 mod project;
 mod tools;
