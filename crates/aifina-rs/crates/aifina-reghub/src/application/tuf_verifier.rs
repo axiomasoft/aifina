@@ -199,12 +199,11 @@ impl RegHubTufRepositoryAndVerifier {
         if (payload_bytes.len() as u64) != st.length || !sha.eq_ignore_ascii_case(&signed_sha) {
             return Err(inv("digest/length mismatch".into()));
         }
-        let rp = md.join("revocations.json");
-        if rp.exists() {
-            let raw =
-                fs::read(&rp).map_err(|e| TufVerifyError::RevocationsInvalid(e.to_string()))?;
-            verify_revocations(&raw, vroot, &sha)?;
-        }
+        // Fail closed: deleting the file from the USB copy must not bypass revocation.
+        let raw = fs::read(md.join("revocations.json")).map_err(|e| {
+            TufVerifyError::RevocationsInvalid(format!("signed revocations.json: {e}"))
+        })?;
+        verify_revocations(&raw, vroot, &sha)?;
         Ok(VerifiedAfpkgRelease {
             target_name: target_rel.to_owned(),
             afpkg_sha256: sha,

@@ -451,6 +451,11 @@ mod tests {
                     .afpkg_sha256,
                 psha
             );
+            std::fs::remove_file(u1.path().join("metadata/revocations.json"))?;
+            assert!(matches!(
+                Tv.verify_airgap_usb_dir(&r1, u1.path(), "p.afpkg", 1).await,
+                Err(Te::RevocationsInvalid(_))
+            ));
             let r2 = build_airgap_usb(u2.path(), "p.afpkg", body, 2, &[("ext.d", &psha)])?;
             assert!(matches!(
                 Tv.verify_airgap_usb_dir(&r2, u2.path(), "p.afpkg", 1).await,
