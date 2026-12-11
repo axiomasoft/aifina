@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1.7
+# Reproducible, rootless OCI container for `aifina-parser-worker` inside Linux `bwrap`
+# (`USER 65532:65532`, `readOnlyRootFilesystem`-safe, `bwrap --tmpfs /tmp --tmpfs /run`,
+# `cargo auditable build --release --locked`).
+
+FROM docker.io/library/rust:1.99.1-slim-bookworm AS builder
+
+ARG SOURCE_DATE_EPOCH=1765000000
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
+    CARGO_INCREMENTAL=0 \
+    CARGO_TERM_COLOR=never \
+    RUSTFLAGS="--remap-path-prefix=/src=/aifina -C strip=none"
+
+WORKDIR /src
+COPY crates/aifina-rs/ crates/aifina-rs/
+COPY configs/ configs/
+COPY packs/ packs/
+
+RUN cargo auditable build \
+      --manifest-path crates/aifina-rs/Cargo.toml \
+      --release \
+      --locked \
+      --bin aifina-parser-worker
+
+FROM docker.io/library/debian:bookworm-slim
+
+LABEL org.opencontainers.image.title="aifina-parser-sandbox" \
+      org.opencontainers.image.description="AiFina 2.0 Isolated Parser Worker (libxml2 + bubblewrap)" \
+      org.opencontainers.image.vendor="Axioma Platform Team" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bubblewrap ca-certificates libxml2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /tmp /run \
+    && chmod 1777 /tmp /run
+
+ENV AIFINA_PARSER_BWRAP_ARGS="--die-with-parent --new-session --unshare-all --unshare-net --cap-drop ALL --tmpfs /tmp --tmpfs /run"
+
+USER 65532:65532
+COPY --from=builder --chown=65532:65532 /src/crates/aifina-rs/target/release/aifina-parser-worker /usr/local/bin/aifina-parser-worker
+
+ENTRYPOINT ["/usr/local/bin/aifina-parser-worker"]

@@ -1,6 +1,7 @@
 //! GA release qualification, reproducible build verification, and SBOM/license auditing.
 #![forbid(unsafe_code)]
 
+pub mod adapters;
 pub mod application;
 pub mod domain;
 pub mod ports;
@@ -8,7 +9,9 @@ pub mod ports;
 use aifina_core::ProblemDetails;
 use thiserror::Error;
 
-pub use aifina_ci::{EXIT_CANARY_SILENT_FAILURE, EXIT_ZERO_SKIP_VIOLATION};
+pub use aifina_ci::{
+    EXIT_CANARY_SILENT_FAILURE, EXIT_INVALID_CLI_OR_DAG, EXIT_ZERO_SKIP_VIOLATION,
+};
 
 /// Exit code when Git 13-phase ancestor lineage is broken.
 pub const EXIT_ANCESTOR_BROKEN: i32 = 62;
@@ -54,6 +57,9 @@ pub enum ReleaseGateError {
     /// Performance threshold or evidence manifest completeness check failed.
     #[error("evidence/perf gate failed: {0}")]
     EvidenceInvalid(String),
+    /// PureEdDSA Ed25519 signature, digest, or SLSA payload verification failed.
+    #[error("aifina.release.ed25519_invalid: {0}")]
+    Ed25519Invalid(String),
     /// RFC 8785 JCS canonicalization or strict JSON scan failure.
     #[error("JCS/JSON failure: {0}")]
     JcsFailed(String),
@@ -78,6 +84,7 @@ impl ReleaseGateError {
             Self::BinaryAbiGateFailed(_) => (EXIT_GATE_FAILED, "binary_abi_gate_failed", 422),
             Self::E2eMatrixFailed(_) => (EXIT_GATE_FAILED, "e2e_matrix_failed", 422),
             Self::EvidenceInvalid(_) => (EXIT_GATE_FAILED, "evidence_invalid", 422),
+            Self::Ed25519Invalid(_) => (EXIT_GATE_FAILED, "ed25519_invalid", 422),
             Self::JcsFailed(_) => (EXIT_GATE_FAILED, "jcs_failed", 422),
             Self::PortFailed(_) => (EXIT_GATE_FAILED, "port_failed", 500),
         }
@@ -106,5 +113,21 @@ impl ReleaseGateError {
         d.code = code;
         d.status = self.meta().2;
         d
+    }
+}
+
+#[cfg(test)]
+extern crate self as aifina_release_gate;
+
+#[cfg(test)]
+#[path = "main.rs"]
+mod cli_entry;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cli_subcommands_exit_codes_and_zero_mutation_contract() -> Result<(), crate::ReleaseGateError>
+    {
+        super::cli_entry::verify_cli_subcommands_and_zero_mutation()
     }
 }
