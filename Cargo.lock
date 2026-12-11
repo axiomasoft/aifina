@@ -763,6 +763,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-pack-ru-transport-edo"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "axioma-edo",
+ "base64 0.23.1",
+ "encoding_rs",
+ "hex",
+ "jiff 0.2.46",
+ "quick-xml 0.41.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "aifina-pack-ru-transport-gov"
 version = "0.1.0"
 dependencies = [
@@ -786,6 +804,23 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+]
+
+[[package]]
+name = "aifina-pack-ru-transport-skzi"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1849,6 +1884,26 @@ dependencies = [
  "tempfile",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "axioma-edo"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "zip",
 ]
 
 [[package]]

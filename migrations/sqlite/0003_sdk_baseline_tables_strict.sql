@@ -7546,6 +7546,83 @@ CREATE TABLE IF NOT EXISTS integ_fact_subscription (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_integ_fact_subscription_key ON integ_fact_subscription (org_id, subscriber_key, fact_topic);
 CREATE INDEX IF NOT EXISTS idx_integ_fact_subscription_topic ON integ_fact_subscription (org_id, fact_topic, status);
 
+-- Table: edo_mailbox
+CREATE TABLE IF NOT EXISTS edo_mailbox (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    operator_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(box_id)) > 0),
+    endpoint_uri TEXT COLLATE BINARY,
+    cursor_jcs TEXT CHECK ((cursor_jcs IS NULL OR (json_valid(cursor_jcs) = 1))),
+    overlap_window_seconds INTEGER NOT NULL DEFAULT 60 CHECK (overlap_window_seconds BETWEEN 0 AND 4294967295),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'ACTIVE',
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_mailbox_status CHECK (status IN ('ACTIVE','PAUSED','DISABLED')),
+    CONSTRAINT fk_edo_mailbox_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_mailbox_org_operator_box ON edo_mailbox (org_id, operator_code, box_id);
+
+-- Table: edo_envelope
+CREATE TABLE IF NOT EXISTS edo_envelope (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    mailbox_id TEXT NOT NULL COLLATE BINARY CHECK (length(mailbox_id) BETWEEN 30 AND 31),
+    operator_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(box_id)) > 0),
+    document_id TEXT COLLATE BINARY CHECK ((document_id IS NULL OR (length(document_id) BETWEEN 30 AND 31))),
+    direction TEXT NOT NULL COLLATE BINARY,
+    counterparty_participant_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(counterparty_participant_id)) > 0),
+    message_id TEXT COLLATE BINARY,
+    entity_id TEXT COLLATE BINARY CHECK ((message_id IS NULL) = (entity_id IS NULL)),
+    state TEXT NOT NULL COLLATE BINARY,
+    custody_refs_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(custody_refs_jcs) = 1),
+    metadata_jcs TEXT CHECK ((metadata_jcs IS NULL OR (json_valid(metadata_jcs) = 1))),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_envelope_direction CHECK (direction IN ('INBOUND','OUTBOUND')),
+    CONSTRAINT chk_edo_envelope_state CHECK (state IN ('DRAFT','QUEUED','CLAIMED','SENT','RECONCILE_UNKNOWN','FAILED_RETRYABLE','DELIVERED_OPERATOR','COUNTERPARTY_RECEIVED','ACCEPTED','CLARIFICATION_REQUESTED','REJECTED','IN_RECEIVED_RAW','QUARANTINED_BY_OPERATOR','MANDATE_HOLD','ROUTED_TO_CONSUMERS')),
+    CONSTRAINT fk_edo_envelope_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_edo_envelope_mailbox FOREIGN KEY (org_id, mailbox_id) REFERENCES edo_mailbox (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_envelope_org_operator_entity ON edo_envelope (org_id, operator_code, box_id, message_id, entity_id);
+CREATE INDEX IF NOT EXISTS idx_edo_envelope_org_state ON edo_envelope (org_id, state, updated_at_ms);
+
+-- Table: edo_sign_challenge
+CREATE TABLE IF NOT EXISTS edo_sign_challenge (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    envelope_id TEXT NOT NULL COLLATE BINARY CHECK (length(envelope_id) BETWEEN 30 AND 31),
+    actor_id TEXT NOT NULL COLLATE BINARY CHECK (length(actor_id) BETWEEN 30 AND 31),
+    session_id TEXT NOT NULL COLLATE BINARY CHECK (length(session_id) BETWEEN 30 AND 31),
+    intent_id TEXT NOT NULL COLLATE BINARY CHECK (length(intent_id) BETWEEN 30 AND 31),
+    payload_sha256_hex TEXT NOT NULL COLLATE BINARY CHECK (length(payload_sha256_hex) = 64),
+    payload_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(payload_ref)) > 0),
+    sas_code TEXT NOT NULL COLLATE BINARY CHECK (length(sas_code) = 4),
+    transport TEXT NOT NULL COLLATE BINARY,
+    intent_jcs TEXT NOT NULL CHECK (json_valid(intent_jcs) = 1),
+    state TEXT NOT NULL COLLATE BINARY DEFAULT 'ISSUED',
+    issued_at_ms INTEGER NOT NULL CHECK (issued_at_ms >= 0),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= issued_at_ms),
+    consumed_at_ms INTEGER,
+    signature_blob_ref TEXT COLLATE BINARY,
+    cades_level TEXT COLLATE BINARY,
+    trusted_tsp_gen_time_ms INTEGER,
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_sign_challenge_transport CHECK (transport IN ('native_messaging','loopback_http_fallback')),
+    CONSTRAINT chk_edo_sign_challenge_state CHECK (state IN ('ISSUED','CONSUMED','UPGRADED','EXPIRED')),
+    CONSTRAINT chk_edo_sign_challenge_ttl_cap CHECK ((expires_at_ms - issued_at_ms) BETWEEN 1000 AND 120000),
+    CONSTRAINT fk_edo_sign_challenge_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_edo_sign_challenge_envelope FOREIGN KEY (org_id, envelope_id) REFERENCES edo_envelope (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_sign_challenge_intent ON edo_sign_challenge (org_id, intent_id);
+CREATE INDEX IF NOT EXISTS idx_edo_sign_challenge_envelope ON edo_sign_challenge (org_id, envelope_id, state);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

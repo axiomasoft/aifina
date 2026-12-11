@@ -1,0 +1,28 @@
+[package]
+name = "aifina-pack-ru-transport-skzi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "RU SKZI/UKEP/MChD 003 transport plugin implementing DocumentSigningPort, MandateVerifierPort, SignatureUpgradePort, and 3-driver Host Crypto/TLS Bridge over OsSandboxRunner"
+
+[lints]
+workspace = true
+
+[dependencies]
+aifina-core = { workspace = true }
+aifina-crypto-gost = { workspace = true }
+aifina-parser-sandbox = { workspace = true }
+aifina-ports = { workspace = true }
+hex = { workspace = true }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

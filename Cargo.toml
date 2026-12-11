@@ -41,6 +41,7 @@ members = [
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
     "crates/axioma-integrations",
+    "crates/axioma-edo",
     "crates/aifina-org",
     "crates/aifina-parties",
     "crates/aifina-ledger",
@@ -79,6 +80,8 @@ members = [
     "crates/axioma-content-watch",
     "crates/axioma-content-watch-worker",
     "crates/axioma-submission",
+    "packs/ru/transport-edo",
+    "packs/ru/transport-skzi",
 ]
 
 [workspace.package]
@@ -130,6 +133,7 @@ undocumented_unsafe_blocks = "deny"
 axioma-integrations   = { path = "crates/axioma-integrations", default-features = false }
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
+axioma-edo            = { path = "crates/axioma-edo", default-features = false }
 aifina-authz          = { path = "crates/aifina-authz", default-features = false }
 aifina-schema-gen     = { path = "crates/aifina-schema-gen", default-features = false }
 aifina-store-pg       = { path = "crates/aifina-store-pg", default-features = false }
@@ -181,6 +185,8 @@ axioma-archive        = { path = "crates/axioma-archive", default-features = fal
 axioma-ocr            = { path = "crates/axioma-ocr", default-features = false }
 axioma-content-watch  = { path = "crates/axioma-content-watch", default-features = false }
 axioma-submission     = { path = "crates/axioma-submission", default-features = false }
+aifina-pack-ru-transport-edo = { path = "packs/ru/transport-edo", default-features = false }
+aifina-pack-ru-transport-skzi = { path = "packs/ru/transport-skzi", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 reqwest            = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots"] }
