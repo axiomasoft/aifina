@@ -218,7 +218,7 @@ mod tests {
             OrgId::from_parts(1, 0, 1),
             PrefixedUlid::from_parts("ten", 1, 0, 1)?,
         );
-        conn.execute("INSERT INTO core_organization (id,tenant_id,legal_name,inn,base_currency,jurisdiction_code,org_kind,created_at) VALUES (?1,?2,'T','7701234567','RUB','RU','LEGAL_ENTITY',100)", params![org.to_string(), ten.as_str()])?;
+        conn.execute("INSERT INTO core_organization (id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,tenant_account_id,placement_epoch,write_fence_state,settings) VALUES (?1,100,'T','RU','RUB','LEGAL_ENTITY',?2,1,'ACTIVE','{}')", params![org.to_string(), ten.as_str()])?;
         let (st, v, p, sha) = (
             SqliteRegHubStore::new(&conn),
             PrefixedUlid::from_parts("pty", 1, 0, 1)?,
