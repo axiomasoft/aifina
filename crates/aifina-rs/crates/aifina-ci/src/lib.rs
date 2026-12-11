@@ -6,11 +6,13 @@
 
 pub mod canary_gate;
 pub mod corpus_and_writeset;
+pub mod h10_coverage_gate;
 pub mod jcs_gate;
 pub mod json_schema_gate;
 pub mod pg19_odyssey;
 pub mod pii_ledger_leak_gate;
 pub mod pooler_tx_lint;
+pub mod qualification_cli;
 pub mod rules;
 pub mod statutory_gate;
 mod statutory_vector;
@@ -27,6 +29,9 @@ pub const EXIT_CANARY_SILENT_FAILURE: i32 = 11;
 
 /// Exit code emitted when `zero-skip` detects skipped/ignored tests or zero executed tests.
 pub const EXIT_ZERO_SKIP_VIOLATION: i32 = 12;
+
+/// Exit code emitted when `H10` coverage or `src/` tree integrity check fails.
+pub const EXIT_COVERAGE_GATE_FAILURE: i32 = 15;
 
 /// Exit code emitted on invalid CLI arguments or missing/invalid card DAG metadata.
 pub const EXIT_INVALID_CLI_OR_DAG: i32 = 2;
@@ -136,6 +141,10 @@ pub enum CiError {
     #[error("ZERO_SKIP_VIOLATION: {0}")]
     ZeroSkip(String),
 
+    /// H10 coverage or `src/` tree integrity gate failed (`EXIT 15`).
+    #[error("H10_COVERAGE_GATE_FAILED: {0}")]
+    CoverageGate(String),
+
     /// Invalid CLI arguments or card DAG failure (`EXIT 2`).
     #[error("invalid CLI or DAG configuration: {0}")]
     InvalidArgs(String),
@@ -157,6 +166,7 @@ impl CiError {
             Self::Corpus(_) => 42,
             Self::Canary(_) => EXIT_CANARY_SILENT_FAILURE,
             Self::ZeroSkip(_) => EXIT_ZERO_SKIP_VIOLATION,
+            Self::CoverageGate(_) => EXIT_COVERAGE_GATE_FAILURE,
             Self::InvalidArgs(_) => EXIT_INVALID_CLI_OR_DAG,
             _ => 1,
         }

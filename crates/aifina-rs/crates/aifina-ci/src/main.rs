@@ -243,6 +243,9 @@ fn run_cli() -> Result<(), CiError> {
             println!("aifina-ci deny-check: PASS (deny.toml + Cargo.lock + Kahn DAG clean)");
             Ok(())
         }
+        "vopr" | "chaos" | "h10-coverage" | "h10-coverage-gate" | "mutation-gate" => {
+            aifina_ci::qualification_cli::dispatch(&repo_root, subcmd, rest)
+        }
         other => Err(CiError::InvalidArgs(format!(
             "unknown subcommand `{other}`"
         ))),
