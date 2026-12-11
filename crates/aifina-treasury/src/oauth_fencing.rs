@@ -1,41 +1,10 @@
-use crate::{RefreshDecision, RefreshLease};
-
-/// Decides when to exchange or accept OAuth credentials without performing I/O.
-pub struct OAuthRefreshFencingCoordinator;
-
-impl OAuthRefreshFencingCoordinator {
-    /// Evaluate expiry and the original HTTP status against state reread under the lease.
-    pub fn after_lease(
-        lease: RefreshLease,
-        current_generation: u64,
-        expires_at_ms: i64,
-        now_ms: i64,
-        http_status: Option<u16>,
-    ) -> RefreshDecision {
-        if current_generation > lease.expected_generation {
-            RefreshDecision::Skip
-        } else if current_generation < lease.expected_generation {
-            RefreshDecision::FenceRejected
-        } else if http_status == Some(401) || expires_at_ms.saturating_sub(now_ms) <= 120_000 {
-            RefreshDecision::Refresh
-        } else {
-            RefreshDecision::Skip
-        }
-    }
-
-    /// Both generation and lease sequence must still match at the atomic write boundary.
-    pub fn on_response(lease: RefreshLease, current: RefreshLease) -> RefreshDecision {
-        if lease == current {
-            RefreshDecision::Accept
-        } else {
-            RefreshDecision::FenceRejected
-        }
-    }
-}
+//! Single-writer OAuth refresh fencing coordinator delegated to [`axioma_banking`].
+pub use axioma_banking::oauth_fencing::OAuthRefreshFencingCoordinator;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RefreshDecision, RefreshLease};
     use RefreshDecision::{Accept, FenceRejected, Refresh, Skip};
 
     #[test]

@@ -762,6 +762,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-pack-ru-transport-bank"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
+ "axioma-banking",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "aifina-pack-ru-wasm"
 version = "0.1.0"
 dependencies = [
@@ -1206,6 +1222,7 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-ports",
+ "axioma-banking",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1775,6 +1792,25 @@ dependencies = [
  "dunce",
  "fs_extra",
  "pkg-config",
+]
+
+[[package]]
+name = "axioma-banking"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-parties",
+ "aifina-ports",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ const LEGACY_BASELINE_PREFIXES: &[&str] = &[
     "agt_",
     "auth_",
     "authz_",
+    "bank_",
     "bnk_",
     "calc_",
     "cas_",

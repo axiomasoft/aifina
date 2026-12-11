@@ -73,7 +73,8 @@ pub fn baseline_schema_registry() -> SchemaRegistry {
         .register(core::sync::AxiomaSyncSchema)
         .register(core::pinning_and_cas::BitemporalPackPinSchema)
         .register(core::pinning_and_cas::LeakFreeCasSchema)
-        .register(core::multi_country::MultiCountrySchema);
+        .register(core::multi_country::MultiCountrySchema)
+        .register(core::banking::AxiomaBankingSchema);
     reg
 }
 

@@ -9319,6 +9319,136 @@ CALL axioma.install_paired_force_rls('public', 'fin_accounting_period', 'org_id'
 DROP TRIGGER IF EXISTS trg_worm_fin_accounting_period_trunc ON public.fin_accounting_period;
 CREATE TRIGGER trg_worm_fin_accounting_period_trunc BEFORE TRUNCATE ON public.fin_accounting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.bank_connection
+CREATE TABLE IF NOT EXISTS public.bank_connection (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    provider_code TEXT COLLATE "C" NOT NULL,
+    vault_secret_ref TEXT COLLATE "C" NOT NULL,
+    token_generation BIGINT NOT NULL DEFAULT 0 CHECK (token_generation >= 0),
+    token_expires_at_ms BIGINT NOT NULL DEFAULT 0 CHECK (token_expires_at_ms >= 0),
+    refresh_lease_active BOOLEAN NOT NULL DEFAULT FALSE,
+    refresh_lease_seq BIGINT NOT NULL DEFAULT 0 CHECK (refresh_lease_seq >= 0),
+    refresh_lease_holder TEXT COLLATE "C",
+    refresh_lease_expires_at_ms BIGINT,
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_connection_provider_nonempty CHECK (length(trim(provider_code)) > 0),
+    CONSTRAINT chk_bank_connection_secret_nonempty CHECK (length(trim(vault_secret_ref)) > 0),
+    CONSTRAINT fk_bank_connection_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_bank_connection_provider ON public.bank_connection (org_id, provider_code);
+CALL axioma.install_paired_force_rls('public', 'bank_connection', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bank_connection_trunc ON public.bank_connection;
+CREATE TRIGGER trg_worm_bank_connection_trunc BEFORE TRUNCATE ON public.bank_connection FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.bank_statement_entry
+CREATE TABLE IF NOT EXISTS public.bank_statement_entry (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    connection_id TEXT COLLATE "C" NOT NULL CHECK (connection_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_scheme TEXT COLLATE "C" NOT NULL,
+    account_ref TEXT COLLATE "C" NOT NULL,
+    booking_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(booking_date)),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 0 AND 999999999999999),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    is_credit BOOLEAN NOT NULL,
+    external_entry_id TEXT COLLATE "C",
+    provider_tx_id_mutable BOOLEAN NOT NULL DEFAULT FALSE,
+    rail_code TEXT COLLATE "C",
+    rail_reference TEXT COLLATE "C",
+    rrn TEXT COLLATE "C",
+    econ_fp_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(econ_fp_sha256) = 64),
+    occurrence_seq BIGINT NOT NULL CHECK (occurrence_seq >= 0),
+    dedup_slot_key TEXT COLLATE "C" NOT NULL,
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('PENDING_HOLD','POSTED_SETTLED','EXPIRED_HOLD')),
+    journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    counterparty_name TEXT COLLATE "C" NOT NULL,
+    counterparty_tax_id TEXT COLLATE "C",
+    counterparty_account_jcs TEXT COLLATE "C" CHECK ((counterparty_account_jcs IS NULL OR ((counterparty_account_jcs::jsonb IS NOT NULL)))),
+    purpose TEXT COLLATE "C" NOT NULL,
+    purpose_taint_source TEXT COLLATE "C" NOT NULL DEFAULT 'BANK_MEMO' CHECK (purpose_taint_source = 'BANK_MEMO'),
+    country_ext_jcs TEXT COLLATE "C" CHECK ((country_ext_jcs IS NULL OR ((country_ext_jcs::jsonb IS NOT NULL)))),
+    updated_at_ms BIGINT NOT NULL,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_stmt_entry_scheme CHECK (account_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_stmt_entry_settled_journal CHECK (status = 'POSTED_SETTLED' OR journal_entry_id IS NULL),
+    CONSTRAINT fk_bank_stmt_entry_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_stmt_entry_conn FOREIGN KEY (org_id, connection_id) REFERENCES bank_connection (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_provider ON public.bank_statement_entry (org_id, account_id, external_entry_id) WHERE (external_entry_id IS NOT NULL AND NOT provider_tx_id_mutable);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_rail ON public.bank_statement_entry (org_id, account_id, rail_reference) WHERE (rail_reference IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_slot ON public.bank_statement_entry (org_id, account_id, dedup_slot_key);
+CALL axioma.install_paired_force_rls('public', 'bank_statement_entry', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bank_statement_entry_trunc ON public.bank_statement_entry;
+CREATE TRIGGER trg_worm_bank_statement_entry_trunc BEFORE TRUNCATE ON public.bank_statement_entry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.bank_payment_draft
+CREATE TABLE IF NOT EXISTS public.bank_payment_draft (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    connection_id TEXT COLLATE "C" NOT NULL CHECK (connection_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payee_party_id TEXT COLLATE "C" NOT NULL CHECK (payee_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payer_scheme TEXT COLLATE "C" NOT NULL,
+    payer_account TEXT COLLATE "C" NOT NULL,
+    payee_scheme TEXT COLLATE "C" NOT NULL,
+    payee_account TEXT COLLATE "C" NOT NULL,
+    payee_routing_code TEXT COLLATE "C",
+    amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    state TEXT COLLATE "C" NOT NULL,
+    bec_hold_reason TEXT COLLATE "C",
+    draft_jcs TEXT COLLATE "C" NOT NULL CHECK ((draft_jcs::jsonb IS NOT NULL)),
+    bank_draft_id TEXT COLLATE "C",
+    bank_signoff_url TEXT COLLATE "C",
+    bank_status TEXT COLLATE "C",
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_payment_draft_schemes CHECK (payer_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR') AND payee_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_payment_draft_unsigned_only CHECK (state IN ('DRAFT','BEC_HOLD','VALIDATED','UPLOADED_DRAFT')),
+    CONSTRAINT chk_bank_payment_draft_bank_status CHECK (bank_status IS NULL OR bank_status IN ('for-sign','CREATED','INITIATED')),
+    CONSTRAINT chk_bank_payment_draft_bec_reason CHECK (state <> 'BEC_HOLD' OR (bec_hold_reason IS NOT NULL AND length(trim(bec_hold_reason)) > 0)),
+    CONSTRAINT fk_bank_payment_draft_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_payment_draft_conn FOREIGN KEY (org_id, connection_id) REFERENCES bank_connection (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_bank_payment_draft_state ON public.bank_payment_draft (org_id, state, created_at_ms);
+CALL axioma.install_paired_force_rls('public', 'bank_payment_draft', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bank_payment_draft_trunc ON public.bank_payment_draft;
+CREATE TRIGGER trg_worm_bank_payment_draft_trunc BEFORE TRUNCATE ON public.bank_payment_draft FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.bank_acquiring_match
+CREATE TABLE IF NOT EXISTS public.bank_acquiring_match (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    statement_entry_id TEXT COLLATE "C" NOT NULL CHECK (statement_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    settlement_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(settlement_date)),
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    net_minor BIGINT NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
+    fee_minor BIGINT NOT NULL CHECK (fee_minor BETWEEN 0 AND 999999999999999),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('RECONCILED','SUBSET_SUM_PROVISIONAL','DISCREPANCY_HOLD')),
+    matched_links_jcs TEXT COLLATE "C" NOT NULL CHECK ((matched_links_jcs::jsonb IS NOT NULL)),
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_bank_acquiring_match_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_acquiring_match_stmt FOREIGN KEY (org_id, statement_entry_id) REFERENCES bank_statement_entry (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_acquiring_match_stmt ON public.bank_acquiring_match (org_id, statement_entry_id);
+CREATE INDEX IF NOT EXISTS idx_bank_acquiring_match_date ON public.bank_acquiring_match (org_id, account_id, settlement_date);
+CALL axioma.install_paired_force_rls('public', 'bank_acquiring_match', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bank_acquiring_match_trunc ON public.bank_acquiring_match;
+CREATE TRIGGER trg_worm_bank_acquiring_match_trunc BEFORE TRUNCATE ON public.bank_acquiring_match FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;
