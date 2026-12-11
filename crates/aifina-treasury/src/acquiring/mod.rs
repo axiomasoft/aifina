@@ -4,42 +4,21 @@ pub mod posting_service;
 pub mod reconciliation_engine;
 pub mod subset_sum_solver;
 
-use aifina_core::{Money, MoneyError};
+use aifina_core::Money;
 use aifina_ports::AcquiringSlip;
-use thiserror::Error;
 
-/// Invalid source evidence. Valid but inconclusive evidence produces a hold.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum AcquiringError {
-    /// Invalid shift identity or amount.
-    #[error("duplicate shift identity or nonpositive expected net")]
-    InvalidShift,
-    /// A slip cannot establish valid settlement economics.
-    #[error("invalid slip identity, gross or fee")]
-    InvalidSlip,
-    /// Mixed currencies, invalid dates or arithmetic overflow.
-    #[error(transparent)]
-    Money(#[from] MoneyError),
-}
+pub use axioma_banking::acquiring::AcquiringError;
 
 /// Validated net amount for a positive sale, in the slip currency.
 pub fn slip_net(slip: &AcquiringSlip) -> Result<Money, AcquiringError> {
-    if slip.slip_id.trim().is_empty() || slip.gross_amount.minor <= 0 || slip.fee_amount.minor < 0 {
-        return Err(AcquiringError::InvalidSlip);
-    }
-    let gross = Money::new(slip.gross_amount.minor, slip.gross_amount.currency)?;
-    let net = gross.checked_sub(slip.fee_amount)?;
-    if net.minor < 0 {
-        return Err(AcquiringError::InvalidSlip);
-    }
-    Ok(net)
+    axioma_banking::acquiring::slip_net_amount(&slip.slip_id, slip.gross_amount, slip.fee_amount)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dedup::{StatementDedupEngine, StatementScope};
-    use aifina_core::{BusinessDate, CurrencyCode, OrgId, PrefixedUlid, WireMoney};
+    use aifina_core::{BusinessDate, CurrencyCode, MoneyError, OrgId, PrefixedUlid, WireMoney};
     use aifina_ports::{AcquiringSlipRegistry, BankStatementEntryStatus, RawBankStatementEntry};
     use reconciliation_engine::{
         AcquiringReconciliationEngine as Engine, FiscalReceipt, MatchReferences, MatchRule,

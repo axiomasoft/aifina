@@ -17,6 +17,7 @@ aifina-ledger.workspace = true
 thiserror.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
+axioma-banking.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

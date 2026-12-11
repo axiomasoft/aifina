@@ -1,6 +1,7 @@
 //! Core SDK [`SchemaModule`] definitions (`core.foundation`, `core.operations`, `core.sync`,
-//! `core.pack_pinning`, `core.cas`, `core.multi_country`, `core.axioma_integrations`, `core.axioma_edo`).
+//! `core.pack_pinning`, `core.cas`, `core.multi_country`, `core.axioma_integrations`, `core.axioma_edo`, `core.axioma_banking`).
 
+pub mod banking;
 pub mod edo;
 pub mod integrations;
 pub mod multi_country;

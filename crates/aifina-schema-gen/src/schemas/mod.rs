@@ -75,7 +75,8 @@ pub fn baseline_schema_registry() -> SchemaRegistry {
         .register(core::pinning_and_cas::LeakFreeCasSchema)
         .register(core::multi_country::MultiCountrySchema)
         .register(core::integrations::AxiomaIntegrationsSchema)
-        .register(core::edo::AxiomaEdoSchema);
+        .register(core::edo::AxiomaEdoSchema)
+        .register(core::banking::AxiomaBankingSchema);
     reg
 }
 

@@ -7623,6 +7623,124 @@ CREATE TABLE IF NOT EXISTS edo_sign_challenge (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_sign_challenge_intent ON edo_sign_challenge (org_id, intent_id);
 CREATE INDEX IF NOT EXISTS idx_edo_sign_challenge_envelope ON edo_sign_challenge (org_id, envelope_id, state);
 
+-- Table: bank_connection
+CREATE TABLE IF NOT EXISTS bank_connection (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    provider_code TEXT NOT NULL COLLATE BINARY,
+    vault_secret_ref TEXT NOT NULL COLLATE BINARY,
+    token_generation INTEGER NOT NULL DEFAULT 0 CHECK (token_generation >= 0),
+    token_expires_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (token_expires_at_ms >= 0),
+    refresh_lease_active INTEGER NOT NULL DEFAULT 0 CHECK (refresh_lease_active IN (0, 1)),
+    refresh_lease_seq INTEGER NOT NULL DEFAULT 0 CHECK (refresh_lease_seq >= 0),
+    refresh_lease_holder TEXT COLLATE BINARY,
+    refresh_lease_expires_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_connection_provider_nonempty CHECK (length(trim(provider_code)) > 0),
+    CONSTRAINT chk_bank_connection_secret_nonempty CHECK (length(trim(vault_secret_ref)) > 0),
+    CONSTRAINT fk_bank_connection_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_bank_connection_provider ON bank_connection (org_id, provider_code);
+
+-- Table: bank_statement_entry
+CREATE TABLE IF NOT EXISTS bank_statement_entry (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    connection_id TEXT NOT NULL COLLATE BINARY CHECK (length(connection_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    account_scheme TEXT NOT NULL COLLATE BINARY,
+    account_ref TEXT NOT NULL COLLATE BINARY,
+    booking_date TEXT NOT NULL COLLATE BINARY CHECK (length(booking_date) = 10 AND date(booking_date, '+0 days') IS booking_date),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 0 AND 999999999999999),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    is_credit INTEGER NOT NULL CHECK (is_credit IN (0, 1)),
+    external_entry_id TEXT COLLATE BINARY,
+    provider_tx_id_mutable INTEGER NOT NULL DEFAULT 0 CHECK (provider_tx_id_mutable IN (0, 1)),
+    rail_code TEXT COLLATE BINARY,
+    rail_reference TEXT COLLATE BINARY,
+    rrn TEXT COLLATE BINARY,
+    econ_fp_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(econ_fp_sha256) = 64),
+    occurrence_seq INTEGER NOT NULL CHECK (occurrence_seq >= 0),
+    dedup_slot_key TEXT NOT NULL COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('PENDING_HOLD','POSTED_SETTLED','EXPIRED_HOLD')),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    counterparty_name TEXT NOT NULL COLLATE BINARY,
+    counterparty_tax_id TEXT COLLATE BINARY,
+    counterparty_account_jcs TEXT CHECK ((counterparty_account_jcs IS NULL OR (json_valid(counterparty_account_jcs) = 1))),
+    purpose TEXT NOT NULL COLLATE BINARY,
+    purpose_taint_source TEXT NOT NULL COLLATE BINARY DEFAULT 'BANK_MEMO' CHECK (purpose_taint_source = 'BANK_MEMO'),
+    country_ext_jcs TEXT CHECK ((country_ext_jcs IS NULL OR (json_valid(country_ext_jcs) = 1))),
+    updated_at_ms INTEGER NOT NULL,
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_stmt_entry_scheme CHECK (account_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_stmt_entry_settled_journal CHECK (status = 'POSTED_SETTLED' OR journal_entry_id IS NULL),
+    CONSTRAINT fk_bank_stmt_entry_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_stmt_entry_conn FOREIGN KEY (org_id, connection_id) REFERENCES bank_connection (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_provider ON bank_statement_entry (org_id, account_id, external_entry_id) WHERE (external_entry_id IS NOT NULL AND NOT provider_tx_id_mutable);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_rail ON bank_statement_entry (org_id, account_id, rail_reference) WHERE (rail_reference IS NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_stmt_entry_slot ON bank_statement_entry (org_id, account_id, dedup_slot_key);
+
+-- Table: bank_payment_draft
+CREATE TABLE IF NOT EXISTS bank_payment_draft (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    connection_id TEXT NOT NULL COLLATE BINARY CHECK (length(connection_id) BETWEEN 30 AND 31),
+    payee_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(payee_party_id) BETWEEN 30 AND 31),
+    payer_scheme TEXT NOT NULL COLLATE BINARY,
+    payer_account TEXT NOT NULL COLLATE BINARY,
+    payee_scheme TEXT NOT NULL COLLATE BINARY,
+    payee_account TEXT NOT NULL COLLATE BINARY,
+    payee_routing_code TEXT COLLATE BINARY,
+    amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    state TEXT NOT NULL COLLATE BINARY,
+    bec_hold_reason TEXT COLLATE BINARY,
+    draft_jcs TEXT NOT NULL CHECK (json_valid(draft_jcs) = 1),
+    bank_draft_id TEXT COLLATE BINARY,
+    bank_signoff_url TEXT COLLATE BINARY,
+    bank_status TEXT COLLATE BINARY,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_bank_payment_draft_schemes CHECK (payer_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR') AND payee_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_payment_draft_unsigned_only CHECK (state IN ('DRAFT','BEC_HOLD','VALIDATED','UPLOADED_DRAFT')),
+    CONSTRAINT chk_bank_payment_draft_bank_status CHECK (bank_status IS NULL OR bank_status IN ('for-sign','CREATED','INITIATED')),
+    CONSTRAINT chk_bank_payment_draft_bec_reason CHECK (state <> 'BEC_HOLD' OR (bec_hold_reason IS NOT NULL AND length(trim(bec_hold_reason)) > 0)),
+    CONSTRAINT fk_bank_payment_draft_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_payment_draft_conn FOREIGN KEY (org_id, connection_id) REFERENCES bank_connection (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_bank_payment_draft_state ON bank_payment_draft (org_id, state, created_at_ms);
+
+-- Table: bank_acquiring_match
+CREATE TABLE IF NOT EXISTS bank_acquiring_match (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    statement_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(statement_entry_id) BETWEEN 30 AND 31),
+    settlement_date TEXT NOT NULL COLLATE BINARY CHECK (length(settlement_date) = 10 AND date(settlement_date, '+0 days') IS settlement_date),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
+    fee_minor INTEGER NOT NULL CHECK (fee_minor BETWEEN 0 AND 999999999999999),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('RECONCILED','SUBSET_SUM_PROVISIONAL','DISCREPANCY_HOLD')),
+    matched_links_jcs TEXT NOT NULL CHECK (json_valid(matched_links_jcs) = 1),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_bank_acquiring_match_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bank_acquiring_match_stmt FOREIGN KEY (org_id, statement_entry_id) REFERENCES bank_statement_entry (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_acquiring_match_stmt ON bank_acquiring_match (org_id, statement_entry_id);
+CREATE INDEX IF NOT EXISTS idx_bank_acquiring_match_date ON bank_acquiring_match (org_id, account_id, settlement_date);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

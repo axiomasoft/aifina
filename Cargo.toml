@@ -51,6 +51,7 @@ members = [
     "crates/aifina-docs",
     "crates/aifina-tax",
     "crates/aifina-treasury",
+    "crates/axioma-banking",
     "crates/aifina-studio",
     "crates/aifina-testkit",
 
@@ -82,6 +83,7 @@ members = [
     "crates/axioma-submission",
     "packs/ru/transport-edo",
     "packs/ru/transport-skzi",
+    "packs/ru/transport-bank",
 ]
 
 [workspace.package]
@@ -168,6 +170,7 @@ aifina-ledger         = { path = "crates/aifina-ledger", default-features = fals
 aifina-analytics      = { path = "crates/aifina-analytics", default-features = false }
 aifina-docs           = { path = "crates/aifina-docs", default-features = false }
 aifina-treasury       = { path = "crates/aifina-treasury", default-features = false }
+axioma-banking        = { path = "crates/axioma-banking", default-features = false }
 aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
@@ -179,6 +182,7 @@ aifina-config-trade = { path = "configs/trade/crates/aifina-config-trade" }
 aifina-pack-common-wasm  = { path = "packs/common/wasm", default-features = false }
 aifina-pack-ru-wasm      = { path = "packs/ru/wasm", default-features = false }
 aifina-pack-ru-bank = { path = "packs/ru/connector/bank", default-features = false }
+aifina-pack-ru-transport-bank = { path = "packs/ru/transport-bank", default-features = false }
 aifina-pack-ru-connector = { path = "packs/ru/connector", default-features = false }
 aifina-pack-ru-transport-gov = { path = "packs/ru/transport-gov", default-features = false }
 axioma-archive        = { path = "crates/axioma-archive", default-features = false }

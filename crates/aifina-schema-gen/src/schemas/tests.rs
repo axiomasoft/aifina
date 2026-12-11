@@ -25,6 +25,7 @@ fn schema_registry_composes_core_holding_and_packs_deterministically() -> Result
     assert!(ids.contains(&"core.multi_country"));
     assert!(ids.contains(&"core.axioma_integrations"));
     assert!(ids.contains(&"core.axioma_edo"));
+    assert!(ids.contains(&"core.axioma_banking"));
 
     let specs = reg.compose();
     let pg = compile_all_pg19_migration(&specs)?;
@@ -253,5 +254,18 @@ fn verifies_sync_bitemporal_pinning_leak_free_cas_and_multicountry_parity()
     }
     assert!(pg.contains("chk_edo_sign_challenge_ttl_cap"));
     assert!(sq.contains("chk_edo_sign_challenge_ttl_cap"));
+
+    // 8. AxiomaBankingSchema Dual-DB parity (OAuth lease fencing, 5-level dedup, unsigned drafts)
+    for tbl in core::banking::AXIOMA_BANKING_TABLES {
+        assert!(pg.contains(&format!("CREATE TABLE IF NOT EXISTS public.{tbl}")));
+        assert!(pg.contains(&format!(
+            "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id'"
+        )));
+        assert!(sq.contains(&format!("CREATE TABLE IF NOT EXISTS {tbl} (")));
+    }
+    assert!(pg.contains("refresh_lease_seq BIGINT NOT NULL"));
+    assert!(pg.contains("WHERE (external_entry_id IS NOT NULL AND NOT provider_tx_id_mutable)"));
+    assert!(pg.contains("CHECK (state IN ('DRAFT','BEC_HOLD','VALIDATED','UPLOADED_DRAFT'))"));
+    assert!(sq.contains("CHECK (state IN ('DRAFT','BEC_HOLD','VALIDATED','UPLOADED_DRAFT'))"));
     Ok(())
 }
