@@ -81,6 +81,9 @@ pub fn bucket_delta() -> TableSpec {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassDLocalDerived,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 

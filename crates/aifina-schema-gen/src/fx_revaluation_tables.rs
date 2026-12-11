@@ -61,6 +61,9 @@ pub fn new_tables() -> Vec<TableSpec> {
             unique: false,
             where_clause: Some("superseded_by_id IS NULL"),
         }],
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     let reval = TableSpec {
         schema: "public",
@@ -136,6 +139,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     vec![contract_rule, reval]
 }
@@ -195,17 +201,17 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
 
 /// Ordered PostgreSQL 19 FX revaluation upgrade + guard SQL.
 pub const PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/fx_revaluation/upgrade_open_item.sql"),
+    include_str!("../sql/pg/fx_revaluation/upgrade_open_item.sql"),
     "\n",
-    include_str!("../../aifina-store-pg/sql/fx_revaluation/valuation_guards.sql"),
+    include_str!("../sql/pg/fx_revaluation/valuation_guards.sql"),
     "\n",
 );
 
 /// Ordered SQLite STRICT FX revaluation guard SQL.
 pub const SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/fx_revaluation/upgrade_open_item.sql"),
+    include_str!("../sql/sqlite/fx_revaluation/upgrade_open_item.sql"),
     "\n",
-    include_str!("../../aifina-store-sqlite/sql/fx_revaluation/valuation_guards.sql"),
+    include_str!("../sql/sqlite/fx_revaluation/valuation_guards.sql"),
     "\n",
 );
 

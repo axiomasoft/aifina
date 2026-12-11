@@ -6,6 +6,9 @@
 pub mod pii_vault;
 pub mod tenancy_hierarchy;
 
+pub use domain::residency::{
+    EntityTimezone, OrgResidencyMetadata, PodReplicationPolicy, RegionPod,
+};
 pub use tenancy_hierarchy::{
     CoreOrganization, ExtIdentityAlias, ExtIdentityLink, ExternalSystemCode, OrgDomainError,
     OrgKind, RefDirection, WriteFenceState, compute_hierarchy_path, rebase_subtree_path,

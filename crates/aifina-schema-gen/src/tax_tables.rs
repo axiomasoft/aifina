@@ -96,6 +96,9 @@ pub fn tax_tables() -> Vec<TableSpec> {
             } else {
                 RlsConfig::tenant()
             },
+            sync_class: crate::SyncClass::ClassALedgerWorm,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         });
     }
     list
@@ -179,9 +182,9 @@ pub(crate) fn constraints(table: &TableSpec) -> &'static str {
     }
 }
 /// Filing-lock and installed-pack integrity guards.
-pub const PG_GUARDS: &str = include_str!("../../aifina-store-pg/sql/tax/guards.sql");
+pub const PG_GUARDS: &str = include_str!("../sql/pg/tax/guards.sql");
 /// Filing-lock and installed-pack integrity guards.
-pub const SQLITE_GUARDS: &str = include_str!("../../aifina-store-sqlite/sql/tax/guards.sql");
+pub const SQLITE_GUARDS: &str = include_str!("../sql/sqlite/tax/guards.sql");
 
 /// Replace predecessor catalog constraints in the enclosing migration transaction.
 /// The caller holds the migration lock and has checked for the legacy table shape.

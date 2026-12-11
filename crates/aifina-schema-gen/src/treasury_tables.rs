@@ -154,15 +154,21 @@ mod tests {
             installer.contains("FORCE ROW LEVEL SECURITY")
                 && installer.contains("AS RESTRICTIVE FOR ALL TO axioma_app")
         );
+        let bank_pg: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_pg19)
+            .collect::<Result<_, _>>()?;
+        let bank_sq: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_sqlite_strict)
+            .collect::<Result<_, _>>()?;
         for spec in specs {
             let pg = DualDbDdlCompiler::compile_pg19(&spec)?;
             let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
             assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, {}, false, false)", spec.name, spec.name == SNAP)));
             assert!(sqlite.contains(") STRICT;"));
-            assert!(include_str!("../../aifina-store-pg/sql/treasury/bank.sql").contains(&pg));
-            assert!(
-                include_str!("../../aifina-store-sqlite/sql/treasury/bank.sql").contains(&sqlite)
-            );
+            assert!(bank_pg.contains(&pg));
+            assert!(bank_sq.contains(&sqlite));
             for ddl in [pg, sqlite] {
                 assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"));
                 if spec.name == REQUEST {

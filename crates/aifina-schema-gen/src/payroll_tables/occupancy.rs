@@ -38,6 +38,9 @@ pub(super) fn table(rls: RlsConfig) -> TableSpec {
                 where_clause: Some("superseded_by_id IS NULL"),
             },
         ],
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 

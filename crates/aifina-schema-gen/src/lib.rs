@@ -10,10 +10,13 @@ pub mod dual_db_ddl_generator;
 pub mod promote_ddl;
 pub mod rls_compiler;
 pub mod rls_manifest;
+pub mod schemas;
 
 pub use dual_db_ddl_generator::{
-    ColumnSpec, DualDbDdlCompiler, IndexSpec, LogicalType, MutabilityPolicy, RlsConfig,
-    SchemaGenError, TableSpec,
+    ColumnSemantic, ColumnSpec, DialectScope, DualDbDdlCompiler, IndexSpec, LogicalType,
+    MutabilityPolicy, NamedConstraint, PiiColumnMeta, PiiTier, RlsConfig, SchemaGenError,
+    SchemaNamespace, SyncClass, TableSpec, classify_table_namespace, validate_pg18_compat,
+    validate_plugin_ddl, validate_sqlite_text_json_only, validate_strict_namespace,
 };
 pub use rls_compiler::{
     RlsCompiledArtifact, compile_all_pg19_migration, compile_all_sqlite_migration,
@@ -22,6 +25,11 @@ pub use rls_compiler::{
 pub use rls_manifest::{
     RlsTableCategory, baseline_table_specs, global_catalog_table_names,
     shared_nullable_org_table_names, tenant_scoped_table_names, worm_table_names,
+};
+pub use schemas::{
+    SchemaModule, SchemaRegistry, baseline_schema_registry, compose_baseline_specs,
+    core::pinning_and_cas::{BitemporalPackPinSchema, LeakFreeCasSchema},
+    core::sync::{AxiomaSyncSchema, PG_SYNC_TABLES, SQLITE_SYNC_TABLES},
 };
 
 /// Crate identifier.
@@ -49,18 +57,18 @@ pub use coa_dimensions_tables::is_coa_dimensions_table;
 
 /// Metadata constraints, indexes and compatibility view for pg.
 pub const METADATA_PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/metadata/catalogs.sql"),
-    include_str!("../../aifina-store-pg/sql/metadata/registers.sql"),
-    include_str!("../../aifina-store-pg/sql/metadata/guards.sql"),
-    include_str!("../../aifina-store-pg/sql/metadata/legacy_documents.sql"),
+    include_str!("../sql/pg/metadata/catalogs.sql"),
+    include_str!("../sql/pg/metadata/registers.sql"),
+    include_str!("../sql/pg/metadata/guards.sql"),
+    include_str!("../sql/pg/metadata/legacy_documents.sql"),
 );
 
 /// Metadata constraints, indexes and compatibility view for sqlite.
 pub const METADATA_SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/metadata/catalogs.sql"),
-    include_str!("../../aifina-store-sqlite/sql/metadata/registers.sql"),
-    include_str!("../../aifina-store-sqlite/sql/metadata/guards.sql"),
-    include_str!("../../aifina-store-sqlite/sql/metadata/legacy_documents.sql"),
+    include_str!("../sql/sqlite/metadata/catalogs.sql"),
+    include_str!("../sql/sqlite/metadata/registers.sql"),
+    include_str!("../sql/sqlite/metadata/guards.sql"),
+    include_str!("../sql/sqlite/metadata/legacy_documents.sql"),
 );
 
 /// Tables materialized by the metadata upgrade on an existing baseline.

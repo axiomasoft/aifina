@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 
 /// Outstanding quantity and provisional carrying cost from one sale.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShortPosition {
+pub struct ShortPosition<K = AccountId> {
     /// Identity of the short, shared with the single outbound movement.
     pub id: PrefixedUlid,
     /// Order or document that authorized the issue.
     pub basis: PrefixedUlid,
     /// Physical and financial dimensions.
-    pub pool: Pool,
+    pub pool: Pool<K>,
     /// Original sale date for FIFO and late cost routing.
     pub sale_economic_date: BusinessDate,
     /// Uncovered quantity.
@@ -21,9 +21,9 @@ pub struct ShortPosition {
 
 /// One immutable cover fact and the corresponding new balance.
 #[derive(Debug)]
-pub struct ShortCover {
+pub struct ShortCover<K = AccountId> {
     /// Position after applying this receipt.
-    pub remaining: ShortPosition,
+    pub remaining: ShortPosition<K>,
     /// Receipt layer providing actual cost.
     pub lot: StockId,
     /// Original root of the goods.
@@ -36,17 +36,17 @@ pub struct ShortCover {
     pub delta: Money,
 }
 
-impl LockedItem {
+impl<K: Clone + Eq> LockedItem<K> {
     /// Issue once, valuing any uncovered quantity using the effective order/profile estimate.
     pub fn issue_with_shortage(
         &self,
-        pool: &Pool,
+        pool: &Pool<K>,
         method: Method,
         take: QtyMicro,
         posting: &Posting,
         sale_economic_date: BusinessDate,
         estimate: impl FnOnce(QtyMicro) -> Option<Money>,
-    ) -> Result<(PostingPlan, Option<ShortPosition>), StockError> {
+    ) -> Result<(PostingPlan<K>, Option<ShortPosition<K>>), StockError> {
         let available = self.pool_total(pool, method)?.qty;
         if take <= available {
             return Ok((self.issue(pool, method, take, posting)?, None));
@@ -81,11 +81,11 @@ impl LockedItem {
     /// Plan a full physical receipt, leaving only uncovered receipt units available for issue.
     pub fn receive_covering(
         &self,
-        pool: &Pool,
+        pool: &Pool<K>,
         method: Method,
         receipt: Receipt,
-        open: &[ShortPosition],
-    ) -> Result<(PostingPlan, Vec<ShortCover>), StockError> {
+        open: &[ShortPosition<K>],
+    ) -> Result<(PostingPlan<K>, Vec<ShortCover<K>>), StockError> {
         let mut plan = self.receive(pool, method, receipt)?;
         let mut lot = plan.created[0].clone();
         let mut shorts: Vec<_> = open.iter().filter(|s| s.pool == *pool).collect();

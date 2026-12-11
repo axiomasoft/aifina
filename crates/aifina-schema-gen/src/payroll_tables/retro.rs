@@ -50,6 +50,13 @@ pub(super) fn table(
                 where_clause: None,
             })
             .collect(),
+        sync_class: if mutable {
+            crate::SyncClass::ClassBDocuments
+        } else {
+            crate::SyncClass::ClassALedgerWorm
+        },
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 

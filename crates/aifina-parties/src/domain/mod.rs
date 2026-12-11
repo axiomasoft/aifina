@@ -87,8 +87,13 @@ pub(crate) fn invalid(detail: &str) -> ProblemDetails {
 }
 
 pub mod contracts;
-
+pub mod multi_country;
 pub mod radar;
+
+pub use multi_country::{
+    BankAccountRef, BankAccountScheme, PartyIdentifier, TaxGroupMembership, TaxGroupRole,
+    is_valid_iban_iso13616, is_valid_swift_bic, validate_non_overlapping_memberships,
+};
 
 #[cfg(test)]
 mod tests {

@@ -5,7 +5,7 @@
 
 mod tables;
 
-use crate::dual_db_ddl_generator::{MutabilityPolicy, TableSpec};
+use crate::dual_db_ddl_generator::{DialectScope, TableSpec};
 
 /// High-level RLS classification of a baseline table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,37 +18,14 @@ pub enum RlsTableCategory {
     GlobalCatalog,
 }
 
-/// Returns the complete ordered list of AiFina 2.0 SDK baseline [`TableSpec`] definitions.
+/// Returns the complete ordered list of AiFina 2.0 SDK baseline [`TableSpec`] definitions,
+/// composed from modular domain [`crate::SchemaModule`]s (`schemas/core`, `schemas/holding`, `schemas/packs/*`).
 ///
 /// Order respects FK dependencies (`ref_currency` before `core_organization`, `fin_entry_seal`
 /// before `fin_journal_entry`).
 #[must_use]
 pub fn baseline_table_specs() -> Vec<TableSpec> {
-    let mut specs = pre_ru_vat_table_specs();
-    crate::ru_vat_tables::extend(&mut specs);
-    specs.extend(crate::ru_usn_tables::tables());
-    specs.extend(crate::ru_regimes_tables::tables());
-    specs.extend(crate::regcloud_tables::tables());
-    specs.extend(crate::ru_tks_tables::tables());
-    specs.extend(crate::bank_tables::store_tables());
-    specs.extend(crate::primary_doc_tables::tables());
-    specs.extend(crate::edo_tables::tables());
-    specs.extend(crate::archive_tables::tables());
-    specs.extend(crate::asset_tables::tables());
-    specs.extend(crate::lease_tables::tables());
-    crate::analytics_tables::extend(&mut specs);
-    crate::metadata_tables::studio::extend(&mut specs);
-    specs.extend(crate::migration_tables::tables());
-    specs.extend(crate::stock_tables::tables());
-    specs.extend(crate::agent_tables::tables());
-    specs.extend(crate::legal_tables::tables());
-    specs.extend(crate::finbridge_tables::tables());
-    specs.extend(crate::catering_tables::tables());
-    specs.extend(crate::seller_report_tables::tables());
-    specs.extend(crate::construction_tables::tables());
-    specs.extend(crate::holding_tables::tables());
-    specs.extend(crate::reghub_tables::tables());
-    specs
+    crate::schemas::compose_baseline_specs()
 }
 
 /// Catalog immediately preceding the RU VAT 2026 operational tables (exact P4.1 baseline for upgrades).
@@ -90,12 +67,12 @@ pub const fn classify_table(spec: &TableSpec) -> RlsTableCategory {
     }
 }
 
-/// Returns all strictly tenant-scoped table names (including `core_organization`).
+/// Returns all strictly tenant-scoped PostgreSQL table names (including `core_organization`).
 #[must_use]
 pub fn tenant_scoped_table_names() -> Vec<&'static str> {
     baseline_table_specs()
         .into_iter()
-        .filter(|t| t.rls.tenant_scoped)
+        .filter(|t| t.dialect_scope != DialectScope::SqliteOnly && t.rls.tenant_scoped)
         .map(|t| t.name)
         .collect()
 }
@@ -105,32 +82,31 @@ pub fn tenant_scoped_table_names() -> Vec<&'static str> {
 pub fn shared_nullable_org_table_names() -> Vec<&'static str> {
     baseline_table_specs()
         .into_iter()
-        .filter(|t| t.rls.shared_nullable_org)
+        .filter(|t| t.dialect_scope != DialectScope::SqliteOnly && t.rls.shared_nullable_org)
         .map(|t| t.name)
         .collect()
 }
 
-/// Returns all global read-only catalog table names.
+/// Returns all global read-only catalog PostgreSQL table names.
 #[must_use]
 pub fn global_catalog_table_names() -> Vec<&'static str> {
     baseline_table_specs()
         .into_iter()
-        .filter(|t| !t.rls.tenant_scoped && !t.rls.shared_nullable_org)
+        .filter(|t| {
+            t.dialect_scope != DialectScope::SqliteOnly
+                && !t.rls.tenant_scoped
+                && !t.rls.shared_nullable_org
+        })
         .map(|t| t.name)
         .collect()
 }
 
-/// Returns all WORM append-only table names (`AppendOnlyWorm` and `LedgerSealedHeader`).
+/// Returns all WORM append-only table names (`AppendOnlyWorm` and `DeferredSealHeader`).
 #[must_use]
 pub fn worm_table_names() -> Vec<&'static str> {
     baseline_table_specs()
         .into_iter()
-        .filter(|t| {
-            matches!(
-                t.mutability,
-                MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
-            )
-        })
+        .filter(|t| t.mutability.is_append_only())
         .map(|t| t.name)
         .collect()
 }

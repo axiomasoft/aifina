@@ -175,6 +175,7 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
                 sensitive_column: None,
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             vec![IndexSpec {
                 name: "doc_document_org_dir_date_idx",
@@ -324,6 +325,7 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
                 sensitive_column: Some("is_sensitive"),
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             vec![uq("imp_row_org_dedup_uq", vec!["org_id", "dedup_hash"])],
         ),

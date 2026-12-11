@@ -30,7 +30,8 @@ impl ProfitReconciliation {
             let idx = match crate::domain::coa::BookScope::parse(&book)? {
                 crate::domain::coa::BookScope::Mgmt => 1,
                 crate::domain::coa::BookScope::Rsbu => 0,
-                crate::domain::coa::BookScope::MgmtElim => continue,
+                crate::domain::coa::BookScope::MgmtElim
+                | crate::domain::coa::BookScope::IfrsElimination => continue,
                 _ => return Err(invalid("unexpected reconciliation book")),
             };
             let code = ReconBridgeCode::ALL

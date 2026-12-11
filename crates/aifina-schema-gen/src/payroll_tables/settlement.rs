@@ -49,6 +49,9 @@ fn scoped(
             sensitive_column: Some("is_sensitive"),
             ..RlsConfig::tenant()
         },
+        sync_class: crate::SyncClass::infer_for_baseline(name, mutability, RlsConfig::tenant()),
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 

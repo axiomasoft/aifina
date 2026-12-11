@@ -40,6 +40,9 @@ pub(super) fn tables() -> [TableSpec; 1] {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }]
 }
 

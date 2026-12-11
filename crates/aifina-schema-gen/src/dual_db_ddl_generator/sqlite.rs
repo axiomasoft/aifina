@@ -1,5 +1,5 @@
 use super::{
-    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, SchemaGenError, TableSpec,
+    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, SchemaGenError, TableSpec, parity,
 };
 
 impl DualDbDdlCompiler {
@@ -113,12 +113,43 @@ impl DualDbDdlCompiler {
         out.push_str(&crate::ru_regimes_tables::constraints(t.name));
         out.push_str(crate::ru_vat_tables::sqlite_table_checks(t.name));
 
-        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
-            out.push_str(
-                ",\n    CHECK (seal_entry_id = id),\
-                 \n    FOREIGN KEY (org_id, seal_entry_id) \
-                 REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
-            );
+        for constraint in &t.constraints {
+            let clause = constraint.clause_sqlite.unwrap_or(constraint.clause_pg);
+            if !clause.trim().is_empty() {
+                out.push_str(&format!(",\n    CONSTRAINT {} {}", constraint.name, clause));
+            }
+        }
+
+        match t.mutability {
+            MutabilityPolicy::DeferredSealHeader {
+                seal_table,
+                key_columns,
+            } if seal_table == "fin_entry_seal" && key_columns == ["org_id", "seal_entry_id"] => {
+                out.push_str(
+                    ",\n    CHECK (seal_entry_id = id),\
+                     \n    FOREIGN KEY (org_id, seal_entry_id) \
+                     REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
+                );
+            }
+            MutabilityPolicy::DeferredSealHeader {
+                seal_table,
+                key_columns,
+            } => {
+                let cols = key_columns.join(", ");
+                out.push_str(&format!(
+                    ",\n    CONSTRAINT fk_{n}_{seal_table}_seal FOREIGN KEY ({cols}) \
+                     REFERENCES {seal_table} ({cols}) DEFERRABLE INITIALLY DEFERRED",
+                    n = t.name,
+                ));
+            }
+            MutabilityPolicy::LedgerSealedHeader => {
+                out.push_str(
+                    ",\n    CHECK (seal_entry_id = id),\
+                     \n    FOREIGN KEY (org_id, seal_entry_id) \
+                     REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
+                );
+            }
+            _ => {}
         }
 
         if let MutabilityPolicy::TemporalSupersedeOnly {
@@ -174,7 +205,9 @@ impl DualDbDdlCompiler {
 
         // Parity WORM / full-column temporal supersede triggers (`DDL 00 §5.3-5.4`)
         match t.mutability {
-            MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader => {
+            MutabilityPolicy::AppendOnlyWorm
+            | MutabilityPolicy::DeferredSealHeader { .. }
+            | MutabilityPolicy::LedgerSealedHeader => {
                 out.push_str(&format!(
                     "CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_{n}_upd BEFORE UPDATE ON {n} \
                      BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;\n\
@@ -214,6 +247,14 @@ impl DualDbDdlCompiler {
                        SELECT CASE WHEN EXISTS (\
                          SELECT 1 FROM {n} e \
                          WHERE {org_match}{scope_match} AND e.superseded_by_id IS NULL \
+                           AND (e.{vt} IS NULL OR NEW.{vf} < e.{vt}) \
+                           AND (NEW.{vt} IS NULL OR e.{vf} < NEW.{vt})\
+                       ) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;\n\
+                     CREATE TRIGGER IF NOT EXISTS trg_sqlite_{n}_no_overlap_upd BEFORE UPDATE ON {n} FOR EACH ROW \
+                     WHEN NEW.superseded_by_id IS NULL BEGIN \
+                       SELECT CASE WHEN EXISTS (\
+                         SELECT 1 FROM {n} e \
+                         WHERE e.id <> OLD.id AND {org_match}{scope_match} AND e.superseded_by_id IS NULL \
                            AND (e.{vt} IS NULL OR NEW.{vf} < e.{vt}) \
                            AND (NEW.{vt} IS NULL OR e.{vf} < NEW.{vt})\
                        ) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;\n\
@@ -298,6 +339,8 @@ impl DualDbDdlCompiler {
         crate::finbridge_tables::append_history_guards(t, &mut out, false);
         crate::stock_tables::guard_origin(t, &mut out, false);
         out.push_str(crate::agent_tables::guards(t.name, false));
+        parity::validate_sqlite_text_json_only(&out, t.name)?;
+        parity::validate_no_cascade_on_synced(t, &out)?;
         Ok(out)
     }
 }

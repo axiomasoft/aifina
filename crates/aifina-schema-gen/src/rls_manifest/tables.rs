@@ -25,6 +25,9 @@ fn std_tenant(
         mutability,
         rls,
         indexes,
+        sync_class: crate::SyncClass::infer_for_baseline(name, mutability, rls),
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -44,6 +47,9 @@ fn std_global(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexS
         },
         rls: RlsConfig::global_catalog(),
         indexes,
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -70,6 +76,9 @@ fn std_global_temporal(
         },
         rls: RlsConfig::global_catalog(),
         indexes,
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -88,6 +97,9 @@ fn std_shared(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexS
         mutability: MutabilityPolicy::MutableTenant { allow_delete: true },
         rls: RlsConfig::shared_nullable_org(),
         indexes,
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -115,6 +127,9 @@ fn std_shared_temporal(
         },
         rls: RlsConfig::shared_nullable_org(),
         indexes,
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 

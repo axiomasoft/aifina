@@ -60,12 +60,12 @@ fn allocate<'a>(
     Ok(MoneyAllocation::allocate_keyed(amount, &buckets)?)
 }
 
-pub(crate) fn consume(
-    mut lots: Vec<Lot>,
+pub(crate) fn consume<K>(
+    mut lots: Vec<Lot<K>>,
     total: Balance,
     take: QtyMicro,
     method: Method,
-    plan: &mut PostingPlan,
+    plan: &mut PostingPlan<K>,
 ) -> Result<(), StockError> {
     if take.0 <= 0 {
         return Err(StockError::Invalid("take must be positive"));

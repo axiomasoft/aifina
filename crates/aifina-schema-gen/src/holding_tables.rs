@@ -156,6 +156,9 @@ pub fn tables() -> Vec<TableSpec> {
             mutability: mut_,
             rls: RlsConfig::tenant(),
             indexes: vec![ix("grp_lot_group_cost_member_idx", vec!["org_id", "member_org_id"])],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         tbl(
             "grp_fa_ic_transfer",

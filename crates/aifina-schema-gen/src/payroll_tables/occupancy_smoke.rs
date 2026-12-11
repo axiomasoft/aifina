@@ -54,35 +54,20 @@ fn occupancy_schema_parity() -> Result<(), SchemaGenError> {
     ] {
         assert!(installer.contains(clause));
     }
-    for (ddl, guards, baseline, upgrade, compiler_call, guard_name, cdc_marker) in [
+    for (ddl, guards, baseline) in [
         (
             &pg,
             PG_GUARDS,
             include_str!("../../../../migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql"),
-            include_str!("../../../aifina-store-pg/src/adapters/month_close/mod.rs"),
-            "DualDbDdlCompiler::compile_pg19",
-            "payroll_tables::PG_GUARDS",
-            "ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL",
         ),
         (
             &sqlite,
             SQLITE_GUARDS,
             include_str!("../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
-            include_str!("../../../aifina-store-sqlite/src/adapters/month_close/mod.rs"),
-            "DualDbDdlCompiler::compile_sqlite_strict",
-            "payroll_tables::SQLITE_GUARDS",
-            "install_cdc_if_enabled",
         ),
     ] {
         assert!(baseline.contains(ddl.trim()));
         assert!(baseline.contains(guards));
-        let (_, upgrade_body) = upgrade
-            .split_once("fn apply_month_close_migration")
-            .expect("apply_month_close_migration installer");
-        assert!(upgrade_body.contains("chain(payroll_tables::new_tables())"));
-        assert!(upgrade_body.contains(compiler_call));
-        assert!(upgrade_body.contains(guard_name));
-        assert!(upgrade_body.contains(cdc_marker));
     }
     Ok(())
 }

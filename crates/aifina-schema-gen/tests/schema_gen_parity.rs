@@ -3,10 +3,10 @@
 #![forbid(unsafe_code)]
 
 use aifina_schema_gen::{
-    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, RlsConfig, SchemaGenError,
-    TableSpec, baseline_table_specs, compile_all_pg19_migration, compile_all_sqlite_migration,
-    global_catalog_table_names, shared_nullable_org_table_names, tenant_scoped_table_names,
-    worm_table_names,
+    ColumnSpec, DialectScope, DualDbDdlCompiler, LogicalType, MutabilityPolicy, RlsConfig,
+    SchemaGenError, TableSpec, baseline_table_specs, compile_all_pg19_migration,
+    compile_all_sqlite_migration, global_catalog_table_names, shared_nullable_org_table_names,
+    tenant_scoped_table_names, worm_table_names,
 };
 
 #[test]
@@ -78,15 +78,20 @@ fn compiled_migrations_are_byte_deterministic_and_complete() -> Result<(), Schem
     }
 
     // Verify WORM tables install BEFORE UPDATE OR DELETE + BEFORE TRUNCATE triggers
-    for worm in worm_table_names() {
-        assert!(
-            pg1.contains(&format!("trg_worm_{worm}_trunc BEFORE TRUNCATE")),
-            "WORM table `{worm}` must install BEFORE TRUNCATE trigger"
-        );
-        assert!(
-            sq1.contains(&format!("trg_sqlite_worm_{worm}_upd BEFORE UPDATE")),
-            "SQLite WORM table `{worm}` must install BEFORE UPDATE trigger"
-        );
+    for spec in specs.iter().filter(|t| t.mutability.is_append_only()) {
+        let worm = spec.name;
+        if spec.dialect_scope != DialectScope::SqliteOnly {
+            assert!(
+                pg1.contains(&format!("trg_worm_{worm}_trunc BEFORE TRUNCATE")),
+                "WORM table `{worm}` must install BEFORE TRUNCATE trigger"
+            );
+        }
+        if spec.dialect_scope != DialectScope::PostgresOnly {
+            assert!(
+                sq1.contains(&format!("trg_sqlite_worm_{worm}_upd BEFORE UPDATE")),
+                "SQLite WORM table `{worm}` must install BEFORE UPDATE trigger"
+            );
+        }
     }
 
     assert!(
@@ -398,6 +403,9 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
         },
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: aifina_schema_gen::SyncClass::ClassCMasterData,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
+        constraints: vec![],
     };
     assert!(matches!(
         DualDbDdlCompiler::compile_pg19(&bad_temporal),
@@ -413,9 +421,12 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
             ColumnSpec::not_null("seal_entry_id", LogicalType::PrefixedUlid),
         ],
         primary_key: vec!["id"],
-        mutability: MutabilityPolicy::LedgerSealedHeader,
+        mutability: MutabilityPolicy::fin_entry_seal_header(),
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: aifina_schema_gen::SyncClass::ClassALedgerWorm,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
+        constraints: vec![],
     };
     assert!(matches!(
         DualDbDdlCompiler::compile_sqlite_strict(&bad_sealed),
@@ -431,9 +442,12 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
             ColumnSpec::nullable("seal_entry_id", LogicalType::PrefixedUlid),
         ],
         primary_key: vec!["org_id", "id"],
-        mutability: MutabilityPolicy::LedgerSealedHeader,
+        mutability: MutabilityPolicy::fin_entry_seal_header(),
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: aifina_schema_gen::SyncClass::ClassALedgerWorm,
+        dialect_scope: aifina_schema_gen::DialectScope::DualDb,
+        constraints: vec![],
     };
     assert!(matches!(
         DualDbDdlCompiler::compile_pg19(&nullable_seal),

@@ -60,6 +60,9 @@ pub fn new_tables() -> Vec<TableSpec> {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let person = TableSpec {
@@ -105,6 +108,9 @@ pub fn new_tables() -> Vec<TableSpec> {
             },
             ix("hr_person_created_idx", vec!["org_id", "created_at", "id"]),
         ],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let mut dir_rls = RlsConfig::tenant();
@@ -133,6 +139,9 @@ pub fn new_tables() -> Vec<TableSpec> {
         mutability: mut_no_del,
         rls: dir_rls,
         indexes: vec![],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let employment = TableSpec {
@@ -173,6 +182,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 vec!["org_id", "person_id", "hired_on", "id"],
             ),
         ],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let efs1 = TableSpec {
@@ -211,6 +223,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 vec!["org_id", "employment_id", "created_at", "id"],
             ),
         ],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let mut pay_rls = RlsConfig::tenant();
@@ -281,6 +296,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 vec!["org_id", "in_period_month", "created_at", "id"],
             ),
         ],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let mut tables = vec![
@@ -359,17 +377,17 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
 
 /// Ordered PostgreSQL 19 payroll guard SQL.
 pub const PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/payroll/employment_guards.sql"),
+    include_str!("../sql/pg/payroll/employment_guards.sql"),
     "\n",
-    include_str!("../../aifina-store-pg/sql/payroll/register_guards.sql"),
+    include_str!("../sql/pg/payroll/register_guards.sql"),
     "\n",
 );
 
 /// Ordered SQLite STRICT payroll guard SQL.
 pub const SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/payroll/employment_guards.sql"),
+    include_str!("../sql/sqlite/payroll/employment_guards.sql"),
     "\n",
-    include_str!("../../aifina-store-sqlite/sql/payroll/register_guards.sql"),
+    include_str!("../sql/sqlite/payroll/register_guards.sql"),
     "\n",
 );
 

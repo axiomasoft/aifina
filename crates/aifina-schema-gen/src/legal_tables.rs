@@ -47,6 +47,9 @@ pub fn tables() -> Vec<TableSpec> {
                 period_index,
                 vec!["valid_from", "published_at", "revision"],
             )],
+            sync_class: crate::SyncClass::ClassCMasterData,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         });
     }
     tables.push(tbl(
