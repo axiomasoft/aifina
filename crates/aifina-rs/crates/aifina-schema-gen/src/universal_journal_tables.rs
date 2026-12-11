@@ -72,17 +72,22 @@ pub fn columns(name: &str) -> Vec<C> {
 pub(crate) fn extend(tables: &mut Vec<TableSpec>) {
     for t in tables.iter_mut() {
         t.columns.extend(columns(t.name));
-        let index = match t.name {
+        // The book-scoped key is an index, not an inline UNIQUE: `CREATE TABLE IF NOT EXISTS`
+        // skips deployed tables, and the holding elimination FK needs it there too.
+        let indexes = match t.name {
             "fin_journal_line" => {
-                Some(("fin_line_number_uq", vec!["org_id", "entry_id", "line_no"]))
+                vec![("fin_line_number_uq", vec!["org_id", "entry_id", "line_no"])]
             }
-            "fin_journal_entry" => Some((
-                "fin_entry_anchor_uq",
-                vec!["org_id", "id", "posting_group_id"],
-            )),
-            _ => None,
+            "fin_journal_entry" => vec![
+                (
+                    "fin_entry_anchor_uq",
+                    vec!["org_id", "id", "posting_group_id"],
+                ),
+                ("fin_entry_book_uq", vec!["org_id", "id", "book_code"]),
+            ],
+            _ => vec![],
         };
-        if let Some((name, columns)) = index {
+        for (name, columns) in indexes {
             t.indexes.push(IndexSpec {
                 name,
                 columns,
@@ -248,7 +253,6 @@ pub const SQLITE_GUARDS: &str = concat!(
 
 pub(crate) fn references(table: &str) -> &'static str {
     match table {
-        "fin_journal_entry" => ",\n    UNIQUE (org_id, id, book_code)",
         "fin_soft_post_admission" => {
             ",\n    FOREIGN KEY (org_id,book_code,period_id) REFERENCES fin_period_lock(org_id,book_code,period_id),\n    CHECK ((close_run_id IS NULL AND length(trim(override_reason))>0 AND override_reason IS NOT NULL) OR (close_run_id IS NOT NULL AND override_reason IS NULL))"
         }

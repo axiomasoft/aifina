@@ -77,7 +77,7 @@ pub fn tables() -> Vec<TableSpec> {
                 vec!["org_id", "seller_cabinet_id", "external_report_id"],
             ),
             uq("mkt_report_document_uq", vec!["org_id", "document_id"]),
-            uq("mkt_report_cabinet_uq", scoped_id.clone()),
+            uq("mkt_report_cabinet_uq", scoped_id),
         ],
     );
     let line = tbl(
@@ -109,13 +109,10 @@ pub fn tables() -> Vec<TableSpec> {
             opt("bank_order_date", Date),
         ],
         mutable,
-        vec![
-            uq(
-                "mkt_line_identity_uq",
-                vec!["org_id", "seller_cabinet_id", "line_fingerprint_blake3"],
-            ),
-            uq("mkt_line_cabinet_uq", scoped_id),
-        ],
+        vec![uq(
+            "mkt_line_identity_uq",
+            vec!["org_id", "seller_cabinet_id", "line_fingerprint_blake3"],
+        )],
     );
     let payout = tbl(
         PAYOUT,
@@ -153,7 +150,10 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
         LINE | PAYOUT => {
             ddl.push_str(",\n    FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id)");
             if name == LINE {
-                ddl.push_str(",\n    FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
+                // The self-referencing return FK needs its parent key declared inline: PostgreSQL
+                // validates the referenced UNIQUE at CREATE TABLE, before any later index exists.
+                ddl.push_str(",\n    UNIQUE (org_id, seller_cabinet_id, id),
+    FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)");
             } else {

@@ -247,7 +247,8 @@ mod tests {
             DualDbDdlCompiler::compile_pg19(jrn)?,
             DualDbDdlCompiler::compile_sqlite_strict(jrn)?,
         ] {
-            assert!(ddl.contains("UNIQUE (org_id, id, book_code)"));
+            assert!(ddl.contains("CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_uq"));
+            assert!(ddl.contains("(org_id, id, book_code)"));
         }
         for name in HOLDING_TABLES {
             let spec = specs.iter().find(|s| s.name == name).ok_or(name)?;

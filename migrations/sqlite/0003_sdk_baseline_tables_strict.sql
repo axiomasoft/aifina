@@ -1222,12 +1222,12 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     is_sensitive_entry INTEGER NOT NULL DEFAULT 0 CHECK (is_sensitive_entry IN (0, 1)),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id),
-    UNIQUE (org_id, id, book_code),
     CHECK (seal_entry_id = id),
     FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON fin_journal_entry (org_id, book_code, posting_period, id);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_anchor_uq ON fin_journal_entry (org_id, id, posting_group_id);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_uq ON fin_journal_entry (org_id, id, book_code);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_upd BEFORE UPDATE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_journal_entry_del BEFORE DELETE ON fin_journal_entry BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -6517,12 +6517,12 @@ CREATE TABLE IF NOT EXISTS mkt_seller_report_line (
     bank_order_date TEXT COLLATE BINARY CHECK ((bank_order_date IS NULL OR (length(bank_order_date) = 10 AND date(bank_order_date, '+0 days') IS bank_order_date))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    UNIQUE (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
-CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, id);
 
 -- Table: mkt_payout_reconciliation
 CREATE TABLE IF NOT EXISTS mkt_payout_reconciliation (

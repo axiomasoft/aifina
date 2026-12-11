@@ -1599,13 +1599,13 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     is_sensitive_entry BOOLEAN NOT NULL DEFAULT FALSE,
     direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
-    UNIQUE (org_id, id, book_code),
     CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id),
     CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 );
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.fin_journal_entry'::regclass AND conname = 'chk_fin_journal_entry_seal_self') THEN ALTER TABLE public.fin_journal_entry ADD CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id); END IF; END $$;
 CREATE INDEX IF NOT EXISTS fin_journal_entry_org_period_idx ON public.fin_journal_entry (org_id, book_code, posting_period, id);
 CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_anchor_uq ON public.fin_journal_entry (org_id, id, posting_group_id);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_entry_book_uq ON public.fin_journal_entry (org_id, id, book_code);
 CALL axioma.install_paired_force_rls('public', 'fin_journal_entry', 'org_id', 'direction_id', 'is_sensitive_entry', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_fin_journal_entry ON public.fin_journal_entry;
 CREATE TRIGGER trg_worm_fin_journal_entry BEFORE UPDATE OR DELETE ON public.fin_journal_entry FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -8022,12 +8022,12 @@ CREATE TABLE IF NOT EXISTS public.mkt_seller_report_line (
     bank_order_date TEXT COLLATE "C" CHECK ((bank_order_date IS NULL OR (axioma.is_valid_iso_date(bank_order_date)))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, report_id) REFERENCES mkt_seller_report (org_id, seller_cabinet_id, id),
+    UNIQUE (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, seller_cabinet_id, origin_line_id) REFERENCES mkt_seller_report_line (org_id, seller_cabinet_id, id),
     FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption (org_id, id),
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
-CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, id);
 CALL axioma.install_paired_force_rls('public', 'mkt_seller_report_line', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_mkt_seller_report_line_trunc ON public.mkt_seller_report_line;
 CREATE TRIGGER trg_worm_mkt_seller_report_line_trunc BEFORE TRUNCATE ON public.mkt_seller_report_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
