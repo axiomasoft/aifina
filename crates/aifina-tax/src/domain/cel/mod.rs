@@ -3,6 +3,7 @@ mod ast;
 mod functions;
 pub use functions::Aggregates;
 
+use aifina_core::MAX_GL_MINOR;
 use cel::{
     Context, Env, ExecutionError, Interrupt, RuntimeOptions, Value,
     common::{ast::IdedExpr, value::CowVal},
@@ -109,6 +110,63 @@ impl Interrupt for PollGuard<'_> {
     }
 }
 
+fn parse_source(source: &str) -> Result<IdedExpr, RuleError> {
+    if source.len() > 4096 {
+        return Err(RuleError::Limit);
+    }
+    cel::parser::PrattParser::new()
+        .max_recursion_depth(48)
+        .max_expression_node_count(256)
+        .parse(source)
+        .map_err(|e| {
+            if e.errors.iter().any(|issue| {
+                issue.msg.starts_with("expression recursion limit exceeded")
+                    || issue.msg.starts_with("expression count exceeds limit")
+            }) {
+                RuleError::Limit
+            } else {
+                RuleError::Invalid(e.to_string())
+            }
+        })
+}
+
+fn eval_ast<I: Interrupt>(
+    expression: &IdedExpr,
+    facts: &BTreeMap<String, Value>,
+    register_fns: impl FnOnce(&mut Context<'_, '_>) -> Result<(), cel::DeclarationError>,
+    begin_deadline: impl FnOnce() -> I,
+) -> Result<Value, RuleError> {
+    let facts = Facts {
+        values: facts,
+        invalid: AtomicBool::new(false),
+    };
+    let mut prepared = Context::with_env(env());
+    register_fns(&mut prepared).map_err(|e| RuleError::Invalid(e.to_string()))?;
+    prepared.set_variable_resolver(&facts);
+    let deadline = begin_deadline();
+    let guard = PollGuard::new(&deadline);
+    let mut ctx = prepared;
+    ctx.set_interrupt(&guard);
+    if deadline.is_interrupted() {
+        return Err(RuleError::Limit);
+    }
+    let result = Value::resolve(expression, &ctx);
+    if facts.invalid.load(Ordering::Relaxed) {
+        return Err(RuleError::Float);
+    }
+    if deadline.is_interrupted() {
+        return Err(RuleError::Limit);
+    }
+    match result {
+        Ok(v) if !allowed_value(&v) => Err(RuleError::Float),
+        Ok(v) => Ok(v),
+        Err(ExecutionError::Interrupted | ExecutionError::IterationBudgetExceeded { .. }) => {
+            Err(RuleError::Limit)
+        }
+        Err(e) => Err(RuleError::Invalid(e.to_string())),
+    }
+}
+
 /// A program whose complete expanded AST passed the pack policy.
 pub struct Predicate {
     expression: IdedExpr,
@@ -118,23 +176,7 @@ pub struct Predicate {
 impl Predicate {
     /// Compile and audit once before activating a rule.
     pub fn compile(source: &str) -> Result<Self, RuleError> {
-        if source.len() > 4096 {
-            return Err(RuleError::Limit);
-        }
-        let p = cel::parser::PrattParser::new()
-            .max_recursion_depth(48)
-            .max_expression_node_count(256)
-            .parse(source)
-            .map_err(|e| {
-                if e.errors.iter().any(|issue| {
-                    issue.msg.starts_with("expression recursion limit exceeded")
-                        || issue.msg.starts_with("expression count exceeds limit")
-                }) {
-                    RuleError::Limit
-                } else {
-                    RuleError::Invalid(e.to_string())
-                }
-            })?;
+        let p = parse_source(source)?;
         let uses_host_functions = ast::audit(&p)?;
         Ok(Self {
             expression: p,
@@ -150,38 +192,117 @@ impl Predicate {
         exponent: u8,
         begin_deadline: impl FnOnce() -> I,
     ) -> Result<bool, RuleError> {
-        let facts = Facts {
-            values: facts,
-            invalid: AtomicBool::new(false),
-        };
-        let mut prepared = Context::with_env(env());
-        if self.uses_host_functions {
-            functions::register(&mut prepared, aggregates, exponent)
-                .map_err(|e| RuleError::Invalid(e.to_string()))?;
-        }
-        prepared.set_variable_resolver(&facts);
-        let deadline = begin_deadline();
-        let guard = PollGuard::new(&deadline);
-        let mut ctx = prepared;
-        ctx.set_interrupt(&guard);
-        if deadline.is_interrupted() {
-            return Err(RuleError::Limit);
-        }
-        let result = Value::resolve(&self.expression, &ctx);
-        if facts.invalid.load(Ordering::Relaxed) {
-            return Err(RuleError::Float);
-        }
-        if deadline.is_interrupted() {
-            return Err(RuleError::Limit);
-        }
-        match result {
-            Ok(Value::Bool(b)) => Ok(b),
-            Ok(v) if !allowed_value(&v) => Err(RuleError::Float),
-            Err(ExecutionError::Interrupted | ExecutionError::IterationBudgetExceeded { .. }) => {
-                Err(RuleError::Limit)
-            }
-            Err(e) => Err(RuleError::Invalid(e.to_string())),
+        let uses = self.uses_host_functions;
+        let value = eval_ast(
+            &self.expression,
+            facts,
+            move |ctx| {
+                if uses {
+                    functions::register(ctx, aggregates, exponent)
+                } else {
+                    Ok(())
+                }
+            },
+            begin_deadline,
+        )?;
+        match value {
+            Value::Bool(b) => Ok(b),
             _ => Err(RuleError::Invalid("predicate must return bool".into())),
+        }
+    }
+}
+
+/// Turing-incomplete (zero loops/comprehensions, zero float) boolean AST for posting rules.
+pub struct PostingPredicate {
+    expression: IdedExpr,
+    uses_host_functions: bool,
+}
+
+impl PostingPredicate {
+    /// Compiles and audits a posting-rule `when` expression at pack load time.
+    pub fn compile(source: &str) -> Result<Self, RuleError> {
+        let p = parse_source(source)?;
+        let uses_host_functions = ast::audit_posting_expr(&p)?;
+        Ok(Self {
+            expression: p,
+            uses_host_functions,
+        })
+    }
+
+    /// Evaluates the compiled predicate using strictly pure posting functions.
+    pub fn evaluate<I: Interrupt>(
+        &self,
+        facts: &BTreeMap<String, Value>,
+        exponent: u8,
+        begin_deadline: impl FnOnce() -> I,
+    ) -> Result<bool, RuleError> {
+        let uses = self.uses_host_functions;
+        let value = eval_ast(
+            &self.expression,
+            facts,
+            move |ctx| {
+                if uses {
+                    functions::register_posting(ctx, exponent)
+                } else {
+                    Ok(())
+                }
+            },
+            begin_deadline,
+        )?;
+        match value {
+            Value::Bool(b) => Ok(b),
+            _ => Err(RuleError::Invalid(
+                "posting rule `when` expression must return bool".into(),
+            )),
+        }
+    }
+}
+
+/// Turing-incomplete (zero loops/comprehensions, zero float) integer AST for posting calculations.
+pub struct PostingIntExpr {
+    expression: IdedExpr,
+    uses_host_functions: bool,
+}
+
+impl PostingIntExpr {
+    /// Compiles and audits a posting-rule calculation or amount expression at pack load time.
+    pub fn compile(source: &str) -> Result<Self, RuleError> {
+        let p = parse_source(source)?;
+        let uses_host_functions = ast::audit_posting_expr(&p)?;
+        Ok(Self {
+            expression: p,
+            uses_host_functions,
+        })
+    }
+
+    /// Evaluates the compiled integer expression and enforces `±MAX_GL_MINOR`.
+    pub fn evaluate<I: Interrupt>(
+        &self,
+        facts: &BTreeMap<String, Value>,
+        exponent: u8,
+        begin_deadline: impl FnOnce() -> I,
+    ) -> Result<i64, RuleError> {
+        let uses = self.uses_host_functions;
+        let value = eval_ast(
+            &self.expression,
+            facts,
+            move |ctx| {
+                if uses {
+                    functions::register_posting(ctx, exponent)
+                } else {
+                    Ok(())
+                }
+            },
+            begin_deadline,
+        )?;
+        match value {
+            Value::Int(n) if (-MAX_GL_MINOR..=MAX_GL_MINOR).contains(&n) => Ok(n),
+            Value::Int(_) => Err(RuleError::Invalid(
+                "posting calculation exceeded safe monetary range".into(),
+            )),
+            _ => Err(RuleError::Invalid(
+                "posting calculation expression must return signed integer".into(),
+            )),
         }
     }
 }

@@ -1,7 +1,11 @@
 //! Deterministic tax rules and exact monetary calculations.
 pub mod amendment;
 pub mod calculator;
+pub mod calendar;
 pub mod cel;
 pub mod entry_kind;
 pub mod pack;
+pub mod pack_pinning;
+pub mod posting_rules;
 pub mod quote;
+pub mod tax_grid;

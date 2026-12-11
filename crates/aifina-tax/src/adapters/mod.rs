@@ -5,6 +5,7 @@ pub mod events;
 mod filing_batch;
 pub mod install;
 mod intervals;
+pub mod pack_pins;
 pub mod precheck;
 
 /// A separate monotonic wall-time budget for each live predicate execution.

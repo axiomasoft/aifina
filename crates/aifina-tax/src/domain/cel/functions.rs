@@ -41,7 +41,7 @@ pub(super) fn rounding(mode: &str) -> Option<RoundingMode> {
     })
 }
 
-fn bound(n: i64) -> Result<i64, ExecutionError> {
+pub(super) fn bound(n: i64) -> Result<i64, ExecutionError> {
     if (-MAX_GL_MINOR..=MAX_GL_MINOR).contains(&n) {
         Ok(n)
     } else {
@@ -56,11 +56,34 @@ fn triple(a: &str, b: &str, c: &str) -> Triple {
     (a.into(), b.into(), c.into())
 }
 
-pub(super) fn register(
-    ctx: &mut Context<'_, '_>,
-    data: Arc<Aggregates>,
+fn eval_money_mul_ratio(
+    fn_name: &'static str,
+    amount_minor: i64,
+    num: i64,
+    den: i64,
+    mode_str: &str,
     exp: u8,
-) -> Result<(), DeclarationError> {
+) -> Result<i64, ExecutionError> {
+    let mode = rounding(mode_str)
+        .ok_or_else(|| ExecutionError::function_error(fn_name, "rounding mode"))?;
+    let currency =
+        CurrencyCode::parse("XXX").map_err(|e| ExecutionError::function_error(fn_name, e))?;
+    calculate(
+        Money {
+            minor: amount_minor,
+            currency,
+        },
+        RationalRate::new(num, den).map_err(|e| ExecutionError::function_error(fn_name, e))?,
+        mode,
+        exp,
+    )
+    .map(|v| v.minor)
+    .map_err(|e| ExecutionError::function_error(fn_name, e))
+}
+
+/// Registers strictly pure posting-rule functions (`money_mul_ratio`, `money_minor`,
+/// `max_minor`, `date_between`) without period-aggregate access.
+pub(super) fn register_posting(ctx: &mut Context<'_, '_>, exp: u8) -> Result<(), DeclarationError> {
     ctx.add_function("money_minor", |s: Text| {
         let n = s
             .parse::<i64>()
@@ -74,20 +97,32 @@ pub(super) fn register(
     ctx.add_function("max_minor", |a: i64, b: i64| {
         Ok::<_, ExecutionError>(bound(a)?.max(bound(b)?))
     })?;
+    ctx.add_function("money_mul_ratio", move |a: i64, n: i64, d: i64, m: Text| {
+        eval_money_mul_ratio("money_mul_ratio", a, n, d, &m, exp)
+    })?;
+    ctx.add_function("date_between", |day: Text, from: Text, to: Text| {
+        let parse = |s: &str| {
+            BusinessDate::parse(s).map_err(|e| ExecutionError::function_error("date_between", e))
+        };
+        let (d, l, r) = (parse(&day)?, parse(&from)?, parse(&to)?);
+        if l > r {
+            return Err(ExecutionError::function_error(
+                "date_between",
+                "inverted interval",
+            ));
+        }
+        Ok((l..=r).contains(&d))
+    })
+}
+
+pub(super) fn register(
+    ctx: &mut Context<'_, '_>,
+    data: Arc<Aggregates>,
+    exp: u8,
+) -> Result<(), DeclarationError> {
+    register_posting(ctx, exp)?;
     ctx.add_function("mul_rational", move |a: i64, n: i64, d: i64, m: Text| {
-        let mode = rounding(&m)
-            .ok_or_else(|| ExecutionError::function_error("mul_rational", "rounding mode"))?;
-        let currency = CurrencyCode::parse("XXX")
-            .map_err(|e| ExecutionError::function_error("mul_rational", e))?;
-        calculate(
-            Money { minor: a, currency },
-            RationalRate::new(n, d)
-                .map_err(|e| ExecutionError::function_error("mul_rational", e))?,
-            mode,
-            exp,
-        )
-        .map(|v| v.minor)
-        .map_err(|e| ExecutionError::function_error("mul_rational", e))
+        eval_money_mul_ratio("mul_rational", a, n, d, &m, exp)
     })?;
     ctx.add_function("threshold_ratio_bps", |n: i64, d: i64| {
         if d <= 0 {
@@ -102,19 +137,6 @@ pub(super) fn register(
         }
         i64::try_from(scaled / i128::from(d))
             .map_err(|e| ExecutionError::function_error("threshold_ratio_bps", e))
-    })?;
-    ctx.add_function("date_between", |day: Text, from: Text, to: Text| {
-        let parse = |s: &str| {
-            BusinessDate::parse(s).map_err(|e| ExecutionError::function_error("date_between", e))
-        };
-        let (d, l, r) = (parse(&day)?, parse(&from)?, parse(&to)?);
-        if l > r {
-            return Err(ExecutionError::function_error(
-                "date_between",
-                "inverted interval",
-            ));
-        }
-        Ok((l..=r).contains(&d))
     })?;
     let a = data.clone();
     ctx.add_function("tag_sum", move |tag: Text| {

@@ -15,6 +15,7 @@ pub mod primary_forms_pdfa;
 pub mod signature_guard;
 pub mod skd_pivot_xlsx;
 pub mod statutory_pdf417;
+pub mod typst_worker_pool;
 pub mod typst_world;
 pub mod xlsx_writer;
 
@@ -54,6 +55,17 @@ pub enum RenderError {
     #[error("typst compilation failed: {0}")]
     TypstCompileFailed(String),
 
+    /// Typst compilation exceeded the worker pool hard timeout (guards against infinite loops).
+    #[error("typst compilation timed out after {timeout_ms} ms")]
+    TypstTimeout {
+        /// Enforced hard timeout in milliseconds.
+        timeout_ms: u64,
+    },
+
+    /// Typst worker pool capacity or runaway-worker quarantine ceiling reached.
+    #[error("typst worker pool exhausted: {0}")]
+    TypstPoolExhausted(String),
+
     /// PDF/A-2u or PDF/A-3u conformance failure.
     #[error("PDF/A conformance failed: {0}")]
     PdfaConformanceFailed(String),
@@ -91,9 +103,10 @@ impl RenderError {
             Self::InvalidJcsInput(_) | Self::InvalidBarcodeInput(_) => {
                 AIFINA_RS_ERR_INVALID_JCS_INPUT
             }
-            Self::SandboxAccessDenied(_) | Self::TypstCompileFailed(_) => {
-                AIFINA_RS_ERR_TYPST_COMPILE_FAILED
-            }
+            Self::SandboxAccessDenied(_)
+            | Self::TypstCompileFailed(_)
+            | Self::TypstTimeout { .. }
+            | Self::TypstPoolExhausted(_) => AIFINA_RS_ERR_TYPST_COMPILE_FAILED,
             Self::PdfaConformanceFailed(_)
             | Self::FacsimileForbiddenOnStatutoryDoc { .. }
             | Self::InvalidStampMetadata(_) => AIFINA_RS_ERR_PDFA_CONFORMANCE_FAILED,
@@ -109,13 +122,17 @@ pub use barcodes::{
 };
 pub use pdfa_compiler::{
     EmbeddedXmlAttachment, PdfaProfile, RenderTypstPdfaRequest, RenderedPdfaArtifact,
-    TypstTemplateBundle, compile_pdfa,
+    TypstTemplateBundle, compile_pdfa, compile_pdfa_strict,
 };
 pub use port_adapter::TypstDocumentRenderAdapter;
 pub use signature_guard::{
     BlueEsigStamp, DocKind, RenderSignaturePolicyGuard, StampMode, render_blue_esig_stamp_svg,
 };
-pub use typst_world::{AifinaTypstWorld, FontBlob, default_cyrillic_fonts};
+pub use typst_worker_pool::{TypstWorkerPool, TypstWorkerPoolConfig, TypstWorkerPoolStats};
+pub use typst_world::{
+    AifinaTypstWorld, DataInjectionMode, FontBlob, REQUEST_DATA_VIRTUAL_PATH,
+    default_cyrillic_fonts,
+};
 pub use xlsx_writer::{
     MAX_SAFE_EXCEL_MINOR, XlsxCell, assert_disk_backed_tmpdir, format_minor_kopecks,
     sanitize_formula_text, write_xlsx_constant_memory,

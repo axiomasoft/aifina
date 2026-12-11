@@ -2,9 +2,12 @@
 //!
 //! Security & determinism invariants:
 //! - `ignore_system_fonts = true`: NEVER scans host OS font directories.
-//! - Network and `@preview/*` packages are unconditionally rejected with `FileError::AccessDenied`.
-//! - Host filesystem access is completely disabled; only immutable in-memory virtual files exist.
-//! - Input data is injected strictly through `sys.inputs` from validated RFC 8785 JCS JSON.
+//! - Network, host FS, and `@preview/*` / external packages are unconditionally rejected with
+//!   `FileError::AccessDenied`.
+//! - Canonical RFC 8785 JCS request payload is exposed at virtual path `/__data/request.json`
+//!   so templates read `json("/__data/request.json")`.
+//! - Under [`DataInjectionMode::StrictJsonVirtualFile`], `sys.inputs` is empty and floating-point
+//!   JSON numbers are rejected fail-closed.
 //! - Document date (`today`) is deterministic (derived from request seed, never wall-clock time).
 
 use std::collections::BTreeMap;
@@ -19,6 +22,22 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
 use crate::RenderError;
+
+/// Canonical virtual file path for request data consumed via `json("/__data/request.json")`.
+pub const REQUEST_DATA_VIRTUAL_PATH: &str = "/__data/request.json";
+
+/// Reserved virtual directory prefix that caller bundles may never overwrite.
+const RESERVED_DATA_PREFIX: &str = "/__data/";
+
+/// Controls how request JSON is exposed inside [`AifinaTypstWorld`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataInjectionMode {
+    /// Hardened mode: data is injected strictly via `json("/__data/request.json")`,
+    /// `sys.inputs` is empty, and floating-point JSON numbers are rejected.
+    StrictJsonVirtualFile,
+    /// Legacy compatibility mode: exposes `/__data/request.json` and populates `sys.inputs`.
+    LegacyCompatInputs,
+}
 
 /// In-memory font payload (`TTF` / `OTF` / `TTC` bytes) loaded from `.atcp` or embedded assets.
 #[derive(Debug, Clone)]
@@ -110,7 +129,7 @@ pub struct AifinaTypstWorld {
 }
 
 impl AifinaTypstWorld {
-    /// Constructs an isolated `AifinaTypstWorld` with virtual files, validated RFC 8785 JCS
+    /// Constructs an isolated `AifinaTypstWorld` with virtual files, `/__data/request.json`,
     /// `sys.inputs`, deterministic date, and optional custom `.atcp` font blobs.
     pub fn new(
         main_source_utf8: &str,
@@ -119,7 +138,50 @@ impl AifinaTypstWorld {
         custom_fonts: Option<&[FontBlob]>,
         deterministic_today: Datetime,
     ) -> Result<Self, RenderError> {
-        let dict = parse_jcs_to_typst_dict(inputs_jcs)?;
+        Self::with_mode(
+            main_source_utf8,
+            virtual_files,
+            inputs_jcs,
+            custom_fonts,
+            deterministic_today,
+            DataInjectionMode::LegacyCompatInputs,
+        )
+    }
+
+    /// Constructs a hardened `AifinaTypstWorld` where request data is injected **strictly**
+    /// via `json("/__data/request.json")` with empty `sys.inputs` and zero float JSON values.
+    pub fn new_strict(
+        main_source_utf8: &str,
+        virtual_files: &BTreeMap<String, Vec<u8>>,
+        inputs_jcs: &[u8],
+        custom_fonts: Option<&[FontBlob]>,
+        deterministic_today: Datetime,
+    ) -> Result<Self, RenderError> {
+        Self::with_mode(
+            main_source_utf8,
+            virtual_files,
+            inputs_jcs,
+            custom_fonts,
+            deterministic_today,
+            DataInjectionMode::StrictJsonVirtualFile,
+        )
+    }
+
+    /// Constructs an isolated `AifinaTypstWorld` with an explicit [`DataInjectionMode`].
+    pub fn with_mode(
+        main_source_utf8: &str,
+        virtual_files: &BTreeMap<String, Vec<u8>>,
+        inputs_jcs: &[u8],
+        custom_fonts: Option<&[FontBlob]>,
+        deterministic_today: Datetime,
+        mode: DataInjectionMode,
+    ) -> Result<Self, RenderError> {
+        let (canonical_request_bytes, parsed_root) =
+            parse_and_validate_request_jcs(inputs_jcs, mode)?;
+        let dict = match mode {
+            DataInjectionMode::StrictJsonVirtualFile => Dict::new(),
+            DataInjectionMode::LegacyCompatInputs => json_object_to_typst_dict(parsed_root)?,
+        };
         let library = Library::builder().with_inputs(dict).build();
 
         let main_vpath = VirtualPath::new("main.typ").map_err(|err| {
@@ -136,6 +198,10 @@ impl AifinaTypstWorld {
             "/main.typ".to_owned(),
             Bytes::from_string(main_source_utf8.to_owned()),
         );
+        files.insert(
+            REQUEST_DATA_VIRTUAL_PATH.to_owned(),
+            Bytes::new(canonical_request_bytes),
+        );
 
         for (raw_path, content) in virtual_files {
             let norm = normalize_safe_virtual_path(raw_path)?;
@@ -143,6 +209,11 @@ impl AifinaTypstWorld {
                 return Err(RenderError::SandboxAccessDenied(
                     "virtual bundle cannot overwrite /main.typ".to_owned(),
                 ));
+            }
+            if norm == REQUEST_DATA_VIRTUAL_PATH || norm.starts_with(RESERVED_DATA_PREFIX) {
+                return Err(RenderError::SandboxAccessDenied(format!(
+                    "virtual bundle cannot overwrite reserved data path '{norm}'"
+                )));
             }
             if norm.ends_with(".typ") {
                 let text = std::str::from_utf8(content).map_err(|err| {
@@ -184,7 +255,7 @@ impl AifinaTypstWorld {
         }
 
         let raw = rooted.vpath().get_with_slash();
-        if raw.contains("..") || raw.contains('\\') || raw.contains('\0') {
+        if raw.contains("..") || raw.contains('\\') || raw.contains('\0') || raw.contains("://") {
             return Err(FileError::AccessDenied);
         }
         Ok(raw.to_owned())
@@ -231,6 +302,7 @@ pub(crate) fn normalize_safe_virtual_path(raw_path: &str) -> Result<String, Rend
     if raw_path.is_empty()
         || raw_path.contains('\0')
         || raw_path.contains('\\')
+        || raw_path.contains("://")
         || raw_path.starts_with('@')
     {
         return Err(RenderError::SandboxAccessDenied(format!(
@@ -253,24 +325,56 @@ pub(crate) fn normalize_safe_virtual_path(raw_path: &str) -> Result<String, Rend
     Ok(format!("/{trimmed}"))
 }
 
-/// Parses RFC 8785 JCS JSON object bytes into a `typst::foundations::Dict` for `sys.inputs`
-/// without any floating-point conversion.
-fn parse_jcs_to_typst_dict(inputs_jcs: &[u8]) -> Result<Dict, RenderError> {
-    let trimmed = inputs_jcs
-        .iter()
-        .copied()
-        .position(|b| !b.is_ascii_whitespace());
-    if trimmed.is_none() {
-        return Ok(Dict::new());
+fn parse_and_validate_request_jcs(
+    inputs_jcs: &[u8],
+    mode: DataInjectionMode,
+) -> Result<(Vec<u8>, JsonValue), RenderError> {
+    let has_content = inputs_jcs.iter().any(|b| !b.is_ascii_whitespace());
+    if !has_content {
+        return Ok((b"{}".to_vec(), JsonValue::Object(serde_json::Map::new())));
     }
 
     let parsed: JsonValue = serde_json::from_slice(inputs_jcs)
         .map_err(|err| RenderError::InvalidJcsInput(format!("JSON parse error: {err}")))?;
 
-    // Verify canonical RFC 8785 JCS serialization succeeds cleanly.
-    let _canonical = aifina_core::canonicalize_jcs_bytes(&parsed)
-        .map_err(|err| RenderError::InvalidJcsInput(format!("RFC 8785 JCS error: {err}")))?;
+    if !parsed.is_object() {
+        return Err(RenderError::InvalidJcsInput(
+            "request JSON root must be a JSON object".to_owned(),
+        ));
+    }
+    if mode == DataInjectionMode::StrictJsonVirtualFile {
+        reject_json_floats(&parsed)?;
+    }
 
+    let canonical = aifina_core::canonicalize_jcs_bytes(&parsed)
+        .map_err(|err| RenderError::InvalidJcsInput(format!("RFC 8785 JCS error: {err}")))?;
+    Ok((canonical, parsed))
+}
+
+fn reject_json_floats(val: &JsonValue) -> Result<(), RenderError> {
+    match val {
+        JsonValue::Number(num) if !num.is_i64() && !num.is_u64() => {
+            Err(RenderError::InvalidJcsInput(format!(
+                "floating-point number '{num}' forbidden in {REQUEST_DATA_VIRTUAL_PATH}"
+            )))
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                reject_json_floats(item)?;
+            }
+            Ok(())
+        }
+        JsonValue::Object(map) => {
+            for value in map.values() {
+                reject_json_floats(value)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn json_object_to_typst_dict(parsed: JsonValue) -> Result<Dict, RenderError> {
     let JsonValue::Object(map) = parsed else {
         return Err(RenderError::InvalidJcsInput(
             "sys.inputs root must be a JSON object".to_owned(),

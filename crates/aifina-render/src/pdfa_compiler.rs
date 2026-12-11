@@ -14,7 +14,9 @@ use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
 use crate::RenderError;
 use crate::signature_guard::{DocKind, RenderSignaturePolicyGuard, StampMode};
-use crate::typst_world::{AifinaTypstWorld, FontBlob, normalize_safe_virtual_path};
+use crate::typst_world::{
+    AifinaTypstWorld, DataInjectionMode, FontBlob, normalize_safe_virtual_path,
+};
 
 mod sha2_or_blake3_helper {
     pub(super) fn blake3_hex(bytes: &[u8]) -> String {
@@ -112,12 +114,36 @@ pub struct RenderedPdfaArtifact {
 
 /// Compiles a sandboxed Typst template into deterministic `PDF/A-2u` or `PDF/A-3u`.
 pub fn compile_pdfa(req: &RenderTypstPdfaRequest) -> Result<RenderedPdfaArtifact, RenderError> {
-    compile_with_relationship(req, AttachedFileRelationship::Alternative)
+    compile_with_mode(
+        req,
+        AttachedFileRelationship::Alternative,
+        DataInjectionMode::LegacyCompatInputs,
+    )
+}
+
+/// Compiles a hardened sandboxed Typst template where data is injected strictly via
+/// `json("/__data/request.json")` with empty `sys.inputs`.
+pub fn compile_pdfa_strict(
+    req: &RenderTypstPdfaRequest,
+) -> Result<RenderedPdfaArtifact, RenderError> {
+    compile_with_mode(
+        req,
+        AttachedFileRelationship::Alternative,
+        DataInjectionMode::StrictJsonVirtualFile,
+    )
 }
 
 pub(crate) fn compile_with_relationship(
     req: &RenderTypstPdfaRequest,
     relationship: AttachedFileRelationship,
+) -> Result<RenderedPdfaArtifact, RenderError> {
+    compile_with_mode(req, relationship, DataInjectionMode::LegacyCompatInputs)
+}
+
+pub(crate) fn compile_with_mode(
+    req: &RenderTypstPdfaRequest,
+    relationship: AttachedFileRelationship,
+    data_mode: DataInjectionMode,
 ) -> Result<RenderedPdfaArtifact, RenderError> {
     let started = Instant::now();
 
@@ -184,6 +210,7 @@ pub(crate) fn compile_with_relationship(
         &req.inputs_jcs,
         req.template_bundle.custom_fonts.as_deref(),
         det_datetime,
+        data_mode,
     )?;
 
     // 4a. For PDF/A-3u, guarantee the XML attachment is present in `PagedDocument`
@@ -213,6 +240,7 @@ pub(crate) fn compile_with_relationship(
                     &req.inputs_jcs,
                     req.template_bundle.custom_fonts.as_deref(),
                     det_datetime,
+                    data_mode,
                 )?;
                 if !matches!(
                     inspect_attachment(
@@ -279,13 +307,15 @@ fn compile_world(
     inputs_jcs: &[u8],
     custom_fonts: Option<&[FontBlob]>,
     det_datetime: Datetime,
+    data_mode: DataInjectionMode,
 ) -> Result<PagedDocument, RenderError> {
-    let world = AifinaTypstWorld::new(
+    let world = AifinaTypstWorld::with_mode(
         main_typ,
         virtual_files,
         inputs_jcs,
         custom_fonts,
         det_datetime,
+        data_mode,
     )?;
     let warned = typst::compile::<PagedDocument>(&world);
     match warned.output {
