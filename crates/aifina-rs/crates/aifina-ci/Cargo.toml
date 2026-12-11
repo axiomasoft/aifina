@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-chaos = { workspace = true }
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
@@ -17,6 +18,7 @@ aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }
 aifina-tax = { workspace = true }
 aifina-testkit = { workspace = true }
+aifina-vopr = { workspace = true }
 base64 = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }

@@ -201,9 +201,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-chaos"
+version = "0.1.0"
+dependencies = [
+ "aifina-api",
+ "aifina-authz",
+ "aifina-bridges",
+ "aifina-core",
+ "aifina-ledger",
+ "aifina-migration",
+ "aifina-parser-sandbox",
+ "aifina-partners",
+ "aifina-ports",
+ "aifina-schema-gen",
+ "aifina-store-pg",
+ "aifina-store-sqlite",
+ "aifina-tax",
+ "aifina-treasury",
+ "aifina-wasm-host",
+ "aifina-xml-xsd",
+ "base64 0.23.1",
+ "cel",
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "wasm-encoder 0.228.0",
+ "wasmtime",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "aifina-ci"
 version = "0.1.0"
 dependencies = [
+ "aifina-chaos",
  "aifina-core",
  "aifina-licensing",
  "aifina-org",
@@ -212,6 +248,7 @@ dependencies = [
  "aifina-store-sqlite",
  "aifina-tax",
  "aifina-testkit",
+ "aifina-vopr",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
