@@ -14,7 +14,7 @@ use std::path::Path;
 
 use regex::Regex;
 use syn::visit::{self, Visit};
-use syn::{Expr, Lit};
+use syn::{Attribute, Expr, Lit};
 use walkdir::WalkDir;
 
 use crate::{CiError, LintHit, read_utf8_file, relative_slash_path, sort_hits};
@@ -201,6 +201,9 @@ struct RustSqlLiteralVisitor<'a> {
 }
 
 impl<'ast> Visit<'ast> for RustSqlLiteralVisitor<'_> {
+    // `/// Prepare a worker` is `#[doc = "..."]` to syn; prose is not SQL (as in `rules`).
+    fn visit_attribute(&mut self, _attr: &'ast Attribute) {}
+
     fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.first_err.is_some() {
             return;
@@ -235,6 +238,14 @@ impl<'ast> Visit<'ast> for RustSqlLiteralVisitor<'_> {
     }
 }
 
+/// Crates that only open local SQLite databases. `T13` guards connections behind the PG
+/// transaction pooler; SQLite has no pooler, and `ON COMMIT DROP` is not SQLite syntax.
+const SQLITE_ONLY_CRATES: [&str; 3] = [
+    "crates/aifina-store-sqlite/",
+    "crates/aifina-client-bridge/",
+    "crates/aifina-libsqlite3-sys/",
+];
+
 /// Scans a single `.sql` or `.rs` file for `T13` transaction-pooling violations (fail-closed).
 pub fn scan_file_for_pooler_tx(
     base_dir: &Path,
@@ -242,6 +253,9 @@ pub fn scan_file_for_pooler_tx(
     hits: &mut Vec<LintHit>,
 ) -> Result<(), CiError> {
     let rel = relative_slash_path(base_dir, path)?;
+    if SQLITE_ONLY_CRATES.iter().any(|dir| rel.contains(dir)) {
+        return Ok(());
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     match ext {
         "sql" => {
@@ -307,7 +321,31 @@ pub fn run_pooler_tx_lint(scan_root: &Path) -> Result<Vec<LintHit>, CiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::scan_sql_fragment_for_pooler_violations;
+    use super::{scan_file_for_pooler_tx, scan_sql_fragment_for_pooler_violations};
+
+    #[test]
+    fn pooler_lint_skips_doc_comments_and_sqlite_only_crates() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let src =
+            "/// Prepare a worker.\nfn f() -> &'static str { \"PREPARE stmt AS SELECT 1\" }\n";
+        let mut hits = Vec::new();
+        for rel in [
+            "crates/aifina-rs/crates/aifina-api/src/w.rs",
+            "crates/aifina-rs/crates/aifina-store-sqlite/src/w.rs",
+        ] {
+            let path = dir.path().join(rel);
+            let parent = path.parent().ok_or("no parent")?;
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::write(&path, src).map_err(|e| e.to_string())?;
+            scan_file_for_pooler_tx(dir.path(), &path, &mut hits).map_err(|e| e.to_string())?;
+        }
+        let found: Vec<_> = hits
+            .iter()
+            .map(|h| (h.relative_file.as_str(), h.line))
+            .collect();
+        assert_eq!(found, [("crates/aifina-rs/crates/aifina-api/src/w.rs", 2)]);
+        Ok(())
+    }
 
     #[test]
     fn pooler_lint_allows_only_database_side_control_plane_publishers() -> Result<(), String> {
