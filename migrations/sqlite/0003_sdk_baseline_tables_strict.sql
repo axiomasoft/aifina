@@ -6783,6 +6783,7 @@ CREATE TABLE IF NOT EXISTS cns_machinery_esm7_log (
 CREATE INDEX IF NOT EXISTS ix_cns_esm7_contract_date ON cns_machinery_esm7_log (org_id, pbu2_contract_id, log_date);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_upd BEFORE UPDATE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_del BEFORE DELETE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: grp_perimeter
 CREATE TABLE IF NOT EXISTS grp_perimeter (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -6953,6 +6954,163 @@ CREATE UNIQUE INDEX IF NOT EXISTS grp_vgo_elim_snapshot_pair_uq ON grp_vgo_elimi
 CREATE INDEX IF NOT EXISTS grp_vgo_elim_period_idx ON grp_vgo_elimination (org_id, posting_period, vgo_class);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_upd BEFORE UPDATE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_del BEFORE DELETE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: reghub_package_catalog
+CREATE TABLE IF NOT EXISTS reghub_package_catalog (
+    package_id TEXT NOT NULL COLLATE BINARY CHECK (length(package_id) BETWEEN 30 AND 31),
+    slug TEXT NOT NULL COLLATE BINARY CHECK (length(trim(slug)) > 0),
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    display_name TEXT NOT NULL COLLATE BINARY CHECK (length(trim(display_name)) > 0),
+    tier TEXT NOT NULL COLLATE BINARY CHECK (tier IN ('first_party', 'third_party')),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (package_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_package_catalog_slug_uq ON reghub_package_catalog (slug);
+
+-- Table: reghub_package_release
+CREATE TABLE IF NOT EXISTS reghub_package_release (
+    release_id TEXT NOT NULL COLLATE BINARY CHECK (length(release_id) BETWEEN 30 AND 31),
+    package_id TEXT NOT NULL COLLATE BINARY CHECK (length(package_id) BETWEEN 30 AND 31),
+    version TEXT NOT NULL COLLATE BINARY CHECK (length(trim(version)) > 0),
+    tier TEXT NOT NULL COLLATE BINARY CHECK (tier IN ('first_party', 'third_party')),
+    sandbox_kind TEXT NOT NULL COLLATE BINARY CHECK (sandbox_kind IN ('third_party_wasm', 'third_party_isolated_proc')),
+    ui_isolation_mode TEXT NOT NULL COLLATE BINARY CHECK (ui_isolation_mode IN ('managed_forms_v2', 'sep1865_iframe_webview', 'first_party_mf2')),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('SUBMITTED', 'STAGE_A_PASSED', 'PUBLISHED', 'SECURITY_REVOKED')),
+    afpkg_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(afpkg_sha256) = 64),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (release_id),
+    FOREIGN KEY (package_id) REFERENCES reghub_package_catalog (package_id),
+    CONSTRAINT chk_mf2_first_party_only CHECK (tier = 'first_party' OR ui_isolation_mode <> 'first_party_mf2')
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_package_release_pkg_ver_uq ON reghub_package_release (package_id, version);
+
+-- Table: plg_module_epoch
+CREATE TABLE IF NOT EXISTS plg_module_epoch (
+    module_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(module_id)) > 0),
+    generation INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0),
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('ACTIVE', 'PARKED', 'SECURITY_REVOKED')),
+    reason TEXT NOT NULL COLLATE BINARY CHECK (reason IN ('NONE', 'SECURITY_REVOKED', 'COMPAT_GATE', 'ADMIN_PARK')),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (module_id)
+) STRICT;
+
+-- Table: reghub_vendor_tax_profiles
+CREATE TABLE IF NOT EXISTS reghub_vendor_tax_profiles (
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    vendor_inn TEXT NOT NULL COLLATE BINARY CHECK (length(trim(vendor_inn)) > 0),
+    tax_regime TEXT NOT NULL COLLATE BINARY CHECK (length(trim(tax_regime)) > 0),
+    is_self_employed INTEGER NOT NULL DEFAULT 0 CHECK (is_self_employed IN (0, 1)),
+    ytd_gross_minor INTEGER NOT NULL DEFAULT 0 CHECK (ytd_gross_minor >= 0),
+    fee_charged_cum_minor INTEGER NOT NULL DEFAULT 0 CHECK (fee_charged_cum_minor >= 0),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (vendor_id),
+    UNIQUE (vendor_inn)
+) STRICT;
+
+-- Table: reghub_org_installation
+CREATE TABLE IF NOT EXISTS reghub_org_installation (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    package_id TEXT NOT NULL COLLATE BINARY CHECK (length(package_id) BETWEEN 30 AND 31),
+    release_id TEXT NOT NULL COLLATE BINARY CHECK (length(release_id) BETWEEN 30 AND 31),
+    module_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(module_id)) > 0),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('INSTALLED', 'PARKED', 'UNINSTALLED')),
+    installed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (release_id) REFERENCES reghub_package_release (release_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_org_installation_module_uq ON reghub_org_installation (org_id, module_id);
+
+-- Table: work_step_log
+CREATE TABLE IF NOT EXISTS work_step_log (
+    job_id TEXT NOT NULL COLLATE BINARY CHECK (length(job_id) BETWEEN 30 AND 31),
+    step_no INTEGER NOT NULL CHECK (step_no >= 0),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    module_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(module_id)) > 0),
+    outbound_idem_key TEXT NOT NULL COLLATE BINARY CHECK (length(trim(outbound_idem_key)) > 0),
+    payload_origin_release_sha TEXT NOT NULL COLLATE BINARY CHECK (length(payload_origin_release_sha) = 64),
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('PREPARED', 'SENT', 'ACKED', 'PARKED_BY_KILL_SWITCH', 'PARKED_IN_DOUBT')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (job_id, step_no),
+    UNIQUE (org_id, outbound_idem_key),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS work_step_log_org_mod_state_idx ON work_step_log (org_id, module_id, state);
+
+-- Table: reghub_mor_order_ledger
+CREATE TABLE IF NOT EXISTS reghub_mor_order_ledger (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    vendor_inn TEXT NOT NULL COLLATE BINARY CHECK (length(trim(vendor_inn)) > 0),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor > 0),
+    fee_minor INTEGER NOT NULL CHECK (fee_minor >= 0),
+    vat_minor INTEGER NOT NULL CHECK (vat_minor >= 0),
+    order_date TEXT NOT NULL COLLATE BINARY CHECK (length(order_date) = 10 AND date(order_date, '+0 days') IS order_date),
+    receipt_uuid TEXT COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('SETTLED', 'REFUNDED', 'PARTIALLY_REFUNDED')),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (vendor_id) REFERENCES reghub_vendor_tax_profiles (vendor_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS reghub_mor_order_vendor_date_idx ON reghub_mor_order_ledger (org_id, vendor_inn, order_date);
+
+-- Table: reghub_fee_layer
+CREATE TABLE IF NOT EXISTS reghub_fee_layer (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    order_id TEXT NOT NULL COLLATE BINARY CHECK (length(order_id) BETWEEN 30 AND 31),
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    layer_seq INTEGER NOT NULL CHECK (layer_seq >= 1),
+    agent_upd_id TEXT NOT NULL COLLATE BINARY CHECK (length(agent_upd_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    fee_minor INTEGER NOT NULL CHECK (fee_minor >= 0),
+    vat_minor INTEGER NOT NULL CHECK (vat_minor >= 0),
+    unwound_minor INTEGER NOT NULL DEFAULT 0 CHECK (unwound_minor >= 0),
+    fiscal_quarter TEXT NOT NULL COLLATE BINARY CHECK (length(fiscal_quarter) = 7),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id),
+    CHECK (unwound_minor <= fee_minor)
+) STRICT;
+CREATE INDEX IF NOT EXISTS reghub_fee_layer_lifo_idx ON reghub_fee_layer (org_id, vendor_id, layer_seq);
+
+-- Table: reghub_vendor_settlement
+CREATE TABLE IF NOT EXISTS reghub_vendor_settlement (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    balance_minor INTEGER NOT NULL DEFAULT 0,
+    doubtful_debt_minor INTEGER NOT NULL DEFAULT 0 CHECK (doubtful_debt_minor >= 0),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (vendor_id) REFERENCES reghub_vendor_tax_profiles (vendor_id)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_vendor_settlement_org_vendor_cur_uq ON reghub_vendor_settlement (org_id, vendor_id, currency);
+
+-- Table: reghub_payout_holdback
+CREATE TABLE IF NOT EXISTS reghub_payout_holdback (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    order_id TEXT NOT NULL COLLATE BINARY CHECK (length(order_id) BETWEEN 30 AND 31),
+    vendor_id TEXT NOT NULL COLLATE BINARY CHECK (length(vendor_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    holdback_minor INTEGER NOT NULL CHECK (holdback_minor >= 0),
+    release_on TEXT NOT NULL COLLATE BINARY CHECK (length(release_on) = 10 AND date(release_on, '+0 days') IS release_on),
+    receipt_uuid TEXT COLLATE BINARY,
+    refund_link_id TEXT COLLATE BINARY CHECK ((refund_link_id IS NULL OR (length(refund_link_id) BETWEEN 30 AND 31))),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('HELD', 'RELEASED', 'HOLD_RECEIPT_ANNULLED', 'ANNULLED_BY_REFUND', 'CLAWED_BACK')),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS reghub_payout_holdback_vendor_status_idx ON reghub_payout_holdback (org_id, vendor_id, status);
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

@@ -54,6 +54,7 @@ members = [
     "crates/aifina-partners",
     "crates/aifina-bridges",
     "crates/aifina-migration",
+    "crates/aifina-reghub",
 
     # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/construction",
@@ -138,6 +139,7 @@ aifina-licensing      = { path = "crates/aifina-licensing", default-features = f
 aifina-partners       = { path = "crates/aifina-partners", default-features = false }
 aifina-bridges        = { path = "crates/aifina-bridges", default-features = false }
 aifina-migration      = { path = "crates/aifina-migration", default-features = false }
+aifina-reghub         = { path = "crates/aifina-reghub", default-features = false }
 
 aifina-parties        = { path = "crates/aifina-parties", default-features = false }
 aifina-stock          = { path = "crates/aifina-stock", default-features = false }

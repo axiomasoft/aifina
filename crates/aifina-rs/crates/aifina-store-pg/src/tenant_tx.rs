@@ -2,7 +2,12 @@
 //! serialization, OLTP `statement_timeout <= 15000ms` cap, `axioma.assert_write_admission`
 //! fencing, and post-commit WAL watermark capture (`DDL 00 §3.2`, `ADR-010`, `P2.2 §3.3`).
 
+pub mod module_epoch;
 mod prologue;
+pub use module_epoch::{
+    APPLY_MODULE_EPOCHS_LOCAL_SQL, MODULE_EPOCHS_GUC, apply_module_epochs_guc,
+    encode_module_epochs_jcs, map_module_epoch_error,
+};
 pub use prologue::MAX_OLTP_STATEMENT_TIMEOUT_MS;
 pub use prologue::MIN_OLTP_STATEMENT_TIMEOUT_MS;
 pub use prologue::TenantPrologueCtx;
@@ -217,7 +222,7 @@ impl<'a> TenantTx<'a> {
 ///
 /// Writes may not commit later than one OLTP timeout after they began, and never later than an
 /// explicit authorization deadline scoped by the caller. Reads set no deadline (empty value).
-fn authz_valid_until_setting(
+pub(crate) fn authz_valid_until_setting(
     is_write: bool,
     now_ms: i64,
     timeout_ms: u32,
@@ -407,6 +412,9 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         if code.as_deref() == Some("23514") && msg.contains("I3_INVALID_STORNO_TARGET") {
             return PgStoreError::InvalidStornoTarget;
         }
+        if let Some(stale) = module_epoch::map_module_epoch_error(msg, org_id) {
+            return stale;
+        }
         if code.as_deref() == Some("55000")
             && (msg.contains("ERR_WORM_IMMUTABLE") || msg.contains("ERR_TEMPORAL_UPDATE_FORBIDDEN"))
         {
@@ -421,6 +429,9 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         if msg.contains("AXIOMA_AUTHORITY_FENCED") {
             return PgStoreError::AuthorityFenced(format!("{org_id}: {msg}"));
         }
+        if let Some(stale) = module_epoch::map_module_epoch_error(msg, org_id) {
+            return stale;
+        }
         if code.as_deref() == Some("55000")
             || msg.contains("AXIOMA_PLACEMENT_FENCED")
             || msg.contains("ERR_WRITE_FENCE_CLOSED")
@@ -430,42 +441,4 @@ pub fn map_sqlx_error(err: sqlx::Error, org_id: &str) -> PgStoreError {
         }
     }
     PgStoreError::Backend(err.to_string())
-}
-
-#[cfg(test)]
-mod authz_deadline_tests {
-    use super::authz_valid_until_setting;
-
-    #[test]
-    fn writes_expire_one_timeout_after_start() {
-        assert_eq!(
-            authz_valid_until_setting(true, 1_000, 15_000, None),
-            "16000"
-        );
-    }
-
-    #[test]
-    fn explicit_deadline_can_only_tighten() {
-        assert_eq!(
-            authz_valid_until_setting(true, 1_000, 15_000, Some(5_000)),
-            "5000"
-        );
-        assert_eq!(
-            authz_valid_until_setting(true, 1_000, 15_000, Some(99_000)),
-            "16000"
-        );
-    }
-
-    #[test]
-    fn reads_set_no_deadline() {
-        assert_eq!(authz_valid_until_setting(false, 1_000, 15_000, Some(5)), "");
-    }
-
-    #[test]
-    fn deadline_saturates_instead_of_overflowing() {
-        assert_eq!(
-            authz_valid_until_setting(true, i64::MAX, 15_000, None),
-            i64::MAX.to_string()
-        );
-    }
 }

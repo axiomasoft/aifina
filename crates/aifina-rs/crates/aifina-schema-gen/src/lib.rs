@@ -103,6 +103,7 @@ pub use settlement_tables::is_settlement_table;
 pub mod period_tables;
 pub mod primary_doc_tables;
 pub mod regcloud_tables;
+pub mod reghub_tables;
 pub mod scenario_tables;
 
 /// OSNO loss pool, AUSN monthly settlement, and PSN patent registry schema.

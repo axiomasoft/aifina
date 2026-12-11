@@ -136,8 +136,7 @@ pub fn dispatch(
                         ctx.correlation_id.as_str(),
                         now,
                         idempotency,
-                        aifina_studio::application::overlay_sandbox::effect_topic(key, sandbox)
-                            .as_ref(),
+                        &*aifina_studio::application::overlay_sandbox::effect_topic(key, sandbox),
                         aggregate,
                         aifina_core::canonicalize_jcs_string(v).map_err(invalid)?
                     ],

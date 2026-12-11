@@ -781,6 +781,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-reghub"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "arc-swap",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tough",
+ "url",
+]
+
+[[package]]
 name = "aifina-render"
 version = "0.1.0"
 dependencies = [
@@ -861,6 +885,7 @@ dependencies = [
  "aifina-parties",
  "aifina-partners",
  "aifina-ports",
+ "aifina-reghub",
  "aifina-schema-gen",
  "aifina-stock",
  "aifina-store-sqlite",
@@ -922,6 +947,7 @@ dependencies = [
  "aifina-parties",
  "aifina-partners",
  "aifina-ports",
+ "aifina-reghub",
  "aifina-schema-gen",
  "aifina-stock",
  "aifina-studio",
