@@ -1,6 +1,6 @@
 //! Assemble a posting from a posted personnel order or a gateway-certified absence.
 use super::{active, history, tariff};
-use aifina_config_payroll::application::earnings::{
+use crate::application::earnings::{
     EarningsPlan, Event, ReserveBasis, SickCase, Snapshot, WorkingYear, calculate,
 };
 use aifina_core::{

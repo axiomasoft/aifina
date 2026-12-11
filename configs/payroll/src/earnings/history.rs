@@ -1,6 +1,6 @@
 //! Economic-period payroll history for the twelve completed calendar months.
 use super::accrual::{Result, invalid};
-use aifina_config_payroll::application::earnings::{EarningsMonth, EarningsPart};
+use crate::application::earnings::{EarningsMonth, EarningsPart};
 use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, RationalRate};
 use aifina_ports::ports::payroll::{HrEmploymentRecord, adjustment::CatalogAttributes};
 use aifina_tax::ports::TaxStorePort;

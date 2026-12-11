@@ -1,7 +1,6 @@
 //! RSBU posting plans for PBU 2/2008 progress, KS-2/KS-3 acceptance, retainage, and M-15 tolling.
 
-use aifina_bridges::construction::M15OperationWire;
-use aifina_config_construction::domain::{
+use crate::domain::{
     acceptance::{AcceptanceInput, AcceptancePlan, plan_acceptance},
     progress::{EstimateRevision, ProgressBalances, ProgressPlan, plan_progress},
     retainage::{
@@ -9,6 +8,7 @@ use aifina_config_construction::domain::{
         apply_retention_outcome,
     },
 };
+use aifina_bridges::construction::M15OperationWire;
 use aifina_core::{CurrencyCode, Money, PrefixedUlid, ProblemDetails, RationalRate};
 use aifina_ledger::domain::{
     coa::BookScope,
@@ -18,7 +18,7 @@ use aifina_ledger::domain::{
     },
 };
 
-use super::RuConstructionPolicy;
+use crate::policy::RuConstructionPolicy;
 
 /// One RSBU journal entry produced by the RU construction orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]

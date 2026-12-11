@@ -10,14 +10,16 @@ use crate::{
     vat::{self, RuAdvanceVat76Coordinator, dispatch_dto::RuVatDispatchPort},
 };
 use ProcurementTransaction as Writer;
+use aifina_config_trade::procurement::{
+    Coordinates, Receipt, Security, advance_rate, milestone_conflict as conflict,
+};
 use aifina_core::{
-    BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PartyId, PrefixedUlid,
-    ProblemDetails, RationalRate, RoundingMode, TaxId, canonicalize_jcs_string,
+    BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, PrefixedUlid, ProblemDetails,
+    RationalRate, RoundingMode, canonicalize_jcs_string,
 };
 use aifina_docs::model::{BuyerAcceptCode, PrimaryDocument};
 use aifina_ledger::application::settlement_allocation_engine::SettlementAllocationEngine;
 use aifina_ledger::application::settlement_commands::SettlementConfig;
-use aifina_ledger::domain::{dimensions::ExtraDimTypeCode, settlement::ContractLockKey};
 use aifina_ledger::ports::settlement::SettlementRepository;
 use aifina_ports::{CustodyBlobRef, DualDbSqlTx, FileCustodyPort, XsdValidator};
 use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
@@ -38,39 +40,14 @@ pub trait ProcurementTransaction: SettlementRepository {
     fn vat_books(&mut self) -> impl RuVatDispatchPort;
 }
 
-use aifina_pack_ru_bank::treasury_shield::Terms;
-#[derive(Deserialize)]
-enum Security {
-    Cash,
-    Issued,
-    Received,
-}
-/// Identity and server-resolved accounting dimensions of the normalized fact.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Coordinates {
-    external_uuid: String,
-    identity: PrefixedUlid,
-    contract: PrefixedUlid,
-    party: PartyId,
-    date: BusinessDate,
-    article: PrefixedUlid,
-    direction: PrefixedUlid,
-    filing_unit: TaxId,
-}
-#[derive(Deserialize)]
-/// Identifies the recorded settlement and the issued advance invoice.
-pub struct Receipt {
-    statement: PrefixedUlid,
-    document: DocumentId,
-    invoice_number: String,
-}
+use aifina_ledger::domain::dimensions::ExtraDimTypeCode;
 #[derive(Deserialize)]
 struct Acceptance {
     original: CustodyBlobRef,
     document: PrimaryDocument,
     title: SellerTitle,
 }
+use aifina_pack_ru_bank::treasury_shield::Terms;
 /// The signature admission binds the supplied digest to the original event.
 #[derive(Deserialize)]
 pub struct Milestone(Event);
@@ -80,24 +57,10 @@ enum Event {
     Award(Terms, Option<Receipt>),
     Acceptance(Box<Acceptance>),
 }
-fn conflict() -> ProblemDetails {
-    let code = "aifina.procurement.milestone_conflict";
-    ProblemDetails::from_code(code, "Conflicting milestone").with_status(409)
-}
 struct Policy {
     vat: RuVatPackConfig,
     rate: RationalRate,
     digest: String,
-}
-fn advance_rate(pack: &PackData, day: BusinessDate, code: &str) -> ResultOf<RationalRate> {
-    let rules = pack.rules.iter().filter(|r| {
-        r.rule_code == code && r.valid_from <= day && r.valid_to.is_none_or(|end| day < end)
-    });
-    let mut rules = rules.filter(|r| r.rounding_mode == RoundingMode::HalfUp);
-    let (Some(r), None) = (rules.next(), rules.next()) else {
-        return Err(invalid("expected one dated VAT rule"));
-    };
-    RationalRate::new(r.rate_num, r.rate_den).map_err(invalid)
 }
 impl Policy {
     async fn load(tx: &mut impl Writer, date: BusinessDate, now: i64) -> ResultOf<Self> {
@@ -151,18 +114,6 @@ async fn terms(
     Ok(())
 }
 
-impl Coordinates {
-    async fn lock(&self, tx: &mut impl Writer) -> ResultOf<()> {
-        tx.verify_scope_ownership(&self.party, &self.contract, None)
-            .await?;
-        let key = ContractLockKey {
-            org_id: tx.org_id(),
-            party_id: self.party.clone(),
-            contract_id: self.contract.clone(),
-        };
-        tx.lock_contracts(&[key.canonical_string()]).await
-    }
-}
 /// Apply on the caller's transaction. Any failure rolls back the milestone and all ledger effects.
 pub async fn apply(
     tx: &mut impl Writer,
@@ -176,7 +127,7 @@ pub async fn apply(
     aifina_bridges::sibling::uuid_v7(&c.external_uuid)?;
     let digest = hex::encode(digest);
     let org = tx.org_id();
-    c.lock(tx).await?;
+    c.lock_contract(tx, org.clone()).await?;
     let kind = match &event.0 {
         Event::Bid(..) => "BID_SECURITY_LOCKED",
         Event::Award(..) => "CONTRACT_AWARDED",

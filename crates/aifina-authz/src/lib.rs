@@ -19,6 +19,7 @@ pub mod adaptive_sod;
 pub mod bank_memo;
 mod boundary_abac;
 pub mod human_actor_proof;
+pub mod k_anonymity;
 mod payroll_aggregation;
 pub mod pdp;
 mod persona_masks;

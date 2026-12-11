@@ -10,7 +10,39 @@ use aifina_core::{
 };
 use aifina_pack_ru_wasm::dispatch_procedure;
 use aifina_ports::ports::payroll::FiscalYearPayrollRow;
+use aifina_tax::ports::CountryTaxPackRunner;
 use serde_json::{Value, json};
+
+struct NativeRuPackRunner;
+impl CountryTaxPackRunner for NativeRuPackRunner {
+    fn run_period_procedure(
+        &mut self,
+        code: &str,
+        batch: &str,
+    ) -> Result<String, aifina_core::ProblemDetails> {
+        let ds = dispatch_procedure(code, batch).map_err(|e| {
+            aifina_core::ProblemDetails::from_code(&e.code, e.detail).with_status(422)
+        })?;
+        let wire: Vec<Value> = ds
+            .into_iter()
+            .map(|d| json!({"entryKind":d.entry_kind,"account":d.gl_account_code,"taxMinor":d.tax_minor.to_string(),"metadata":d.metadata_json}))
+            .collect();
+        serde_json::to_string(&wire).map_err(|e| {
+            aifina_core::ProblemDetails::from_code("aifina.tax.invalid_context", e.to_string())
+                .with_status(422)
+        })
+    }
+    fn compile_return(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[(String, i64)],
+        _: &str,
+    ) -> Result<Vec<u8>, aifina_core::ProblemDetails> {
+        Ok(Vec::new())
+    }
+}
 
 fn catalog() -> Result<CatalogAttrs, Box<dyn std::error::Error>> {
     Ok(prepare_release("2026.11.0", vec![])?
@@ -145,7 +177,8 @@ fn garnishment_preserves_subsistence() -> Result<(), Box<dyn std::error::Error>>
         assert_eq!(canonicalize_jcs_string(&v)?, d.metadata_json);
     }
 
-    let p = evaluate_garnishment_snapshot(&attrs, facts.clone(), CurrencyCode::RUB)?;
+    let mut runner = NativeRuPackRunner;
+    let p = evaluate_garnishment_snapshot(&mut runner, &attrs, facts.clone(), CurrencyCode::RUB)?;
     assert_eq!((p.gl_account.as_str(), p.orders.len()), ("76.41", 2));
     assert_eq!(
         (p.orders[0].withheld, p.orders[1].withheld),
@@ -160,7 +193,7 @@ fn garnishment_preserves_subsistence() -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(p.summary.field_24.as_deref(), Some("//ВЗС//14560-00//"));
 
     facts["income_code"] = json!("2");
-    let ex = evaluate_garnishment_snapshot(&attrs, facts, CurrencyCode::RUB)?;
+    let ex = evaluate_garnishment_snapshot(&mut runner, &attrs, facts, CurrencyCode::RUB)?;
     assert_eq!(
         (ex.summary.total_withheld, ex.summary.payable),
         (rub(0), rub(4_350_000))

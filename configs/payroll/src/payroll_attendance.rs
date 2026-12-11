@@ -1,4 +1,7 @@
 //! Two-book attendance accrual and payout recognition in the caller's payroll transaction.
+#[cfg(test)]
+mod smoke;
+
 use aifina_bridges::sibling::{
     attendance::{AttendanceBatch, Payload, Summary, posting_date},
     deal::invalid,
@@ -23,9 +26,6 @@ use aifina_ledger::{
     ports::settlement::SettlementRepository,
 };
 use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
-
-#[cfg(test)]
-mod smoke;
 
 /// A role and its analytics from the effective org policy.
 pub struct PayrollAccount {

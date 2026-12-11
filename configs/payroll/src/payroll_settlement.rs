@@ -1,26 +1,24 @@
 //! Payroll settlement policies (125-ФЗ retention, anonymous K3 summary, FSSP 229-ФЗ dispatch).
 
 pub mod retention;
-#[cfg(test)]
-mod smoke;
 pub mod summary;
 
-use crate::usn::{Installed, field, invalid, number, one, parse};
+use crate::support::{Installed, field, forbidden, invalid, number, one, parse};
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
 };
-use aifina_pack_ru_wasm::dispatch_procedure;
 use aifina_tax::{
     adapters::dispatch::PackHost,
-    ports::{Param, TaxStorePort},
+    ports::{CountryTaxPackRunner, Param, TaxStorePort},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) type Result<T> = std::result::Result<T, ProblemDetails>;
-pub(crate) type CatalogAttrs = BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>;
+/// Signed `.atcp` catalog attributes keyed by group, profile, and attribute name.
+pub type CatalogAttrs = BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>;
 const PROC: &str = "RU_PAYROLL_GARNISHMENT";
 macro_rules! args { ($($v:expr),* $(,)?) => { vec![$(Param::from($v)),*] }; }
 
@@ -145,8 +143,9 @@ fn build_plan(
     })
 }
 
-/// Evaluates `RU_PAYROLL_GARNISHMENT` directly against a parsed release catalog (native dispatch).
+/// Evaluates `RU_PAYROLL_GARNISHMENT` through a pinned [`CountryTaxPackRunner`].
 pub fn evaluate_garnishment_snapshot(
+    runner: &mut impl CountryTaxPackRunner,
     attrs: &CatalogAttrs,
     mut facts: Value,
     ccy: CurrencyCode,
@@ -156,19 +155,27 @@ pub fn evaluate_garnishment_snapshot(
         .ok_or_else(|| invalid("facts"))?
         .insert("catalog_attrs".into(), json!(attrs));
     let wire = canonicalize_jcs_string(&facts).map_err(invalid)?;
-    let ds = dispatch_procedure(PROC, &wire)
-        .map_err(|e| ProblemDetails::from_code(&e.code, e.detail).with_status(422))?;
+    let raw = runner.run_period_procedure(PROC, &wire)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WireDelta {
+        entry_kind: String,
+        account: Option<String>,
+        tax_minor: String,
+        metadata: String,
+    }
+    let ds: Vec<WireDelta> = parse(&raw)?;
     let rows = ds
         .into_iter()
         .map(|d| {
-            (
+            Ok((
                 d.entry_kind,
-                d.gl_account_code.unwrap_or_default(),
-                d.tax_minor,
-                d.metadata_json,
-            )
+                d.account.unwrap_or_default(),
+                d.tax_minor.parse::<i64>().map_err(invalid)?,
+                d.metadata,
+            ))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     build_plan(rows, ccy)
 }
 
@@ -180,7 +187,7 @@ impl TrancheGarnishment<'_> {
         host: &impl PackHost,
     ) -> Result<GarnishmentPlan> {
         if !self.ctx.read_sensitive || self.ctx.visible_direction_ids != "*" {
-            return Err(crate::tks::approval::forbidden());
+            return Err(forbidden());
         }
         let ((net_ev, net_mtd, prior_ev), (dt, code, reg_pm, digest, now)) =
             (self.amounts, self.meta);

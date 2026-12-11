@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod gs1;
 pub mod marking;
+pub mod procurement;
 pub mod stocktake;
 pub mod unbilled;
 

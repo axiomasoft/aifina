@@ -15,7 +15,7 @@ pub mod marketplaces;
 pub mod mchd_003_validator;
 mod offline_zip_edo_adapter;
 pub mod on_docnpno_503_knd1184076;
-pub mod payroll_adjustment;
+pub use aifina_config_payroll::{earnings, payroll_adjustment};
 pub mod payroll_attendance;
 pub mod payroll_settlement;
 pub mod payroll_statutory;
@@ -32,7 +32,6 @@ pub mod upd_503_ukd_502;
 pub mod catering;
 /// RU construction PBU 2/2008, KS-2/KS-3, retainage, and M-15 tolling orchestration.
 pub mod construction;
-pub mod earnings;
 /// RU holding VGO policy loader, posting coordinator, and HLD-VGO-014 / RU+AE smoke.
 pub mod holding;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.

@@ -11,10 +11,14 @@ publish.workspace = true
 
 [dependencies]
 aifina-authz.workspace = true
+aifina-bridges.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true
 aifina-org.workspace = true
 aifina-ports.workspace = true
+aifina-tax.workspace = true
+aifina-xml-xsd.workspace = true
+cel.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 hex.workspace = true
@@ -24,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

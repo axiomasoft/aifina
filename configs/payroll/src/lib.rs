@@ -7,4 +7,11 @@
 pub mod adapters;
 pub mod application;
 pub mod domain;
+pub mod earnings;
+pub mod payroll_adjustment;
+pub mod payroll_attendance;
+pub mod payroll_settlement;
+pub mod payroll_statutory;
+pub mod payroll_tax;
 pub mod ports;
+mod support;
