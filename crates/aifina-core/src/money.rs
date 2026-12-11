@@ -4,19 +4,26 @@ use std::fmt;
 use std::str::FromStr;
 
 mod calendar;
+mod fx;
 mod quantity;
 mod rate;
+mod scale;
 mod wire;
 
 pub use calendar::{BusinessDate, DateRange, OrgTimeZone};
+pub use fx::{FX_RATE_MAX_SCALED, FX_RATE_SCALE, FxRate, convert_fx_i128, mul_ratio_i128};
 pub use quantity::{QtyMicro, QtyScaled11};
 pub use rate::{RationalRate, RoundingMode, apply_rational_rate, div_rounded};
+pub use scale::{CurrencyScale, RoundingPolicy};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 pub use wire::{WireMoney, decimal_i64};
 
-/// GL invariant ceiling: `|minor| <= 999_999_999_999_999` (`10^15 - 1`, exact IEEE-754 Excel safe).
-pub const MAX_GL_MINOR: i64 = 999_999_999_999_999;
+/// Safe monetary invariant ceiling: `|minor| <= 999_999_999_999_999` (`10^15 - 1`, exact IEEE-754 safe).
+pub const MAX_SAFE_MONEY_MINOR: i64 = 999_999_999_999_999;
+
+/// Backward-compatible alias for [`MAX_SAFE_MONEY_MINOR`].
+pub const MAX_GL_MINOR: i64 = MAX_SAFE_MONEY_MINOR;
 
 /// Errors returned by monetary, rate, quantity, or date operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -24,12 +31,18 @@ pub enum MoneyError {
     /// Currency code is not a 3-character uppercase ASCII ISO 4217 code.
     #[error("invalid ISO 4217 currency code `{0}`")]
     InvalidCurrency(String),
-    /// Minor units exceed the GL invariant ceiling `±999_999_999_999_999`.
-    #[error("monetary minor units {0} exceed GL invariant ceiling ±{MAX_GL_MINOR}")]
+    /// Currency decimal scale is not a supported ISO 4217 scale (`0`, `2`, or `3`).
+    #[error("unsupported ISO 4217 currency scale `{0}` (expected 0, 2, or 3)")]
+    InvalidCurrencyScale(u8),
+    /// Minor units exceed the safe monetary invariant ceiling `±999_999_999_999_999`.
+    #[error("monetary minor units {0} exceed safe money ceiling ±{MAX_SAFE_MONEY_MINOR}")]
     AmountOutOfRange(i64),
     /// Wire decimal string for money/quantity failed canonical grammar check.
     #[error("invalid canonical integer string `{0}`")]
     InvalidIntegerString(String),
+    /// Canonical fixed-scale FX rate string failed validation.
+    #[error("invalid canonical FX rate string `{0}`")]
+    InvalidFxRate(String),
     /// Currency mismatch on binary money operation.
     #[error("currency mismatch: `{left}` != `{right}`")]
     CurrencyMismatch {
@@ -65,10 +78,30 @@ impl CurrencyCode {
     pub const EUR: Self = Self(*b"EUR");
     /// Kazakhstani Tenge (`KZT`).
     pub const KZT: Self = Self(*b"KZT");
+    /// Belarusian Ruble (`BYN`).
+    pub const BYN: Self = Self(*b"BYN");
     /// UAE Dirham (`AED`).
     pub const AED: Self = Self(*b"AED");
     /// Chinese Yuan (`CNY`).
     pub const CNY: Self = Self(*b"CNY");
+    /// British Pound (`GBP`).
+    pub const GBP: Self = Self(*b"GBP");
+    /// Swiss Franc (`CHF`).
+    pub const CHF: Self = Self(*b"CHF");
+    /// Japanese Yen (`JPY`, 0 minor-unit decimals).
+    pub const JPY: Self = Self(*b"JPY");
+    /// South Korean Won (`KRW`, 0 minor-unit decimals).
+    pub const KRW: Self = Self(*b"KRW");
+    /// Bahraini Dinar (`BHD`, 3 minor-unit decimals).
+    pub const BHD: Self = Self(*b"BHD");
+    /// Kuwaiti Dinar (`KWD`, 3 minor-unit decimals).
+    pub const KWD: Self = Self(*b"KWD");
+    /// Omani Rial (`OMR`, 3 minor-unit decimals).
+    pub const OMR: Self = Self(*b"OMR");
+    /// Jordanian Dinar (`JOD`, 3 minor-unit decimals).
+    pub const JOD: Self = Self(*b"JOD");
+    /// Tunisian Dinar (`TND`, 3 minor-unit decimals).
+    pub const TND: Self = Self(*b"TND");
 
     /// Parses a 3-letter uppercase ASCII ISO 4217 code.
     pub fn parse(raw: &str) -> Result<Self, MoneyError> {
@@ -77,6 +110,18 @@ impl CurrencyCode {
             return Err(MoneyError::InvalidCurrency(raw.to_owned()));
         }
         Ok(Self([bytes[0], bytes[1], bytes[2]]))
+    }
+
+    /// Returns the raw 3-byte ASCII representation.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 3] {
+        &self.0
+    }
+
+    /// Returns the ISO 4217 minor-unit decimal scale for this currency.
+    #[must_use]
+    pub const fn scale(self) -> CurrencyScale {
+        CurrencyScale::for_currency(self)
     }
 
     /// Returns the 3-character ASCII string slice.
@@ -143,9 +188,9 @@ pub struct Money {
 }
 
 impl Money {
-    /// Creates a validated [`Money`] enforcing the GL invariant ceiling.
+    /// Creates a validated [`Money`] enforcing the safe money invariant ceiling.
     pub fn new(minor: i64, currency: CurrencyCode) -> Result<Self, MoneyError> {
-        if !(-MAX_GL_MINOR..=MAX_GL_MINOR).contains(&minor) {
+        if !(-MAX_SAFE_MONEY_MINOR..=MAX_SAFE_MONEY_MINOR).contains(&minor) {
             return Err(MoneyError::AmountOutOfRange(minor));
         }
         Ok(Self { minor, currency })
@@ -155,7 +200,7 @@ impl Money {
     pub const fn zero(currency: CurrencyCode) -> Self {
         Self { minor: 0, currency }
     }
-    /// Checked same-currency addition enforcing the GL ceiling.
+    /// Checked same-currency addition enforcing the safe money ceiling.
     pub fn checked_add(self, rhs: Self) -> Result<Self, MoneyError> {
         if self.currency != rhs.currency {
             return Err(MoneyError::CurrencyMismatch {
@@ -170,7 +215,7 @@ impl Money {
             self.currency,
         )
     }
-    /// Checked same-currency subtraction enforcing the GL ceiling.
+    /// Checked same-currency subtraction enforcing the safe money ceiling.
     pub fn checked_sub(self, rhs: Self) -> Result<Self, MoneyError> {
         if self.currency != rhs.currency {
             return Err(MoneyError::CurrencyMismatch {
@@ -184,5 +229,19 @@ impl Money {
                 .ok_or(MoneyError::Overflow)?,
             self.currency,
         )
+    }
+    /// Converts this amount into `target_currency` using `rate` (`target major / source major`)
+    /// and an explicit [`RoundingMode`], enforcing [`MAX_SAFE_MONEY_MINOR`] on the result.
+    pub fn convert_fx(
+        self,
+        target_currency: CurrencyCode,
+        rate: FxRate,
+        mode: RoundingMode,
+    ) -> Result<Self, MoneyError> {
+        let policy = RoundingPolicy::for_currency(mode, target_currency);
+        let converted =
+            convert_fx_i128(i128::from(self.minor), self.currency.scale(), rate, policy)?;
+        let minor = i64::try_from(converted).map_err(|_| MoneyError::Overflow)?;
+        Self::new(minor, target_currency)
     }
 }

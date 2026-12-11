@@ -7,12 +7,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 mod monotonic_generator;
+mod secret_token;
 mod typed_ids;
 
+pub use secret_token::{SECRET_TOKEN_BYTES, SecretToken, SecretTokenError};
 pub use typed_ids::{
-    AccountId, ActorId, AssetId, CommandReceiptId, CustomRecordId, DecisionRefId, DocumentId,
-    ExtensionId, JournalEntryId, OrgId, PartyId, PaymentId, SessionId, StockId, TaxId, TenantId,
+    AccountId, ActorId, AssetId, CommandReceiptId, CustomRecordId, DecisionRefId, DeviceId,
+    DocumentId, ExtensionId, JournalEntryId, OrgId, PartyId, PaymentId, SessionId, StockId, TaxId,
+    TenantId, accounting, platform,
 };
+
+#[doc(hidden)]
+pub use serde as __serde;
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -42,7 +48,8 @@ pub enum UlidError {
 }
 
 /// Compile-time capable prefix check, used to reject bad typed-ID prefixes at build time.
-const fn is_valid_prefix(prefix: &str) -> bool {
+#[must_use]
+pub const fn is_valid_prefix(prefix: &str) -> bool {
     let bytes = prefix.as_bytes();
     if bytes.len() < 3 || bytes.len() > 4 {
         return false;
@@ -132,6 +139,24 @@ impl PrefixedUlid {
 
     /// Generation for a prefix the caller has already validated (typed IDs check theirs at
     /// compile time). OS entropy failures propagate before the state advances.
+    #[doc(hidden)]
+    #[expect(
+        clippy::expect_used,
+        reason = "typed generate cannot report entropy failure; issuing a duplicate financial ID is unsafe"
+    )]
+    #[must_use]
+    pub fn __generate_typed(prefix: &str) -> Self {
+        Self::generate_valid(prefix).expect("OS entropy required for a typed ULID")
+    }
+
+    /// Deterministic construction for a compile-time-validated prefix (used by `define_typed_id!`).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __from_valid_parts(prefix: &str, timestamp_ms: u64, rand_hi: u16, rand_lo: u64) -> Self {
+        debug_assert!(is_valid_prefix(prefix));
+        Self::from_valid_parts(prefix, timestamp_ms, rand_hi, rand_lo)
+    }
+
     fn generate_valid(prefix: &str) -> Result<Self, UlidError> {
         debug_assert!(is_valid_prefix(prefix));
         let (ts_ms, rand_hi, rand_lo) = monotonic_generator::next_parts()?;

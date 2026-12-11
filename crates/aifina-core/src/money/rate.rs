@@ -60,7 +60,7 @@ pub enum RoundingMode {
     Floor,
     /// Round toward positive infinity.
     Ceil,
-    /// Whole currency unit (100 minor units) half-away-from-zero rounding (e.g. full rubles).
+    /// Whole currency unit half-away-from-zero rounding (e.g. statutory full major-unit rounding).
     WholeUnitHalfUp,
 }
 
@@ -108,7 +108,7 @@ pub fn apply_rational_rate(
         .map_err(|_| MoneyError::Overflow)
 }
 
-fn div_round_half(num: i128, den: i128, tie_to_even: bool) -> Result<i128, MoneyError> {
+pub(super) fn div_round_half(num: i128, den: i128, tie_to_even: bool) -> Result<i128, MoneyError> {
     let (q, r) = (num / den, num % den);
     let twice = r
         .unsigned_abs()

@@ -58,7 +58,7 @@ pub struct ProblemViolation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemDetails {
-    /// URI reference `urn:aifina:problem:<domain>:<reason>`.
+    /// URI reference (`urn:axioma:problem:<domain>:<reason>` or `urn:aifina:problem:<domain>:<reason>`).
     #[serde(rename = "type")]
     pub problem_type: String,
     /// Short human-readable summary.
@@ -95,26 +95,34 @@ pub struct ProblemDetails {
 }
 
 impl ProblemDetails {
-    /// Builds a canonical [`ProblemDetails`] from a registered catalog code (`aifina.<domain>.<reason>`).
+    /// Builds a canonical [`ProblemDetails`] directly from a [`ProblemCodeSpec`] (platform,
+    /// product, or custom downstream catalog entry).
+    #[must_use]
+    pub fn from_spec(spec: &ProblemCodeSpec, detail: impl Into<String>) -> Self {
+        Self {
+            problem_type: spec.problem_type.to_owned(),
+            title: spec.title.to_owned(),
+            status: spec.status,
+            detail: detail.into(),
+            instance: None,
+            code: spec.code.to_owned(),
+            category: spec.kind.as_category().to_owned(),
+            retryable: spec.retryable,
+            owner_action_required: false,
+            hint: Some(spec.default_hint.to_owned()),
+            same_key: spec.retryable,
+            correlation_id: None,
+            decision_ref: None,
+            violations: Vec::new(),
+        }
+    }
+
+    /// Builds a canonical [`ProblemDetails`] from a registered catalog code (`aifina.<domain>.<reason>`
+    /// or `axioma.<domain>.<reason>`).
     #[must_use]
     pub fn from_code(code: &str, detail: impl Into<String>) -> Self {
         if let Some(spec) = lookup_problem_spec(code) {
-            Self {
-                problem_type: spec.problem_type.to_owned(),
-                title: spec.title.to_owned(),
-                status: spec.status,
-                detail: detail.into(),
-                instance: None,
-                code: spec.code.to_owned(),
-                category: spec.kind.as_category().to_owned(),
-                retryable: spec.retryable,
-                owner_action_required: false,
-                hint: Some(spec.default_hint.to_owned()),
-                same_key: spec.retryable,
-                correlation_id: None,
-                decision_ref: None,
-                violations: Vec::new(),
-            }
+            Self::from_spec(spec, detail)
         } else {
             Self {
                 problem_type: format!("urn:aifina:problem:unknown:{}", code.replace('.', ":")),
@@ -192,7 +200,7 @@ impl std::error::Error for ProblemDetails {}
 pub struct ProblemCodeSpec {
     /// Machine code `aifina.<domain>.<reason>`.
     pub code: &'static str,
-    /// RFC 9457 `type` URN (`urn:aifina:problem:<domain>:<reason>`).
+    /// RFC 9457 `type` URN (`urn:axioma:problem:<domain>:<reason>` or `urn:aifina:problem:<domain>:<reason>`).
     pub problem_type: &'static str,
     /// Default HTTP status code.
     pub status: u16,
@@ -206,13 +214,110 @@ pub struct ProblemCodeSpec {
     pub default_hint: &'static str,
 }
 
-mod catalog;
-pub use catalog::CANONICAL_PROBLEM_CODES;
+mod platform_catalog;
+mod product_catalog;
 
-/// Looks up a registered [`ProblemCodeSpec`] by its canonical code (`aifina.<domain>.<reason>`).
+pub use platform_catalog::PLATFORM_PROBLEM_CODES;
+pub use product_catalog::PRODUCT_PROBLEM_CODES;
+
+const COMBINED_PROBLEM_COUNT: usize = PLATFORM_PROBLEM_CODES.len() + PRODUCT_PROBLEM_CODES.len();
+
+const fn combine_catalogs() -> [ProblemCodeSpec; COMBINED_PROBLEM_COUNT] {
+    let mut out = [PLATFORM_PROBLEM_CODES[0]; COMBINED_PROBLEM_COUNT];
+    let mut i = 0;
+    while i < PLATFORM_PROBLEM_CODES.len() {
+        out[i] = PLATFORM_PROBLEM_CODES[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < PRODUCT_PROBLEM_CODES.len() {
+        out[PLATFORM_PROBLEM_CODES.len() + j] = PRODUCT_PROBLEM_CODES[j];
+        j += 1;
+    }
+    out
+}
+
+const COMBINED_PROBLEM_SPECS: [ProblemCodeSpec; COMBINED_PROBLEM_COUNT] = combine_catalogs();
+
+/// Canonical RFC 9457 error catalog combining [`PLATFORM_PROBLEM_CODES`] (`urn:axioma:problem:*`)
+/// and [`PRODUCT_PROBLEM_CODES`] (`urn:aifina:problem:*`).
+pub const CANONICAL_PROBLEM_CODES: &[ProblemCodeSpec] = &COMBINED_PROBLEM_SPECS;
+
+/// Looks up a registered [`ProblemCodeSpec`] by its canonical code (`aifina.<domain>.<reason>`
+/// or platform alias `axioma.<domain>.<reason>`).
 #[must_use]
 pub fn lookup_problem_spec(code: &str) -> Option<&'static ProblemCodeSpec> {
-    CANONICAL_PROBLEM_CODES
+    if let Some(spec) = CANONICAL_PROBLEM_CODES
         .iter()
         .find(|spec| spec.code == code)
+    {
+        return Some(spec);
+    }
+    if let Some(suffix) = code.strip_prefix("axioma.") {
+        return PLATFORM_PROBLEM_CODES
+            .iter()
+            .find(|spec| spec.code.strip_prefix("aifina.") == Some(suffix));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_and_product_catalogs_are_disjoint_and_partition_canonical_codes() {
+        assert!(!PLATFORM_PROBLEM_CODES.is_empty());
+        assert!(!PRODUCT_PROBLEM_CODES.is_empty());
+        assert_eq!(
+            CANONICAL_PROBLEM_CODES.len(),
+            PLATFORM_PROBLEM_CODES.len() + PRODUCT_PROBLEM_CODES.len()
+        );
+        for spec in PLATFORM_PROBLEM_CODES {
+            assert!(
+                spec.problem_type.starts_with("urn:axioma:problem:"),
+                "platform spec {} must use urn:axioma:problem:*",
+                spec.code
+            );
+            assert_eq!(lookup_problem_spec(spec.code), Some(spec));
+            if let Some(suffix) = spec.code.strip_prefix("aifina.") {
+                let alias = format!("axioma.{suffix}");
+                assert_eq!(lookup_problem_spec(&alias), Some(spec));
+            }
+        }
+        for spec in PRODUCT_PROBLEM_CODES {
+            assert!(
+                spec.problem_type.starts_with("urn:aifina:problem:"),
+                "product spec {} must use urn:aifina:problem:*",
+                spec.code
+            );
+            assert_eq!(lookup_problem_spec(spec.code), Some(spec));
+            assert!(
+                !PLATFORM_PROBLEM_CODES.iter().any(|p| p.code == spec.code),
+                "duplicate code {} across platform and product catalogs",
+                spec.code
+            );
+        }
+    }
+
+    #[test]
+    fn from_spec_builds_problem_details_for_custom_catalog_entry() {
+        const CUSTOM: ProblemCodeSpec = ProblemCodeSpec {
+            code: "axioma.custom.example",
+            problem_type: "urn:axioma:problem:custom:example",
+            status: 418,
+            kind: ProblemKind::ValidationFailure,
+            retryable: true,
+            title: "Custom Example",
+            default_hint: "Retry with valid input.",
+        };
+        let pd = ProblemDetails::from_spec(&CUSTOM, "custom detail");
+        assert_eq!(pd.code, CUSTOM.code);
+        assert_eq!(pd.problem_type, CUSTOM.problem_type);
+        assert_eq!(pd.status, 418);
+        assert_eq!(pd.detail, "custom detail");
+        assert!(pd.retryable);
+        assert!(pd.same_key);
+        assert_eq!(pd.hint.as_deref(), Some("Retry with valid input."));
+    }
 }
