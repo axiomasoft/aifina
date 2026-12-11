@@ -1,11 +1,14 @@
-//! Port 6: Statutory PDF/A and tabular `.xlsx` rendering port (`DocumentRenderPort`).
+//! Port 6: Statutory PDF/A and tabular `.xlsx` rendering port (`DocumentRenderPort`),
+//! delegating generic DTOs to [`axioma_ports::render`].
 
-use aifina_core::{OrgId, ProblemDetails};
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
 
-/// Statutory form or report template identifier.
+pub use axioma_ports::render::TabularExportSpec;
+
+/// Statutory form or report template identifier (AiFina-specific).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatutoryFormTemplate {
@@ -27,52 +30,14 @@ pub enum StatutoryFormTemplate {
     DueDiligenceDossier,
 }
 
-/// High-level request to render a PDF/A form or document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfRenderRequest {
-    /// Tenant organization identifier.
-    pub org_id: OrgId,
-    /// Statutory or domain form template.
-    pub template: StatutoryFormTemplate,
-    /// RFC 8785 canonical JSON payload for the template.
-    pub canonical_payload_jcs: String,
-    /// Optional embedded XML for hybrid PDF/A-3u.
-    pub embedded_xml_bytes: Option<Vec<u8>>,
-    /// Whether to produce PDF/A-3u instead of PDF/A-2u.
-    pub pdf_a3u_hybrid: bool,
-}
+/// High-level request to render a statutory PDF/A form or document.
+pub type PdfRenderRequest = axioma_ports::render::PdfRenderRequest<StatutoryFormTemplate>;
 
 /// Backwards-compatible alias for [`PdfRenderRequest`].
 pub type StatutoryPdfRenderRequest = PdfRenderRequest;
 
 /// Rendered statutory PDF/A artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StatutoryPdfArtifact {
-    /// Raw PDF/A bytes.
-    pub pdf_bytes: Vec<u8>,
-    /// SHA-256 hex digest of `pdf_bytes`.
-    pub sha256_hex: String,
-    /// PDF/A profile string (`"PDF/A-2u"` or `"PDF/A-3u"`).
-    pub profile: String,
-    /// Render duration in milliseconds.
-    pub render_duration_ms: u64,
-}
-
-/// High-level request to export a tabular report as `.xlsx`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TabularExportSpec {
-    /// Tenant organization identifier.
-    pub org_id: OrgId,
-    /// Worksheet title.
-    pub sheet_title: String,
-    /// Ordered column headers.
-    pub column_headers: Vec<String>,
-    /// Whether to emit live `SUBTOTAL(9, ...)` summary formulas.
-    pub include_subtotal_formulas: bool,
-}
+pub type StatutoryPdfArtifact = axioma_ports::render::PdfArtifact;
 
 /// Port 6: Statutory PDF/A (`Typst 0.15.1`) and `.xlsx` (`rust_xlsxwriter`) rendering port.
 pub trait DocumentRenderPort: Send + Sync {

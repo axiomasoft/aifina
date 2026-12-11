@@ -178,7 +178,7 @@ impl AdaptiveSodEngine {
                 }
             }
             if distinct_inns.len() > 1 || distinct_orgs.len() > 1 {
-                return Err(ProblemDetails::from_code(
+                return Err(aifina_core::problem_from_code(
                     "aifina.auth.tax_hygiene_cross_inn_ban",
                     "SOD-08 (Art. 86 NK RF): batch signing across multiple legal entity INNs is prohibited in all modes",
                 )
@@ -194,7 +194,7 @@ impl AdaptiveSodEngine {
             && let Some(retain_until) = ctx.statutory_retain_until_secs
             && retain_until > ctx.now_secs
         {
-            return Err(ProblemDetails::from_code(
+            return Err(aifina_core::problem_from_code(
                 "aifina.archive.legal_hold_locked",
                 format!(
                     "SOD-10: statutory retention deadline ({retain_until} > {}) is binding and cannot be bypassed",

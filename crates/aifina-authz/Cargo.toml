@@ -12,6 +12,7 @@ publish.workspace = true
 regex.workspace = true
 aifina-core = { workspace = true }
 aifina-ports = { workspace = true }
+axioma-authz = { workspace = true }
 aho-corasick = { workspace = true }
 hex = { workspace = true }
 hmac.workspace = true

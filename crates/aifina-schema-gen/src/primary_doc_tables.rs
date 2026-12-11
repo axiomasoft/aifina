@@ -66,7 +66,7 @@ pub(crate) fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant { allow_delete: true };
     vec![
         tbl(HEADER, header, policy, vec![]),
-        TableSpec::supplier_item_map(),
+        crate::rls_manifest::tables::parties_and_documents::supplier_item_map(),
         tbl(
             DEDUP,
             vec![

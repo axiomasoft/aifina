@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 aifina-core = { workspace = true }
+axioma-ports = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -18,7 +19,7 @@ utoipa = { workspace = true, optional = true }
 
 # OpenAPI schema derives for the wire DTOs; only the HTTP API enables it.
 [features]
-openapi = ["dep:utoipa"]
+openapi = ["dep:utoipa", "axioma-ports/openapi"]
 
 [lints]
 workspace = true

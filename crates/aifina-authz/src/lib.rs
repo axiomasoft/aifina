@@ -53,8 +53,9 @@ pub use human_actor_proof::{
 };
 pub use pdp::{
     AbacCondition, AbacContext, BoundaryFreePayloadValidator, CanonicalDecisionTrace,
-    DecisionEffect, FORBIDDEN_BOUNDARY_KEYS, Pdp, PdpDecision, PdpObligations,
-    PreparedAuthzCommand, SubjectSnapshot, ZeroTtlSnapshotCache, compute_catalog_merkle_root,
+    DecisionEffect, FORBIDDEN_BOUNDARY_KEYS, GenericPdp, GenericPdpDecision,
+    GenericSubjectSnapshot, Pdp, PdpDecision, PdpObligations, PreparedAuthzCommand,
+    SubjectSnapshot, ZeroTtlSnapshotCache, compute_catalog_merkle_root,
 };
 pub use persona_registry::{
     EXTERNAL_AUDITOR_MAX_GRANT_SECS, PersonaDescriptor, PersonaId, PersonaRoleRegistry,

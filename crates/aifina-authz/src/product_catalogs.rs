@@ -1,14 +1,13 @@
 //! Default AiFina product implementations of the Layer 0 `aifina-authz` SPI catalogs.
 
 use crate::ability_catalog::{ABILITY_CATALOG, AI_FORBIDDEN_KEYS, AbilitySpec};
-use crate::payroll_aggregation::MIN_K_ANONYMITY;
 use crate::persona_masks::build_persona_spec;
 use crate::persona_registry::{PersonaId, PersonaSpec};
 use crate::pii_checksums::{PiiTag, scan_structured_pii};
 use crate::sod_rules::{SOD_RULES, SodRuleSpec};
+pub use crate::spi::DefaultKAnonymityGuard;
 use crate::spi::{
-    AbilityCatalog, DetectedPiiSpan, KAnonymityGuard, KAnonymityVerdict, PersonaCatalog,
-    PiiPatternDetector, SodRuleCatalog,
+    AbilityCatalog, DetectedPiiSpan, PersonaCatalog, PiiPatternDetector, SodRuleCatalog,
 };
 
 /// Default AiFina accounting product [`AbilityCatalog`] backed by [`ABILITY_CATALOG`].
@@ -74,60 +73,10 @@ impl PiiPatternDetector for AifinaPiiPatternDetector {
     }
 }
 
-/// Default [`KAnonymityGuard`] enforcing `distinct_subjects >= k` (default `k = 3`) and
-/// `2 * max_single_minor <= total_minor` dominance protection.
-#[derive(Debug, Clone, Copy)]
-pub struct DefaultKAnonymityGuard {
-    min_k: usize,
-}
-
-impl Default for DefaultKAnonymityGuard {
-    fn default() -> Self {
-        Self {
-            min_k: MIN_K_ANONYMITY,
-        }
-    }
-}
-
-impl DefaultKAnonymityGuard {
-    /// Creates a guard with an explicit minimum group size (clamped to `>= 2`).
-    #[must_use]
-    pub const fn with_min_k(min_k: usize) -> Self {
-        Self {
-            min_k: if min_k < 2 { 2 } else { min_k },
-        }
-    }
-}
-
-impl KAnonymityGuard for DefaultKAnonymityGuard {
-    fn min_group_size(&self) -> usize {
-        self.min_k
-    }
-
-    fn evaluate_group(
-        &self,
-        distinct_subjects: usize,
-        max_single_minor: i128,
-        total_minor: i128,
-    ) -> KAnonymityVerdict {
-        if distinct_subjects < self.min_k {
-            return KAnonymityVerdict::InsufficientGroupSize {
-                observed: distinct_subjects,
-                required: self.min_k,
-            };
-        }
-        let max_abs = max_single_minor.saturating_abs();
-        let total_abs = total_minor.saturating_abs();
-        if total_abs > 0 && max_abs.saturating_mul(2) > total_abs {
-            return KAnonymityVerdict::DominanceExceeded;
-        }
-        KAnonymityVerdict::Allowed
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spi::{KAnonymityGuard, KAnonymityVerdict};
 
     #[test]
     fn product_catalogs_implement_all_five_authz_spi_traits() {

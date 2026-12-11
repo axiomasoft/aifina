@@ -1,47 +1,10 @@
-//! Seeded `SOD-01..SOD-10` rule catalog, `SodGovernanceMode`, `resolve_effective_principal`,
-//! and transactional `SodAuditSink` (`Access 02 §1`).
+//! Seeded `SOD-01..SOD-10` rule catalog, re-exporting [`SodGovernanceMode`], [`SodScope`],
+//! and [`SodRuleSpec`] from [`axioma_authz::spi`].
 
 use aifina_core::{OrgId, ProblemDetails};
 use serde::{Deserialize, Serialize};
 
-/// Organization SoD governance mode (`org_setting['authz.governance_mode']`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SodGovernanceMode {
-    /// Advisory mode for 1-person companies / micro-IP (`advisory_bypass` + `sys_audit_record`).
-    SoloFasttrack,
-    /// Strict matrix (`>= 2` roles / SMB / holding / enterprise).
-    ControlledMatrix,
-}
-
-/// Scope of a seeded `authz_sod_rule`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SodScope {
-    /// Checked both at static role grant (`409`) and transaction time (`SOD-05`).
-    RoleAssignmentAndTransaction,
-    /// Checked over resource lifecycle steps (`SOD-01..04, 06, 07, 09, 10`).
-    ResourceLifecycle,
-    /// Batch signing execution (`SOD-08`).
-    BatchExecution,
-}
-
-/// Normative specification of one of the 10 `SOD-01..SOD-10` rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SodRuleSpec {
-    /// Canonical code (`SOD-01`..`SOD-10`).
-    pub code: &'static str,
-    /// Initiating / side-A ability keys.
-    pub ability_a: &'static [&'static str],
-    /// Conflicting approving / executing / side-B ability keys.
-    pub ability_b: &'static [&'static str],
-    /// Evaluation scope.
-    pub scope: SodScope,
-    /// Whether this rule is non-disableable even in `SOLO_FASTTRACK` (`SOD-08`).
-    pub non_disableable: bool,
-    /// Rationale for audit & `DecisionTrace`.
-    pub rationale: &'static str,
-}
+pub use axioma_authz::spi::{SodGovernanceMode, SodRuleSpec, SodScope};
 
 /// Complete seeded catalog of all 10 normative `SOD-01..SOD-10` rules (`Access 02 §1.2`).
 pub const SOD_RULES: &[SodRuleSpec] = &[

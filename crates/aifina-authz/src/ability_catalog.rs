@@ -1,7 +1,7 @@
-//! Canonical `authz_ability` catalog (`Access 01 §1–3`), risk tiers, sensitivity classes,
-//! and the immutable 9-key `ai_forbidden = true` lock list.
+//! Canonical `authz_ability` catalog (`Access 01 §1–3`), re-exporting core types from
+//! [`axioma_authz::ability`] alongside AiFina's 87-ability catalog and 9-key `ai_forbidden` lock.
 
-use serde::{Deserialize, Serialize};
+pub use axioma_authz::ability::{AbilitySpec, SensitivityLevel, WriteTier};
 
 /// Canonical 9 privilege keys with `ai_forbidden = true` (`Access 01 §3`).
 ///
@@ -18,93 +18,6 @@ pub const AI_FORBIDDEN_KEYS: [&str; 9] = [
     "authz.role.grant",
     "lic.envelope.override",
 ];
-
-/// Mutation risk tier (`write_tier 0..=3`, `Access 01 §1.1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteTier {
-    /// `0` (`tier_0_read`): read-only, calculations without mutations, `explain`.
-    Tier0Read = 0,
-    /// `1` (`tier_1_draft`): reversible drafts and staging without GL posting.
-    Tier1Draft = 1,
-    /// `2` (`tier_2_commit`): GL/subledger posting, master-data mutations.
-    Tier2Commit = 2,
-    /// `3` (`tier_3_critical`): irreversible external effects, signatures, seals, shredding.
-    Tier3Critical = 3,
-}
-
-impl WriteTier {
-    /// Canonical storage `risk_class` string (`Access 01 §1.1`).
-    #[must_use]
-    pub const fn as_risk_class(self) -> &'static str {
-        match self {
-            Self::Tier0Read => "tier_0_read",
-            Self::Tier1Draft => "tier_1_draft",
-            Self::Tier2Commit => "tier_2_commit",
-            Self::Tier3Critical => "tier_3_critical",
-        }
-    }
-}
-
-/// Sensitivity classification of an ability (`Access 01 §1.1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SensitivityLevel {
-    /// Non-sensitive public metadata.
-    Public,
-    /// Internal tenant operational metadata.
-    Internal,
-    /// Commercial accounting / banking / tax data.
-    Commercial,
-    /// Sensitive cash-flow / P&L article (`ref_article.is_sensitive`).
-    SensitiveArticle,
-    /// Personal data (`pii_vault_*`, requires `authz_read_audit`).
-    PiiSubject,
-    /// Individual / executive payroll (`pay_*`, requires `authz_read_audit`).
-    ExecutivePayroll,
-}
-
-impl SensitivityLevel {
-    /// Whether reads under this sensitivity unconditionally trigger `AuditReadObligation` (`Δ1`).
-    #[must_use]
-    pub const fn requires_audit_read(self) -> bool {
-        matches!(self, Self::PiiSubject | Self::ExecutivePayroll)
-    }
-
-    /// Canonical storage string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Public => "public",
-            Self::Internal => "internal",
-            Self::Commercial => "commercial",
-            Self::SensitiveArticle => "sensitive_article",
-            Self::PiiSubject => "pii_subject",
-            Self::ExecutivePayroll => "executive_payroll",
-        }
-    }
-}
-
-/// Static specification of a seeded `authz_ability` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AbilitySpec {
-    /// Dense bit index (`0..128`) used for O(1) bitmask PDP checks.
-    pub bit_index: u8,
-    /// Hierarchical ability key (`domain.resource[.sub].verb`).
-    pub key: &'static str,
-    /// Target resource type (`core_organization`, `fin_journal_entry`, ...).
-    pub resource_type: &'static str,
-    /// Mutation tier (`0..=3`).
-    pub write_tier: WriteTier,
-    /// Data sensitivity level.
-    pub sensitivity: SensitivityLevel,
-    /// Hard AI execution prohibition (`true` for the 9 canonical critical actions).
-    pub ai_forbidden: bool,
-    /// Whether `ConfirmObligation { step_up_mfa: true }` (`HumanActorProof`) is required.
-    pub requires_mfa: bool,
-    /// Whether an ABAC amount limit (`amount_minor <= limit` or `'unlimited'`) is mandatory.
-    pub amount_limit_required: bool,
-}
 
 /// Compact 128-bit bitset of abilities for sub-microsecond PDP evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

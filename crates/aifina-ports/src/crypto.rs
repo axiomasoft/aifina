@@ -5,19 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BoxFuture, HumanActorProof};
 
-/// Supported CAdES archival signature profiles (402-ФЗ detached-only law).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CadesLevel {
-    /// Basic Electronic Signature (`0x01`).
-    CadesBes,
-    /// Timestamped signature (`0x05`; forbidden as final level upon OCSP failure).
-    CadesT,
-    /// Extended Long-Term signature Type 1 (`0x5d`).
-    CadesXLongType1,
-    /// Archival signature (`0xdd`, `archive-time-stamp-v3` + `ATSHashIndexV3`).
-    CadesEA,
-}
+pub use axioma_ports::signing::{CadesLevel, CmsSignature};
 
 /// Request to create a detached qualified electronic signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,18 +21,6 @@ pub struct SignRequest {
     pub target_level: CadesLevel,
     /// Optional RFC 3161 TSA server URL for `CadesT`/`CadesXLongType1`/`CadesEA`.
     pub tsa_url: Option<String>,
-}
-
-/// Detached CMS / CAdES signature container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CmsSignature {
-    /// Raw DER-encoded CMS `ContentInfo` bytes.
-    pub der_bytes: Vec<u8>,
-    /// Archival 402-ФЗ invariant: MUST be `true` (detached signatures only).
-    pub detached: bool,
-    /// Achieved CAdES profile level.
-    pub level: CadesLevel,
 }
 
 /// Cryptographic signature verification verdict produced by [`CryptoProvider`].

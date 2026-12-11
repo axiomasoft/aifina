@@ -14,26 +14,7 @@ pub use crate::role_store::{
 /// Maximum delegated expiry window for `external_auditor` (`90` days in seconds).
 pub const EXTERNAL_AUDITOR_MAX_GRANT_SECS: i64 = 90 * 86_400;
 
-/// UI row/control density mapped from the active persona (`Access 01 §4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiDensity {
-    /// `44px` comfortable / touch density (`owner`, `warehouse_marketplace`).
-    Comfortable,
-    /// `28px` high-density keyboard-first table mode (`cfo`, `chief_accountant`, ...).
-    Compact,
-}
-
-impl UiDensity {
-    /// Target row/control height in logical pixels (`44` or `28`).
-    #[must_use]
-    pub const fn row_height_px(self) -> u16 {
-        match self {
-            Self::Comfortable => 44,
-            Self::Compact => 28,
-        }
-    }
-}
+pub use axioma_authz::spi::UiDensity;
 
 /// Canonical active persona identifiers (`8` business personas + `2` admin roles outside accounting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

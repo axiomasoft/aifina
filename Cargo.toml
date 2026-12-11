@@ -129,7 +129,15 @@ undocumented_unsafe_blocks = "deny"
 # Pinned Workspace Dependency Graph (Normative `specs/v2/01 §4.1` Pins)
 # -----------------------------------------------------------------------------
 [workspace.dependencies]
-# 0. Internal workspace crates
+# 0. External Axioma Platform ERP SDK v2 Tier 0 & Tooling crates
+axioma-core           = { path = "../packages/erp-sdk/crates/axioma-core", default-features = false }
+axioma-ports          = { path = "../packages/erp-sdk/crates/axioma-ports", default-features = false }
+axioma-authz          = { path = "../packages/erp-sdk/crates/axioma-authz", default-features = false }
+axioma-schema-gen     = { path = "../packages/erp-sdk/crates/axioma-schema-gen", default-features = false }
+axioma-ci             = { path = "../packages/erp-sdk/crates/axioma-ci", default-features = false }
+axioma-ctx            = { path = "../packages/erp-sdk/crates/axioma-ctx", default-features = false }
+
+# 0b. Internal workspace crates
 axioma-integrations   = { path = "crates/axioma-integrations", default-features = false }
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }

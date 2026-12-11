@@ -185,6 +185,7 @@ dependencies = [
  "aho-corasick",
  "aifina-core",
  "aifina-ports",
+ "axioma-authz",
  "base64 0.23.1",
  "hex",
  "hmac 0.12.1",
@@ -456,15 +457,10 @@ dependencies = [
 name = "aifina-core"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
+ "axioma-core",
  "hex",
- "jiff 0.2.46",
  "serde",
  "serde_json",
- "serde_json_canonicalizer",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -882,6 +878,7 @@ name = "aifina-ports"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
+ "axioma-ports",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -981,6 +978,7 @@ dependencies = [
 name = "aifina-schema-gen"
 version = "0.1.0"
 dependencies = [
+ "axioma-schema-gen",
  "thiserror 2.0.21",
 ]
 
@@ -1865,6 +1863,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-authz"
+version = "0.2.0"
+dependencies = [
+ "aho-corasick",
+ "axioma-core",
+ "axioma-ports",
+ "base64 0.23.1",
+ "hex",
+ "hmac 0.12.1",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "axioma-banking"
 version = "0.1.0"
 dependencies = [
@@ -1912,6 +1926,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "axioma-core"
+version = "0.2.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1970,6 +1999,25 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "axioma-ports"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "utoipa",
+ "zeroize",
+]
+
+[[package]]
+name = "axioma-schema-gen"
+version = "0.2.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

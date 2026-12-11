@@ -1,456 +1,245 @@
-//! Single-Source Dual-DB DDL compiler (`PostgreSQL 19.0 / Pg18Compat` <-> `SQLite 3.54+ STRICT`).
-//!
-//! Implements the normative type mapping, `T01..T14` dialect-parity guarantees, Clean Core
-//! namespaces, `SyncClass` enforcement, 3-Tier HR PII Vault hooks, and `Pg18Compat` checks.
+//! Single-Source Dual-DB DDL facade delegating compilation to [`axioma_schema_gen`] with
+//! AiFina-specific [`AifinaDdlHooks`].
 
-use thiserror::Error;
-
-pub mod namespace;
-pub mod parity;
-mod postgres;
-mod sqlite;
-mod validate;
-
-pub use namespace::{
-    SchemaNamespace, classify_table_namespace, is_valid_sql_ident, validate_plugin_ddl,
+pub use axioma_schema_gen::dual_db_ddl_generator::{
+    ColumnSemantic, ColumnSpec, DdlCompilerHooks, DialectScope, IndexSpec, LogicalType,
+    MutabilityPolicy, NamedConstraint, NoopDdlCompilerHooks, PgRoleNames, PiiColumnMeta, PiiTier,
+    RlsConfig, SchemaGenError, SchemaNamespace, SyncClass, TableSpec, classify_table_namespace,
+    currency_code_with_default, hooks, index, is_valid_sql_ident, ix, namespace, opt, parity, req,
+    tbl, uq, uqw, validate_pg18_compat, validate_plugin_ddl, validate_sqlite_text_json_only,
     validate_strict_namespace,
 };
-pub use parity::{
-    ColumnSemantic, DialectScope, NamedConstraint, PiiColumnMeta, PiiTier, SyncClass,
-    validate_pg18_compat, validate_sqlite_text_json_only,
-};
 
-/// Errors emitted when validating or compiling a [`TableSpec`].
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum SchemaGenError {
-    /// Table definition violates a structural or parity invariant.
-    #[error("invalid TableSpec `{table}`: {detail}")]
-    InvalidTableSpec {
-        /// Canonical table name.
-        table: String,
-        /// Human-readable invariant failure detail.
-        detail: String,
-    },
-}
+/// AiFina-specific [`DdlCompilerHooks`] wiring accounting/tax/pack constraints, PG roles,
+/// and sealed ledger triggers onto the universal [`axioma_schema_gen::DualDbDdlCompiler`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AifinaDdlHooks;
 
-/// Canonical domain-safe logical column types mapped 1:1 across PG and SQLite 3.54 STRICT (`T01..T14`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogicalType {
-    /// Prefixed Crockford Base32 ULID (`30..=31` chars, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
-    PrefixedUlid,
-    /// Signed 64-bit ISO 4217 minor units (`BIGINT` / `INTEGER`, 0 float/real).
-    MoneyMinorI64,
-    /// Fixed `10^6` micro-scaled quantity (`BIGINT` / `INTEGER`).
-    QtyMicroI64,
-    /// Fixed `10^11` exact quantity (`NUMERIC(28, 0)` in PG / canonical decimal `TEXT` in SQLite).
-    QtyScaled11,
-    /// ISO-8601 calendar date `'YYYY-MM-DD'` (`axioma.is_valid_iso_date` / `date(col,'+0 days') IS col`).
-    BusinessDate,
-    /// Unix epoch milliseconds (`BIGINT` / `INTEGER`).
-    UnixEpochMsI64,
-    /// Boolean flag (`BOOLEAN` in PG / `INTEGER CHECK (col IN (0, 1))` in SQLite).
-    BoolFlag,
-    /// Cryptographically signed RFC 8785 JCS JSON text (`TEXT COLLATE "C"` / `json_valid(col) = 1`).
-    SignedJcsText,
-    /// Indexed JSON document (`JSONB` in PG / `TEXT CHECK (json_valid(col) = 1)` in SQLite).
-    SearchableJson,
-    /// Byte-order canonical text (`TEXT COLLATE "C"` in PG / `TEXT COLLATE BINARY` in SQLite).
-    CanonicalText,
-    /// Raw binary digest or ciphertext (`BYTEA` / `BLOB`).
-    DigestBlob,
-    /// PostgreSQL full transaction identifier, or the standalone sequence as text.
-    SnapshotXid,
-}
-
-/// Mutability and trigger enforcement policy compiled symmetrically to PG and SQLite STRICT.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MutabilityPolicy {
-    /// Absolute append-only WORM (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` in PG; `BEFORE UPDATE/DELETE` in SQLite).
-    AppendOnlyWorm,
-    /// Generic WORM header with deferred FK to a seal table (replaces accounting-specific `LedgerSealedHeader`).
-    DeferredSealHeader {
-        /// Target seal table name (e.g. `"fin_entry_seal"`).
-        seal_table: &'static str,
-        /// Ordered local columns referencing the seal table primary key (e.g. `&["org_id", "seal_entry_id"]`).
-        key_columns: &'static [&'static str],
-    },
-    /// Legacy compatibility variant kept until downstream store adapters migrate to
-    /// [`Self::DeferredSealHeader`]. Never emitted by `aifina-schema-gen` baseline specs.
-    LedgerSealedHeader,
-    /// Sentinel-free bitemporal slice `[valid_from, valid_to)` allowing only `NULL -> (superseded_by_id, superseded_at)`.
-    TemporalSupersedeOnly {
-        /// Scope grouping key column(s) (e.g. `"account_id"`, `"jurisdiction_code, pack_family"`).
-        scope_key_col: &'static str,
-        /// Inclusive slice start column (`BusinessDate` or `UnixEpochMsI64`).
-        valid_from_col: &'static str,
-        /// Exclusive nullable slice end column (`BusinessDate` or `UnixEpochMsI64`).
-        valid_to_col: &'static str,
-    },
-    /// Standard mutable table (drafts, queues, mutable catalogs).
-    MutableTenant {
-        /// Whether `axioma_app` is permitted to execute `DELETE` under RLS.
-        allow_delete: bool,
-    },
-}
-
-impl MutabilityPolicy {
-    /// Canonical `fin_entry_seal` deferred-seal header policy.
-    #[must_use]
-    pub const fn fin_entry_seal_header() -> Self {
-        Self::DeferredSealHeader {
-            seal_table: "fin_entry_seal",
-            key_columns: &["org_id", "seal_entry_id"],
+impl DdlCompilerHooks for AifinaDdlHooks {
+    fn pg_role_names(&self) -> PgRoleNames {
+        PgRoleNames {
+            owner: "aifina_owner",
+            app: "axioma_app",
+            guard: "axioma_ledger_guard",
+            revoke_extra: &["aifina_runtime", "aifina_worker"],
         }
     }
 
-    /// Returns `true` for append-only WORM policies (including deferred-seal headers).
-    #[must_use]
-    pub const fn is_append_only(self) -> bool {
-        matches!(
-            self,
-            Self::AppendOnlyWorm | Self::DeferredSealHeader { .. } | Self::LedgerSealedHeader
-        )
+    fn append_pg_table_constraints(&self, t: &TableSpec, out: &mut String) {
+        crate::asset_tables::append_constraints(t.name, out, true);
+        out.push_str(crate::agent_tables::foreign_keys(t.name));
+        out.push_str(crate::legal_tables::foreign_keys(t.name));
+        crate::finbridge_tables::append_constraints(t, out);
+        crate::catering_tables::constraints(t.name, out);
+        crate::construction_tables::constraints(t.name, out);
+        crate::seller_report_tables::append_constraints(t.name, out);
+        crate::holding_tables::append_constraints(t.name, out);
+        crate::reghub_tables::append_constraints(t.name, out);
+        crate::migration_tables::append_foreign_keys(t.name, out);
+        crate::stock_tables::append_constraints(t.name, out);
+        out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        crate::primary_doc_tables::append_constraints(t.name, out);
+        crate::edo_tables::append_foreign_keys(t.name, out);
+        out.push_str(crate::universal_journal_tables::references(t.name));
+        out.push_str(crate::period_tables::constraints(t.name));
+        out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::pg_table_checks(t.name));
+        out.push_str(crate::settlement_tables::foreign_keys(t.name));
+        out.push_str(crate::settlement_tables::table_checks(t.name));
+        out.push_str(crate::fx_revaluation_tables::foreign_keys(t.name));
+        out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
+        out.push_str(crate::month_close_tables::foreign_keys(t.name));
+        crate::month_close_tables::append_table_checks(t.name, out);
+        out.push_str(crate::payroll_tables::foreign_keys(t.name));
+        out.push_str(crate::payroll_tables::table_checks(t.name));
+        out.push_str(crate::tax_tables::constraints(t));
+        crate::regcloud_tables::append_foreign_keys(t.name, out);
+        crate::ru_tks_tables::append_foreign_keys(t.name, out);
+        crate::bank_tables::append_constraints(t.name, out, true);
+        out.push_str(crate::ru_vat_tables::foreign_keys(t.name));
+        out.push_str(&crate::ru_usn_tables::constraints(t.name));
+        out.push_str(&crate::ru_regimes_tables::constraints(t.name));
+        out.push_str(crate::ru_vat_tables::pg_table_checks(t.name));
     }
-}
 
-/// Row-Level Security configuration compiled strictly into `axg_*` policies (0 hand-written policies).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RlsConfig {
-    /// True for strictly tenant-scoped tables (paired `ENABLE + FORCE RLS`).
-    pub tenant_scoped: bool,
-    /// Tenant or org key column (`"org_id"` for L2 tables, `"id"` for `core_organization`, `"tenant_id"` for L1 sync/CAS).
-    pub org_column: &'static str,
-    /// Optional direction scope column for InitPlan array predicate (`direction_id` or `id`).
-    pub direction_column: Option<&'static str>,
-    /// Optional vertical sensitivity column (`is_sensitive` or `is_sensitive_entry`).
-    pub sensitive_column: Option<&'static str>,
-    /// Whether sandbox sessions (`axioma.sandbox = 'true'`) may write (TRUE only for `cst_record`/Studio).
-    pub allow_in_sandbox: bool,
-    /// Shared nullable-org catalogs (`org_id IS NULL` global reads, non-null own `org_id` writes).
-    pub shared_nullable_org: bool,
-    /// When `true`, `FORCE RLS` predicates use InitPlan `(SELECT axioma.current_tenant_id())` on `org_column`.
-    pub tenant_account_scoped: bool,
-}
+    fn append_sqlite_table_constraints(&self, t: &TableSpec, out: &mut String) {
+        crate::asset_tables::append_constraints(t.name, out, false);
+        out.push_str(crate::agent_tables::foreign_keys(t.name));
+        out.push_str(crate::legal_tables::foreign_keys(t.name));
+        crate::finbridge_tables::append_constraints(t, out);
+        crate::catering_tables::constraints(t.name, out);
+        crate::construction_tables::constraints(t.name, out);
+        crate::seller_report_tables::append_constraints(t.name, out);
+        crate::holding_tables::append_constraints(t.name, out);
+        crate::reghub_tables::append_constraints(t.name, out);
+        crate::migration_tables::append_foreign_keys(t.name, out);
+        crate::stock_tables::append_constraints(t.name, out);
+        out.push_str(crate::metadata_tables::foreign_keys(t.name));
+        crate::primary_doc_tables::append_constraints(t.name, out);
+        crate::edo_tables::append_foreign_keys(t.name, out);
+        crate::edo_tables::append_sqlite_id_checks(t, out);
+        out.push_str(crate::universal_journal_tables::references(t.name));
+        out.push_str(crate::period_tables::constraints(t.name));
+        out.push_str(crate::coa_dimensions_tables::foreign_keys(t.name));
+        out.push_str(crate::coa_dimensions_tables::sqlite_table_checks(t.name));
+        out.push_str(crate::settlement_tables::foreign_keys(t.name));
+        out.push_str(crate::settlement_tables::sqlite_extra_foreign_keys(t.name));
+        out.push_str(crate::settlement_tables::table_checks(t.name));
+        out.push_str(crate::fx_revaluation_tables::foreign_keys(t.name));
+        out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
+        out.push_str(crate::month_close_tables::foreign_keys(t.name));
+        crate::month_close_tables::append_table_checks(t.name, out);
+        out.push_str(crate::payroll_tables::foreign_keys(t.name));
+        out.push_str(crate::payroll_tables::table_checks(t.name));
+        out.push_str(crate::tax_tables::constraints(t));
+        crate::regcloud_tables::append_foreign_keys(t.name, out);
+        crate::ru_tks_tables::append_foreign_keys(t.name, out);
+        crate::bank_tables::append_constraints(t.name, out, false);
+        out.push_str(crate::ru_vat_tables::foreign_keys(t.name));
+        out.push_str(&crate::ru_usn_tables::constraints(t.name));
+        out.push_str(&crate::ru_regimes_tables::constraints(t.name));
+        out.push_str(crate::ru_vat_tables::sqlite_table_checks(t.name));
+    }
 
-impl RlsConfig {
-    /// Standard L2 organization-scoped table keyed on `org_id`.
-    #[must_use]
-    pub const fn tenant() -> Self {
-        Self {
-            tenant_scoped: true,
-            org_column: "org_id",
-            direction_column: None,
-            sensitive_column: None,
-            allow_in_sandbox: false,
-            shared_nullable_org: false,
-            tenant_account_scoped: false,
+    fn append_sqlite_after_table(&self, t: &TableSpec, out: &mut String) {
+        out.push_str(&crate::legal_tables::sqlite_guard(t));
+    }
+
+    fn override_pg_rls(&self, t: &TableSpec, out: &mut String) -> bool {
+        if (t.schema, t.name) == ("aifina_cp", "auth_jti_seen") {
+            out.push_str(
+                "ALTER TABLE aifina_cp.auth_jti_seen OWNER TO aifina_cp_owner;
+                REVOKE ALL ON aifina_cp.auth_jti_seen FROM PUBLIC;
+                GRANT SELECT, INSERT, UPDATE, DELETE ON aifina_cp.auth_jti_seen TO aifina_cp_runtime;
+",
+            );
+            return true;
+        }
+        false
+    }
+
+    fn append_pg_tenant_policy(&self, t: &TableSpec, out: &mut String) {
+        crate::migration_tables::append_tenant_policy(t, out);
+    }
+
+    fn append_pg_after_triggers(&self, t: &TableSpec, out: &mut String) {
+        if t.name == "fin_entry_seal" {
+            out.push_str(&format!(
+                "DROP TRIGGER IF EXISTS trg_fin_journal_entry_balance_i1 ON {s}.{n};\n\
+                 CREATE TRIGGER trg_fin_journal_entry_balance_i1 BEFORE INSERT ON {s}.{n} \
+                 FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_journal_entry_dual_balance();\n",
+                s = t.schema,
+                n = t.name
+            ));
+        } else if t.name == "fin_journal_line" {
+            out.push_str(&format!(
+                "DROP TRIGGER IF EXISTS trg_fin_line_01_no_post_after_seal ON {s}.{n};\n\
+                 CREATE TRIGGER trg_fin_line_01_no_post_after_seal BEFORE INSERT ON {s}.{n} \
+                 FOR EACH ROW EXECUTE FUNCTION axioma.fn_forbid_line_append_after_seal();\n",
+                s = t.schema,
+                n = t.name
+            ));
+        }
+
+        crate::finbridge_tables::append_history_guards(t, out, true);
+        crate::stock_tables::guard_origin(t, out, true);
+        out.push_str(crate::agent_tables::guards(t.name, true));
+        if t.name == "kk_legal_cross_ref_edges" {
+            out.push_str(&crate::legal_tables::pg_installer());
         }
     }
 
-    /// L1 tenant-account-scoped table keyed on `tenant_id` (`FORCE RLS` + InitPlan `axioma.current_tenant_id()`).
-    #[must_use]
-    pub const fn tenant_account() -> Self {
-        Self {
-            tenant_scoped: true,
-            org_column: "tenant_id",
-            direction_column: None,
-            sensitive_column: None,
-            allow_in_sandbox: false,
-            shared_nullable_org: false,
-            tenant_account_scoped: true,
+    fn append_sqlite_after_triggers(&self, t: &TableSpec, out: &mut String) {
+        if t.name == "fin_entry_seal" {
+            out.push_str(
+                "CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_entry_seal_i1 BEFORE INSERT ON fin_entry_seal FOR EACH ROW \
+                 BEGIN \
+                   SELECT CASE WHEN NOT EXISTS (\
+                     SELECT 1 FROM fin_journal_entry e WHERE e.org_id = NEW.org_id AND e.id = NEW.entry_id\
+                   ) THEN RAISE(ABORT, 'ERR_LEDGER_ENTRY_MISSING') END; \
+                   SELECT CASE WHEN (\
+                     SELECT COUNT(*) FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id\
+                   ) < 2 THEN RAISE(ABORT, 'ERR_LEDGER_MIN_LINES') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     LEFT JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.id IS NULL\
+                   ) THEN RAISE(ABORT, 'ERR_ACCOUNT_VERSION_MISSING') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     JOIN fin_journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND l.book_code <> e.book_code\
+                   ) THEN RAISE(ABORT, 'ERR_LEDGER_BOOK_MISMATCH') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.is_postable = 0\
+                   ) THEN RAISE(ABORT, 'SYNTHETIC_ACCOUNT_POSTING') END; \
+                   SELECT CASE WHEN EXISTS (\
+                     SELECT 1 FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id AND is_sensitive_entry = 1\
+                   ) AND EXISTS (\
+                     SELECT 1 FROM fin_journal_line WHERE org_id = NEW.org_id AND entry_id = NEW.entry_id AND is_sensitive_entry = 0\
+                   ) THEN RAISE(ABORT, 'ERR_SENSITIVE_ASYMMETRY') END; \
+                   SELECT CASE WHEN COALESCE((\
+                     SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END) \
+                     FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'balance'\
+                   ), 0) <> 0 THEN RAISE(ABORT, 'ERR_I1A_BALANCE_MISMATCH') END; \
+                   SELECT CASE WHEN COALESCE((\
+                     SELECT SUM(CASE WHEN l.side = 'debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END) \
+                     FROM fin_journal_line l \
+                     JOIN fin_account_version av ON av.org_id = l.org_id AND av.id = l.account_version_id \
+                     WHERE l.org_id = NEW.org_id AND l.entry_id = NEW.entry_id AND av.account_class = 'off_balance'\
+                   ), 0) <> 0 THEN RAISE(ABORT, 'ERR_I1B_OFFBALANCE_MISMATCH') END; \
+                 END;\n",
+            );
+        } else if t.name == "fin_journal_line" {
+            out.push_str(
+                "CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_line_no_post_after_seal BEFORE INSERT ON fin_journal_line FOR EACH ROW \
+                 WHEN EXISTS (SELECT 1 FROM fin_entry_seal s WHERE s.org_id = NEW.org_id AND s.entry_id = NEW.entry_id) \
+                 BEGIN SELECT RAISE(ABORT, 'ERR_ENTRY_ALREADY_SEALED'); END;\n",
+            );
         }
-    }
 
-    /// Global read-only catalog (`GRANT SELECT` only to `axioma_app` and `axioma_ledger_guard`).
-    #[must_use]
-    pub const fn global_catalog() -> Self {
-        Self {
-            tenant_scoped: false,
-            org_column: "org_id",
-            direction_column: None,
-            sensitive_column: None,
-            allow_in_sandbox: false,
-            shared_nullable_org: false,
-            tenant_account_scoped: false,
-        }
-    }
-
-    /// Shared nullable-org catalog (`org_id IS NULL` global rows + own tenant rows under `FORCE RLS`).
-    #[must_use]
-    pub const fn shared_nullable_org() -> Self {
-        Self {
-            tenant_scoped: false,
-            org_column: "org_id",
-            direction_column: None,
-            sensitive_column: None,
-            allow_in_sandbox: false,
-            shared_nullable_org: true,
-            tenant_account_scoped: false,
-        }
+        crate::finbridge_tables::append_history_guards(t, out, false);
+        crate::stock_tables::guard_origin(t, out, false);
+        out.push_str(crate::agent_tables::guards(t.name, false));
     }
 }
 
-/// Declarative column specification inside a [`TableSpec`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ColumnSpec {
-    /// Column SQL identifier.
-    pub name: &'static str,
-    /// Domain-safe logical type.
-    pub ty: LogicalType,
-    /// Whether `NULL` is permitted.
-    pub nullable: bool,
-    /// Optional extra SQL `CHECK (...)` predicate (dialect-neutral).
-    pub extra_check: Option<&'static str>,
-    /// Optional PostgreSQL `DEFAULT ...` expression.
-    pub default_pg: Option<&'static str>,
-    /// Optional SQLite `DEFAULT ...` expression.
-    pub default_sqlite: Option<&'static str>,
-    /// Optional `#[pii]` metadata activating 3-Tier HR PII Vault schema checks (`dek_version` / `pii_bidx`).
-    pub pii: Option<PiiColumnMeta>,
-    /// Optional column semantic hint (`SearchNorm`, `UnknownFieldsJson`, `FxRateNumeric`).
-    pub semantic: Option<ColumnSemantic>,
-}
-
-impl ColumnSpec {
-    /// Constructs a `NOT NULL` column without extra check.
-    #[must_use]
-    pub const fn not_null(name: &'static str, ty: LogicalType) -> Self {
-        Self {
-            name,
-            ty,
-            nullable: false,
-            extra_check: None,
-            default_pg: None,
-            default_sqlite: None,
-            pii: None,
-            semantic: None,
-        }
-    }
-
-    /// Constructs a nullable column without extra check.
-    #[must_use]
-    pub const fn nullable(name: &'static str, ty: LogicalType) -> Self {
-        Self {
-            name,
-            ty,
-            nullable: true,
-            extra_check: None,
-            default_pg: None,
-            default_sqlite: None,
-            pii: None,
-            semantic: None,
-        }
-    }
-
-    /// Attaches an extra SQL `CHECK` predicate to this column.
-    #[must_use]
-    pub const fn with_check(mut self, check: &'static str) -> Self {
-        self.extra_check = Some(check);
-        self
-    }
-
-    /// Attaches dialect-specific constant `DEFAULT` expressions to this column.
-    #[must_use]
-    pub const fn with_default(mut self, pg: &'static str, sqlite: &'static str) -> Self {
-        self.default_pg = Some(pg);
-        self.default_sqlite = Some(sqlite);
-        self
-    }
-
-    /// Marks this column as `#[pii]` under the 3-Tier HR PII Vault (`dek_version` + optional `pii_bidx`).
-    #[must_use]
-    pub const fn with_pii(mut self, tier: PiiTier, blind_index_col: Option<&'static str>) -> Self {
-        self.pii = Some(PiiColumnMeta {
-            tier,
-            blind_index_col,
-        });
-        self
-    }
-
-    /// Canonical Unicode NFC + case-fold `search_norm TEXT` column for PG/SQLite search parity.
-    #[must_use]
-    pub const fn search_norm() -> Self {
-        let mut col =
-            Self::not_null("search_norm", LogicalType::CanonicalText).with_default("''", "''");
-        col.semantic = Some(ColumnSemantic::SearchNorm);
-        col
-    }
-
-    /// Canonical N-2 Expand-Contract `_unknown_fields TEXT` column (text-only JSON object).
-    #[must_use]
-    pub const fn unknown_fields() -> Self {
-        let mut col = Self::not_null("_unknown_fields", LogicalType::SignedJcsText)
-            .with_default("'{}'", "'{}'");
-        col.semantic = Some(ColumnSemantic::UnknownFieldsJson);
-        col
-    }
-
-    /// Exact FX rate column (`NUMERIC(20, 10)` on PG, canonical decimal `TEXT` on SQLite STRICT).
-    #[must_use]
-    pub const fn fx_rate_numeric(name: &'static str) -> Self {
-        let mut col = Self::not_null(name, LogicalType::CanonicalText);
-        col.semantic = Some(ColumnSemantic::FxRateNumeric);
-        col
-    }
-
-    /// Canonical soft-delete tombstone column (`is_deleted`) replacing forbidden `ON DELETE CASCADE`.
-    #[must_use]
-    pub const fn soft_delete_tombstone() -> Self {
-        Self::not_null("is_deleted", LogicalType::BoolFlag).with_default("FALSE", "0")
-    }
-
-    /// Per-row `dek_version` column required on tables storing `#[pii]` envelope-encrypted payloads.
-    #[must_use]
-    pub const fn dek_version() -> Self {
-        Self::not_null("dek_version", LogicalType::UnixEpochMsI64)
-            .with_default("1", "1")
-            .with_check("dek_version >= 1")
-    }
-
-    /// Blind-index column (`HMAC-SHA256` hex) enabling exact search without decrypting `#[pii]` payloads.
-    #[must_use]
-    pub const fn pii_bidx(name: &'static str) -> Self {
-        Self::nullable(name, LogicalType::CanonicalText)
-    }
-}
-
-/// Declarative index specification emitted identically across PG and SQLite 3.54 STRICT.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexSpec {
-    /// Index identifier.
-    pub name: &'static str,
-    /// Ordered index columns.
-    pub columns: Vec<&'static str>,
-    /// Whether this index enforces uniqueness.
-    pub unique: bool,
-    /// Optional partial index `WHERE` predicate (`T10`).
-    pub where_clause: Option<&'static str>,
-}
-
-/// Single-source table specification compiled into PG (`Pg18Compat`) and SQLite 3.54 STRICT migrations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableSpec {
-    /// Target PG schema (typically `"public"`).
-    pub schema: &'static str,
-    /// Canonical table name.
-    pub name: &'static str,
-    /// Ordered columns.
-    pub columns: Vec<ColumnSpec>,
-    /// Primary key column list.
-    pub primary_key: Vec<&'static str>,
-    /// Mutability / WORM / temporal policy.
-    pub mutability: MutabilityPolicy,
-    /// Paired `FORCE RLS` configuration.
-    pub rls: RlsConfig,
-    /// Secondary and partial unique indexes (`T10`).
-    pub indexes: Vec<IndexSpec>,
-    /// Mandatory replication/sync classification (`A` / `B` / `C` / `D`).
-    pub sync_class: SyncClass,
-    /// Target dialect scope (`DualDb`, `PostgresOnly`, `SqliteOnly`).
-    pub dialect_scope: DialectScope,
-    /// Explicit named table-level constraints (`CONSTRAINT <name> ...`).
-    pub constraints: Vec<NamedConstraint>,
-}
-
-impl TableSpec {
-    /// Overrides the [`SyncClass`] on this table specification.
-    #[must_use]
-    pub const fn with_sync_class(mut self, sync_class: SyncClass) -> Self {
-        self.sync_class = sync_class;
-        self
-    }
-
-    /// Overrides the [`DialectScope`] on this table specification.
-    #[must_use]
-    pub const fn with_dialect_scope(mut self, dialect_scope: DialectScope) -> Self {
-        self.dialect_scope = dialect_scope;
-        self
-    }
-
-    /// Appends an explicitly named table-level constraint.
-    #[must_use]
-    pub fn with_constraint(mut self, constraint: NamedConstraint) -> Self {
-        self.constraints.push(constraint);
-        self
-    }
-
-    /// Returns all columns annotated with `#[pii]` metadata on this table.
-    pub fn pii_columns(&self) -> impl Iterator<Item = (&'static str, PiiColumnMeta)> + '_ {
-        self.columns
-            .iter()
-            .filter_map(|c| c.pii.map(|meta| (c.name, meta)))
-    }
-}
-
-pub(crate) const fn req(name: &'static str, ty: LogicalType) -> ColumnSpec {
-    ColumnSpec::not_null(name, ty)
-}
-
-pub(crate) const fn opt(name: &'static str, ty: LogicalType) -> ColumnSpec {
-    ColumnSpec::nullable(name, ty)
-}
-
-pub(crate) const fn currency_code_with_default(default_sql: &'static str) -> ColumnSpec {
-    req("currency_code", LogicalType::CanonicalText)
-        .with_default(default_sql, default_sql)
-        .with_check("length(currency_code) = 3")
-}
-
-pub(crate) fn index(
-    name: &'static str,
-    columns: Vec<&'static str>,
-    unique: bool,
-    where_clause: Option<&'static str>,
-) -> IndexSpec {
-    IndexSpec {
-        name,
-        columns,
-        unique,
-        where_clause,
-    }
-}
-
-pub(crate) fn uq(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
-    index(name, columns, true, None)
-}
-
-pub(crate) fn ix(name: &'static str, columns: Vec<&'static str>) -> IndexSpec {
-    index(name, columns, false, None)
-}
-
-pub(crate) fn uqw(
-    name: &'static str,
-    columns: Vec<&'static str>,
-    where_clause: &'static str,
-) -> IndexSpec {
-    index(name, columns, true, Some(where_clause))
-}
-
-pub(crate) fn tbl(
-    name: &'static str,
-    fields: Vec<ColumnSpec>,
-    mutability: MutabilityPolicy,
-    indexes: Vec<IndexSpec>,
-) -> TableSpec {
-    let mut columns = vec![
-        req("id", LogicalType::PrefixedUlid),
-        req("org_id", LogicalType::PrefixedUlid),
-    ];
-    columns.extend(fields);
-    let rls = RlsConfig::tenant();
-    TableSpec {
-        schema: "public",
-        name,
-        columns,
-        primary_key: vec!["org_id", "id"],
-        mutability,
-        rls,
-        indexes,
-        sync_class: SyncClass::infer_for_baseline(name, mutability, rls),
-        dialect_scope: DialectScope::DualDb,
-        constraints: vec![],
-    }
-}
-
-/// Single-source compiler turning [`TableSpec`] definitions into PG (`Pg18Compat`) and SQLite STRICT SQL.
+/// Thin AiFina facade around [`axioma_schema_gen::DualDbDdlCompiler`] with [`AifinaDdlHooks`].
 pub struct DualDbDdlCompiler;
+
+impl DualDbDdlCompiler {
+    /// Validates structural, namespace, `SyncClass`, PII Vault, and parity invariants.
+    pub fn validate(t: &TableSpec) -> Result<(), SchemaGenError> {
+        axioma_schema_gen::DualDbDdlCompiler::validate(t)
+    }
+
+    /// Column declaration used for PostgreSQL installation and additive upgrades.
+    #[must_use]
+    pub fn pg19_column(c: &ColumnSpec) -> String {
+        axioma_schema_gen::DualDbDdlCompiler::pg19_column(c)
+    }
+
+    /// Column declaration used for SQLite `STRICT` installation and additive upgrades.
+    #[must_use]
+    pub fn sqlite_strict_column(c: &ColumnSpec) -> String {
+        axioma_schema_gen::DualDbDdlCompiler::sqlite_strict_column(c)
+    }
+
+    /// Compiles a single [`TableSpec`] into PostgreSQL 19.0 DDL with AiFina hooks.
+    pub fn compile_pg19(t: &TableSpec) -> Result<String, SchemaGenError> {
+        axioma_schema_gen::DualDbDdlCompiler::compile_pg19_with_hooks(t, &AifinaDdlHooks)
+    }
+
+    /// Compiles a single [`TableSpec`] into SQLite 3.54+ `STRICT` DDL with AiFina hooks.
+    pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
+        axioma_schema_gen::DualDbDdlCompiler::compile_sqlite_strict_with_hooks(t, &AifinaDdlHooks)
+    }
+
+    pub(crate) fn sqlite_table(t: &TableSpec) -> Result<String, SchemaGenError> {
+        axioma_schema_gen::DualDbDdlCompiler::sqlite_table_with_hooks(t, &AifinaDdlHooks)
+    }
+}

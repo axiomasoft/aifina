@@ -82,27 +82,6 @@ fn std_global_temporal(
     }
 }
 
-fn std_shared(name: &'static str, mut cols: Vec<ColumnSpec>, indexes: Vec<IndexSpec>) -> TableSpec {
-    let mut base = vec![
-        col("id", LogicalType::PrefixedUlid),
-        opt("org_id", LogicalType::PrefixedUlid),
-        col("created_at", LogicalType::UnixEpochMsI64),
-    ];
-    base.append(&mut cols);
-    TableSpec {
-        schema: "public",
-        name,
-        columns: base,
-        primary_key: vec!["id"],
-        mutability: MutabilityPolicy::MutableTenant { allow_delete: true },
-        rls: RlsConfig::shared_nullable_org(),
-        indexes,
-        sync_class: crate::SyncClass::ClassCMasterData,
-        dialect_scope: crate::DialectScope::DualDb,
-        constraints: vec![],
-    }
-}
-
 fn std_shared_temporal(
     name: &'static str,
     mut cols: Vec<ColumnSpec>,
@@ -135,7 +114,7 @@ fn std_shared_temporal(
 
 mod core_and_authz;
 pub(super) use core_and_authz::core_and_authz_tables;
-mod parties_and_documents;
+pub(crate) mod parties_and_documents;
 pub(super) use parties_and_documents::party_doc_ext_imp_tables;
 mod catalogs_and_reports;
 pub(super) use catalogs_and_reports::ref_rpt_sys_tables;

@@ -3,7 +3,7 @@
 //! Splits table definitions into focused domain builders and exposes
 //! deterministic category queries for `aifina-ci` (`C01..C08` and `M01..M14`).
 
-mod tables;
+pub(crate) mod tables;
 
 use crate::dual_db_ddl_generator::{DialectScope, TableSpec};
 

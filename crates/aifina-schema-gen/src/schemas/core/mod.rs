@@ -1,12 +1,9 @@
-//! Core SDK [`SchemaModule`] definitions (`core.foundation`, `core.operations`, `core.sync`,
-//! `core.pack_pinning`, `core.cas`, `core.multi_country`, `core.axioma_integrations`, `core.axioma_edo`, `core.axioma_banking`).
+//! Core SDK [`SchemaModule`] facade re-exporting universal Axioma modules from
+//! [`axioma_schema_gen::schemas::core`] alongside AiFina-specific operational schema modules.
 
-pub mod banking;
-pub mod edo;
-pub mod integrations;
-pub mod multi_country;
-pub mod pinning_and_cas;
-pub mod sync;
+pub use axioma_schema_gen::schemas::core::{
+    AxiomaCoreSchema, banking, edo, integrations, multi_country, pinning_and_cas, sync,
+};
 
 use super::SchemaModule;
 use crate::dual_db_ddl_generator::{SchemaNamespace, TableSpec};

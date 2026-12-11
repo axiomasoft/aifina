@@ -6,33 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use aifina_core::{ActorKind, DecisionRefId, OrgId, ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
-use crate::ability_catalog::{AbilityBitMask, SensitivityLevel, WriteTier, lookup_ability};
+use crate::ability_catalog::{AbilityBitMask, WriteTier, lookup_ability};
 pub use crate::boundary_abac::{
     AbacCondition, AbacContext, BoundaryFreePayloadValidator, FORBIDDEN_BOUNDARY_KEYS,
 };
 use crate::persona_registry::{PersonaId, PersonaRoleRegistry};
 
-/// Authorization obligations emitted by `Pdp::evaluate`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdpObligations {
-    /// Requires fresh `HumanActorProof` (`age <= 300s`).
-    pub requires_mfa: bool,
-    /// Requires synchronous WORM `authz_read_audit` in the same DB transaction (`Δ1`).
-    pub audit_read: bool,
-    /// Sensitivity classification of the evaluated ability.
-    pub sensitivity: SensitivityLevel,
-}
-
-/// Decision effect (`Allow` or `Deny` — user roles never emit `Deny`; only system barriers do).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionEffect {
-    /// Permitted (subject to returned obligations).
-    Allow,
-    /// Denied by system barrier or missing positive grant.
-    Deny,
-}
+pub use axioma_authz::pdp::{
+    DecisionEffect, GenericPdp, GenericPdpDecision, GenericSubjectSnapshot, PdpObligations,
+};
 
 /// Canonical decision trace serialized strictly via RFC 8785 JCS (`explain` endpoint).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

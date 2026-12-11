@@ -332,33 +332,31 @@ pub(in super::super) fn party_doc_ext_imp_tables() -> Vec<TableSpec> {
     ]
 }
 
-impl TableSpec {
-    /// Tenant-local supplier aliases. Installed with the primary-document extension.
-    pub(crate) fn supplier_item_map() -> Self {
-        use LogicalType::{CanonicalText as Text, PrefixedUlid as Id};
-        tbl(
-            "doc_supplier_item_map",
+/// Tenant-local supplier aliases. Installed with the primary-document extension.
+pub(crate) fn supplier_item_map() -> TableSpec {
+    use LogicalType::{CanonicalText as Text, PrefixedUlid as Id};
+    tbl(
+        "doc_supplier_item_map",
+        vec![
+            req("supplier_party_id", Id),
+            req("item_id", Id),
+            opt("supplier_sku", Text),
+            opt("gtin", Text),
+            req("raw_name", Text),
+            req("raw_name_blake3_hex", Text).with_check("length(raw_name_blake3_hex) = 64"),
+            req("okei_group_code", Text).with_check("length(trim(okei_group_code)) > 0"),
+        ],
+        MutabilityPolicy::MutableTenant { allow_delete: true },
+        vec![uq(
+            "doc_supplier_item_map_alias_uq",
             vec![
-                req("supplier_party_id", Id),
-                req("item_id", Id),
-                opt("supplier_sku", Text),
-                opt("gtin", Text),
-                req("raw_name", Text),
-                req("raw_name_blake3_hex", Text).with_check("length(raw_name_blake3_hex) = 64"),
-                req("okei_group_code", Text).with_check("length(trim(okei_group_code)) > 0"),
+                "org_id",
+                "supplier_party_id",
+                "raw_name_blake3_hex",
+                "okei_group_code",
             ],
-            MutabilityPolicy::MutableTenant { allow_delete: true },
-            vec![uq(
-                "doc_supplier_item_map_alias_uq",
-                vec![
-                    "org_id",
-                    "supplier_party_id",
-                    "raw_name_blake3_hex",
-                    "okei_group_code",
-                ],
-            )],
-        )
-    }
+        )],
+    )
 }
 
 #[cfg(test)]
