@@ -6523,6 +6523,7 @@ CREATE TABLE IF NOT EXISTS mkt_seller_report_line (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, id);
+CREATE INDEX IF NOT EXISTS mkt_line_report_idx ON mkt_seller_report_line (org_id, report_id, line_fingerprint_blake3);
 
 -- Table: mkt_payout_reconciliation
 CREATE TABLE IF NOT EXISTS mkt_payout_reconciliation (

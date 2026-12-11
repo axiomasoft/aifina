@@ -8028,6 +8028,7 @@ CREATE TABLE IF NOT EXISTS public.mkt_seller_report_line (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_cabinet_uq ON public.mkt_seller_report_line (org_id, seller_cabinet_id, id);
+CREATE INDEX IF NOT EXISTS mkt_line_report_idx ON public.mkt_seller_report_line (org_id, report_id, line_fingerprint_blake3);
 CALL axioma.install_paired_force_rls('public', 'mkt_seller_report_line', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_mkt_seller_report_line_trunc ON public.mkt_seller_report_line;
 CREATE TRIGGER trg_worm_mkt_seller_report_line_trunc BEFORE TRUNCATE ON public.mkt_seller_report_line FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
