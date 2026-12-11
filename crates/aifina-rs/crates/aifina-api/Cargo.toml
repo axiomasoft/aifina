@@ -25,6 +25,7 @@ aifina-partners = { workspace = true }
 aifina-ports = { workspace = true, features = ["openapi"] }
 aifina-authz = { workspace = true }
 aifina-org = { workspace = true }
+aifina-reghub.workspace = true
 aifina-render = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }
@@ -50,6 +51,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_json_canonicalizer = { workspace = true }
 sha2 = { workspace = true }
+subtle.workspace = true
 chacha20poly1305 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

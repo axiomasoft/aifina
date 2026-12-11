@@ -26,6 +26,7 @@ use admission::execute_barriers_2_to_9;
 use authentication::authenticate_and_verify_persona;
 use replay_response::{build_replayed_response, parse_pg_stored_receipt_outcome};
 pub mod fenced_write_retry;
+pub mod killswitch_guard;
 pub mod pdp_and_rls_prologue;
 pub mod persona_and_entitlement;
 pub mod placement_and_rate_limit;
@@ -167,6 +168,8 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         && path != "/api/v1/authority/claim-dr-writer"
         && path != "/api/v1/partner/assertions/issue"
         && path != "/api/v1/partner/whitelabel/theme"
+        && path != crate::routes::reghub::CAPABILITY_MINT_PATH
+        && path != crate::routes::reghub::CAPABILITY_VERIFY_PATH
         && !(path.starts_with("/api/v1/partner/staff/") && path.ends_with("/revoke-instant"))
         && !(path.starts_with("/api/v1/partner/clients/") && path.ends_with("/handover"))
 }
@@ -329,6 +332,7 @@ pub async fn nine_barrier_pipeline(
     if let Ok(hv) = HeaderValue::from_str(&traceparent) {
         resp.headers_mut().insert("traceparent", hv);
     }
+    killswitch_guard::enforce_no_null_cors(&mut resp);
     resp
 }
 

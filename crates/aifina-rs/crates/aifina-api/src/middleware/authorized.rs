@@ -235,17 +235,11 @@ pub(super) async fn dispatch(
     }
 
     // --- BARRIER 7: KillSwitchAndLicenseGateLayer ---
-    let ks = state.kill_switch.load();
-    if ks.engaged && mutating && !is_export_route(path) {
-        let prob = ProblemDetails::from_code(
-            "aifina.plugin.incompatible_or_parked",
-            format!("Kill-Switch engaged: {}", ks.reason),
-        )
-        .with_retryable(ks.retryable)
-        .with_instance(path)
-        .with_correlation_id(tenant_ctx.correlation_id.to_string());
-        return jcs_problem_response(&prob);
-    }
+    let _ks = match super::killswitch_guard::check_barrier_7(&state, &request, mutating, tenant_ctx)
+    {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
 
     if let Some(ref lic_store) = state.entitlement_store {
         if let Err(prob) = lic_store

@@ -186,6 +186,14 @@ impl ApiState {
         self.kill_switch.store(Arc::new(snapshot));
     }
 
+    /// Atomically installs a per-module `RegHub` 4-barrier Kill-Switch coordinator.
+    pub fn set_reghub_killswitch(
+        &self,
+        coordinator: Arc<aifina_reghub::FourBarrierKillSwitchCoordinator>,
+    ) {
+        self.reghub_killswitch.store(coordinator);
+    }
+
     /// Sets the active `policy_epoch` for `org_id`.
     pub fn set_policy_epoch(&self, org_id: &OrgId, epoch: u64) {
         if let Ok(mut g) = self.policy_epochs.lock() {

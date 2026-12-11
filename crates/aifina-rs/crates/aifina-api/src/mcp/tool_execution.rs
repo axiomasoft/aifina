@@ -348,3 +348,22 @@ pub(super) async fn categorize(
         json!({"content":[{"type":"text","text":canonicalize_jcs_string(&result).map_err(invalid)?}],"isError":false}),
     )
 }
+
+pub(in crate::mcp) fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
+    let logical = tool_name.replace("__", ".");
+    let tool_name = logical.as_str();
+    aifina_authz::is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
+        || matches!(
+            tool_name,
+            "aifina.bank.push_payment_order_draft"
+                | "aifina.bank.draft.push_unsigned"
+                | "aifina.bank.payment.sign_send"
+                | "aifina.bank.draft.push_signed"
+                | "aifina.tax.declaration.sign_submit"
+                | "aifina.edo.document.sign_ukep"
+                | "aifina.ledger.period.hard_seal"
+                | "aifina.pii.subject.shred"
+                | "aifina.authz.role.grant"
+                | "aifina.lic.envelope.override"
+        )
+}

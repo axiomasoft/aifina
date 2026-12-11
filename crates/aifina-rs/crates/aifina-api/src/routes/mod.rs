@@ -29,6 +29,7 @@ pub(crate) mod primary_docs;
 pub(crate) mod procurement;
 #[cfg(test)]
 mod procurement_smoke;
+pub mod reghub;
 pub(crate) mod scenario;
 pub(crate) mod sibling_deals;
 pub(crate) mod sibling_saga;
