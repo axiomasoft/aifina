@@ -197,6 +197,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-ports",
  "aifina-tax",
+ "axioma-integrations",
  "base64 0.23.1",
  "ed25519-dalek",
  "jiff 0.2.46",
@@ -1775,6 +1776,26 @@ dependencies = [
  "dunce",
  "fs_extra",
  "pkg-config",
+]
+
+[[package]]
+name = "axioma-integrations"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-ports",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

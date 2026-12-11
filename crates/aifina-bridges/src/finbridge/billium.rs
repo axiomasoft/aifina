@@ -1,5 +1,9 @@
-//! Billium producer contract.
+//! Billium producer contract (thin Layer-1 adapter over `axioma-integrations`).
 use super::FinBridgeProducerProfile;
+use axioma_integrations::facts::FactTopic;
+
+/// Canonical fact topic emitted for admitted billing captures from this profile.
+pub const CANONICAL_BILLING_TOPIC: FactTopic = FactTopic::BillingCaptureAdmitted;
 /// Profile for existing signed Billium feeds.
 pub fn profile() -> FinBridgeProducerProfile {
     FinBridgeProducerProfile {

@@ -1,11 +1,14 @@
-//! Isolated FlexCRM sibling profile.
+//! Isolated FlexCRM sibling profile (thin Layer-1 adapter over `axioma-integrations`).
 use crate::sibling::SiblingPolicy;
+use axioma_integrations::facts::FactTopic;
 /// External identity namespace.
 pub const EXTERNAL_SYSTEM: &str = "FLEXCRM";
 /// Trusted launch issuer.
 pub const ISSUER: &str = "urn:axioma:flexcrm";
 /// Historical header understood by external adapters.
 pub const LEGACY_TOKEN_HEADER: &str = "X-Flex-Sibling-Token";
+/// Canonical fact topic emitted by deal milestone events from this profile.
+pub const CANONICAL_DEAL_TOPIC: FactTopic = FactTopic::CrmDealMilestoneReached;
 /// Launch policy for this integration.
 pub fn policy() -> SiblingPolicy {
     SiblingPolicy {

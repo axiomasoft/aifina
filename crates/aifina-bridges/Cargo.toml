@@ -12,6 +12,7 @@ publish.workspace = true
 finbridge-test-fixtures = []
 
 [dependencies]
+axioma-integrations.workspace = true
 uuid.workspace = true
 aifina-core.workspace = true
 jiff = { workspace = true, features = ["serde"] }

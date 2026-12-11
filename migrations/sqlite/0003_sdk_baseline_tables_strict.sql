@@ -7480,6 +7480,72 @@ CREATE TABLE IF NOT EXISTS fin_accounting_period (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_fin_accounting_period_cal_dates ON fin_accounting_period (org_id, calendar_id, start_date, end_date);
 
+-- Table: integ_webhook_receipt
+CREATE TABLE IF NOT EXISTS integ_webhook_receipt (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    provider_code TEXT NOT NULL COLLATE BINARY CHECK (length(trim(provider_code)) > 0),
+    webhook_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(webhook_id)) > 0),
+    signature_scheme TEXT NOT NULL COLLATE BINARY,
+    payload_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(payload_sha256) = 64),
+    received_at_utc_ms INTEGER NOT NULL,
+    expires_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_integ_webhook_receipt_scheme CHECK (signature_scheme IN ('HMAC_SHA256','ED25519')),
+    CONSTRAINT chk_integ_webhook_receipt_window CHECK (expires_at_utc_ms >= received_at_utc_ms)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_integ_webhook_receipt_provider_id ON integ_webhook_receipt (org_id, provider_code, webhook_id);
+CREATE INDEX IF NOT EXISTS idx_integ_webhook_receipt_expiry ON integ_webhook_receipt (org_id, expires_at_utc_ms);
+
+-- Table: integ_poll_cursor
+CREATE TABLE IF NOT EXISTS integ_poll_cursor (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    connector_key TEXT NOT NULL COLLATE BINARY CHECK (length(trim(connector_key)) > 0),
+    stream_key TEXT NOT NULL COLLATE BINARY CHECK (length(trim(stream_key)) > 0),
+    cursor_phase TEXT NOT NULL COLLATE BINARY,
+    cursor_jcs TEXT NOT NULL CHECK (json_valid(cursor_jcs) = 1),
+    cursor_version INTEGER NOT NULL DEFAULT 1 CHECK (cursor_version >= 1),
+    next_poll_after_sec INTEGER NOT NULL DEFAULT 0 CHECK (next_poll_after_sec >= 0),
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    updated_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, connector_key, stream_key),
+    CONSTRAINT chk_integ_poll_cursor_phase CHECK (cursor_phase IN ('INITIAL','OFFSET','OPAQUE_TOKEN','ASYNC_JOB','ARTIFACT_READY','COMPLETED'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_integ_poll_cursor_due ON integ_poll_cursor (org_id, next_poll_after_sec);
+
+-- Table: integ_sibling_jti_claim
+CREATE TABLE IF NOT EXISTS integ_sibling_jti_claim (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    jti TEXT NOT NULL COLLATE BINARY CHECK (length(trim(jti)) > 0),
+    issuer TEXT NOT NULL COLLATE BINARY CHECK (length(trim(issuer)) > 0),
+    sibling_policy_epoch INTEGER NOT NULL CHECK (sibling_policy_epoch >= 0),
+    correlation_id TEXT NOT NULL COLLATE BINARY CHECK (length(correlation_id) BETWEEN 30 AND 31),
+    claimed_at_utc_ms INTEGER NOT NULL,
+    expires_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, jti),
+    CONSTRAINT chk_integ_sibling_jti_claim_window CHECK (expires_at_utc_ms > claimed_at_utc_ms)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_integ_sibling_jti_claim_expiry ON integ_sibling_jti_claim (org_id, expires_at_utc_ms);
+
+-- Table: integ_fact_subscription
+CREATE TABLE IF NOT EXISTS integ_fact_subscription (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    subscriber_key TEXT NOT NULL COLLATE BINARY CHECK (length(trim(subscriber_key)) > 0),
+    fact_topic TEXT NOT NULL COLLATE BINARY,
+    direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
+    status TEXT NOT NULL COLLATE BINARY DEFAULT 'ACTIVE',
+    last_fact_id TEXT COLLATE BINARY CHECK ((last_fact_id IS NULL OR (length(last_fact_id) BETWEEN 30 AND 31))),
+    last_dispatched_at_utc_ms INTEGER,
+    created_at_utc_ms INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_integ_fact_subscription_topic CHECK (fact_topic LIKE 'urn:axioma:fact:%@v%'),
+    CONSTRAINT chk_integ_fact_subscription_status CHECK (status IN ('ACTIVE','PAUSED','DISABLED'))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_integ_fact_subscription_key ON integ_fact_subscription (org_id, subscriber_key, fact_topic);
+CREATE INDEX IF NOT EXISTS idx_integ_fact_subscription_topic ON integ_fact_subscription (org_id, fact_topic, status);
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS party_private_insert BEFORE INSERT ON party_party

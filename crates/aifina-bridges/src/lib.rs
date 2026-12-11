@@ -1,8 +1,9 @@
-//! Offline validation of ecosystem contracts.
+//! Offline validation of ecosystem contracts and thin Layer-1 adapters over `axioma-integrations`.
 #![forbid(unsafe_code)]
 
 pub mod airesto;
 pub mod construction;
+pub mod fact_adapters;
 pub mod finbridge;
 
 mod agelto;
@@ -10,3 +11,7 @@ pub mod flexcrm;
 pub mod procurement;
 pub mod shift_close;
 pub mod sibling;
+
+pub use axioma_integrations::facts::{
+    CanonicalFactEnvelope, CanonicalFactPayload, ExternalIdentityRef, FactTopic,
+};

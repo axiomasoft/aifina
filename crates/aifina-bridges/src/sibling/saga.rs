@@ -29,6 +29,26 @@ impl Subject {
             sibling_policy_epoch: v.claims().sibling_policy_epoch,
         }
     }
+
+    /// Converts this bridge subject into the product-agnostic `axioma_integrations` subject.
+    #[must_use]
+    pub fn to_admitted_subject(&self) -> axioma_integrations::sibling::AdmittedSubject {
+        axioma_integrations::sibling::AdmittedSubject {
+            external_system: self.external_system.clone(),
+            subject_id: self.subject_id.clone(),
+            sibling_policy_epoch: self.sibling_policy_epoch,
+        }
+    }
+}
+
+impl From<axioma_integrations::sibling::AdmittedSubject> for Subject {
+    fn from(s: axioma_integrations::sibling::AdmittedSubject) -> Self {
+        Self {
+            external_system: s.external_system,
+            subject_id: s.subject_id,
+            sibling_policy_epoch: s.sibling_policy_epoch,
+        }
+    }
 }
 
 /// The only effect supported by this saga is a chief-accountant closing request.

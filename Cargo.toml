@@ -40,6 +40,7 @@ members = [
     "crates/aifina-chaos",
 
     # --- Layer 2A: Core SDK Modules (Strict Acyclic DAG, 0% country code) ---
+    "crates/axioma-integrations",
     "crates/aifina-org",
     "crates/aifina-parties",
     "crates/aifina-ledger",
@@ -120,6 +121,7 @@ undocumented_unsafe_blocks = "deny"
 # -----------------------------------------------------------------------------
 [workspace.dependencies]
 # 0. Internal workspace crates
+axioma-integrations   = { path = "crates/axioma-integrations", default-features = false }
 aifina-core           = { path = "crates/aifina-core", default-features = false }
 aifina-ports          = { path = "crates/aifina-ports", default-features = false }
 aifina-authz          = { path = "crates/aifina-authz", default-features = false }
