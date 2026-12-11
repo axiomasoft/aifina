@@ -6,7 +6,7 @@
 //! every file reachable only through a test-gated module.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use syn::{Attribute, Item, Meta};
 
@@ -14,12 +14,15 @@ use crate::{CiError, read_utf8_file};
 
 /// Returns the subset of `files` that is compiled only for tests.
 pub(super) fn cfg_test_module_files(files: &[PathBuf]) -> Result<BTreeSet<PathBuf>, CiError> {
-    let known: BTreeSet<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let mut children: BTreeMap<PathBuf, Vec<(PathBuf, bool)>> = BTreeMap::new();
+    let mut norm_to_orig: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for file in files {
-        if file.extension().is_none_or(|ext| ext != "rs") {
-            continue;
+        if file.extension().is_some_and(|ext| ext == "rs") {
+            norm_to_orig.insert(normalize(file), file.clone());
         }
+    }
+
+    let mut children: BTreeMap<PathBuf, Vec<(PathBuf, bool)>> = BTreeMap::new();
+    for (norm_file, file) in &norm_to_orig {
         let text = read_utf8_file(file)?;
         if !text.contains("mod ") {
             continue;
@@ -37,25 +40,66 @@ pub(super) fn cfg_test_module_files(files: &[PathBuf]) -> Result<BTreeSet<PathBu
             false,
             &mut found,
         );
-        found.retain(|(path, _)| known.contains(path.as_path()));
-        children.insert(file.clone(), found);
+        found.retain(|(path, _)| norm_to_orig.contains_key(path));
+        children.insert(norm_file.clone(), found);
     }
 
-    let mut test_files = BTreeSet::new();
-    let mut pending: Vec<PathBuf> = children
+    // Files reachable outside tests: entry roots (or files with no incoming `mod` edge)
+    // and anything reachable from them along non-test `mod` edges.
+    let has_incoming: BTreeSet<&Path> = children
+        .values()
+        .flatten()
+        .map(|(path, _)| path.as_path())
+        .collect();
+    let mut prod_reachable: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut prod_pending: Vec<PathBuf> = norm_to_orig
+        .keys()
+        .filter(|path| !has_incoming.contains(path.as_path()) || is_prod_entry_root(path))
+        .cloned()
+        .collect();
+    while let Some(file) = prod_pending.pop() {
+        if prod_reachable.insert(file.clone())
+            && let Some(nested) = children.get(&file)
+        {
+            prod_pending.extend(
+                nested
+                    .iter()
+                    .filter(|(_, is_test)| !*is_test)
+                    .map(|(path, _)| path.clone()),
+            );
+        }
+    }
+
+    let mut test_reachable = BTreeSet::new();
+    let mut test_pending: Vec<PathBuf> = children
         .values()
         .flatten()
         .filter(|(_, is_test)| *is_test)
         .map(|(path, _)| path.clone())
         .collect();
-    while let Some(file) = pending.pop() {
-        if test_files.insert(file.clone())
+    while let Some(file) = test_pending.pop() {
+        if test_reachable.insert(file.clone())
             && let Some(nested) = children.get(&file)
         {
-            pending.extend(nested.iter().map(|(path, _)| path.clone()));
+            test_pending.extend(nested.iter().map(|(path, _)| path.clone()));
         }
     }
-    Ok(test_files)
+
+    Ok(test_reachable
+        .difference(&prod_reachable)
+        .filter_map(|norm| norm_to_orig.get(norm).cloned())
+        .collect())
+}
+
+fn is_prod_entry_root(file: &Path) -> bool {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let parent = file
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    matches!(name, "lib.rs" | "main.rs" | "build.rs")
+        || matches!(parent, "bin" | "examples" | "benches")
 }
 
 /// Directory that holds the files of modules declared at the top level of `file`.
@@ -107,15 +151,45 @@ fn collect(
     }
 }
 
-/// `#[cfg(test)]` or `#[cfg(all(test, ...))]`; `any(test, ...)` also builds outside tests.
+/// `#[cfg(test)]` or `#[cfg(all(..., test, ...))]`; `any(test, ...)` and `not(test)` also
+/// build outside tests and return `false`.
 fn is_cfg_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| match &attr.meta {
-        Meta::List(list) if list.path.is_ident("cfg") => {
-            let tokens = list.tokens.to_string();
-            tokens == "test" || tokens.starts_with("all (test ,") || tokens == "all (test)"
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
         }
-        _ => false,
+        let mut requires_test = false;
+        let parsed = attr.parse_nested_meta(|meta| {
+            requires_test |= cfg_meta_requires_test(&meta)?;
+            Ok(())
+        });
+        parsed.is_ok() && requires_test
     })
+}
+
+fn cfg_meta_requires_test(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<bool> {
+    if meta.path.is_ident("test")
+        && !meta.input.peek(syn::Token![=])
+        && !meta.input.peek(syn::token::Paren)
+    {
+        return Ok(true);
+    }
+    if meta.path.is_ident("all") && meta.input.peek(syn::token::Paren) {
+        let mut found = false;
+        meta.parse_nested_meta(|inner| {
+            found |= cfg_meta_requires_test(&inner)?;
+            Ok(())
+        })?;
+        return Ok(found);
+    }
+    if meta.input.peek(syn::Token![=]) {
+        let _ = meta.value()?.parse::<syn::Expr>()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        let content;
+        syn::parenthesized!(content in meta.input);
+        let _ = content.parse::<proc_macro2::TokenStream>()?;
+    }
+    Ok(false)
 }
 
 fn path_attribute(attrs: &[Attribute]) -> Option<String> {
@@ -131,15 +205,21 @@ fn path_attribute(attrs: &[Attribute]) -> Option<String> {
     })
 }
 
-/// Lexical normalisation of `.` and `..`, so `#[path = "../x.rs"]` matches the walked path.
+/// Lexical normalisation of `.` and `..`, so `#[path = "../x.rs"]` and `./` roots match.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => {
+                    out.push(Component::ParentDir);
+                }
+            },
             other => out.push(other),
         }
     }
@@ -158,11 +238,28 @@ mod tests {
         let src = dir.path().join("src");
         fs::create_dir_all(src.join("seller/nested"))?;
         let write = |rel: &str, body: &str| fs::write(src.join(rel), body);
-        write("lib.rs", "mod seller;\n#[cfg(not(test))]\nmod prod;\n")?;
+        write(
+            "lib.rs",
+            concat!(
+                "mod seller;\n",
+                "mod shared;\n",
+                "#[cfg(not(test))]\nmod prod;\n",
+                "#[cfg(any(test, feature = \"extra\"))]\nmod dual;\n",
+                "#[cfg(all(feature = \"extra\", test))]\nmod gated;\n",
+            ),
+        )?;
         write("prod.rs", "")?;
+        write("shared.rs", "")?;
+        write("dual.rs", "")?;
+        write("gated.rs", "")?;
         write(
             "seller.rs",
-            "#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = \"seller_smoke.rs\"]\nmod smoke;\nmod nested;\n",
+            concat!(
+                "#[cfg(test)]\nmod tests;\n",
+                "#[cfg(test)]\n#[path = \"seller_smoke.rs\"]\nmod smoke;\n",
+                "#[cfg(test)]\n#[path = \"shared.rs\"]\nmod shared_test;\n",
+                "mod nested;\n",
+            ),
         )?;
         write("seller/tests.rs", "mod helper;\n")?;
         write("seller_smoke.rs", "")?;
@@ -185,11 +282,28 @@ mod tests {
         assert_eq!(
             rel,
             [
+                "gated.rs",
                 "seller/tests/helper.rs",
                 "seller/tests.rs",
                 "seller_smoke.rs"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn matches_curdir_walk_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src)?;
+        fs::write(src.join("lib.rs"), "#[cfg(test)]\nmod tests;\n")?;
+        fs::write(src.join("tests.rs"), "")?;
+        let dot_lib = src.join(".").join("lib.rs");
+        let dot_tests = src.join(".").join("tests.rs");
+        let files = vec![dot_lib, dot_tests.clone()];
+        let found = cfg_test_module_files(&files)?;
+        assert!(found.contains(&dot_tests));
+        assert_eq!(found.len(), 1);
         Ok(())
     }
 }
