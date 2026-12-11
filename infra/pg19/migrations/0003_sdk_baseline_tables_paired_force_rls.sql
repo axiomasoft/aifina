@@ -1599,6 +1599,7 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     is_sensitive_entry BOOLEAN NOT NULL DEFAULT FALSE,
     direction_id TEXT COLLATE "C" CHECK ((direction_id IS NULL OR (direction_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, id, book_code),
     CONSTRAINT chk_fin_journal_entry_seal_self CHECK (seal_entry_id = id),
     CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 );
@@ -8368,6 +8369,202 @@ DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_stmt ON public.cns_machin
 CREATE TRIGGER trg_worm_cns_machinery_esm7_log_stmt BEFORE UPDATE OR DELETE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_trunc ON public.cns_machinery_esm7_log;
 CREATE TRIGGER trg_worm_cns_machinery_esm7_log_trunc BEFORE TRUNCATE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+-- Table: public.grp_perimeter
+CREATE TABLE IF NOT EXISTS public.grp_perimeter (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_org_id TEXT COLLATE "C" NOT NULL CHECK (member_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    root_filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (root_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_filing_unit_id TEXT COLLATE "C" CHECK ((parent_filing_unit_id IS NULL OR (parent_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    functional_currency TEXT COLLATE "C" NOT NULL CHECK (length(functional_currency) = 3 AND upper(functional_currency) = functional_currency),
+    is_elimination_entity BOOLEAN NOT NULL DEFAULT FALSE,
+    effective_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_from)),
+    effective_to TEXT COLLATE "C" CHECK ((effective_to IS NULL OR (axioma.is_valid_iso_date(effective_to)))),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, member_org_id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (member_org_id) REFERENCES core_organization (id),
+    CHECK (effective_to IS NULL OR effective_to >= effective_from)
+);
+CREATE INDEX IF NOT EXISTS grp_perimeter_root_idx ON public.grp_perimeter (org_id, root_filing_unit_id);
+CALL axioma.install_paired_force_rls('public', 'grp_perimeter', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_perimeter_trunc ON public.grp_perimeter;
+CREATE TRIGGER trg_worm_grp_perimeter_trunc BEFORE TRUNCATE ON public.grp_perimeter FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_ownership_share
+CREATE TABLE IF NOT EXISTS public.grp_ownership_share (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_org_id TEXT COLLATE "C" NOT NULL CHECK (parent_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    child_org_id TEXT COLLATE "C" NOT NULL CHECK (child_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ownership_bps BIGINT NOT NULL CHECK (ownership_bps BETWEEN 0 AND 10000),
+    effective_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(effective_from)),
+    effective_to TEXT COLLATE "C" CHECK ((effective_to IS NULL OR (axioma.is_valid_iso_date(effective_to)))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, parent_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, child_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    CHECK (parent_org_id <> child_org_id),
+    CHECK (effective_to IS NULL OR effective_to >= effective_from)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS grp_ownership_share_pair_uq ON public.grp_ownership_share (org_id, parent_org_id, child_org_id, effective_from);
+CALL axioma.install_paired_force_rls('public', 'grp_ownership_share', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_ownership_share_trunc ON public.grp_ownership_share;
+CREATE TRIGGER trg_worm_grp_ownership_share_trunc BEFORE TRUNCATE ON public.grp_ownership_share FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_sku_crosswalk
+CREATE TABLE IF NOT EXISTS public.grp_sku_crosswalk (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_org_id TEXT COLLATE "C" NOT NULL CHECK (seller_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_sku_id TEXT COLLATE "C" NOT NULL CHECK (seller_sku_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_org_id TEXT COLLATE "C" NOT NULL CHECK (buyer_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_sku_id TEXT COLLATE "C" NOT NULL CHECK (buyer_sku_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, seller_org_id, seller_sku_id, buyer_org_id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    CHECK (seller_org_id <> buyer_org_id)
+);
+CALL axioma.install_paired_force_rls('public', 'grp_sku_crosswalk', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_sku_crosswalk_trunc ON public.grp_sku_crosswalk;
+CREATE TRIGGER trg_worm_grp_sku_crosswalk_trunc BEFORE TRUNCATE ON public.grp_sku_crosswalk FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_ic_mirror_link
+CREATE TABLE IF NOT EXISTS public.grp_ic_mirror_link (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    ic_link_id TEXT COLLATE "C" NOT NULL CHECK (ic_link_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_org_id TEXT COLLATE "C" NOT NULL CHECK (seller_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_doc_id TEXT COLLATE "C" NOT NULL CHECK (seller_doc_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_org_id TEXT COLLATE "C" NOT NULL CHECK (buyer_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_draft_id TEXT COLLATE "C" NOT NULL CHECK (buyer_draft_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    normalized_contract_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(normalized_contract_ref)) > 0),
+    mirror_status TEXT COLLATE "C" NOT NULL CHECK (mirror_status IN ('MIRROR_PENDING_ACCEPT','ACCEPTED','REJECTED')),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, ic_link_id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (buyer_org_id, buyer_draft_id) REFERENCES doc_draft_entry (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id)
+);
+CREATE INDEX IF NOT EXISTS grp_ic_mirror_buyer_idx ON public.grp_ic_mirror_link (org_id, buyer_org_id, mirror_status);
+CALL axioma.install_paired_force_rls('public', 'grp_ic_mirror_link', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_ic_mirror_link_trunc ON public.grp_ic_mirror_link;
+CREATE TRIGGER trg_worm_grp_ic_mirror_link_trunc BEFORE TRUNCATE ON public.grp_ic_mirror_link FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_intercompany_pair
+CREATE TABLE IF NOT EXISTS public.grp_intercompany_pair (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    posting_period TEXT COLLATE "C" NOT NULL CHECK (length(posting_period) = 7),
+    ic_link_id TEXT COLLATE "C" NOT NULL CHECK (ic_link_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mirror_link_id TEXT COLLATE "C" CHECK ((mirror_link_id IS NULL OR (mirror_link_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    vgo_class TEXT COLLATE "C" NOT NULL CHECK (vgo_class IN ('TURNOVER_AND_TAX','INVENTORY_AND_FIXED_ASSET_URP','LOANS_AND_INTEREST','INTERCOMPANY_LEASE','TRANSLATION_DIVIDENDS_AND_NCI')),
+    seller_org_id TEXT COLLATE "C" NOT NULL CHECK (seller_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_org_id TEXT COLLATE "C" NOT NULL CHECK (buyer_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (seller_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_filing_unit_id TEXT COLLATE "C" NOT NULL CHECK (buyer_filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    seller_net_minor BIGINT NOT NULL CHECK (seller_net_minor >= 0),
+    seller_tax_minor BIGINT NOT NULL CHECK (seller_tax_minor >= 0),
+    buyer_net_minor BIGINT NOT NULL CHECK (buyer_net_minor >= 0),
+    buyer_deducted_tax_minor BIGINT NOT NULL CHECK (buyer_deducted_tax_minor >= 0),
+    buyer_capitalized_tax_minor BIGINT NOT NULL CHECK (buyer_capitalized_tax_minor >= 0),
+    fx_cutoff_diff_91_minor BIGINT NOT NULL DEFAULT 0,
+    unresolved_diff_minor BIGINT NOT NULL DEFAULT 0,
+    match_status TEXT COLLATE "C" NOT NULL CHECK (match_status IN ('MATCHED_EXACT','MATCHED_ASYMMETRIC_NON_RECOVERABLE_TAX','MATCHED_PARTIAL_TAX_CREDIT','TIMING_CASH_TRANSIT','TIMING_GOODS_TRANSIT','UNRESOLVED_DIFF')),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, posting_period, ic_link_id, vgo_class),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (seller_org_id, seller_filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
+    FOREIGN KEY (buyer_org_id, buyer_filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
+    FOREIGN KEY (org_id, mirror_link_id) REFERENCES grp_ic_mirror_link (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id)
+);
+CREATE INDEX IF NOT EXISTS grp_ic_pair_period_status_idx ON public.grp_intercompany_pair (org_id, posting_period, match_status);
+CALL axioma.install_paired_force_rls('public', 'grp_intercompany_pair', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_intercompany_pair_trunc ON public.grp_intercompany_pair;
+CREATE TRIGGER trg_worm_grp_intercompany_pair_trunc BEFORE TRUNCATE ON public.grp_intercompany_pair FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_lot_group_cost
+CREATE TABLE IF NOT EXISTS public.grp_lot_group_cost (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_org_id TEXT COLLATE "C" NOT NULL CHECK (member_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cost_lot_id TEXT COLLATE "C" NOT NULL CHECK (cost_lot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    remaining_qty_micro BIGINT NOT NULL CHECK (remaining_qty_micro >= 0),
+    lot_remaining_cost_minor BIGINT NOT NULL CHECK (lot_remaining_cost_minor >= 0),
+    c_ext_rem_minor BIGINT NOT NULL CHECK (c_ext_rem_minor >= 0),
+    vat_cap_rem_minor BIGINT NOT NULL CHECK (vat_cap_rem_minor >= 0),
+    urp_rem_minor BIGINT NOT NULL CHECK (urp_rem_minor >= 0),
+    group_impairment_rem_minor BIGINT NOT NULL DEFAULT 0 CHECK (group_impairment_rem_minor >= 0),
+    upstream_nci_share_bps BIGINT NOT NULL DEFAULT 0 CHECK (upstream_nci_share_bps BETWEEN 0 AND 9999),
+    origin_ic_chain_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((origin_ic_chain_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, member_org_id, cost_lot_id),
+    FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (member_org_id, cost_lot_id) REFERENCES inv_cost_lot_state (org_id, id),
+    CHECK (c_ext_rem_minor + vat_cap_rem_minor + urp_rem_minor = lot_remaining_cost_minor)
+);
+CREATE INDEX IF NOT EXISTS grp_lot_group_cost_member_idx ON public.grp_lot_group_cost (org_id, member_org_id);
+CALL axioma.install_paired_force_rls('public', 'grp_lot_group_cost', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_lot_group_cost_trunc ON public.grp_lot_group_cost;
+CREATE TRIGGER trg_worm_grp_lot_group_cost_trunc BEFORE TRUNCATE ON public.grp_lot_group_cost FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_fa_ic_transfer
+CREATE TABLE IF NOT EXISTS public.grp_fa_ic_transfer (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    seller_org_id TEXT COLLATE "C" NOT NULL CHECK (seller_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    buyer_org_id TEXT COLLATE "C" NOT NULL CHECK (buyer_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    asset_id TEXT COLLATE "C" NOT NULL CHECK (asset_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    transfer_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(transfer_date)),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    internal_gain_minor BIGINT NOT NULL CHECK (internal_gain_minor >= 0),
+    amortized_gain_minor BIGINT NOT NULL DEFAULT 0 CHECK (amortized_gain_minor >= 0),
+    remaining_gain_minor BIGINT NOT NULL CHECK (remaining_gain_minor >= 0),
+    useful_life_months BIGINT NOT NULL CHECK (useful_life_months > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (buyer_org_id, asset_id) REFERENCES fa_asset (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id),
+    CHECK (amortized_gain_minor + remaining_gain_minor = internal_gain_minor)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS grp_fa_ic_transfer_asset_uq ON public.grp_fa_ic_transfer (org_id, buyer_org_id, asset_id);
+CALL axioma.install_paired_force_rls('public', 'grp_fa_ic_transfer', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_fa_ic_transfer_trunc ON public.grp_fa_ic_transfer;
+CREATE TRIGGER trg_worm_grp_fa_ic_transfer_trunc BEFORE TRUNCATE ON public.grp_fa_ic_transfer FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_vgo_elimination
+CREATE TABLE IF NOT EXISTS public.grp_vgo_elimination (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    prior_snapshot_reversal_id TEXT COLLATE "C" CHECK ((prior_snapshot_reversal_id IS NULL OR (prior_snapshot_reversal_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    ic_pair_id TEXT COLLATE "C" NOT NULL CHECK (ic_pair_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    posting_period TEXT COLLATE "C" NOT NULL CHECK (length(posting_period) = 7),
+    vgo_class TEXT COLLATE "C" NOT NULL CHECK (vgo_class IN ('TURNOVER_AND_TAX','INVENTORY_AND_FIXED_ASSET_URP','LOANS_AND_INTEREST','INTERCOMPANY_LEASE','TRANSLATION_DIVIDENDS_AND_NCI')),
+    book_code TEXT COLLATE "C" NOT NULL CHECK (book_code = 'MGMT_ELIM'),
+    eliminated_entry_id TEXT COLLATE "C" NOT NULL CHECK (eliminated_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payload_sha256_hex TEXT COLLATE "C" NOT NULL CHECK (length(payload_sha256_hex) = 64),
+    auto_reverse_on TEXT COLLATE "C" CHECK ((auto_reverse_on IS NULL OR (axioma.is_valid_iso_date(auto_reverse_on)))),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CHECK (book_code = 'MGMT_ELIM'),
+    FOREIGN KEY (org_id, ic_pair_id) REFERENCES grp_intercompany_pair (org_id, id),
+    FOREIGN KEY (org_id, eliminated_entry_id, book_code) REFERENCES fin_journal_entry (org_id, id, book_code)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS grp_vgo_elim_snapshot_pair_uq ON public.grp_vgo_elimination (org_id, snapshot_id, ic_pair_id, vgo_class);
+CREATE INDEX IF NOT EXISTS grp_vgo_elim_period_idx ON public.grp_vgo_elimination (org_id, posting_period, vgo_class);
+CALL axioma.install_paired_force_rls('public', 'grp_vgo_elimination', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination ON public.grp_vgo_elimination;
+CREATE TRIGGER trg_worm_grp_vgo_elimination BEFORE UPDATE OR DELETE ON public.grp_vgo_elimination FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination_stmt ON public.grp_vgo_elimination;
+CREATE TRIGGER trg_worm_grp_vgo_elimination_stmt BEFORE UPDATE OR DELETE ON public.grp_vgo_elimination FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination_trunc ON public.grp_vgo_elimination;
+CREATE TRIGGER trg_worm_grp_vgo_elimination_trunc BEFORE TRUNCATE ON public.grp_vgo_elimination FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

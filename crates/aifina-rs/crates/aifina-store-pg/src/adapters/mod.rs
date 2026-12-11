@@ -5,6 +5,8 @@ pub mod catering;
 pub mod coa;
 pub mod construction;
 pub mod finbridge;
+/// Holding consolidation `TenantTx` elimination writer and PG 19 `ROLLUP`/`CUBE` reads.
+pub mod holding;
 pub mod journal;
 mod lease;
 pub mod metadata;

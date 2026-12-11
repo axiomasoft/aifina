@@ -18,6 +18,7 @@ mod catering_smoke;
 pub(crate) mod construction;
 pub(crate) mod edo;
 pub mod entitlements;
+pub(crate) mod holding;
 pub(crate) mod leases;
 pub(crate) mod migration;
 pub(crate) mod migration_ingest;

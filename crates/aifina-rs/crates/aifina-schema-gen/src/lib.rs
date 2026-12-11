@@ -39,6 +39,7 @@ mod coa_dimensions_tables;
 pub mod construction_tables;
 pub mod edo_tables;
 pub mod finbridge_tables;
+pub mod holding_tables;
 pub mod lease_tables;
 pub mod legal_tables;
 mod metadata_tables;

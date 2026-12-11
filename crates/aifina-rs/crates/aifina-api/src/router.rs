@@ -355,6 +355,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::primary_docs::router())
         .merge(crate::routes::catering::router())
         .merge(crate::routes::construction::router())
+        .merge(crate::routes::holding::router())
         .merge(crate::routes::treasury::router())
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())

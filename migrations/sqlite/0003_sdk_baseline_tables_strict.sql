@@ -1222,6 +1222,7 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     is_sensitive_entry INTEGER NOT NULL DEFAULT 0 CHECK (is_sensitive_entry IN (0, 1)),
     direction_id TEXT COLLATE BINARY CHECK ((direction_id IS NULL OR (length(direction_id) BETWEEN 30 AND 31))),
     PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, id, book_code),
     CHECK (seal_entry_id = id),
     FOREIGN KEY (org_id, seal_entry_id) REFERENCES fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
@@ -6819,6 +6820,176 @@ CREATE TABLE IF NOT EXISTS cns_machinery_esm7_log (
 CREATE INDEX IF NOT EXISTS ix_cns_esm7_contract_date ON cns_machinery_esm7_log (org_id, pbu2_contract_id, log_date);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_upd BEFORE UPDATE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_cns_machinery_esm7_log_del BEFORE DELETE ON cns_machinery_esm7_log BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+-- Table: grp_perimeter
+CREATE TABLE IF NOT EXISTS grp_perimeter (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    member_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_org_id) BETWEEN 30 AND 31),
+    root_filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(root_filing_unit_id) BETWEEN 30 AND 31),
+    parent_filing_unit_id TEXT COLLATE BINARY CHECK ((parent_filing_unit_id IS NULL OR (length(parent_filing_unit_id) BETWEEN 30 AND 31))),
+    functional_currency TEXT NOT NULL COLLATE BINARY CHECK (length(functional_currency) = 3 AND upper(functional_currency) = functional_currency),
+    is_elimination_entity INTEGER NOT NULL DEFAULT 0 CHECK (is_elimination_entity IN (0, 1)),
+    effective_from TEXT NOT NULL COLLATE BINARY CHECK (length(effective_from) = 10 AND date(effective_from, '+0 days') IS effective_from),
+    effective_to TEXT COLLATE BINARY CHECK ((effective_to IS NULL OR (length(effective_to) = 10 AND date(effective_to, '+0 days') IS effective_to))),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, member_org_id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (member_org_id) REFERENCES core_organization (id),
+    CHECK (effective_to IS NULL OR effective_to >= effective_from)
+) STRICT;
+CREATE INDEX IF NOT EXISTS grp_perimeter_root_idx ON grp_perimeter (org_id, root_filing_unit_id);
+
+-- Table: grp_ownership_share
+CREATE TABLE IF NOT EXISTS grp_ownership_share (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    parent_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(parent_org_id) BETWEEN 30 AND 31),
+    child_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(child_org_id) BETWEEN 30 AND 31),
+    ownership_bps INTEGER NOT NULL CHECK (ownership_bps BETWEEN 0 AND 10000),
+    effective_from TEXT NOT NULL COLLATE BINARY CHECK (length(effective_from) = 10 AND date(effective_from, '+0 days') IS effective_from),
+    effective_to TEXT COLLATE BINARY CHECK ((effective_to IS NULL OR (length(effective_to) = 10 AND date(effective_to, '+0 days') IS effective_to))),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, parent_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, child_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    CHECK (parent_org_id <> child_org_id),
+    CHECK (effective_to IS NULL OR effective_to >= effective_from)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS grp_ownership_share_pair_uq ON grp_ownership_share (org_id, parent_org_id, child_org_id, effective_from);
+
+-- Table: grp_sku_crosswalk
+CREATE TABLE IF NOT EXISTS grp_sku_crosswalk (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_org_id) BETWEEN 30 AND 31),
+    seller_sku_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_sku_id) BETWEEN 30 AND 31),
+    buyer_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_org_id) BETWEEN 30 AND 31),
+    buyer_sku_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_sku_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, seller_org_id, seller_sku_id, buyer_org_id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    CHECK (seller_org_id <> buyer_org_id)
+) STRICT;
+
+-- Table: grp_ic_mirror_link
+CREATE TABLE IF NOT EXISTS grp_ic_mirror_link (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    ic_link_id TEXT NOT NULL COLLATE BINARY CHECK (length(ic_link_id) BETWEEN 30 AND 31),
+    seller_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_org_id) BETWEEN 30 AND 31),
+    seller_doc_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_doc_id) BETWEEN 30 AND 31),
+    buyer_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_org_id) BETWEEN 30 AND 31),
+    buyer_draft_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_draft_id) BETWEEN 30 AND 31),
+    normalized_contract_ref TEXT NOT NULL COLLATE BINARY CHECK (length(trim(normalized_contract_ref)) > 0),
+    mirror_status TEXT NOT NULL COLLATE BINARY CHECK (mirror_status IN ('MIRROR_PENDING_ACCEPT','ACCEPTED','REJECTED')),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, ic_link_id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (buyer_org_id, buyer_draft_id) REFERENCES doc_draft_entry (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS grp_ic_mirror_buyer_idx ON grp_ic_mirror_link (org_id, buyer_org_id, mirror_status);
+
+-- Table: grp_intercompany_pair
+CREATE TABLE IF NOT EXISTS grp_intercompany_pair (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    posting_period TEXT NOT NULL COLLATE BINARY CHECK (length(posting_period) = 7),
+    ic_link_id TEXT NOT NULL COLLATE BINARY CHECK (length(ic_link_id) BETWEEN 30 AND 31),
+    mirror_link_id TEXT COLLATE BINARY CHECK ((mirror_link_id IS NULL OR (length(mirror_link_id) BETWEEN 30 AND 31))),
+    vgo_class TEXT NOT NULL COLLATE BINARY CHECK (vgo_class IN ('TURNOVER_AND_TAX','INVENTORY_AND_FIXED_ASSET_URP','LOANS_AND_INTEREST','INTERCOMPANY_LEASE','TRANSLATION_DIVIDENDS_AND_NCI')),
+    seller_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_org_id) BETWEEN 30 AND 31),
+    buyer_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_org_id) BETWEEN 30 AND 31),
+    seller_filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_filing_unit_id) BETWEEN 30 AND 31),
+    buyer_filing_unit_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_filing_unit_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    seller_net_minor INTEGER NOT NULL CHECK (seller_net_minor >= 0),
+    seller_tax_minor INTEGER NOT NULL CHECK (seller_tax_minor >= 0),
+    buyer_net_minor INTEGER NOT NULL CHECK (buyer_net_minor >= 0),
+    buyer_deducted_tax_minor INTEGER NOT NULL CHECK (buyer_deducted_tax_minor >= 0),
+    buyer_capitalized_tax_minor INTEGER NOT NULL CHECK (buyer_capitalized_tax_minor >= 0),
+    fx_cutoff_diff_91_minor INTEGER NOT NULL DEFAULT 0,
+    unresolved_diff_minor INTEGER NOT NULL DEFAULT 0,
+    match_status TEXT NOT NULL COLLATE BINARY CHECK (match_status IN ('MATCHED_EXACT','MATCHED_ASYMMETRIC_NON_RECOVERABLE_TAX','MATCHED_PARTIAL_TAX_CREDIT','TIMING_CASH_TRANSIT','TIMING_GOODS_TRANSIT','UNRESOLVED_DIFF')),
+    PRIMARY KEY (org_id, id),
+    UNIQUE (org_id, posting_period, ic_link_id, vgo_class),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (seller_org_id, seller_filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
+    FOREIGN KEY (buyer_org_id, buyer_filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
+    FOREIGN KEY (org_id, mirror_link_id) REFERENCES grp_ic_mirror_link (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS grp_ic_pair_period_status_idx ON grp_intercompany_pair (org_id, posting_period, match_status);
+
+-- Table: grp_lot_group_cost
+CREATE TABLE IF NOT EXISTS grp_lot_group_cost (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    member_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_org_id) BETWEEN 30 AND 31),
+    cost_lot_id TEXT NOT NULL COLLATE BINARY CHECK (length(cost_lot_id) BETWEEN 30 AND 31),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    remaining_qty_micro INTEGER NOT NULL CHECK (remaining_qty_micro >= 0),
+    lot_remaining_cost_minor INTEGER NOT NULL CHECK (lot_remaining_cost_minor >= 0),
+    c_ext_rem_minor INTEGER NOT NULL CHECK (c_ext_rem_minor >= 0),
+    vat_cap_rem_minor INTEGER NOT NULL CHECK (vat_cap_rem_minor >= 0),
+    urp_rem_minor INTEGER NOT NULL CHECK (urp_rem_minor >= 0),
+    group_impairment_rem_minor INTEGER NOT NULL DEFAULT 0 CHECK (group_impairment_rem_minor >= 0),
+    upstream_nci_share_bps INTEGER NOT NULL DEFAULT 0 CHECK (upstream_nci_share_bps BETWEEN 0 AND 9999),
+    origin_ic_chain_jcs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(origin_ic_chain_jcs) = 1),
+    PRIMARY KEY (org_id, member_org_id, cost_lot_id),
+    FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (member_org_id, cost_lot_id) REFERENCES inv_cost_lot_state (org_id, id),
+    CHECK (c_ext_rem_minor + vat_cap_rem_minor + urp_rem_minor = lot_remaining_cost_minor)
+) STRICT;
+CREATE INDEX IF NOT EXISTS grp_lot_group_cost_member_idx ON grp_lot_group_cost (org_id, member_org_id);
+
+-- Table: grp_fa_ic_transfer
+CREATE TABLE IF NOT EXISTS grp_fa_ic_transfer (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    seller_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(seller_org_id) BETWEEN 30 AND 31),
+    buyer_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(buyer_org_id) BETWEEN 30 AND 31),
+    asset_id TEXT NOT NULL COLLATE BINARY CHECK (length(asset_id) BETWEEN 30 AND 31),
+    transfer_date TEXT NOT NULL COLLATE BINARY CHECK (length(transfer_date) = 10 AND date(transfer_date, '+0 days') IS transfer_date),
+    currency TEXT NOT NULL COLLATE BINARY CHECK (length(currency) = 3 AND upper(currency) = currency),
+    internal_gain_minor INTEGER NOT NULL CHECK (internal_gain_minor >= 0),
+    amortized_gain_minor INTEGER NOT NULL DEFAULT 0 CHECK (amortized_gain_minor >= 0),
+    remaining_gain_minor INTEGER NOT NULL CHECK (remaining_gain_minor >= 0),
+    useful_life_months INTEGER NOT NULL CHECK (useful_life_months > 0),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, seller_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (org_id, buyer_org_id) REFERENCES grp_perimeter (org_id, member_org_id),
+    FOREIGN KEY (buyer_org_id, asset_id) REFERENCES fa_asset (org_id, id),
+    CHECK (seller_org_id <> buyer_org_id),
+    CHECK (amortized_gain_minor + remaining_gain_minor = internal_gain_minor)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS grp_fa_ic_transfer_asset_uq ON grp_fa_ic_transfer (org_id, buyer_org_id, asset_id);
+
+-- Table: grp_vgo_elimination
+CREATE TABLE IF NOT EXISTS grp_vgo_elimination (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
+    prior_snapshot_reversal_id TEXT COLLATE BINARY CHECK ((prior_snapshot_reversal_id IS NULL OR (length(prior_snapshot_reversal_id) BETWEEN 30 AND 31))),
+    ic_pair_id TEXT NOT NULL COLLATE BINARY CHECK (length(ic_pair_id) BETWEEN 30 AND 31),
+    posting_period TEXT NOT NULL COLLATE BINARY CHECK (length(posting_period) = 7),
+    vgo_class TEXT NOT NULL COLLATE BINARY CHECK (vgo_class IN ('TURNOVER_AND_TAX','INVENTORY_AND_FIXED_ASSET_URP','LOANS_AND_INTEREST','INTERCOMPANY_LEASE','TRANSLATION_DIVIDENDS_AND_NCI')),
+    book_code TEXT NOT NULL COLLATE BINARY CHECK (book_code = 'MGMT_ELIM'),
+    eliminated_entry_id TEXT NOT NULL COLLATE BINARY CHECK (length(eliminated_entry_id) BETWEEN 30 AND 31),
+    payload_sha256_hex TEXT NOT NULL COLLATE BINARY CHECK (length(payload_sha256_hex) = 64),
+    auto_reverse_on TEXT COLLATE BINARY CHECK ((auto_reverse_on IS NULL OR (length(auto_reverse_on) = 10 AND date(auto_reverse_on, '+0 days') IS auto_reverse_on))),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CHECK (book_code = 'MGMT_ELIM'),
+    FOREIGN KEY (org_id, ic_pair_id) REFERENCES grp_intercompany_pair (org_id, id),
+    FOREIGN KEY (org_id, eliminated_entry_id, book_code) REFERENCES fin_journal_entry (org_id, id, book_code)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS grp_vgo_elim_snapshot_pair_uq ON grp_vgo_elimination (org_id, snapshot_id, ic_pair_id, vgo_class);
+CREATE INDEX IF NOT EXISTS grp_vgo_elim_period_idx ON grp_vgo_elimination (org_id, posting_period, vgo_class);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_upd BEFORE UPDATE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_del BEFORE DELETE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

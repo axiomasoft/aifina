@@ -9,6 +9,10 @@ pub mod construction;
 mod construction_smoke;
 pub mod finbridge;
 pub mod hitl;
+/// Holding consolidation perimeter, mirror drafts, ICMR, shadow URP, and `MGMT_ELIM` persistence.
+pub mod holding;
+#[cfg(test)]
+mod holding_smoke;
 pub mod journal;
 mod lease;
 pub mod metadata;
