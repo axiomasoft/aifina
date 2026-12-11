@@ -8558,7 +8558,7 @@ CREATE TABLE IF NOT EXISTS public.grp_vgo_elimination (
     FOREIGN KEY (org_id, eliminated_entry_id, book_code) REFERENCES fin_journal_entry (org_id, id, book_code)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS grp_vgo_elim_snapshot_pair_uq ON public.grp_vgo_elimination (org_id, snapshot_id, ic_pair_id, vgo_class);
-CREATE INDEX IF NOT EXISTS grp_vgo_elim_period_idx ON public.grp_vgo_elimination (org_id, posting_period, vgo_class);
+CREATE INDEX IF NOT EXISTS grp_vgo_elim_pair_latest_idx ON public.grp_vgo_elimination (org_id, ic_pair_id, posting_period, vgo_class, created_at_ms);
 CALL axioma.install_paired_force_rls('public', 'grp_vgo_elimination', 'org_id', NULL, NULL, true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination ON public.grp_vgo_elimination;
 CREATE TRIGGER trg_worm_grp_vgo_elimination BEFORE UPDATE OR DELETE ON public.grp_vgo_elimination FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();

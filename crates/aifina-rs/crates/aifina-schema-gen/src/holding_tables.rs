@@ -192,7 +192,12 @@ pub fn tables() -> Vec<TableSpec> {
             AppendOnlyWorm,
             vec![
                 uq("grp_vgo_elim_snapshot_pair_uq", vec!["org_id", "snapshot_id", "ic_pair_id", "vgo_class"]),
-                ix("grp_vgo_elim_period_idx", vec!["org_id", "posting_period", "vgo_class"]),
+                // Serves the latest-prior-snapshot lookup in `post_elimination_snapshot`
+                // (`ORDER BY created_at_ms DESC LIMIT 1` per pair/period/class) and the pair FK.
+                ix(
+                    "grp_vgo_elim_pair_latest_idx",
+                    vec!["org_id", "ic_pair_id", "posting_period", "vgo_class", "created_at_ms"],
+                ),
             ],
         ),
     ]
