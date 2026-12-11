@@ -112,6 +112,9 @@ pub struct PrefetchedForm {
 fn rub(minor: i64) -> Value {
     json!({"currency": "RUB", "minor": minor.to_string()})
 }
+/// Person ids per `hr_pii_vault` link check statement (well below both dialects' bind limits).
+const VAULT_LINK_CHUNK: usize = 500;
+
 fn num(r: &BTreeMap<String, String>, k: &str) -> Result<i64, ProblemDetails> {
     r.get(k).ok_or_else(|| invalid(k))?.parse().map_err(invalid)
 }
@@ -155,14 +158,24 @@ async fn audit_and_hydrate(
     now_ms: i64,
 ) -> Result<(String, BTreeMap<String, PersonPii>), ProblemDetails> {
     let org = ctx.org_id.as_str();
-    for pid in pids {
-        let sql = "SELECT v.id FROM hr_person p JOIN hr_pii_vault v ON v.org_id=p.org_id AND v.id=p.hr_pii_vault_id WHERE p.org_id=$1 AND p.id=$2";
-        if db
-            .rows(sql, vec![Param::from(org), Param::from(pid.as_str())])
+    // Positional `IN` lists work in both `TaxStorePort` dialects; chunking keeps one statement per
+    // 500 people instead of one round trip per person.
+    for chunk in pids.chunks(VAULT_LINK_CHUNK) {
+        let marks: Vec<String> = (2..chunk.len() + 2).map(|i| format!("${i}")).collect();
+        let sql = format!(
+            "SELECT p.id FROM hr_person p JOIN hr_pii_vault v ON v.org_id=p.org_id AND v.id=p.hr_pii_vault_id WHERE p.org_id=$1 AND p.id IN ({})",
+            marks.join(",")
+        );
+        let mut args = Vec::with_capacity(chunk.len() + 1);
+        args.push(Param::from(org));
+        args.extend(chunk.iter().map(|pid| Param::from(pid.as_str())));
+        let linked = db
+            .rows(&sql, args)
             .await?
-            .len()
-            != 1
-        {
+            .iter()
+            .map(|r| r.get("id").cloned().ok_or_else(|| invalid("id")))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if let Some(pid) = chunk.iter().find(|pid| !linked.contains(*pid)) {
             return Err(invalid(format!("person `{pid}` missing hr_pii_vault link")));
         }
     }
@@ -287,7 +300,9 @@ async fn load_6ndfl(
         BTreeMap::<String, [i64; 4]>::new(),
         BTreeMap::<String, [i64; 6]>::new(),
     );
-    type CertAcc = BTreeMap<(String, String), (i64, [i64; 5], Vec<Value>)>;
+    // Keyed person -> KBK so the certificate pass visits each person's entries directly instead of
+    // filtering the whole map once per person.
+    type CertAcc = BTreeMap<String, BTreeMap<String, (i64, [i64; 5], Vec<Value>)>>;
     let mut cert_acc: CertAcc = BTreeMap::new();
     for r in &rows {
         let (pid, kbk) = (&r["person_id"], &r["kbk"]);
@@ -318,7 +333,11 @@ async fn load_6ndfl(
         {
             pw[i] = add(pw[i], w)?;
         }
-        let ce = cert_acc.entry((pid.clone(), kbk.clone())).or_default();
+        let ce = cert_acc
+            .entry(pid.clone())
+            .or_default()
+            .entry(kbk.clone())
+            .or_default();
         ce.0 = rate;
         add_n(&mut ce.1, [g, d, n, c, w])?;
         let mut mv = json!({"month_no": &r["m"], "income_code": "2000", "income": rub(g)});
@@ -330,14 +349,14 @@ async fn load_6ndfl(
     }
 
     let (mut certs, mut app1, mut at) = (Vec::with_capacity(pids.len()), Vec::new(), [0i64; 4]);
-    for pid in &pids {
+    for (kpid, by_kbk) in &cert_acc {
         let mut sums = Vec::new();
-        for ((kpid, kbk), (rate, t, months)) in cert_acc.iter().filter(|((p, _), _)| p == pid) {
+        for (kbk, (rate, t, months)) in by_kbk {
             sums.push(json!({"kbk":kbk,"rate_pct":rate,"tax_base":rub(t[2]),"tax_calculated":rub(t[3]),"tax_withheld":rub(t[4]),"months":months}));
             app1.push(parse_v(format!(r#"{{"deduction_minor":"{}","income_minor":"{}","kbk_20":"{kbk}","person_snils":"{kpid}","tax_base_minor":"{}","tax_calc_minor":"{}","tax_withheld_minor":"{}"}}"#, t[1], t[0], t[2], t[3], t[4]))?);
             add_n(&mut at, [t[0], t[1], t[2], t[3]])?;
         }
-        certs.push(with_pii(&pii[pid], json!({"kbk_summaries": sums})));
+        certs.push(with_pii(&pii[kpid], json!({"kbk_summaries": sums})));
     }
     let (mut s2t, mut wt) = ([0i64; 4], 0i64);
     let mut sec2 = Vec::with_capacity(s2.len());

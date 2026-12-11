@@ -3005,6 +3005,7 @@ CREATE TABLE IF NOT EXISTS pay_contrib_rsv_buckets_ledger (
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON pay_contrib_rsv_buckets_ledger (org_id, source_id, movement_kind, bucket);
+CREATE INDEX IF NOT EXISTS pay_contrib_period_person_idx ON pay_contrib_rsv_buckets_ledger (org_id, for_period_month, person_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_upd BEFORE UPDATE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_del BEFORE DELETE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -6523,6 +6524,7 @@ CREATE TABLE IF NOT EXISTS mkt_seller_report_line (
     CHECK (op_kind <> 'RETURN' OR origin_line_id IS NOT NULL OR length(trim(coalesce(origin_missing_reason, ''))) > 0)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS mkt_line_identity_uq ON mkt_seller_report_line (org_id, seller_cabinet_id, line_fingerprint_blake3);
+CREATE INDEX IF NOT EXISTS mkt_line_report_idx ON mkt_seller_report_line (org_id, report_id, line_fingerprint_blake3);
 
 -- Table: mkt_payout_reconciliation
 CREATE TABLE IF NOT EXISTS mkt_payout_reconciliation (
@@ -6988,7 +6990,7 @@ CREATE TABLE IF NOT EXISTS grp_vgo_elimination (
     FOREIGN KEY (org_id, eliminated_entry_id, book_code) REFERENCES fin_journal_entry (org_id, id, book_code)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS grp_vgo_elim_snapshot_pair_uq ON grp_vgo_elimination (org_id, snapshot_id, ic_pair_id, vgo_class);
-CREATE INDEX IF NOT EXISTS grp_vgo_elim_period_idx ON grp_vgo_elimination (org_id, posting_period, vgo_class);
+CREATE INDEX IF NOT EXISTS grp_vgo_elim_pair_latest_idx ON grp_vgo_elimination (org_id, ic_pair_id, posting_period, vgo_class, created_at_ms);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_upd BEFORE UPDATE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_del BEFORE DELETE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 

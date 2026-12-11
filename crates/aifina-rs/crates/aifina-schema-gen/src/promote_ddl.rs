@@ -9,6 +9,13 @@ pub const PG_IDENT_MAX_BYTES: usize = 63;
 /// Mandatory transaction-local lock timeout guarding online expand DDL.
 pub const PROMOTE_LOCK_TIMEOUT_SQL: &str = "SET LOCAL lock_timeout = '2s';";
 const FORBIDDEN_ALTER_PREFIXES: [&str; 6] = ["doc_", "fin_", "cst_", "core_", "tax_", "stk_"];
+/// Session-scoped advisory lock functions; only the `*_xact_*` forms survive pooling.
+const SESSION_ADVISORY_LOCK_FNS: [&str; 4] = [
+    "pg_advisory_lock",
+    "pg_advisory_lock_shared",
+    "pg_try_advisory_lock",
+    "pg_try_advisory_lock_shared",
+];
 
 /// Errors raised by [`ZeroDowntimeSqlLint`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -189,15 +196,21 @@ impl ZeroDowntimeSqlLint {
     }
     /// Rejects `ALTER TABLE` on core/`cst_*` tables, identifiers `> 63` bytes, and session SQL.
     pub fn check_sql(sql: &str) -> Result<(), ZeroDowntimeLintError> {
-        if sql.to_ascii_lowercase().contains("pg_advisory_lock(") {
-            return Err(ZeroDowntimeLintError::ForbiddenSessionSql(
-                "use pg_advisory_xact_lock".into(),
-            ));
-        }
         let toks: Vec<&str> = sql
             .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | ')' | ',' | ';'))
             .filter(|t| !t.is_empty())
             .collect();
+        // Token match also catches `pg_try_*`, `*_shared`, `pg_catalog.` and `fn (` spacing.
+        if toks.iter().any(|t| {
+            let name = t.rsplit_once('.').map_or(*t, |(_, f)| f);
+            SESSION_ADVISORY_LOCK_FNS
+                .iter()
+                .any(|f| name.eq_ignore_ascii_case(f))
+        }) {
+            return Err(ZeroDowntimeLintError::ForbiddenSessionSql(
+                "use pg_advisory_xact_lock".into(),
+            ));
+        }
         for (i, w) in toks.windows(2).enumerate() {
             if w[0].eq_ignore_ascii_case("SET")
                 && matches!(
@@ -445,6 +458,18 @@ mod tests {
                 "aifina.promote.forbidden_alter_table"
             );
         }
+        for lock in SESSION_ADVISORY_LOCK_FNS {
+            let bad = format!("SELECT pg_catalog.{lock} (7);");
+            assert_eq!(
+                ZeroDowntimeSqlLint::check_sql(&bad)
+                    .err()
+                    .ok_or(lock)?
+                    .code(),
+                "aifina.promote.forbidden_session_sql"
+            );
+        }
+        ZeroDowntimeSqlLint::check_sql("SELECT pg_advisory_xact_lock(7);")
+            .map_err(|e| e.to_string())?;
         assert_eq!(
             ZeroDowntimeSqlLint::check_identifier(&format!("plg_{}_00000001", "a".repeat(55)))
                 .err()

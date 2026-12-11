@@ -96,7 +96,7 @@ jni = { workspace = true }
 [dev-dependencies]
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 encoding_rs.workspace = true
-aifina-client-bridge = { path = "../aifina-client-bridge", default-features = false }
+aifina-client-bridge.workspace = true
 aifina-config-payroll.workspace = true
 aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest"] }
 [build-dependencies]

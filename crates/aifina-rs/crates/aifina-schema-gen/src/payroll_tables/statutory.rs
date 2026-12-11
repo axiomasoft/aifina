@@ -54,6 +54,32 @@ fn movement(
 
 pub(super) fn tables() -> [TableSpec; 3] {
     let kbk = || col("kbk", Text).with_check("length(kbk) = 20");
+    let mut contributions = movement(
+        NAMES[2],
+        "pay_contrib_bucket_source_uq",
+        &["bucket"],
+        vec![
+            col("for_period_month", Text).with_check("length(for_period_month) = 7"),
+            col("bucket", Text),
+            col("base_01_in_minor", Minor),
+            col("base_01_over_minor", Minor),
+            col("base_32_in_minor", Minor),
+            col("base_32_over_minor", Minor),
+            col("amount_01_in_minor", Minor),
+            col("amount_01_over_minor", Minor),
+            col("amount_32_in_minor", Minor),
+            col("amount_32_over_minor", Minor),
+            col("injury_base_minor", Minor),
+            col("injury_minor", Minor),
+            col("deficit_minor", Minor),
+        ],
+    );
+    // The monthly contribution run reads each person's prior buckets for the month; without this
+    // index every read scans the organization's whole contribution history.
+    contributions.indexes.push(ix(
+        "pay_contrib_period_person_idx",
+        vec!["org_id", "for_period_month", "person_id"],
+    ));
     [
         movement(
             NAMES[0],
@@ -83,26 +109,7 @@ pub(super) fn tables() -> [TableSpec; 3] {
                 col("base_group", Text),
             ],
         ),
-        movement(
-            NAMES[2],
-            "pay_contrib_bucket_source_uq",
-            &["bucket"],
-            vec![
-                col("for_period_month", Text).with_check("length(for_period_month) = 7"),
-                col("bucket", Text),
-                col("base_01_in_minor", Minor),
-                col("base_01_over_minor", Minor),
-                col("base_32_in_minor", Minor),
-                col("base_32_over_minor", Minor),
-                col("amount_01_in_minor", Minor),
-                col("amount_01_over_minor", Minor),
-                col("amount_32_in_minor", Minor),
-                col("amount_32_over_minor", Minor),
-                col("injury_base_minor", Minor),
-                col("injury_minor", Minor),
-                col("deficit_minor", Minor),
-            ],
-        ),
+        contributions,
     ]
 }
 

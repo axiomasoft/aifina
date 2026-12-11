@@ -8,7 +8,7 @@ use crate::{
     },
     MutabilityPolicy::{AppendOnlyWorm, MutableTenant},
     TableSpec,
-    dual_db_ddl_generator::{opt, req, tbl, uq},
+    dual_db_ddl_generator::{ix, opt, req, tbl, uq},
 };
 
 const ACCOUNT: &str = "mkt_seller_account";
@@ -109,10 +109,18 @@ pub fn tables() -> Vec<TableSpec> {
             opt("bank_order_date", Date),
         ],
         mutable,
-        vec![uq(
-            "mkt_line_identity_uq",
-            vec!["org_id", "seller_cabinet_id", "line_fingerprint_blake3"],
-        )],
+        vec![
+            uq(
+                "mkt_line_identity_uq",
+                vec!["org_id", "seller_cabinet_id", "line_fingerprint_blake3"],
+            ),
+            // Per-report reads (staging, reconciliation, EAEU routing/projection) filter by
+            // `report_id` without the cabinet and order by fingerprint.
+            ix(
+                "mkt_line_report_idx",
+                vec!["org_id", "report_id", "line_fingerprint_blake3"],
+            ),
+        ],
     );
     let payout = tbl(
         PAYOUT,

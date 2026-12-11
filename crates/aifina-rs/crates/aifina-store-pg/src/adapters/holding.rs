@@ -11,21 +11,32 @@ use sqlx::{AssertSqlSafe, Row};
 
 use crate::{PgStoreError, TenantTx};
 
+// The member book is chosen per perimeter row (`CASE` on `is_elimination_entity`) so the planner
+// gets an index condition on `fin_journal_entry_org_period_idx (org_id, book_code, posting_period)`
+// for each member; the former `(NOT elim AND MGMT) OR (elim AND MGMT_ELIM)` filter could not be
+// pushed into the index and degraded to a scan of every tenant's `fin_entry_seal`. Lines are summed
+// per account version before the `fin_account_version` join so the join and the grouping sets run
+// over the aggregated rows; the seal is a semi-join because only its existence matters.
 macro_rules! consol_sql {
     ($mode:literal) => {
         concat!(
-            "SELECT GROUPING(p.root_filing_unit_id, e.org_id, v.code)::INTEGER AS grp_mask, ",
-            "p.root_filing_unit_id, e.org_id AS member_org_id, v.code AS account_code, ",
-            "COALESCE(SUM(CASE WHEN e.book_code='MGMT' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0)::BIGINT AS mgmt_net_minor, ",
-            "COALESCE(SUM(CASE WHEN e.book_code='MGMT_ELIM' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END),0)::BIGINT AS elim_net_minor ",
-            "FROM public.grp_perimeter p JOIN public.fin_journal_entry e ON e.org_id=p.member_org_id ",
-            "JOIN public.fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id ",
+            "WITH member_lines AS (SELECT p.root_filing_unit_id, e.org_id, l.account_version_id, ",
+            "SUM(CASE WHEN e.book_code='MGMT' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END) AS mgmt_minor, ",
+            "SUM(CASE WHEN e.book_code='MGMT_ELIM' THEN CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END ELSE 0 END) AS elim_minor ",
+            "FROM public.grp_perimeter p ",
+            "JOIN public.fin_journal_entry e ON e.org_id=p.member_org_id ",
+            "AND e.book_code=(CASE WHEN p.is_elimination_entity THEN 'MGMT_ELIM' ELSE 'MGMT' END) ",
             "JOIN public.fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id ",
-            "JOIN public.fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id ",
             "WHERE p.org_id=$1 AND e.posting_period=$2 AND e.functional_currency=$3 ",
-            "AND ((NOT p.is_elimination_entity AND e.book_code='MGMT') OR (p.is_elimination_entity AND e.book_code='MGMT_ELIM')) ",
-            "GROUP BY ", $mode, " (p.root_filing_unit_id, e.org_id, v.code) ",
-            "ORDER BY grp_mask ASC, p.root_filing_unit_id NULLS LAST, e.org_id NULLS LAST, v.code NULLS LAST"
+            "AND EXISTS (SELECT 1 FROM public.fin_entry_seal s WHERE s.org_id=e.org_id AND s.entry_id=e.id) ",
+            "GROUP BY p.root_filing_unit_id, e.org_id, l.account_version_id) ",
+            "SELECT GROUPING(m.root_filing_unit_id, m.org_id, v.code)::INTEGER AS grp_mask, ",
+            "m.root_filing_unit_id, m.org_id AS member_org_id, v.code AS account_code, ",
+            "COALESCE(SUM(m.mgmt_minor),0)::BIGINT AS mgmt_net_minor, ",
+            "COALESCE(SUM(m.elim_minor),0)::BIGINT AS elim_net_minor ",
+            "FROM member_lines m JOIN public.fin_account_version v ON v.org_id=m.org_id AND v.id=m.account_version_id ",
+            "GROUP BY ", $mode, " (m.root_filing_unit_id, m.org_id, v.code) ",
+            "ORDER BY grp_mask ASC, m.root_filing_unit_id NULLS LAST, m.org_id NULLS LAST, v.code NULLS LAST"
         )
     };
 }

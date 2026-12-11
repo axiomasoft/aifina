@@ -176,13 +176,21 @@ pub(super) async fn route_report_lines(
     let def_reg = opt_s(p, "sellerTaxRegime").unwrap_or("OSNO");
     let def_rc = opt_s(p, "fallbackVatRateCode");
     let od = |d: Option<BusinessDate>| d.map(|v| v.to_string()).unwrap_or_default();
-    let chk = "SELECT compliance_track FROM mkt_eaeu_customs_stat_queue WHERE org_id=$1 AND report_line_id=$2";
+    // One read of the report's already-routed lines instead of a lookup per line (one round trip
+    // per EAEU line on PG); served by `mkt_line_report_idx` and `mkt_eaeu_queue_line_uq`.
+    let routed = "SELECT q.report_line_id,q.compliance_track FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id WHERE q.org_id=$1 AND l.report_id=$2";
+    let prev_tracks: BTreeMap<String, String> = db
+        .rows(routed, bind![org, h["id"].as_str()])
+        .await?
+        .iter()
+        .map(|r| Ok((field(r, "report_line_id")?, field(r, "compliance_track")?)))
+        .collect::<Result<_>>()?;
     let qsql = "INSERT INTO mkt_eaeu_customs_stat_queue(org_id,id,report_line_id,eaeu_country_code,compliance_track,tnved_10_code,gross_weight_mg,notification_date,upd_7d_due_on,fts_statform_10wd_due_on,knd1151088_due_on,sla_due_on,vat_0pct_180d_confirm_due,status,created_at) VALUES($1,$2,$3,$4,$5,NULLIF($6,''),CASE WHEN $7 THEN $8 ELSE NULL END,NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,NULLIF($14,''),$15,$16) ON CONFLICT (org_id,report_line_id) DO NOTHING";
     let ssql = "INSERT INTO mkt_eaeu_import_statement_165nk(org_id,id,queue_id,report_line_id,shipment_date,confirm_due_on,seller_tax_regime,fallback_vat_rate_code,export_base_minor,currency,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'PENDING_180D',$11) ON CONFLICT (org_id,report_line_id) DO NOTHING";
     for (lid, l, c) in cls {
         let tr = c.track_code();
-        if let Some(prev) = db.rows(chk, bind![org, lid]).await?.first() {
-            if prev["compliance_track"] != tr {
+        if let Some(prev) = prev_tracks.get(lid) {
+            if prev != tr {
                 return Err(invalid("incompatible compliance track change").with_status(409));
             }
             continue;

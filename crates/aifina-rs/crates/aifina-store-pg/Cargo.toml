@@ -12,7 +12,6 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
-aifina-config-trade.workspace = true
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-parser-worker.workspace = true
