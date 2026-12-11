@@ -1,0 +1,28 @@
+[package]
+name = "aifina-vopr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+aifina-schema-gen.workspace = true
+aifina-stock.workspace = true
+aifina-store-sqlite.workspace = true
+blake3.workspace = true
+jiff.workspace = true
+proptest.workspace = true
+rand_chacha.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
