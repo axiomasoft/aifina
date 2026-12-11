@@ -33,6 +33,8 @@ pub mod catering;
 /// RU construction PBU 2/2008, KS-2/KS-3, retainage, and M-15 tolling orchestration.
 pub mod construction;
 pub mod earnings;
+/// RU holding VGO policy loader, posting coordinator, and HLD-VGO-014 / RU+AE smoke.
+pub mod holding;
 /// Typed domain records, signed `.atcp` pack configuration, and outbound storage port.
 pub mod ports;
 /// RU OSNO 25% + PBU 18/02, AUSN 8%/20%, PSN, municipal tourist & corporate property coordinators.

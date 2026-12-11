@@ -57,6 +57,7 @@ members = [
 
     # --- Layer 8: Industry Configurations & Country Packs ---
     "../../configs/construction",
+    "../../configs/holding",
     "../../configs/payroll",
     "../../configs/marketplaces/crates/aifina-config-marketplaces",
     "../../configs/trade/crates/aifina-config-trade",
@@ -149,6 +150,7 @@ aifina-tax            = { path = "crates/aifina-tax", default-features = false }
 aifina-studio         = { path = "crates/aifina-studio", default-features = false }
 aifina-testkit        = { path = "crates/aifina-testkit", default-features = false }
 aifina-config-construction = { path = "../../configs/construction", default-features = false }
+aifina-config-holding = { path = "../../configs/holding", default-features = false }
 aifina-config-payroll = { path = "../../configs/payroll", default-features = false }
 aifina-config-marketplaces = { path = "../../configs/marketplaces/crates/aifina-config-marketplaces" }
 aifina-config-trade = { path = "../../configs/trade/crates/aifina-config-trade" }
