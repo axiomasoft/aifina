@@ -4,7 +4,8 @@
 #   rust-test-shard.sh --check   fail unless every workspace member is in exactly one shard
 # Groups follow the crate DAG so each shard compiles a narrow slice of the graph:
 # domain = pure SDK and gate crates, storage = PG19/SQLite3MC adapters and their direct
-# consumers, api = the HTTP host, packs = country packs and the bwrap parser sandbox.
+# consumers, api = the HTTP host and the chaos harness driving it, packs = country packs
+# and the bwrap parser sandbox.
 set -euo pipefail
 
 declare -A SHARDS=(
@@ -13,11 +14,11 @@ declare -A SHARDS=(
     aifina-assets aifina-analytics aifina-parties aifina-docs aifina-studio aifina-licensing
     aifina-partners aifina-migration aifina-olap aifina-render aifina-crypto-gost
     aifina-xml-xsd aifina-schema-gen aifina-ci aifina-ctx aifina-qualification aifina-wasm-host
-    aifina-tax-host aifina-bridges aifina-config-trade aifina-config-marketplaces aifina-testkit
-    libsqlite3-sys"
+    aifina-tax-host aifina-bridges aifina-config-trade aifina-config-marketplaces aifina-config-construction
+    aifina-reghub aifina-release-gate aifina-testkit libsqlite3-sys"
   [storage]="aifina-store-pg aifina-store-sqlite aifina-org aifina-config-payroll
-    aifina-client-bridge aifina-launcher aifina-cli"
-  [api]="aifina-api aifina-server"
+    aifina-client-bridge aifina-launcher aifina-cli aifina-config-holding aifina-oem-uniffi aifina-vopr"
+  [api]="aifina-api aifina-server aifina-chaos"
   [packs]="aifina-parser-sandbox aifina-parser-worker aifina-pack-common-wasm aifina-pack-ru-wasm aifina-pack-ae-wasm
     aifina-pack-ru-connector aifina-law-watch-worker aifina-pack-ru-bank"
 )
