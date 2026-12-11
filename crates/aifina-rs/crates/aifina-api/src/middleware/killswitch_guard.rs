@@ -41,7 +41,9 @@ pub fn killswitch_problem_response(
     )
 }
 
-/// Extracts explicit `RegHub` module ID from `X-Axioma-Module-Id` or `/api/v1/reghub/modules/{id}/`.
+/// Extracts the `RegHub` module ID from `/api/v1/reghub/modules/{id}/` or, off that route, from
+/// `X-Axioma-Module-Id`. The path wins: a client header must not redirect the Kill-Switch check
+/// away from the module the route actually invokes.
 #[must_use]
 pub fn extract_target_module_id(headers: &HeaderMap, path: &str) -> Option<String> {
     let hdr = headers
@@ -53,7 +55,7 @@ pub fn extract_target_module_id(headers: &HeaderMap, path: &str) -> Option<Strin
         .strip_prefix(MODULE_INVOKE_PREFIX)
         .and_then(|r| r.split('/').next())
         .filter(|s| !s.is_empty());
-    hdr.or(seg).map(str::to_owned)
+    seg.or(hdr).map(str::to_owned)
 }
 
 /// Barrier 7 enforcement strictly AFTER Barrier 6 `IdempotencyReplayProbe`.
@@ -319,6 +321,22 @@ mod tests {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some("aifina.idempotency.fingerprint_mismatch")
             )
+        );
+
+        let (st, _, _) = send(
+            &app,
+            inv,
+            &[
+                ("Idempotency-Key", "idem-reghub-key-0004"),
+                ("X-Axioma-Module-Id", "ext.cap"),
+            ],
+            json!({"op":"spoofed"}),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "header must not bypass the path"
         );
 
         let (st, hm, b) = send(
