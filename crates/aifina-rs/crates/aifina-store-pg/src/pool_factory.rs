@@ -144,6 +144,10 @@ pub enum PgStoreError {
     #[error("mode migration cutover aborted: {0}")]
     CutoverAborted(String),
 
+    /// Plugin module epoch lagged behind `plg_module_epoch` (`503 aifina.plugin.incompatible_or_parked`).
+    #[error("plugin module epoch stale (ERR_PLG_MODULE_EPOCH_STALE): {0}")]
+    ModuleEpochStale(String),
+
     /// Domain error from a transactional metadata command.
     #[error("metadata operation rejected: {0}")]
     Metadata(ProblemDetails),
@@ -195,6 +199,10 @@ impl PgStoreError {
             }
             Self::CutoverAborted(msg) => {
                 ProblemDetails::from_code("aifina.migration.cutover_aborted", msg.clone())
+            }
+            Self::ModuleEpochStale(msg) => {
+                ProblemDetails::from_code("aifina.plugin.incompatible_or_parked", msg.clone())
+                    .with_status(503)
             }
             Self::RlsViolation(msg) => {
                 ProblemDetails::from_code("aifina.security.rls_violation", msg.clone())

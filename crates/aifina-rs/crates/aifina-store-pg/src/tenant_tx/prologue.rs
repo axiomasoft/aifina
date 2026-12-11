@@ -210,3 +210,41 @@ impl TenantPrologueCtx {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod authz_deadline_tests {
+    use super::super::authz_valid_until_setting;
+
+    #[test]
+    fn writes_expire_one_timeout_after_start() {
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, None),
+            "16000"
+        );
+    }
+
+    #[test]
+    fn explicit_deadline_can_only_tighten() {
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, Some(5_000)),
+            "5000"
+        );
+        assert_eq!(
+            authz_valid_until_setting(true, 1_000, 15_000, Some(99_000)),
+            "16000"
+        );
+    }
+
+    #[test]
+    fn reads_set_no_deadline() {
+        assert_eq!(authz_valid_until_setting(false, 1_000, 15_000, Some(5)), "");
+    }
+
+    #[test]
+    fn deadline_saturates_instead_of_overflowing() {
+        assert_eq!(
+            authz_valid_until_setting(true, i64::MAX, 15_000, None),
+            i64::MAX.to_string()
+        );
+    }
+}

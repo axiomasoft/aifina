@@ -14,6 +14,7 @@ pub mod aot_cache;
 pub mod engine;
 pub mod error;
 pub mod executor;
+pub mod killswitch_hook;
 pub mod limiter;
 pub mod linker;
 pub mod policy;
@@ -42,6 +43,10 @@ pub use engine::{
 pub use error::{WasmHostError, WasmProblemDetails};
 pub use executor::{
     ExecutionProfile, create_sandboxed_store, map_trap_to_rfc9457, run_preinstantiated_blocking,
+};
+pub use killswitch_hook::{
+    POSTING_HOOK_SAVEPOINT, PostingHookAbortDecision, PostingHookAbortGuard,
+    hard_revoke_and_bump_epochs,
 };
 pub use limiter::TrackingLimiter;
 pub use linker::{
@@ -134,6 +139,12 @@ impl WasmHostRuntime {
     pub fn release_idle_pool_memory(&self) {
         self.hook_engine.release_idle_pool_memory();
         self.batch_engine.release_idle_pool_memory();
+    }
+
+    /// Immediately advances Wasmtime epochs on both engines for Barrier-3 `HardRevoked` (`<= 2 ms`).
+    pub fn increment_epochs(&self) {
+        self.hook_engine.increment_epoch();
+        self.batch_engine.increment_epoch();
     }
 }
 

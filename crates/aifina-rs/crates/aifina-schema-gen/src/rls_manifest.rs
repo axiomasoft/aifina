@@ -47,6 +47,7 @@ pub fn baseline_table_specs() -> Vec<TableSpec> {
     specs.extend(crate::seller_report_tables::tables());
     specs.extend(crate::construction_tables::tables());
     specs.extend(crate::holding_tables::tables());
+    specs.extend(crate::reghub_tables::tables());
     specs
 }
 

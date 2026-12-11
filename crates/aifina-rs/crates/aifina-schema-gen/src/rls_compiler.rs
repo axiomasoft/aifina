@@ -157,6 +157,7 @@ pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaG
         out.push_str(crate::payroll_tables::PG_GUARDS);
         out.push_str(crate::tax_tables::PG_GUARDS);
         out.push_str(crate::ru_vat_tables::PG_GUARDS);
+        out.push_str(crate::reghub_tables::PG_MODULE_EPOCH_GUARD_SQL);
     }
     out.push_str("COMMIT;\n");
     Ok(out)

@@ -131,7 +131,7 @@ pub fn detect_blocked_mountinfo_fs(
         let matches = if mount_point == "/" {
             target_str.starts_with('/')
         } else {
-            target_str.as_ref() == mount_point
+            *target_str == *mount_point
                 || target_str
                     .strip_prefix(mount_point.as_str())
                     .is_some_and(|rest| rest.starts_with('/'))

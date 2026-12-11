@@ -25,6 +25,8 @@ pub mod primary_docs;
 pub mod procurement;
 #[cfg(test)]
 mod procurement_smoke;
+/// `RegHub` SQLite `STRICT` adapter (`plg_module_epoch`, `reghub_package_release`, `work_step_log`).
+pub mod reghub;
 /// RU OSNO 25%, AUSN 8%/20%, PSN, tourist & corporate property CQRS adapters, Stage 8 WASM, and migrations.
 pub mod ru_regimes;
 pub mod ru_tks;

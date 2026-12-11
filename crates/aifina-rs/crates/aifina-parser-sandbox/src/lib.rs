@@ -11,6 +11,7 @@
 mod bank_statement_worker;
 pub mod bwrap_runner;
 pub mod ipc;
+pub mod plugin_proc;
 pub mod seatbelt_runner;
 pub mod seccomp;
 pub mod tabular_batch;
@@ -32,6 +33,10 @@ pub use bwrap_runner::{
 pub use ipc::{
     IPC_MAGIC, IPC_VERSION, MAX_IPC_FRAME_BYTES, MAX_IPC_HEADER_BYTES, WorkerRequest,
     WorkerResponse, read_frame, write_frame,
+};
+pub use plugin_proc::{
+    ERR_SANDBOX_OS_UNSUPPORTED, IsolatedProcError, IsolatedProcSpec, PluginProcessKillAction,
+    TargetOs, build_isolated_proc_bwrap_argv, kill_isolated_proc_group, plan_kill_action,
 };
 pub use seatbelt_runner::{
     MACOS_SEATBELT_PROFILE, assert_seatbelt_profile_hardened, build_seatbelt_argv,

@@ -8369,6 +8369,7 @@ DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_stmt ON public.cns_machin
 CREATE TRIGGER trg_worm_cns_machinery_esm7_log_stmt BEFORE UPDATE OR DELETE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_cns_machinery_esm7_log_trunc ON public.cns_machinery_esm7_log;
 CREATE TRIGGER trg_worm_cns_machinery_esm7_log_trunc BEFORE TRUNCATE ON public.cns_machinery_esm7_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.grp_perimeter
 CREATE TABLE IF NOT EXISTS public.grp_perimeter (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -8565,6 +8566,201 @@ DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination_stmt ON public.grp_vgo_elimi
 CREATE TRIGGER trg_worm_grp_vgo_elimination_stmt BEFORE UPDATE OR DELETE ON public.grp_vgo_elimination FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination_trunc ON public.grp_vgo_elimination;
 CREATE TRIGGER trg_worm_grp_vgo_elimination_trunc BEFORE TRUNCATE ON public.grp_vgo_elimination FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_package_catalog
+CREATE TABLE IF NOT EXISTS public.reghub_package_catalog (
+    package_id TEXT COLLATE "C" NOT NULL CHECK (package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    slug TEXT COLLATE "C" NOT NULL CHECK (length(trim(slug)) > 0),
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    display_name TEXT COLLATE "C" NOT NULL CHECK (length(trim(display_name)) > 0),
+    tier TEXT COLLATE "C" NOT NULL CHECK (tier IN ('first_party', 'third_party')),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (package_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_package_catalog_slug_uq ON public.reghub_package_catalog (slug);
+ALTER TABLE public.reghub_package_catalog OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.reghub_package_catalog FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.reghub_package_catalog TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_reghub_package_catalog_trunc ON public.reghub_package_catalog;
+CREATE TRIGGER trg_worm_reghub_package_catalog_trunc BEFORE TRUNCATE ON public.reghub_package_catalog FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_package_release
+CREATE TABLE IF NOT EXISTS public.reghub_package_release (
+    release_id TEXT COLLATE "C" NOT NULL CHECK (release_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    package_id TEXT COLLATE "C" NOT NULL CHECK (package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    version TEXT COLLATE "C" NOT NULL CHECK (length(trim(version)) > 0),
+    tier TEXT COLLATE "C" NOT NULL CHECK (tier IN ('first_party', 'third_party')),
+    sandbox_kind TEXT COLLATE "C" NOT NULL CHECK (sandbox_kind IN ('third_party_wasm', 'third_party_isolated_proc')),
+    ui_isolation_mode TEXT COLLATE "C" NOT NULL CHECK (ui_isolation_mode IN ('managed_forms_v2', 'sep1865_iframe_webview', 'first_party_mf2')),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('SUBMITTED', 'STAGE_A_PASSED', 'PUBLISHED', 'SECURITY_REVOKED')),
+    afpkg_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(afpkg_sha256) = 64),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (release_id),
+    FOREIGN KEY (package_id) REFERENCES reghub_package_catalog (package_id),
+    CONSTRAINT chk_mf2_first_party_only CHECK (tier = 'first_party' OR ui_isolation_mode <> 'first_party_mf2')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_package_release_pkg_ver_uq ON public.reghub_package_release (package_id, version);
+ALTER TABLE public.reghub_package_release OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.reghub_package_release FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.reghub_package_release TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_reghub_package_release_trunc ON public.reghub_package_release;
+CREATE TRIGGER trg_worm_reghub_package_release_trunc BEFORE TRUNCATE ON public.reghub_package_release FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.plg_module_epoch
+CREATE TABLE IF NOT EXISTS public.plg_module_epoch (
+    module_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(module_id)) > 0),
+    generation BIGINT NOT NULL DEFAULT 1 CHECK (generation > 0),
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('ACTIVE', 'PARKED', 'SECURITY_REVOKED')),
+    reason TEXT COLLATE "C" NOT NULL CHECK (reason IN ('NONE', 'SECURITY_REVOKED', 'COMPAT_GATE', 'ADMIN_PARK')),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (module_id)
+);
+ALTER TABLE public.plg_module_epoch OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.plg_module_epoch FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.plg_module_epoch TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_plg_module_epoch_trunc ON public.plg_module_epoch;
+CREATE TRIGGER trg_worm_plg_module_epoch_trunc BEFORE TRUNCATE ON public.plg_module_epoch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_vendor_tax_profiles
+CREATE TABLE IF NOT EXISTS public.reghub_vendor_tax_profiles (
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_inn TEXT COLLATE "C" NOT NULL CHECK (length(trim(vendor_inn)) > 0),
+    tax_regime TEXT COLLATE "C" NOT NULL CHECK (length(trim(tax_regime)) > 0),
+    is_self_employed BOOLEAN NOT NULL DEFAULT FALSE,
+    ytd_gross_minor BIGINT NOT NULL DEFAULT 0 CHECK (ytd_gross_minor >= 0),
+    fee_charged_cum_minor BIGINT NOT NULL DEFAULT 0 CHECK (fee_charged_cum_minor >= 0),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (vendor_id),
+    UNIQUE (vendor_inn)
+);
+ALTER TABLE public.reghub_vendor_tax_profiles OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.reghub_vendor_tax_profiles FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT ON TABLE public.reghub_vendor_tax_profiles TO axioma_app, axioma_ledger_guard;
+DROP TRIGGER IF EXISTS trg_worm_reghub_vendor_tax_profiles_trunc ON public.reghub_vendor_tax_profiles;
+CREATE TRIGGER trg_worm_reghub_vendor_tax_profiles_trunc BEFORE TRUNCATE ON public.reghub_vendor_tax_profiles FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_org_installation
+CREATE TABLE IF NOT EXISTS public.reghub_org_installation (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    package_id TEXT COLLATE "C" NOT NULL CHECK (package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    release_id TEXT COLLATE "C" NOT NULL CHECK (release_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    module_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(module_id)) > 0),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('INSTALLED', 'PARKED', 'UNINSTALLED')),
+    installed_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (release_id) REFERENCES reghub_package_release (release_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_org_installation_module_uq ON public.reghub_org_installation (org_id, module_id);
+CALL axioma.install_paired_force_rls('public', 'reghub_org_installation', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_reghub_org_installation_trunc ON public.reghub_org_installation;
+CREATE TRIGGER trg_worm_reghub_org_installation_trunc BEFORE TRUNCATE ON public.reghub_org_installation FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.work_step_log
+CREATE TABLE IF NOT EXISTS public.work_step_log (
+    job_id TEXT COLLATE "C" NOT NULL CHECK (job_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    step_no BIGINT NOT NULL CHECK (step_no >= 0),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    module_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(module_id)) > 0),
+    outbound_idem_key TEXT COLLATE "C" NOT NULL CHECK (length(trim(outbound_idem_key)) > 0),
+    payload_origin_release_sha TEXT COLLATE "C" NOT NULL CHECK (length(payload_origin_release_sha) = 64),
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('PREPARED', 'SENT', 'ACKED', 'PARKED_BY_KILL_SWITCH', 'PARKED_IN_DOUBT')),
+    attempt_count BIGINT NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (job_id, step_no),
+    UNIQUE (org_id, outbound_idem_key),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id)
+);
+CREATE INDEX IF NOT EXISTS work_step_log_org_mod_state_idx ON public.work_step_log (org_id, module_id, state);
+CALL axioma.install_paired_force_rls('public', 'work_step_log', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_work_step_log_trunc ON public.work_step_log;
+CREATE TRIGGER trg_worm_work_step_log_trunc BEFORE TRUNCATE ON public.work_step_log FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_mor_order_ledger
+CREATE TABLE IF NOT EXISTS public.reghub_mor_order_ledger (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_inn TEXT COLLATE "C" NOT NULL CHECK (length(trim(vendor_inn)) > 0),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    gross_minor BIGINT NOT NULL CHECK (gross_minor > 0),
+    fee_minor BIGINT NOT NULL CHECK (fee_minor >= 0),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor >= 0),
+    order_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(order_date)),
+    receipt_uuid TEXT COLLATE "C",
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('SETTLED', 'REFUNDED', 'PARTIALLY_REFUNDED')),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (vendor_id) REFERENCES reghub_vendor_tax_profiles (vendor_id)
+);
+CREATE INDEX IF NOT EXISTS reghub_mor_order_vendor_date_idx ON public.reghub_mor_order_ledger (org_id, vendor_inn, order_date);
+CALL axioma.install_paired_force_rls('public', 'reghub_mor_order_ledger', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_reghub_mor_order_ledger_trunc ON public.reghub_mor_order_ledger;
+CREATE TRIGGER trg_worm_reghub_mor_order_ledger_trunc BEFORE TRUNCATE ON public.reghub_mor_order_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_fee_layer
+CREATE TABLE IF NOT EXISTS public.reghub_fee_layer (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    order_id TEXT COLLATE "C" NOT NULL CHECK (order_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    layer_seq BIGINT NOT NULL CHECK (layer_seq >= 1),
+    agent_upd_id TEXT COLLATE "C" NOT NULL CHECK (agent_upd_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    fee_minor BIGINT NOT NULL CHECK (fee_minor >= 0),
+    vat_minor BIGINT NOT NULL CHECK (vat_minor >= 0),
+    unwound_minor BIGINT NOT NULL DEFAULT 0 CHECK (unwound_minor >= 0),
+    fiscal_quarter TEXT COLLATE "C" NOT NULL CHECK (length(fiscal_quarter) = 7),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id),
+    CHECK (unwound_minor <= fee_minor)
+);
+CREATE INDEX IF NOT EXISTS reghub_fee_layer_lifo_idx ON public.reghub_fee_layer (org_id, vendor_id, layer_seq);
+CALL axioma.install_paired_force_rls('public', 'reghub_fee_layer', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_reghub_fee_layer_trunc ON public.reghub_fee_layer;
+CREATE TRIGGER trg_worm_reghub_fee_layer_trunc BEFORE TRUNCATE ON public.reghub_fee_layer FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_vendor_settlement
+CREATE TABLE IF NOT EXISTS public.reghub_vendor_settlement (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    balance_minor BIGINT NOT NULL DEFAULT 0,
+    doubtful_debt_minor BIGINT NOT NULL DEFAULT 0 CHECK (doubtful_debt_minor >= 0),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id),
+    FOREIGN KEY (vendor_id) REFERENCES reghub_vendor_tax_profiles (vendor_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reghub_vendor_settlement_org_vendor_cur_uq ON public.reghub_vendor_settlement (org_id, vendor_id, currency);
+CALL axioma.install_paired_force_rls('public', 'reghub_vendor_settlement', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_reghub_vendor_settlement_trunc ON public.reghub_vendor_settlement;
+CREATE TRIGGER trg_worm_reghub_vendor_settlement_trunc BEFORE TRUNCATE ON public.reghub_vendor_settlement FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reghub_payout_holdback
+CREATE TABLE IF NOT EXISTS public.reghub_payout_holdback (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    order_id TEXT COLLATE "C" NOT NULL CHECK (order_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    vendor_id TEXT COLLATE "C" NOT NULL CHECK (vendor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    currency TEXT COLLATE "C" NOT NULL CHECK (length(currency) = 3 AND upper(currency) = currency),
+    holdback_minor BIGINT NOT NULL CHECK (holdback_minor >= 0),
+    release_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(release_on)),
+    receipt_uuid TEXT COLLATE "C",
+    refund_link_id TEXT COLLATE "C" CHECK ((refund_link_id IS NULL OR (refund_link_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    status TEXT COLLATE "C" NOT NULL CHECK (status IN ('HELD', 'RELEASED', 'HOLD_RECEIPT_ANNULLED', 'ANNULLED_BY_REFUND', 'CLAWED_BACK')),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id)
+);
+CREATE INDEX IF NOT EXISTS reghub_payout_holdback_vendor_status_idx ON public.reghub_payout_holdback (org_id, vendor_id, status);
+CALL axioma.install_paired_force_rls('public', 'reghub_payout_holdback', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_reghub_payout_holdback_trunc ON public.reghub_payout_holdback;
+CREATE TRIGGER trg_worm_reghub_payout_holdback_trunc BEFORE TRUNCATE ON public.reghub_payout_holdback FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
@@ -10563,4 +10759,20 @@ CREATE TRIGGER trg_ru_vat_sales_book_lock
     BEFORE INSERT ON public.ru_vat_sales_book
     FOR EACH ROW EXECUTE FUNCTION axioma.fn_ru_vat_book_period_lock_guard();
 
+CREATE OR REPLACE FUNCTION axioma.fn_guard_plg_module_epoch() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, axioma AS $$
+DECLARE v_epochs text; v_exp bigint; v_gen bigint; v_st text;
+BEGIN
+    IF TG_TABLE_NAME = 'work_step_log' AND NEW.state IN ('PARKED_BY_KILL_SWITCH', 'PARKED_IN_DOUBT') THEN RETURN NEW; END IF;
+    v_epochs := current_setting('axioma.module_epochs', true);
+    IF v_epochs IS NULL OR length(trim(v_epochs)) = 0 THEN RETURN NEW; END IF;
+    v_exp := NULLIF((v_epochs::jsonb ->> NEW.module_id), '')::bigint;
+    SELECT generation, state INTO v_gen, v_st FROM public.plg_module_epoch WHERE module_id = NEW.module_id;
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    IF v_st <> 'ACTIVE' OR v_exp IS NULL OR v_gen > v_exp THEN
+        RAISE EXCEPTION 'ERR_PLG_MODULE_EPOCH_STALE: module=% live_gen=% expected_gen=% state=%', NEW.module_id, v_gen, v_exp, v_st USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END; $$;
+DROP TRIGGER IF EXISTS trg_work_step_log_module_epoch ON public.work_step_log;
+CREATE TRIGGER trg_work_step_log_module_epoch BEFORE INSERT OR UPDATE ON public.work_step_log FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_plg_module_epoch();
 COMMIT;
