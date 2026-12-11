@@ -27,7 +27,7 @@ pub(crate) use services::dispatch_versioned;
 
 use std::sync::Arc;
 
-use aifina_authz::{AbacContext, BoundaryFreePayloadValidator, is_ai_forbidden_key};
+use aifina_authz::{AbacContext, BoundaryFreePayloadValidator};
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_ports::QueryRequest;
 use axum::body::Body;
@@ -83,24 +83,7 @@ pub fn mcp_method_not_allowed_response(method: &str) -> Response<Body> {
     )
 }
 
-fn is_forbidden_mcp_tool(tool_name: &str) -> bool {
-    let logical = tool_name.replace("__", ".");
-    let tool_name = logical.as_str();
-    is_ai_forbidden_key(tool_name.strip_prefix("aifina.").unwrap_or(tool_name))
-        || matches!(
-            tool_name,
-            "aifina.bank.push_payment_order_draft"
-                | "aifina.bank.draft.push_unsigned"
-                | "aifina.bank.payment.sign_send"
-                | "aifina.bank.draft.push_signed"
-                | "aifina.tax.declaration.sign_submit"
-                | "aifina.edo.document.sign_ukep"
-                | "aifina.ledger.period.hard_seal"
-                | "aifina.pii.subject.shred"
-                | "aifina.authz.role.grant"
-                | "aifina.lic.envelope.override"
-        )
-}
+pub(in crate::mcp) use tool_execution::is_forbidden_mcp_tool;
 
 fn budget_problem(err: PageError) -> ProblemDetails {
     let code = if matches!(err, PageError::TooLarge(_)) {
@@ -137,6 +120,10 @@ pub(crate) async fn dispatch_scoped_mcp(
     dispatch_versioned(state, ctx, req, now_secs, sibling, legacy, None).await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "MCP JSON-RPC dispatch passes explicit request-scoped security barriers"
+)]
 async fn dispatch(
     state: &McpServices<'_>,
     ctx: &TenantCtx,
@@ -145,6 +132,7 @@ async fn dispatch(
     sibling: bool,
     legacy: bool,
     key: Option<&str>,
+    reghub_ks: Option<&aifina_reghub::FourBarrierKillSwitchCoordinator>,
 ) -> Response<Body> {
     let id = req.id.unwrap_or(Value::Null);
     if req.jsonrpc != "2.0" {
@@ -220,7 +208,12 @@ async fn dispatch(
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             };
             match disclosure::list_live_tools(catalog, &tools, &req.params, ctx, &snap, sibling) {
-                Ok(result) => Ok(result),
+                Ok(mut result) => {
+                    if let Some(ks) = reghub_ks {
+                        crate::middleware::killswitch_guard::filter_mcp_tools_list(ks, &mut result);
+                    }
+                    Ok(result)
+                }
                 Err(prob) => return jcs_problem_response_with_headers(&prob, None, None),
             }
         }

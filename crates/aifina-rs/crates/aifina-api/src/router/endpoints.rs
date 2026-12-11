@@ -66,6 +66,14 @@ pub(super) async fn handle_mcp_v1(
             ));
         }
     };
+    if let Some(resp) = crate::middleware::killswitch_guard::check_mcp_killswitch(
+        &state,
+        &headers,
+        &req,
+        &pctx.tenant_ctx,
+    ) {
+        return resp;
+    }
     let now_secs = current_epoch_secs(&state);
     // Authentication verifies this token in preference to Bearer on /mcp/v1.
     let legacy = match stateless_handler::validate(&headers, &req, now_secs) {

@@ -54,7 +54,7 @@ impl McpServices<'_> {
         // Only the CRM summary is available to the authenticated standalone owner.
         let crm = req.method == "tools/call"
             && req.params["name"] == "aifina_federation_check_counterparty_compliance_54_1";
-        let response = super::dispatch(self, ctx, req, now, crm, false, None).await;
+        let response = super::dispatch(self, ctx, req, now, crm, false, None, None).await;
         let body = response
             .into_body()
             .collect()
@@ -118,6 +118,7 @@ pub(crate) async fn dispatch_versioned(
         }
     }
 
+    let ks = state.reghub_killswitch.load();
     super::dispatch(
         &McpServices::from_state(state),
         ctx,
@@ -126,6 +127,7 @@ pub(crate) async fn dispatch_versioned(
         sibling,
         legacy,
         key,
+        Some(&ks),
     )
     .await
 }

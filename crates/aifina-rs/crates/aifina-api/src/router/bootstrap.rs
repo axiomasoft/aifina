@@ -73,6 +73,10 @@ impl ApiState {
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            reghub_killswitch: ArcSwap::from_pointee(
+                aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
+            ),
+            reghub_capabilities: Arc::new(crate::routes::reghub::CapabilityTokenStore::default()),
             authz,
             pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
             idempotency: IdempotencyCoordinator::new(),
@@ -227,6 +231,10 @@ impl ApiState {
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
             kill_switch: ArcSwap::from_pointee(KillSwitchSnapshot::default()),
+            reghub_killswitch: ArcSwap::from_pointee(
+                aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
+            ),
+            reghub_capabilities: Arc::new(crate::routes::reghub::CapabilityTokenStore::default()),
             authz,
             pii_vault,
             idempotency: IdempotencyCoordinator::new(),

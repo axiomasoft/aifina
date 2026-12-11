@@ -139,6 +139,10 @@ pub struct ApiState {
     pub active_tx_count: AtomicU64,
     /// Lock-free Kill-Switch snapshot (`< 5 ms` Barrier 7).
     pub kill_switch: ArcSwap<KillSwitchSnapshot>,
+    /// Per-module 4-barrier `RegHub` Kill-Switch coordinator (`ArcSwap`).
+    pub reghub_killswitch: ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>,
+    /// `RegHub` SEP-1865 opaque capability token store (`sha256`-only).
+    pub reghub_capabilities: Arc<crate::routes::reghub::CapabilityTokenStore>,
     /// P2.4 server-side authorization runtime (`PersonaRoleRegistry`, `AdaptiveSodEngine`,
     /// `ZeroTtlSnapshotCache`, `McpToolRegistry`, FLS & AuditRead fault injection).
     pub authz: AuthzRuntime,
@@ -360,6 +364,7 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .merge(crate::routes::partner::partner_router())
         .merge(crate::routes::personas::personas_router())
         .merge(crate::routes::pii_vault::pii_vault_router())
+        .merge(crate::routes::reghub::router())
         .layer(from_fn_with_state(
             Arc::clone(&state),
             nine_barrier_pipeline,
