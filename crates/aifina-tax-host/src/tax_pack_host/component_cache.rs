@@ -58,7 +58,7 @@ impl ComponentCache {
     }
 }
 
-pub(super) fn load(
+pub(crate) fn load(
     wasm: &[u8],
     digest: &str,
 ) -> Result<(&'static WasmHostRuntime, Component), ProblemDetails> {

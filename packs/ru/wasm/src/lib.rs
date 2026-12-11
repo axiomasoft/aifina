@@ -41,6 +41,8 @@ pub mod local_taxes {
     /// Four-state `TerritoryCoverageState` tourist tax and 425-FZ corporate property verifier.
     pub mod tourist_and_property;
 }
+/// `aifina:localization@2.0.0` `evaluate-batch` contract and dispatcher.
+pub mod localization;
 /// Corporate profit tax (`25%` / IT `5%`), PBU 18/02 No. 121n, and Appendix 5 branch allocator.
 pub mod osno;
 mod payroll;
@@ -48,11 +50,14 @@ mod payroll;
 pub mod psn {
     /// Day-prorated patent calculation and `20M -> 15M -> 10M` cross-limit evaluator.
     pub mod patent_and_cross_limit;
+    /// PSN patent registry evaluation summary & cross-limit validator.
+    pub mod psn_and_local_coordinator;
 }
 pub mod rnpt_tax_router;
 /// Pure RU marketplace seller tax procedure (`ru.marketplace.seller_tax`).
 pub mod seller_tax;
-mod usn;
+/// Pure RU simplified tax system (`USN`) procedures and planners.
+pub mod usn;
 /// Pure RU VAT period procedures.
 pub mod vat;
 
@@ -84,6 +89,9 @@ pub fn dispatch_procedure(code: &str, snapshot: &str) -> Result<Vec<vat::DeltaOu
         "RU_TOURIST_TAX" => local_taxes::tourist_and_property::run_tourist_tax(snapshot),
         "RU_CORP_PROPERTY_VERIFY" => {
             local_taxes::tourist_and_property::run_corp_property_verify(snapshot)
+        }
+        "ru.localization.evaluate_batch" => {
+            localization::dispatch_evaluate_batch_envelope(snapshot)
         }
         _ => vat::dispatch_procedure(code, snapshot),
     }
@@ -315,7 +323,7 @@ pub fn parse_chunk_rows(chunk_jcs: &str) -> Result<usize, PackErr> {
     Ok(rows.len())
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "localization-v2")))]
 #[expect(
     unsafe_code,
     reason = "wit-bindgen generates canonical WASI 0.2 ABI export shims"
@@ -444,6 +452,85 @@ mod wit_export {
     }
 
     export!(RuVatPack);
+
+    fn alloc_aligned<T>(new_len: usize) -> *mut u8 {
+        let count = new_len.div_ceil(core::mem::size_of::<T>());
+        let mut v = Vec::<T>::with_capacity(count);
+        let ptr = v.as_mut_ptr().cast::<u8>();
+        core::mem::forget(v);
+        ptr
+    }
+
+    #[unsafe(export_name = "cabi_realloc")]
+    extern "C" fn cabi_realloc(
+        _old_ptr: *mut u8,
+        old_len: usize,
+        align: usize,
+        new_len: usize,
+    ) -> *mut u8 {
+        if old_len != 0 {
+            core::arch::wasm32::unreachable();
+        }
+        if new_len == 0 {
+            return core::ptr::without_provenance_mut(align);
+        }
+        match align {
+            1 => alloc_aligned::<u8>(new_len),
+            2 => alloc_aligned::<u16>(new_len),
+            4 => alloc_aligned::<u32>(new_len),
+            8 => alloc_aligned::<u64>(new_len),
+            16 => alloc_aligned::<u128>(new_len),
+            _ => core::arch::wasm32::unreachable(),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "localization-v2"))]
+#[expect(
+    unsafe_code,
+    reason = "wit-bindgen generates canonical WASI 0.2 ABI export shims"
+)]
+mod wit_localization_export {
+    use alloc::vec::Vec;
+
+    wit_bindgen::generate!({
+        path: "../../../contracts/wit/aifina-localization-2.0.wit",
+        world: "localization-pack",
+    });
+
+    struct RuLocalizationPack;
+
+    impl Guest for RuLocalizationPack {
+        fn evaluate_batch(request: BatchEvalRequest) -> Result<BatchEvalResponse, EvalError> {
+            use aifina::localization::types as wit_types;
+            let req = crate::localization::BatchEvalRequest {
+                operation_code: request.operation_code,
+                effective_date: request.effective_date,
+                policy_snapshot_json: request.policy_snapshot_json,
+                batch_facts_jcs: request.batch_facts_jcs,
+            };
+            let resp = crate::localization::evaluate_batch(&req).map_err(|e| EvalError {
+                code: e.code,
+                detail: e.detail,
+                hint: e.hint,
+            })?;
+            Ok(BatchEvalResponse {
+                pack_version: resp.pack_version,
+                items: resp
+                    .items
+                    .into_iter()
+                    .map(|it| wit_types::EvalOutputItem {
+                        item_key: it.item_key,
+                        result_jcs: it.result_jcs,
+                        rule_trace_sha256: it.rule_trace_sha256,
+                    })
+                    .collect(),
+                summary_jcs: resp.summary_jcs,
+            })
+        }
+    }
+
+    export!(RuLocalizationPack);
 
     fn alloc_aligned<T>(new_len: usize) -> *mut u8 {
         let count = new_len.div_ceil(core::mem::size_of::<T>());

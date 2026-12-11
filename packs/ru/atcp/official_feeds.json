@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "atcp/2.0",
+  "jurisdiction": "RU",
+  "feeds": [
+    {
+      "feedId": "cbr_key_rate_and_fx",
+      "kind": "CENTRAL_BANK",
+      "baseUrl": "https://www.cbr.ru/scripts/",
+      "cadence": "DAILY"
+    },
+    {
+      "feedId": "fns_xsd_registry",
+      "kind": "TAX_AUTHORITY_SCHEMAS",
+      "baseUrl": "https://www.nalog.gov.ru/rn77/about_fts/docs/",
+      "cadence": "ON_RELEASE"
+    },
+    {
+      "feedId": "pravo_gov_ru",
+      "kind": "STATUTORY_GAZETTE",
+      "baseUrl": "http://publication.pravo.gov.ru/api/",
+      "cadence": "DAILY"
+    }
+  ]
+}

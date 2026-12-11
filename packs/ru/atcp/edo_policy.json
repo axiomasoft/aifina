@@ -1,0 +1,19 @@
+{
+  "jurisdiction": "RU",
+  "operatorPrefixes": {
+    "2BE": "saby",
+    "2BM": "diadoc"
+  },
+  "roamingMaxDocumentsPerEnvelope": 1,
+  "schemaVersion": 2,
+  "techAckWireCodes": {
+    "CLARIFICATION_REQUEST": "2999",
+    "DELIVERY_RECEIPT": "1999",
+    "INFORMATIONAL": "4002",
+    "MANDATE_OR_SIGNATURE_HOLD": "2007",
+    "REJECTION": "3999",
+    "STRUCTURED_CUSTOM": "4003"
+  },
+  "universalMessageOnlyCutoffDate": "2027-01-11",
+  "usSchemaId": "ON_UNIVSOOB_1_997_00_05_01_01"
+}
