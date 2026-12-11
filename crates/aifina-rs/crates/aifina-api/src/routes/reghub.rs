@@ -125,19 +125,29 @@ impl CapabilityTokenStore {
         }
         let token = format!("af_cap_{}", hex::encode(raw));
         let expires_at_ms = now_secs.saturating_add(ttl_secs).saturating_mul(1000);
-        if let Ok(mut g) = self.records.lock() {
-            g.push(CapRecord {
-                sha: Sha256::digest(token.as_bytes()).into(),
-                session_org_mod: (
-                    ctx.session_id.to_string(),
-                    ctx.org_id.to_string(),
-                    module_id.to_owned(),
-                ),
-                generation,
-                scopes: req_scopes.to_vec(),
-                expires_at_ms,
-            });
-        }
+        // A token that was never stored must not be handed out, and expired digests are dropped
+        // here so repeated minting cannot grow the store without bound.
+        let mut g = self.records.lock().map_err(|_| {
+            err(
+                "aifina.internal.unexpected",
+                500,
+                "capability store unavailable",
+            )
+        })?;
+        let now_ms = now_secs.saturating_mul(1000);
+        g.retain(|r| r.expires_at_ms > now_ms);
+        g.push(CapRecord {
+            sha: Sha256::digest(token.as_bytes()).into(),
+            session_org_mod: (
+                ctx.session_id.to_string(),
+                ctx.org_id.to_string(),
+                module_id.to_owned(),
+            ),
+            generation,
+            scopes: req_scopes.to_vec(),
+            expires_at_ms,
+        });
+        drop(g);
         Ok(MintedCapabilityResponse {
             capability_token: token,
             expires_at_epoch_ms: expires_at_ms,
@@ -295,4 +305,48 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
             "/api/v1/reghub/modules/{moduleId}/invoke",
             post(handle_module_invoke),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+    use aifina_reghub::{FLAG_ACTIVE, PluginSlotState};
+    use std::sync::atomic::{AtomicU8, AtomicU32};
+
+    #[test]
+    fn minting_drops_expired_digests() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = TenantCtx {
+            org_id: OrgId::generate(),
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            tenant_id: TenantId::generate(),
+            session_id: SessionId::generate(),
+            active_role_id: "owner".into(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".into(),
+            read_sensitive: false,
+        };
+        let slot = PluginSlotState::Active {
+            generation: 1,
+            artifact_sha256: [3; 32],
+            runtime_flag: Arc::new(AtomicU8::new(FLAG_ACTIVE)),
+            in_flight: Arc::new(AtomicU32::new(0)),
+        };
+        let coord =
+            FourBarrierKillSwitchCoordinator::new(HashMap::from([("ext.cap".into(), slot)]));
+        let store = CapabilityTokenStore::default();
+        store.register_granted_scopes("ext.cap", vec!["docs:invoice:read".into()]);
+        let scopes = ["docs:invoice:read".to_owned()];
+        for now in [1_000, 1_005, 1_020] {
+            store
+                .mint(&ctx, "ext.cap", &scopes, 15, now, &coord)
+                .map_err(|_| "mint")?;
+        }
+        // The first two tokens expired at 1_015 and 1_020; only the newest digest remains.
+        assert_eq!(store.stored_digest_count(), 1);
+        Ok(())
+    }
 }
