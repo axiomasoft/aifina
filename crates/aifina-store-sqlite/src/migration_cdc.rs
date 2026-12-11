@@ -18,6 +18,7 @@ pub use snapshot::read_sqlite_table_canonical_rows;
 use std::collections::{BTreeSet, HashSet};
 
 use aifina_core::ProblemDetails;
+pub use aifina_ports::OfflineSyncOperation;
 use aifina_schema_gen::{LogicalType, baseline_table_specs};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
@@ -44,27 +45,6 @@ pub struct SqliteCdcRecord {
     pub old_row_payload_jcs: Option<String>,
     /// Capture timestamp (UTC ms).
     pub recorded_at: i64,
-}
-
-/// Offline sync operations checked against `sync_cursor.mode` (`Material #23 §3.1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OfflineSyncOperation {
-    /// Allowed in `STANDALONE` and `CLOUD_REPLICA`.
-    UpsertDraft,
-    /// Allowed in `STANDALONE` and `CLOUD_REPLICA`.
-    DeleteDraft,
-    /// Allowed in `STANDALONE` and `CLOUD_REPLICA`.
-    RequestPost,
-    /// Allowed in `STANDALONE` and `CLOUD_REPLICA`.
-    UpsertRefRequest,
-    /// Forbidden (`409`) in `CLOUD_REPLICA` (`Cloud-Offline`).
-    FiscalNumbering,
-    /// Forbidden (`409`) in `CLOUD_REPLICA` (`Cloud-Offline`).
-    PostDocument,
-    /// Forbidden (`409`) in `CLOUD_REPLICA` (`Cloud-Offline`).
-    ReverseEntry,
-    /// Forbidden (`409`) in `CLOUD_REPLICA` (`Cloud-Offline`).
-    ClosePeriod,
 }
 
 /// Polls unapplied CDC entries `WHERE applied_at IS NULL ORDER BY cdc_seq ASC LIMIT <= 500`.

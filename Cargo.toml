@@ -14,7 +14,6 @@ members = [
     "crates/aifina-authz",
 
     # --- Layer 1: Infrastructure Runtime & Thin Adapters (<=250 LOC per wrapper) ---
-    "crates/aifina-libsqlite3-sys",
     "crates/aifina-schema-gen",
     "crates/aifina-store-pg",
     "crates/aifina-store-sqlite",
@@ -97,7 +96,7 @@ publish = false
 # Single `links = "sqlite3"` Owner Patch (`sqlite3mc 2.7.1` over SQLite `3.54.1`)
 # -----------------------------------------------------------------------------
 [patch.crates-io]
-libsqlite3-sys = { path = "crates/aifina-libsqlite3-sys" }
+libsqlite3-sys = { path = "../packages/erp-sdk/crates/axioma-libsqlite3-sys" }
 
 # -----------------------------------------------------------------------------
 # Workspace-Wide Safety & Zero-Panic / Zero-Float Lints
@@ -129,11 +128,20 @@ undocumented_unsafe_blocks = "deny"
 # Pinned Workspace Dependency Graph (Normative `specs/v2/01 §4.1` Pins)
 # -----------------------------------------------------------------------------
 [workspace.dependencies]
-# 0. External Axioma Platform ERP SDK v2 Tier 0 & Tooling crates
+# 0. External Axioma Platform ERP SDK v2 Tier 0, Tier 1 & Tooling crates
 axioma-core           = { path = "../packages/erp-sdk/crates/axioma-core", default-features = false }
 axioma-ports          = { path = "../packages/erp-sdk/crates/axioma-ports", default-features = false }
 axioma-authz          = { path = "../packages/erp-sdk/crates/axioma-authz", default-features = false }
 axioma-schema-gen     = { path = "../packages/erp-sdk/crates/axioma-schema-gen", default-features = false }
+axioma-store-pg       = { path = "../packages/erp-sdk/crates/axioma-store-pg", default-features = false }
+axioma-store-sqlite   = { path = "../packages/erp-sdk/crates/axioma-store-sqlite", default-features = false }
+axioma-mode-migration = { path = "../packages/erp-sdk/crates/axioma-mode-migration", default-features = false }
+axioma-wasm-host      = { path = "../packages/erp-sdk/crates/axioma-wasm-host", default-features = false }
+axioma-xml-xsd        = { path = "../packages/erp-sdk/crates/axioma-xml-xsd", default-features = false }
+axioma-parser-sandbox = { path = "../packages/erp-sdk/crates/axioma-parser-sandbox", default-features = false }
+axioma-render         = { path = "../packages/erp-sdk/crates/axioma-render", default-features = false }
+axioma-olap           = { path = "../packages/erp-sdk/crates/axioma-olap", default-features = false }
+axioma-launcher       = { path = "../packages/erp-sdk/crates/axioma-launcher", default-features = false }
 axioma-ci             = { path = "../packages/erp-sdk/crates/axioma-ci", default-features = false }
 axioma-ctx            = { path = "../packages/erp-sdk/crates/axioma-ctx", default-features = false }
 

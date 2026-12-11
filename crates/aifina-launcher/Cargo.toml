@@ -14,26 +14,22 @@ path = "src/main.rs"
 
 [dependencies]
 aifina-core = { workspace = true }
-aifina-store-sqlite = { workspace = true }
-tough = { workspace = true }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-platform-verifier = { workspace = true }
-rustix = { workspace = true }
-zip = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
+axioma-launcher = { workspace = true }
 semver = { workspace = true }
-url = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-jiff = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
-futures-util = { workspace = true }
+url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+aifina-store-sqlite = { workspace = true }
 ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+jiff = { workspace = true }
+semver = { workspace = true }
+sha2 = { workspace = true }
+tough = { workspace = true }
+zip = { workspace = true }
 
 [lints]
 workspace = true

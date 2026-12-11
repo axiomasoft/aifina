@@ -535,18 +535,13 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-store-sqlite",
+ "axioma-launcher",
  "ed25519-dalek",
- "futures-util",
  "hex",
  "jiff 0.2.46",
- "rustix",
- "rustls",
- "rustls-platform-verifier",
  "semver",
- "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.21",
  "tokio",
  "tough",
  "url",
@@ -636,14 +631,10 @@ dependencies = [
 name = "aifina-olap"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
  "arrow",
- "bytes",
+ "axioma-olap",
  "parquet",
- "rust_decimal",
- "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1053,7 +1044,9 @@ dependencies = [
  "axioma-banking",
  "axioma-edo",
  "axioma-integrations",
+ "axioma-mode-migration",
  "axioma-ocr",
+ "axioma-store-pg",
  "axioma-submission",
  "axum",
  "base64 0.23.1",
@@ -1127,6 +1120,7 @@ dependencies = [
  "axioma-edo",
  "axioma-integrations",
  "axioma-ocr",
+ "axioma-store-sqlite",
  "axioma-submission",
  "base64 0.23.1",
  "bip39",
@@ -1307,24 +1301,14 @@ name = "aifina-wasm-host"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "blake3",
+ "axioma-wasm-host",
  "ed25519-dalek",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.12.1",
  "libc",
- "rand_chacha 0.9.0",
- "serde",
- "serde_json",
  "sha2 0.10.9",
- "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "wasm-encoder 0.228.0",
- "wasmparser 0.263.0",
  "wasmtime",
- "wasmtime-wasi",
  "wit-parser 0.263.0",
 ]
 
@@ -1984,6 +1968,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-launcher"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-store-sqlite",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "jiff 0.2.46",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tough",
+ "url",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "axioma-mode-migration"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-schema-gen",
+ "axioma-store-pg",
+ "axioma-store-sqlite",
+ "blake3",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sqlx",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "axioma-ocr"
 version = "0.1.0"
 dependencies = [
@@ -1999,6 +2027,20 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "axioma-olap"
+version = "0.2.0"
+dependencies = [
+ "arrow",
+ "axioma-core",
+ "bytes",
+ "parquet",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2021,6 +2063,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-store-pg"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "blake3",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "jiff 0.2.46",
+ "sea-query",
+ "sea-query-sqlx",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "axioma-store-sqlite"
+version = "0.2.0"
+dependencies = [
+ "android-native-keyring-store",
+ "argon2",
+ "axioma-core",
+ "axioma-ports",
+ "axioma-schema-gen",
+ "bip39",
+ "blake3",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "hkdf 0.12.4",
+ "jiff 0.2.46",
+ "jni 0.21.1",
+ "keyring-core",
+ "libc",
+ "libsqlite3-sys",
+ "linux-keyutils-keyring-store",
+ "ndk-context",
+ "nix",
+ "oo7",
+ "rusqlite",
+ "rustix",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "axioma-submission"
 version = "0.1.0"
 dependencies = [
@@ -2033,6 +2139,29 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "axioma-wasm-host"
+version = "0.2.0"
+dependencies = [
+ "axioma-core",
+ "blake3",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "libc",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "wasmparser 0.263.0",
+ "wasmtime",
+ "wasmtime-wasi",
 ]
 
 [[package]]
@@ -5162,7 +5291,6 @@ version = "0.40.0"
 dependencies = [
  "cc",
  "sha2 0.10.9",
- "sqlcipher-src",
  "sqlite3mc-src",
 ]
 
@@ -7473,12 +7601,6 @@ dependencies = [
  "base64ct",
  "der 0.8.3",
 ]
-
-[[package]]
-name = "sqlcipher-src"
-version = "421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbcf02307df45f68565e0dcba007c21db0973d911f1fd5956b24a2cea3f3f899"
 
 [[package]]
 name = "sqlite3mc-src"

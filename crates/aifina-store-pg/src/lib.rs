@@ -17,15 +17,17 @@ pub mod custody;
 pub mod kernel;
 pub mod licensing;
 pub mod migration;
-pub mod outbox;
+pub use axioma_mode_migration::{
+    AxiomaBaselineMigrationCatalog, MigrationTableCatalog, MigrationTableMeta,
+    NoopPostCutoverVerifier, PostCutoverCheck, PostCutoverVerifier,
+};
+pub use axioma_store_pg::{outbox, sync, token_bucket};
 pub mod partners;
 pub mod pii_vault_pg;
 pub mod placement_router;
 pub mod pool_factory;
 pub(crate) mod sqlite_pod_ops;
-pub mod sync;
 pub mod tenant_tx;
-pub mod token_bucket;
 
 pub use authority::{
     AuthorityBootVerdict, ClaimDisasterRecoveryWriterCommand, CpAuthorityLedgerState,

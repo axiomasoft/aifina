@@ -7,7 +7,7 @@ use crate::engines::bank::bic_key_515::{
 };
 
 pub(crate) fn invalid(field: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.bank.payment_58n_invalid", field)
+    aifina_core::problem_from_code("aifina.bank.payment_58n_invalid", field)
 }
 
 /// Payment form boxes retain leading zeroes on the wire.
