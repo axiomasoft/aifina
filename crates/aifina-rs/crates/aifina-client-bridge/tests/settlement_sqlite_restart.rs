@@ -109,6 +109,29 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
     )
     .await
     .map_err(|e| e.to_string())?;
+    // Local stores get `core_organization` from onboarding or a 1C import, and the RUB advance
+    // tail of `settlement.payment.post` binds the org to the verified tenant (P9.3a), so seed the
+    // row the way onboarding would before the first command.
+    shutdown_graceful(&init.core, 5000)
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(init);
+    fx::open_standalone(&dir, password)?
+        .execute(
+            "INSERT INTO core_organization (id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,tenant_account_id,placement_epoch,write_fence_state,settings) \
+             VALUES (?1,1000,'Local Org','RU','RUB','LEGAL_ENTITY',NULL,1,'ACTIVE','{}')",
+            [org.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    let core = open_local_core(
+        dir_s.clone(),
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password(password.into(), false),
+        seal.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
 
     let mut activation = envelope(
         &org,
@@ -123,19 +146,16 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
         signature_b64: "c2ln".into(),
         attestation_level: "HardwareBacked".into(),
     });
-    dispatch_command(&init.core, activation)
+    dispatch_command(&core, activation)
         .await
         .map_err(|e| e.to_string())?;
 
-    let scenario = exercise_before_restart(
-        callbacks!(dispatch, init.core, org),
-        callbacks!(query, init.core),
-    )
-    .await?;
+    let scenario =
+        exercise_before_restart(callbacks!(dispatch, core, org), callbacks!(query, core)).await?;
 
     // Foreign organization command rejected.
     if dispatch_command(
-        &init.core,
+        &core,
         envelope(&OrgId::generate(), scenario.replay_call.clone())?,
     )
     .await
@@ -145,10 +165,10 @@ async fn settlement_survives_encrypted_native_restart_and_enforces_sqlite_guards
     }
 
     // Mid-tranche shutdown, seed FX reference tables, & encrypted reopen!
-    shutdown_graceful(&init.core, 5000)
+    shutdown_graceful(&core, 5000)
         .await
         .map_err(|e| e.to_string())?;
-    drop(init);
+    drop(core);
     fx::seed_sqlite_fx_reference(&dir, password, &org)?;
 
     let reopened = open_local_core(
