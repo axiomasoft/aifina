@@ -1,6 +1,6 @@
 //! RU holding VGO coordinator wiring `RuHoldingPolicy` into `aifina-config-holding`.
 
-use aifina_config_holding::domain::{
+use crate::domain::{
     EliminationTarget, TaxCreditMode,
     elimination_engine::{EliminationItem, EliminationSnapshot, HoldingEliminationEngine},
     mirror_and_icmr::{IcmrMatchOutcome, IcmrPairInput, IcmrReconciliationMatcher},
@@ -12,7 +12,7 @@ use aifina_core::{
 };
 use aifina_docs::model::Amounts;
 
-use super::RuHoldingPolicy;
+use crate::policy::{RuHoldingPolicy, bad_pack};
 
 /// Outcome of running an RU intercompany trade & URP consolidation step into `MGMT_ELIM`.
 #[derive(Debug, Clone)]
@@ -44,8 +44,8 @@ impl<'a> RuHoldingCoordinator<'a> {
             self.policy.osno_vat_rate,
             self.policy.tax_rounding,
         )
-        .map_err(crate::bad_pack)?;
-        Money::new(minor, net.currency).map_err(crate::bad_pack)
+        .map_err(bad_pack)?;
+        Money::new(minor, net.currency).map_err(bad_pack)
     }
 
     /// Returns the buyer [`TaxCreditMode`] for art. 170 p. 4 proportional VAT deduction.
@@ -90,7 +90,7 @@ impl<'a> RuHoldingCoordinator<'a> {
         })?;
         IcmrReconciliationMatcher::enforce_hard_close(std::slice::from_ref(&icmr))?;
 
-        let m = |v| Money::new(v, cur).map_err(crate::bad_pack);
+        let m = |v| Money::new(v, cur).map_err(bad_pack);
         let mut items = vec![
             EliminationItem::Turnover(
                 seller.net,

@@ -13,6 +13,7 @@ publish.workspace = true
 aifina-authz.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true
+aifina-tax.workspace = true
 serde.workspace = true
 
 [lints]

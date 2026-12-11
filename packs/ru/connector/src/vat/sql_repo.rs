@@ -18,44 +18,7 @@ use crate::vat::codec::{
 use crate::vat::dispatch_dto::{RuVatDispatchPort, VatGlPosting};
 use crate::vat::row_codec::{SqlParam, SqlRow, invoice_from_row};
 
-#[derive(Default)]
-pub(crate) struct Args(pub(crate) Vec<SqlParam>);
-
-impl Args {
-    pub(crate) fn ts(mut self, xs: &[&str]) -> Self {
-        self.0
-            .extend(xs.iter().map(|&s| SqlParam::Text(s.to_owned())));
-        self
-    }
-    pub(crate) fn is(mut self, xs: &[i64]) -> Self {
-        self.0.extend(xs.iter().map(|&v| SqlParam::Int(v)));
-        self
-    }
-    pub(crate) fn t(mut self, s: impl Into<String>) -> Self {
-        self.0.push(SqlParam::Text(s.into()));
-        self
-    }
-    pub(crate) fn ot(mut self, s: Option<String>) -> Self {
-        self.0.push(SqlParam::OptText(s));
-        self
-    }
-    pub(crate) fn ots(mut self, s: Option<&str>) -> Self {
-        self.0.push(SqlParam::OptText(s.map(ToOwned::to_owned)));
-        self
-    }
-    pub(crate) fn i(mut self, v: i64) -> Self {
-        self.0.push(SqlParam::Int(v));
-        self
-    }
-    pub(crate) fn oi(mut self, v: Option<i64>) -> Self {
-        self.0.push(SqlParam::OptInt(v));
-        self
-    }
-    pub(crate) fn b(mut self, v: bool) -> Self {
-        self.0.push(SqlParam::Bool(v));
-        self
-    }
-}
+pub(crate) use aifina_tax::adapters::sql_repo::SqlArgs as Args;
 
 /// Minimal Dual-DB SQL & ledger driver port implemented by PG 19 (`sqlx`) and SQLite3MC (`rusqlite`).
 #[expect(async_fn_in_trait, reason = "Workspace transaction-bound driver port")]

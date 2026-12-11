@@ -1,7 +1,7 @@
 //! Statutory HR archival retention policy (125-ФЗ ст. 22.1 & payout tax hold).
 
 use super::{CatalogAttrs, Result, attr};
-use crate::usn::invalid;
+use crate::support::invalid;
 use aifina_core::BusinessDate;
 
 const G: &str = "payroll_retention";

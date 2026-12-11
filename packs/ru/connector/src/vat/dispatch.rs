@@ -21,29 +21,13 @@ use crate::vat::vat_books_1137_service::vat_period_for_date;
 /// Registered RBAC capability required by each RU VAT operational write command.
 #[must_use]
 pub fn command_ability(key: &str) -> Option<&'static str> {
-    matches!(
-        key,
-        "ru.vat.advance.open"
-            | "ru.vat.advance.clear"
-            | "ru.vat.purchase_book.claim"
-            | "ru.vat.sales_book.record"
-    )
-    .then_some("tax.calculation.run")
+    aifina_tax::adapters::vat_dispatch::vat_command_ability(key)
 }
 
 /// Registered RBAC capability required by each RU VAT semantic query view.
 #[must_use]
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    matches!(
-        key,
-        "ru.vat.invoice"
-            | "ru.vat.purchase_book"
-            | "ru.vat.sales_book"
-            | "ru.vat.advance_ledger"
-            | "ru.vat.deduction_cap"
-            | "ru.vat.separate_prop"
-    )
-    .then_some("tax.register.read")
+    aifina_tax::adapters::vat_dispatch::vat_query_ability(key)
 }
 
 pub(super) fn rej(code: &str, msg: impl ToString) -> ProblemDetails {

@@ -2,8 +2,8 @@
 pub mod accrual;
 mod history;
 mod tariff;
-use crate::{bad_pack, sedo::conflict};
-use aifina_config_payroll::application::earnings::{EarningsPlan, Snapshot, calculate};
+use crate::application::earnings::{EarningsPlan, Snapshot, calculate};
+use crate::support::{bad_pack, conflict, forbidden};
 use aifina_core::{CurrencyCode, ProblemDetails, TenantCtx};
 use aifina_tax::{adapters::dispatch::verify_org, domain::pack::PackData, ports::TaxStorePort};
 
@@ -34,7 +34,7 @@ async fn active(
     let scope = &ctx.visible_direction_ids;
     let visible = scope == "*" || scope.split(',').any(|v| v == direction);
     if !ctx.read_sensitive || !visible {
-        return Err(crate::tks::approval::forbidden());
+        return Err(forbidden());
     }
     let args = [
         ctx.tenant_id.as_str(),

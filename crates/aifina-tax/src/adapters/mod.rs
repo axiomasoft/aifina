@@ -5,6 +5,7 @@ pub mod events;
 mod filing_batch;
 pub mod install;
 mod intervals;
+pub mod precheck;
 
 /// A separate monotonic wall-time budget for each live predicate execution.
 fn live_deadline() -> impl cel::Interrupt {
@@ -19,8 +20,10 @@ mod procedure;
 pub mod provision;
 pub mod records;
 pub mod returns;
+pub mod sql_repo;
 pub mod storage;
 pub mod thresholds;
+pub mod vat_dispatch;
 
 #[cfg(test)]
 mod tests {

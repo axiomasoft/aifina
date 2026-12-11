@@ -1,9 +1,11 @@
 //! Anonymous summary GL leg planner (`k >= 3`, `<= 50%` dominance, sticky fiscal-year rollup).
 
 use super::{CatalogAttrs, Result, attr};
-use crate::usn::invalid;
-use aifina_authz::{MIN_K_ANONYMITY, PayrollAccrualInput, StickyPayrollRouter};
-use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use crate::support::{forbidden, invalid};
+use aifina_authz::k_anonymity::{
+    PayrollAccrualInput, evaluate_sticky_cohort, validate_min_k_anonymity,
+};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx};
 use aifina_ports::ports::payroll::FiscalYearPayrollRow;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -49,7 +51,7 @@ pub fn plan_summary_legs(
     rows: &[(PrefixedUlid, FiscalYearPayrollRow, bool)],
 ) -> Result<SummaryPlan> {
     if !ctx.read_sensitive || ctx.visible_direction_ids != "*" {
-        return Err(crate::tks::approval::forbidden());
+        return Err(forbidden());
     }
     if month.len() != 7 {
         return Err(invalid("month must be YYYY-MM"));
@@ -66,13 +68,11 @@ pub fn plan_summary_legs(
         attr(attrs, g, profile, "payroll_liability_account")?,
     );
     let basis_ref: String = attr(attrs, g, profile, "basis_ref")?.into();
-    if attr(attrs, g, profile, "min_k_anonymity")?
-        .parse::<usize>()
-        .map_err(invalid)?
-        != MIN_K_ANONYMITY
-    {
-        return Err(invalid("min_k_anonymity mismatch"));
-    }
+    validate_min_k_anonymity(
+        attr(attrs, g, profile, "min_k_anonymity")?
+            .parse::<usize>()
+            .map_err(invalid)?,
+    )?;
     let mut by_m: BTreeMap<&str, Vec<_>> = BTreeMap::new();
     for item in rows {
         let m = item.1.in_period_month.as_str();
@@ -83,25 +83,24 @@ pub fn plan_summary_legs(
             by_m.entry(m).or_default().push(item);
         }
     }
-    let (mut router, mut buckets, mut ok) = (StickyPayrollRouter::default(), Vec::new(), true);
-    for (m, m_rows) in &by_m {
-        let inp: Vec<_> = m_rows
-            .iter()
-            .map(|(_, r, _)| PayrollAccrualInput {
-                org_id: r.org_id.clone(),
-                fiscal_year: fy,
-                direction_id: r.direction_id.clone(),
-                cost_account: r.cost_account.clone(),
-                person_id: r.person_id.clone(),
-                gross_minor: r.gross_minor,
-                is_executive_secret: r.is_executive_secret,
-            })
-            .collect();
-        let res = router.summary_for_egress(&inp);
-        if *m == month {
-            (buckets, ok) = res;
-        }
-    }
+    let cohort = evaluate_sticky_cohort(
+        by_m.iter().map(|(m, m_rows)| {
+            let inp = m_rows
+                .iter()
+                .map(|(_, r, _)| PayrollAccrualInput {
+                    org_id: r.org_id.clone(),
+                    fiscal_year: fy,
+                    direction_id: r.direction_id.clone(),
+                    cost_account: r.cost_account.clone(),
+                    person_id: r.person_id.clone(),
+                    gross_minor: r.gross_minor,
+                    is_executive_secret: r.is_executive_secret,
+                })
+                .collect();
+            (*m, inp)
+        }),
+        &month,
+    )?;
     let Some(t_rows) = by_m.get(month) else {
         return Ok(SummaryPlan {
             legs: vec![],
@@ -109,21 +108,7 @@ pub fn plan_summary_legs(
             basis_ref,
         });
     };
-    if !ok {
-        return Err(ProblemDetails::from_code(
-            "aifina.payroll.summary_pool_identifiable",
-            "identifiable pool",
-        )
-        .with_status(403));
-    }
-    let (mut unrolled, mut pool_k) = (BTreeMap::new(), 0usize);
-    for b in buckets {
-        if b.rolled_up && b.direction_id.is_none() {
-            pool_k = b.distinct_people;
-        } else {
-            unrolled.insert((b.direction_id, b.cost_account), b.distinct_people);
-        }
-    }
+    let (unrolled, pool_k) = (cohort.unrolled, cohort.pool_k);
     let (mut slot, mut legs, mut links) = (BTreeMap::new(), Vec::new(), Vec::new());
     for (reg_id, r, posted) in t_rows.iter().copied() {
         if *posted {

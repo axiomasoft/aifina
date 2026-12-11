@@ -2,12 +2,9 @@
 
 pub mod precheck;
 pub mod prefetch;
-#[cfg(test)]
-mod smoke;
+mod prefetch_forms;
 
 use std::collections::BTreeSet;
-
-pub use aifina_pack_ru_wasm::compile_return_xml;
 
 use aifina_core::{
     ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict,
@@ -21,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::usn::{invalid, one};
+use crate::support::{invalid, one};
 
 /// Command key registered in `tks::submission_orchestrator` for both PG 19 and SQLite.
 pub const COMPILE: &str = "payroll.statutory.compile";

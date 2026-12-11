@@ -10,9 +10,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-bridges.workspace = true
 aifina-core.workspace = true
 aifina-ledger.workspace = true
 aifina-stock.workspace = true
+aifina-tax.workspace = true
 serde.workspace = true
 
 [lints]

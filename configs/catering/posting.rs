@@ -1,5 +1,7 @@
 //! Host-independent posting plans in the accounting currency of the RU pack.
-use crate::bad_pack;
+fn bad_pack(detail: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.tax.invalid_pack_data", detail.to_string()).with_status(422)
+}
 use aifina_bridges::shift_close::{Network, Receipt, Shift, Tender};
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, ProblemDetails, RationalRate, RoundingMode, WireMoney,

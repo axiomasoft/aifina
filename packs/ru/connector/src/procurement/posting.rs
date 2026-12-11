@@ -129,7 +129,7 @@ pub async fn receive_advance(
     r: &Receipt,
     now: i64,
 ) -> ResultOf<JournalEntryId> {
-    c.lock(tx).await?;
+    c.lock_contract(tx, tx.org_id()).await?;
     let p = Policy::load(tx, c.date, now).await?;
     let org = tx.org_id();
     tx.data().lock(org.as_str(), r.statement.as_str()).await?;

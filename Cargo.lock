@@ -347,9 +347,11 @@ dependencies = [
 name = "aifina-config-construction"
 version = "0.1.0"
 dependencies = [
+ "aifina-bridges",
  "aifina-core",
  "aifina-ledger",
  "aifina-stock",
+ "aifina-tax",
  "serde",
 ]
 
@@ -363,6 +365,7 @@ dependencies = [
  "aifina-ledger",
  "aifina-org",
  "aifina-stock",
+ "aifina-tax",
  "serde",
  "serde_json",
 ]
@@ -386,10 +389,14 @@ name = "aifina-config-payroll"
 version = "0.1.0"
 dependencies = [
  "aifina-authz",
+ "aifina-bridges",
  "aifina-core",
  "aifina-ledger",
  "aifina-org",
  "aifina-ports",
+ "aifina-tax",
+ "aifina-xml-xsd",
+ "cel",
  "futures-util",
  "hex",
  "hmac 0.12.1",
@@ -399,6 +406,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tokio",
 ]
 
 [[package]]
@@ -408,6 +416,7 @@ dependencies = [
  "aifina-authz",
  "aifina-core",
  "aifina-ledger",
+ "aifina-tax",
  "serde",
 ]
 
