@@ -72,6 +72,12 @@ members = [
     "packs/ru/connector",
     "packs/ru/connector/worker",
     "packs/ru/connector/bank",
+    "packs/ru/transport-gov",
+    "crates/axioma-archive",
+    "crates/axioma-ocr",
+    "crates/axioma-content-watch",
+    "crates/axioma-content-watch-worker",
+    "crates/axioma-submission",
 ]
 
 [workspace.package]
@@ -168,6 +174,11 @@ aifina-pack-common-wasm  = { path = "packs/common/wasm", default-features = fals
 aifina-pack-ru-wasm      = { path = "packs/ru/wasm", default-features = false }
 aifina-pack-ru-bank = { path = "packs/ru/connector/bank", default-features = false }
 aifina-pack-ru-connector = { path = "packs/ru/connector", default-features = false }
+aifina-pack-ru-transport-gov = { path = "packs/ru/transport-gov", default-features = false }
+axioma-archive        = { path = "crates/axioma-archive", default-features = false }
+axioma-ocr            = { path = "crates/axioma-ocr", default-features = false }
+axioma-content-watch  = { path = "crates/axioma-content-watch", default-features = false }
+axioma-submission     = { path = "crates/axioma-submission", default-features = false }
 
 # 1. Runtime, Time (`jiff 0.2`), HTTP/WS Server, OpenAPI 3.1 & Stateless MCP
 reqwest            = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots"] }

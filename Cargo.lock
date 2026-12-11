@@ -753,6 +753,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aifina-pack-ru-transport-gov"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-config-marketplaces",
+ "aifina-config-payroll",
+ "aifina-config-trade",
+ "aifina-core",
+ "aifina-crypto-gost",
+ "aifina-pack-ru-connector",
+ "aifina-pack-ru-wasm",
+ "aifina-parties",
+ "aifina-ports",
+ "aifina-render",
+ "axioma-submission",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "aifina-pack-ru-wasm"
 version = "0.1.0"
 dependencies = [
@@ -1128,7 +1154,9 @@ version = "0.1.0"
 dependencies = [
  "aifina-authz",
  "aifina-core",
+ "aifina-parser-sandbox",
  "aifina-ports",
+ "axioma-content-watch",
  "base64 0.23.1",
  "cel",
  "ed25519-dalek",
@@ -1766,6 +1794,84 @@ dependencies = [
  "dunce",
  "fs_extra",
  "pkg-config",
+]
+
+[[package]]
+name = "axioma-archive"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
+name = "axioma-content-watch"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "axioma-content-watch-worker"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-store-sqlite",
+ "aifina-tax",
+ "axioma-content-watch",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "axioma-ocr"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-docs",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "base64 0.23.1",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "axioma-submission"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
