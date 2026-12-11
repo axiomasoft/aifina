@@ -1,0 +1,21 @@
+[bindings.python]
+cdylib_name = "aifina_oem_uniffi"
+
+[bindings.swift]
+module_name = "AiFinaOem"
+cdylib_name = "aifina_oem_uniffi"
+
+[bindings.kotlin]
+package_name = "io.axioma.aifina.oem"
+cdylib_name = "aifina_oem_uniffi"
+
+[bindings.go]
+package_name = "aifinaoem"
+cdylib_name = "aifina_oem_uniffi"
+
+[bindings.csharp]
+namespace = "Axioma.AiFina.Oem"
+cdylib_name = "aifina_oem_uniffi"
+
+[bindings.js]
+cdylib_name = "aifina_oem_uniffi"

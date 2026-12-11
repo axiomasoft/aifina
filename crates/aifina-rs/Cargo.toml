@@ -20,6 +20,7 @@ members = [
     "crates/aifina-store-sqlite",
     "crates/aifina-launcher",
     "crates/aifina-client-bridge",
+    "crates/aifina-oem-uniffi",
     "crates/aifina-api",
     "crates/aifina-server",
     "crates/aifina-wasm-host",
@@ -266,6 +267,7 @@ proptest                     = "1.6"
 hkdf                         = "0.12"
 bip39                        = { version = "3.0.0", default-features = false, features = ["std", "zeroize"] }
 flutter_rust_bridge          = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "portable-atomic", "rust-async", "thread-pool", "backtrace", "log"] }
+uniffi                       = { version = "=0.31.0", default-features = false }
 tough                        = "0.24.0"
 semver                       = "1.0"
 url                          = "2.5"

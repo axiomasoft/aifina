@@ -1,0 +1,30 @@
+{
+  "airGapCompatible": true,
+  "apiVersionHeader": "2026-10-01",
+  "descriptionHash": "5665f42fa90a1b1a0b41e99ab28308bf9276622a24b62b8be6c444568a748ecc",
+  "descriptionLocation": "contracts/openapi/aifina-v1.openapi.json",
+  "generator": "Microsoft Kiota",
+  "kiotaVersion": "1.36.1",
+  "languages": [
+    "csharp",
+    "go",
+    "java",
+    "python"
+  ],
+  "license": "MIT",
+  "middlewareOrder": [
+    "AiFinaVersionHandler",
+    "IdempotencyKeyHandler",
+    "RetryHandler",
+    "RedirectHandler"
+  ],
+  "minKiotaVersion": "1.36.1",
+  "moneyCanary": "9007199254740993",
+  "retryStatusCodes": [
+    429,
+    503,
+    504
+  ],
+  "scrubAuthOnOriginChange": true,
+  "version": "1.0.0"
+}

@@ -212,6 +212,8 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
             create(&path, package.as_bytes())?;
             return Ok(json!({"package":path}));
         }
+        ["studio", "promote", rest @ ..] => return commands::studio_promote::run(rest),
+        ["sdk", "package", rest @ ..] => return commands::sdk_package::run(rest),
         ["dev"] => {
             fs::create_dir_all(".aifina").map_err(invalid)?;
             loop {
@@ -223,7 +225,7 @@ pub(super) async fn command(argv: &[String]) -> Result<Value> {
         }
         _ => {
             return Err(invalid(
-                "expected init, add page|hook, dev, check --json, inspect sdk, test, replay, pack, publish, upgrade or mcp dev",
+                "expected init, add page|hook, dev, check --json, inspect sdk, test, replay, pack, publish, upgrade, studio promote, sdk package or mcp dev",
             ));
         }
     }

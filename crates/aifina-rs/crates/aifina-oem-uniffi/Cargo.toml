@@ -1,0 +1,50 @@
+[package]
+name = "aifina-oem-uniffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "aifina_oem_uniffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+aifina-core.workspace = true
+aifina-ledger.workspace = true
+aifina-org.workspace = true
+aifina-parties.workspace = true
+aifina-stock.workspace = true
+aifina-tax.workspace = true
+cel.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+
+# Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` because
+# `uniffi` proc-macros emit C-ABI scaffolding; `src/` contains zero manual `unsafe` blocks.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+float_arithmetic = "deny"
+lossy_float_literal = "deny"
+result_large_err = "allow"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
