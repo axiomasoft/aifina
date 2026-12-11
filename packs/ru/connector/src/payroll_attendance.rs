@@ -22,7 +22,7 @@ use aifina_ledger::{
     },
     ports::settlement::SettlementRepository,
 };
-use aifina_tax::ports::TaxStorePort;
+use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 
 #[cfg(test)]
 mod smoke;

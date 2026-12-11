@@ -15,7 +15,7 @@ use aifina_pack_ru_connector::payroll_attendance::{
     self, AttendanceTransaction, PayrollAccount, PayrollResult,
 };
 use aifina_ports::{CommandEnvelope, CommandReceipt};
-use aifina_tax::ports::TaxStorePort;
+use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 

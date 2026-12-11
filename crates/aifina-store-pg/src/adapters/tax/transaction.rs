@@ -1,42 +1,66 @@
 //! Bound statements on the current TenantTx connection.
-use aifina_core::ProblemDetails;
+use std::collections::BTreeMap;
+
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use aifina_tax::{
     adapters::storage::failure,
     ports::{Param, TaxStorePort},
 };
-use sqlx::{Arguments, AssertSqlSafe, Column, PgConnection, Row, postgres::PgArguments};
-use std::collections::BTreeMap;
+use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
+
+use crate::tenant_tx::dual_db_sql::{bind_sql_params, decode_pg_rows, verify_org_pg};
 
 pub(crate) struct Transaction<'a>(pub &'a mut PgConnection);
-fn bind(params: Vec<Param>) -> Result<PgArguments, ProblemDetails> {
-    let mut args = PgArguments::default();
-    for p in params {
-        match p {
-            Param::Text(s) => args.add(s),
-            Param::Int(n) => args.add(n),
-            Param::Bool(b) => args.add(b),
-            Param::Bytes(b) => args.add(b),
-            Param::Json(s) => args.add(s),
-        }
-        .map_err(failure)?;
+
+impl DualDbSqlTx for Transaction<'_> {
+    async fn lock_entity(&mut self, org_id: &str, key: &str) -> Result<(), ProblemDetails> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
+            .bind(org_id)
+            .bind(key)
+            .execute(&mut *self.0)
+            .await
+            .map_err(failure)?;
+        Ok(())
     }
-    Ok(args)
-}
-impl TaxStorePort for Transaction<'_> {
-    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
-    async fn execute(&mut self, sql: &str, args: Vec<Param>) -> Result<u64, ProblemDetails> {
-        sqlx::query_with(AssertSqlSafe(sql.to_owned()), bind(args)?)
+
+    async fn query_rows(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> Result<Vec<SqlRow>, ProblemDetails> {
+        let bound = bind_sql_params(args).map_err(failure)?;
+        let rows = sqlx::query_with(AssertSqlSafe(sql.to_owned()), bound)
+            .fetch_all(&mut *self.0)
+            .await
+            .map_err(failure)?;
+        decode_pg_rows(rows).map_err(failure)
+    }
+
+    async fn execute(&mut self, sql: &str, args: Vec<SqlParam>) -> Result<u64, ProblemDetails> {
+        let bound = bind_sql_params(args).map_err(failure)?;
+        sqlx::query_with(AssertSqlSafe(sql.to_owned()), bound)
             .execute(&mut *self.0)
             .await
             .map(|r| r.rows_affected())
             .map_err(failure)
     }
+
+    async fn verify_org(&mut self, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+        verify_org_pg(self.0, ctx).await
+    }
+}
+
+impl TaxStorePort for Transaction<'_> {
+    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
+
     async fn rows(
         &mut self,
         sql: &str,
         args: Vec<Param>,
     ) -> Result<Vec<BTreeMap<String, String>>, ProblemDetails> {
-        let rows = sqlx::query_with(AssertSqlSafe(sql.to_owned()), bind(args)?)
+        let bound = bind_sql_params(args).map_err(failure)?;
+        let rows = sqlx::query_with(AssertSqlSafe(sql.to_owned()), bound)
             .fetch_all(&mut *self.0)
             .await
             .map_err(failure)?;
@@ -55,6 +79,7 @@ impl TaxStorePort for Transaction<'_> {
             })
             .collect()
     }
+
     async fn module(&mut self, org: &str, pack: &str) -> Result<Vec<u8>, ProblemDetails> {
         sqlx::query_scalar("SELECT module_bytes FROM tax_pack_install WHERE org_id=$1 AND id=$2")
             .bind(org)
@@ -62,14 +87,5 @@ impl TaxStorePort for Transaction<'_> {
             .fetch_one(&mut *self.0)
             .await
             .map_err(failure)
-    }
-    async fn lock(&mut self, org: &str, key: &str) -> Result<(), ProblemDetails> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))")
-            .bind(org)
-            .bind(key)
-            .execute(&mut *self.0)
-            .await
-            .map_err(failure)?;
-        Ok(())
     }
 }

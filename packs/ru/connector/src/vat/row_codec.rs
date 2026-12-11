@@ -2,9 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
-
 use aifina_core::{BusinessDate, OrgId, PartyId, PrefixedUlid, ProblemDetails, TaxId};
+pub use aifina_ports::sql::{SqlCell, SqlParam, SqlRow};
 use serde_json::{Value, json};
 
 use crate::ports::{RuVatAdvanceLedgerRow, RuVatDeductionCap, RuVatInvoice};
@@ -12,90 +11,6 @@ use crate::vat::codec::{
     err_pd, map_db_error as db_err, mk_money, opt_date, parse_adv_kind, parse_dir, parse_kind,
 };
 use crate::vat::sql_repo::{Args, VatSqlDriver};
-
-/// Driver-agnostic SQL bind parameter (`$1..$N` on PG 19, `?1..?N` on SQLite3MC).
-#[derive(Debug, Clone)]
-pub enum SqlParam {
-    /// Non-null `TEXT`.
-    Text(String),
-    /// Nullable `TEXT`.
-    OptText(Option<String>),
-    /// 64-bit integer.
-    Int(i64),
-    /// Nullable 64-bit integer.
-    OptInt(Option<i64>),
-    /// Boolean (`BOOL` on PG, `0/1` on SQLite).
-    Bool(bool),
-}
-
-/// Owned named-column SQL cell value returned by a [`crate::vat::sql_repo::VatSqlDriver`].
-#[derive(Debug, Clone)]
-pub enum SqlCell {
-    /// `TEXT` cell.
-    Text(String),
-    /// `BIGINT`/`INTEGER` cell.
-    Int(i64),
-    /// `BOOLEAN` cell.
-    Bool(bool),
-    /// `BYTEA`/`BLOB` cell.
-    Blob(Vec<u8>),
-}
-
-/// Owned named-column row map shared across PG 19 and SQLite3MC RU VAT queries.
-#[derive(Debug, Clone, Default)]
-pub struct SqlRow(pub BTreeMap<String, SqlCell>);
-
-impl SqlRow {
-    /// Borrows a required text column, including large serialized event snapshots.
-    pub(crate) fn text(&self, col: &str) -> Result<&str, ProblemDetails> {
-        match self.0.get(col) {
-            Some(SqlCell::Text(v)) => Ok(v),
-            _ => Err(db_err(format!("missing text col `{col}`"))),
-        }
-    }
-    /// Reads a required `TEXT` column.
-    pub fn s(&self, col: &str) -> Result<String, ProblemDetails> {
-        self.text(col).map(ToOwned::to_owned)
-    }
-    /// Reads an optional `TEXT` column.
-    pub fn os(&self, col: &str) -> Result<Option<String>, ProblemDetails> {
-        match self.0.get(col) {
-            None => Ok(None),
-            Some(SqlCell::Text(v)) => Ok(Some(v.clone())),
-            _ => Err(db_err(format!("invalid opt text col `{col}`"))),
-        }
-    }
-    /// Reads a required `INTEGER`/`BIGINT` column.
-    pub fn i(&self, col: &str) -> Result<i64, ProblemDetails> {
-        match self.0.get(col) {
-            Some(SqlCell::Int(v)) => Ok(*v),
-            _ => Err(db_err(format!("missing int col `{col}`"))),
-        }
-    }
-    /// Reads an optional `INTEGER`/`BIGINT` column.
-    pub fn oi(&self, col: &str) -> Result<Option<i64>, ProblemDetails> {
-        match self.0.get(col) {
-            None => Ok(None),
-            Some(SqlCell::Int(v)) => Ok(Some(*v)),
-            _ => Err(db_err(format!("invalid opt int col `{col}`"))),
-        }
-    }
-    /// Reads a required boolean column (`BOOL` on PG or `INTEGER != 0` on SQLite).
-    pub fn b(&self, col: &str) -> Result<bool, ProblemDetails> {
-        match self.0.get(col) {
-            Some(SqlCell::Bool(v)) => Ok(*v),
-            Some(SqlCell::Int(v)) => Ok(*v != 0),
-            _ => Err(db_err(format!("missing bool col `{col}`"))),
-        }
-    }
-    /// Reads a required `BYTEA`/`BLOB` column.
-    pub fn blob(&self, col: &str) -> Result<Vec<u8>, ProblemDetails> {
-        match self.0.get(col) {
-            Some(SqlCell::Blob(v)) => Ok(v.clone()),
-            _ => Err(db_err(format!("missing blob col `{col}`"))),
-        }
-    }
-}
 
 /// Decodes a `ru_vat_invoice` [`SqlRow`] into [`RuVatInvoice`].
 pub fn invoice_from_row(r: &SqlRow) -> Result<RuVatInvoice, ProblemDetails> {

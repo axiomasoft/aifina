@@ -59,6 +59,8 @@ fn bind_all<'q>(
             SqlParam::Int(v) => q.bind(v),
             SqlParam::OptInt(v) => q.bind(v),
             SqlParam::Bool(v) => q.bind(v),
+            SqlParam::Bytes(b) => q.bind(b),
+            SqlParam::Json(s) => q.bind(s),
         };
     }
     q

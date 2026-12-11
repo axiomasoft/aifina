@@ -1,5 +1,4 @@
 //! Typed command and query selection shared by both production transports.
-use super::storage::one;
 use super::{events, install, provision, records, returns, storage::missing, thresholds};
 pub use crate::ports::contracts::InstallRequest;
 use crate::ports::contracts::{AsOf, Reverse};
@@ -70,7 +69,7 @@ pub trait PackHost {
 }
 /// Bind a verified tenant to the organization before fetching a cached or new result.
 pub async fn verify_org(db: &mut impl TaxStorePort, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    one(db,"SELECT id FROM core_organization WHERE id=$1 AND (tenant_account_id=$2 OR (tenant_account_id IS NULL AND substr(id,5)=substr($2,5)))",vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into()]).await.map(|_|()).map_err(|_|ProblemDetails::from_code("aifina.authz.access_denied","organization outside verified tenant").with_status(403))
+    db.verify_org(ctx).await
 }
 /// Select one write after the transport has checked capabilities and reserved the idempotency key.
 pub async fn command(

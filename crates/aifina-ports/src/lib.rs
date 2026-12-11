@@ -29,6 +29,7 @@ pub mod bank;
 pub mod cqrs;
 pub mod crypto;
 pub mod custody;
+pub mod db_error;
 pub mod edo;
 pub mod egress;
 pub mod entitlement;
@@ -36,9 +37,13 @@ pub mod hitl;
 pub mod human_proof;
 pub mod ocr;
 pub mod os_secret_store;
+pub mod pack_catalog;
 pub mod render;
 pub mod retention_keyring;
 pub mod scenario;
+pub mod signing;
+pub mod sql;
+pub mod sync_contract;
 pub mod tabular;
 pub mod tax_submission;
 pub mod wire;
@@ -65,12 +70,16 @@ pub use custody::{
     CustodyBlobRef, CustodyHoldMode, CustodyHoldReceipt, CustodyIntegrityVerdict,
     CustodyPutReceipt, FileCustodyPort,
 };
+pub use db_error::{SanitizedDbError, fingerprint_sql, strip_driver_detail_and_hint};
 pub use edo::{
     CounterpartyRoutingInfo, EdoBoxId, EdoDispatchReceipt, EdoEnvelopeRef, EdoEventBatch,
     EdoEventItem, EdoProviderPort, EdoSyncCursor, OutboundEdoPackage, UniversalMessageCode,
 };
 pub use egress::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse};
-pub use entitlement::{EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict};
+pub use entitlement::{
+    EntitlementEnvelope, EntitlementMode, EntitlementPort, EpochRevocationNotice, LicenseHwmState,
+    QuotaCheckVerdict, REVOKED_WIPE_SIGNAL, RevocationSignal,
+};
 pub use hitl::{ConfirmationPort, HitlDecision, Proposal, StructuredDiffPreview};
 pub use human_proof::HumanActorProof;
 pub use ocr::{
@@ -78,12 +87,28 @@ pub use ocr::{
     OcrSecurityFlag,
 };
 pub use os_secret_store::{OsSecretError, OsSecretStorePort};
+pub use pack_catalog::{
+    ATCP_V2_SCHEMA_VERSION, AtcpV2Manifest, CasBlobEntry, ChunkedDictIndexEntry, EffectivePeriod,
+    PackCatalogEntry, PackCatalogPort, PackCatalogQuery,
+};
 pub use render::{
-    DocumentRenderPort, StatutoryFormTemplate, StatutoryPdfArtifact, StatutoryPdfRenderRequest,
-    TabularExportSpec,
+    DocumentRenderPort, PdfRenderRequest, StatutoryFormTemplate, StatutoryPdfArtifact,
+    StatutoryPdfRenderRequest, TabularExportSpec,
 };
 pub use retention_keyring::{
     ExternalRetentionKeyringPort, RetentionKeyringError, SubjectKeySlotRef,
+};
+pub use signing::{
+    DetachedSignatureArtifact, DocumentSigningPort, MandateVerificationRequest,
+    MandateVerificationVerdict, MandateVerifierPort, SIGNING_INTENT_MAX_TTL_SECONDS,
+    SignatureRestampPort, SignatureRestampRequest, SignatureUpgradePort, SignatureUpgradeRequest,
+    SignatureUpgradeResult, SigningBridgeTransport, SigningCertificateDescriptor,
+    SigningDisplayMetadata, SigningIntentEnvelope, is_valid_sas_code,
+};
+pub use sql::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, VERIFY_ORG_SQL};
+pub use sync_contract::{
+    SyncClass, SyncCursor, SyncDeltaEnvelope, SyncEnvelopePort, SyncPokeEvent, SyncPullBatch,
+    SyncPushAck, SyncPushBatch,
 };
 pub use tabular::{
     ParsedTabularSheet, SandboxQuota, TabularInputFormat, TabularParseLimits, TabularParserPort,

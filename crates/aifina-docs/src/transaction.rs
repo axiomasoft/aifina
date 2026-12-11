@@ -3,7 +3,8 @@ use crate::{invalid, model::PrimaryDocument, storage};
 use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ledger::ports::DocumentRepository;
 use aifina_ports::{
-    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery,
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx, QueryRequest,
+    SemanticQuery,
 };
 use aifina_tax::ports::TaxStorePort;
 use serde_json::json;

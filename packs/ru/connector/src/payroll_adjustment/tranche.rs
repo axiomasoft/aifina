@@ -7,7 +7,7 @@ use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
     adjustment::{Adjustment, AdjustmentEffects, OffsetAuthority, Payment},
 };
-use aifina_tax::ports::TaxStorePort;
+use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

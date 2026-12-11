@@ -3,6 +3,7 @@ use super::*;
 use aifina_bridges::shift_close;
 use aifina_core::{CurrencyCode, Money, OrgTimeZone};
 use aifina_pack_ru_connector::catering::posting::{Allocation, Books, Inventory};
+use aifina_ports::DualDbSqlTx;
 use journal::CateringTransaction;
 use serde::Deserialize;
 

@@ -13,6 +13,7 @@
 
 #![deny(unsafe_code)]
 
+pub(crate) mod dual_db_sql;
 mod lifecycle;
 pub use lifecycle::LocalImmediateTx;
 pub use lifecycle::SqliteLifecycleHost;

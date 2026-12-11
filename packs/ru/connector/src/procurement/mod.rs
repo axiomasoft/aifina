@@ -19,7 +19,7 @@ use aifina_ledger::application::settlement_allocation_engine::SettlementAllocati
 use aifina_ledger::application::settlement_commands::SettlementConfig;
 use aifina_ledger::domain::{dimensions::ExtraDimTypeCode, settlement::ContractLockKey};
 use aifina_ledger::ports::settlement::SettlementRepository;
-use aifina_ports::{CustodyBlobRef, FileCustodyPort, XsdValidator};
+use aifina_ports::{CustodyBlobRef, DualDbSqlTx, FileCustodyPort, XsdValidator};
 use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
 use serde::Deserialize;
 use serde_json::json;

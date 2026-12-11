@@ -23,7 +23,7 @@ use aifina_ports::ports::payroll::{
 use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     domain::pack::PackData,
-    ports::TaxStorePort,
+    ports::{DualDbSqlTx, TaxStorePort},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};

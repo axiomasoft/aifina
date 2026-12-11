@@ -5,7 +5,7 @@ use aifina_core::{BusinessDate, Money, PrefixedUlid, canonicalize_jcs_string};
 use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoMutation, PayrollRepoReceipt, SensitivePayrollPosting,
 };
-use aifina_tax::ports::TaxStorePort;
+use aifina_tax::ports::DualDbSqlTx;
 use serde_json::json;
 use std::collections::BTreeMap;
 

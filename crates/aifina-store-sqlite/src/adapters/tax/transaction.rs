@@ -1,65 +1,76 @@
 //! Immediate transactions already own the file's sole writer reservation.
-use aifina_core::ProblemDetails;
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
 use aifina_tax::{
     adapters::storage::failure,
     ports::{Param, TaxStorePort},
 };
-use rusqlite::{Connection, Statement};
-use std::{collections::BTreeMap, future::ready};
+use rusqlite::Connection;
+
+use crate::standalone_db_opener::dual_db_sql::{
+    decode_sqlite_rows, prepare_sql_params, verify_org_sqlite,
+};
 
 pub(crate) struct Transaction<'a>(pub &'a Connection);
-// Use SQLite's parsed parameter names: $2 may precede $1 and either may recur.
-// The SQL itself (including quoted strings and JSON paths) stays byte-for-byte intact.
-fn prepare<'a>(conn: &'a Connection, sql: &str, args: &[Param]) -> rusqlite::Result<Statement<'a>> {
-    let mut stmt = conn.prepare(sql)?;
-    let mut required = 0;
-    for slot in 1..=stmt.parameter_count() {
-        let n = match stmt.parameter_name(slot) {
-            Some(name) if name.starts_with('$') => name[1..]
-                .parse::<usize>()
-                .ok()
-                .filter(|&n| n > 0)
-                .ok_or_else(|| rusqlite::Error::InvalidParameterName(name.into()))?,
-            _ => slot,
-        };
-        required = required.max(n);
-        let value = args
-            .get(n - 1)
-            .ok_or(rusqlite::Error::InvalidParameterCount(args.len(), n))?;
-        match value {
-            Param::Text(s) | Param::Json(s) => stmt.raw_bind_parameter(slot, s)?,
-            Param::Int(n) => stmt.raw_bind_parameter(slot, n)?,
-            Param::Bool(b) => stmt.raw_bind_parameter(slot, b)?,
-            Param::Bytes(b) => stmt.raw_bind_parameter(slot, b)?,
-        }
-    }
-    if required != args.len() {
-        return Err(rusqlite::Error::InvalidParameterCount(args.len(), required));
-    }
-    Ok(stmt)
-}
 
-impl TaxStorePort for Transaction<'_> {
-    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
+impl DualDbSqlTx for Transaction<'_> {
+    fn lock_entity(
+        &mut self,
+        _org_id: &str,
+        _key: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        ready(if self.0.is_autocommit() {
+            Err(failure("active immediate transaction required"))
+        } else {
+            Ok(())
+        })
+    }
+
+    fn query_rows(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> impl Future<Output = Result<Vec<SqlRow>, ProblemDetails>> + Send {
+        ready((|| {
+            let mut stmt = prepare_sql_params(self.0, sql, &args).map_err(failure)?;
+            decode_sqlite_rows(&mut stmt).map_err(failure)
+        })())
+    }
+
     fn execute(
         &mut self,
         sql: &str,
-        args: Vec<Param>,
+        args: Vec<SqlParam>,
     ) -> impl Future<Output = Result<u64, ProblemDetails>> + Send {
         ready(
-            prepare(self.0, sql, &args)
+            prepare_sql_params(self.0, sql, &args)
                 .and_then(|mut stmt| stmt.raw_execute())
                 .map_err(failure)
                 .and_then(|n| u64::try_from(n).map_err(failure)),
         )
     }
+
+    fn verify_org(
+        &mut self,
+        ctx: &TenantCtx,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        ready(verify_org_sqlite(self.0, ctx))
+    }
+}
+
+impl TaxStorePort for Transaction<'_> {
+    const PERIOD_INPUTS: &'static str = aifina_schema_gen::tax_tables::PERIOD_INPUTS;
+
     fn rows(
         &mut self,
         sql: &str,
         args: Vec<Param>,
     ) -> impl Future<Output = Result<Vec<BTreeMap<String, String>>, ProblemDetails>> + Send {
         ready((|| {
-            let mut stmt = prepare(self.0, sql, &args).map_err(failure)?;
+            let mut stmt = prepare_sql_params(self.0, sql, &args).map_err(failure)?;
             let mut rows = stmt.raw_query();
             let mut result = Vec::new();
             while let Some(row) = rows.next().map_err(failure)? {
@@ -74,6 +85,7 @@ impl TaxStorePort for Transaction<'_> {
             Ok(result)
         })())
     }
+
     fn module(
         &mut self,
         org: &str,
@@ -89,17 +101,6 @@ impl TaxStorePort for Transaction<'_> {
                 .map_err(failure),
         )
     }
-    fn lock(
-        &mut self,
-        _: &str,
-        _: &str,
-    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
-        ready(if self.0.is_autocommit() {
-            Err(failure("active immediate transaction required"))
-        } else {
-            Ok(())
-        })
-    }
 }
 
 #[cfg(test)]
@@ -109,7 +110,7 @@ mod tests {
     #[test]
     fn numbered_bindings_preserve_quoted_dollars_and_argument_order() -> rusqlite::Result<()> {
         let conn = Connection::open_in_memory()?;
-        let mut stmt = prepare(
+        let mut stmt = prepare_sql_params(
             &conn,
             "SELECT $2 || '$1' || $1 || $2 /* $4 */",
             &["a".into(), "b".into()],
@@ -117,7 +118,7 @@ mod tests {
         assert_eq!(
             stmt.raw_query()
                 .next()?
-                .expect("one row")
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?
                 .get::<_, String>(0)?,
             "b$1ab"
         );

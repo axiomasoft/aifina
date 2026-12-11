@@ -12,7 +12,10 @@ use aifina_pack_ru_connector::{
 use aifina_ports::ports::payroll::{
     PayrollCommandHandler, PayrollRepo, PayrollRepoAnswer, PayrollRepoQuery,
 };
-use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{
+    adapters::dispatch::verify_org,
+    ports::{DualDbSqlTx, TaxStorePort},
+};
 use hex::FromHex;
 use serde_json::{Value, json};
 

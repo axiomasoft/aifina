@@ -11,7 +11,7 @@ use aifina_pack_ru_connector::{
     procurement::ProcurementTransaction,
     vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
 };
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx};
 use aifina_store_sqlite::{
     adapters::procurement::{Admission, COMMAND, local_repository, prepare},
     standalone_db_opener::SqliteLifecycleHost,

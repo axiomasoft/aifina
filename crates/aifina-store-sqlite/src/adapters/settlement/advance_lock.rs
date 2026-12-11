@@ -12,7 +12,10 @@ use aifina_ledger::{
     application::settlement_commands::{PostSettlementPaymentCommand, SettlementReceipt},
     domain::settlement::SettlementSide,
 };
-use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{
+    adapters::dispatch::verify_org,
+    ports::{DualDbSqlTx, TaxStorePort},
+};
 use ed25519_dalek::SigningKey;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;

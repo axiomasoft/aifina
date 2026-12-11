@@ -53,13 +53,14 @@ fn translate_sql(sql: &str) -> String {
 
 fn to_val(p: SqlParam) -> SqliteValue {
     match p {
-        SqlParam::Text(s) => SqliteValue::Text(s),
+        SqlParam::Text(s) | SqlParam::Json(s) => SqliteValue::Text(s),
         SqlParam::OptText(Some(s)) => SqliteValue::Text(s),
         SqlParam::OptText(None) => SqliteValue::Null,
         SqlParam::Int(v) => SqliteValue::Integer(v),
         SqlParam::OptInt(Some(v)) => SqliteValue::Integer(v),
         SqlParam::OptInt(None) => SqliteValue::Null,
         SqlParam::Bool(v) => SqliteValue::Integer(i64::from(v)),
+        SqlParam::Bytes(b) => SqliteValue::Blob(b),
     }
 }
 

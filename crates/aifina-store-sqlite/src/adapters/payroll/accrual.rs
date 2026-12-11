@@ -11,7 +11,10 @@ use aifina_ports::ports::payroll::{
     HrEmploymentRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
     PayrollRepoReceipt,
 };
-use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_tax::{
+    adapters::dispatch::verify_org,
+    ports::{DualDbSqlTx, TaxStorePort},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -9,7 +9,7 @@ use aifina_pack_ru_connector::{
 use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery, SensitivePayrollPosting,
 };
-use aifina_tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
 use serde_json::{Value, json};
 
 use super::super::adjustment::{Result, amount, bind, conflict, field, invalid, one};

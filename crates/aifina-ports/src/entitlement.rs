@@ -2,10 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{OrgId, ProblemDetails};
+use aifina_core::{OrgId, ProblemDetails, TenantId};
 use serde::{Deserialize, Serialize};
 
 use crate::BoxFuture;
+
+/// Canonical wire token for immediate Ed25519-signed local credential/cache wipe notices.
+pub const REVOKED_WIPE_SIGNAL: &str = "REVOKED_WIPE";
 
 /// Five canonical `.axlic` license enforcement states (`v2/01 §5`, `P1.5 §3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -84,4 +87,114 @@ pub trait EntitlementPort: Send + Sync {
         quota_key: &'a str,
         delta: i64,
     ) -> BoxFuture<'a, Result<QuotaCheckVerdict, ProblemDetails>>;
+}
+
+/// Monotonic local license high-water-mark state persisted to resist wall-clock rollback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseHwmState {
+    /// Highest observed trusted UTC timestamp in Unix epoch milliseconds.
+    pub last_seen_utc_ms: i64,
+    /// Monotonic OS boot uptime snapshot in seconds observed alongside `last_seen_utc_ms`.
+    pub last_boot_uptime_sec: u64,
+    /// Latching flag that remains `true` once expiration is observed until a fresh license installs.
+    pub sticky_expired: bool,
+    /// Hex-encoded HMAC seal authenticating this persisted high-water-mark state.
+    pub hmac_seal: String,
+}
+
+impl LicenseHwmState {
+    /// Returns `true` when the observed wall clock moved backwards below `last_seen_utc_ms`.
+    #[must_use]
+    pub const fn is_wall_clock_rolled_back(&self, observed_utc_ms: i64) -> bool {
+        observed_utc_ms < self.last_seen_utc_ms
+    }
+}
+
+/// Revocation action encoded inside [`EpochRevocationNotice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RevocationSignal {
+    /// Immediate Ed25519-signed local credential & cache wipe directive (`REVOKED_WIPE`).
+    RevokedWipe,
+}
+
+/// Ed25519-signed revocation notice carrying `staff_epoch`, `policy_epoch`, and `REVOKED_WIPE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpochRevocationNotice {
+    /// Tenant account identifier scoped by this revocation notice.
+    pub tenant_id: TenantId,
+    /// Owning organization identifier (`org_...`).
+    pub org_id: OrgId,
+    /// Monotonic staff membership epoch invalidated by this notice.
+    pub staff_epoch: i64,
+    /// Monotonic authorization/policy epoch invalidated by this notice.
+    pub policy_epoch: i64,
+    /// Revocation signal (`REVOKED_WIPE`).
+    pub signal: RevocationSignal,
+    /// Issuance timestamp in Unix epoch milliseconds.
+    pub issued_at_utc_ms: i64,
+    /// Authority Ed25519 key identifier.
+    pub signing_key_id: String,
+    /// Base64-encoded Ed25519 signature over the canonical JCS revocation payload.
+    pub ed25519_sig_base64: String,
+}
+
+impl EpochRevocationNotice {
+    /// Validates structural contract invariants (non-negative epochs and non-empty Ed25519 metadata).
+    pub fn validate_contract(&self) -> Result<(), ProblemDetails> {
+        let invalid = |detail: &str| {
+            ProblemDetails::from_code("aifina.license.invalid_revocation_notice", detail)
+                .with_status(422)
+        };
+        if self.staff_epoch < 0 || self.policy_epoch < 0 {
+            return Err(invalid("staff_epoch and policy_epoch must be non-negative"));
+        }
+        if self.signing_key_id.trim().is_empty() || self.ed25519_sig_base64.trim().is_empty() {
+            return Err(invalid("Ed25519 signing_key_id and signature are required"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aifina_core::canonicalize_jcs_string;
+
+    use super::*;
+
+    #[test]
+    fn hwm_state_and_epoch_revocation_notice_roundtrip_jcs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let hwm = LicenseHwmState {
+            last_seen_utc_ms: 1_700_000_500_000,
+            last_boot_uptime_sec: 12_345,
+            sticky_expired: false,
+            hmac_seal: "f".repeat(64),
+        };
+        assert!(hwm.is_wall_clock_rolled_back(1_700_000_400_000));
+        assert!(!hwm.is_wall_clock_rolled_back(1_700_000_500_000));
+        let hwm_jcs = canonicalize_jcs_string(&hwm)?;
+        assert_eq!(serde_json::from_str::<LicenseHwmState>(&hwm_jcs)?, hwm);
+
+        let notice = EpochRevocationNotice {
+            tenant_id: TenantId::parse("ten_01J00000000000000000000001")?,
+            org_id: OrgId::parse("org_01J00000000000000000000001")?,
+            staff_epoch: 9,
+            policy_epoch: 14,
+            signal: RevocationSignal::RevokedWipe,
+            issued_at_utc_ms: 1_700_000_600_000,
+            signing_key_id: "portal-ed25519-01".to_owned(),
+            ed25519_sig_base64: "c2lnbmF0dXJl".to_owned(),
+        };
+        assert!(notice.validate_contract().is_ok());
+        let notice_jcs = canonicalize_jcs_string(&notice)?;
+        assert!(notice_jcs.contains(REVOKED_WIPE_SIGNAL));
+        assert_eq!(
+            serde_json::from_str::<EpochRevocationNotice>(&notice_jcs)?,
+            notice
+        );
+        Ok(())
+    }
 }

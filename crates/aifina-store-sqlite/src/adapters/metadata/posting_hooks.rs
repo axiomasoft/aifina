@@ -7,7 +7,7 @@ use aifina_core::{
 use aifina_docs::transaction::PrimaryTransaction;
 use aifina_ledger::domain::journal::PostingGroup;
 use aifina_studio::hooks::lifecycle_runner::{Hook, HookFailure, PostingLine, ordered_hooks};
-use aifina_tax::ports::{Param, TaxStorePort};
+use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
 use aifina_wasm_host::{
     DeploymentProfile, WasmHostRuntime,
     posting_sandbox::{PostingEvent, PostingSandbox},

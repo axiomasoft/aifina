@@ -27,13 +27,13 @@ pub enum StatutoryFormTemplate {
     DueDiligenceDossier,
 }
 
-/// High-level request to render a statutory PDF/A form.
+/// High-level request to render a PDF/A form or document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StatutoryPdfRenderRequest {
+pub struct PdfRenderRequest {
     /// Tenant organization identifier.
     pub org_id: OrgId,
-    /// Statutory form template.
+    /// Statutory or domain form template.
     pub template: StatutoryFormTemplate,
     /// RFC 8785 canonical JSON payload for the template.
     pub canonical_payload_jcs: String,
@@ -42,6 +42,9 @@ pub struct StatutoryPdfRenderRequest {
     /// Whether to produce PDF/A-3u instead of PDF/A-2u.
     pub pdf_a3u_hybrid: bool,
 }
+
+/// Backwards-compatible alias for [`PdfRenderRequest`].
+pub type StatutoryPdfRenderRequest = PdfRenderRequest;
 
 /// Rendered statutory PDF/A artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +76,10 @@ pub struct TabularExportSpec {
 
 /// Port 6: Statutory PDF/A (`Typst 0.15.1`) and `.xlsx` (`rust_xlsxwriter`) rendering port.
 pub trait DocumentRenderPort: Send + Sync {
-    /// Renders a statutory form into PDF/A-2u or hybrid PDF/A-3u.
+    /// Renders a form or document into PDF/A-2u or hybrid PDF/A-3u.
     fn render_statutory_pdf<'a>(
         &'a self,
-        request: &'a StatutoryPdfRenderRequest,
+        request: &'a PdfRenderRequest,
     ) -> BoxFuture<'a, Result<StatutoryPdfArtifact, ProblemDetails>>;
 
     /// Exports structured tabular rows into an `.xlsx` byte payload.
