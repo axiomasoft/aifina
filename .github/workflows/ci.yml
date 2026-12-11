@@ -66,6 +66,10 @@ jobs:
               - "architecture/**"
               - "plan/examples/**"
               - "plan/phases/**"
+              # aifina-api and aifina-cli embed these with include_str!.
+              - "docs/llms.txt"
+              - "docs/llms-full.txt"
+              - "docs/skills/**"
               - ".cargo/**"
               - "apps/**"
               - ".github/**"

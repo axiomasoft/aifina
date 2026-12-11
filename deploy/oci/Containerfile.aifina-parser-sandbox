@@ -29,7 +29,11 @@ LABEL org.opencontainers.image.title="aifina-parser-sandbox" \
       org.opencontainers.image.vendor="Axioma Platform Team" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-RUN apt-get update \
+# Package sources over https only. bookworm-slim ships no CA bundle and apt cannot fetch
+# ca-certificates before it trusts a CA, so the bundle comes from the Rust builder image.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates libxml2 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /tmp /run \
