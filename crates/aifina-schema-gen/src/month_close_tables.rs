@@ -54,6 +54,9 @@ pub fn new_tables() -> Vec<TableSpec> {
             unique: true,
             where_clause: Some("status = 'SUCCEEDED'"),
         }],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let vat_170 = vat_snapshot();
@@ -99,6 +102,9 @@ pub(crate) fn vat_snapshot() -> TableSpec {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -156,6 +162,9 @@ fn deferred_item() -> TableSpec {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -205,6 +214,9 @@ fn deferred_balance() -> TableSpec {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -256,14 +268,11 @@ pub(crate) fn append_table_checks(table: &str, ddl: &mut String) {
 }
 
 /// Ordered PostgreSQL 19 month-close guard SQL.
-pub const PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/month_close/run_guards.sql"),
-    "\n",
-);
+pub const PG_GUARDS: &str = concat!(include_str!("../sql/pg/month_close/run_guards.sql"), "\n",);
 
 /// Ordered SQLite STRICT month-close guard SQL.
 pub const SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/month_close/run_guards.sql"),
+    include_str!("../sql/sqlite/month_close/run_guards.sql"),
     "\n",
 );
 

@@ -40,6 +40,9 @@ pub fn new_tables() -> Vec<TableSpec> {
         mutability: mutable,
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let open_item = TableSpec {
@@ -134,6 +137,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let batch = TableSpec {
@@ -177,6 +183,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let leg = TableSpec {
@@ -219,6 +228,9 @@ pub fn new_tables() -> Vec<TableSpec> {
                 where_clause: None,
             },
         ],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     vec![account_role, open_item, batch, leg]
@@ -331,26 +343,26 @@ pub(crate) fn table_checks(table: &str) -> &'static str {
 
 /// Ordered PostgreSQL 19 settlement guard SQL (`01_open_items -> 02_batches -> 03_leg_deltas -> 04_batch_seals`).
 pub const PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/settlement/01_open_items.sql"),
+    include_str!("../sql/pg/settlement/01_open_items.sql"),
     "\n",
-    include_str!("../../aifina-store-pg/sql/settlement/02_batches.sql"),
+    include_str!("../sql/pg/settlement/02_batches.sql"),
     "\n",
-    include_str!("../../aifina-store-pg/sql/settlement/03_leg_deltas.sql"),
+    include_str!("../sql/pg/settlement/03_leg_deltas.sql"),
     "\n",
-    include_str!("../../aifina-store-pg/sql/settlement/04_batch_seals.sql"),
+    include_str!("../sql/pg/settlement/04_batch_seals.sql"),
     "\n",
 );
 
 /// Ordered SQLite STRICT settlement guard SQL (`01_open_items -> 02_batches -> 03_leg_deltas -> 04_batch_seals`).
 pub const SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/settlement/01_open_items.sql"),
+    include_str!("../sql/sqlite/settlement/01_open_items.sql"),
     "\n",
-    include_str!("../../aifina-store-sqlite/sql/settlement/02_batches.sql"),
+    include_str!("../sql/sqlite/settlement/02_batches.sql"),
     "\n",
-    include_str!("../../aifina-store-sqlite/sql/settlement/03_leg_deltas.sql"),
+    include_str!("../sql/sqlite/settlement/03_leg_deltas.sql"),
     "\n",
-    include_str!("../../aifina-store-sqlite/sql/settlement/04_batch_seals.sql"),
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/queries/settlement_guard.sql"),
+    include_str!("../sql/sqlite/settlement/04_batch_seals.sql"),
+    include_str!("../sql/sqlite/universal_journal/queries/settlement_guard.sql"),
     "\n",
 );
 

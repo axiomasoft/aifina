@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS public.core_organization (
     settings TEXT COLLATE "C" NOT NULL CHECK ((settings::jsonb IS NOT NULL)),
     period_locked_until BIGINT,
     deleted_at BIGINT,
+    entity_timezone TEXT COLLATE "C" NOT NULL DEFAULT 'UTC',
+    region_pod TEXT COLLATE "C",
+    search_norm TEXT COLLATE "C" NOT NULL DEFAULT '',
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
     PRIMARY KEY (id)
 );
 CALL axioma.install_paired_force_rls('public', 'core_organization', 'id', NULL, NULL, false, false, false);
@@ -1579,6 +1583,9 @@ CREATE TABLE IF NOT EXISTS public.fin_journal_entry (
     is_red_storno BOOLEAN NOT NULL,
     posted_by TEXT COLLATE "C" NOT NULL,
     functional_currency TEXT COLLATE "C" NOT NULL,
+    pinned_pack_sha256 TEXT COLLATE "C" CHECK (pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE "C" CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE "C" CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
     posting_group_id TEXT COLLATE "C" CHECK ((posting_group_id IS NULL OR (posting_group_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     recon_bridge_code TEXT COLLATE "C" CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
     economic_date TEXT COLLATE "C" CHECK ((economic_date IS NULL OR (axioma.is_valid_iso_date(economic_date)))),
@@ -4318,6 +4325,9 @@ CREATE TABLE IF NOT EXISTS public.tax_return_snapshot (
     input_snapshot_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(input_snapshot_sha256) = 64),
     base_snapshot_id TEXT COLLATE "C" CHECK ((base_snapshot_id IS NULL OR (base_snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     exported_stale_pack BOOLEAN NOT NULL,
+    pinned_pack_sha256 TEXT COLLATE "C" CHECK (pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE "C" CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE "C" CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (org_id, pack_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
@@ -4858,6 +4868,90 @@ CALL axioma.install_paired_force_rls('public', 'ru_patent_registry', 'org_id', N
 DROP TRIGGER IF EXISTS trg_worm_ru_patent_registry_trunc ON public.ru_patent_registry;
 CREATE TRIGGER trg_worm_ru_patent_registry_trunc BEFORE TRUNCATE ON public.ru_patent_registry FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.ru_tax_submission_outbox
+CREATE TABLE IF NOT EXISTS public.ru_tax_submission_outbox (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    fns_authority_code TEXT COLLATE "C" NOT NULL CHECK (length(fns_authority_code) = 4),
+    form_knd TEXT COLLATE "C" NOT NULL CHECK (length(form_knd) = 7),
+    artifact_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(artifact_sha256) = 64 AND artifact_sha256 = lower(artifact_sha256)),
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tax_submission_artifact_uq ON public.ru_tax_submission_outbox (org_id, fns_authority_code, artifact_sha256);
+CALL axioma.install_paired_force_rls('public', 'ru_tax_submission_outbox', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox ON public.ru_tax_submission_outbox;
+CREATE TRIGGER trg_worm_ru_tax_submission_outbox BEFORE UPDATE OR DELETE ON public.ru_tax_submission_outbox FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox_stmt ON public.ru_tax_submission_outbox;
+CREATE TRIGGER trg_worm_ru_tax_submission_outbox_stmt BEFORE UPDATE OR DELETE ON public.ru_tax_submission_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox_trunc ON public.ru_tax_submission_outbox;
+CREATE TRIGGER trg_worm_ru_tax_submission_outbox_trunc BEFORE TRUNCATE ON public.ru_tax_submission_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_tks_docflow
+CREATE TABLE IF NOT EXISTS public.ru_tks_docflow (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    submission_id TEXT COLLATE "C" CHECK ((submission_id IS NULL OR (submission_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    operator_name TEXT COLLATE "C" NOT NULL,
+    operator_docflow_id TEXT COLLATE "C" NOT NULL,
+    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('QUEUED','SENT','DELIVERED_OPERATOR','RECEIVED_FNS','ACCEPTED','REJECTED','CLARIFICATION_REQUESTED')),
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_operator_flow_uq ON public.ru_tks_docflow (org_id, operator_name, operator_docflow_id);
+CALL axioma.install_paired_force_rls('public', 'ru_tks_docflow', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_docflow_trunc ON public.ru_tks_docflow;
+CREATE TRIGGER trg_worm_ru_tks_docflow_trunc BEFORE TRUNCATE ON public.ru_tks_docflow FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_tks_demand
+CREATE TABLE IF NOT EXISTS public.ru_tks_demand (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    docflow_id TEXT COLLATE "C" NOT NULL CHECK (docflow_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    demand_number TEXT COLLATE "C" NOT NULL,
+    form_knd TEXT COLLATE "C" NOT NULL CHECK (form_knd = '1165050'),
+    article TEXT COLLATE "C" NOT NULL CHECK (article IN ('88.3','93.1','93')),
+    delivered_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(delivered_on)),
+    received_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(received_on) AND received_on >= delivered_on),
+    receipt_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(receipt_due_on) AND receipt_due_on > delivered_on),
+    answer_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(answer_due_on) AND answer_due_on > received_on),
+    receipt_sent_at_ms BIGINT,
+    fns_authority_code TEXT COLLATE "C" CHECK (length(fns_authority_code) = 4),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_flow_demand_uq ON public.ru_tks_demand (org_id, docflow_id, demand_number);
+CALL axioma.install_paired_force_rls('public', 'ru_tks_demand', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_trunc ON public.ru_tks_demand;
+CREATE TRIGGER trg_worm_ru_tks_demand_trunc BEFORE TRUNCATE ON public.ru_tks_demand FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.ru_tks_demand_item_submission
+CREATE TABLE IF NOT EXISTS public.ru_tks_demand_item_submission (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    demand_id TEXT COLLATE "C" NOT NULL CHECK (demand_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    item_code TEXT COLLATE "C" NOT NULL,
+    submission_id TEXT COLLATE "C" NOT NULL CHECK (submission_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_item_submission_uq ON public.ru_tks_demand_item_submission (org_id, demand_id, item_code, submission_id);
+CALL axioma.install_paired_force_rls('public', 'ru_tks_demand_item_submission', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission ON public.ru_tks_demand_item_submission;
+CREATE TRIGGER trg_worm_ru_tks_demand_item_submission BEFORE UPDATE OR DELETE ON public.ru_tks_demand_item_submission FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission_stmt ON public.ru_tks_demand_item_submission;
+CREATE TRIGGER trg_worm_ru_tks_demand_item_submission_stmt BEFORE UPDATE OR DELETE ON public.ru_tks_demand_item_submission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission_trunc ON public.ru_tks_demand_item_submission;
+CREATE TRIGGER trg_worm_ru_tks_demand_item_submission_trunc BEFORE TRUNCATE ON public.ru_tks_demand_item_submission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.regcloud_source_cursor
 CREATE TABLE IF NOT EXISTS public.regcloud_source_cursor (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -5003,90 +5097,6 @@ DROP TRIGGER IF EXISTS trg_worm_regcloud_tuf_ceremony_stmt ON public.regcloud_tu
 CREATE TRIGGER trg_worm_regcloud_tuf_ceremony_stmt BEFORE UPDATE OR DELETE ON public.regcloud_tuf_ceremony FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 DROP TRIGGER IF EXISTS trg_worm_regcloud_tuf_ceremony_trunc ON public.regcloud_tuf_ceremony;
 CREATE TRIGGER trg_worm_regcloud_tuf_ceremony_trunc BEFORE TRUNCATE ON public.regcloud_tuf_ceremony FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
--- Table: public.ru_tax_submission_outbox
-CREATE TABLE IF NOT EXISTS public.ru_tax_submission_outbox (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    fns_authority_code TEXT COLLATE "C" NOT NULL CHECK (length(fns_authority_code) = 4),
-    form_knd TEXT COLLATE "C" NOT NULL CHECK (length(form_knd) = 7),
-    artifact_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(artifact_sha256) = 64 AND artifact_sha256 = lower(artifact_sha256)),
-    created_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) ON DELETE RESTRICT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tax_submission_artifact_uq ON public.ru_tax_submission_outbox (org_id, fns_authority_code, artifact_sha256);
-CALL axioma.install_paired_force_rls('public', 'ru_tax_submission_outbox', 'org_id', NULL, NULL, true, false, false);
-DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox ON public.ru_tax_submission_outbox;
-CREATE TRIGGER trg_worm_ru_tax_submission_outbox BEFORE UPDATE OR DELETE ON public.ru_tax_submission_outbox FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox_stmt ON public.ru_tax_submission_outbox;
-CREATE TRIGGER trg_worm_ru_tax_submission_outbox_stmt BEFORE UPDATE OR DELETE ON public.ru_tax_submission_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-DROP TRIGGER IF EXISTS trg_worm_ru_tax_submission_outbox_trunc ON public.ru_tax_submission_outbox;
-CREATE TRIGGER trg_worm_ru_tax_submission_outbox_trunc BEFORE TRUNCATE ON public.ru_tax_submission_outbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
--- Table: public.ru_tks_docflow
-CREATE TABLE IF NOT EXISTS public.ru_tks_docflow (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    submission_id TEXT COLLATE "C" CHECK ((submission_id IS NULL OR (submission_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
-    operator_name TEXT COLLATE "C" NOT NULL,
-    operator_docflow_id TEXT COLLATE "C" NOT NULL,
-    state TEXT COLLATE "C" NOT NULL CHECK (state IN ('QUEUED','SENT','DELIVERED_OPERATOR','RECEIVED_FNS','ACCEPTED','REJECTED','CLARIFICATION_REQUESTED')),
-    updated_at_ms BIGINT NOT NULL,
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_operator_flow_uq ON public.ru_tks_docflow (org_id, operator_name, operator_docflow_id);
-CALL axioma.install_paired_force_rls('public', 'ru_tks_docflow', 'org_id', NULL, NULL, false, false, false);
-DROP TRIGGER IF EXISTS trg_worm_ru_tks_docflow_trunc ON public.ru_tks_docflow;
-CREATE TRIGGER trg_worm_ru_tks_docflow_trunc BEFORE TRUNCATE ON public.ru_tks_docflow FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
--- Table: public.ru_tks_demand
-CREATE TABLE IF NOT EXISTS public.ru_tks_demand (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    docflow_id TEXT COLLATE "C" NOT NULL CHECK (docflow_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    demand_number TEXT COLLATE "C" NOT NULL,
-    form_knd TEXT COLLATE "C" NOT NULL CHECK (form_knd = '1165050'),
-    article TEXT COLLATE "C" NOT NULL CHECK (article IN ('88.3','93.1','93')),
-    delivered_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(delivered_on)),
-    received_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(received_on) AND received_on >= delivered_on),
-    receipt_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(receipt_due_on) AND receipt_due_on > delivered_on),
-    answer_due_on TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(answer_due_on) AND answer_due_on > received_on),
-    receipt_sent_at_ms BIGINT,
-    fns_authority_code TEXT COLLATE "C" CHECK (length(fns_authority_code) = 4),
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_flow_demand_uq ON public.ru_tks_demand (org_id, docflow_id, demand_number);
-CALL axioma.install_paired_force_rls('public', 'ru_tks_demand', 'org_id', NULL, NULL, false, false, false);
-DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_trunc ON public.ru_tks_demand;
-CREATE TRIGGER trg_worm_ru_tks_demand_trunc BEFORE TRUNCATE ON public.ru_tks_demand FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-
--- Table: public.ru_tks_demand_item_submission
-CREATE TABLE IF NOT EXISTS public.ru_tks_demand_item_submission (
-    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    demand_id TEXT COLLATE "C" NOT NULL CHECK (demand_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    item_code TEXT COLLATE "C" NOT NULL,
-    submission_id TEXT COLLATE "C" NOT NULL CHECK (submission_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_item_submission_uq ON public.ru_tks_demand_item_submission (org_id, demand_id, item_code, submission_id);
-CALL axioma.install_paired_force_rls('public', 'ru_tks_demand_item_submission', 'org_id', NULL, NULL, true, false, false);
-DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission ON public.ru_tks_demand_item_submission;
-CREATE TRIGGER trg_worm_ru_tks_demand_item_submission BEFORE UPDATE OR DELETE ON public.ru_tks_demand_item_submission FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission_stmt ON public.ru_tks_demand_item_submission;
-CREATE TRIGGER trg_worm_ru_tks_demand_item_submission_stmt BEFORE UPDATE OR DELETE ON public.ru_tks_demand_item_submission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
-DROP TRIGGER IF EXISTS trg_worm_ru_tks_demand_item_submission_trunc ON public.ru_tks_demand_item_submission;
-CREATE TRIGGER trg_worm_ru_tks_demand_item_submission_trunc BEFORE TRUNCATE ON public.ru_tks_demand_item_submission FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 -- Table: public.bnk_connection
 CREATE TABLE IF NOT EXISTS public.bnk_connection (
@@ -8569,6 +8579,52 @@ CREATE TRIGGER trg_worm_grp_vgo_elimination_stmt BEFORE UPDATE OR DELETE ON publ
 DROP TRIGGER IF EXISTS trg_worm_grp_vgo_elimination_trunc ON public.grp_vgo_elimination;
 CREATE TRIGGER trg_worm_grp_vgo_elimination_trunc BEFORE TRUNCATE ON public.grp_vgo_elimination FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.grp_period_mapping
+CREATE TABLE IF NOT EXISTS public.grp_period_mapping (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    parent_period_id TEXT COLLATE "C" NOT NULL CHECK (parent_period_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_org_id TEXT COLLATE "C" NOT NULL CHECK (member_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_period_id TEXT COLLATE "C" NOT NULL CHECK (member_period_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    reporting_gap_days BIGINT NOT NULL CHECK (reporting_gap_days BETWEEN -92 AND 92),
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_grp_period_mapping_member FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_grp_period_mapping_pair ON public.grp_period_mapping (org_id, parent_period_id, member_org_id);
+CALL axioma.install_paired_force_rls('public', 'grp_period_mapping', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_period_mapping_trunc ON public.grp_period_mapping;
+CREATE TRIGGER trg_worm_grp_period_mapping_trunc BEFORE TRUNCATE ON public.grp_period_mapping FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.grp_entity_cta_ledger
+CREATE TABLE IF NOT EXISTS public.grp_entity_cta_ledger (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_org_id TEXT COLLATE "C" NOT NULL CHECK (member_org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    book_code TEXT COLLATE "C" NOT NULL,
+    period_label TEXT COLLATE "C" NOT NULL,
+    functional_currency TEXT COLLATE "C" NOT NULL CHECK (length(functional_currency) = 3),
+    presentation_currency TEXT COLLATE "C" NOT NULL CHECK (length(presentation_currency) = 3),
+    closing_fx_rate NUMERIC(20, 10) NOT NULL,
+    cta_delta_minor BIGINT NOT NULL,
+    cta_cumulative_minor BIGINT NOT NULL,
+    reclassified_to_pnl BOOLEAN NOT NULL DEFAULT FALSE,
+    disposal_entry_id TEXT COLLATE "C" CHECK ((disposal_entry_id IS NULL OR (disposal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    recorded_at BIGINT NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_grp_entity_cta_book CHECK (book_code IN ('IFRS','IFRS_ELIMINATION','MGMT','MGMT_ELIM')),
+    CONSTRAINT fk_grp_entity_cta_member FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_grp_entity_cta_member_period ON public.grp_entity_cta_ledger (org_id, member_org_id, period_label);
+CALL axioma.install_paired_force_rls('public', 'grp_entity_cta_ledger', 'org_id', NULL, NULL, true, false, false);
+DROP TRIGGER IF EXISTS trg_worm_grp_entity_cta_ledger ON public.grp_entity_cta_ledger;
+CREATE TRIGGER trg_worm_grp_entity_cta_ledger BEFORE UPDATE OR DELETE ON public.grp_entity_cta_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_grp_entity_cta_ledger_stmt ON public.grp_entity_cta_ledger;
+CREATE TRIGGER trg_worm_grp_entity_cta_ledger_stmt BEFORE UPDATE OR DELETE ON public.grp_entity_cta_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_grp_entity_cta_ledger_trunc ON public.grp_entity_cta_ledger;
+CREATE TRIGGER trg_worm_grp_entity_cta_ledger_trunc BEFORE TRUNCATE ON public.grp_entity_cta_ledger FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 -- Table: public.reghub_package_catalog
 CREATE TABLE IF NOT EXISTS public.reghub_package_catalog (
     package_id TEXT COLLATE "C" NOT NULL CHECK (package_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
@@ -8763,6 +8819,505 @@ CREATE INDEX IF NOT EXISTS reghub_payout_holdback_vendor_status_idx ON public.re
 CALL axioma.install_paired_force_rls('public', 'reghub_payout_holdback', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_reghub_payout_holdback_trunc ON public.reghub_payout_holdback;
 CREATE TRIGGER trg_worm_reghub_payout_holdback_trunc BEFORE TRUNCATE ON public.reghub_payout_holdback FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_tenant_seq
+CREATE TABLE IF NOT EXISTS public.sync_tenant_seq (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    last_sync_seq BIGINT NOT NULL DEFAULT 0 CHECK (last_sync_seq >= 0),
+    genesis_id TEXT COLLATE "C" NOT NULL,
+    cas_salt_enc BYTEA NOT NULL,
+    policy_epoch BIGINT NOT NULL DEFAULT 1 CHECK (policy_epoch >= 1),
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id),
+    CONSTRAINT chk_sync_tenant_seq_genesis_nonempty CHECK (length(trim(genesis_id)) > 0)
+);
+ALTER TABLE public.sync_tenant_seq OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_tenant_seq FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_tenant_seq TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sync_tenant_seq TO axioma_ledger_guard;
+ALTER TABLE public.sync_tenant_seq ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_tenant_seq FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_tenant_seq;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_tenant_seq;
+CREATE POLICY axg_tenant ON public.sync_tenant_seq AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_tenant_seq AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_tenant_seq AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_tenant_seq AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.sync_tenant_seq AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_tenant_seq AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_tenant_seq AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_tenant_seq_trunc ON public.sync_tenant_seq;
+CREATE TRIGGER trg_worm_sync_tenant_seq_trunc BEFORE TRUNCATE ON public.sync_tenant_seq FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_devices
+CREATE TABLE IF NOT EXISTS public.sync_devices (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    device_id TEXT COLLATE "C" NOT NULL CHECK (device_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    user_id TEXT COLLATE "C" NOT NULL CHECK (user_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    device_short_prefix TEXT COLLATE "C" NOT NULL,
+    device_pubkey_ed25519 BYTEA NOT NULL,
+    platform TEXT COLLATE "C" NOT NULL,
+    schema_version BIGINT NOT NULL CHECK (schema_version >= 1),
+    last_acked_mutation_id BIGINT NOT NULL DEFAULT 0 CHECK (last_acked_mutation_id >= 0),
+    last_pulled_sync_seq BIGINT NOT NULL DEFAULT 0 CHECK (last_pulled_sync_seq >= 0),
+    min_staff_epoch BIGINT NOT NULL DEFAULT 1 CHECK (min_staff_epoch >= 1),
+    status TEXT COLLATE "C" NOT NULL,
+    revoked_at BIGINT,
+    last_seen_at BIGINT NOT NULL,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (tenant_id, device_id),
+    CONSTRAINT chk_sync_devices_status CHECK (status IN ('ACTIVE','SUSPENDED','REVOKED_WIPE')),
+    CONSTRAINT fk_sync_devices_tenant_seq FOREIGN KEY (tenant_id) REFERENCES sync_tenant_seq (tenant_id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_devices_tenant_prefix ON public.sync_devices (tenant_id, device_short_prefix);
+ALTER TABLE public.sync_devices OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_devices FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_devices TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sync_devices TO axioma_ledger_guard;
+ALTER TABLE public.sync_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_devices FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_devices;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_devices;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_devices;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_devices;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_devices;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_devices;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_devices;
+CREATE POLICY axg_tenant ON public.sync_devices AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_devices AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_devices AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_devices AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.sync_devices AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_devices AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_devices AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_devices_trunc ON public.sync_devices;
+CREATE TRIGGER trg_worm_sync_devices_trunc BEFORE TRUNCATE ON public.sync_devices FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_command_inbox
+CREATE TABLE IF NOT EXISTS public.sync_command_inbox (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    idempotency_key TEXT COLLATE "C" NOT NULL,
+    device_id TEXT COLLATE "C" NOT NULL CHECK (device_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mutation_id BIGINT NOT NULL CHECK (mutation_id >= 1),
+    command_type TEXT COLLATE "C" NOT NULL,
+    base_sync_seq BIGINT NOT NULL CHECK (base_sync_seq >= 0),
+    hlc_ts TEXT COLLATE "C" NOT NULL,
+    local_chain_hash BYTEA NOT NULL,
+    device_sig BYTEA NOT NULL,
+    payload_cbor BYTEA NOT NULL,
+    outcome_status TEXT COLLATE "C" NOT NULL,
+    assigned_sync_seq BIGINT,
+    conflict_id TEXT COLLATE "C" CHECK ((conflict_id IS NULL OR (conflict_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    error_code TEXT COLLATE "C",
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, idempotency_key),
+    CONSTRAINT chk_sync_command_inbox_outcome CHECK (outcome_status IN ('APPLIED','CONFLICT_QUARANTINED','REJECTED_PERMANENT')),
+    CONSTRAINT fk_sync_command_inbox_device FOREIGN KEY (tenant_id, device_id) REFERENCES sync_devices (tenant_id, device_id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_command_inbox_device_mut ON public.sync_command_inbox (tenant_id, device_id, mutation_id);
+ALTER TABLE public.sync_command_inbox OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_command_inbox FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_command_inbox TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sync_command_inbox TO axioma_ledger_guard;
+ALTER TABLE public.sync_command_inbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_command_inbox FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_command_inbox;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_command_inbox;
+CREATE POLICY axg_tenant ON public.sync_command_inbox AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_command_inbox AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_command_inbox AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_command_inbox AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.sync_command_inbox AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_command_inbox AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_command_inbox AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_command_inbox_trunc ON public.sync_command_inbox;
+CREATE TRIGGER trg_worm_sync_command_inbox_trunc BEFORE TRUNCATE ON public.sync_command_inbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_changelog
+CREATE TABLE IF NOT EXISTS public.sync_changelog (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    sync_seq BIGINT NOT NULL CHECK (sync_seq >= 1),
+    op_index BIGINT NOT NULL CHECK (op_index >= 0),
+    table_id BIGINT NOT NULL CHECK (table_id BETWEEN 1 AND 32767),
+    entity_id TEXT COLLATE "C" NOT NULL CHECK (entity_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    op_kind TEXT COLLATE "C" NOT NULL,
+    row_version BIGINT NOT NULL CHECK (row_version >= 1),
+    hlc_ts TEXT COLLATE "C" NOT NULL,
+    payload_cbor BYTEA NOT NULL,
+    committed_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, sync_seq, op_index),
+    CONSTRAINT chk_sync_changelog_op_kind CHECK (op_kind IN ('I','U','D','S'))
+);
+CREATE INDEX IF NOT EXISTS idx_sync_changelog_entity ON public.sync_changelog (tenant_id, table_id, entity_id, sync_seq);
+ALTER TABLE public.sync_changelog OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_changelog FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT ON TABLE public.sync_changelog TO axioma_app;
+GRANT SELECT ON TABLE public.sync_changelog TO axioma_ledger_guard;
+ALTER TABLE public.sync_changelog ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_changelog FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_changelog;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_changelog;
+CREATE POLICY axg_tenant ON public.sync_changelog AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_changelog AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_changelog AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_changelog AS PERMISSIVE FOR UPDATE TO axioma_app USING (FALSE) WITH CHECK (FALSE);
+CREATE POLICY axg_scope_delete ON public.sync_changelog AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_changelog AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_changelog AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_changelog ON public.sync_changelog;
+CREATE TRIGGER trg_worm_sync_changelog BEFORE UPDATE OR DELETE ON public.sync_changelog FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_sync_changelog_stmt ON public.sync_changelog;
+CREATE TRIGGER trg_worm_sync_changelog_stmt BEFORE UPDATE OR DELETE ON public.sync_changelog FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_sync_changelog_trunc ON public.sync_changelog;
+CREATE TRIGGER trg_worm_sync_changelog_trunc BEFORE TRUNCATE ON public.sync_changelog FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_conflicts
+CREATE TABLE IF NOT EXISTS public.sync_conflicts (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    conflict_id TEXT COLLATE "C" NOT NULL CHECK (conflict_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    idempotency_key TEXT COLLATE "C" NOT NULL,
+    source_device_id TEXT COLLATE "C" NOT NULL CHECK (source_device_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    source_user_id TEXT COLLATE "C" NOT NULL CHECK (source_user_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    conflict_code TEXT COLLATE "C" NOT NULL,
+    table_id BIGINT NOT NULL CHECK (table_id BETWEEN 1 AND 32767),
+    entity_id TEXT COLLATE "C" NOT NULL CHECK (entity_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    client_command_cbor BYTEA NOT NULL,
+    server_snapshot_cbor BYTEA NOT NULL,
+    resolution_state TEXT COLLATE "C" NOT NULL,
+    resolved_by TEXT COLLATE "C" CHECK ((resolved_by IS NULL OR (resolved_by ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    resolved_at BIGINT,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, conflict_id),
+    CONSTRAINT chk_sync_conflicts_resolution_state CHECK (resolution_state IN ('OPEN','RESOLVED_REAPPLIED','RESOLVED_DRAFTED','DISMISSED'))
+);
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_tenant_state ON public.sync_conflicts (tenant_id, resolution_state, created_at);
+ALTER TABLE public.sync_conflicts OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_conflicts FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_conflicts TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sync_conflicts TO axioma_ledger_guard;
+ALTER TABLE public.sync_conflicts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_conflicts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_conflicts;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_conflicts;
+CREATE POLICY axg_tenant ON public.sync_conflicts AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_conflicts AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_conflicts AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_conflicts AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.sync_conflicts AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_conflicts AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_conflicts AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_conflicts_trunc ON public.sync_conflicts;
+CREATE TRIGGER trg_worm_sync_conflicts_trunc BEFORE TRUNCATE ON public.sync_conflicts FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_snapshots
+CREATE TABLE IF NOT EXISTS public.sync_snapshots (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    snapshot_id TEXT COLLATE "C" NOT NULL CHECK (snapshot_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    base_sync_seq BIGINT NOT NULL CHECK (base_sync_seq >= 0),
+    schema_version BIGINT NOT NULL CHECK (schema_version >= 1),
+    chunk_count BIGINT NOT NULL CHECK (chunk_count >= 0),
+    total_rows BIGINT NOT NULL CHECK (total_rows >= 0),
+    total_zstd_bytes BIGINT NOT NULL CHECK (total_zstd_bytes >= 0),
+    manifest_json TEXT COLLATE "C" NOT NULL CHECK ((manifest_json::jsonb IS NOT NULL)),
+    status TEXT COLLATE "C" NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, snapshot_id),
+    CONSTRAINT chk_sync_snapshots_status CHECK (status IN ('BUILDING','READY','EXPIRED','FAILED'))
+);
+CREATE INDEX IF NOT EXISTS idx_sync_snapshots_tenant_seq ON public.sync_snapshots (tenant_id, base_sync_seq);
+ALTER TABLE public.sync_snapshots OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_snapshots FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_snapshots TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sync_snapshots TO axioma_ledger_guard;
+ALTER TABLE public.sync_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_snapshots FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_snapshots;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_snapshots;
+CREATE POLICY axg_tenant ON public.sync_snapshots AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_snapshots AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_snapshots AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_snapshots AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.sync_snapshots AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_snapshots AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_snapshots AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_snapshots_trunc ON public.sync_snapshots;
+CREATE TRIGGER trg_worm_sync_snapshots_trunc BEFORE TRUNCATE ON public.sync_snapshots FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.sync_merkle_anchors
+CREATE TABLE IF NOT EXISTS public.sync_merkle_anchors (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    anchor_id TEXT COLLATE "C" NOT NULL CHECK (anchor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_key TEXT COLLATE "C" NOT NULL,
+    from_chain_index BIGINT NOT NULL CHECK (from_chain_index >= 0),
+    to_chain_index BIGINT NOT NULL CHECK (to_chain_index >= 0),
+    merkle_root_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(merkle_root_sha256) = 64),
+    kms_signature BYTEA NOT NULL,
+    external_anchor_uri TEXT COLLATE "C",
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, anchor_id),
+    CONSTRAINT chk_sync_merkle_anchors_range CHECK (to_chain_index >= from_chain_index)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_merkle_anchors_period ON public.sync_merkle_anchors (tenant_id, period_key, to_chain_index);
+ALTER TABLE public.sync_merkle_anchors OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.sync_merkle_anchors FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT ON TABLE public.sync_merkle_anchors TO axioma_app;
+GRANT SELECT ON TABLE public.sync_merkle_anchors TO axioma_ledger_guard;
+ALTER TABLE public.sync_merkle_anchors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sync_merkle_anchors FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_scope_select ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_scope_insert ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_scope_update ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_scope_delete ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.sync_merkle_anchors;
+DROP POLICY IF EXISTS axg_guard_scope ON public.sync_merkle_anchors;
+CREATE POLICY axg_tenant ON public.sync_merkle_anchors AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.sync_merkle_anchors AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.sync_merkle_anchors AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.sync_merkle_anchors AS PERMISSIVE FOR UPDATE TO axioma_app USING (FALSE) WITH CHECK (FALSE);
+CREATE POLICY axg_scope_delete ON public.sync_merkle_anchors AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.sync_merkle_anchors AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.sync_merkle_anchors AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_sync_merkle_anchors ON public.sync_merkle_anchors;
+CREATE TRIGGER trg_worm_sync_merkle_anchors BEFORE UPDATE OR DELETE ON public.sync_merkle_anchors FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_sync_merkle_anchors_stmt ON public.sync_merkle_anchors;
+CREATE TRIGGER trg_worm_sync_merkle_anchors_stmt BEFORE UPDATE OR DELETE ON public.sync_merkle_anchors FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_sync_merkle_anchors_trunc ON public.sync_merkle_anchors;
+CREATE TRIGGER trg_worm_sync_merkle_anchors_trunc BEFORE TRUNCATE ON public.sync_merkle_anchors FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.reg_period_pack_pins
+CREATE TABLE IF NOT EXISTS public.reg_period_pack_pins (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    jurisdiction_code TEXT COLLATE "C" NOT NULL CHECK (length(jurisdiction_code) = 2),
+    pack_family TEXT COLLATE "C" NOT NULL,
+    pack_id TEXT COLLATE "C" NOT NULL,
+    pack_semver TEXT COLLATE "C" NOT NULL,
+    pinned_pack_sha256 TEXT COLLATE "C" NOT NULL CHECK (length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE "C" CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE "C" CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
+    retroactive_amendment_of TEXT COLLATE "C" CHECK ((retroactive_amendment_of IS NULL OR (retroactive_amendment_of ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    replay_policy TEXT COLLATE "C" NOT NULL DEFAULT 'STRICT_HISTORICAL_REPLAY',
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_reg_period_pack_pins_replay_policy CHECK (replay_policy IN ('STRICT_HISTORICAL_REPLAY','APPLY_RETROACTIVE_PATCH')),
+    CONSTRAINT fk_reg_period_pack_pins_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.reg_period_pack_pins (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_reg_period_pack_pins_active_slice EXCLUDE USING gist (org_id WITH =, jurisdiction_code WITH =, pack_family WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_reg_period_pack_pins_active ON public.reg_period_pack_pins (org_id, jurisdiction_code, pack_family, valid_from);
+CALL axioma.install_paired_force_rls('public', 'reg_period_pack_pins', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_reg_period_pack_pins_supersede_only ON public.reg_period_pack_pins;
+CREATE TRIGGER trg_reg_period_pack_pins_supersede_only BEFORE UPDATE ON public.reg_period_pack_pins FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_reg_period_pack_pins_del ON public.reg_period_pack_pins;
+CREATE TRIGGER trg_worm_reg_period_pack_pins_del BEFORE DELETE ON public.reg_period_pack_pins FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_reg_period_pack_pins_trunc ON public.reg_period_pack_pins;
+CREATE TRIGGER trg_worm_reg_period_pack_pins_trunc BEFORE TRUNCATE ON public.reg_period_pack_pins FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.cas_objects
+CREATE TABLE IF NOT EXISTS public.cas_objects (
+    tenant_id TEXT COLLATE "C" NOT NULL CHECK (tenant_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    cas_oid TEXT COLLATE "C" NOT NULL CHECK (length(cas_oid) = 64),
+    storage_key TEXT COLLATE "C" NOT NULL,
+    byte_size BIGINT NOT NULL CHECK (byte_size >= 0),
+    content_type TEXT COLLATE "C" NOT NULL,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at BIGINT NOT NULL,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (tenant_id, cas_oid),
+    CONSTRAINT chk_cas_objects_storage_key_prefix CHECK (storage_key LIKE 't/' || tenant_id || '/%'),
+    CONSTRAINT chk_cas_objects_oid_hex CHECK (cas_oid ~ '^[0-9a-f]{64}$')
+);
+CREATE INDEX IF NOT EXISTS idx_cas_objects_tenant_created ON public.cas_objects (tenant_id, created_at);
+ALTER TABLE public.cas_objects OWNER TO aifina_owner;
+REVOKE ALL ON TABLE public.cas_objects FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.cas_objects TO axioma_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.cas_objects TO axioma_ledger_guard;
+ALTER TABLE public.cas_objects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cas_objects FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS axg_tenant ON public.cas_objects;
+DROP POLICY IF EXISTS axg_scope_select ON public.cas_objects;
+DROP POLICY IF EXISTS axg_scope_insert ON public.cas_objects;
+DROP POLICY IF EXISTS axg_scope_update ON public.cas_objects;
+DROP POLICY IF EXISTS axg_scope_delete ON public.cas_objects;
+DROP POLICY IF EXISTS axg_guard_tenant ON public.cas_objects;
+DROP POLICY IF EXISTS axg_guard_scope ON public.cas_objects;
+CREATE POLICY axg_tenant ON public.cas_objects AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_scope_select ON public.cas_objects AS PERMISSIVE FOR SELECT TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL);
+CREATE POLICY axg_scope_insert ON public.cas_objects AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_update ON public.cas_objects AS PERMISSIVE FOR UPDATE TO axioma_app USING ((SELECT axioma.current_actor_id()) IS NOT NULL AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()) AND COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') AND NOT (SELECT axioma.is_sandbox()));
+CREATE POLICY axg_scope_delete ON public.cas_objects AS PERMISSIVE FOR DELETE TO axioma_app USING (FALSE);
+CREATE POLICY axg_guard_tenant ON public.cas_objects AS RESTRICTIVE FOR ALL TO axioma_ledger_guard USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+CREATE POLICY axg_guard_scope ON public.cas_objects AS PERMISSIVE FOR ALL TO axioma_ledger_guard USING ((SELECT axioma.current_tenant_id()) IS NOT NULL) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()));
+DROP TRIGGER IF EXISTS trg_worm_cas_objects_trunc ON public.cas_objects;
+CREATE TRIGGER trg_worm_cas_objects_trunc BEFORE TRUNCATE ON public.cas_objects FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.party_identifiers
+CREATE TABLE IF NOT EXISTS public.party_identifiers (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scheme TEXT COLLATE "C" NOT NULL,
+    value TEXT COLLATE "C" NOT NULL,
+    is_group_shared BOOLEAN NOT NULL DEFAULT FALSE,
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
+    search_norm TEXT COLLATE "C" NOT NULL DEFAULT '',
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_party_identifiers_nonempty CHECK (length(trim(scheme)) > 0 AND length(trim(value)) > 0),
+    CONSTRAINT fk_party_identifiers_party FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.party_identifiers (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_party_identifiers_active_slice EXCLUDE USING gist (org_id WITH =, party_id WITH =, scheme WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_party_identifiers_scheme_val ON public.party_identifiers (org_id, scheme, value);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_party_identifiers_unshared_active ON public.party_identifiers (org_id, scheme, value) WHERE (is_group_shared = FALSE AND superseded_by_id IS NULL);
+CALL axioma.install_paired_force_rls('public', 'party_identifiers', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_party_identifiers_supersede_only ON public.party_identifiers;
+CREATE TRIGGER trg_party_identifiers_supersede_only BEFORE UPDATE ON public.party_identifiers FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_party_identifiers_del ON public.party_identifiers;
+CREATE TRIGGER trg_worm_party_identifiers_del BEFORE DELETE ON public.party_identifiers FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_party_identifiers_trunc ON public.party_identifiers;
+CREATE TRIGGER trg_worm_party_identifiers_trunc BEFORE TRUNCATE ON public.party_identifiers FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.tax_group_memberships
+CREATE TABLE IF NOT EXISTS public.tax_group_memberships (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    jurisdiction_code TEXT COLLATE "C" NOT NULL CHECK (length(jurisdiction_code) = 2),
+    tax_group_trn TEXT COLLATE "C" NOT NULL,
+    member_party_id TEXT COLLATE "C" NOT NULL CHECK (member_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    member_role TEXT COLLATE "C" NOT NULL,
+    valid_from TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(valid_from)),
+    valid_to TEXT COLLATE "C" CHECK ((valid_to IS NULL OR (axioma.is_valid_iso_date(valid_to)))),
+    recorded_at BIGINT NOT NULL,
+    superseded_by_id TEXT COLLATE "C" CHECK ((superseded_by_id IS NULL OR (superseded_by_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    superseded_at BIGINT,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_tax_group_memberships_role CHECK (member_role IN ('REPRESENTATIVE','MEMBER')),
+    CONSTRAINT fk_tax_group_memberships_party FOREIGN KEY (org_id, member_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES public.tax_group_memberships (org_id, id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT excl_tax_group_memberships_active_slice EXCLUDE USING gist (org_id WITH =, jurisdiction_code WITH =, member_party_id WITH =, daterange(axioma.parse_iso_date(valid_from), axioma.parse_iso_date(valid_to), '[)') WITH &&) WHERE (superseded_by_id IS NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_tax_group_memberships_trn ON public.tax_group_memberships (org_id, jurisdiction_code, tax_group_trn);
+CALL axioma.install_paired_force_rls('public', 'tax_group_memberships', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_tax_group_memberships_supersede_only ON public.tax_group_memberships;
+CREATE TRIGGER trg_tax_group_memberships_supersede_only BEFORE UPDATE ON public.tax_group_memberships FOR EACH ROW EXECUTE FUNCTION axioma.fn_enforce_temporal_supersede_only();
+DROP TRIGGER IF EXISTS trg_worm_tax_group_memberships_del ON public.tax_group_memberships;
+CREATE TRIGGER trg_worm_tax_group_memberships_del BEFORE DELETE ON public.tax_group_memberships FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+DROP TRIGGER IF EXISTS trg_worm_tax_group_memberships_trunc ON public.tax_group_memberships;
+CREATE TRIGGER trg_worm_tax_group_memberships_trunc BEFORE TRUNCATE ON public.tax_group_memberships FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.party_bank_accounts
+CREATE TABLE IF NOT EXISTS public.party_bank_accounts (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    party_id TEXT COLLATE "C" NOT NULL CHECK (party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    scheme TEXT COLLATE "C" NOT NULL,
+    account_number_or_iban TEXT COLLATE "C" NOT NULL,
+    bank_routing_code TEXT COLLATE "C",
+    correspondent_account TEXT COLLATE "C",
+    currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3),
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    holder_pii_ciphertext BYTEA,
+    dek_version BIGINT NOT NULL DEFAULT 1 CHECK (dek_version >= 1),
+    pii_bidx TEXT COLLATE "C",
+    search_norm TEXT COLLATE "C" NOT NULL DEFAULT '',
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_party_bank_accounts_scheme CHECK (scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT fk_party_bank_accounts_party FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_party_bank_accounts_party ON public.party_bank_accounts (org_id, party_id, scheme);
+CALL axioma.install_paired_force_rls('public', 'party_bank_accounts', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_party_bank_accounts_trunc ON public.party_bank_accounts;
+CREATE TRIGGER trg_worm_party_bank_accounts_trunc BEFORE TRUNCATE ON public.party_bank_accounts FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_fiscal_calendar
+CREATE TABLE IF NOT EXISTS public.fin_fiscal_calendar (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    code TEXT COLLATE "C" NOT NULL,
+    entity_timezone TEXT COLLATE "C" NOT NULL DEFAULT 'UTC',
+    fy_start_month BIGINT NOT NULL CHECK (fy_start_month BETWEEN 1 AND 12),
+    fy_start_day BIGINT NOT NULL CHECK (fy_start_day BETWEEN 1 AND 31),
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_fin_fiscal_calendar_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_fin_fiscal_calendar_code ON public.fin_fiscal_calendar (org_id, code);
+CALL axioma.install_paired_force_rls('public', 'fin_fiscal_calendar', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_fiscal_calendar_trunc ON public.fin_fiscal_calendar;
+CREATE TRIGGER trg_worm_fin_fiscal_calendar_trunc BEFORE TRUNCATE ON public.fin_fiscal_calendar FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.fin_accounting_period
+CREATE TABLE IF NOT EXISTS public.fin_accounting_period (
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    calendar_id TEXT COLLATE "C" NOT NULL CHECK (calendar_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    period_label TEXT COLLATE "C" NOT NULL,
+    start_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(start_date)),
+    end_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(end_date)),
+    period_kind TEXT COLLATE "C" NOT NULL,
+    is_closed BOOLEAN NOT NULL DEFAULT FALSE,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_fin_accounting_period_dates CHECK (end_date >= start_date),
+    CONSTRAINT chk_fin_accounting_period_kind CHECK (period_kind IN ('REGULAR','OPENING','ADJUSTMENT','CLOSING','SHORT_OR_LONG_FIRST')),
+    CONSTRAINT fk_fin_accounting_period_calendar FOREIGN KEY (org_id, calendar_id) REFERENCES fin_fiscal_calendar (org_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_fin_accounting_period_cal_dates ON public.fin_accounting_period (org_id, calendar_id, start_date, end_date);
+CALL axioma.install_paired_force_rls('public', 'fin_accounting_period', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_fin_accounting_period_trunc ON public.fin_accounting_period;
+CREATE TRIGGER trg_worm_fin_accounting_period_trunc BEFORE TRUNCATE ON public.fin_accounting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

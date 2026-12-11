@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::dual_db_ddl_generator::{
-    DualDbDdlCompiler, MutabilityPolicy, SchemaGenError, TableSpec,
+    DialectScope, DualDbDdlCompiler, MutabilityPolicy, SchemaGenError, TableSpec,
 };
 use crate::rls_manifest::baseline_table_specs;
 
@@ -69,11 +69,68 @@ pub fn compile_pg19_rls_block(t: &TableSpec) -> String {
              CREATE TRIGGER trg_shared_global_immutable_{n} BEFORE UPDATE OR DELETE ON {s}.{n} \
              FOR EACH ROW EXECUTE FUNCTION axioma.fn_guard_shared_global_row_immutable();\n"
         )
-    } else if t.rls.tenant_scoped {
-        let worm = matches!(
+    } else if t.rls.tenant_scoped && t.rls.tenant_account_scoped {
+        let s = t.schema;
+        let n = t.name;
+        let col = t.rls.org_column;
+        let worm = t.mutability.is_append_only();
+        let allow_del = matches!(
             t.mutability,
-            MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader
+            MutabilityPolicy::MutableTenant { allow_delete: true }
         );
+        let own = "(SELECT axioma.current_tenant_id())";
+        let actor = "(SELECT axioma.current_actor_id()) IS NOT NULL";
+        let writer = "COALESCE((SELECT axioma.current_active_persona()), '') NOT IN ('external_auditor', 'builtin.auditor') \
+                      AND NOT (SELECT axioma.is_sandbox())";
+        let grants = if worm {
+            format!(
+                "GRANT SELECT, INSERT ON TABLE {s}.{n} TO axioma_app;\n\
+                 GRANT SELECT ON TABLE {s}.{n} TO axioma_ledger_guard;\n"
+            )
+        } else {
+            format!(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {s}.{n} TO axioma_app;\n\
+                 GRANT SELECT, INSERT, UPDATE ON TABLE {s}.{n} TO axioma_ledger_guard;\n"
+            )
+        };
+        let (upd_using, upd_check, del_using) = if worm {
+            ("FALSE".to_owned(), "FALSE".to_owned(), "FALSE".to_owned())
+        } else {
+            let u = format!("{actor} AND {writer}");
+            let uc = format!("{col} = {own} AND {writer}");
+            let d = if allow_del {
+                u.clone()
+            } else {
+                "FALSE".to_owned()
+            };
+            (u, uc, d)
+        };
+        format!(
+            "ALTER TABLE {s}.{n} OWNER TO aifina_owner;\n\
+             REVOKE ALL ON TABLE {s}.{n} FROM PUBLIC, axioma_app, axioma_ledger_guard, aifina_runtime, aifina_worker;\n\
+             {grants}\
+             ALTER TABLE {s}.{n} ENABLE ROW LEVEL SECURITY;\n\
+             ALTER TABLE {s}.{n} FORCE ROW LEVEL SECURITY;\n\
+             DROP POLICY IF EXISTS axg_tenant ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_select ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_insert ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_update ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_scope_delete ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_guard_tenant ON {s}.{n};\n\
+             DROP POLICY IF EXISTS axg_guard_scope ON {s}.{n};\n\
+             CREATE POLICY axg_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_app \
+             USING ({col} = {own}) WITH CHECK ({col} = {own});\n\
+             CREATE POLICY axg_scope_select ON {s}.{n} AS PERMISSIVE FOR SELECT TO axioma_app USING ({actor});\n\
+             CREATE POLICY axg_scope_insert ON {s}.{n} AS PERMISSIVE FOR INSERT TO axioma_app WITH CHECK ({actor} AND {writer});\n\
+             CREATE POLICY axg_scope_update ON {s}.{n} AS PERMISSIVE FOR UPDATE TO axioma_app USING ({upd_using}) WITH CHECK ({upd_check});\n\
+             CREATE POLICY axg_scope_delete ON {s}.{n} AS PERMISSIVE FOR DELETE TO axioma_app USING ({del_using});\n\
+             CREATE POLICY axg_guard_tenant ON {s}.{n} AS RESTRICTIVE FOR ALL TO axioma_ledger_guard \
+             USING ({col} = {own}) WITH CHECK ({col} = {own});\n\
+             CREATE POLICY axg_guard_scope ON {s}.{n} AS PERMISSIVE FOR ALL TO axioma_ledger_guard \
+             USING ({own} IS NOT NULL) WITH CHECK ({col} = {own});\n"
+        )
+    } else if t.rls.tenant_scoped {
+        let worm = t.mutability.is_append_only();
         let allow_del = matches!(
             t.mutability,
             MutabilityPolicy::MutableTenant { allow_delete: true }
@@ -141,7 +198,10 @@ pub fn compile_all_pg19_migration(specs: &[TableSpec]) -> Result<String, SchemaG
          BEGIN;\n\n",
     );
 
-    for spec in specs {
+    for spec in specs
+        .iter()
+        .filter(|s| s.dialect_scope != DialectScope::SqliteOnly)
+    {
         out.push_str(&format!("-- Table: {}.{}\n", spec.schema, spec.name));
         out.push_str(&DualDbDdlCompiler::compile_pg19(spec)?);
         crate::archive_tables::append_guards(&mut out, spec, true);
@@ -173,7 +233,10 @@ pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, Schem
          PRAGMA foreign_keys = ON;\n\n",
     );
 
-    for spec in specs {
+    for spec in specs
+        .iter()
+        .filter(|s| s.dialect_scope != DialectScope::PostgresOnly)
+    {
         out.push_str(&format!("-- Table: {}\n", spec.name));
         out.push_str(&DualDbDdlCompiler::compile_sqlite_strict(spec)?);
         crate::archive_tables::append_guards(&mut out, spec, false);

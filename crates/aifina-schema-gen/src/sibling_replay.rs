@@ -24,6 +24,9 @@ pub fn replay_schema(postgres: bool) -> Result<String, SchemaGenError> {
         }],
         mutability: MutabilityPolicy::MutableTenant { allow_delete: true },
         rls: RlsConfig::global_catalog(),
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     if postgres {
         DualDbDdlCompiler::compile_pg19(&table)

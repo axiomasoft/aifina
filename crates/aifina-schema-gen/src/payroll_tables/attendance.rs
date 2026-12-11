@@ -48,6 +48,9 @@ pub(super) fn tables() -> [TableSpec; 3] {
                 vec!["org_id", "period_month", "half_month_scope", "revision_no"],
             ),
         ],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     let personal_columns = || {
         vec![
@@ -89,6 +92,9 @@ pub(super) fn tables() -> [TableSpec; 3] {
                 "pay_timesheet_shift_uq",
                 vec!["org_id", "employment_id", "work_date", "revision_no"],
             )],
+            sync_class: crate::SyncClass::ClassALedgerWorm,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         TableSpec {
             schema: "public",
@@ -103,6 +109,9 @@ pub(super) fn tables() -> [TableSpec; 3] {
                 "pay_retro_employee_uq",
                 vec!["org_id", "inbox_id", "employment_id"],
             )],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
     ]
 }

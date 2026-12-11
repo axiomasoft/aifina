@@ -21,6 +21,9 @@ req("knowledge_cutoff_at", Int),
 req("input_snapshot_sha256", Text).with_check("length(input_snapshot_sha256) = 64"),
 opt("base_snapshot_id", Id),
 req("exported_stale_pack", Flag),
+opt("pinned_pack_sha256", Text).with_check("pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64"),
+opt("calc_wasm_sha256", Text).with_check("calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64"),
+opt("rule_trace_sha256", Text).with_check("rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64"),
     ];
     (columns, vec![])
 }

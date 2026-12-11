@@ -92,6 +92,9 @@ pub fn tables() -> Vec<TableSpec> {
         mutability: m,
         rls: RlsConfig::global_catalog(),
         indexes,
+        sync_class: crate::SyncClass::ClassCMasterData,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     let cur = txt("currency", CUR);
     vec![
@@ -196,6 +199,9 @@ pub fn tables() -> Vec<TableSpec> {
                 "work_step_log_org_mod_state_idx",
                 vec!["org_id", "module_id", "state"],
             )],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         tbl(
             "reghub_mor_order_ledger",

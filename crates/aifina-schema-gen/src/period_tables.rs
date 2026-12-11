@@ -17,6 +17,9 @@ pub fn new_tables() -> Vec<TableSpec> {
         mutability: MutabilityPolicy::AppendOnlyWorm,
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
     vec![
         TableSpec {

@@ -271,3 +271,64 @@ fn stocktake_sequence_bounds() -> Result<(), StockError> {
     assert_eq!((count.adjusted.0, count.variance.0), (19, -1));
     Ok(())
 }
+
+#[test]
+fn decoupled_cost_pool_operates_with_none_and_custom_key() -> Result<(), StockError> {
+    let (legacy_item, legacy_pool) = warehouse();
+    let unassigned: CostPool =
+        CostPool::unassigned(legacy_pool.position.clone(), legacy_pool.currency);
+    assert!(unassigned.account.is_none());
+
+    let keyed_pos = Position {
+        warehouse: id("rec", 9),
+        ..legacy_pool.position.clone()
+    };
+    let keyed: CostPool = CostPool::with_cost_pool(
+        keyed_pos,
+        Some(CostPoolKey::parse("pool_main_goods")?),
+        legacy_pool.currency,
+    );
+    assert_eq!(
+        keyed.account.as_ref().map(CostPoolKey::as_str),
+        Some("pool_main_goods")
+    );
+    assert!(CostPoolKey::parse("   ").is_err());
+
+    let converted = legacy_pool.into_cost_pool();
+    assert!(converted.account.is_some());
+
+    let mut item: LockedItem<Option<CostPoolKey>> = LockedItem {
+        org: legacy_item.org,
+        item: legacy_item.item,
+        last_lot_seq: 0,
+        lots: Vec::new(),
+    };
+    let date = BusinessDate::new(2026, 6, 1).expect("date");
+    let rec = item.receive(
+        &unassigned,
+        Method::Fifo,
+        Receipt {
+            lot: StockId::from_parts(1, 0, 10),
+            posting: posting(10),
+            date,
+            trace: None,
+            opening_lot: None,
+            balance: balance(5, 5_000, 0),
+        },
+    )?;
+    item.last_lot_seq = rec.created[0].seq;
+    item.lots.extend(rec.created);
+
+    let xfer = item.transfer(
+        (&unassigned, &keyed),
+        Method::Fifo,
+        balance(2, 0, 0).qty,
+        &posting(11),
+        id("mov", 12),
+        || StockId::from_parts(1, 0, 11),
+    )?;
+    assert_eq!(xfer.created.len(), 1);
+    assert_eq!(xfer.created[0].pool, keyed);
+    assert_eq!(xfer.created[0].balance.cost.minor, 2_000);
+    Ok(())
+}

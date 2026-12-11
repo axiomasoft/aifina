@@ -1,9 +1,11 @@
 //! Organization directory and temporal identity primitives.
+pub mod residency;
 pub use crate::tenancy_hierarchy::{
     ExtIdentityAlias, ExtIdentityLink, RefDirection, compute_hierarchy_path,
     validate_non_overlapping_links,
 };
 use aifina_core::PrefixedUlid;
+pub use residency::{EntityTimezone, OrgResidencyMetadata, PodReplicationPolicy, RegionPod};
 use serde::Deserialize;
 /// Input fields for a new subdivision.
 #[derive(Deserialize)]

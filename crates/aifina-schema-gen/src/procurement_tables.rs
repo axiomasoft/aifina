@@ -70,6 +70,14 @@ mod tests {
     use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
     #[test]
     fn procurement_schema_parity() -> Result<(), SchemaGenError> {
+        let bank_pg: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_pg19)
+            .collect::<Result<_, _>>()?;
+        let bank_sq: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_sqlite_strict)
+            .collect::<Result<_, _>>()?;
         for t in tables() {
             assert!(baseline_table_specs().contains(&t));
             let pg = DualDbDdlCompiler::compile_pg19(&t)?;
@@ -79,8 +87,8 @@ mod tests {
                 "install_paired_force_rls('public', '{}', 'org_id'",
                 t.name
             )));
-            assert!(include_str!("../../aifina-store-pg/sql/treasury/bank.sql").contains(&pg));
-            assert!(include_str!("../../aifina-store-sqlite/sql/treasury/bank.sql").contains(&sq));
+            assert!(bank_pg.contains(&pg));
+            assert!(bank_sq.contains(&sq));
             for ddl in [pg, sq] {
                 match t.name {
                     "procurement_contract" => {

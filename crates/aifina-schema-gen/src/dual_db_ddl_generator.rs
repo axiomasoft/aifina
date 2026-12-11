@@ -1,17 +1,29 @@
-//! Single-Source Dual-DB DDL compiler (`PostgreSQL 19.0` <-> `SQLite 3.54+ STRICT`).
+//! Single-Source Dual-DB DDL compiler (`PostgreSQL 19.0 / Pg18Compat` <-> `SQLite 3.54+ STRICT`).
 //!
-//! Implements the normative type mapping and `T01..T14` dialect-parity guarantees from
-//! `plan/specs/ddl/00-conventions-types-triggers-and-rls-templates.md` and Material #23 §2.1.
+//! Implements the normative type mapping, `T01..T14` dialect-parity guarantees, Clean Core
+//! namespaces, `SyncClass` enforcement, 3-Tier HR PII Vault hooks, and `Pg18Compat` checks.
 
 use thiserror::Error;
 
+pub mod namespace;
+pub mod parity;
 mod postgres;
 mod sqlite;
+mod validate;
+
+pub use namespace::{
+    SchemaNamespace, classify_table_namespace, is_valid_sql_ident, validate_plugin_ddl,
+    validate_strict_namespace,
+};
+pub use parity::{
+    ColumnSemantic, DialectScope, NamedConstraint, PiiColumnMeta, PiiTier, SyncClass,
+    validate_pg18_compat, validate_sqlite_text_json_only,
+};
 
 /// Errors emitted when validating or compiling a [`TableSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SchemaGenError {
-    /// Table definition violates a structural invariant (e.g. missing composite PK for temporal/sealed FK).
+    /// Table definition violates a structural or parity invariant.
     #[error("invalid TableSpec `{table}`: {detail}")]
     InvalidTableSpec {
         /// Canonical table name.
@@ -21,7 +33,7 @@ pub enum SchemaGenError {
     },
 }
 
-/// Canonical domain-safe logical column types mapped 1:1 across PG 19 and SQLite 3.54 STRICT (`T01..T14`).
+/// Canonical domain-safe logical column types mapped 1:1 across PG and SQLite 3.54 STRICT (`T01..T14`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogicalType {
     /// Prefixed Crockford Base32 ULID (`30..=31` chars, `^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`).
@@ -50,16 +62,24 @@ pub enum LogicalType {
     SnapshotXid,
 }
 
-/// Mutability and trigger enforcement policy compiled symmetrically to PG 19 and SQLite STRICT.
+/// Mutability and trigger enforcement policy compiled symmetrically to PG and SQLite STRICT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MutabilityPolicy {
-    /// Absolute append-only WORM (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` in PG 19; `BEFORE UPDATE/DELETE` in SQLite).
+    /// Absolute append-only WORM (`BEFORE UPDATE OR DELETE` + `BEFORE TRUNCATE` in PG; `BEFORE UPDATE/DELETE` in SQLite).
     AppendOnlyWorm,
-    /// Accounting entry header with deferred FK to `fin_entry_seal (org_id, entry_id)` (`T12`) + WORM.
+    /// Generic WORM header with deferred FK to a seal table (replaces accounting-specific `LedgerSealedHeader`).
+    DeferredSealHeader {
+        /// Target seal table name (e.g. `"fin_entry_seal"`).
+        seal_table: &'static str,
+        /// Ordered local columns referencing the seal table primary key (e.g. `&["org_id", "seal_entry_id"]`).
+        key_columns: &'static [&'static str],
+    },
+    /// Legacy compatibility variant kept until downstream store adapters migrate to
+    /// [`Self::DeferredSealHeader`]. Never emitted by `aifina-schema-gen` baseline specs.
     LedgerSealedHeader,
     /// Sentinel-free bitemporal slice `[valid_from, valid_to)` allowing only `NULL -> (superseded_by_id, superseded_at)`.
     TemporalSupersedeOnly {
-        /// Scope grouping key column (e.g. `"account_id"`, `"party_id"`, `"scope_key"`).
+        /// Scope grouping key column(s) (e.g. `"account_id"`, `"jurisdiction_code, pack_family"`).
         scope_key_col: &'static str,
         /// Inclusive slice start column (`BusinessDate` or `UnixEpochMsI64`).
         valid_from_col: &'static str,
@@ -73,26 +93,47 @@ pub enum MutabilityPolicy {
     },
 }
 
+impl MutabilityPolicy {
+    /// Canonical `fin_entry_seal` deferred-seal header policy.
+    #[must_use]
+    pub const fn fin_entry_seal_header() -> Self {
+        Self::DeferredSealHeader {
+            seal_table: "fin_entry_seal",
+            key_columns: &["org_id", "seal_entry_id"],
+        }
+    }
+
+    /// Returns `true` for append-only WORM policies (including deferred-seal headers).
+    #[must_use]
+    pub const fn is_append_only(self) -> bool {
+        matches!(
+            self,
+            Self::AppendOnlyWorm | Self::DeferredSealHeader { .. } | Self::LedgerSealedHeader
+        )
+    }
+}
+
 /// Row-Level Security configuration compiled strictly into `axg_*` policies (0 hand-written policies).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RlsConfig {
-    /// True for strictly tenant-scoped tables (paired `ENABLE + FORCE RLS` via `axioma.install_paired_force_rls`).
+    /// True for strictly tenant-scoped tables (paired `ENABLE + FORCE RLS`).
     pub tenant_scoped: bool,
-    /// Tenant key column (`"org_id"` for standard tables, `"id"` for `core_organization`).
+    /// Tenant or org key column (`"org_id"` for L2 tables, `"id"` for `core_organization`, `"tenant_id"` for L1 sync/CAS).
     pub org_column: &'static str,
     /// Optional direction scope column for InitPlan array predicate (`direction_id` or `id`).
     pub direction_column: Option<&'static str>,
     /// Optional vertical sensitivity column (`is_sensitive` or `is_sensitive_entry`).
     pub sensitive_column: Option<&'static str>,
-    /// Whether sandbox sessions (`axioma.sandbox = 'true'`) may write (TRUE only for `cst_record`).
+    /// Whether sandbox sessions (`axioma.sandbox = 'true'`) may write (TRUE only for `cst_record`/Studio).
     pub allow_in_sandbox: bool,
-    /// Shared nullable-org catalogs (`authz_role`, `authz_policy`, `authz_sod_rule`, `ext_field_def`):
-    /// reads permit `org_id IS NULL OR org_id = current_org_id()`, writes strictly require non-null own `org_id`.
+    /// Shared nullable-org catalogs (`org_id IS NULL` global reads, non-null own `org_id` writes).
     pub shared_nullable_org: bool,
+    /// When `true`, `FORCE RLS` predicates use InitPlan `(SELECT axioma.current_tenant_id())` on `org_column`.
+    pub tenant_account_scoped: bool,
 }
 
 impl RlsConfig {
-    /// Standard tenant-scoped table keyed on `org_id`.
+    /// Standard L2 organization-scoped table keyed on `org_id`.
     #[must_use]
     pub const fn tenant() -> Self {
         Self {
@@ -102,6 +143,21 @@ impl RlsConfig {
             sensitive_column: None,
             allow_in_sandbox: false,
             shared_nullable_org: false,
+            tenant_account_scoped: false,
+        }
+    }
+
+    /// L1 tenant-account-scoped table keyed on `tenant_id` (`FORCE RLS` + InitPlan `axioma.current_tenant_id()`).
+    #[must_use]
+    pub const fn tenant_account() -> Self {
+        Self {
+            tenant_scoped: true,
+            org_column: "tenant_id",
+            direction_column: None,
+            sensitive_column: None,
+            allow_in_sandbox: false,
+            shared_nullable_org: false,
+            tenant_account_scoped: true,
         }
     }
 
@@ -115,6 +171,7 @@ impl RlsConfig {
             sensitive_column: None,
             allow_in_sandbox: false,
             shared_nullable_org: false,
+            tenant_account_scoped: false,
         }
     }
 
@@ -128,6 +185,7 @@ impl RlsConfig {
             sensitive_column: None,
             allow_in_sandbox: false,
             shared_nullable_org: true,
+            tenant_account_scoped: false,
         }
     }
 }
@@ -147,6 +205,10 @@ pub struct ColumnSpec {
     pub default_pg: Option<&'static str>,
     /// Optional SQLite `DEFAULT ...` expression.
     pub default_sqlite: Option<&'static str>,
+    /// Optional `#[pii]` metadata activating 3-Tier HR PII Vault schema checks (`dek_version` / `pii_bidx`).
+    pub pii: Option<PiiColumnMeta>,
+    /// Optional column semantic hint (`SearchNorm`, `UnknownFieldsJson`, `FxRateNumeric`).
+    pub semantic: Option<ColumnSemantic>,
 }
 
 impl ColumnSpec {
@@ -160,6 +222,8 @@ impl ColumnSpec {
             extra_check: None,
             default_pg: None,
             default_sqlite: None,
+            pii: None,
+            semantic: None,
         }
     }
 
@@ -173,6 +237,8 @@ impl ColumnSpec {
             extra_check: None,
             default_pg: None,
             default_sqlite: None,
+            pii: None,
+            semantic: None,
         }
     }
 
@@ -190,9 +256,65 @@ impl ColumnSpec {
         self.default_sqlite = Some(sqlite);
         self
     }
+
+    /// Marks this column as `#[pii]` under the 3-Tier HR PII Vault (`dek_version` + optional `pii_bidx`).
+    #[must_use]
+    pub const fn with_pii(mut self, tier: PiiTier, blind_index_col: Option<&'static str>) -> Self {
+        self.pii = Some(PiiColumnMeta {
+            tier,
+            blind_index_col,
+        });
+        self
+    }
+
+    /// Canonical Unicode NFC + case-fold `search_norm TEXT` column for PG/SQLite search parity.
+    #[must_use]
+    pub const fn search_norm() -> Self {
+        let mut col =
+            Self::not_null("search_norm", LogicalType::CanonicalText).with_default("''", "''");
+        col.semantic = Some(ColumnSemantic::SearchNorm);
+        col
+    }
+
+    /// Canonical N-2 Expand-Contract `_unknown_fields TEXT` column (text-only JSON object).
+    #[must_use]
+    pub const fn unknown_fields() -> Self {
+        let mut col = Self::not_null("_unknown_fields", LogicalType::SignedJcsText)
+            .with_default("'{}'", "'{}'");
+        col.semantic = Some(ColumnSemantic::UnknownFieldsJson);
+        col
+    }
+
+    /// Exact FX rate column (`NUMERIC(20, 10)` on PG, canonical decimal `TEXT` on SQLite STRICT).
+    #[must_use]
+    pub const fn fx_rate_numeric(name: &'static str) -> Self {
+        let mut col = Self::not_null(name, LogicalType::CanonicalText);
+        col.semantic = Some(ColumnSemantic::FxRateNumeric);
+        col
+    }
+
+    /// Canonical soft-delete tombstone column (`is_deleted`) replacing forbidden `ON DELETE CASCADE`.
+    #[must_use]
+    pub const fn soft_delete_tombstone() -> Self {
+        Self::not_null("is_deleted", LogicalType::BoolFlag).with_default("FALSE", "0")
+    }
+
+    /// Per-row `dek_version` column required on tables storing `#[pii]` envelope-encrypted payloads.
+    #[must_use]
+    pub const fn dek_version() -> Self {
+        Self::not_null("dek_version", LogicalType::UnixEpochMsI64)
+            .with_default("1", "1")
+            .with_check("dek_version >= 1")
+    }
+
+    /// Blind-index column (`HMAC-SHA256` hex) enabling exact search without decrypting `#[pii]` payloads.
+    #[must_use]
+    pub const fn pii_bidx(name: &'static str) -> Self {
+        Self::nullable(name, LogicalType::CanonicalText)
+    }
 }
 
-/// Declarative index specification emitted identically across PG 19 and SQLite 3.54 STRICT.
+/// Declarative index specification emitted identically across PG and SQLite 3.54 STRICT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexSpec {
     /// Index identifier.
@@ -205,7 +327,7 @@ pub struct IndexSpec {
     pub where_clause: Option<&'static str>,
 }
 
-/// Single-source table specification compiled into PG 19 and SQLite 3.54 STRICT migrations.
+/// Single-source table specification compiled into PG (`Pg18Compat`) and SQLite 3.54 STRICT migrations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSpec {
     /// Target PG schema (typically `"public"`).
@@ -222,6 +344,42 @@ pub struct TableSpec {
     pub rls: RlsConfig,
     /// Secondary and partial unique indexes (`T10`).
     pub indexes: Vec<IndexSpec>,
+    /// Mandatory replication/sync classification (`A` / `B` / `C` / `D`).
+    pub sync_class: SyncClass,
+    /// Target dialect scope (`DualDb`, `PostgresOnly`, `SqliteOnly`).
+    pub dialect_scope: DialectScope,
+    /// Explicit named table-level constraints (`CONSTRAINT <name> ...`).
+    pub constraints: Vec<NamedConstraint>,
+}
+
+impl TableSpec {
+    /// Overrides the [`SyncClass`] on this table specification.
+    #[must_use]
+    pub const fn with_sync_class(mut self, sync_class: SyncClass) -> Self {
+        self.sync_class = sync_class;
+        self
+    }
+
+    /// Overrides the [`DialectScope`] on this table specification.
+    #[must_use]
+    pub const fn with_dialect_scope(mut self, dialect_scope: DialectScope) -> Self {
+        self.dialect_scope = dialect_scope;
+        self
+    }
+
+    /// Appends an explicitly named table-level constraint.
+    #[must_use]
+    pub fn with_constraint(mut self, constraint: NamedConstraint) -> Self {
+        self.constraints.push(constraint);
+        self
+    }
+
+    /// Returns all columns annotated with `#[pii]` metadata on this table.
+    pub fn pii_columns(&self) -> impl Iterator<Item = (&'static str, PiiColumnMeta)> + '_ {
+        self.columns
+            .iter()
+            .filter_map(|c| c.pii.map(|meta| (c.name, meta)))
+    }
 }
 
 pub(crate) const fn req(name: &'static str, ty: LogicalType) -> ColumnSpec {
@@ -279,113 +437,20 @@ pub(crate) fn tbl(
         req("org_id", LogicalType::PrefixedUlid),
     ];
     columns.extend(fields);
+    let rls = RlsConfig::tenant();
     TableSpec {
         schema: "public",
         name,
         columns,
         primary_key: vec!["org_id", "id"],
         mutability,
-        rls: RlsConfig::tenant(),
+        rls,
         indexes,
+        sync_class: SyncClass::infer_for_baseline(name, mutability, rls),
+        dialect_scope: DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
-/// Single-source compiler turning [`TableSpec`] definitions into PG 19 and SQLite STRICT SQL.
+/// Single-source compiler turning [`TableSpec`] definitions into PG (`Pg18Compat`) and SQLite STRICT SQL.
 pub struct DualDbDdlCompiler;
-
-impl DualDbDdlCompiler {
-    /// Validates structural invariants before compiling a [`TableSpec`].
-    pub fn validate(t: &TableSpec) -> Result<(), SchemaGenError> {
-        if t.columns.is_empty() || t.primary_key.is_empty() {
-            return Err(SchemaGenError::InvalidTableSpec {
-                table: t.name.to_owned(),
-                detail: "table must declare at least one column and primary key".to_owned(),
-            });
-        }
-        let has_col = |name: &str| t.columns.iter().any(|c| c.name == name);
-        for pk_col in &t.primary_key {
-            if !has_col(pk_col) {
-                return Err(SchemaGenError::InvalidTableSpec {
-                    table: t.name.to_owned(),
-                    detail: format!("primary key column `{pk_col}` missing from columns"),
-                });
-            }
-        }
-        if t.rls.tenant_scoped && !has_col(t.rls.org_column) {
-            return Err(SchemaGenError::InvalidTableSpec {
-                table: t.name.to_owned(),
-                detail: format!("RLS org column `{}` missing from table", t.rls.org_column),
-            });
-        }
-        if t.rls.shared_nullable_org {
-            match t.columns.iter().find(|c| c.name == "org_id") {
-                Some(col) if col.nullable => {}
-                _ => {
-                    return Err(SchemaGenError::InvalidTableSpec {
-                        table: t.name.to_owned(),
-                        detail: "shared_nullable_org requires nullable `org_id` column".to_owned(),
-                    });
-                }
-            }
-        }
-        if let Some(dir_col) = t.rls.direction_column
-            && !has_col(dir_col)
-        {
-            return Err(SchemaGenError::InvalidTableSpec {
-                table: t.name.to_owned(),
-                detail: format!("RLS direction column `{dir_col}` missing from table"),
-            });
-        }
-        if let Some(sens_col) = t.rls.sensitive_column
-            && !has_col(sens_col)
-        {
-            return Err(SchemaGenError::InvalidTableSpec {
-                table: t.name.to_owned(),
-                detail: format!("RLS sensitive column `{sens_col}` missing from table"),
-            });
-        }
-        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
-            let seal_col = t.columns.iter().find(|c| c.name == "seal_entry_id");
-            if t.primary_key.as_slice() != ["org_id", "id"]
-                || !matches!(seal_col, Some(c) if !c.nullable)
-            {
-                return Err(SchemaGenError::InvalidTableSpec {
-                    table: t.name.to_owned(),
-                    detail: "LedgerSealedHeader requires PRIMARY KEY (org_id, id) and NOT NULL `seal_entry_id`"
-                        .to_owned(),
-                });
-            }
-        }
-        if let MutabilityPolicy::TemporalSupersedeOnly {
-            scope_key_col,
-            valid_from_col,
-            valid_to_col,
-        } = t.mutability
-        {
-            let scope_cols: Vec<&str> = scope_key_col
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !has_col("superseded_by_id")
-                || !has_col("superseded_at")
-                || scope_cols.is_empty()
-                || scope_cols.iter().any(|c| !has_col(c))
-                || !has_col(valid_from_col)
-                || !has_col(valid_to_col)
-            {
-                return Err(SchemaGenError::InvalidTableSpec {
-                    table: t.name.to_owned(),
-                    detail: "TemporalSupersedeOnly requires superseded_by_id, superseded_at, scope_key, valid_from, and valid_to columns".to_owned(),
-                });
-            }
-            if t.rls.tenant_scoped && t.primary_key.as_slice() != ["org_id", "id"] {
-                return Err(SchemaGenError::InvalidTableSpec {
-                    table: t.name.to_owned(),
-                    detail: "tenant TemporalSupersedeOnly requires composite PRIMARY KEY (org_id, id) to satisfy DEFERRABLE self-FK without 42830 / foreign key mismatch".to_owned(),
-                });
-            }
-        }
-        Ok(())
-    }
-}

@@ -21,14 +21,21 @@ CREATE TABLE IF NOT EXISTS public.core_organization (
     settings                TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK (settings::jsonb IS NOT NULL),
     period_locked_until     BIGINT,
     deleted_at              BIGINT,
+    entity_timezone         TEXT COLLATE "C" NOT NULL DEFAULT 'UTC',
+    region_pod              TEXT COLLATE "C",
     CHECK (org_kind <> 'VIRTUAL_ELIMINATION' OR self_party_id IS NULL),
     CHECK (org_kind <> 'VIRTUAL_ELIMINATION' OR tax_registration_id IS NULL)
 );
 
 ALTER TABLE public.core_organization
     ADD COLUMN IF NOT EXISTS tax_registration_id TEXT COLLATE "C";
+ALTER TABLE public.core_organization
+    ADD COLUMN IF NOT EXISTS entity_timezone TEXT COLLATE "C" NOT NULL DEFAULT 'UTC';
+ALTER TABLE public.core_organization
+    ADD COLUMN IF NOT EXISTS region_pod TEXT COLLATE "C";
 
-CREATE UNIQUE INDEX IF NOT EXISTS core_organization_tax_reg_uq
+DROP INDEX IF EXISTS public.core_organization_tax_reg_uq;
+CREATE INDEX IF NOT EXISTS core_organization_tax_reg_idx
     ON public.core_organization (tax_registration_id)
     WHERE tax_registration_id IS NOT NULL AND deleted_at IS NULL;
 

@@ -21,14 +21,18 @@ fn table(
     columns.insert(0, col("org_id", Id));
     let mut primary_key = vec!["org_id"];
     primary_key.extend_from_slice(keys);
+    let rls = RlsConfig::tenant();
     TableSpec {
         schema: "public",
         name,
         columns,
         primary_key,
         mutability,
-        rls: RlsConfig::tenant(),
+        rls,
         indexes: vec![],
+        sync_class: crate::SyncClass::infer_for_baseline(name, mutability, rls),
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 fn unique(

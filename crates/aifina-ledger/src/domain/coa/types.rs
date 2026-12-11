@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::dimensions::{ExtraDimTypeCode, HotDimensionSlots, SubkontoSchema};
 
-/// Book scope partitioning account codes across statutory and management books.
+/// Book scope partitioning account codes across statutory, IFRS, and management books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BookScope {
     /// Statutory financial reporting book.
@@ -19,9 +19,15 @@ pub enum BookScope {
     /// Management accounting book.
     #[serde(rename = "MGMT")]
     Mgmt,
-    /// Consolidation elimination book.
+    /// Management consolidation elimination book.
     #[serde(rename = "MGMT_ELIM")]
     MgmtElim,
+    /// Standalone IFRS reporting book.
+    #[serde(rename = "IFRS")]
+    Ifrs,
+    /// Dedicated IFRS 10 consolidation elimination book (leaves statutory books untouched).
+    #[serde(rename = "IFRS_ELIMINATION")]
+    IfrsElimination,
     /// Account identity shared across books.
     #[serde(rename = "SHARED")]
     Shared,
@@ -35,6 +41,8 @@ impl BookScope {
             Self::Rsbu => "RSBU",
             Self::Mgmt => "MGMT",
             Self::MgmtElim => "MGMT_ELIM",
+            Self::Ifrs => "IFRS",
+            Self::IfrsElimination => "IFRS_ELIMINATION",
             Self::Shared => "SHARED",
         }
     }
@@ -45,6 +53,8 @@ impl BookScope {
             "RSBU" => Ok(Self::Rsbu),
             "MGMT" => Ok(Self::Mgmt),
             "MGMT_ELIM" => Ok(Self::MgmtElim),
+            "IFRS" => Ok(Self::Ifrs),
+            "IFRS_ELIMINATION" => Ok(Self::IfrsElimination),
             "SHARED" => Ok(Self::Shared),
             other => Err(ProblemDetails::from_code(
                 "aifina.ledger.invalid_book_scope",
@@ -52,6 +62,12 @@ impl BookScope {
             )
             .with_status(422)),
         }
+    }
+
+    /// Returns true if this book is an isolated consolidation elimination book.
+    #[must_use]
+    pub const fn is_elimination(self) -> bool {
+        matches!(self, Self::MgmtElim | Self::IfrsElimination)
     }
 
     /// Returns true if an account in `self` may be posted into an entry of `entry_book`.
@@ -63,6 +79,8 @@ impl BookScope {
                 (Self::Rsbu, Self::Rsbu)
                     | (Self::Mgmt, Self::Mgmt)
                     | (Self::MgmtElim, Self::MgmtElim)
+                    | (Self::Ifrs, Self::Ifrs)
+                    | (Self::IfrsElimination, Self::IfrsElimination)
             )
     }
 }

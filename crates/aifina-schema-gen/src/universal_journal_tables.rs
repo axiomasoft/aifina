@@ -124,6 +124,9 @@ pub fn new_tables() -> Vec<TableSpec> {
             mutability,
             rls,
             indexes: vec![],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         }
     };
     let mut tables = vec![
@@ -231,24 +234,24 @@ pub fn new_tables() -> Vec<TableSpec> {
 }
 /// Engine-specific constraints and projection indexes shared by clean install and upgrade.
 pub const PG_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-pg/sql/universal_journal/01_entries.sql"),
-    include_str!("../../aifina-store-pg/sql/universal_journal/02_lines.sql"),
-    include_str!("../../aifina-store-pg/sql/universal_journal/03_seals.sql"),
-    include_str!("../../aifina-store-pg/sql/universal_journal/04_storno.sql"),
-    include_str!("../../aifina-store-pg/sql/universal_journal/05_projections.sql"),
-    include_str!("../../aifina-store-pg/sql/periods/02_transitions.sql"),
-    include_str!("../../aifina-store-pg/sql/periods/03_posting_guard.sql"),
-    include_str!("../../aifina-store-pg/sql/periods/04_amendments.sql"),
+    include_str!("../sql/pg/universal_journal/01_entries.sql"),
+    include_str!("../sql/pg/universal_journal/02_lines.sql"),
+    include_str!("../sql/pg/universal_journal/03_seals.sql"),
+    include_str!("../sql/pg/universal_journal/04_storno.sql"),
+    include_str!("../sql/pg/universal_journal/05_projections.sql"),
+    include_str!("../sql/pg/periods/02_transitions.sql"),
+    include_str!("../sql/pg/periods/03_posting_guard.sql"),
+    include_str!("../sql/pg/periods/04_amendments.sql"),
 );
 /// Engine-specific constraints and projection indexes shared by clean install and upgrade.
 pub const SQLITE_GUARDS: &str = concat!(
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/01_entries.sql"),
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/02_lines.sql"),
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/03_seals.sql"),
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/04_storno.sql"),
-    include_str!("../../aifina-store-sqlite/sql/universal_journal/05_projections.sql"),
-    include_str!("../../aifina-store-sqlite/sql/periods/02_transitions.sql"),
-    include_str!("../../aifina-store-sqlite/sql/periods/04_amendments.sql"),
+    include_str!("../sql/sqlite/universal_journal/01_entries.sql"),
+    include_str!("../sql/sqlite/universal_journal/02_lines.sql"),
+    include_str!("../sql/sqlite/universal_journal/03_seals.sql"),
+    include_str!("../sql/sqlite/universal_journal/04_storno.sql"),
+    include_str!("../sql/sqlite/universal_journal/05_projections.sql"),
+    include_str!("../sql/sqlite/periods/02_transitions.sql"),
+    include_str!("../sql/sqlite/periods/04_amendments.sql"),
 );
 
 pub(crate) fn references(table: &str) -> &'static str {

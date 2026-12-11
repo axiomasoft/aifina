@@ -25,6 +25,9 @@ pub(super) fn delivery_claim() -> TableSpec {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }
 
@@ -50,5 +53,8 @@ pub(super) fn npd_receipt() -> TableSpec {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     }
 }

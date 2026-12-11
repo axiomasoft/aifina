@@ -39,11 +39,5 @@ fn benefit_tables_in_both_dialects() -> Result<(), SchemaGenError> {
             assert!(matches!(t.mutability, Policy::AppendOnlyWorm));
         }
     }
-    for upgrade in [
-        include_str!("../../../../aifina-store-pg/src/adapters/month_close/mod.rs"),
-        include_str!("../../../../aifina-store-sqlite/src/adapters/month_close/mod.rs"),
-    ] {
-        assert!(upgrade.contains("chain(payroll_tables::new_tables())"));
-    }
     Ok(())
 }

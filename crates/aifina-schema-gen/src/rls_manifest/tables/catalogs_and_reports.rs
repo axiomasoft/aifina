@@ -79,6 +79,7 @@ pub(in super::super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 sensitive_column: Some("is_sensitive"),
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             vec![IndexSpec {
                 name: "ref_article_org_sort_idx",
@@ -106,6 +107,7 @@ pub(in super::super) fn ref_rpt_sys_tables() -> Vec<TableSpec> {
                 sensitive_column: None,
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             vec![IndexSpec {
                 name: "ref_direction_org_sort_idx",

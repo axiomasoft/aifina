@@ -1,36 +1,40 @@
 use super::{
-    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, SchemaGenError, TableSpec,
+    ColumnSpec, DualDbDdlCompiler, LogicalType, MutabilityPolicy, SchemaGenError, TableSpec, parity,
 };
 use crate::rls_compiler::compile_pg19_rls_block;
 
 impl DualDbDdlCompiler {
     /// Column declaration used for installation and additive upgrades.
     pub fn pg19_column(c: &ColumnSpec) -> String {
-        let (ty_sql, auto_chk) = match c.ty {
-            LogicalType::PrefixedUlid => (
-                r#"TEXT COLLATE "C""#,
-                Some(format!(
-                    "{} ~ '^[a-z]{{3,4}}_[0-7][0-9A-HJKMNP-TV-Z]{{25}}$'",
-                    c.name
-                )),
-            ),
-            LogicalType::MoneyMinorI64 | LogicalType::QtyMicroI64 | LogicalType::UnixEpochMsI64 => {
-                ("BIGINT", None)
+        let (ty_sql, auto_chk) = if c.semantic == Some(parity::ColumnSemantic::FxRateNumeric) {
+            ("NUMERIC(20, 10)", None)
+        } else {
+            match c.ty {
+                LogicalType::PrefixedUlid => (
+                    r#"TEXT COLLATE "C""#,
+                    Some(format!(
+                        "{} ~ '^[a-z]{{3,4}}_[0-7][0-9A-HJKMNP-TV-Z]{{25}}$'",
+                        c.name
+                    )),
+                ),
+                LogicalType::MoneyMinorI64
+                | LogicalType::QtyMicroI64
+                | LogicalType::UnixEpochMsI64 => ("BIGINT", None),
+                LogicalType::QtyScaled11 => ("NUMERIC(28, 0)", None),
+                LogicalType::BusinessDate => (
+                    r#"TEXT COLLATE "C""#,
+                    Some(format!("axioma.is_valid_iso_date({})", c.name)),
+                ),
+                LogicalType::BoolFlag => ("BOOLEAN", None),
+                LogicalType::SignedJcsText => (
+                    r#"TEXT COLLATE "C""#,
+                    Some(format!("({}::jsonb IS NOT NULL)", c.name)),
+                ),
+                LogicalType::SearchableJson => ("JSONB", None),
+                LogicalType::CanonicalText => (r#"TEXT COLLATE "C""#, None),
+                LogicalType::DigestBlob => ("BYTEA", None),
+                LogicalType::SnapshotXid => ("xid8", None),
             }
-            LogicalType::QtyScaled11 => ("NUMERIC(28, 0)", None),
-            LogicalType::BusinessDate => (
-                r#"TEXT COLLATE "C""#,
-                Some(format!("axioma.is_valid_iso_date({})", c.name)),
-            ),
-            LogicalType::BoolFlag => ("BOOLEAN", None),
-            LogicalType::SignedJcsText => (
-                r#"TEXT COLLATE "C""#,
-                Some(format!("({}::jsonb IS NOT NULL)", c.name)),
-            ),
-            LogicalType::SearchableJson => ("JSONB", None),
-            LogicalType::CanonicalText => (r#"TEXT COLLATE "C""#, None),
-            LogicalType::DigestBlob => ("BYTEA", None),
-            LogicalType::SnapshotXid => ("xid8", None),
         };
         let null_sql = if c.nullable { "" } else { " NOT NULL" };
         let mut checks = Vec::new();
@@ -101,13 +105,46 @@ impl DualDbDdlCompiler {
         out.push_str(&crate::ru_regimes_tables::constraints(t.name));
         out.push_str(crate::ru_vat_tables::pg_table_checks(t.name));
 
-        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
+        for constraint in &t.constraints {
             out.push_str(&format!(
-                ",\n    CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id),\
-                 \n    CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) \
-                 REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
-                n = t.name
+                ",\n    CONSTRAINT {} {}",
+                constraint.name, constraint.clause_pg
             ));
+        }
+
+        match t.mutability {
+            MutabilityPolicy::DeferredSealHeader {
+                seal_table,
+                key_columns,
+            } if seal_table == "fin_entry_seal" && key_columns == ["org_id", "seal_entry_id"] => {
+                out.push_str(&format!(
+                    ",\n    CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id),\
+                     \n    CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) \
+                     REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
+                    n = t.name
+                ));
+            }
+            MutabilityPolicy::DeferredSealHeader {
+                seal_table,
+                key_columns,
+            } => {
+                let cols = key_columns.join(", ");
+                out.push_str(&format!(
+                    ",\n    CONSTRAINT fk_{n}_{seal_table}_seal FOREIGN KEY ({cols}) \
+                     REFERENCES {s}.{seal_table} ({cols}) DEFERRABLE INITIALLY DEFERRED",
+                    s = t.schema,
+                    n = t.name,
+                ));
+            }
+            MutabilityPolicy::LedgerSealedHeader => {
+                out.push_str(&format!(
+                    ",\n    CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id),\
+                     \n    CONSTRAINT fk_fin_entry_seal FOREIGN KEY (org_id, seal_entry_id) \
+                     REFERENCES public.fin_entry_seal (org_id, entry_id) DEFERRABLE INITIALLY DEFERRED",
+                    n = t.name
+                ));
+            }
+            _ => {}
         }
 
         if let MutabilityPolicy::TemporalSupersedeOnly {
@@ -180,7 +217,15 @@ impl DualDbDdlCompiler {
 
         out.push_str("\n);\n");
 
-        if let MutabilityPolicy::LedgerSealedHeader = t.mutability {
+        let is_fin_entry_seal = matches!(
+            t.mutability,
+            MutabilityPolicy::LedgerSealedHeader
+                | MutabilityPolicy::DeferredSealHeader {
+                    seal_table: "fin_entry_seal",
+                    key_columns: &["org_id", "seal_entry_id"],
+                }
+        );
+        if is_fin_entry_seal {
             out.push_str(&format!(
                 "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '{s}.{n}'::regclass AND conname = 'chk_{n}_seal_self') THEN ALTER TABLE {s}.{n} ADD CONSTRAINT chk_{n}_seal_self CHECK (seal_entry_id = id); END IF; END $$;\n",
                 s = t.schema,
@@ -217,7 +262,9 @@ impl DualDbDdlCompiler {
 
         // WORM / Supersede / TRUNCATE triggers (idempotent DROP IF EXISTS + CREATE)
         match t.mutability {
-            MutabilityPolicy::AppendOnlyWorm | MutabilityPolicy::LedgerSealedHeader => {
+            MutabilityPolicy::AppendOnlyWorm
+            | MutabilityPolicy::DeferredSealHeader { .. }
+            | MutabilityPolicy::LedgerSealedHeader => {
                 out.push_str(&format!(
                     "DROP TRIGGER IF EXISTS trg_worm_{n} ON {s}.{n};\n\
                      CREATE TRIGGER trg_worm_{n} BEFORE UPDATE OR DELETE ON {s}.{n} \
@@ -283,6 +330,8 @@ impl DualDbDdlCompiler {
         if t.name == "kk_legal_cross_ref_edges" {
             out.push_str(&crate::legal_tables::pg_installer());
         }
+        parity::validate_pg18_compat(&out, t.name)?;
+        parity::validate_no_cascade_on_synced(t, &out)?;
         Ok(out)
     }
 }

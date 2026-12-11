@@ -18,7 +18,7 @@ pub trait StockPostingPort {
 
 /// Item-wide snapshot under the organization's stock posting lock.
 #[derive(Clone, Debug)]
-pub struct LockedItem {
+pub struct LockedItem<K = AccountId> {
     /// Locked organization.
     pub org: OrgId,
     /// Locked item across all variants and warehouses.
@@ -26,7 +26,7 @@ pub struct LockedItem {
     /// Highest sequence ever issued in this organization, or zero initially.
     pub last_lot_seq: i64,
     /// Locked layers, including every live layer of the item.
-    pub lots: Vec<Lot>,
+    pub lots: Vec<Lot<K>>,
 }
 
 /// Caller-assigned identity and basis of one physical posting.
@@ -39,7 +39,7 @@ pub struct Posting {
 }
 
 impl Posting {
-    pub(crate) fn movement(&self, pool: &Pool, qty: QtyMicro) -> Movement {
+    pub(crate) fn movement<K>(&self, pool: &Pool<K>, qty: QtyMicro) -> Movement {
         Movement {
             id: self.id.clone(),
             basis: self.basis.clone(),
@@ -66,14 +66,14 @@ pub struct Receipt {
 }
 
 /// Complete transaction delta. Consumptions and adjustments belong to the outbound movement.
-#[derive(Debug, Default)]
-pub struct PostingPlan {
+#[derive(Debug)]
+pub struct PostingPlan<K = AccountId> {
     /// One physical movement, or outbound then inbound for transfers.
     pub movements: Vec<Movement>,
     /// Root or child layers to insert.
-    pub created: Vec<Lot>,
+    pub created: Vec<Lot<K>>,
     /// Existing layers whose balance changed.
-    pub updated: Vec<Lot>,
+    pub updated: Vec<Lot<K>>,
     /// Immutable valued takes.
     pub consumptions: Vec<Consumption>,
     /// Nonzero AVCO_POOL_REBALANCE rows.
@@ -82,8 +82,21 @@ pub struct PostingPlan {
     pub lineage: Vec<Lineage>,
 }
 
-impl LockedItem {
-    pub(crate) fn pool_total(&self, pool: &Pool, method: Method) -> Result<Balance, StockError> {
+impl<K> Default for PostingPlan<K> {
+    fn default() -> Self {
+        Self {
+            movements: Vec::new(),
+            created: Vec::new(),
+            updated: Vec::new(),
+            consumptions: Vec::new(),
+            adjustments: Vec::new(),
+            lineage: Vec::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq> LockedItem<K> {
+    pub(crate) fn pool_total(&self, pool: &Pool<K>, method: Method) -> Result<Balance, StockError> {
         if self.org != pool.position.org || self.item != pool.position.item || self.last_lot_seq < 0
         {
             return Err(StockError::Invalid("pool outside locked item"));
@@ -113,10 +126,10 @@ impl LockedItem {
     /// Plan a receipt and establish the method on its root.
     pub fn receive(
         &self,
-        pool: &Pool,
+        pool: &Pool<K>,
         method: Method,
         receipt: Receipt,
-    ) -> Result<PostingPlan, StockError> {
+    ) -> Result<PostingPlan<K>, StockError> {
         let total = self.pool_total(pool, method)?;
         if receipt.balance.qty.0 <= 0 || self.lots.iter().any(|l| l.id == receipt.lot) {
             return Err(StockError::Invalid("invalid new lot"));
@@ -151,11 +164,11 @@ impl LockedItem {
     /// Plan an issue against exactly one pool.
     pub fn issue(
         &self,
-        pool: &Pool,
+        pool: &Pool<K>,
         method: Method,
         take: QtyMicro,
         posting: &Posting,
-    ) -> Result<PostingPlan, StockError> {
+    ) -> Result<PostingPlan<K>, StockError> {
         let total = self.pool_total(pool, method)?;
         let layers = self
             .lots
@@ -173,13 +186,13 @@ impl LockedItem {
     /// Plan both legs, requesting one fresh identifier per consumed parent.
     pub fn transfer(
         &self,
-        pools: (&Pool, &Pool),
+        pools: (&Pool<K>, &Pool<K>),
         method: Method,
         take: QtyMicro,
         outbound: &Posting,
         inbound_id: PrefixedUlid,
         mut child_id: impl FnMut() -> StockId,
-    ) -> Result<PostingPlan, StockError> {
+    ) -> Result<PostingPlan<K>, StockError> {
         let (source, destination) = pools;
         if source.position == destination.position
             || source.position.variant != destination.position.variant

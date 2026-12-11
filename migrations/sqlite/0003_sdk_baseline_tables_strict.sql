@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS core_organization (
     settings TEXT NOT NULL CHECK (json_valid(settings) = 1),
     period_locked_until INTEGER,
     deleted_at INTEGER,
+    entity_timezone TEXT NOT NULL COLLATE BINARY DEFAULT 'UTC',
+    region_pod TEXT COLLATE BINARY,
+    search_norm TEXT NOT NULL COLLATE BINARY DEFAULT '',
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
     PRIMARY KEY (id)
 ) STRICT;
 
@@ -360,6 +364,7 @@ CREATE TABLE IF NOT EXISTS party_identifier (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_identifier (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifier_no_overlap BEFORE INSERT ON party_identifier FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_identifier e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifier_no_overlap_upd BEFORE UPDATE ON party_identifier FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_identifier e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifier_supersede_only BEFORE UPDATE ON party_identifier FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.party_id IS NOT OLD.party_id OR NEW.scheme_id IS NOT OLD.scheme_id OR NEW.value IS NOT OLD.value OR NEW.source IS NOT OLD.source OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_identifier_del BEFORE DELETE ON party_identifier BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -394,6 +399,7 @@ CREATE TABLE IF NOT EXISTS party_status (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_status (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_status_no_overlap BEFORE INSERT ON party_status FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_status e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_status_no_overlap_upd BEFORE UPDATE ON party_status FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_status e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_status_supersede_only BEFORE UPDATE ON party_status FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.party_id IS NOT OLD.party_id OR NEW.status_kind_id IS NOT OLD.status_kind_id OR NEW.source IS NOT OLD.source OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_status_del BEFORE DELETE ON party_status BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -415,6 +421,7 @@ CREATE TABLE IF NOT EXISTS party_registration (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_registration (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_registration_no_overlap BEFORE INSERT ON party_registration FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_registration e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_registration_no_overlap_upd BEFORE UPDATE ON party_registration FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_registration e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_registration_supersede_only BEFORE UPDATE ON party_registration FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.party_id IS NOT OLD.party_id OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_registration_del BEFORE DELETE ON party_registration BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -467,6 +474,7 @@ CREATE TABLE IF NOT EXISTS fin_contract_fx_rule (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS fin_contract_fx_rule_active_idx ON fin_contract_fx_rule (org_id, contract_id, valid_from) WHERE (superseded_by_id IS NULL);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_contract_fx_rule_no_overlap BEFORE INSERT ON fin_contract_fx_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_contract_fx_rule e WHERE e.org_id = NEW.org_id AND e.contract_id = NEW.contract_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_contract_fx_rule_no_overlap_upd BEFORE UPDATE ON fin_contract_fx_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_contract_fx_rule e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.contract_id = NEW.contract_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_contract_fx_rule_supersede_only BEFORE UPDATE ON fin_contract_fx_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.contract_id IS NOT OLD.contract_id OR NEW.fx_clause_mode IS NOT OLD.fx_clause_mode OR NEW.rate_date_shift_days IS NOT OLD.rate_date_shift_days OR NEW.spread_bps IS NOT OLD.spread_bps OR NEW.corridor_min_nano IS NOT OLD.corridor_min_nano OR NEW.corridor_max_nano IS NOT OLD.corridor_max_nano OR NEW.fixed_rate_nano IS NOT OLD.fixed_rate_nano OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.created_at_ms IS NOT OLD.created_at_ms BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_contract_fx_rule_del BEFORE DELETE ON fin_contract_fx_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -592,6 +600,7 @@ CREATE TABLE IF NOT EXISTS ext_field_def (
     FOREIGN KEY (superseded_by_id) REFERENCES ext_field_def (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ext_field_def_no_overlap BEFORE INSERT ON ext_field_def FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ext_field_def e WHERE e.org_id IS NEW.org_id AND e.scope_key = NEW.scope_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ext_field_def_no_overlap_upd BEFORE UPDATE ON ext_field_def FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ext_field_def e WHERE e.id <> OLD.id AND e.org_id IS NEW.org_id AND e.scope_key = NEW.scope_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ext_field_def_supersede_only BEFORE UPDATE ON ext_field_def FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.scope_key IS NOT OLD.scope_key OR NEW.entity IS NOT OLD.entity OR NEW.owner IS NOT OLD.owner OR NEW.field_key IS NOT OLD.field_key OR NEW.value_type IS NOT OLD.value_type OR NEW.enum_values IS NOT OLD.enum_values OR NEW.indexed IS NOT OLD.indexed OR NEW.required IS NOT OLD.required OR NEW.label_i18n IS NOT OLD.label_i18n BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ext_field_def_del BEFORE DELETE ON ext_field_def BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_ext_field_def_upd BEFORE UPDATE ON ext_field_def FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
@@ -681,6 +690,7 @@ CREATE TABLE IF NOT EXISTS ref_jurisdiction (
     FOREIGN KEY (superseded_by_id) REFERENCES ref_jurisdiction (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_jurisdiction_no_overlap BEFORE INSERT ON ref_jurisdiction FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_jurisdiction e WHERE e.path = NEW.path AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_jurisdiction_no_overlap_upd BEFORE UPDATE ON ref_jurisdiction FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_jurisdiction e WHERE e.id <> OLD.id AND e.path = NEW.path AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_jurisdiction_supersede_only BEFORE UPDATE ON ref_jurisdiction FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.parent_id IS NOT OLD.parent_id OR NEW.kind IS NOT OLD.kind OR NEW.code IS NOT OLD.code OR NEW.path IS NOT OLD.path OR NEW.name_i18n IS NOT OLD.name_i18n BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ref_jurisdiction_del BEFORE DELETE ON ref_jurisdiction BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -788,6 +798,7 @@ CREATE TABLE IF NOT EXISTS ref_activity_set (
     FOREIGN KEY (superseded_by_id) REFERENCES ref_activity_set (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_activity_set_no_overlap BEFORE INSERT ON ref_activity_set FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_activity_set e WHERE e.set_key = NEW.set_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_activity_set_no_overlap_upd BEFORE UPDATE ON ref_activity_set FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_activity_set e WHERE e.id <> OLD.id AND e.set_key = NEW.set_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_activity_set_supersede_only BEFORE UPDATE ON ref_activity_set FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.set_key IS NOT OLD.set_key BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ref_activity_set_del BEFORE DELETE ON ref_activity_set BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -821,6 +832,7 @@ CREATE TABLE IF NOT EXISTS ref_index_coefficient (
     FOREIGN KEY (superseded_by_id) REFERENCES ref_index_coefficient (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_index_coefficient_no_overlap BEFORE INSERT ON ref_index_coefficient FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_index_coefficient e WHERE e.param_key = NEW.param_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_index_coefficient_no_overlap_upd BEFORE UPDATE ON ref_index_coefficient FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_index_coefficient e WHERE e.id <> OLD.id AND e.param_key = NEW.param_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_index_coefficient_supersede_only BEFORE UPDATE ON ref_index_coefficient FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.param_key IS NOT OLD.param_key OR NEW.year IS NOT OLD.year OR NEW.value_nano IS NOT OLD.value_nano OR NEW.value_minor IS NOT OLD.value_minor OR NEW.legal_source_id IS NOT OLD.legal_source_id BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ref_index_coefficient_del BEFORE DELETE ON ref_index_coefficient BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -844,6 +856,7 @@ CREATE TABLE IF NOT EXISTS ref_production_calendar (
     FOREIGN KEY (superseded_by_id) REFERENCES ref_production_calendar (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_production_calendar_no_overlap BEFORE INSERT ON ref_production_calendar FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_production_calendar e WHERE e.jurisdiction_id = NEW.jurisdiction_id AND e.cal_date = NEW.cal_date AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_production_calendar_no_overlap_upd BEFORE UPDATE ON ref_production_calendar FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_production_calendar e WHERE e.id <> OLD.id AND e.jurisdiction_id = NEW.jurisdiction_id AND e.cal_date = NEW.cal_date AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_production_calendar_supersede_only BEFORE UPDATE ON ref_production_calendar FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.cal_date IS NOT OLD.cal_date OR NEW.day_kind IS NOT OLD.day_kind OR NEW.year IS NOT OLD.year OR NEW.legal_source_id IS NOT OLD.legal_source_id BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ref_production_calendar_del BEFORE DELETE ON ref_production_calendar BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -864,6 +877,7 @@ CREATE TABLE IF NOT EXISTS ref_working_week (
     FOREIGN KEY (superseded_by_id) REFERENCES ref_working_week (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_working_week_no_overlap BEFORE INSERT ON ref_working_week FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_working_week e WHERE e.jurisdiction_id = NEW.jurisdiction_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_working_week_no_overlap_upd BEFORE UPDATE ON ref_working_week FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM ref_working_week e WHERE e.id <> OLD.id AND e.jurisdiction_id = NEW.jurisdiction_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_ref_working_week_supersede_only BEFORE UPDATE ON ref_working_week FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.weekday_mask IS NOT OLD.weekday_mask BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ref_working_week_del BEFORE DELETE ON ref_working_week BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -922,6 +936,7 @@ CREATE TABLE IF NOT EXISTS rpt_semantic_model (
     FOREIGN KEY (superseded_by_id) REFERENCES rpt_semantic_model (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_semantic_model_no_overlap BEFORE INSERT ON rpt_semantic_model FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_semantic_model e WHERE e.model_key = NEW.model_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_semantic_model_no_overlap_upd BEFORE UPDATE ON rpt_semantic_model FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_semantic_model e WHERE e.id <> OLD.id AND e.model_key = NEW.model_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_semantic_model_supersede_only BEFORE UPDATE ON rpt_semantic_model FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.model_key IS NOT OLD.model_key OR NEW.base_relation IS NOT OLD.base_relation OR NEW.primary_time_dim IS NOT OLD.primary_time_dim OR NEW.default_grouping IS NOT OLD.default_grouping BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_semantic_model_del BEFORE DELETE ON rpt_semantic_model BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -949,6 +964,7 @@ CREATE TABLE IF NOT EXISTS rpt_metric (
     FOREIGN KEY (superseded_by_id) REFERENCES rpt_metric (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_metric_no_overlap BEFORE INSERT ON rpt_metric FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_metric e WHERE e.model_id = NEW.model_id AND e.metric_key = NEW.metric_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_metric_no_overlap_upd BEFORE UPDATE ON rpt_metric FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_metric e WHERE e.id <> OLD.id AND e.model_id = NEW.model_id AND e.metric_key = NEW.metric_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_metric_supersede_only BEFORE UPDATE ON rpt_metric FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.metric_key IS NOT OLD.metric_key OR NEW.model_id IS NOT OLD.model_id OR NEW.metric_type IS NOT OLD.metric_type OR NEW.expression IS NOT OLD.expression OR NEW.grain IS NOT OLD.grain OR NEW.currency_role IS NOT OLD.currency_role OR NEW.statutory_safe IS NOT OLD.statutory_safe OR NEW.scope_semantics IS NOT OLD.scope_semantics OR NEW.row_scoped_allowed IS NOT OLD.row_scoped_allowed BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_metric_del BEFORE DELETE ON rpt_metric BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -972,6 +988,7 @@ CREATE TABLE IF NOT EXISTS rpt_dimension (
     FOREIGN KEY (superseded_by_id) REFERENCES rpt_dimension (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_dimension_no_overlap BEFORE INSERT ON rpt_dimension FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_dimension e WHERE e.model_id = NEW.model_id AND e.dim_key = NEW.dim_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_dimension_no_overlap_upd BEFORE UPDATE ON rpt_dimension FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_dimension e WHERE e.id <> OLD.id AND e.model_id = NEW.model_id AND e.dim_key = NEW.dim_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_dimension_supersede_only BEFORE UPDATE ON rpt_dimension FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.dim_key IS NOT OLD.dim_key OR NEW.model_id IS NOT OLD.model_id OR NEW.expr IS NOT OLD.expr OR NEW.kind IS NOT OLD.kind OR NEW.data_type IS NOT OLD.data_type BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_dimension_del BEFORE DELETE ON rpt_dimension BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -991,6 +1008,7 @@ CREATE TABLE IF NOT EXISTS rpt_definition (
     FOREIGN KEY (superseded_by_id) REFERENCES rpt_definition (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_definition_no_overlap BEFORE INSERT ON rpt_definition FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_definition e WHERE e.report_key = NEW.report_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_definition_no_overlap_upd BEFORE UPDATE ON rpt_definition FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM rpt_definition e WHERE e.id <> OLD.id AND e.report_key = NEW.report_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_rpt_definition_supersede_only BEFORE UPDATE ON rpt_definition FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.report_key IS NOT OLD.report_key BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_rpt_definition_del BEFORE DELETE ON rpt_definition BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1170,6 +1188,7 @@ CREATE TABLE IF NOT EXISTS fin_account_version (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES fin_account_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_no_overlap BEFORE INSERT ON fin_account_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_account_version e WHERE e.org_id = NEW.org_id AND e.account_id = NEW.account_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_no_overlap_upd BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fin_account_version e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.account_id = NEW.account_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_account_version_supersede_only BEFORE UPDATE ON fin_account_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.created_at IS NOT OLD.created_at OR NEW.account_id IS NOT OLD.account_id OR NEW.code IS NOT OLD.code OR NEW.account_class IS NOT OLD.account_class OR NEW.account_kind IS NOT OLD.account_kind OR NEW.is_postable IS NOT OLD.is_postable OR NEW.name_i18n IS NOT OLD.name_i18n OR NEW.parent_path IS NOT OLD.parent_path OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.disallow_negative_balance IS NOT OLD.disallow_negative_balance OR NEW.is_tax_tracked_nu IS NOT OLD.is_tax_tracked_nu OR NEW.fx_reval_mode IS NOT OLD.fx_reval_mode OR NEW.pbu18_category IS NOT OLD.pbu18_category OR NEW.subkonto_schema IS NOT OLD.subkonto_schema OR NEW.reporting_role IS NOT OLD.reporting_role OR NEW.is_pre_tax_profit IS NOT OLD.is_pre_tax_profit BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fin_account_version_del BEFORE DELETE ON fin_account_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1202,6 +1221,9 @@ CREATE TABLE IF NOT EXISTS fin_journal_entry (
     is_red_storno INTEGER NOT NULL CHECK (is_red_storno IN (0, 1)),
     posted_by TEXT NOT NULL COLLATE BINARY,
     functional_currency TEXT NOT NULL COLLATE BINARY,
+    pinned_pack_sha256 TEXT COLLATE BINARY CHECK (pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE BINARY CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE BINARY CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
     posting_group_id TEXT COLLATE BINARY CHECK ((posting_group_id IS NULL OR (length(posting_group_id) BETWEEN 30 AND 31))),
     recon_bridge_code TEXT COLLATE BINARY CHECK (recon_bridge_code IN ('IDENTICAL','VAT_EXTRACTION_BRIDGE','TIMING_ACCRUAL_DIFF','VALUATION_POLICY_DIFF','SCOPE_MGMT_ONLY','TAX_NON_DEDUCTIBLE_PERM','CURRENT_PROFIT_TAX','TAX_TEMPORARY_DIFF','PRIOR_PERIOD_RESTATEMENT_84','INTERCOMPANY_ELIMINATION')),
     economic_date TEXT COLLATE BINARY CHECK ((economic_date IS NULL OR (length(economic_date) = 10 AND date(economic_date, '+0 days') IS economic_date))),
@@ -1599,6 +1621,7 @@ CREATE TABLE IF NOT EXISTS tax_deadline_rule (
     FOREIGN KEY (superseded_by_id) REFERENCES tax_deadline_rule (id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_deadline_rule_no_overlap BEFORE INSERT ON tax_deadline_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_deadline_rule e WHERE e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_deadline_rule_no_overlap_upd BEFORE UPDATE ON tax_deadline_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_deadline_rule e WHERE e.id <> OLD.id AND e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_deadline_rule_supersede_only BEFORE UPDATE ON tax_deadline_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.rule_key IS NOT OLD.rule_key OR NEW.tax_code IS NOT OLD.tax_code OR NEW.kind IS NOT OLD.kind OR NEW.formula IS NOT OLD.formula OR NEW.shift_policy IS NOT OLD.shift_policy BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_deadline_rule_del BEFORE DELETE ON tax_deadline_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1935,6 +1958,7 @@ CREATE TABLE IF NOT EXISTS party_party_version (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_party_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_party_version_no_overlap BEFORE INSERT ON party_party_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_party_version e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_party_version_no_overlap_upd BEFORE UPDATE ON party_party_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_party_version e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_party_version_supersede_only BEFORE UPDATE ON party_party_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.org_id IS NOT OLD.org_id OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.value_json IS NOT OLD.value_json BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_party_version_del BEFORE DELETE ON party_party_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -1955,6 +1979,7 @@ CREATE TABLE IF NOT EXISTS info_register_version (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES info_register_version (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_info_register_version_no_overlap BEFORE INSERT ON info_register_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM info_register_version e WHERE e.org_id = NEW.org_id AND e.resource_id = NEW.resource_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_info_register_version_no_overlap_upd BEFORE UPDATE ON info_register_version FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM info_register_version e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.resource_id = NEW.resource_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_info_register_version_supersede_only BEFORE UPDATE ON info_register_version FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.org_id IS NOT OLD.org_id OR NEW.id IS NOT OLD.id OR NEW.resource_id IS NOT OLD.resource_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.value_json IS NOT OLD.value_json BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_info_register_version_del BEFORE DELETE ON info_register_version BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -2551,6 +2576,7 @@ CREATE TABLE IF NOT EXISTS hr_position_occupancy (
 CREATE INDEX IF NOT EXISTS hr_occupancy_employment_idx ON hr_position_occupancy (org_id, employment_id);
 CREATE INDEX IF NOT EXISTS hr_occupancy_slot_start_idx ON hr_position_occupancy (org_id, staffing_slot_id, valid_from) WHERE (superseded_by_id IS NULL);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_hr_position_occupancy_no_overlap BEFORE INSERT ON hr_position_occupancy FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM hr_position_occupancy e WHERE e.org_id = NEW.org_id AND e.employment_id = NEW.employment_id AND e.staffing_slot_id = NEW.staffing_slot_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_hr_position_occupancy_no_overlap_upd BEFORE UPDATE ON hr_position_occupancy FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM hr_position_occupancy e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.employment_id = NEW.employment_id AND e.staffing_slot_id = NEW.staffing_slot_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_hr_position_occupancy_supersede_only BEFORE UPDATE ON hr_position_occupancy FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.org_id IS NOT OLD.org_id OR NEW.id IS NOT OLD.id OR NEW.employment_id IS NOT OLD.employment_id OR NEW.staffing_slot_id IS NOT OLD.staffing_slot_id OR NEW.direction_id IS NOT OLD.direction_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.fte_fraction_bps IS NOT OLD.fte_fraction_bps OR NEW.recorded_at IS NOT OLD.recorded_at BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_hr_position_occupancy_del BEFORE DELETE ON hr_position_occupancy BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -3304,6 +3330,7 @@ CREATE TABLE IF NOT EXISTS tax_rule (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_tax_rule_bitemp ON tax_rule (org_id, jurisdiction_id, regime_id, rule_kind, valid_from, valid_to) WHERE (superseded_at IS NULL);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_no_overlap BEFORE INSERT ON tax_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_rule e WHERE e.org_id IS NEW.org_id AND e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_no_overlap_upd BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_rule e WHERE e.id <> OLD.id AND e.org_id IS NEW.org_id AND e.rule_key = NEW.rule_key AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_rule_supersede_only BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.rule_key IS NOT OLD.rule_key OR NEW.tax_code IS NOT OLD.tax_code OR NEW.regime_code IS NOT OLD.regime_code OR NEW.rule_kind IS NOT OLD.rule_kind OR NEW.jurisdiction_id IS NOT OLD.jurisdiction_id OR NEW.applicability IS NOT OLD.applicability OR NEW.date_basis IS NOT OLD.date_basis OR NEW.rate_num IS NOT OLD.rate_num OR NEW.rate_den IS NOT OLD.rate_den OR NEW.schedule_id IS NOT OLD.schedule_id OR NEW.formula IS NOT OLD.formula OR NEW.rounding_mode IS NOT OLD.rounding_mode OR NEW.priority IS NOT OLD.priority OR NEW.legal_source_id IS NOT OLD.legal_source_id OR NEW.freeze_until IS NOT OLD.freeze_until OR NEW.content_package_id IS NOT OLD.content_package_id OR NEW.org_id IS NOT OLD.org_id OR NEW.pack_install_id IS NOT OLD.pack_install_id OR NEW.regime_id IS NOT OLD.regime_id OR NEW.rule_code IS NOT OLD.rule_code OR NEW.tax_behavior IS NOT OLD.tax_behavior OR NEW.min_amount_minor IS NOT OLD.min_amount_minor OR NEW.max_amount_minor IS NOT OLD.max_amount_minor OR NEW.condition_cel IS NOT OLD.condition_cel OR NEW.rule_jcs IS NOT OLD.rule_jcs OR NEW.gl_account_code IS NOT OLD.gl_account_code OR NEW.repartition_json IS NOT OLD.repartition_json OR NEW.legal_source_ref IS NOT OLD.legal_source_ref OR NEW.recorded_at_ms IS NOT OLD.recorded_at_ms OR NEW.superseded_at_ms IS NOT OLD.superseded_at_ms BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_rule_del BEFORE DELETE ON tax_rule BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_shared_global_tax_rule_upd BEFORE UPDATE ON tax_rule FOR EACH ROW WHEN OLD.org_id IS NULL BEGIN SELECT RAISE(ABORT, 'ERR_SHARED_GLOBAL_ROW_IMMUTABLE'); END;
@@ -3453,6 +3480,9 @@ CREATE TABLE IF NOT EXISTS tax_return_snapshot (
     input_snapshot_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(input_snapshot_sha256) = 64),
     base_snapshot_id TEXT COLLATE BINARY CHECK ((base_snapshot_id IS NULL OR (length(base_snapshot_id) BETWEEN 30 AND 31))),
     exported_stale_pack INTEGER NOT NULL CHECK (exported_stale_pack IN (0, 1)),
+    pinned_pack_sha256 TEXT COLLATE BINARY CHECK (pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE BINARY CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE BINARY CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (org_id, pack_id) REFERENCES tax_pack_install (org_id, id) DEFERRABLE INITIALLY DEFERRED,
@@ -3910,6 +3940,74 @@ CREATE TABLE IF NOT EXISTS ru_patent_registry (
 CREATE UNIQUE INDEX IF NOT EXISTS ru_patent_registry_number_uq ON ru_patent_registry (org_id, patent_number);
 CREATE INDEX IF NOT EXISTS ru_patent_registry_period_idx ON ru_patent_registry (org_id, filing_unit_id, status, valid_from);
 
+-- Table: ru_tax_submission_outbox
+CREATE TABLE IF NOT EXISTS ru_tax_submission_outbox (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
+    fns_authority_code TEXT NOT NULL COLLATE BINARY CHECK (length(fns_authority_code) = 4),
+    form_knd TEXT NOT NULL COLLATE BINARY CHECK (length(form_knd) = 7),
+    artifact_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(artifact_sha256) = 64 AND artifact_sha256 = lower(artifact_sha256)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tax_submission_artifact_uq ON ru_tax_submission_outbox (org_id, fns_authority_code, artifact_sha256);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tax_submission_outbox_upd BEFORE UPDATE ON ru_tax_submission_outbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tax_submission_outbox_del BEFORE DELETE ON ru_tax_submission_outbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: ru_tks_docflow
+CREATE TABLE IF NOT EXISTS ru_tks_docflow (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    submission_id TEXT COLLATE BINARY CHECK ((submission_id IS NULL OR (length(submission_id) BETWEEN 30 AND 31))),
+    operator_name TEXT NOT NULL COLLATE BINARY,
+    operator_docflow_id TEXT NOT NULL COLLATE BINARY,
+    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('QUEUED','SENT','DELIVERED_OPERATOR','RECEIVED_FNS','ACCEPTED','REJECTED','CLARIFICATION_REQUESTED')),
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_operator_flow_uq ON ru_tks_docflow (org_id, operator_name, operator_docflow_id);
+
+-- Table: ru_tks_demand
+CREATE TABLE IF NOT EXISTS ru_tks_demand (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    docflow_id TEXT NOT NULL COLLATE BINARY CHECK (length(docflow_id) BETWEEN 30 AND 31),
+    demand_number TEXT NOT NULL COLLATE BINARY,
+    form_knd TEXT NOT NULL COLLATE BINARY CHECK (form_knd = '1165050'),
+    article TEXT NOT NULL COLLATE BINARY CHECK (article IN ('88.3','93.1','93')),
+    delivered_on TEXT NOT NULL COLLATE BINARY CHECK (length(delivered_on) = 10 AND date(delivered_on, '+0 days') IS delivered_on),
+    received_on TEXT NOT NULL COLLATE BINARY CHECK (length(received_on) = 10 AND date(received_on, '+0 days') IS received_on AND received_on >= delivered_on),
+    receipt_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(receipt_due_on) = 10 AND date(receipt_due_on, '+0 days') IS receipt_due_on AND receipt_due_on > delivered_on),
+    answer_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(answer_due_on) = 10 AND date(answer_due_on, '+0 days') IS answer_due_on AND answer_due_on > received_on),
+    receipt_sent_at_ms INTEGER,
+    fns_authority_code TEXT COLLATE BINARY CHECK (length(fns_authority_code) = 4),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_flow_demand_uq ON ru_tks_demand (org_id, docflow_id, demand_number);
+
+-- Table: ru_tks_demand_item_submission
+CREATE TABLE IF NOT EXISTS ru_tks_demand_item_submission (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    demand_id TEXT NOT NULL COLLATE BINARY CHECK (length(demand_id) BETWEEN 30 AND 31),
+    item_code TEXT NOT NULL COLLATE BINARY,
+    submission_id TEXT NOT NULL COLLATE BINARY CHECK (length(submission_id) BETWEEN 30 AND 31),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_item_submission_uq ON ru_tks_demand_item_submission (org_id, demand_id, item_code, submission_id);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_item_submission_upd BEFORE UPDATE ON ru_tks_demand_item_submission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_item_submission_del BEFORE DELETE ON ru_tks_demand_item_submission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: regcloud_source_cursor
 CREATE TABLE IF NOT EXISTS regcloud_source_cursor (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
@@ -4022,74 +4120,6 @@ CREATE TABLE IF NOT EXISTS regcloud_tuf_ceremony (
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_regcloud_tuf_ceremony_upd BEFORE UPDATE ON regcloud_tuf_ceremony BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_regcloud_tuf_ceremony_del BEFORE DELETE ON regcloud_tuf_ceremony BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
-
--- Table: ru_tax_submission_outbox
-CREATE TABLE IF NOT EXISTS ru_tax_submission_outbox (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
-    fns_authority_code TEXT NOT NULL COLLATE BINARY CHECK (length(fns_authority_code) = 4),
-    form_knd TEXT NOT NULL COLLATE BINARY CHECK (length(form_knd) = 7),
-    artifact_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(artifact_sha256) = 64 AND artifact_sha256 = lower(artifact_sha256)),
-    created_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, snapshot_id) REFERENCES tax_return_snapshot (org_id, id) ON DELETE RESTRICT
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tax_submission_artifact_uq ON ru_tax_submission_outbox (org_id, fns_authority_code, artifact_sha256);
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tax_submission_outbox_upd BEFORE UPDATE ON ru_tax_submission_outbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tax_submission_outbox_del BEFORE DELETE ON ru_tax_submission_outbox BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
-
--- Table: ru_tks_docflow
-CREATE TABLE IF NOT EXISTS ru_tks_docflow (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    submission_id TEXT COLLATE BINARY CHECK ((submission_id IS NULL OR (length(submission_id) BETWEEN 30 AND 31))),
-    operator_name TEXT NOT NULL COLLATE BINARY,
-    operator_docflow_id TEXT NOT NULL COLLATE BINARY,
-    state TEXT NOT NULL COLLATE BINARY CHECK (state IN ('QUEUED','SENT','DELIVERED_OPERATOR','RECEIVED_FNS','ACCEPTED','REJECTED','CLARIFICATION_REQUESTED')),
-    updated_at_ms INTEGER NOT NULL,
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_operator_flow_uq ON ru_tks_docflow (org_id, operator_name, operator_docflow_id);
-
--- Table: ru_tks_demand
-CREATE TABLE IF NOT EXISTS ru_tks_demand (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    docflow_id TEXT NOT NULL COLLATE BINARY CHECK (length(docflow_id) BETWEEN 30 AND 31),
-    demand_number TEXT NOT NULL COLLATE BINARY,
-    form_knd TEXT NOT NULL COLLATE BINARY CHECK (form_knd = '1165050'),
-    article TEXT NOT NULL COLLATE BINARY CHECK (article IN ('88.3','93.1','93')),
-    delivered_on TEXT NOT NULL COLLATE BINARY CHECK (length(delivered_on) = 10 AND date(delivered_on, '+0 days') IS delivered_on),
-    received_on TEXT NOT NULL COLLATE BINARY CHECK (length(received_on) = 10 AND date(received_on, '+0 days') IS received_on AND received_on >= delivered_on),
-    receipt_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(receipt_due_on) = 10 AND date(receipt_due_on, '+0 days') IS receipt_due_on AND receipt_due_on > delivered_on),
-    answer_due_on TEXT NOT NULL COLLATE BINARY CHECK (length(answer_due_on) = 10 AND date(answer_due_on, '+0 days') IS answer_due_on AND answer_due_on > received_on),
-    receipt_sent_at_ms INTEGER,
-    fns_authority_code TEXT COLLATE BINARY CHECK (length(fns_authority_code) = 4),
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, docflow_id) REFERENCES ru_tks_docflow (org_id, id) ON DELETE RESTRICT
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_flow_demand_uq ON ru_tks_demand (org_id, docflow_id, demand_number);
-
--- Table: ru_tks_demand_item_submission
-CREATE TABLE IF NOT EXISTS ru_tks_demand_item_submission (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    demand_id TEXT NOT NULL COLLATE BINARY CHECK (length(demand_id) BETWEEN 30 AND 31),
-    item_code TEXT NOT NULL COLLATE BINARY,
-    submission_id TEXT NOT NULL COLLATE BINARY CHECK (length(submission_id) BETWEEN 30 AND 31),
-    PRIMARY KEY (org_id, id),
-    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, demand_id) REFERENCES ru_tks_demand (org_id, id) ON DELETE RESTRICT,
-    FOREIGN KEY (org_id, submission_id) REFERENCES ru_tax_submission_outbox (org_id, id) ON DELETE RESTRICT
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS ru_tks_demand_item_submission_uq ON ru_tks_demand_item_submission (org_id, demand_id, item_code, submission_id);
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_item_submission_upd BEFORE UPDATE ON ru_tks_demand_item_submission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
-CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_ru_tks_demand_item_submission_del BEFORE DELETE ON ru_tks_demand_item_submission BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
 -- Table: bnk_connection
 CREATE TABLE IF NOT EXISTS bnk_connection (
@@ -4986,6 +5016,7 @@ CREATE TABLE IF NOT EXISTS fa_asset_revision (
     FOREIGN KEY (org_id, superseded_by_id) REFERENCES fa_asset_revision (org_id, id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fa_asset_revision_no_overlap BEFORE INSERT ON fa_asset_revision FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fa_asset_revision e WHERE e.org_id = NEW.org_id AND e.asset_id = NEW.asset_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_fa_asset_revision_no_overlap_upd BEFORE UPDATE ON fa_asset_revision FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM fa_asset_revision e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.asset_id = NEW.asset_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_fa_asset_revision_supersede_only BEFORE UPDATE ON fa_asset_revision FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.asset_id IS NOT OLD.asset_id OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.opening_minor IS NOT OLD.opening_minor OR NEW.salvage_minor IS NOT OLD.salvage_minor OR NEW.life_months IS NOT OLD.life_months OR NEW.method IS NOT OLD.method OR NEW.expected_output IS NOT OLD.expected_output OR NEW.nu_start IS NOT OLD.nu_start OR NEW.nu_basis_minor IS NOT OLD.nu_basis_minor OR NEW.nu_life_months IS NOT OLD.nu_life_months OR NEW.nu_amort_bonus_bps IS NOT OLD.nu_amort_bonus_bps BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_fa_asset_revision_del BEFORE DELETE ON fa_asset_revision BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
@@ -6994,6 +7025,44 @@ CREATE INDEX IF NOT EXISTS grp_vgo_elim_pair_latest_idx ON grp_vgo_elimination (
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_upd BEFORE UPDATE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_vgo_elimination_del BEFORE DELETE ON grp_vgo_elimination BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 
+-- Table: grp_period_mapping
+CREATE TABLE IF NOT EXISTS grp_period_mapping (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    parent_period_id TEXT NOT NULL COLLATE BINARY CHECK (length(parent_period_id) BETWEEN 30 AND 31),
+    member_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_org_id) BETWEEN 30 AND 31),
+    member_period_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_period_id) BETWEEN 30 AND 31),
+    reporting_gap_days INTEGER NOT NULL CHECK (reporting_gap_days BETWEEN -92 AND 92),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_grp_period_mapping_member FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_grp_period_mapping_pair ON grp_period_mapping (org_id, parent_period_id, member_org_id);
+
+-- Table: grp_entity_cta_ledger
+CREATE TABLE IF NOT EXISTS grp_entity_cta_ledger (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    member_org_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_org_id) BETWEEN 30 AND 31),
+    book_code TEXT NOT NULL COLLATE BINARY,
+    period_label TEXT NOT NULL COLLATE BINARY,
+    functional_currency TEXT NOT NULL COLLATE BINARY CHECK (length(functional_currency) = 3),
+    presentation_currency TEXT NOT NULL COLLATE BINARY CHECK (length(presentation_currency) = 3),
+    closing_fx_rate TEXT NOT NULL COLLATE BINARY,
+    cta_delta_minor INTEGER NOT NULL,
+    cta_cumulative_minor INTEGER NOT NULL,
+    reclassified_to_pnl INTEGER NOT NULL DEFAULT 0 CHECK (reclassified_to_pnl IN (0, 1)),
+    disposal_entry_id TEXT COLLATE BINARY CHECK ((disposal_entry_id IS NULL OR (length(disposal_entry_id) BETWEEN 30 AND 31))),
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_grp_entity_cta_book CHECK (book_code IN ('IFRS','IFRS_ELIMINATION','MGMT','MGMT_ELIM')),
+    CONSTRAINT fk_grp_entity_cta_member FOREIGN KEY (org_id, member_org_id) REFERENCES grp_perimeter (org_id, member_org_id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_grp_entity_cta_member_period ON grp_entity_cta_ledger (org_id, member_org_id, period_label);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_entity_cta_ledger_upd BEFORE UPDATE ON grp_entity_cta_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_grp_entity_cta_ledger_del BEFORE DELETE ON grp_entity_cta_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
 -- Table: reghub_package_catalog
 CREATE TABLE IF NOT EXISTS reghub_package_catalog (
     package_id TEXT NOT NULL COLLATE BINARY CHECK (length(package_id) BETWEEN 30 AND 31),
@@ -7150,6 +7219,266 @@ CREATE TABLE IF NOT EXISTS reghub_payout_holdback (
     FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reghub_payout_holdback_vendor_status_idx ON reghub_payout_holdback (org_id, vendor_id, status);
+
+-- Table: sync_state
+CREATE TABLE IF NOT EXISTS sync_state (
+    id INTEGER NOT NULL DEFAULT 1,
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    tenant_genesis_id TEXT NOT NULL COLLATE BINARY,
+    device_id TEXT NOT NULL COLLATE BINARY CHECK (length(device_id) BETWEEN 30 AND 31),
+    device_short_prefix TEXT NOT NULL COLLATE BINARY,
+    sync_mode TEXT NOT NULL COLLATE BINARY,
+    confirmed_sync_seq INTEGER NOT NULL DEFAULT 0,
+    next_local_mutation_id INTEGER NOT NULL DEFAULT 1,
+    last_acked_mutation_id INTEGER NOT NULL DEFAULT 0,
+    last_hlc_ts TEXT NOT NULL COLLATE BINARY,
+    local_chain_head_hash BLOB NOT NULL,
+    local_chain_seq INTEGER NOT NULL DEFAULT 0,
+    known_policy_epoch INTEGER NOT NULL DEFAULT 1,
+    known_staff_epoch INTEGER NOT NULL DEFAULT 1,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (id),
+    CONSTRAINT chk_sync_state_singleton CHECK (id = 1),
+    CONSTRAINT chk_sync_state_mode CHECK (sync_mode IN ('LOCAL_AUTONOMOUS','CLOUD_SYNCED','READ_ONLY_ARCHIVE'))
+) STRICT;
+
+-- Table: sync_command_outbox
+CREATE TABLE IF NOT EXISTS sync_command_outbox (
+    mutation_id INTEGER NOT NULL CHECK (mutation_id >= 1),
+    idempotency_key TEXT NOT NULL COLLATE BINARY,
+    command_type TEXT NOT NULL COLLATE BINARY,
+    target_table_id INTEGER NOT NULL,
+    target_entity_id TEXT NOT NULL COLLATE BINARY CHECK (length(target_entity_id) BETWEEN 30 AND 31),
+    base_sync_seq INTEGER NOT NULL,
+    hlc_ts TEXT NOT NULL COLLATE BINARY,
+    payload_cbor BLOB NOT NULL,
+    local_chain_hash BLOB NOT NULL,
+    device_sig BLOB NOT NULL,
+    push_state TEXT NOT NULL COLLATE BINARY,
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_error TEXT COLLATE BINARY,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (mutation_id),
+    CONSTRAINT chk_sync_command_outbox_state CHECK (push_state IN ('PENDING','IN_FLIGHT','ACKED','QUARANTINED','FAILED_PERMANENT'))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sync_command_outbox_idemp ON sync_command_outbox (idempotency_key);
+
+-- Table: sync_base_shadow
+CREATE TABLE IF NOT EXISTS sync_base_shadow (
+    table_id INTEGER NOT NULL CHECK (table_id BETWEEN 1 AND 32767),
+    entity_id TEXT NOT NULL COLLATE BINARY CHECK (length(entity_id) BETWEEN 30 AND 31),
+    existed_on_base INTEGER NOT NULL CHECK (existed_on_base IN (0, 1)),
+    base_sync_seq INTEGER NOT NULL,
+    base_row_cbor BLOB,
+    PRIMARY KEY (table_id, entity_id)
+) STRICT;
+
+-- Table: sync_conflicts_local
+CREATE TABLE IF NOT EXISTS sync_conflicts_local (
+    conflict_id TEXT NOT NULL COLLATE BINARY CHECK (length(conflict_id) BETWEEN 30 AND 31),
+    idempotency_key TEXT NOT NULL COLLATE BINARY,
+    conflict_code TEXT NOT NULL COLLATE BINARY,
+    table_id INTEGER NOT NULL,
+    entity_id TEXT NOT NULL COLLATE BINARY CHECK (length(entity_id) BETWEEN 30 AND 31),
+    client_command_cbor BLOB NOT NULL,
+    server_snapshot_cbor BLOB NOT NULL,
+    resolution_state TEXT NOT NULL COLLATE BINARY,
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER,
+    PRIMARY KEY (conflict_id),
+    CONSTRAINT chk_sync_conflicts_local_state CHECK (resolution_state IN ('OPEN','RESOLVED_REAPPLIED','RESOLVED_DRAFTED','DISMISSED'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_local_state ON sync_conflicts_local (resolution_state, created_at_ms);
+
+-- Table: sync_snapshot_progress
+CREATE TABLE IF NOT EXISTS sync_snapshot_progress (
+    snapshot_id TEXT NOT NULL COLLATE BINARY CHECK (length(snapshot_id) BETWEEN 30 AND 31),
+    base_sync_seq INTEGER NOT NULL,
+    total_chunks INTEGER NOT NULL CHECK (total_chunks >= 0),
+    applied_chunks INTEGER NOT NULL CHECK (applied_chunks >= 0),
+    last_chunk_sha256 TEXT COLLATE BINARY,
+    status TEXT NOT NULL COLLATE BINARY,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (snapshot_id),
+    CONSTRAINT chk_sync_snapshot_progress_chunks CHECK (applied_chunks <= total_chunks)
+) STRICT;
+
+-- Table: sync_license_hwm
+CREATE TABLE IF NOT EXISTS sync_license_hwm (
+    id INTEGER NOT NULL DEFAULT 1,
+    license_jwt_ed25519 TEXT NOT NULL COLLATE BINARY,
+    last_seen_utc_ms INTEGER NOT NULL CHECK (last_seen_utc_ms >= 0),
+    last_boot_uptime_sec INTEGER NOT NULL CHECK (last_boot_uptime_sec >= 0),
+    sticky_expired INTEGER NOT NULL DEFAULT 0 CHECK (sticky_expired IN (0, 1)),
+    hmac_seal BLOB NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT chk_sync_license_hwm_singleton CHECK (id = 1)
+) STRICT;
+
+-- Table: reg_period_pack_pins
+CREATE TABLE IF NOT EXISTS reg_period_pack_pins (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    jurisdiction_code TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_code) = 2),
+    pack_family TEXT NOT NULL COLLATE BINARY,
+    pack_id TEXT NOT NULL COLLATE BINARY,
+    pack_semver TEXT NOT NULL COLLATE BINARY,
+    pinned_pack_sha256 TEXT NOT NULL COLLATE BINARY CHECK (length(pinned_pack_sha256) = 64),
+    calc_wasm_sha256 TEXT COLLATE BINARY CHECK (calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64),
+    rule_trace_sha256 TEXT COLLATE BINARY CHECK (rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64),
+    retroactive_amendment_of TEXT COLLATE BINARY CHECK ((retroactive_amendment_of IS NULL OR (length(retroactive_amendment_of) BETWEEN 30 AND 31))),
+    replay_policy TEXT NOT NULL COLLATE BINARY DEFAULT 'STRICT_HISTORICAL_REPLAY',
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_reg_period_pack_pins_replay_policy CHECK (replay_policy IN ('STRICT_HISTORICAL_REPLAY','APPLY_RETROACTIVE_PATCH')),
+    CONSTRAINT fk_reg_period_pack_pins_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES reg_period_pack_pins (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_reg_period_pack_pins_active ON reg_period_pack_pins (org_id, jurisdiction_code, pack_family, valid_from);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_reg_period_pack_pins_no_overlap BEFORE INSERT ON reg_period_pack_pins FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM reg_period_pack_pins e WHERE e.org_id = NEW.org_id AND e.jurisdiction_code = NEW.jurisdiction_code AND e.pack_family = NEW.pack_family AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_reg_period_pack_pins_no_overlap_upd BEFORE UPDATE ON reg_period_pack_pins FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM reg_period_pack_pins e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.jurisdiction_code = NEW.jurisdiction_code AND e.pack_family = NEW.pack_family AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_reg_period_pack_pins_supersede_only BEFORE UPDATE ON reg_period_pack_pins FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.jurisdiction_code IS NOT OLD.jurisdiction_code OR NEW.pack_family IS NOT OLD.pack_family OR NEW.pack_id IS NOT OLD.pack_id OR NEW.pack_semver IS NOT OLD.pack_semver OR NEW.pinned_pack_sha256 IS NOT OLD.pinned_pack_sha256 OR NEW.calc_wasm_sha256 IS NOT OLD.calc_wasm_sha256 OR NEW.rule_trace_sha256 IS NOT OLD.rule_trace_sha256 OR NEW.retroactive_amendment_of IS NOT OLD.retroactive_amendment_of OR NEW.replay_policy IS NOT OLD.replay_policy OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.is_deleted IS NOT OLD.is_deleted OR NEW._unknown_fields IS NOT OLD._unknown_fields BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_reg_period_pack_pins_del BEFORE DELETE ON reg_period_pack_pins BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: cas_objects
+CREATE TABLE IF NOT EXISTS cas_objects (
+    tenant_id TEXT NOT NULL COLLATE BINARY CHECK (length(tenant_id) BETWEEN 30 AND 31),
+    cas_oid TEXT NOT NULL COLLATE BINARY CHECK (length(cas_oid) = 64),
+    storage_key TEXT NOT NULL COLLATE BINARY,
+    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+    content_type TEXT NOT NULL COLLATE BINARY,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (tenant_id, cas_oid),
+    CONSTRAINT chk_cas_objects_storage_key_prefix CHECK (storage_key LIKE 't/' || tenant_id || '/%'),
+    CONSTRAINT chk_cas_objects_oid_hex CHECK (cas_oid NOT GLOB '*[^0-9a-f]*')
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_cas_objects_tenant_created ON cas_objects (tenant_id, created_at);
+
+-- Table: party_identifiers
+CREATE TABLE IF NOT EXISTS party_identifiers (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    scheme TEXT NOT NULL COLLATE BINARY,
+    value TEXT NOT NULL COLLATE BINARY,
+    is_group_shared INTEGER NOT NULL DEFAULT 0 CHECK (is_group_shared IN (0, 1)),
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER,
+    search_norm TEXT NOT NULL COLLATE BINARY DEFAULT '',
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_party_identifiers_nonempty CHECK (length(trim(scheme)) > 0 AND length(trim(value)) > 0),
+    CONSTRAINT fk_party_identifiers_party FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES party_identifiers (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_party_identifiers_scheme_val ON party_identifiers (org_id, scheme, value);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_party_identifiers_unshared_active ON party_identifiers (org_id, scheme, value) WHERE (is_group_shared = FALSE AND superseded_by_id IS NULL);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifiers_no_overlap BEFORE INSERT ON party_identifiers FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_identifiers e WHERE e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.scheme = NEW.scheme AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifiers_no_overlap_upd BEFORE UPDATE ON party_identifiers FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM party_identifiers e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.party_id = NEW.party_id AND e.scheme = NEW.scheme AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_party_identifiers_supersede_only BEFORE UPDATE ON party_identifiers FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.party_id IS NOT OLD.party_id OR NEW.scheme IS NOT OLD.scheme OR NEW.value IS NOT OLD.value OR NEW.is_group_shared IS NOT OLD.is_group_shared OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.search_norm IS NOT OLD.search_norm OR NEW.is_deleted IS NOT OLD.is_deleted OR NEW._unknown_fields IS NOT OLD._unknown_fields BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_party_identifiers_del BEFORE DELETE ON party_identifiers BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: tax_group_memberships
+CREATE TABLE IF NOT EXISTS tax_group_memberships (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    jurisdiction_code TEXT NOT NULL COLLATE BINARY CHECK (length(jurisdiction_code) = 2),
+    tax_group_trn TEXT NOT NULL COLLATE BINARY,
+    member_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(member_party_id) BETWEEN 30 AND 31),
+    member_role TEXT NOT NULL COLLATE BINARY,
+    valid_from TEXT NOT NULL COLLATE BINARY CHECK (length(valid_from) = 10 AND date(valid_from, '+0 days') IS valid_from),
+    valid_to TEXT COLLATE BINARY CHECK ((valid_to IS NULL OR (length(valid_to) = 10 AND date(valid_to, '+0 days') IS valid_to))),
+    recorded_at INTEGER NOT NULL,
+    superseded_by_id TEXT COLLATE BINARY CHECK ((superseded_by_id IS NULL OR (length(superseded_by_id) BETWEEN 30 AND 31))),
+    superseded_at INTEGER,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_tax_group_memberships_role CHECK (member_role IN ('REPRESENTATIVE','MEMBER')),
+    CONSTRAINT fk_tax_group_memberships_party FOREIGN KEY (org_id, member_party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT,
+    CHECK ((superseded_by_id IS NULL) = (superseded_at IS NULL)),
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    FOREIGN KEY (org_id, superseded_by_id) REFERENCES tax_group_memberships (org_id, id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_tax_group_memberships_trn ON tax_group_memberships (org_id, jurisdiction_code, tax_group_trn);
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_group_memberships_no_overlap BEFORE INSERT ON tax_group_memberships FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_group_memberships e WHERE e.org_id = NEW.org_id AND e.jurisdiction_code = NEW.jurisdiction_code AND e.member_party_id = NEW.member_party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_group_memberships_no_overlap_upd BEFORE UPDATE ON tax_group_memberships FOR EACH ROW WHEN NEW.superseded_by_id IS NULL BEGIN SELECT CASE WHEN EXISTS (SELECT 1 FROM tax_group_memberships e WHERE e.id <> OLD.id AND e.org_id = NEW.org_id AND e.jurisdiction_code = NEW.jurisdiction_code AND e.member_party_id = NEW.member_party_id AND e.superseded_by_id IS NULL AND (e.valid_to IS NULL OR NEW.valid_from < e.valid_to) AND (NEW.valid_to IS NULL OR e.valid_from < NEW.valid_to)) THEN RAISE(ABORT, 'ERR_TEMPORAL_OVERLAP: 23P01') END; END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_tax_group_memberships_supersede_only BEFORE UPDATE ON tax_group_memberships FOR EACH ROW WHEN OLD.superseded_by_id IS NOT NULL OR NEW.superseded_by_id IS NULL OR NEW.superseded_at IS NULL OR NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.jurisdiction_code IS NOT OLD.jurisdiction_code OR NEW.tax_group_trn IS NOT OLD.tax_group_trn OR NEW.member_party_id IS NOT OLD.member_party_id OR NEW.member_role IS NOT OLD.member_role OR NEW.valid_from IS NOT OLD.valid_from OR NEW.valid_to IS NOT OLD.valid_to OR NEW.recorded_at IS NOT OLD.recorded_at OR NEW.is_deleted IS NOT OLD.is_deleted OR NEW._unknown_fields IS NOT OLD._unknown_fields BEGIN SELECT RAISE(ABORT, 'ERR_TEMPORAL_UPDATE_FORBIDDEN'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_tax_group_memberships_del BEFORE DELETE ON tax_group_memberships BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
+
+-- Table: party_bank_accounts
+CREATE TABLE IF NOT EXISTS party_bank_accounts (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    party_id TEXT NOT NULL COLLATE BINARY CHECK (length(party_id) BETWEEN 30 AND 31),
+    scheme TEXT NOT NULL COLLATE BINARY,
+    account_number_or_iban TEXT NOT NULL COLLATE BINARY,
+    bank_routing_code TEXT COLLATE BINARY,
+    correspondent_account TEXT COLLATE BINARY,
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3),
+    is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+    holder_pii_ciphertext BLOB,
+    dek_version INTEGER NOT NULL DEFAULT 1 CHECK (dek_version >= 1),
+    pii_bidx TEXT COLLATE BINARY,
+    search_norm TEXT NOT NULL COLLATE BINARY DEFAULT '',
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_party_bank_accounts_scheme CHECK (scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT fk_party_bank_accounts_party FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_party_bank_accounts_party ON party_bank_accounts (org_id, party_id, scheme);
+
+-- Table: fin_fiscal_calendar
+CREATE TABLE IF NOT EXISTS fin_fiscal_calendar (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    code TEXT NOT NULL COLLATE BINARY,
+    entity_timezone TEXT NOT NULL COLLATE BINARY DEFAULT 'UTC',
+    fy_start_month INTEGER NOT NULL CHECK (fy_start_month BETWEEN 1 AND 12),
+    fy_start_day INTEGER NOT NULL CHECK (fy_start_day BETWEEN 1 AND 31),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT fk_fin_fiscal_calendar_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_fin_fiscal_calendar_code ON fin_fiscal_calendar (org_id, code);
+
+-- Table: fin_accounting_period
+CREATE TABLE IF NOT EXISTS fin_accounting_period (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    calendar_id TEXT NOT NULL COLLATE BINARY CHECK (length(calendar_id) BETWEEN 30 AND 31),
+    period_label TEXT NOT NULL COLLATE BINARY,
+    start_date TEXT NOT NULL COLLATE BINARY CHECK (length(start_date) = 10 AND date(start_date, '+0 days') IS start_date),
+    end_date TEXT NOT NULL COLLATE BINARY CHECK (length(end_date) = 10 AND date(end_date, '+0 days') IS end_date),
+    period_kind TEXT NOT NULL COLLATE BINARY,
+    is_closed INTEGER NOT NULL DEFAULT 0 CHECK (is_closed IN (0, 1)),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_fin_accounting_period_dates CHECK (end_date >= start_date),
+    CONSTRAINT chk_fin_accounting_period_kind CHECK (period_kind IN ('REGULAR','OPENING','ADJUSTMENT','CLOSING','SHORT_OR_LONG_FIRST')),
+    CONSTRAINT fk_fin_accounting_period_calendar FOREIGN KEY (org_id, calendar_id) REFERENCES fin_fiscal_calendar (org_id, id) ON DELETE RESTRICT
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_fin_accounting_period_cal_dates ON fin_accounting_period (org_id, calendar_id, start_date, end_date);
 
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;

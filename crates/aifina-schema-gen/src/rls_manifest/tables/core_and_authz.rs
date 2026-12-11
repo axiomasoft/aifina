@@ -36,6 +36,9 @@ pub(in super::super) fn core_and_authz_tables() -> Vec<TableSpec> {
                 unique: true,
                 where_clause: None,
             }],
+            sync_class: crate::SyncClass::ClassCMasterData,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         // Root organization (`core_organization` keys on `id`)
         TableSpec {
@@ -60,6 +63,10 @@ pub(in super::super) fn core_and_authz_tables() -> Vec<TableSpec> {
                 col("settings", LogicalType::SignedJcsText),
                 opt("period_locked_until", LogicalType::UnixEpochMsI64),
                 opt("deleted_at", LogicalType::UnixEpochMsI64),
+                col("entity_timezone", LogicalType::CanonicalText).with_default("'UTC'", "'UTC'"),
+                opt("region_pod", LogicalType::CanonicalText),
+                ColumnSpec::search_norm(),
+                ColumnSpec::unknown_fields(),
             ],
             primary_key: vec!["id"],
             mutability: mut_no_del,
@@ -70,8 +77,12 @@ pub(in super::super) fn core_and_authz_tables() -> Vec<TableSpec> {
                 sensitive_column: None,
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             indexes: vec![],
+            sync_class: crate::SyncClass::ClassCMasterData,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         std_global(
             "core_user",

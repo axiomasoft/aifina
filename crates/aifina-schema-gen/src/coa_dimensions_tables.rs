@@ -84,6 +84,9 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
         },
         rls: RlsConfig::tenant(),
         indexes: vec![],
+        sync_class: crate::SyncClass::ClassBDocuments,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let dim_set = TableSpec {
@@ -106,6 +109,9 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
             unique: true,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     let dim_entry = TableSpec {
@@ -128,6 +134,9 @@ pub(crate) fn extend(specs: &mut Vec<TableSpec>) {
             unique: false,
             where_clause: None,
         }],
+        sync_class: crate::SyncClass::ClassALedgerWorm,
+        dialect_scope: crate::DialectScope::DualDb,
+        constraints: vec![],
     };
 
     if let Some(line) = specs.iter_mut().find(|t| t.name == "fin_journal_line") {

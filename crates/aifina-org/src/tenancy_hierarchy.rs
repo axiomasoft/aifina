@@ -147,7 +147,8 @@ pub struct CoreOrganization {
     pub functional_currency: String,
     /// Optional self-party (`None` required for `VirtualElimination`).
     pub self_party_id: Option<PartyId>,
-    /// Unique statutory tax registration identifier for real legal entities (`None` for `VirtualElimination`).
+    /// Optional non-unique statutory tax registration identifier (`None` for `VirtualElimination`).
+    /// Multi-country identifiers and shared VAT group TRNs live in `party_identifiers` and `tax_group_memberships`.
     pub tax_registration_id: Option<String>,
     /// Monotonic placement epoch (`>= 1`).
     pub placement_epoch: i64,

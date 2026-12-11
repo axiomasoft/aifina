@@ -64,6 +64,9 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
             mutability: worm,
             rls: RlsConfig::tenant(),
             indexes: vec![],
+            sync_class: crate::SyncClass::ClassALedgerWorm,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         std_tenant(
             "fin_journal_entry",
@@ -80,8 +83,14 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
                 col("is_red_storno", LogicalType::BoolFlag),
                 col("posted_by", LogicalType::CanonicalText),
                 col("functional_currency", LogicalType::CanonicalText),
+                opt("pinned_pack_sha256", LogicalType::CanonicalText)
+                    .with_check("pinned_pack_sha256 IS NULL OR length(pinned_pack_sha256) = 64"),
+                opt("calc_wasm_sha256", LogicalType::CanonicalText)
+                    .with_check("calc_wasm_sha256 IS NULL OR length(calc_wasm_sha256) = 64"),
+                opt("rule_trace_sha256", LogicalType::CanonicalText)
+                    .with_check("rule_trace_sha256 IS NULL OR length(rule_trace_sha256) = 64"),
             ],
-            MutabilityPolicy::LedgerSealedHeader,
+            MutabilityPolicy::fin_entry_seal_header(),
             RlsConfig::tenant(),
             vec![IndexSpec {
                 name: "fin_journal_entry_org_period_idx",
@@ -121,6 +130,7 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
                 sensitive_column: Some("is_sensitive_entry"),
                 allow_in_sandbox: false,
                 shared_nullable_org: false,
+                tenant_account_scoped: false,
             },
             // `fin_line_number_uq` (universal journal) already covers (org_id, entry_id, line_no).
             vec![],
@@ -168,6 +178,9 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
             mutability: mut_no_del,
             rls: RlsConfig::tenant(),
             indexes: vec![],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
         TableSpec {
             schema: "public",
@@ -186,6 +199,9 @@ pub(in super::super) fn ledger_tables() -> Vec<TableSpec> {
             mutability: mut_no_del,
             rls: RlsConfig::tenant(),
             indexes: vec![],
+            sync_class: crate::SyncClass::ClassBDocuments,
+            dialect_scope: crate::DialectScope::DualDb,
+            constraints: vec![],
         },
     ]
 }

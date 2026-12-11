@@ -2,10 +2,15 @@
 
 mod contract_rate;
 mod conversion_spread;
+pub mod ias21;
 mod valuation;
 
 pub use contract_rate::ContractUeCalculator;
 pub use conversion_spread::{ConversionSide, ConversionSpreadPlan, UsnFxSpreadCalculator};
+pub use ias21::{
+    CurrencyTriad, EntityCtaLedger, Ias21RateKind, Ias21Step, RemeasurementOutcome,
+    TranslationOutcome, remeasure_to_functional, translate_to_presentation,
+};
 pub use valuation::{MultimodeFxValuation, PositionNature, RevalPlan};
 
 use aifina_core::{

@@ -33,11 +33,14 @@ CREATE TABLE IF NOT EXISTS core_organization (
     settings                TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(settings) = 1),
     period_locked_until     INTEGER,
     deleted_at              INTEGER,
+    entity_timezone         TEXT    NOT NULL DEFAULT 'UTC',
+    region_pod              TEXT,
     CHECK (org_kind <> 'VIRTUAL_ELIMINATION' OR self_party_id IS NULL),
     CHECK (org_kind <> 'VIRTUAL_ELIMINATION' OR tax_registration_id IS NULL)
 ) STRICT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS core_organization_tax_reg_uq
+DROP INDEX IF EXISTS core_organization_tax_reg_uq;
+CREATE INDEX IF NOT EXISTS core_organization_tax_reg_idx
     ON core_organization (tax_registration_id)
     WHERE tax_registration_id IS NOT NULL AND deleted_at IS NULL;
 

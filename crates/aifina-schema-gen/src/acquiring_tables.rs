@@ -176,16 +176,22 @@ mod tests {
         ] {
             assert!(installer.contains(policy));
         }
+        let bank_pg: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_pg19)
+            .collect::<Result<_, _>>()?;
+        let bank_sq: String = crate::bank_tables::store_tables()
+            .iter()
+            .map(DualDbDdlCompiler::compile_sqlite_strict)
+            .collect::<Result<_, _>>()?;
         let baseline = baseline_table_specs();
         for table in tables() {
             assert!(baseline.contains(&table));
             let pg = DualDbDdlCompiler::compile_pg19(&table)?;
             let sqlite = DualDbDdlCompiler::compile_sqlite_strict(&table)?;
             assert!(sqlite.contains(") STRICT;"));
-            assert!(include_str!("../../aifina-store-pg/sql/treasury/bank.sql").contains(&pg));
-            assert!(
-                include_str!("../../aifina-store-sqlite/sql/treasury/bank.sql").contains(&sqlite)
-            );
+            assert!(bank_pg.contains(&pg));
+            assert!(bank_sq.contains(&sqlite));
             assert!(pg.contains(&format!("CALL axioma.install_paired_force_rls('public', '{}', 'org_id', NULL, NULL, false, false, false);", table.name)));
             for ddl in [pg, sqlite] {
                 if table.name == "bnk_acquiring_receipt" {
