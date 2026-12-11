@@ -1,0 +1,1818 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://4xf28ls74fpvm95yb09af0vp3it246jxrs8usxkwrzn338co9b-h1039199418.scf.usercontent.goog/daa370b0-4373-4f05-9e5a-69c084e92cae -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Инженерная модель производительности синхронизации AiFina 2.0</title>
+<style>
+  :root {
+    --bg: #FFFFFF;
+    --card-bg: #F8F9FA;
+    --panel-bg: #FFFFFF;
+    --text: #1B1C1D;
+    --text-secondary: #575B5F;
+    --line: #C4C7C5;
+    --grid: #E3E5E4;
+    --border-subtle: #E1E3E1;
+    --pill-bg: #F1F3F4;
+    --pill-active-bg: #1B1C1D;
+    --pill-active-text: #FFFFFF;
+    --tooltip-bg: rgba(27, 28, 29, 0.96);
+    --tooltip-text: #FFFFFF;
+    --tooltip-sub: #BDC1C6;
+    --zone-fill: rgba(26, 115, 232, 0.06);
+    --zone-stroke: rgba(26, 115, 232, 0.28);
+
+    --c-ingest: #1A73E8;
+    --c-export: #12B5CB;
+    --c-total20: #FA903E;
+    --c-total100: #9AA0A6;
+    --c-muted-bar: #9AA0A6;
+    --code-bg: #F1F3F4;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141414;
+      --card-bg: #1D1E20;
+      --panel-bg: #141414;
+      --text: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --grid: #2A2D2E;
+      --border-subtle: #2D3032;
+      --pill-bg: #232527;
+      --pill-active-bg: #FFFFFF;
+      --pill-active-text: #141414;
+      --tooltip-bg: rgba(34, 36, 39, 0.98);
+      --tooltip-text: #FFFFFF;
+      --tooltip-sub: #A2A9B0;
+      --zone-fill: rgba(26, 115, 232, 0.14);
+      --zone-stroke: rgba(26, 115, 232, 0.45);
+      --c-total100: #7B828A;
+      --c-muted-bar: #6C737B;
+      --code-bg: #242628;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #141414;
+    --card-bg: #1D1E20;
+    --panel-bg: #141414;
+    --text: #FFFFFF;
+    --text-secondary: #A2A9B0;
+    --line: #4A5050;
+    --grid: #2A2D2E;
+    --border-subtle: #2D3032;
+    --pill-bg: #232527;
+    --pill-active-bg: #FFFFFF;
+    --pill-active-text: #141414;
+    --tooltip-bg: rgba(34, 36, 39, 0.98);
+    --tooltip-text: #FFFFFF;
+    --tooltip-sub: #A2A9B0;
+    --zone-fill: rgba(26, 115, 232, 0.14);
+    --zone-stroke: rgba(26, 115, 232, 0.45);
+    --c-total100: #7B828A;
+    --c-muted-bar: #6C737B;
+    --code-bg: #242628;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .container {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 16px 16px 14px;
+    background: var(--bg);
+  }
+
+  .main-title {
+    font-size: 19px;
+    font-weight: 500;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    margin-bottom: 14px;
+    line-height: 1.3;
+  }
+
+  .main-title b {
+    font-weight: 700;
+    color: var(--c-ingest);
+  }
+
+  /* Hero KPI Cards */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+
+  .kpi-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-subtle);
+    border-top-width: 3px;
+    border-radius: 8px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .kpi-card.accent-blue { border-top-color: var(--c-ingest); }
+  .kpi-card.accent-cyan { border-top-color: var(--c-export); }
+  .kpi-card.accent-orange { border-top-color: var(--c-total20); }
+
+  .kpi-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+  }
+
+  .kpi-value {
+    font-family: 'Roboto Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    margin-bottom: 5px;
+  }
+
+  .kpi-sub {
+    font-family: 'Roboto Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.35;
+  }
+
+  /* Panels */
+  .panel {
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 14px 16px 12px;
+    margin-bottom: 16px;
+    background: var(--panel-bg);
+  }
+
+  .panel-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .panel-title-wrap {
+    flex: 1 1 260px;
+  }
+
+  .panel-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 2px;
+  }
+
+  .panel-subtitle {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  /* Filter Tabs */
+  .tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    background: var(--pill-bg);
+    padding: 3px;
+    border-radius: 7px;
+  }
+
+  .tab-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .tab-btn:hover {
+    color: var(--text);
+  }
+
+  .tab-btn.active {
+    background: var(--pill-active-bg);
+    color: var(--pill-active-text);
+  }
+
+  /* Legend */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-bottom: 10px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .legend-item.is-focal {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /* SVG styling */
+  .chart-wrap {
+    width: 100%;
+    position: relative;
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+
+  .svg-grid {
+    stroke: var(--grid);
+    stroke-width: 1;
+  }
+
+  .svg-axis {
+    stroke: var(--line);
+    stroke-width: 1;
+  }
+
+  .svg-tick-text {
+    fill: var(--text-secondary);
+    font-size: 11px;
+    font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .svg-axis-title {
+    fill: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .svg-profile-title {
+    fill: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .svg-profile-meta {
+    fill: var(--text-secondary);
+    font-size: 11px;
+    font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .svg-stage-label {
+    fill: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  .svg-stage-label.focal {
+    fill: var(--text);
+    font-weight: 600;
+  }
+
+  .svg-val-label {
+    fill: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .svg-val-label.muted {
+    fill: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .svg-bar {
+    cursor: pointer;
+  }
+
+  .svg-bar:hover {
+    filter: brightness(1.08);
+  }
+
+  .svg-zone-rect {
+    fill: var(--zone-fill);
+    stroke: var(--zone-stroke);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+  }
+
+  .svg-zone-label {
+    fill: var(--c-ingest);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .panel-note {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border-subtle);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .panel-note-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--c-ingest);
+    flex-shrink: 0;
+  }
+
+  code {
+    font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    background: var(--code-bg);
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: var(--text);
+  }
+
+  /* Caption & Sources */
+  .caption {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    margin-top: 4px;
+    margin-bottom: 6px;
+  }
+
+  .caption b {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .sources {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Floating Tooltip */
+  .tooltip {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    background: var(--tooltip-bg);
+    color: var(--tooltip-text);
+    padding: 9px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.4;
+    max-width: 280px;
+    opacity: 0;
+    visibility: hidden;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  }
+
+  .tooltip.visible {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .tt-title {
+    font-weight: 600;
+    margin-bottom: 4px;
+    font-size: 12px;
+  }
+
+  .tt-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--tooltip-sub);
+  }
+
+  .tt-row strong {
+    color: var(--tooltip-text);
+    font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 600;
+  }
+
+  .tt-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.14);
+    margin: 5px 0;
+  }
+
+  @media (max-width: 600px) {
+    .container {
+      padding: 12px 10px;
+    }
+    .main-title {
+      font-size: 16.5px;
+    }
+    .kpi-grid {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    .kpi-card {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      padding: 10px 12px;
+    }
+    .kpi-label {
+      flex: 1 1 100%;
+      margin-bottom: 0;
+    }
+    .kpi-value {
+      font-size: 19px;
+      margin-bottom: 0;
+    }
+    .panel {
+      padding: 12px 10px 10px;
+    }
+    .tabs {
+      width: 100%;
+    }
+    .tab-btn {
+      flex: 1 1 auto;
+      text-align: center;
+      font-size: 11px;
+      padding: 5px 6px;
+    }
+  }
+</style>
+</head>
+<body style="overflow: hidden;">
+<div class="container">
+  <h1 class="main-title">Инженерная модель производительности: <b>SQLite3MC Ingest</b> определяет время Initial Sync</h1>
+
+  <!-- Hero KPI Cards -->
+  <div class="kpi-grid" id="kpiGrid">
+    <div class="kpi-card accent-blue">
+      <div class="kpi-label">1 документ (дельта zstd-3)</div>
+      <div class="kpi-value">1.78 KiB</div>
+      <div class="kpi-sub">~20 строк, 9.8 KiB raw</div>
+    </div>
+    <div class="kpi-card accent-cyan">
+      <div class="kpi-label">100 офлайн-документов</div>
+      <div class="kpi-value">0.17 MiB</div>
+      <div class="kpi-sub">0.95 MiB raw (&lt;0.5 с на 4G)</div>
+    </div>
+    <div class="kpi-card accent-orange">
+      <div class="kpi-label">Средний бизнес (500 тыс. строк)</div>
+      <div class="kpi-value">18.2 с</div>
+      <div class="kpi-sub">41.3 MiB zstd-3, 62 чанка</div>
+    </div>
+  </div>
+
+  <!-- Middle Panel 1: Initial Sync Stage Breakdown -->
+  <section class="panel">
+    <div class="panel-header">
+      <div class="panel-title-wrap">
+        <div class="panel-title">Время Initial Sync по профилям клиентов (353 таблицы, без CAS-сканов)</div>
+        <div class="panel-subtitle">Сравнение стадий пайплайна и итогового времени при канале 20 и 100 Мбит/с</div>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Масштаб профилей Initial Sync">
+        <button class="tab-btn active" data-mode="all" role="tab" aria-selected="true">Все профили (лог. шкала)</button>
+        <button class="tab-btn" data-mode="smb_mid" role="tab" aria-selected="false">SMB и Средний (лин.)</button>
+        <button class="tab-btn" data-mode="enterprise" role="tab" aria-selected="false">Холдинг (лин.)</button>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-export);"></span>PG19 Export</span>
+      <span class="legend-item is-focal"><span class="legend-swatch" style="background: var(--c-ingest);"></span>SQLite3MC Ingest (узкое место)</span>
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-total20);"></span>Итого @ 20 Мбит/с</span>
+      <span class="legend-item"><span class="legend-swatch" style="background: var(--c-total100);"></span>Итого @ 100 Мбит/с</span>
+    </div>
+
+    <div class="chart-wrap" id="initialSyncChart"><svg viewBox="0 0 734 385" role="img" aria-label="График времени Initial Sync по профилям клиентов"><line x1="174.86341445599533" y1="4" x2="174.86341445599533" y2="355" class="svg-grid"></line><text x="174.86341445599533" y="370" text-anchor="middle" class="svg-tick-text">0.5 с</text><line x1="230.31161282437057" y1="4" x2="230.31161282437057" y2="355" class="svg-grid"></line><text x="230.31161282437057" y="370" text-anchor="middle" class="svg-tick-text">1 с</text><line x1="285.7598111927458" y1="4" x2="285.7598111927458" y2="355" class="svg-grid"></line><text x="285.7598111927458" y="370" text-anchor="middle" class="svg-tick-text">2 с</text><line x1="359.0583424267887" y1="4" x2="359.0583424267887" y2="355" class="svg-grid"></line><text x="359.0583424267887" y="370" text-anchor="middle" class="svg-tick-text">5 с</text><line x1="414.5065407951639" y1="4" x2="414.5065407951639" y2="355" class="svg-grid"></line><text x="414.5065407951639" y="370" text-anchor="middle" class="svg-tick-text">10 с</text><line x1="469.95473916353916" y1="4" x2="469.95473916353916" y2="355" class="svg-grid"></line><text x="469.95473916353916" y="370" text-anchor="middle" class="svg-tick-text">20 с</text><line x1="543.2532703975819" y1="4" x2="543.2532703975819" y2="355" class="svg-grid"></line><text x="543.2532703975819" y="370" text-anchor="middle" class="svg-tick-text">50 с</text><line x1="598.7014687659572" y1="4" x2="598.7014687659572" y2="355" class="svg-grid"></line><text x="598.7014687659572" y="370" text-anchor="middle" class="svg-tick-text">100 с</text><line x1="654.1496671343325" y1="4" x2="654.1496671343325" y2="355" class="svg-grid"></line><text x="654.1496671343325" y="370" text-anchor="middle" class="svg-tick-text">200 с</text><line x1="134" y1="355" x2="672" y2="355" class="svg-axis"></line><line x1="134" y1="4" x2="134" y2="355" class="svg-axis"></line><text x="403" y="383" text-anchor="middle" class="svg-axis-title">Время, с (логарифмическая шкала)</text><text x="0" y="17" class="svg-profile-title">SMB (50 тыс. строк)</text><text x="734" y="17" text-anchor="end" class="svg-profile-meta">23.8 → 4.0 MiB zstd-3 · 6 чанков</text><text x="126" y="40" text-anchor="end" class="svg-stage-label">PG19 Export</text><rect x="134" y="28" width="55.448198368375245" height="16" rx="3" fill="var(--c-export)" class="svg-bar"></rect><text x="195.44819836837524" y="40" class="svg-val-label muted">0.6 с</text><text x="126" y="61" text-anchor="end" class="svg-stage-label focal">SQLite3MC Ingest</text><rect x="134" y="49" width="138.75913529858872" height="16" rx="3" fill="var(--c-ingest)" class="svg-bar"></rect><text x="278.7591352985887" y="61" class="svg-val-label">1.7 с</text><text x="126" y="82" text-anchor="end" class="svg-stage-label">Итого @ 20 Мбит/с</text><rect x="134" y="70" width="189.3576766954535" height="16" rx="3" fill="var(--c-total20)" class="svg-bar"></rect><text x="329.3576766954535" y="82" class="svg-val-label muted">3.2 с</text><text x="126" y="103" text-anchor="end" class="svg-stage-label">Итого @ 100 Мбит/с</text><rect x="134" y="91" width="189.3576766954535" height="16" rx="3" fill="var(--c-total100)" class="svg-bar"></rect><text x="329.3576766954535" y="103" class="svg-val-label muted">3.2 с</text><text x="0" y="138" class="svg-profile-title">Средний бизнес (500 тыс. строк)</text><text x="734" y="138" text-anchor="end" class="svg-profile-meta">248.0 → 41.3 MiB zstd-3 · 62 чанков</text><text x="126" y="161" text-anchor="end" class="svg-stage-label">PG19 Export</text><rect x="134" y="149" width="242.26614299615665" height="16" rx="3" fill="var(--c-export)" class="svg-bar"></rect><text x="382.26614299615665" y="161" class="svg-val-label muted">6.2 с</text><text x="126" y="182" text-anchor="end" class="svg-stage-label focal">SQLite3MC Ingest</text><rect x="134" y="170" width="321.52978515610226" height="16" rx="3" fill="var(--c-ingest)" class="svg-bar"></rect><text x="461.52978515610226" y="182" class="svg-val-label">16.7 с</text><text x="126" y="203" text-anchor="end" class="svg-stage-label">Итого @ 20 Мбит/с</text><rect x="134" y="191" width="328.410371372339" height="16" rx="3" fill="var(--c-total20)" class="svg-bar"></rect><text x="468.410371372339" y="203" class="svg-val-label muted">18.2 с</text><text x="126" y="224" text-anchor="end" class="svg-stage-label">Итого @ 100 Мбит/с</text><rect x="134" y="212" width="328.410371372339" height="16" rx="3" fill="var(--c-total100)" class="svg-bar"></rect><text x="468.410371372339" y="224" class="svg-val-label muted">18.2 с</text><text x="0" y="259" class="svg-profile-title">Холдинг (5 млн строк)</text><text x="734" y="259" text-anchor="end" class="svg-profile-meta">2&nbsp;622.6 → 437.1 MiB zstd-3 · 656 чанков</text><text x="126" y="282" text-anchor="end" class="svg-stage-label">PG19 Export</text><rect x="134" y="270" width="427.1036032632496" height="16" rx="3" fill="var(--c-export)" class="svg-bar"></rect><text x="567.1036032632496" y="282" class="svg-val-label muted">62.5 с</text><text x="126" y="303" text-anchor="end" class="svg-stage-label focal">SQLite3MC Ingest</text><rect x="134" y="291" width="505.58088059043143" height="16" rx="3" fill="var(--c-ingest)" class="svg-bar"></rect><text x="645.5808805904314" y="303" class="svg-val-label">166.7 с</text><text x="126" y="324" text-anchor="end" class="svg-stage-label">Итого @ 20 Мбит/с</text><rect x="134" y="312" width="510.05989569257224" height="16" rx="3" fill="var(--c-total20)" class="svg-bar"></rect><text x="650.0598956925722" y="324" class="svg-val-label muted">176.3 с</text><text x="126" y="345" text-anchor="end" class="svg-stage-label">Итого @ 100 Мбит/с</text><rect x="134" y="333" width="506.2974709972136" height="16" rx="3" fill="var(--c-total100)" class="svg-bar"></rect><text x="646.2974709972136" y="345" class="svg-val-label muted">168.2 с</text></svg></div>
+  </section>
+
+  <!-- Bottom Panel 2: Per-Tenant sync_seq Throughput -->
+  <section class="panel">
+    <div class="panel-header">
+      <div class="panel-title-wrap">
+        <div class="panel-title">Пропускная способность <code>sync_seq</code> на одного тенанта</div>
+        <div class="panel-subtitle">Зависимость максимума транзакций в секунду (tx/с) от времени удержания поздней блокировки строки</div>
+      </div>
+    </div>
+
+    <div class="chart-wrap" id="throughputChart"><svg viewBox="0 0 734 225" role="img" aria-label="Пропускная способность sync_seq на одного тенанта в tx/с"><line x1="60" y1="181" x2="716" y2="181" class="svg-axis"></line><text x="52" y="185" text-anchor="end" class="svg-tick-text">0</text><line x1="60" y1="139" x2="716" y2="139" class="svg-grid"></line><text x="52" y="143" text-anchor="end" class="svg-tick-text">1&nbsp;000</text><line x1="60" y1="97" x2="716" y2="97" class="svg-grid"></line><text x="52" y="101" text-anchor="end" class="svg-tick-text">2&nbsp;000</text><line x1="60" y1="55" x2="716" y2="55" class="svg-grid"></line><text x="52" y="59" text-anchor="end" class="svg-tick-text">3&nbsp;000</text><text x="52" y="20" text-anchor="end" class="svg-axis-title">tx/с</text><rect x="79.68" y="28" width="452.64" height="153" rx="6" class="svg-zone-rect"></rect><text x="524.3199999999999" y="44" text-anchor="end" class="svg-zone-label">Целевой диапазон поздней блокировки (0.3–1.0 мс)</text><rect x="104" y="41.01400000000001" width="76" height="139.986" rx="4" fill="var(--c-ingest)" class="svg-bar"></rect><text x="142" y="34.01400000000001" text-anchor="middle" class="svg-val-label">3&nbsp;333 tx/с</text><text x="142" y="199" text-anchor="middle" class="svg-tick-text">0.3 мс</text><rect x="268" y="97" width="76" height="84" rx="4" fill="var(--c-ingest)" class="svg-bar"></rect><text x="306" y="90" text-anchor="middle" class="svg-val-label">2&nbsp;000 tx/с</text><text x="306" y="199" text-anchor="middle" class="svg-tick-text">0.5 мс</text><rect x="432" y="139" width="76" height="42" rx="4" fill="var(--c-ingest)" class="svg-bar"></rect><text x="470" y="132" text-anchor="middle" class="svg-val-label">1&nbsp;000 tx/с</text><text x="470" y="199" text-anchor="middle" class="svg-tick-text">1.0 мс</text><rect x="596" y="160" width="76" height="21" rx="4" fill="var(--c-muted-bar)" class="svg-bar"></rect><text x="634" y="153" text-anchor="middle" class="svg-val-label muted">500 tx/с</text><text x="634" y="199" text-anchor="middle" class="svg-tick-text">2.0 мс</text><text x="388" y="221" text-anchor="middle" class="svg-axis-title">Время удержания блокировки строки sync_tenant_seq</text></svg></div>
+
+    <div class="panel-note">
+      <span class="panel-note-dot"></span>
+      <span>Блокировка строки <code>sync_tenant_seq</code> берётся в самом конце транзакции перед <code>COMMIT</code> — нулевая конкуренция между разными тенантами.</span>
+    </div>
+  </section>
+
+  <p class="caption">
+    Расчётная инженерная модель для схемы из 353 таблиц (без бинарных сканов CAS, сжатие zstd-3 ~6.0×). Для SMB и среднего бизнеса первичный синк занимает <b>3.2–18.2 с</b>, а для крупного холдинга (5 млн строк) — менее 3 минут. При поздней блокировке <code>sync_tenant_seq</code> (0.3–1.0 мс) один тенант выдерживает <b>1 000–3 333 tx/с</b> без влияния на соседей.
+  </p>
+  <div class="sources">
+    Источники данных: расчётная инженерная модель синхронизации AiFina 2.0 (PostgreSQL 19 / SQLite3MC, 353 таблицы, zstd-3).
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+(function () {
+  // Theme synchronization with host page
+  window.addEventListener('message', function (event) {
+    if (event.data && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+      document.documentElement.setAttribute('data-theme', event.data.theme);
+    }
+  });
+
+  // Grounded datasets from engineering model
+  const initialSyncProfiles = [
+    {
+      id: 'smb',
+      profile: 'SMB (50 тыс. строк)',
+      rawMiB: 23.8,
+      zstdMiB: 4.0,
+      chunks: 6,
+      pgExportSec: 0.6,
+      sqliteIngestSec: 1.7,
+      total20MbpsSec: 3.2,
+      total100MbpsSec: 3.2
+    },
+    {
+      id: 'mid',
+      profile: 'Средний бизнес (500 тыс. строк)',
+      rawMiB: 248.0,
+      zstdMiB: 41.3,
+      chunks: 62,
+      pgExportSec: 6.2,
+      sqliteIngestSec: 16.7,
+      total20MbpsSec: 18.2,
+      total100MbpsSec: 18.2
+    },
+    {
+      id: 'holding',
+      profile: 'Холдинг (5 млн строк)',
+      rawMiB: 2622.6,
+      zstdMiB: 437.1,
+      chunks: 656,
+      pgExportSec: 62.5,
+      sqliteIngestSec: 166.7,
+      total20MbpsSec: 176.3,
+      total100MbpsSec: 168.2
+    }
+  ];
+
+  const syncSeqThroughput = [
+    { holdMs: '0.3 мс', tps: 3333, inTarget: true },
+    { holdMs: '0.5 мс', tps: 2000, inTarget: true },
+    { holdMs: '1.0 мс', tps: 1000, inTarget: true },
+    { holdMs: '2.0 мс', tps: 500, inTarget: false }
+  ];
+
+  const stages = [
+    { key: 'pgExportSec', label: 'PG19 Export', colorVar: 'var(--c-export)', focal: false },
+    { key: 'sqliteIngestSec', label: 'SQLite3MC Ingest', colorVar: 'var(--c-ingest)', focal: true },
+    { key: 'total20MbpsSec', label: 'Итого @ 20 Мбит/с', colorVar: 'var(--c-total20)', focal: false },
+    { key: 'total100MbpsSec', label: 'Итого @ 100 Мбит/с', colorVar: 'var(--c-total100)', focal: false }
+  ];
+
+  let currentMode = 'all';
+
+  const tooltip = document.getElementById('tooltip');
+
+  function formatNumber(n) {
+    return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+  }
+
+  function formatFloat(n) {
+    const parts = n.toFixed(1).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+    return parts.join('.');
+  }
+
+  function showTooltip(evt, html) {
+    tooltip.innerHTML = html;
+    tooltip.classList.add('visible');
+    positionTooltip(evt);
+  }
+
+  function positionTooltip(evt) {
+    const pad = 12;
+    const rect = tooltip.getBoundingClientRect();
+    let x = evt.clientX + pad;
+    let y = evt.clientY - rect.height - pad;
+    if (x + rect.width > window.innerWidth - 8) {
+      x = evt.clientX - rect.width - pad;
+    }
+    if (x < 8) x = 8;
+    if (y < 8) {
+      y = evt.clientY + pad;
+    }
+    tooltip.style.left = x + 'px';
+    tooltip.style.top = y + 'px';
+  }
+
+  function hideTooltip() {
+    tooltip.classList.remove('visible');
+  }
+
+  function createSvgEl(tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+      for (const k in attrs) {
+        el.setAttribute(k, attrs[k]);
+      }
+    }
+    return el;
+  }
+
+  // Render Panel 1: Initial Sync Grouped Horizontal Bar Chart
+  function renderInitialSync() {
+    const container = document.getElementById('initialSyncChart');
+    const isNarrow = container.clientWidth < 500;
+
+    let profilesToShow;
+    let isLog = false;
+    let minVal = 0;
+    let maxVal = 200;
+    let ticks = [];
+    let axisTitle = '';
+
+    if (currentMode === 'all') {
+      profilesToShow = initialSyncProfiles;
+      isLog = true;
+      minVal = 0.3;
+      maxVal = 250;
+      ticks = [0.5, 1, 2, 5, 10, 20, 50, 100, 200];
+      axisTitle = 'Время, с (логарифмическая шкала)';
+    } else if (currentMode === 'smb_mid') {
+      profilesToShow = initialSyncProfiles.slice(0, 2);
+      isLog = false;
+      minVal = 0;
+      maxVal = 20;
+      ticks = [0, 4, 8, 12, 16, 20];
+      axisTitle = 'Время, с (линейная шкала)';
+    } else {
+      profilesToShow = initialSyncProfiles.slice(2);
+      isLog = false;
+      minVal = 0;
+      maxVal = 200;
+      ticks = [0, 40, 80, 120, 160, 200];
+      axisTitle = 'Время, с (линейная шкала)';
+    }
+
+    const svgWidth = Math.max(container.clientWidth || 730, 310);
+    const marginLeft = isNarrow ? 114 : 134;
+    const marginRight = isNarrow ? 54 : 62;
+    const plotWidth = Math.max(svgWidth - marginLeft - marginRight, 120);
+
+    const headerHeight = isNarrow ? 34 : 24;
+    const barHeight = 16;
+    const barGap = 5;
+    const groupBodyHeight = stages.length * barHeight + (stages.length - 1) * barGap;
+    const groupGap = 18;
+    const topPad = 4;
+    const bottomAxisHeight = 36;
+
+    const totalHeight =
+      topPad +
+      profilesToShow.length * (headerHeight + groupBodyHeight) +
+      (profilesToShow.length - 1) * groupGap +
+      bottomAxisHeight;
+
+    const scaleX = function (v) {
+      if (isLog) {
+        const clamped = Math.max(v, minVal);
+        const ratio = (Math.log10(clamped) - Math.log10(minVal)) / (Math.log10(maxVal) - Math.log10(minVal));
+        return marginLeft + ratio * plotWidth;
+      } else {
+        return marginLeft + (v / maxVal) * plotWidth;
+      }
+    };
+
+    const svg = createSvgEl('svg', {
+      viewBox: `0 0 ${svgWidth} ${totalHeight}`,
+      role: 'img',
+      'aria-label': 'График времени Initial Sync по профилям клиентов'
+    });
+
+    const axisY = totalHeight - bottomAxisHeight + 6;
+
+    // Vertical gridlines & X-axis ticks
+    ticks.forEach(function (t) {
+      const x = scaleX(t);
+      svg.appendChild(createSvgEl('line', {
+        x1: x,
+        y1: topPad,
+        x2: x,
+        y2: axisY,
+        class: 'svg-grid'
+      }));
+
+      // Skip crowded tick labels on narrow screens in log mode
+      if (isNarrow && isLog && (t === 2 || t === 20)) {
+        return;
+      }
+
+      const tickText = createSvgEl('text', {
+        x: x,
+        y: axisY + 15,
+        'text-anchor': 'middle',
+        class: 'svg-tick-text'
+      });
+      tickText.textContent = t + ' с';
+      svg.appendChild(tickText);
+    });
+
+    // Baseline X-axis
+    svg.appendChild(createSvgEl('line', {
+      x1: marginLeft,
+      y1: axisY,
+      x2: marginLeft + plotWidth,
+      y2: axisY,
+      class: 'svg-axis'
+    }));
+
+    // Left vertical axis line
+    svg.appendChild(createSvgEl('line', {
+      x1: marginLeft,
+      y1: topPad,
+      x2: marginLeft,
+      y2: axisY,
+      class: 'svg-axis'
+    }));
+
+    // X-axis title
+    const axisLabel = createSvgEl('text', {
+      x: marginLeft + plotWidth / 2,
+      y: totalHeight - 2,
+      'text-anchor': 'middle',
+      class: 'svg-axis-title'
+    });
+    axisLabel.textContent = axisTitle;
+    svg.appendChild(axisLabel);
+
+    // Draw each profile group
+    profilesToShow.forEach(function (prof, pIdx) {
+      const groupY = topPad + pIdx * (headerHeight + groupBodyHeight + groupGap);
+
+      // Profile header
+      const titleEl = createSvgEl('text', {
+        x: 0,
+        y: groupY + 13,
+        class: 'svg-profile-title'
+      });
+      titleEl.textContent = prof.profile;
+      svg.appendChild(titleEl);
+
+      const metaStr = `${formatFloat(prof.rawMiB)} → ${formatFloat(prof.zstdMiB)} MiB zstd-3 · ${prof.chunks} чанков`;
+      const metaEl = createSvgEl('text', {
+        x: isNarrow ? 0 : marginLeft + plotWidth + marginRight,
+        y: isNarrow ? groupY + 27 : groupY + 13,
+        'text-anchor': isNarrow ? 'start' : 'end',
+        class: 'svg-profile-meta'
+      });
+      metaEl.textContent = metaStr;
+      svg.appendChild(metaEl);
+
+      // Bars for stages
+      const barsStartY = groupY + headerHeight;
+      stages.forEach(function (st, sIdx) {
+        const val = prof[st.key];
+        const y = barsStartY + sIdx * (barHeight + barGap);
+        const xEnd = scaleX(val);
+        const barW = Math.max(xEnd - marginLeft, 3);
+
+        // Stage label
+        const labelEl = createSvgEl('text', {
+          x: marginLeft - 8,
+          y: y + barHeight / 2 + 4,
+          'text-anchor': 'end',
+          class: 'svg-stage-label' + (st.focal ? ' focal' : '')
+        });
+        labelEl.textContent = st.label;
+        svg.appendChild(labelEl);
+
+        // Bar rect
+        const rect = createSvgEl('rect', {
+          x: marginLeft,
+          y: y,
+          width: barW,
+          height: barHeight,
+          rx: 3,
+          fill: st.colorVar,
+          class: 'svg-bar'
+        });
+
+        const ttHtml = `
+          <div class="tt-title">${prof.profile} — ${st.label}</div>
+          <div class="tt-row"><span>Время стадии:</span><strong>${val.toFixed(1)} с</strong></div>
+          <div class="tt-divider"></div>
+          <div class="tt-row"><span>Сырой объём (raw):</span><strong>${formatFloat(prof.rawMiB)} MiB</strong></div>
+          <div class="tt-row"><span>Сжатие zstd-3 (~6.0×):</span><strong>${formatFloat(prof.zstdMiB)} MiB</strong></div>
+          <div class="tt-row"><span>Чанков (~4 MiB raw):</span><strong>${prof.chunks}</strong></div>
+        `;
+
+        rect.addEventListener('mouseenter', function (e) { showTooltip(e, ttHtml); });
+        rect.addEventListener('mousemove', positionTooltip);
+        rect.addEventListener('mouseleave', hideTooltip);
+        svg.appendChild(rect);
+
+        // Direct value label
+        const valEl = createSvgEl('text', {
+          x: marginLeft + barW + 6,
+          y: y + barHeight / 2 + 4,
+          class: 'svg-val-label' + (st.focal ? '' : ' muted')
+        });
+        valEl.textContent = val.toFixed(1) + ' с';
+        svg.appendChild(valEl);
+      });
+    });
+
+    container.innerHTML = '';
+    container.appendChild(svg);
+  }
+
+  // Render Panel 2: Per-Tenant sync_seq Throughput Vertical Bar Chart
+  function renderThroughput() {
+    const container = document.getElementById('throughputChart');
+    const svgWidth = Math.max(container.clientWidth || 730, 310);
+    const isNarrow = svgWidth < 460;
+    const svgHeight = isNarrow ? 215 : 225;
+
+    const marginLeft = isNarrow ? 50 : 60;
+    const marginRight = 18;
+    const marginTop = 34;
+    const marginBottom = 44;
+
+    const plotWidth = svgWidth - marginLeft - marginRight;
+    const plotHeight = svgHeight - marginTop - marginBottom;
+
+    const maxTps = 3500;
+    const yTicks = [0, 1000, 2000, 3000];
+
+    const scaleY = function (v) {
+      return marginTop + plotHeight - (v / maxTps) * plotHeight;
+    };
+
+    const svg = createSvgEl('svg', {
+      viewBox: `0 0 ${svgWidth} ${svgHeight}`,
+      role: 'img',
+      'aria-label': 'Пропускная способность sync_seq на одного тенанта в tx/с'
+    });
+
+    // Horizontal gridlines & Y-axis ticks
+    yTicks.forEach(function (t) {
+      const y = scaleY(t);
+      svg.appendChild(createSvgEl('line', {
+        x1: marginLeft,
+        y1: y,
+        x2: marginLeft + plotWidth,
+        y2: y,
+        class: t === 0 ? 'svg-axis' : 'svg-grid'
+      }));
+
+      const tickText = createSvgEl('text', {
+        x: marginLeft - 8,
+        y: y + 4,
+        'text-anchor': 'end',
+        class: 'svg-tick-text'
+      });
+      tickText.textContent = formatNumber(t);
+      svg.appendChild(tickText);
+    });
+
+    // Y-axis unit label
+    const yUnit = createSvgEl('text', {
+      x: marginLeft - 8,
+      y: marginTop - 14,
+      'text-anchor': 'end',
+      class: 'svg-axis-title'
+    });
+    yUnit.textContent = 'tx/с';
+    svg.appendChild(yUnit);
+
+    const slotW = plotWidth / syncSeqThroughput.length;
+    const barW = Math.min(slotW * 0.48, 76);
+
+    // Highlight box for target late-lock zone (0.3 - 1.0 ms: first 3 bars)
+    const zoneX = marginLeft + slotW * 0.12;
+    const zoneW = slotW * 3 - slotW * 0.24;
+    svg.appendChild(createSvgEl('rect', {
+      x: zoneX,
+      y: marginTop - 6,
+      width: zoneW,
+      height: plotHeight + 6,
+      rx: 6,
+      class: 'svg-zone-rect'
+    }));
+
+    const zoneText = createSvgEl('text', {
+      x: zoneX + zoneW - 8,
+      y: marginTop + 10,
+      'text-anchor': 'end',
+      class: 'svg-zone-label'
+    });
+    zoneText.textContent = isNarrow ? 'Целевой диапазон: 0.3–1.0 мс' : 'Целевой диапазон поздней блокировки (0.3–1.0 мс)';
+    svg.appendChild(zoneText);
+
+    // Bars
+    syncSeqThroughput.forEach(function (item, idx) {
+      const cx = marginLeft + idx * slotW + slotW / 2;
+      const x = cx - barW / 2;
+      const y = scaleY(item.tps);
+      const h = marginTop + plotHeight - y;
+
+      const rect = createSvgEl('rect', {
+        x: x,
+        y: y,
+        width: barW,
+        height: h,
+        rx: 4,
+        fill: item.inTarget ? 'var(--c-ingest)' : 'var(--c-muted-bar)',
+        class: 'svg-bar'
+      });
+
+      const ttHtml = `
+        <div class="tt-title">Удержание блокировки: ${item.holdMs}</div>
+        <div class="tt-row"><span>Макс. поток на тенанта:</span><strong>${formatNumber(item.tps)} tx/с</strong></div>
+        <div class="tt-row"><span>Конкуренция с соседями:</span><strong>0% (per-tenant)</strong></div>
+      `;
+
+      rect.addEventListener('mouseenter', function (e) { showTooltip(e, ttHtml); });
+      rect.addEventListener('mousemove', positionTooltip);
+      rect.addEventListener('mouseleave', hideTooltip);
+      svg.appendChild(rect);
+
+      // Direct value label above bar
+      const valText = createSvgEl('text', {
+        x: cx,
+        y: y - 7,
+        'text-anchor': 'middle',
+        class: 'svg-val-label' + (item.inTarget ? '' : ' muted')
+      });
+      valText.textContent = formatNumber(item.tps) + ' tx/с';
+      svg.appendChild(valText);
+
+      // X-axis category label
+      const catText = createSvgEl('text', {
+        x: cx,
+        y: marginTop + plotHeight + 18,
+        'text-anchor': 'middle',
+        class: 'svg-tick-text'
+      });
+      catText.textContent = item.holdMs;
+      svg.appendChild(catText);
+    });
+
+    // X-axis title
+    const xTitle = createSvgEl('text', {
+      x: marginLeft + plotWidth / 2,
+      y: svgHeight - 4,
+      'text-anchor': 'middle',
+      class: 'svg-axis-title'
+    });
+    xTitle.textContent = 'Время удержания блокировки строки sync_tenant_seq';
+    svg.appendChild(xTitle);
+
+    container.innerHTML = '';
+    container.appendChild(svg);
+  }
+
+  // Tab switching
+  const tabBtns = document.querySelectorAll('.tab-btn');
+  tabBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      tabBtns.forEach(function (b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      currentMode = btn.getAttribute('data-mode');
+      renderInitialSync();
+    });
+  });
+
+  function renderAll() {
+    renderInitialSync();
+    renderThroughput();
+  }
+
+  // Initial render & responsive redraw
+  renderAll();
+  let resizeTimer;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(renderAll, 80);
+  });
+})();
+</script>
+
+</body></html>

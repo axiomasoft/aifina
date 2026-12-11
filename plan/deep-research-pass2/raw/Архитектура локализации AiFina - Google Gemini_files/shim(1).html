@@ -1,0 +1,1892 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://1avppgzv2s3ai9ntnf3k4fledp6qg0r7wnyp5irtg9m9fl4u31-h1039199418.scf.usercontent.goog/ca852bdd-6188-4585-8f3a-4e8ceab44c4c -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+  
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CAS-дедупликация и GC сокращают пятилетнее хранилище .atcp с 4,66 ГБ до 12,1 МБ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com/">
+  <link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface-subtle: #F8F9FA;
+      --text-primary: #1B1C1D;
+      --text-secondary: #575B5F;
+      --line: #C4C7C5;
+      --grid-line: rgba(196, 199, 197, 0.55);
+      --row-hover: rgba(26, 115, 232, 0.05);
+
+      --c-decl: #1A73E8;
+      --c-calc: #12B5CB;
+      --c-transport: #FA903E;
+      --c-gc: #81C995;
+      --c-naive: #AAAAAA;
+      --c-aot-bg: #E0E2E5;
+      --c-aot-stripe: #BDBFC2;
+      --c-aot-border: #B0B3B8;
+
+      --badge-green-bg: rgba(129, 201, 149, 0.24);
+      --badge-green-text: #137333;
+      --badge-blue-bg: rgba(26, 115, 232, 0.12);
+      --badge-blue-text: #1558B0;
+
+      --tooltip-bg: #1B1C1D;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #BDC1C6;
+      --tooltip-border: #3C4043;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #141414;
+        --surface-subtle: #1E1F20;
+        --text-primary: #FFFFFF;
+        --text-secondary: #A2A9B0;
+        --line: #4A5050;
+        --grid-line: rgba(74, 80, 80, 0.55);
+        --row-hover: rgba(138, 180, 248, 0.08);
+
+        --c-naive: #6E7378;
+        --c-aot-bg: #2D3033;
+        --c-aot-stripe: #4E5358;
+        --c-aot-border: #5F6368;
+
+        --badge-green-bg: rgba(129, 201, 149, 0.16);
+        --badge-green-text: #81C995;
+        --badge-blue-bg: rgba(26, 115, 232, 0.22);
+        --badge-blue-text: #8AB4F8;
+
+        --tooltip-bg: #242628;
+        --tooltip-text: #FFFFFF;
+        --tooltip-muted: #A2A9B0;
+        --tooltip-border: #4A5050;
+      }
+    }
+
+    html[data-theme="dark"] {
+      --bg: #141414;
+      --surface-subtle: #1E1F20;
+      --text-primary: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --grid-line: rgba(74, 80, 80, 0.55);
+      --row-hover: rgba(138, 180, 248, 0.08);
+
+      --c-naive: #6E7378;
+      --c-aot-bg: #2D3033;
+      --c-aot-stripe: #4E5358;
+      --c-aot-border: #5F6368;
+
+      --badge-green-bg: rgba(129, 201, 149, 0.16);
+      --badge-green-text: #81C995;
+      --badge-blue-bg: rgba(26, 115, 232, 0.22);
+      --badge-blue-text: #8AB4F8;
+
+      --tooltip-bg: #242628;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #A2A9B0;
+      --tooltip-border: #4A5050;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text-primary);
+      font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      padding: 16px 12px 18px;
+    }
+
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .viz-title {
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--text-primary);
+      letter-spacing: -0.015em;
+      margin-bottom: 14px;
+    }
+
+    /* KPI Strip */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .kpi-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--grid-line);
+      border-radius: 8px;
+      padding: 11px 14px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+    }
+
+    .kpi-value-row {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .kpi-value {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .pill-green {
+      background: var(--badge-green-bg);
+      color: var(--badge-green-text);
+    }
+
+    .pill-blue {
+      background: var(--badge-blue-bg);
+      color: var(--badge-blue-text);
+    }
+
+    /* Panel */
+    .panel {
+      margin-bottom: 24px;
+    }
+
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-bottom: 12px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--grid-line);
+    }
+
+    .panel-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .swatch-hatched {
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--c-aot-bg),
+        var(--c-aot-bg) 2.5px,
+        var(--c-aot-stripe) 2.5px,
+        var(--c-aot-stripe) 5px
+      );
+      border: 1px solid var(--c-aot-border);
+    }
+
+    /* Chart Layout */
+    .chart-body {
+      position: relative;
+    }
+
+    .chart-row {
+      display: grid;
+      grid-template-columns: 218px minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+      padding: 5px 4px;
+      border-radius: 4px;
+      cursor: default;
+    }
+
+    .chart-row:hover,
+    .chart-row:focus-visible {
+      background: var(--row-hover);
+      outline: none;
+    }
+
+    .row-label {
+      text-align: right;
+      font-size: 12.5px;
+      color: var(--text-primary);
+      line-height: 1.25;
+      padding-right: 2px;
+    }
+
+    .row-sublabel {
+      display: block;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 1px;
+    }
+
+    .track-outer {
+      position: relative;
+      height: 24px;
+      display: flex;
+      align-items: center;
+    }
+
+    .panel-1 .track-outer {
+      padding-right: 112px;
+    }
+
+    .panel-2 .track-outer {
+      height: 30px;
+      padding-right: 162px;
+    }
+
+    .track-inner {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+    }
+
+    /* Gridlines behind bars */
+    .grid-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .grid-line {
+      position: absolute;
+      top: -6px;
+      bottom: -6px;
+      width: 1px;
+      background: var(--grid-line);
+    }
+
+    .grid-line.zero {
+      background: var(--line);
+    }
+
+    /* Bars */
+    .bar {
+      position: relative;
+      height: 18px;
+      border-radius: 0 3px 3px 0;
+      z-index: 2;
+      flex-shrink: 0;
+    }
+
+    .panel-2 .bar {
+      height: 22px;
+    }
+
+    .bar-aot {
+      position: absolute;
+      height: 22px;
+      border-radius: 0 3px 3px 0;
+      background: repeating-linear-gradient(
+        -45deg,
+        var(--c-aot-bg),
+        var(--c-aot-bg) 3px,
+        var(--c-aot-stripe) 3px,
+        var(--c-aot-stripe) 6px
+      );
+      border: 1px solid var(--c-aot-border);
+      border-left: none;
+      z-index: 1;
+    }
+
+    .bar-value {
+      position: absolute;
+      z-index: 3;
+      white-space: nowrap;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .bar-value strong {
+      font-weight: 700;
+    }
+
+    .bar-value .muted {
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 400;
+    }
+
+    /* Axis Row */
+    .axis-row {
+      display: grid;
+      grid-template-columns: 218px minmax(0, 1fr);
+      gap: 12px;
+      margin-top: 6px;
+      padding: 0 4px;
+    }
+
+    .axis-track-outer {
+      position: relative;
+    }
+
+    .panel-1 .axis-track-outer {
+      padding-right: 112px;
+    }
+
+    .panel-2 .axis-track-outer {
+      padding-right: 162px;
+    }
+
+    .axis-track-inner {
+      position: relative;
+      width: 100%;
+      height: 20px;
+      border-top: 1px solid var(--line);
+    }
+
+    .tick-label {
+      position: absolute;
+      top: 4px;
+      transform: translateX(-50%);
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .tick-label.first {
+      transform: translateX(0);
+    }
+
+    .axis-caption {
+      text-align: right;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .panel-2 .axis-caption {
+      font-weight: 500;
+    }
+
+    /* Footer / Caption & Sources */
+    .viz-caption {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      padding-top: 12px;
+      border-top: 1px solid var(--grid-line);
+      margin-bottom: 8px;
+    }
+
+    .viz-caption b {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .viz-sources {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Tooltip */
+    .tooltip {
+      position: fixed;
+      z-index: 1000;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      background: var(--tooltip-bg);
+      color: var(--tooltip-text);
+      border: 1px solid var(--tooltip-border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      font-size: 12px;
+      line-height: 1.4;
+      max-width: 270px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tooltip.visible {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .tt-title {
+      font-weight: 700;
+      margin-bottom: 5px;
+      font-size: 12.5px;
+    }
+
+    .tt-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 2px;
+    }
+
+    .tt-k {
+      color: var(--tooltip-muted);
+    }
+
+    .tt-v {
+      font-weight: 500;
+      text-align: right;
+    }
+
+    .tt-note {
+      margin-top: 5px;
+      padding-top: 5px;
+      border-top: 1px solid var(--tooltip-border);
+      font-size: 11px;
+      color: var(--tooltip-muted);
+    }
+
+    /* Responsive mobile layout */
+    @media (max-width: 580px) {
+      .viz-title {
+        font-size: 17px;
+      }
+
+      .kpi-strip {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+
+      .chart-row {
+        grid-template-columns: 1fr;
+        gap: 3px;
+        padding: 6px 2px;
+      }
+
+      .row-label {
+        text-align: left;
+        padding-right: 0;
+        font-weight: 500;
+      }
+
+      .row-sublabel {
+        display: inline;
+        margin-left: 6px;
+        font-weight: 400;
+      }
+
+      .panel-1 .track-outer {
+        padding-right: 98px;
+      }
+
+      .panel-2 .track-outer {
+        padding-right: 128px;
+      }
+
+      .axis-row {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+
+      .axis-row .axis-spacer {
+        display: none;
+      }
+
+      .panel-1 .axis-track-outer {
+        padding-right: 98px;
+      }
+
+      .panel-2 .axis-track-outer {
+        padding-right: 128px;
+      }
+
+      .bar-value {
+        font-size: 11px;
+        gap: 4px;
+      }
+
+      .bar-value .muted.hide-xs {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body style="overflow: hidden;">
+  <div class="container">
+    <h1 class="viz-title">CAS-дедупликация и GC сокращают пятилетнее хранилище .atcp с 4,66 ГБ до 12,1 МБ</h1>
+
+    <!-- KPI Strip -->
+    <div class="kpi-strip">
+      <div class="kpi-card">
+        <div class="kpi-label">Полный пакет .atcp v2 (1 юрисдикция)</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value">2,61 МБ</span>
+          <span class="kpi-sub">2 675 КБ zstd (~12,1 МБ raw)</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Суточная CAS-дельта обновлений</div>
+        <div class="kpi-value-row">
+          <span class="kpi-value">47,3 КБ/день</span>
+          <span class="pill pill-green">−98,2%</span>
+          <span class="kpi-sub">вместо 2 675 КБ/день</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Panel 1: Single Pack Composition -->
+    <section class="panel panel-1" aria-labelledby="panel1-title">
+      <div class="panel-header">
+        <h2 id="panel1-title" class="panel-title">Состав одного пакета .atcp v2 (КБ в сжатии zstd)</h2>
+        <div class="legend" aria-label="Слои пакета">
+          <span class="legend-item"><span class="swatch" style="background: var(--c-decl);"></span>Декларативные данные (83,9%)</span>
+          <span class="legend-item"><span class="swatch" style="background: var(--c-calc);"></span>Calc WASM (9,0%)</span>
+          <span class="legend-item"><span class="swatch" style="background: var(--c-transport);"></span>Transport WASM (7,1%)</span>
+        </div>
+      </div>
+
+      <div id="panel1-chart" class="chart-body"><div class="chart-row" tabindex="0">
+          <div class="row-label">Справочники (КВО, ОКТМО, ИКПУ)</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:85%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(85% + 8px);">
+                <strong>850 КБ</strong>
+                <span class="muted">(31,8%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">Шаблоны Typst + шрифты</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:75%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(75% + 8px);">
+                <strong>750 КБ</strong>
+                <span class="muted">(28,0%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">XSD-схемы</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:32%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(32% + 8px);">
+                <strong>320 КБ</strong>
+                <span class="muted">(12,0%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">Calc WASM</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:24%; background:var(--c-calc);"></div>
+              <div class="bar-value" style="left:calc(24% + 8px);">
+                <strong>240 КБ</strong>
+                <span class="muted">(9,0%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">KS AST + Golden-тесты</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:21%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(21% + 8px);">
+                <strong>210 КБ</strong>
+                <span class="muted">(7,9%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">Transport WASM</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:19%; background:var(--c-transport);"></div>
+              <div class="bar-value" style="left:calc(19% + 8px);">
+                <strong>190 КБ</strong>
+                <span class="muted">(7,1%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">План счетов + PostingRule</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:7.000000000000001%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(7.000000000000001% + 8px);">
+                <strong>70 КБ</strong>
+                <span class="muted">(2,6%)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">Политики и ставки JSON</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:20%"></div><div class="grid-line" style="left:40%"></div><div class="grid-line" style="left:60%"></div><div class="grid-line" style="left:80%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:4.5%; background:var(--c-decl);"></div>
+              <div class="bar-value" style="left:calc(4.5% + 8px);">
+                <strong>45 КБ</strong>
+                <span class="muted">(1,7%)</span>
+              </div>
+            </div>
+          </div>
+        </div></div>
+
+      <div class="axis-row">
+        <div class="axis-spacer"></div>
+        <div class="axis-track-outer">
+          <div class="axis-track-inner" id="panel1-axis"><span class="tick-label first" style="left: 0%;">0</span><span class="tick-label" style="left: 20%;">200</span><span class="tick-label" style="left: 40%;">400</span><span class="tick-label" style="left: 60%;">600</span><span class="tick-label" style="left: 80%;">800</span><span class="tick-label" style="left: 100%;">1&nbsp;000</span></div>
+          <div class="axis-caption">Размер компонента, КБ (сжатие zstd, линейная шкала)</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 2: 5-Year Storage Comparison (Log Scale) -->
+    <section class="panel panel-2" aria-labelledby="panel2-title">
+      <div class="panel-header">
+        <h2 id="panel2-title" class="panel-title">Занимаемый объём на диске за 5 лет ежедневных релизов (1 825 выпусков)</h2>
+        <div class="legend" aria-label="Обозначения хранилища">
+          <span class="legend-item"><span class="swatch swatch-hatched"></span>+30 МБ управляемый LRU-кеш локальных .cwasm (AOT)</span>
+        </div>
+      </div>
+
+      <div id="panel2-chart" class="chart-body"><div class="chart-row" tabindex="0">
+          <div class="row-label">
+            Наивное хранение
+            <span class="row-sublabel">1 825 полных архивов</span>
+          </div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:25%"></div><div class="grid-line" style="left:50%"></div><div class="grid-line" style="left:75%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:91.95612879817605%; background:var(--c-naive);"></div>
+              
+              <div class="bar-value" style="left:calc(91.95612879817605% + 8px);">
+                <strong>4 767 МБ</strong>
+                
+                <span class="muted">(4,66 ГБ)</span>
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">
+            CAS поблочная дедупликация
+            <span class="row-sublabel">все 1 825 снимков</span>
+          </div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:25%"></div><div class="grid-line" style="left:50%"></div><div class="grid-line" style="left:75%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:48.13280228749124%; background:var(--c-decl);"></div>
+              
+              <div class="bar-value" style="left:calc(48.13280228749124% + 8px);">
+                <strong>84,2 МБ</strong>
+                <span class="pill pill-blue">−98,2%</span>
+                
+              </div>
+            </div>
+          </div>
+        </div><div class="chart-row" tabindex="0">
+          <div class="row-label">
+            CAS + Period-Pinning GC
+            <span class="row-sublabel">привязанные периоды + 30д</span>
+          </div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer"><div class="grid-line zero" style="left:0%"></div><div class="grid-line" style="left:25%"></div><div class="grid-line" style="left:50%"></div><div class="grid-line" style="left:75%"></div><div class="grid-line" style="left:100%"></div></div>
+              <div class="bar" style="width:27.06963425791125%; background:var(--c-gc); border-radius:0;"></div>
+              <div class="bar-aot" style="left:27.06963425791125%; width:13.537418137980456%;"></div>
+              <div class="bar-value" style="left:calc(40.60705239589171% + 8px);">
+                <strong>12,1 МБ</strong>
+                <span class="pill pill-green">−99,7%</span>
+                <span class="muted hide-xs">+ 30 МБ .cwasm</span>
+              </div>
+            </div>
+          </div>
+        </div></div>
+
+      <div class="axis-row">
+        <div class="axis-spacer"></div>
+        <div class="axis-track-outer">
+          <div class="axis-track-inner" id="panel2-axis"><span class="tick-label first" style="left: 0%;">1</span><span class="tick-label" style="left: 25%;">10</span><span class="tick-label" style="left: 50%;">100</span><span class="tick-label" style="left: 75%;">1&nbsp;000</span><span class="tick-label" style="left: 100%;">10&nbsp;000</span></div>
+          <div class="axis-caption">Объём на диске за 5 лет, МБ (логарифмическая шкала)</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Caption & Data Sources -->
+    <p class="viz-caption">
+      Расчётная модель на 1 825 ежедневных релизов RegCloud (5 лет, одна юрисдикция): при базовом размере полного пакета <b>2,61 МБ</b> (2 675 КБ zstd) контентно-адресуемая поблочная дедупликация (CAS) сокращает объём хранения всех 1 825 снимков на <b>98,2%</b> (до 84,2 МБ), а сборка мусора по корням привязки (Period-Pinning GC) — до <b>12,1 МБ</b> (плюс управляемый 30 МБ LRU-кеш локальных .cwasm). Среднесуточный трафик обновлений падает с 2 675 КБ/день до <b>47,3 КБ/день</b>.
+    </p>
+    <p class="viz-sources">
+      Источники данных: расчётная архитектурная модель экономики локализации AiFina 2.0 (моделирование 1 825 ежедневных обновлений .atcp v2).
+    </p>
+  </div>
+
+  <div id="tooltip" class="tooltip" role="tooltip"></div>
+
+  <script>
+    // Theme synchronization with host page
+    window.addEventListener('message', function (event) {
+      if (event.data && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+        document.documentElement.setAttribute('data-theme', event.data.theme);
+      }
+    });
+
+    // Data strictly grounded in research model
+    const TOTAL_PACK_KB = 2675;
+
+    const packComposition = [
+      {
+        component: 'Справочники (КВО, ОКТМО, ИКПУ)',
+        sizeKB: 850,
+        rawKB: 4500,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~250 дн./год',
+        note: 'Чанкинг и zstd-патчи дают микродельту ~5–8 КБ за обновление'
+      },
+      {
+        component: 'Шаблоны Typst + шрифты',
+        sizeKB: 750,
+        rawKB: 1800,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~30 дн./год',
+        note: 'Встроенные шрифты (~600 КБ) хранятся в CAS однократно и почти не меняются'
+      },
+      {
+        component: 'XSD-схемы',
+        sizeKB: 320,
+        rawKB: 2800,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~15 дн./год',
+        note: '30–50 схем; обычно обновляется 1 схема за релиз'
+      },
+      {
+        component: 'Calc WASM',
+        sizeKB: 240,
+        rawKB: 650,
+        layer: 'calc',
+        layerLabel: 'Calc WASM (no_std)',
+        colorVar: 'var(--c-calc)',
+        freq: '~20 дн./год',
+        note: 'Чистые расчётные модули налогов и зарплаты (101 сборка за 5 лет)'
+      },
+      {
+        component: 'KS AST + Golden-тесты',
+        sizeKB: 210,
+        rawKB: 1200,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~150 дн./год',
+        note: 'Разбиты по формам отчётности (~15% файлов затрагивается за релиз)'
+      },
+      {
+        component: 'Transport WASM',
+        sizeKB: 190,
+        rawKB: 500,
+        layer: 'transport',
+        layerLabel: 'Transport WASM плагины',
+        colorVar: 'var(--c-transport)',
+        freq: '~15 дн./год',
+        note: '4–5 адаптеров протоколов ЭДО/ФНС/банков (обновляются независимо)'
+      },
+      {
+        component: 'План счетов + PostingRule',
+        sizeKB: 70,
+        rawKB: 400,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~24 дн./год',
+        note: 'Декларативные таблицы проводок, маппинга счетов и workflow'
+      },
+      {
+        component: 'Политики и ставки JSON',
+        sizeKB: 45,
+        rawKB: 250,
+        layer: 'declarative',
+        layerLabel: 'Декларативные данные',
+        colorVar: 'var(--c-decl)',
+        freq: '~120 дн./год',
+        note: 'Манифест, налоговые ставки и пороги (разбиты на гранулярные JSON)'
+      }
+    ];
+
+    const storage5Yr = [
+      {
+        strategy: 'Наивное хранение',
+        sublabel: '1 825 полных архивов',
+        diskMB: 4767,
+        diskDisplay: '4 767 МБ',
+        diskAlt: '(4,66 ГБ)',
+        dailyKB: 2675,
+        reductionText: null,
+        badgeClass: null,
+        colorVar: 'var(--c-naive)',
+        aotCacheMB: 0,
+        snapshots: '1 825 полных архивов',
+        note: 'Ежедневная загрузка и хранение всего .atcp целиком без дедупликации'
+      },
+      {
+        strategy: 'CAS поблочная дедупликация',
+        sublabel: 'все 1 825 снимков',
+        diskMB: 84.2,
+        diskDisplay: '84,2 МБ',
+        diskAlt: '',
+        dailyKB: 47.3,
+        reductionText: '−98,2%',
+        badgeClass: 'pill-blue',
+        colorVar: 'var(--c-decl)',
+        aotCacheMB: 0,
+        snapshots: '1 825 снимков (вся история)',
+        note: 'Хранение и скачивание только изменившихся SHA-256 блобов и патчей'
+      },
+      {
+        strategy: 'CAS + Period-Pinning GC',
+        sublabel: 'привязанные периоды + 30д',
+        diskMB: 12.1,
+        diskDisplay: '12,1 МБ',
+        diskAlt: '+ 30 МБ .cwasm',
+        dailyKB: 47.3,
+        reductionText: '−99,7%',
+        badgeClass: 'pill-green',
+        colorVar: 'var(--c-gc)',
+        aotCacheMB: 30,
+        snapshots: '~45 привязанных пакетов + 30д отката',
+        note: 'Сборка мусора по закрытым периодам (~394× меньше данных) + LRU AOT-кеш 30 МБ'
+      }
+    ];
+
+    function fmtRu(num, decimals) {
+      return num.toLocaleString('ru-RU', {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      });
+    }
+
+    // Tooltip helpers
+    const tooltip = document.getElementById('tooltip');
+
+    function showTooltip(html, clientX, clientY) {
+      tooltip.innerHTML = html;
+      tooltip.classList.add('visible');
+
+      const pad = 14;
+      const rect = tooltip.getBoundingClientRect();
+      let left = clientX + pad;
+      let top = clientY + pad;
+
+      if (left + rect.width > window.innerWidth - 8) {
+        left = clientX - rect.width - pad;
+      }
+      if (left < 8) left = 8;
+
+      if (top + rect.height > window.innerHeight - 8) {
+        top = clientY - rect.height - pad;
+      }
+      if (top < 8) top = 8;
+
+      tooltip.style.left = left + 'px';
+      tooltip.style.top = top + 'px';
+    }
+
+    function hideTooltip() {
+      tooltip.classList.remove('visible');
+    }
+
+    // Render Panel 1 (Linear scale 0 .. 1000 KB)
+    (function renderPanel1() {
+      const container = document.getElementById('panel1-chart');
+      const axisEl = document.getElementById('panel1-axis');
+      const maxKB = 1000;
+      const ticks = [0, 200, 400, 600, 800, 1000];
+
+      ticks.forEach((t, idx) => {
+        const pct = (t / maxKB) * 100;
+        const lbl = document.createElement('span');
+        lbl.className = 'tick-label' + (idx === 0 ? ' first' : '');
+        lbl.style.left = pct + '%';
+        lbl.textContent = fmtRu(t, 0);
+        axisEl.appendChild(lbl);
+      });
+
+      packComposition.forEach((item) => {
+        const pct = (item.sizeKB / maxKB) * 100;
+        const sharePct = (item.sizeKB / TOTAL_PACK_KB) * 100;
+
+        const row = document.createElement('div');
+        row.className = 'chart-row';
+        row.tabIndex = 0;
+
+        const gridLinesHtml = ticks
+          .map((t, idx) => {
+            const left = (t / maxKB) * 100;
+            return `<div class="grid-line${idx === 0 ? ' zero' : ''}" style="left:${left}%"></div>`;
+          })
+          .join('');
+
+        row.innerHTML = `
+          <div class="row-label">${item.component}</div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer">${gridLinesHtml}</div>
+              <div class="bar" style="width:${pct}%; background:${item.colorVar};"></div>
+              <div class="bar-value" style="left:calc(${pct}% + 8px);">
+                <strong>${fmtRu(item.sizeKB, 0)} КБ</strong>
+                <span class="muted">(${fmtRu(sharePct, 1)}%)</span>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const ttHtml = `
+          <div class="tt-title">${item.component}</div>
+          <div class="tt-row"><span class="tt-k">Слой:</span><span class="tt-v">${item.layerLabel}</span></div>
+          <div class="tt-row"><span class="tt-k">Размер (zstd):</span><span class="tt-v">${fmtRu(item.sizeKB, 0)} КБ (${fmtRu(sharePct, 1)}%)</span></div>
+          <div class="tt-row"><span class="tt-k">Исходный (raw):</span><span class="tt-v">${fmtRu(item.rawKB, 0)} КБ</span></div>
+          <div class="tt-row"><span class="tt-k">Частота обновлений:</span><span class="tt-v">${item.freq}</span></div>
+          <div class="tt-note">${item.note}</div>
+        `;
+
+        row.addEventListener('mousemove', (e) => showTooltip(ttHtml, e.clientX, e.clientY));
+        row.addEventListener('mouseleave', hideTooltip);
+        row.addEventListener('focus', () => {
+          const r = row.getBoundingClientRect();
+          showTooltip(ttHtml, r.left + r.width / 2, r.top);
+        });
+        row.addEventListener('blur', hideTooltip);
+
+        container.appendChild(row);
+      });
+    })();
+
+    // Render Panel 2 (Log10 scale: 1 .. 10 000 MB)
+    (function renderPanel2() {
+      const container = document.getElementById('panel2-chart');
+      const axisEl = document.getElementById('panel2-axis');
+      const minLog = 0; // log10(1)
+      const maxLog = 4; // log10(10000)
+      const ticks = [1, 10, 100, 1000, 10000];
+
+      function logPct(val) {
+        return ((Math.log10(val) - minLog) / (maxLog - minLog)) * 100;
+      }
+
+      ticks.forEach((t, idx) => {
+        const pct = logPct(t);
+        const lbl = document.createElement('span');
+        lbl.className = 'tick-label' + (idx === 0 ? ' first' : '');
+        lbl.style.left = pct + '%';
+        lbl.textContent = fmtRu(t, 0);
+        axisEl.appendChild(lbl);
+      });
+
+      storage5Yr.forEach((item) => {
+        const mainPct = logPct(item.diskMB);
+        const hasAot = item.aotCacheMB > 0;
+        const totalWithAotPct = hasAot ? logPct(item.diskMB + item.aotCacheMB) : mainPct;
+        const aotWidthPct = hasAot ? totalWithAotPct - mainPct : 0;
+        const labelLeftPct = totalWithAotPct;
+
+        const row = document.createElement('div');
+        row.className = 'chart-row';
+        row.tabIndex = 0;
+
+        const gridLinesHtml = ticks
+          .map((t, idx) => {
+            const left = logPct(t);
+            return `<div class="grid-line${idx === 0 ? ' zero' : ''}" style="left:${left}%"></div>`;
+          })
+          .join('');
+
+        const aotBarHtml = hasAot
+          ? `<div class="bar-aot" style="left:${mainPct}%; width:${aotWidthPct}%;"></div>`
+          : '';
+
+        const badgeHtml = item.reductionText
+          ? `<span class="pill ${item.badgeClass}">${item.reductionText}</span>`
+          : '';
+
+        const altHtml = item.diskAlt
+          ? `<span class="muted${hasAot ? ' hide-xs' : ''}">${item.diskAlt}</span>`
+          : '';
+
+        row.innerHTML = `
+          <div class="row-label">
+            ${item.strategy}
+            <span class="row-sublabel">${item.sublabel}</span>
+          </div>
+          <div class="track-outer">
+            <div class="track-inner">
+              <div class="grid-layer">${gridLinesHtml}</div>
+              <div class="bar" style="width:${mainPct}%; background:${item.colorVar};${hasAot ? ' border-radius:0;' : ''}"></div>
+              ${aotBarHtml}
+              <div class="bar-value" style="left:calc(${labelLeftPct}% + 8px);">
+                <strong>${item.diskDisplay}</strong>
+                ${badgeHtml}
+                ${altHtml}
+              </div>
+            </div>
+          </div>
+        `;
+
+        const ttHtml = `
+          <div class="tt-title">${item.strategy}</div>
+          <div class="tt-row"><span class="tt-k">Данные за 5 лет:</span><span class="tt-v">${item.diskDisplay}${item.diskMB >= 1000 ? ' (4,66 ГБ)' : ''}</span></div>
+          ${hasAot ? `<div class="tt-row"><span class="tt-k">LRU-кеш .cwasm (AOT):</span><span class="tt-v">+30 МБ (итого 42,1 МБ)</span></div>` : ''}
+          <div class="tt-row"><span class="tt-k">Снижение диска:</span><span class="tt-v">${item.reductionText || '0% (базовый)'}</span></div>
+          <div class="tt-row"><span class="tt-k">Средний трафик:</span><span class="tt-v">${fmtRu(item.dailyKB, item.dailyKB % 1 === 0 ? 0 : 1)} КБ/день</span></div>
+          <div class="tt-row"><span class="tt-k">Снимков на диске:</span><span class="tt-v">${item.snapshots}</span></div>
+          <div class="tt-note">${item.note}</div>
+        `;
+
+        row.addEventListener('mousemove', (e) => showTooltip(ttHtml, e.clientX, e.clientY));
+        row.addEventListener('mouseleave', hideTooltip);
+        row.addEventListener('focus', () => {
+          const r = row.getBoundingClientRect();
+          showTooltip(ttHtml, r.left + r.width / 2, r.top);
+        });
+        row.addEventListener('blur', hideTooltip);
+
+        container.appendChild(row);
+      });
+    })();
+  </script>
+
+</body></html>

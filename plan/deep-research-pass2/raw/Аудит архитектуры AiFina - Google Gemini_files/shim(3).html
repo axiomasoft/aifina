@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://3i4o6hscnvi3gk7hiy7eco12ocpxau2b6a551aymt19dmglerw-h1039199418.scf.usercontent.goog/8f382cb2-6d00-45bb-a9a8-630dadf66e85 -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Регуляторные дедлайны ОАЭ, РФ, РК и РБ (2025–2029)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com/">
+<link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #FFFFFF;
+    --text: #1B1C1D;
+    --text-strong: #111111;
+    --text-secondary: #575B5F;
+    --line: #C4C7C5;
+    --spine: #D5D8D6;
+    --card-bg-enforced: #FAFAFA;
+    --card-border-enforced: #DADCE0;
+    --card-bg-upcoming: #FFFFFF;
+    --card-border-upcoming: #C4C7C5;
+    --btn-bg: #F4F5F6;
+    --btn-border: #DADCE0;
+    --btn-active-bg: #1B1C1D;
+    --btn-active-text: #FFFFFF;
+    --divider-bg: #FCE8E6;
+    --divider-text: #C5221F;
+
+    --ru: #1A73E8;
+    --ru-bg: rgba(26, 115, 232, 0.10);
+    --ae: #FA903E;
+    --ae-text: #C85A00;
+    --ae-bg: rgba(250, 144, 62, 0.14);
+    --kz: #12B5CB;
+    --kz-text: #007B8A;
+    --kz-bg: rgba(18, 181, 203, 0.12);
+    --by: #81C995;
+    --by-text: #1E7E3E;
+    --by-bg: rgba(129, 201, 149, 0.18);
+    --red: #D93025;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141414;
+      --text: #FFFFFF;
+      --text-strong: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --spine: #3A3F42;
+      --card-bg-enforced: #1B1D1E;
+      --card-border-enforced: #2E3336;
+      --card-bg-upcoming: #1E2022;
+      --card-border-upcoming: #4A5050;
+      --btn-bg: #1E2022;
+      --btn-border: #3A3F42;
+      --btn-active-bg: #FFFFFF;
+      --btn-active-text: #141414;
+      --divider-bg: rgba(217, 48, 37, 0.20);
+      --divider-text: #F28B82;
+
+      --ru: #4DA3FF;
+      --ru-bg: rgba(26, 115, 232, 0.20);
+      --ae: #FA903E;
+      --ae-text: #FFB06B;
+      --ae-bg: rgba(250, 144, 62, 0.18);
+      --kz: #12B5CB;
+      --kz-text: #5CE1F5;
+      --kz-bg: rgba(18, 181, 203, 0.18);
+      --by: #81C995;
+      --by-text: #98E0AB;
+      --by-bg: rgba(129, 201, 149, 0.18);
+      --red: #F28B82;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #141414;
+    --text: #FFFFFF;
+    --text-strong: #FFFFFF;
+    --text-secondary: #A2A9B0;
+    --line: #4A5050;
+    --spine: #3A3F42;
+    --card-bg-enforced: #1B1D1E;
+    --card-border-enforced: #2E3336;
+    --card-bg-upcoming: #1E2022;
+    --card-border-upcoming: #4A5050;
+    --btn-bg: #1E2022;
+    --btn-border: #3A3F42;
+    --btn-active-bg: #FFFFFF;
+    --btn-active-text: #141414;
+    --divider-bg: rgba(217, 48, 37, 0.20);
+    --divider-text: #F28B82;
+
+    --ru: #4DA3FF;
+    --ru-bg: rgba(26, 115, 232, 0.20);
+    --ae: #FA903E;
+    --ae-text: #FFB06B;
+    --ae-bg: rgba(250, 144, 62, 0.18);
+    --kz: #12B5CB;
+    --kz-text: #5CE1F5;
+    --kz-bg: rgba(18, 181, 203, 0.18);
+    --by: #81C995;
+    --by-text: #98E0AB;
+    --by-bg: rgba(129, 201, 149, 0.18);
+    --red: #F28B82;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+    padding: 4px 0 8px 0;
+  }
+
+  .container {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 0 4px;
+  }
+
+  /* Header */
+  .header {
+    margin-bottom: 14px;
+  }
+
+  .title {
+    font-size: 19px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text-strong);
+    letter-spacing: -0.01em;
+    margin-bottom: 12px;
+  }
+
+  .title b {
+    font-weight: 700;
+  }
+
+  /* Controls & Legend */
+  .controls-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .filter-btn {
+    appearance: none;
+    border: 1px solid var(--btn-border);
+    background: var(--btn-bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 16px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    line-height: 1;
+  }
+
+  .filter-btn:hover {
+    border-color: var(--text-secondary);
+  }
+
+  .filter-btn.active {
+    background: var(--btn-active-bg);
+    color: var(--btn-active-text);
+    border-color: var(--btn-active-bg);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .dot-ru { background-color: #1A73E8; }
+  .dot-ae { background-color: #FA903E; }
+  .dot-kz { background-color: #12B5CB; }
+  .dot-by { background-color: #81C995; }
+
+  .status-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .legend-node-past {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 2px solid var(--text-secondary);
+    background: var(--bg);
+  }
+
+  .legend-node-future {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--red);
+  }
+
+  /* Timeline */
+  .timeline {
+    position: relative;
+    padding: 12px 0 8px 0;
+  }
+
+  .timeline-row {
+    display: grid;
+    grid-template-columns: 126px 26px 1fr;
+    align-items: stretch;
+    position: relative;
+  }
+
+  .timeline-row.hidden {
+    display: none;
+  }
+
+  /* Left Column: Date & Pills */
+  .col-date {
+    text-align: right;
+    padding: 8px 10px 8px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .date-text {
+    font-size: 12px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-strong);
+    line-height: 1.2;
+  }
+
+  .timeline-row.enforced .date-text {
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 3px;
+  }
+
+  .pill {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    line-height: 1.4;
+  }
+
+  .pill-RU { background: var(--ru-bg); color: var(--ru); }
+  .pill-AE { background: var(--ae-bg); color: var(--ae-text); }
+  .pill-KZ { background: var(--kz-bg); color: var(--kz-text); }
+  .pill-BY { background: var(--by-bg); color: var(--by-text); }
+
+  /* Center Column: Spine & Node */
+  .col-spine {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .col-spine::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 2px;
+    transform: translateX(-50%);
+    background-color: var(--spine);
+    z-index: 1;
+  }
+
+  .timeline-row.first-visible .col-spine::before {
+    top: 50%;
+  }
+
+  .timeline-row.last-visible .col-spine::before {
+    bottom: 50%;
+  }
+
+  .node {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    position: relative;
+    z-index: 2;
+    flex-shrink: 0;
+  }
+
+  .timeline-row.enforced .node {
+    background-color: var(--bg);
+    border: 2.5px solid var(--node-color);
+  }
+
+  .timeline-row.upcoming .node {
+    background-color: var(--node-color);
+    border: 2px solid var(--bg);
+    box-shadow: 0 0 0 1.5px var(--node-color);
+  }
+
+  /* Right Column: Event Card */
+  .col-card {
+    padding: 4px 0 4px 10px;
+  }
+
+  .card {
+    border-radius: 6px;
+    padding: 7px 11px;
+    border: 1px solid var(--card-border-enforced);
+    border-left-width: 3px;
+    background-color: var(--card-bg-enforced);
+  }
+
+  .timeline-row.enforced .card {
+    border-left-color: var(--card-border-enforced);
+  }
+
+  .timeline-row.upcoming .card {
+    background-color: var(--card-bg-upcoming);
+    border-color: var(--card-border-upcoming);
+    border-left-width: 3.5px;
+    border-left-color: var(--node-color);
+  }
+
+  .card-mobile-meta {
+    display: none;
+  }
+
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-strong);
+    line-height: 1.3;
+    margin-bottom: 2px;
+  }
+
+  .timeline-row.enforced .card-title {
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .card-impact {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.35;
+  }
+
+  .card-impact strong {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+
+  .timeline-row.enforced .card-impact strong {
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  /* Current Date Divider */
+  .now-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0;
+    position: relative;
+    z-index: 3;
+  }
+
+  .now-line {
+    flex: 1;
+    border-top: 2px dashed var(--red);
+    height: 0;
+  }
+
+  .now-line-left {
+    flex: 0 0 118px;
+  }
+
+  .now-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--divider-bg);
+    color: var(--divider-text);
+    border: 1px solid var(--red);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 4px 10px;
+    border-radius: 14px;
+    white-space: nowrap;
+  }
+
+  .now-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+  }
+
+  .now-sub {
+    font-size: 11px;
+    color: var(--divider-text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* Footer: Caption & Sources */
+  .footer {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .caption {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    margin-bottom: 10px;
+  }
+
+  .caption b {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+
+  .sources {
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.55;
+  }
+
+  .sources strong {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .sources a {
+    color: var(--text-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .sources a:hover {
+    color: var(--ru);
+  }
+
+  /* Responsive Mobile Layout */
+  @media (max-width: 560px) {
+    .title {
+      font-size: 17px;
+    }
+
+    .status-legend {
+      width: 100%;
+    }
+
+    .timeline-row {
+      grid-template-columns: 20px 1fr;
+    }
+
+    .col-date {
+      display: none;
+    }
+
+    .col-card {
+      padding: 4px 0 4px 8px;
+    }
+
+    .card-mobile-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .card-mobile-meta .date-text {
+      font-size: 11.5px;
+    }
+
+    .now-line-left {
+      display: none;
+    }
+
+    .now-sub {
+      display: none;
+    }
+  }
+</style>
+</head>
+<body style="overflow: hidden;">
+<div class="container">
+  <header class="header">
+    <h1 class="title">Ключевые регуляторные дедлайны <b>ОАЭ</b>, <b>РФ</b> и <b>РК</b> приходятся прямо на окно реализации PASS-2 (2026–2028)</h1>
+    <div class="controls-bar">
+      <div class="filter-group" role="tablist" aria-label="Фильтр по юрисдикциям">
+        <button class="filter-btn active" data-filter="ALL" role="tab" aria-selected="true">Все (13)</button>
+        <button class="filter-btn" data-filter="RU" role="tab" aria-selected="false"><span class="dot dot-ru"></span>RU · РФ</button>
+        <button class="filter-btn" data-filter="AE" role="tab" aria-selected="false"><span class="dot dot-ae"></span>AE · ОАЭ</button>
+        <button class="filter-btn" data-filter="KZ" role="tab" aria-selected="false"><span class="dot dot-kz"></span>KZ · РК</button>
+        <button class="filter-btn" data-filter="BY" role="tab" aria-selected="false"><span class="dot dot-by"></span>BY · РБ</button>
+      </div>
+      <div class="status-legend" aria-hidden="true">
+        <span class="legend-item"><span class="legend-node-past"></span>Действует</span>
+        <span class="legend-item"><span class="legend-node-future"></span>Окно PASS-2</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="timeline" id="timeline" aria-label="Хронология регуляторных дедлайнов 2025–2029"><div class="timeline-row enforced first-visible" style="--node-color: #1A73E8;"><div class="col-date"><div class="date-text">30 мая 2025</div><div class="pills"><span class="pill pill-RU">RU</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">30 мая 2025</span><span class="pills"><span class="pill pill-RU">RU</span></span></div><div class="card-title">420-ФЗ: оборотные штрафы за повторную утечку ПДн</div><div class="card-impact">Повторная утечка: <strong>1–3% выручки (20–500 млн ₽)</strong>; первичная — до 15–20 млн ₽; уведомление РКН за 24 ч.</div></div></div></div><div class="timeline-row enforced" style="--node-color: #1A73E8;"><div class="col-date"><div class="date-text">1 июл 2025</div><div class="pills"><span class="pill pill-RU">RU</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 июл 2025</span><span class="pills"><span class="pill pill-RU">RU</span></span></div><div class="card-title">23-ФЗ (ч. 5 ст. 18 152-ФЗ): запрет первичного сбора ПДн за рубежом</div><div class="card-impact">Обязательная локализация первичных БД в РФ; штраф <strong>до 6 млн ₽</strong> (повторно — <strong>до 18 млн ₽</strong>).</div></div></div></div><div class="timeline-row enforced" style="--node-color: #1A73E8;"><div class="col-date"><div class="date-text">1 янв 2026</div><div class="pills"><span class="pill pill-RU">RU</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 янв 2026</span><span class="pills"><span class="pill pill-RU">RU</span></span></div><div class="card-title">425-ФЗ: НДС 22%, порог УСН и обязательный УПД 5.03</div><div class="card-impact">Ставка НДС <strong>22% (22/122)</strong>, порог УСН/ПСН снижен до <strong>20 млн ₽</strong>, переход ЭДО на формат УПД 5.03.</div></div></div></div><div class="timeline-row enforced" style="--node-color: #12B5CB;"><div class="col-date"><div class="date-text">1 янв 2026</div><div class="pills"><span class="pill pill-KZ">KZ</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 янв 2026</span><span class="pills"><span class="pill pill-KZ">KZ</span></span></div><div class="card-title">Новый Налоговый кодекс РК: НДС 16% и новый порог</div><div class="card-impact">Основная ставка <strong>16%</strong> (медтовары/услуги — 5%), порог учёта снижен до <strong>10 000 МРП (43,25 млн ₸)</strong>.</div></div></div></div><div class="timeline-row enforced" style="--node-color: #1A73E8;"><div class="col-date"><div class="date-text">1 мар 2026</div><div class="pills"><span class="pill pill-RU">RU</span><span class="pill pill-BY">BY</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 мар 2026</span><span class="pills"><span class="pill pill-RU">RU</span><span class="pill pill-BY">BY</span></span></div><div class="card-title">ПП № 1236 (Реестр ПО) и прослеживаемость товаров в РБ</div><div class="card-impact">РФ: старт этапов правила совместимости с двумя ОС; РБ: обновление перечней маркировки и прослеживаемости (№ 528).</div></div></div></div><div class="timeline-row enforced" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">1 июл 2026</div><div class="pills"><span class="pill pill-AE">AE</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 июл 2026</span><span class="pills"><span class="pill pill-AE">AE</span></span></div><div class="card-title">Добровольный пилот e-Invoicing PINT AE (Peppol 5-corner)</div><div class="card-impact">Запуск обмена структурированными XML-счетами через аккредитованных ASP без применения штрафов.</div></div></div></div><div class="timeline-row enforced" style="--node-color: #12B5CB;"><div class="col-date"><div class="date-text">11 сен 2026</div><div class="pills"><span class="pill pill-KZ">KZ</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">11 сен 2026</span><span class="pills"><span class="pill pill-KZ">KZ</span></span></div><div class="card-title">Новые правила ЭЦП (Приказ № 522/НҚ) и NCALayer</div><div class="card-impact">Обновлённый порядок выдачи/отзыва ЭЦП; NCALayer с поддержкой CAdES/XAdES/PAdES уровней B, T, LT, <strong>LTA</strong>.</div></div></div></div><div class="timeline-row enforced" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">30 окт 2026</div><div class="pills"><span class="pill pill-AE">AE</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">30 окт 2026</span><span class="pills"><span class="pill pill-AE">AE</span></span></div><div class="card-title">Дедлайн назначения ASP для Phase 1 (крупный бизнес)</div><div class="card-impact">Компании с выручкой <strong>≥ AED 50 млн</strong>; штраф за просрочку — <strong>AED 5 000 + AED 5 000/мес</strong>.</div></div></div></div><div class="now-divider"><div class="now-line now-line-left"></div><div class="now-badge"><span class="now-dot"></span>ДЕКАБРЬ 2026 — СТАРТ PASS-2</div><div class="now-line"></div><span class="now-sub">Текущая точка</span></div><div class="timeline-row upcoming" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">1 янв 2027</div><div class="pills"><span class="pill pill-AE">AE</span><span class="pill pill-RU">RU</span><span class="pill pill-KZ">KZ</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 янв 2027</span><span class="pills"><span class="pill pill-AE">AE</span><span class="pill pill-RU">RU</span><span class="pill pill-KZ">KZ</span></span></div><div class="card-title">ОАЭ Phase 1 Go-Live · УСН в РФ · Мед-НДС в РК</div><div class="card-impact">ОАЭ: обязательный PINT AE (<strong>≥ AED 50 млн</strong>); РФ: порог УСН → <strong>15 млн ₽</strong>; РК: мед-НДС <strong>5% → 10%</strong>.</div></div></div></div><div class="timeline-row upcoming" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">31 мар / 1 июл 2027</div><div class="pills"><span class="pill pill-AE">AE</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">31 мар / 1 июл 2027</span><span class="pills"><span class="pill pill-AE">AE</span></span></div><div class="card-title">ОАЭ Phase 2: ASP и Go-Live для МСБ (&lt; AED 50 млн)</div><div class="card-impact">Назначение ASP до <strong>31 марта</strong>, старт e-Invoicing с <strong>1 июля</strong>; штраф <strong>AED 100/счёт</strong> (до AED 5 000/мес).</div></div></div></div><div class="timeline-row upcoming" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">1 окт 2027</div><div class="pills"><span class="pill pill-AE">AE</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 окт 2027</span><span class="pills"><span class="pill pill-AE">AE</span></span></div><div class="card-title">ОАЭ Phase 3 Go-Live (B2G, госсектор)</div><div class="card-impact">Обязательный обмен PINT AE для федеральных и местных госорганов (назначение ASP — до 31 марта 2027).</div></div></div></div><div class="timeline-row upcoming" style="--node-color: #1A73E8;"><div class="col-date"><div class="date-text">1 янв 2028</div><div class="pills"><span class="pill pill-RU">RU</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 янв 2028</span><span class="pills"><span class="pill pill-RU">RU</span></span></div><div class="card-title">Порог УСН → 10 млн ₽ и финал правила 2 ОС для ERP</div><div class="card-impact">Порог освобождения УСН/ПСН от НДС падает до <strong>10 млн ₽</strong>; совместимость с 2 ОС для групп <strong>08/09</strong>.</div></div></div></div><div class="timeline-row upcoming last-visible" style="--node-color: #FA903E;"><div class="col-date"><div class="date-text">1 янв 2029</div><div class="pills"><span class="pill pill-AE">AE</span></div></div><div class="col-spine"><div class="node"></div></div><div class="col-card"><div class="card"><div class="card-mobile-meta"><span class="date-text">1 янв 2029</span><span class="pills"><span class="pill pill-AE">AE</span></span></div><div class="card-title">Конец 24-мес. отсрочки e-Invoicing внутри VAT Tax Group</div><div class="card-impact">Завершение льготного периода (MD 197/2026): обязательный PINT AE для внутригрупповых операций НДС-групп.</div></div></div></div></main>
+
+  <footer class="footer">
+    <p class="caption">Хронология обязательных регуляторных изменений в целевых юрисдикциях AiFina 2.0. Пунктирная линия отмечает <b>декабрь 2026 года</b>: к этому моменту уже действуют запрет первичного сбора ПДн россиян за рубежом (152-ФЗ), НДС 22% в РФ и НДС 16% в РК, а до обязательного старта <b>e-Invoicing PINT AE в ОАЭ</b> для крупного бизнеса (≥ AED 50 млн) остаются недели (Phase 2 для МСБ — 1 июля 2027).</p>
+    <div class="sources">
+      <strong>Источники данных:</strong>
+      <a href="https://www.consultant.ru/legalnews/28492/" target="_blank" rel="noopener noreferrer">КонсультантПлюс</a>,
+      <a href="https://www.glavbukh.ru/art/391377-shtrafy-za-obrabotku-rasprostranenie-i-utechku-personalnyh-dannyh" target="_blank" rel="noopener noreferrer">Главбух</a>,
+      <a href="https://comply.ru/tpost/c43ezsout1-lokalizatsiya-i-transgranichnaya-peredac" target="_blank" rel="noopener noreferrer">Comply.ru</a>,
+      <a href="https://www.nalog.gov.ru/new2026/" target="_blank" rel="noopener noreferrer">ФНС России</a>,
+      <a href="https://www.kontur-extern.ru/info/81877-usn_i_nds" target="_blank" rel="noopener noreferrer">Контур.Экстерн</a>,
+      <a href="https://www.klerk.ru/blogs/blt_forum/673734/" target="_blank" rel="noopener noreferrer">Клерк</a>,
+      <a href="https://savecons.ru/news/novyye-reestry-programmnogo-obespecheniya-mintsifry" target="_blank" rel="noopener noreferrer">Savecons</a>,
+      <a href="https://www.e-s.by/articles/biznes-sovety/proslezhivaemost-tovarov-v-rb-s-1-marta-2026-goda-chto-izmenitsya-i-kak-podgotovit-uchet-bez-oshibok/" target="_blank" rel="noopener noreferrer">E-S.by</a>,
+      <a href="https://fyient.com/blog/uae-e-invoicing-mandate-2026-2027-guide/" target="_blank" rel="noopener noreferrer">Fyient</a>,
+      <a href="https://docs.invopop.com/timelines/uae" target="_blank" rel="noopener noreferrer">Invopop</a>,
+      <a href="https://getcounted.ai/blog/uae-e-invoicing-deadlines" target="_blank" rel="noopener noreferrer">GetCounted</a>,
+      <a href="https://pki.gov.kz/en/news/news/" target="_blank" rel="noopener noreferrer">НУЦ РК (PKI.gov.kz)</a>,
+      <a href="https://pro1c.kz/news/zakonodatelstvo/izmeneniya-po-nds-s-1-yanvarya-2026-goda/" target="_blank" rel="noopener noreferrer">PRO1C.KZ</a>,
+      <a href="https://finproverka.kz/blog/nds-v-kazahstane-v-2026-godu-novaya-stavka-16-snizhennyj-porog-i-obnovlyonnye-pravila-registraczii/" target="_blank" rel="noopener noreferrer">Finproverka.kz</a>.
+    </div>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    // Theme switching via postMessage from host report
+    window.addEventListener('message', function (event) {
+      if (event.data && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+        document.documentElement.setAttribute('data-theme', event.data.theme);
+      }
+    });
+
+    const JURISDICTION_COLORS = {
+      RU: '#1A73E8',
+      AE: '#FA903E',
+      KZ: '#12B5CB',
+      BY: '#81C995'
+    };
+
+    const MILESTONES = [
+      {
+        date: '30 мая 2025',
+        sort_key: '2025-05-30',
+        jurisdictions: ['RU'],
+        primary: 'RU',
+        title: '420-ФЗ: оборотные штрафы за повторную утечку ПДн',
+        impact: 'Повторная утечка: <strong>1–3% выручки (20–500 млн ₽)</strong>; первичная — до 15–20 млн ₽; уведомление РКН за 24 ч.',
+        status: 'enforced'
+      },
+      {
+        date: '1 июл 2025',
+        sort_key: '2025-07-01',
+        jurisdictions: ['RU'],
+        primary: 'RU',
+        title: '23-ФЗ (ч. 5 ст. 18 152-ФЗ): запрет первичного сбора ПДн за рубежом',
+        impact: 'Обязательная локализация первичных БД в РФ; штраф <strong>до 6 млн ₽</strong> (повторно — <strong>до 18 млн ₽</strong>).',
+        status: 'enforced'
+      },
+      {
+        date: '1 янв 2026',
+        sort_key: '2026-01-01',
+        jurisdictions: ['RU'],
+        primary: 'RU',
+        title: '425-ФЗ: НДС 22%, порог УСН и обязательный УПД 5.03',
+        impact: 'Ставка НДС <strong>22% (22/122)</strong>, порог УСН/ПСН снижен до <strong>20 млн ₽</strong>, переход ЭДО на формат УПД 5.03.',
+        status: 'enforced'
+      },
+      {
+        date: '1 янв 2026',
+        sort_key: '2026-01-01b',
+        jurisdictions: ['KZ'],
+        primary: 'KZ',
+        title: 'Новый Налоговый кодекс РК: НДС 16% и новый порог',
+        impact: 'Основная ставка <strong>16%</strong> (медтовары/услуги — 5%), порог учёта снижен до <strong>10 000 МРП (43,25 млн ₸)</strong>.',
+        status: 'enforced'
+      },
+      {
+        date: '1 мар 2026',
+        sort_key: '2026-03-01',
+        jurisdictions: ['RU', 'BY'],
+        primary: 'RU',
+        title: 'ПП № 1236 (Реестр ПО) и прослеживаемость товаров в РБ',
+        impact: 'РФ: старт этапов правила совместимости с двумя ОС; РБ: обновление перечней маркировки и прослеживаемости (№ 528).',
+        status: 'enforced'
+      },
+      {
+        date: '1 июл 2026',
+        sort_key: '2026-07-01',
+        jurisdictions: ['AE'],
+        primary: 'AE',
+        title: 'Добровольный пилот e-Invoicing PINT AE (Peppol 5-corner)',
+        impact: 'Запуск обмена структурированными XML-счетами через аккредитованных ASP без применения штрафов.',
+        status: 'enforced'
+      },
+      {
+        date: '11 сен 2026',
+        sort_key: '2026-09-11',
+        jurisdictions: ['KZ'],
+        primary: 'KZ',
+        title: 'Новые правила ЭЦП (Приказ № 522/НҚ) и NCALayer',
+        impact: 'Обновлённый порядок выдачи/отзыва ЭЦП; NCALayer с поддержкой CAdES/XAdES/PAdES уровней B, T, LT, <strong>LTA</strong>.',
+        status: 'enforced'
+      },
+      {
+        date: '30 окт 2026',
+        sort_key: '2026-10-30',
+        jurisdictions: ['AE'],
+        primary: 'AE',
+        title: 'Дедлайн назначения ASP для Phase 1 (крупный бизнес)',
+        impact: 'Компании с выручкой <strong>≥ AED 50 млн</strong>; штраф за просрочку — <strong>AED 5 000 + AED 5 000/мес</strong>.',
+        status: 'enforced'
+      },
+      {
+        isDivider: true
+      },
+      {
+        date: '1 янв 2027',
+        sort_key: '2027-01-01',
+        jurisdictions: ['AE', 'RU', 'KZ'],
+        primary: 'AE',
+        title: 'ОАЭ Phase 1 Go-Live · УСН в РФ · Мед-НДС в РК',
+        impact: 'ОАЭ: обязательный PINT AE (<strong>≥ AED 50 млн</strong>); РФ: порог УСН → <strong>15 млн ₽</strong>; РК: мед-НДС <strong>5% → 10%</strong>.',
+        status: 'upcoming'
+      },
+      {
+        date: '31 мар / 1 июл 2027',
+        sort_key: '2027-03-31',
+        jurisdictions: ['AE'],
+        primary: 'AE',
+        title: 'ОАЭ Phase 2: ASP и Go-Live для МСБ (< AED 50 млн)',
+        impact: 'Назначение ASP до <strong>31 марта</strong>, старт e-Invoicing с <strong>1 июля</strong>; штраф <strong>AED 100/счёт</strong> (до AED 5 000/мес).',
+        status: 'upcoming'
+      },
+      {
+        date: '1 окт 2027',
+        sort_key: '2027-10-01',
+        jurisdictions: ['AE'],
+        primary: 'AE',
+        title: 'ОАЭ Phase 3 Go-Live (B2G, госсектор)',
+        impact: 'Обязательный обмен PINT AE для федеральных и местных госорганов (назначение ASP — до 31 марта 2027).',
+        status: 'upcoming'
+      },
+      {
+        date: '1 янв 2028',
+        sort_key: '2028-01-01',
+        jurisdictions: ['RU'],
+        primary: 'RU',
+        title: 'Порог УСН → 10 млн ₽ и финал правила 2 ОС для ERP',
+        impact: 'Порог освобождения УСН/ПСН от НДС падает до <strong>10 млн ₽</strong>; совместимость с 2 ОС для групп <strong>08/09</strong>.',
+        status: 'upcoming'
+      },
+      {
+        date: '1 янв 2029',
+        sort_key: '2029-01-01',
+        jurisdictions: ['AE'],
+        primary: 'AE',
+        title: 'Конец 24-мес. отсрочки e-Invoicing внутри VAT Tax Group',
+        impact: 'Завершение льготного периода (MD 197/2026): обязательный PINT AE для внутригрупповых операций НДС-групп.',
+        status: 'upcoming'
+      }
+    ];
+
+    const timelineEl = document.getElementById('timeline');
+    const filterButtons = document.querySelectorAll('.filter-btn');
+
+    function createPillsHtml(jurisdictions) {
+      return jurisdictions
+        .map(function (j) {
+          return '<span class="pill pill-' + j + '">' + j + '</span>';
+        })
+        .join('');
+    }
+
+    function renderTimeline(activeFilter) {
+      timelineEl.innerHTML = '';
+
+      MILESTONES.forEach(function (item) {
+        if (item.isDivider) {
+          const divider = document.createElement('div');
+          divider.className = 'now-divider';
+          divider.innerHTML =
+            '<div class="now-line now-line-left"></div>' +
+            '<div class="now-badge"><span class="now-dot"></span>ДЕКАБРЬ 2026 — СТАРТ PASS-2</div>' +
+            '<div class="now-line"></div>' +
+            '<span class="now-sub">Текущая точка</span>';
+          timelineEl.appendChild(divider);
+          return;
+        }
+
+        const isVisible =
+          activeFilter === 'ALL' || item.jurisdictions.indexOf(activeFilter) !== -1;
+
+        const accentKey =
+          activeFilter !== 'ALL' && item.jurisdictions.indexOf(activeFilter) !== -1
+            ? activeFilter
+            : item.primary;
+        const nodeColor = JURISDICTION_COLORS[accentKey] || '#1A73E8';
+
+        const row = document.createElement('div');
+        row.className = 'timeline-row ' + item.status + (isVisible ? '' : ' hidden');
+        row.style.setProperty('--node-color', nodeColor);
+
+        const pillsHtml = createPillsHtml(item.jurisdictions);
+
+        row.innerHTML =
+          '<div class="col-date">' +
+            '<div class="date-text">' + item.date + '</div>' +
+            '<div class="pills">' + pillsHtml + '</div>' +
+          '</div>' +
+          '<div class="col-spine">' +
+            '<div class="node"></div>' +
+          '</div>' +
+          '<div class="col-card">' +
+            '<div class="card">' +
+              '<div class="card-mobile-meta">' +
+                '<span class="date-text">' + item.date + '</span>' +
+                '<span class="pills">' + pillsHtml + '</span>' +
+              '</div>' +
+              '<div class="card-title">' + item.title + '</div>' +
+              '<div class="card-impact">' + item.impact + '</div>' +
+            '</div>' +
+          '</div>';
+
+        timelineEl.appendChild(row);
+      });
+
+      // Mark first and last visible rows to trim spine ends cleanly
+      const visibleRows = timelineEl.querySelectorAll('.timeline-row:not(.hidden)');
+      if (visibleRows.length > 0) {
+        visibleRows[0].classList.add('first-visible');
+        visibleRows[visibleRows.length - 1].classList.add('last-visible');
+      }
+    }
+
+    filterButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const filter = btn.getAttribute('data-filter');
+        filterButtons.forEach(function (b) {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        renderTimeline(filter);
+      });
+    });
+
+    // Initial render
+    renderTimeline('ALL');
+  })();
+</script>
+
+</body></html>

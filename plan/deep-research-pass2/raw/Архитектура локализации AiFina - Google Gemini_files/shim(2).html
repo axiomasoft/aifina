@@ -1,0 +1,1865 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://5fg553on63stq1aioq79j56k4ab0wdcfve9n35k9uj3j2h9n6q-h1039199418.scf.usercontent.goog/63df9b6d-f4eb-476f-b3ee-4a127bcc4ede -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+  
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Полное устранение странового Rust из бинарника при задержке 150–409 мс на 50 000 строк</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com/">
+  <link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #FFFFFF;
+      --surface-subtle: #F8F9FA;
+      --text: #1B1C1D;
+      --text-secondary: #575B5F;
+      --line: #C4C7C5;
+      --border: #DADCE0;
+      --grid-line: #E8EAED;
+      --hover-row: rgba(26, 115, 232, 0.05);
+      --tooltip-bg: #1B1C1D;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #BDC1C6;
+      --tooltip-border: #3C4043;
+      --link: #1A73E8;
+      --badge-bg: #F1F3F4;
+      --positive-text: #137333;
+      --c-red: #D93025;
+      --c-blue: #1A73E8;
+      --c-cyan: #12B5CB;
+      --c-green: #81C995;
+      --c-orange: #FA903E;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #141414;
+        --surface: #141414;
+        --surface-subtle: #1E1F20;
+        --text: #FFFFFF;
+        --text-secondary: #A2A9B0;
+        --line: #4A5050;
+        --border: #383C3E;
+        --grid-line: #2A2D2F;
+        --hover-row: rgba(138, 180, 248, 0.08);
+        --tooltip-bg: #242628;
+        --tooltip-text: #FFFFFF;
+        --tooltip-muted: #A2A9B0;
+        --tooltip-border: #4A5050;
+        --link: #8AB4F8;
+        --badge-bg: #242628;
+        --positive-text: #81C995;
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #141414;
+      --surface: #141414;
+      --surface-subtle: #1E1F20;
+      --text: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --border: #383C3E;
+      --grid-line: #2A2D2F;
+      --hover-row: rgba(138, 180, 248, 0.08);
+      --tooltip-bg: #242628;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #A2A9B0;
+      --tooltip-border: #4A5050;
+      --link: #8AB4F8;
+      --badge-bg: #242628;
+      --positive-text: #81C995;
+    }
+
+    :root[data-theme="light"] {
+      --bg: #FFFFFF;
+      --surface: #FFFFFF;
+      --surface-subtle: #F8F9FA;
+      --text: #1B1C1D;
+      --text-secondary: #575B5F;
+      --line: #C4C7C5;
+      --border: #DADCE0;
+      --grid-line: #E8EAED;
+      --hover-row: rgba(26, 115, 232, 0.05);
+      --tooltip-bg: #1B1C1D;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #BDC1C6;
+      --tooltip-border: #3C4043;
+      --link: #1A73E8;
+      --badge-bg: #F1F3F4;
+      --positive-text: #137333;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: 'Google Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    .dashboard {
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 16px 12px 14px;
+      background-color: var(--bg);
+    }
+
+    .header {
+      margin-bottom: 14px;
+    }
+
+    .title {
+      margin: 0 0 6px;
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1.28;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .model-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background-color: var(--badge-bg);
+      color: var(--text-secondary);
+      font-weight: 500;
+      font-size: 11px;
+      border: 1px solid var(--border);
+    }
+
+    /* Layer 1: KPI Cards */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .kpi-card {
+      background-color: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-top-width: 3px;
+      border-radius: 8px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .kpi-card.accent-green { border-top-color: var(--c-green); }
+    .kpi-card.accent-blue  { border-top-color: var(--c-blue); }
+    .kpi-card.accent-cyan  { border-top-color: var(--c-cyan); }
+
+    .kpi-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--text-secondary);
+    }
+
+    .kpi-value {
+      font-size: 21px;
+      font-weight: 700;
+      line-height: 1.15;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    .kpi-sub {
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--positive-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Chart Panels */
+    .panel {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 13px 15px 10px;
+      margin-bottom: 14px;
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px 12px;
+      margin-bottom: 8px;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .panel-tag {
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-weight: 400;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-bottom: 10px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .chart-wrap {
+      width: 100%;
+      position: relative;
+    }
+
+    .chart-wrap svg {
+      display: block;
+      width: 100%;
+      overflow: visible;
+      user-select: none;
+    }
+
+    .svg-row-hit {
+      fill: transparent;
+      cursor: pointer;
+    }
+
+    .svg-row-hit:hover {
+      fill: var(--hover-row);
+    }
+
+    /* Caption & Sources */
+    .caption {
+      margin: 2px 0 8px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+
+    .caption b {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .sources {
+      margin: 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--grid-line);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+    }
+
+    .sources a {
+      color: var(--link);
+      text-decoration: none;
+    }
+
+    .sources a:hover {
+      text-decoration: underline;
+    }
+
+    /* Tooltip */
+    .tooltip {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      display: none;
+      min-width: 220px;
+      max-width: 290px;
+      background-color: var(--tooltip-bg);
+      color: var(--tooltip-text);
+      border: 1px solid var(--tooltip-border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.4;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    }
+
+    .tooltip-title {
+      font-weight: 700;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--tooltip-border);
+    }
+
+    .tooltip-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin: 3px 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tooltip-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--tooltip-muted);
+    }
+
+    .tooltip-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .tooltip-val {
+      font-weight: 600;
+      color: var(--tooltip-text);
+      white-space: nowrap;
+    }
+
+    .tooltip-divider {
+      height: 1px;
+      background-color: var(--tooltip-border);
+      margin: 6px 0;
+    }
+
+    @media (max-width: 580px) {
+      .dashboard {
+        padding: 12px 10px 12px;
+      }
+      .title {
+        font-size: 17px;
+      }
+      .kpi-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .kpi-card {
+        padding: 10px 12px;
+      }
+      .kpi-value {
+        font-size: 19px;
+      }
+      .panel {
+        padding: 12px 12px 10px;
+      }
+    }
+  </style>
+</head>
+<body style="overflow: hidden;">
+  <div class="dashboard">
+    <header class="header">
+      <h1 class="title">Полное устранение странового Rust из бинарника при задержке 150–409 мс на 50 000 строк</h1>
+      <div class="subtitle-row">
+        <span class="model-badge">Расчётная инженерная модель</span>
+        <span>AiFina 2.0 • Трёхслойная локализация (Core Engine + .atcp WASM + Transport Plugin)</span>
+      </div>
+    </header>
+
+    <!-- Layer 1: KPI Cards -->
+    <section class="kpi-grid" aria-label="Ключевые показатели рефакторинга">
+      <div class="kpi-card accent-green">
+        <div class="kpi-label">Статический Rust в бинарнике на страну</div>
+        <div class="kpi-value">0 LOC</div>
+        <div class="kpi-sub">было 20 000 (-100%)</div>
+      </div>
+      <div class="kpi-card accent-blue">
+        <div class="kpi-label">Суммарный Rust на 5 стран</div>
+        <div class="kpi-value">23 550 LOC</div>
+        <div class="kpi-sub">вместо 130 000 (-81,9%)</div>
+      </div>
+      <div class="kpi-card accent-cyan">
+        <div class="kpi-label">Проведение 50k строк (Core / Batch WASM)</div>
+        <div class="kpi-value">150 / 409 мс</div>
+        <div class="kpi-sub">против 2 750 мс без батчинга</div>
+      </div>
+    </section>
+
+    <!-- Layer 2: Stacked Horizontal Bar Chart (LOC by Country) -->
+    <section class="panel" aria-label="Объём странового Rust-кода по странам">
+      <div class="panel-header">
+        <h2 class="panel-title">Объём странового Rust-кода по юрисдикциям (LOC)</h2>
+        <span class="panel-tag">Оценка модели • база RU ≈ 26 000 LOC</span>
+      </div>
+      <div class="legend" aria-label="Легенда диаграммы объёма кода">
+        <span class="legend-item">
+          <span class="legend-swatch" style="background:#D93025;"></span>
+          <span>Статический Rust в aifina-rs</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch" style="background:#1A73E8;"></span>
+          <span>Внешний Calc WASM</span>
+        </span>
+        <span class="legend-item">
+          <span class="legend-swatch" style="background:#12B5CB;"></span>
+          <span>Внешний Transport WASM</span>
+        </span>
+      </div>
+      <div class="chart-wrap" id="chart-loc"><svg width="744" height="254" viewBox="0 0 744 254" role="img" aria-label="Стековая горизонтальная диаграмма объёма Rust-кода по странам"><line x1="92" y1="4" x2="92" y2="218" stroke="var(--line)" stroke-width="1"></line><text x="92" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">0</text><line x1="189.14285714285714" y1="4" x2="189.14285714285714" y2="218" stroke="var(--grid-line)" stroke-width="1"></line><text x="189.14285714285714" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">5&nbsp;000</text><line x1="286.2857142857143" y1="4" x2="286.2857142857143" y2="218" stroke="var(--grid-line)" stroke-width="1"></line><text x="286.2857142857143" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">10&nbsp;000</text><line x1="383.42857142857144" y1="4" x2="383.42857142857144" y2="218" stroke="var(--grid-line)" stroke-width="1"></line><text x="383.42857142857144" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">15&nbsp;000</text><line x1="480.57142857142856" y1="4" x2="480.57142857142856" y2="218" stroke="var(--grid-line)" stroke-width="1"></line><text x="480.57142857142856" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">20&nbsp;000</text><line x1="577.7142857142858" y1="4" x2="577.7142857142858" y2="218" stroke="var(--grid-line)" stroke-width="1"></line><text x="577.7142857142858" y="233" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">25&nbsp;000</text><text x="364" y="251" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-weight="500">Строки Rust-кода (LOC)</text><line x1="0" y1="43" x2="744" y2="43" stroke="var(--line)" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"></line><g><rect x="0" y="4" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="25" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="700">RU (До)</text><rect x="92" y="11" width="388.57142857142856" height="20" rx="2" fill="#D93025" pointer-events="none"></rect><text x="286.2857142857143" y="24.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">20&nbsp;000</text><rect x="480.57142857142856" y="11" width="116.57142857142857" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><text x="538.8571428571429" y="24.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">6&nbsp;000</text><text x="604.1428571428571" y="25" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>26&nbsp;000</tspan></text></g><g><rect x="0" y="48" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="69" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="700">RU (После)</text><rect x="92" y="55" width="125.3142857142857" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><text x="154.65714285714284" y="68.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">6&nbsp;450</text><rect x="217.3142857142857" y="55" width="42.74285714285714" height="20" rx="2" fill="#12B5CB" pointer-events="none"></rect><text x="267.0571428571429" y="69" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>8&nbsp;650</tspan><tspan fill="var(--positive-text)" font-weight="600" font-size="11"> (-66,7%)</tspan></text></g><g><rect x="0" y="82" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="103" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="500">KZ (Новая)</text><rect x="92" y="89" width="62.17142857142857" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><text x="123.08571428571429" y="102.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">3&nbsp;200</text><rect x="154.17142857142858" y="89" width="29.142857142857142" height="20" rx="2" fill="#12B5CB" pointer-events="none"></rect><text x="190.3142857142857" y="103" text-anchor="start" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>4&nbsp;700</tspan></text></g><g><rect x="0" y="116" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="137" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="500">BY (Новая)</text><rect x="92" y="123" width="54.400000000000006" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><text x="119.2" y="136.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">2&nbsp;800</text><rect x="146.4" y="123" width="23.314285714285713" height="20" rx="2" fill="#12B5CB" pointer-events="none"></rect><text x="176.71428571428572" y="137" text-anchor="start" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>4&nbsp;000</tspan></text></g><g><rect x="0" y="150" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="171" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="500">UZ (Новая)</text><rect x="92" y="157" width="46.628571428571426" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><text x="115.31428571428572" y="170.8" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums">2&nbsp;400</text><rect x="138.62857142857143" y="157" width="21.37142857142857" height="20" rx="2" fill="#12B5CB" pointer-events="none"></rect><text x="167" y="171" text-anchor="start" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>3&nbsp;500</tspan></text></g><g><rect x="0" y="184" width="744" height="34" rx="4" class="svg-row-hit"></rect><text x="82" y="205" text-anchor="end" fill="var(--text)" font-size="12.5" font-weight="500">AE (Новая)</text><rect x="92" y="191" width="34.97142857142857" height="20" rx="2" fill="#1A73E8" pointer-events="none"></rect><rect x="126.97142857142856" y="191" width="17.485714285714284" height="20" rx="2" fill="#12B5CB" pointer-events="none"></rect><text x="151.45714285714286" y="205" text-anchor="start" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>2&nbsp;700</tspan></text></g></svg></div>
+    </section>
+
+    <!-- Layer 3: Horizontal Bar Chart (Batch Latency 50,000 lines) -->
+    <section class="panel" aria-label="Задержка пакетного проведения 50 000 строк">
+      <div class="panel-header">
+        <h2 class="panel-title">Задержка пакетного проведения 50 000 строк маркетплейса (мс)</h2>
+        <span class="panel-tag">Оценка модели • меньше — лучше</span>
+      </div>
+      <div class="chart-wrap" id="chart-latency"><svg width="744" height="216" viewBox="0 0 744 216" role="img" aria-label="Горизонтальная диаграмма задержки проведения 50 000 строк"><line x1="212" y1="4" x2="212" y2="180" stroke="var(--line)" stroke-width="1"></line><text x="212" y="195" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">0</text><line x1="332" y1="4" x2="332" y2="180" stroke="var(--grid-line)" stroke-width="1"></line><text x="332" y="195" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">3&nbsp;000</text><line x1="452" y1="4" x2="452" y2="180" stroke="var(--grid-line)" stroke-width="1"></line><text x="452" y="195" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">6&nbsp;000</text><line x1="572" y1="4" x2="572" y2="180" stroke="var(--grid-line)" stroke-width="1"></line><text x="572" y="195" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-variant-numeric="tabular-nums">9&nbsp;000</text><text x="402" y="213" text-anchor="middle" fill="var(--text-secondary)" font-size="11" font-weight="500">Время обработки 50 000 строк (мс)</text><g><rect x="0" y="4" width="744" height="44" rx="4" class="svg-row-hit"></rect><text x="202" y="24" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none">Core Declarative Engine</text><text x="202" y="39" text-anchor="end" fill="var(--text-secondary)" font-size="11" pointer-events="none">3 мкс/стр.</text><rect x="212" y="15" width="6" height="22" rx="3" fill="#81C995" pointer-events="none"></rect><text x="226" y="30" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>150 мс</tspan><tspan fill="var(--text-secondary)" font-weight="400" font-size="11"> • 333 333 стр./с</tspan></text></g><g><rect x="0" y="48" width="744" height="44" rx="4" class="svg-row-hit"></rect><text x="202" y="68" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none">WASM Component (батч 250 стр.)</text><text x="202" y="83" text-anchor="end" fill="var(--text-secondary)" font-size="11" pointer-events="none">8,2 мкс/стр.</text><rect x="212" y="59" width="16.36" height="22" rx="3" fill="#1A73E8" pointer-events="none"></rect><text x="236.36" y="74" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>409 мс</tspan><tspan fill="var(--text-secondary)" font-weight="400" font-size="11"> • 122 249 стр./с</tspan></text></g><g><rect x="0" y="92" width="744" height="44" rx="4" class="svg-row-hit"></rect><text x="202" y="112" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none">WASM Component (1 инстанс/стр.)</text><text x="202" y="127" text-anchor="end" fill="var(--text-secondary)" font-size="11" pointer-events="none">55 мкс/стр.</text><rect x="212" y="103" width="110" height="22" rx="3" fill="#FA903E" pointer-events="none"></rect><text x="330" y="118" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>2&nbsp;750 мс</tspan><tspan fill="var(--text-secondary)" font-weight="400" font-size="11"> • 18 182 стр./с</tspan></text></g><g><rect x="0" y="136" width="744" height="44" rx="4" class="svg-row-hit"></rect><text x="202" y="156" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" pointer-events="none">Out-of-process bwrap IPC</text><text x="202" y="171" text-anchor="end" fill="var(--text-secondary)" font-size="11" pointer-events="none">180 мкс/стр.</text><rect x="212" y="147" width="360" height="22" rx="3" fill="#D93025" pointer-events="none"></rect><text x="580" y="162" text-anchor="start" fill="var(--text)" font-size="12" font-weight="700" pointer-events="none" font-variant-numeric="tabular-nums"><tspan>9&nbsp;000 мс</tspan><tspan fill="var(--text-secondary)" font-weight="400" font-size="11"> • 5 556 стр./с</tspan></text></g></svg></div>
+    </section>
+
+    <p class="caption">
+      Расчётная архитектурная модель (база: ~50 модулей ≈ 20 000 LOC в packs/ru/connector + 6 000 LOC в packs/ru/wasm): перенос на трёхслойную модель обнуляет статический страновой Rust в бинарнике <b>aifina-rs</b> (-100%) и сокращает суммарный страновой Rust-код по пяти юрисдикциям на <b>81,9%</b> (со 130 000 до 23 550 LOC внешних WASM-артефактов). Для сохранения пропускной способности на батчах из 50 000 строк 85% проводок исполняются нативно в Core Declarative Engine (<b>150 мс</b>), а вызовы WASM агрегируются батчами по 250 строк (<b>409 мс</b> вместо 2 750 мс при покадровом инстанцировании).
+    </p>
+
+    <p class="sources">
+      Источники данных:
+      <a href="https://github.com/paritytech/substrate/issues/10244" target="_blank" rel="noopener noreferrer">Parity Substrate (бенчмарки инстанцирования Wasmtime)</a>,
+      <a href="https://deployindex.io/edge-serverless-runtimes/cloudflare-workerd-v8-isolates-vs-wasmtime-latency/" target="_blank" rel="noopener noreferrer">DeployIndex (Wasmtime pooling allocator latency)</a>,
+      расчётная архитектурная модель AiFina 2.0.
+    </p>
+  </div>
+
+  <div class="tooltip" id="tooltip" role="tooltip" aria-hidden="true"></div>
+
+  <script>
+    (function () {
+      // Theme synchronization with host page
+      window.addEventListener('message', function (event) {
+        if (!event || !event.data) return;
+        var theme = event.data.theme;
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.setAttribute('data-theme', theme);
+        }
+      });
+
+      var COLORS = {
+        staticCore: '#D93025',
+        calcWasm: '#1A73E8',
+        transportWasm: '#12B5CB',
+        coreEngine: '#81C995',
+        batchedWasm: '#1A73E8',
+        naiveWasm: '#FA903E',
+        bwrapIpc: '#D93025'
+      };
+
+      var locByCountry = [
+        { country: 'RU (До)',    staticCore: 20000, calcWasm: 6000, transportWasm: 0,    declJsonYaml: 4500,  note: '' },
+        { country: 'RU (После)', staticCore: 0,     calcWasm: 6450, transportWasm: 2200, declJsonYaml: 14000, note: '-66,7%' },
+        { country: 'KZ (Новая)', staticCore: 0,     calcWasm: 3200, transportWasm: 1500, declJsonYaml: 9500,  note: '' },
+        { country: 'BY (Новая)', staticCore: 0,     calcWasm: 2800, transportWasm: 1200, declJsonYaml: 8500,  note: '' },
+        { country: 'UZ (Новая)', staticCore: 0,     calcWasm: 2400, transportWasm: 1100, declJsonYaml: 8000,  note: '' },
+        { country: 'AE (Новая)', staticCore: 0,     calcWasm: 1800, transportWasm: 900,  declJsonYaml: 7000,  note: '' }
+      ];
+
+      var latency50k = [
+        {
+          mode: 'Core Declarative Engine (3 мкс/стр.)',
+          shortName: 'Core Declarative Engine',
+          subLabel: '3 мкс/стр.',
+          perLineUs: '3 мкс/стр.',
+          ms: 150,
+          throughput: '333 333 стр./с',
+          color: COLORS.coreEngine,
+          ratio: 'Базовый уровень (1×)'
+        },
+        {
+          mode: 'WASM Component (батч 250 стр., 8,2 мкс/стр.)',
+          shortName: 'WASM Component (батч 250 стр.)',
+          subLabel: '8,2 мкс/стр.',
+          perLineUs: '8,2 мкс/стр.',
+          ms: 409,
+          throughput: '122 249 стр./с',
+          color: COLORS.batchedWasm,
+          ratio: '2,7× от Core Engine'
+        },
+        {
+          mode: 'WASM Component (1 инстанс/стр., 55 мкс/стр.)',
+          shortName: 'WASM Component (1 инстанс/стр.)',
+          subLabel: '55 мкс/стр.',
+          perLineUs: '55 мкс/стр.',
+          ms: 2750,
+          throughput: '18 182 стр./с',
+          color: COLORS.naiveWasm,
+          ratio: '18,3× от Core Engine'
+        },
+        {
+          mode: 'Out-of-process bwrap IPC (180 мкс/стр.)',
+          shortName: 'Out-of-process bwrap IPC',
+          subLabel: '180 мкс/стр.',
+          perLineUs: '180 мкс/стр.',
+          ms: 9000,
+          throughput: '5 556 стр./с',
+          color: COLORS.bwrapIpc,
+          ratio: '60× от Core Engine'
+        }
+      ];
+
+      function fmtNum(n) {
+        return n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
+      }
+
+      var SVG_NS = 'http://www.w3.org/2000/svg';
+      function el(tag, attrs, textContent) {
+        var node = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+          for (var k in attrs) {
+            if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+              node.setAttribute(k, String(attrs[k]));
+            }
+          }
+        }
+        if (textContent !== undefined && textContent !== null) {
+          node.textContent = textContent;
+        }
+        return node;
+      }
+
+      // Tooltip management
+      var tooltip = document.getElementById('tooltip');
+
+      function showTooltip(html, clientX, clientY) {
+        tooltip.innerHTML = html;
+        tooltip.style.display = 'block';
+        tooltip.setAttribute('aria-hidden', 'false');
+        positionTooltip(clientX, clientY);
+      }
+
+      function positionTooltip(clientX, clientY) {
+        if (tooltip.style.display !== 'block') return;
+        var pad = 12;
+        var rect = tooltip.getBoundingClientRect();
+        var vw = window.innerWidth;
+        var vh = window.innerHeight;
+        var left = clientX + 14;
+        var top = clientY + 14;
+        if (left + rect.width + pad > vw) {
+          left = clientX - rect.width - 14;
+        }
+        if (left < pad) left = pad;
+        if (top + rect.height + pad > vh) {
+          top = clientY - rect.height - 14;
+        }
+        if (top < pad) top = pad;
+        tooltip.style.left = left + 'px';
+        tooltip.style.top = top + 'px';
+      }
+
+      function hideTooltip() {
+        tooltip.style.display = 'none';
+        tooltip.setAttribute('aria-hidden', 'true');
+      }
+
+      function bindTooltip(target, htmlBuilder) {
+        target.addEventListener('mouseenter', function (e) {
+          showTooltip(htmlBuilder(), e.clientX, e.clientY);
+        });
+        target.addEventListener('mousemove', function (e) {
+          positionTooltip(e.clientX, e.clientY);
+        });
+        target.addEventListener('mouseleave', hideTooltip);
+      }
+
+      function renderLocChart() {
+        var container = document.getElementById('chart-loc');
+        var width = Math.max(260, Math.floor(container.clientWidth || 736));
+        var isCompact = width < 480;
+        var maxVal = 28000;
+        var ticks = isCompact ? [0, 10000, 20000, 28000] : [0, 5000, 10000, 15000, 20000, 25000];
+
+        var leftPad = isCompact ? 76 : 92;
+        var rightPad = isCompact ? 62 : 108;
+        var topPad = 4;
+        var bottomPad = 36;
+        var rowHeight = isCompact ? 32 : 34;
+        var barHeight = isCompact ? 18 : 20;
+        var gapAfterFirst = 10;
+
+        var plotWidth = Math.max(100, width - leftPad - rightPad);
+        var totalHeight = topPad + locByCountry.length * rowHeight + gapAfterFirst + bottomPad;
+
+        function xScale(v) {
+          return leftPad + (v / maxVal) * plotWidth;
+        }
+
+        var svg = el('svg', {
+          width: width,
+          height: totalHeight,
+          viewBox: '0 0 ' + width + ' ' + totalHeight,
+          role: 'img',
+          'aria-label': 'Стековая горизонтальная диаграмма объёма Rust-кода по странам'
+        });
+
+        var plotBottom = topPad + locByCountry.length * rowHeight + gapAfterFirst;
+
+        // Vertical grid lines & X-axis tick labels
+        ticks.forEach(function (t) {
+          var x = xScale(t);
+          svg.appendChild(el('line', {
+            x1: x,
+            y1: topPad,
+            x2: x,
+            y2: plotBottom,
+            stroke: t === 0 ? 'var(--line)' : 'var(--grid-line)',
+            'stroke-width': 1
+          }));
+
+          svg.appendChild(el('text', {
+            x: x,
+            y: plotBottom + 15,
+            'text-anchor': 'middle',
+            fill: 'var(--text-secondary)',
+            'font-size': isCompact ? 10 : 11,
+            'font-variant-numeric': 'tabular-nums'
+          }, fmtNum(t)));
+        });
+
+        // X-axis caption
+        svg.appendChild(el('text', {
+          x: leftPad + plotWidth / 2,
+          y: totalHeight - 3,
+          'text-anchor': 'middle',
+          fill: 'var(--text-secondary)',
+          'font-size': 11,
+          'font-weight': 500
+        }, 'Строки Rust-кода (LOC)'));
+
+        // Divider between RU (До) and target 3-layer countries
+        var sepY = topPad + rowHeight + gapAfterFirst / 2;
+        svg.appendChild(el('line', {
+          x1: 0,
+          y1: sepY,
+          x2: width,
+          y2: sepY,
+          stroke: 'var(--line)',
+          'stroke-width': 1,
+          'stroke-dasharray': '3,3',
+          opacity: 0.75
+        }));
+
+        // Rows
+        locByCountry.forEach(function (d, idx) {
+          var rowTop = topPad + idx * rowHeight + (idx > 0 ? gapAfterFirst : 0);
+          var barY = rowTop + (rowHeight - barHeight) / 2;
+          var midY = rowTop + rowHeight / 2;
+          var total = d.staticCore + d.calcWasm + d.transportWasm;
+
+          var g = el('g');
+
+          // Interactive row hover hit area
+          var hit = el('rect', {
+            x: 0,
+            y: rowTop,
+            width: width,
+            height: rowHeight,
+            rx: 4,
+            class: 'svg-row-hit'
+          });
+          g.appendChild(hit);
+
+          // Country label
+          g.appendChild(el('text', {
+            x: leftPad - 10,
+            y: midY + 4,
+            'text-anchor': 'end',
+            fill: 'var(--text)',
+            'font-size': isCompact ? 11.5 : 12.5,
+            'font-weight': idx <= 1 ? 700 : 500
+          }, d.country));
+
+          // Stacked bar segments
+          var cursorX = leftPad;
+          var segments = [
+            { key: 'staticCore', val: d.staticCore, color: COLORS.staticCore },
+            { key: 'calcWasm', val: d.calcWasm, color: COLORS.calcWasm },
+            { key: 'transportWasm', val: d.transportWasm, color: COLORS.transportWasm }
+          ];
+
+          segments.forEach(function (seg) {
+            if (seg.val <= 0) return;
+            var segW = (seg.val / maxVal) * plotWidth;
+            g.appendChild(el('rect', {
+              x: cursorX,
+              y: barY,
+              width: Math.max(1.5, segW),
+              height: barHeight,
+              rx: 2,
+              fill: seg.color,
+              'pointer-events': 'none'
+            }));
+
+            // Direct segment value inside bar if wide enough
+            if (segW >= 46) {
+              g.appendChild(el('text', {
+                x: cursorX + segW / 2,
+                y: midY + 3.8,
+                'text-anchor': 'middle',
+                fill: '#FFFFFF',
+                'font-size': 10.5,
+                'font-weight': 600,
+                'pointer-events': 'none',
+                'font-variant-numeric': 'tabular-nums'
+              }, fmtNum(seg.val)));
+            }
+            cursorX += segW;
+          });
+
+          // Direct total label right of bar
+          var endX = xScale(total);
+          var labelText = fmtNum(total);
+          var totalNode = el('text', {
+            x: endX + 7,
+            y: midY + 4,
+            'text-anchor': 'start',
+            fill: 'var(--text)',
+            'font-size': isCompact ? 11 : 12,
+            'font-weight': idx <= 1 ? 700 : 600,
+            'pointer-events': 'none',
+            'font-variant-numeric': 'tabular-nums'
+          });
+          totalNode.appendChild(el('tspan', {}, labelText));
+          if (d.note && !isCompact) {
+            totalNode.appendChild(el('tspan', {
+              fill: 'var(--positive-text)',
+              'font-weight': 600,
+              'font-size': 11
+            }, ' (' + d.note + ')'));
+          }
+          g.appendChild(totalNode);
+
+          bindTooltip(hit, function () {
+            return (
+              '<div class="tooltip-title">' + d.country + '</div>' +
+              '<div class="tooltip-row">' +
+                '<span class="tooltip-label"><span class="tooltip-dot" style="background:' + COLORS.staticCore + '"></span>Статический Rust (aifina-rs)</span>' +
+                '<span class="tooltip-val">' + fmtNum(d.staticCore) + ' LOC</span>' +
+              '</div>' +
+              '<div class="tooltip-row">' +
+                '<span class="tooltip-label"><span class="tooltip-dot" style="background:' + COLORS.calcWasm + '"></span>Внешний Calc WASM</span>' +
+                '<span class="tooltip-val">' + fmtNum(d.calcWasm) + ' LOC</span>' +
+              '</div>' +
+              '<div class="tooltip-row">' +
+                '<span class="tooltip-label"><span class="tooltip-dot" style="background:' + COLORS.transportWasm + '"></span>Внешний Transport WASM</span>' +
+                '<span class="tooltip-val">' + fmtNum(d.transportWasm) + ' LOC</span>' +
+              '</div>' +
+              '<div class="tooltip-divider"></div>' +
+              '<div class="tooltip-row">' +
+                '<span class="tooltip-label" style="color:var(--tooltip-text);font-weight:600;">Итого Rust-кода</span>' +
+                '<span class="tooltip-val">' + fmtNum(total) + ' LOC</span>' +
+              '</div>' +
+              '<div class="tooltip-row">' +
+                '<span class="tooltip-label">Декларативные JSON/YAML</span>' +
+                '<span class="tooltip-val">~' + fmtNum(d.declJsonYaml) + ' LOC</span>' +
+              '</div>'
+            );
+          });
+
+          svg.appendChild(g);
+        });
+
+        container.innerHTML = '';
+        container.appendChild(svg);
+      }
+
+      function renderLatencyChart() {
+        var container = document.getElementById('chart-latency');
+        var width = Math.max(260, Math.floor(container.clientWidth || 736));
+        var isCompact = width < 540;
+        var maxVal = 9500;
+        var ticks = [0, 3000, 6000, 9000];
+
+        if (isCompact) {
+          // Compact stacked layout for narrow mobile screens (zero clipping, full-width bars)
+          var topPad = 4;
+          var bottomPad = 36;
+          var rowHeight = 52;
+          var barHeight = 16;
+          var padX = 4;
+          var plotWidth = Math.max(120, width - padX * 2);
+          var plotBottom = topPad + latency50k.length * rowHeight;
+          var totalHeight = plotBottom + bottomPad;
+
+          var xScaleC = function (v) { return padX + (v / maxVal) * plotWidth; };
+
+          var svgC = el('svg', {
+            width: width,
+            height: totalHeight,
+            viewBox: '0 0 ' + width + ' ' + totalHeight,
+            role: 'img',
+            'aria-label': 'Горизонтальная диаграмма задержки проведения 50 000 строк'
+          });
+
+          ticks.forEach(function (t) {
+            var x = xScaleC(t);
+            svgC.appendChild(el('line', {
+              x1: x,
+              y1: topPad,
+              x2: x,
+              y2: plotBottom,
+              stroke: t === 0 ? 'var(--line)' : 'var(--grid-line)',
+              'stroke-width': 1
+            }));
+            svgC.appendChild(el('text', {
+              x: t === 0 ? x + 2 : x,
+              y: plotBottom + 14,
+              'text-anchor': t === 0 ? 'start' : 'middle',
+              fill: 'var(--text-secondary)',
+              'font-size': 10,
+              'font-variant-numeric': 'tabular-nums'
+            }, fmtNum(t)));
+          });
+
+          svgC.appendChild(el('text', {
+            x: padX + plotWidth / 2,
+            y: totalHeight - 3,
+            'text-anchor': 'middle',
+            fill: 'var(--text-secondary)',
+            'font-size': 11,
+            'font-weight': 500
+          }, 'Время обработки 50 000 строк (мс)'));
+
+          latency50k.forEach(function (d, idx) {
+            var rowTop = topPad + idx * rowHeight;
+            var g = el('g');
+
+            var hit = el('rect', {
+              x: 0,
+              y: rowTop,
+              width: width,
+              height: rowHeight - 2,
+              rx: 4,
+              class: 'svg-row-hit'
+            });
+            g.appendChild(hit);
+
+            g.appendChild(el('text', {
+              x: padX,
+              y: rowTop + 15,
+              fill: 'var(--text)',
+              'font-size': 11.5,
+              'font-weight': 600,
+              'pointer-events': 'none'
+            }, d.shortName));
+
+            var metricNode = el('text', {
+              x: width - padX,
+              y: rowTop + 15,
+              'text-anchor': 'end',
+              fill: 'var(--text)',
+              'font-size': 11.5,
+              'font-weight': 700,
+              'pointer-events': 'none',
+              'font-variant-numeric': 'tabular-nums'
+            });
+            metricNode.appendChild(el('tspan', {}, fmtNum(d.ms) + ' мс'));
+            metricNode.appendChild(el('tspan', {
+              fill: 'var(--text-secondary)',
+              'font-weight': 400,
+              'font-size': 10.5
+            }, ' • ' + d.throughput));
+            g.appendChild(metricNode);
+
+            var barW = Math.max(5, (d.ms / maxVal) * plotWidth);
+            g.appendChild(el('rect', {
+              x: padX,
+              y: rowTop + 23,
+              width: barW,
+              height: barHeight,
+              rx: 3,
+              fill: d.color,
+              'pointer-events': 'none'
+            }));
+
+            bindTooltip(hit, function () { return latencyTooltipHtml(d); });
+            svgC.appendChild(g);
+          });
+
+          container.innerHTML = '';
+          container.appendChild(svgC);
+          return;
+        }
+
+        // Desktop layout (>= 540px)
+        var leftPad = 212;
+        var rightPad = 152;
+        var topPadD = 4;
+        var bottomPadD = 36;
+        var rowHeightD = 44;
+        var barHeightD = 22;
+
+        var plotWidthD = Math.max(140, width - leftPad - rightPad);
+        var plotBottomD = topPadD + latency50k.length * rowHeightD;
+        var totalHeightD = plotBottomD + bottomPadD;
+
+        function xScaleD(v) {
+          return leftPad + (v / maxVal) * plotWidthD;
+        }
+
+        var svg = el('svg', {
+          width: width,
+          height: totalHeightD,
+          viewBox: '0 0 ' + width + ' ' + totalHeightD,
+          role: 'img',
+          'aria-label': 'Горизонтальная диаграмма задержки проведения 50 000 строк'
+        });
+
+        ticks.forEach(function (t) {
+          var x = xScaleD(t);
+          svg.appendChild(el('line', {
+            x1: x,
+            y1: topPadD,
+            x2: x,
+            y2: plotBottomD,
+            stroke: t === 0 ? 'var(--line)' : 'var(--grid-line)',
+            'stroke-width': 1
+          }));
+
+          svg.appendChild(el('text', {
+            x: x,
+            y: plotBottomD + 15,
+            'text-anchor': 'middle',
+            fill: 'var(--text-secondary)',
+            'font-size': 11,
+            'font-variant-numeric': 'tabular-nums'
+          }, fmtNum(t)));
+        });
+
+        svg.appendChild(el('text', {
+          x: leftPad + plotWidthD / 2,
+          y: totalHeightD - 3,
+          'text-anchor': 'middle',
+          fill: 'var(--text-secondary)',
+          'font-size': 11,
+          'font-weight': 500
+        }, 'Время обработки 50 000 строк (мс)'));
+
+        latency50k.forEach(function (d, idx) {
+          var rowTop = topPadD + idx * rowHeightD;
+          var barY = rowTop + (rowHeightD - barHeightD) / 2;
+          var midY = rowTop + rowHeightD / 2;
+
+          var g = el('g');
+
+          var hit = el('rect', {
+            x: 0,
+            y: rowTop,
+            width: width,
+            height: rowHeightD,
+            rx: 4,
+            class: 'svg-row-hit'
+          });
+          g.appendChild(hit);
+
+          // Two-line crisp mode label on Y-axis
+          g.appendChild(el('text', {
+            x: leftPad - 10,
+            y: midY - 2,
+            'text-anchor': 'end',
+            fill: 'var(--text)',
+            'font-size': 12,
+            'font-weight': 600,
+            'pointer-events': 'none'
+          }, d.shortName));
+
+          g.appendChild(el('text', {
+            x: leftPad - 10,
+            y: midY + 13,
+            'text-anchor': 'end',
+            fill: 'var(--text-secondary)',
+            'font-size': 11,
+            'pointer-events': 'none'
+          }, d.subLabel));
+
+          // Bar
+          var barW = Math.max(6, (d.ms / maxVal) * plotWidthD);
+          g.appendChild(el('rect', {
+            x: leftPad,
+            y: barY,
+            width: barW,
+            height: barHeightD,
+            rx: 3,
+            fill: d.color,
+            'pointer-events': 'none'
+          }));
+
+          // Direct value + throughput right of bar
+          var labelNode = el('text', {
+            x: leftPad + barW + 8,
+            y: midY + 4,
+            'text-anchor': 'start',
+            fill: 'var(--text)',
+            'font-size': 12,
+            'font-weight': 700,
+            'pointer-events': 'none',
+            'font-variant-numeric': 'tabular-nums'
+          });
+          labelNode.appendChild(el('tspan', {}, fmtNum(d.ms) + ' мс'));
+          labelNode.appendChild(el('tspan', {
+            fill: 'var(--text-secondary)',
+            'font-weight': 400,
+            'font-size': 11
+          }, ' • ' + d.throughput));
+          g.appendChild(labelNode);
+
+          bindTooltip(hit, function () { return latencyTooltipHtml(d); });
+          svg.appendChild(g);
+        });
+
+        container.innerHTML = '';
+        container.appendChild(svg);
+      }
+
+      function latencyTooltipHtml(d) {
+        return (
+          '<div class="tooltip-title">' + d.shortName + '</div>' +
+          '<div class="tooltip-row">' +
+            '<span class="tooltip-label"><span class="tooltip-dot" style="background:' + d.color + '"></span>Батч 50 000 строк</span>' +
+            '<span class="tooltip-val">' + fmtNum(d.ms) + ' мс</span>' +
+          '</div>' +
+          '<div class="tooltip-row">' +
+            '<span class="tooltip-label">Задержка на 1 строку</span>' +
+            '<span class="tooltip-val">' + d.perLineUs + '</span>' +
+          '</div>' +
+          '<div class="tooltip-row">' +
+            '<span class="tooltip-label">Пропускная способность</span>' +
+            '<span class="tooltip-val">' + d.throughput + '</span>' +
+          '</div>' +
+          '<div class="tooltip-divider"></div>' +
+          '<div class="tooltip-row">' +
+            '<span class="tooltip-label">Относительно Core Engine</span>' +
+            '<span class="tooltip-val">' + d.ratio + '</span>' +
+          '</div>'
+        );
+      }
+
+      function renderAll() {
+        renderLocChart();
+        renderLatencyChart();
+      }
+
+      // Immediate synchronous render for headless screenshots
+      renderAll();
+
+      // Responsive re-render on resize
+      if (typeof ResizeObserver !== 'undefined') {
+        var lastWidth = 0;
+        var ro = new ResizeObserver(function (entries) {
+          var w = Math.floor(entries[0].contentRect.width);
+          if (w > 0 && w !== lastWidth) {
+            lastWidth = w;
+            renderAll();
+          }
+        });
+        ro.observe(document.querySelector('.dashboard'));
+      } else {
+        window.addEventListener('resize', renderAll);
+      }
+    })();
+  </script>
+
+</body></html>

@@ -1,0 +1,1761 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://13mrpjjybag9aqhztgl1r4289x160rg0janw2kx12h54q3wrm4-h1039199418.scf.usercontent.goog/2e53b1d6-e077-4c8a-8aa2-17a12811a844 -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Пределы точности JS Number и переполнение i64 vs i128</title>
+<link rel="preconnect" href="https://fonts.googleapis.com/">
+<link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #FFFFFF;
+    --text-primary: #1B1C1D;
+    --text-secondary: #575B5F;
+    --line: #C4C7C5;
+    --grid-line: #E6E8EB;
+    --bar-red: #D93025;
+    --bar-blue: #1A73E8;
+    --bar-gray: #9AA0A6;
+    --bar-green: #81C995;
+    --badge-red-bg: rgba(217, 48, 37, 0.11);
+    --badge-red-text: #B3261E;
+    --badge-green-text: #135A29;
+    --ref-line: #575B5F;
+    --ref-danger: #D93025;
+    --tooltip-bg: #1B1C1D;
+    --tooltip-text: #FFFFFF;
+    --tooltip-muted: #C4C7C5;
+    --row-hover: rgba(27, 28, 29, 0.035);
+    --link: #1A73E8;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141414;
+      --text-primary: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --grid-line: #282B2D;
+      --bar-red: #D93025;
+      --bar-blue: #1A73E8;
+      --bar-gray: #8A9198;
+      --bar-green: #81C995;
+      --badge-red-bg: rgba(217, 48, 37, 0.22);
+      --badge-red-text: #FF8A80;
+      --badge-green-text: #0C3819;
+      --ref-line: #A2A9B0;
+      --ref-danger: #FF6B60;
+      --tooltip-bg: #26292B;
+      --tooltip-text: #FFFFFF;
+      --tooltip-muted: #A2A9B0;
+      --row-hover: rgba(255, 255, 255, 0.05);
+      --link: #8AB4F8;
+    }
+  }
+
+  html[data-theme="dark"] {
+    --bg: #141414;
+    --text-primary: #FFFFFF;
+    --text-secondary: #A2A9B0;
+    --line: #4A5050;
+    --grid-line: #282B2D;
+    --bar-red: #D93025;
+    --bar-blue: #1A73E8;
+    --bar-gray: #8A9198;
+    --bar-green: #81C995;
+    --badge-red-bg: rgba(217, 48, 37, 0.22);
+    --badge-red-text: #FF8A80;
+    --badge-green-text: #0C3819;
+    --ref-line: #A2A9B0;
+    --ref-danger: #FF6B60;
+    --tooltip-bg: #26292B;
+    --tooltip-text: #FFFFFF;
+    --tooltip-muted: #A2A9B0;
+    --row-hover: rgba(255, 255, 255, 0.05);
+    --link: #8AB4F8;
+  }
+
+  html[data-theme="light"] {
+    --bg: #FFFFFF;
+    --text-primary: #1B1C1D;
+    --text-secondary: #575B5F;
+    --line: #C4C7C5;
+    --grid-line: #E6E8EB;
+    --bar-red: #D93025;
+    --bar-blue: #1A73E8;
+    --bar-gray: #9AA0A6;
+    --bar-green: #81C995;
+    --badge-red-bg: rgba(217, 48, 37, 0.11);
+    --badge-red-text: #B3261E;
+    --badge-green-text: #135A29;
+    --ref-line: #575B5F;
+    --ref-danger: #D93025;
+    --tooltip-bg: #1B1C1D;
+    --tooltip-text: #FFFFFF;
+    --tooltip-muted: #C4C7C5;
+    --row-hover: rgba(27, 28, 29, 0.035);
+    --link: #1A73E8;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--text-primary);
+    font-family: "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  .card {
+    max-width: 800px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 16px 12px 14px;
+    background-color: var(--bg);
+  }
+
+  .chart-title {
+    font-size: 19px;
+    font-weight: 500;
+    line-height: 1.32;
+    color: var(--text-primary);
+    margin-bottom: 12px;
+    letter-spacing: -0.01em;
+  }
+
+  .chart-title b {
+    font-weight: 700;
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-bottom: 18px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .legend-swatch {
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+
+  .panel {
+    width: 100%;
+  }
+
+  .panel + .panel {
+    margin-top: 24px;
+  }
+
+  .panel-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 8px;
+    letter-spacing: 0.005em;
+  }
+
+  .panel-subtitle {
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+
+  .chart-svg {
+    display: block;
+    width: 100%;
+    overflow: visible;
+    user-select: none;
+  }
+
+  .bar-hit {
+    cursor: pointer;
+    fill: transparent;
+  }
+
+  .bar-hit:hover,
+  .bar-hit:focus {
+    fill: var(--row-hover);
+    outline: none;
+  }
+
+  .caption {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--grid-line);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  .caption b {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .sources {
+    margin-top: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }
+
+  .sources a {
+    color: var(--link);
+    text-decoration: none;
+  }
+
+  .sources a:hover {
+    text-decoration: underline;
+  }
+
+  .tooltip {
+    position: fixed;
+    z-index: 100;
+    pointer-events: none;
+    background: var(--tooltip-bg);
+    color: var(--tooltip-text);
+    border-radius: 6px;
+    padding: 10px 12px;
+    max-width: 310px;
+    font-size: 12px;
+    line-height: 1.42;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .tooltip.visible {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .tt-title {
+    font-weight: 700;
+    font-size: 12.5px;
+    margin-bottom: 5px;
+  }
+
+  .tt-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 3px;
+  }
+
+  .tt-label {
+    color: var(--tooltip-muted);
+    white-space: nowrap;
+  }
+
+  .tt-val {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    word-break: break-all;
+  }
+
+  .tt-note {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    color: var(--tooltip-muted);
+    font-size: 11.5px;
+  }
+
+  @media (max-width: 540px) {
+    .card {
+      padding: 12px 10px 10px;
+    }
+    .chart-title {
+      font-size: 16.5px;
+    }
+  }
+</style>
+</head>
+<body style="overflow: hidden;">
+<div class="card">
+  <h1 class="chart-title">Типы <b>i64</b> и <b>JS Number</b> переполняются на промежуточных расчетах и накопленных оборотах холдинга</h1>
+
+  <div class="legend" aria-label="Легенда">
+    <span class="legend-item">
+      <span class="legend-swatch" style="background: var(--bar-red);"></span>
+      <span>JS Number (f64) / переполнение i64</span>
+    </span>
+    <span class="legend-item">
+      <span class="legend-swatch" style="background: var(--bar-blue);"></span>
+      <span>Предел i64 (масштабированный)</span>
+    </span>
+    <span class="legend-item">
+      <span class="legend-swatch" style="background: var(--bar-gray);"></span>
+      <span>Базовые границы типов</span>
+    </span>
+    <span class="legend-item">
+      <span class="legend-swatch" style="background: var(--bar-green);"></span>
+      <span>Запас i128::MAX</span>
+    </span>
+  </div>
+
+  <section class="panel" aria-label="Порог точного представления сумм в основных единицах">
+    <div class="panel-title">
+      Порог точного представления сумм в основных единицах
+      <span class="panel-subtitle">(шкала log<sub>10</sub>)</span>
+    </div>
+    <div id="panel1-wrap"><svg class="chart-svg" viewBox="0 0 776 284" width="776" height="284" role="img" aria-label="Горизонтальная столбчатая диаграмма порогов точного представления сумм в основных единицах"><line x1="228" y1="22" x2="228" y2="258" stroke="var(--line)" stroke-width="1.2"></line><text x="228" y="273" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">9</tspan></text><line x1="388" y1="22" x2="388" y2="258" stroke="var(--grid-line)" stroke-width="1"></line><text x="388" y="273" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">12</tspan></text><line x1="548" y1="22" x2="548" y2="258" stroke="var(--grid-line)" stroke-width="1"></line><text x="548" y="273" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">15</tspan></text><line x1="708" y1="22" x2="708" y2="258" stroke="var(--grid-line)" stroke-width="1"></line><text x="708" y="273" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">18</tspan></text><line x1="388" y1="20" x2="388" y2="260" stroke="var(--ref-line)" stroke-width="1.25" stroke-dasharray="4 3"></line><text x="388" y="13" fill="var(--text-secondary)" font-size="11" font-weight="500" text-anchor="middle">1 трлн (10¹²)</text><rect class="bar-hit" x="0" y="26" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="41.5" fill="var(--text-primary)" font-size="12" font-weight="500" text-anchor="end" dominant-baseline="middle" pointer-events="none">JS Number (f64), масштаб 10⁻⁶</text><rect x="228" y="32" width="50.91145441018426" height="17" rx="2.5" fill="var(--bar-red)" pointer-events="none"></rect><text x="285.91145441018426" y="41" fill="var(--badge-red-text)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.01×10</tspan><tspan dy="-4" font-size="8.74">9</tspan><tspan dy="4" fill="var(--text-secondary)" font-weight="400" font-size="11"> (≈ 9 млрд)</tspan></text><rect class="bar-hit" x="0" y="55" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="70.5" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64, масштаб 10⁻⁸</text><rect x="228" y="61" width="104.79411876431072" height="17" rx="2.5" fill="var(--bar-blue)" pointer-events="none"></rect><text x="339.7941187643107" y="70" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">10</tspan><tspan dy="4" fill="var(--text-secondary)" font-weight="400" font-size="11"> (≈ 92 млрд)</tspan></text><rect class="bar-hit" x="0" y="84" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="99.5" fill="var(--text-primary)" font-size="12" font-weight="500" text-anchor="end" dominant-baseline="middle" pointer-events="none">JS Number (f64), 10⁻³ (BHD/KWD)</text><rect x="228" y="90" width="210.91145441018682" height="17" rx="2.5" fill="var(--bar-red)" pointer-events="none"></rect><text x="445.9114544101868" y="99" fill="var(--badge-red-text)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.01×10</tspan><tspan dy="-4" font-size="8.74">12</tspan><tspan dy="4" fill="var(--text-secondary)" font-weight="400" font-size="11"> (≈ 9 трлн)</tspan></text><rect class="bar-hit" x="0" y="113" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="128.5" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64, масштаб 10⁻⁶</text><rect x="228" y="119" width="211.46078543097678" height="17" rx="2.5" fill="var(--bar-blue)" pointer-events="none"></rect><text x="446.4607854309768" y="128" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">12</tspan><tspan dy="4" fill="var(--text-secondary)" font-weight="400" font-size="11"> (≈ 9.2 трлн)</tspan></text><rect class="bar-hit" x="0" y="142" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="157.5" fill="var(--text-primary)" font-size="12" font-weight="500" text-anchor="end" dominant-baseline="middle" pointer-events="none">JS Number (f64), 10⁻² (RUB/AED)</text><rect x="228" y="148" width="264.24478774352013" height="17" rx="2.5" fill="var(--bar-red)" pointer-events="none"></rect><text x="499.24478774352013" y="157" fill="var(--badge-red-text)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.01×10</tspan><tspan dy="-4" font-size="8.74">13</tspan><tspan dy="4" fill="var(--text-secondary)" font-weight="400" font-size="11"> (≈ 90 трлн)</tspan></text><rect class="bar-hit" x="0" y="171" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="186.5" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64, масштаб 10⁻⁴</text><rect x="228" y="177" width="318.1274520976435" height="17" rx="2.5" fill="var(--bar-blue)" pointer-events="none"></rect><text x="553.1274520976435" y="186" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">14</tspan></text><rect class="bar-hit" x="0" y="200" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="215.5" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64, масштаб 10⁻³ (BHD/KWD)</text><rect x="228" y="206" width="371.4607854309768" height="17" rx="2.5" fill="var(--bar-blue)" pointer-events="none"></rect><text x="606.4607854309768" y="215" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">15</tspan></text><rect class="bar-hit" x="0" y="229" width="776" height="29" rx="3" tabindex="0"></rect><text x="218" y="244.5" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64, масштаб 10⁻² (RUB/AED)</text><rect x="228" y="235" width="424.79411876431016" height="17" rx="2.5" fill="var(--bar-blue)" pointer-events="none"></rect><text x="659.7941187643102" y="244" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">16</tspan></text></svg></div>
+  </section>
+
+  <section class="panel" aria-label="Стресс-тест промежуточных вычислений и накопленных оборотов">
+    <div class="panel-title">
+      Стресс-тест промежуточных вычислений и накопленных оборотов
+      <span class="panel-subtitle">(сырое целое, шкала log<sub>10</sub>)</span>
+    </div>
+    <div id="panel2-wrap"><svg class="chart-svg" viewBox="0 0 776 224" width="776" height="224" role="img" aria-label="Горизонтальная столбчатая диаграмма стресс-тестов переполнения i64 и запаса i128"><line x1="228" y1="24" x2="228" y2="198" stroke="var(--line)" stroke-width="1.2"></line><text x="228" y="213" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">15</tspan></text><line x1="285.6" y1="24" x2="285.6" y2="198" stroke="var(--grid-line)" stroke-width="1"></line><text x="285.6" y="213" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">18</tspan></text><line x1="400.79999999999995" y1="24" x2="400.79999999999995" y2="198" stroke="var(--grid-line)" stroke-width="1"></line><text x="400.79999999999995" y="213" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">24</tspan></text><line x1="516" y1="24" x2="516" y2="198" stroke="var(--grid-line)" stroke-width="1"></line><text x="516" y="213" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">30</tspan></text><line x1="669.6" y1="24" x2="669.6" y2="198" stroke="var(--grid-line)" stroke-width="1"></line><text x="669.6" y="213" fill="var(--text-secondary)" font-size="11" font-weight="400" text-anchor="middle" dominant-baseline="middle"><tspan>10</tspan><tspan dy="-4" font-size="8.36">38</tspan></text><line x1="304.1258827551517" y1="22" x2="304.1258827551517" y2="200" stroke="var(--ref-danger)" stroke-width="1.4" stroke-dasharray="4 3"></line><text x="308.1258827551517" y="15" fill="var(--ref-danger)" font-size="11" font-weight="700" text-anchor="start">Порог i64::MAX (9.22×10¹⁸)</text><rect class="bar-hit" x="0" y="28" width="776" height="34" rx="3" tabindex="0"></rect><text x="218" y="46" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">JS Number (f64) точный предел 2⁵³</text><rect x="228" y="35" width="18.32812358766725" height="20" rx="2.5" fill="var(--bar-gray)" pointer-events="none"></rect><text x="253.32812358766725" y="45.5" fill="var(--text-secondary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.01×10</tspan><tspan dy="-4" font-size="8.74">15</tspan></text><rect class="bar-hit" x="0" y="62" width="776" height="34" rx="3" tabindex="0"></rect><text x="218" y="80" fill="var(--text-primary)" font-size="12" font-weight="400" text-anchor="end" dominant-baseline="middle" pointer-events="none">i64::MAX (предел 64-бит целого)</text><rect x="228" y="69" width="76.12588275515168" height="20" rx="2.5" fill="var(--bar-gray)" pointer-events="none"></rect><text x="311.1258827551517" y="79.5" fill="var(--text-secondary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>9.22×10</tspan><tspan dy="-4" font-size="8.74">18</tspan></text><rect class="bar-hit" x="0" y="96" width="776" height="34" rx="3" tabindex="0"></rect><text x="218" y="114" fill="var(--text-primary)" font-size="12" font-weight="600" text-anchor="end" dominant-baseline="middle" pointer-events="none">Оборот 50 трлн KZT (10 лет, 10⁻⁸)</text><rect x="228" y="103" width="128.62022408325157" height="20" rx="2.5" fill="var(--bar-red)" pointer-events="none"></rect><text x="363.62022408325157" y="113.5" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>5.00×10</tspan><tspan dy="-4" font-size="8.74">21</tspan></text><rect x="427.62022408325157" y="104" width="79" height="18" rx="3" fill="var(--badge-red-bg)" pointer-events="none"></rect><text x="467.12022408325157" y="113.5" fill="var(--badge-red-text)" font-size="10.5" font-weight="700" text-anchor="middle" dominant-baseline="middle" pointer-events="none">542× &gt; i64</text><rect class="bar-hit" x="0" y="130" width="776" height="34" rx="3" tabindex="0"></rect><text x="218" y="148" fill="var(--text-primary)" font-size="12" font-weight="600" text-anchor="end" dominant-baseline="middle" pointer-events="none">10 млн ед. × 500 тыс. KZT (10⁻⁶)</text><rect x="228" y="137" width="186.22022408325154" height="20" rx="2.5" fill="var(--bar-red)" pointer-events="none"></rect><text x="421.22022408325154" y="147.5" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>5.00×10</tspan><tspan dy="-4" font-size="8.74">24</tspan></text><rect x="485.22022408325154" y="138" width="105" height="18" rx="3" fill="var(--badge-red-bg)" pointer-events="none"></rect><text x="537.7202240832515" y="147.5" fill="var(--badge-red-text)" font-size="10.5" font-weight="700" text-anchor="middle" dominant-baseline="middle" pointer-events="none">5.4×10⁵× &gt; i64</text><rect class="bar-hit" x="0" y="164" width="776" height="34" rx="3" tabindex="0"></rect><text x="218" y="182" fill="var(--text-primary)" font-size="12" font-weight="600" text-anchor="end" dominant-baseline="middle" pointer-events="none">i128::MAX (предел 128-бит целого)</text><rect x="228" y="171" width="446.0315327999999" height="20" rx="2.5" fill="var(--bar-green)" pointer-events="none"></rect><text x="666.0315327999999" y="181.5" fill="var(--badge-green-text)" font-size="11" font-weight="700" text-anchor="end" dominant-baseline="middle" pointer-events="none">запас &gt;10¹³×</text><text x="681.0315327999999" y="181.5" fill="var(--text-primary)" font-size="11.5" font-weight="600" text-anchor="start" dominant-baseline="middle"><tspan>1.70×10</tspan><tspan dy="-4" font-size="8.74">38</tspan></text></svg></div>
+  </section>
+
+  <p class="caption">
+    Верхняя панель показывает максимальную точную денежную сумму в основных единицах валюты до потери точности в <b>JS Number (2<sup>53</sup>)</b> или переполнения <b>i64</b> при заданном масштабе. Нижняя панель сопоставляет предел <b>i64::MAX (9.22×10<sup>18</sup>)</b> с типовыми нагрузками холдинга: 10-летним оборотом 50 трлн KZT при масштабе 10<sup>−8</sup> (превышение в <b>542 раза</b>) и промежуточным произведением 10 млн ед. × 500 000 KZT при масштабе 10<sup>−6</sup> (превышение в <b>540 000 раз</b>). Тип <b>i128</b> сохраняет запас свыше 10<sup>13</sup>×.
+  </p>
+
+  <p class="sources">
+    Источники данных:
+    <a href="https://docs.adyen.com/development-resources/currency-codes" target="_blank" rel="noopener noreferrer">Adyen Currency Codes (ISO 4217)</a>,
+    <a href="https://schemity.com/blog/postgres-numeric-vs-double-precision-vs-money/" target="_blank" rel="noopener noreferrer">Schemity (PostgreSQL numeric vs double precision vs money)</a>,
+    аналитический расчет пределов IEEE 754 / i64 / i128.
+  </p>
+</div>
+
+<div id="tooltip" class="tooltip" role="tooltip" style="left: 203px; top: 574px;"><div class="tt-title">i64::MAX (предел 64-бит целого)</div><div class="tt-row"><span class="tt-label">Сырое целое значение:</span><span class="tt-val">9 223 372 036 854 775 807</span></div><div class="tt-row"><span class="tt-label">Порядок (log₁₀):</span><span class="tt-val">9.22×10<sup>18</sup> (18.96)</span></div><div class="tt-row"><span class="tt-label">Отношение к i64:</span><span class="tt-val">1.00× (граница i64)</span></div><div class="tt-note">Жесткий предел 64-битного знакового целого в SQLite INTEGER и PostgreSQL BIGINT.</div></div>
+
+<script>
+(function () {
+  // Theme postMessage listener
+  window.addEventListener('message', function (event) {
+    if (event && event.data && (event.data.theme === 'light' || event.data.theme === 'dark')) {
+      document.documentElement.setAttribute('data-theme', event.data.theme);
+    }
+  });
+
+  const panel1Data = [
+    {
+      label: 'JS Number (f64), масштаб 10⁻⁶',
+      shortLabel: 'JS Number, 10⁻⁶',
+      maxMajor: 9.00719925474e9,
+      log10: Math.log10(9007199254.74),
+      sciMantissa: '9.01',
+      sciExp: '9',
+      humanShort: '≈ 9 млрд',
+      exactStr: '9 007 199 254.74',
+      category: 'js_f64',
+      ratioToI64: 'Порог 2⁵³ при 6 знаках',
+      implication: 'При десериализации JSON Number в React 19 Web точность теряется уже выше 9 млрд — критично для цен и курсов с 6 знаками.'
+    },
+    {
+      label: 'i64, масштаб 10⁻⁸',
+      shortLabel: 'i64, 10⁻⁸',
+      maxMajor: 9.223372036855e10,
+      log10: Math.log10(92233720368.55),
+      sciMantissa: '9.22',
+      sciExp: '10',
+      humanShort: '≈ 92 млрд',
+      exactStr: '92 233 720 368.55',
+      category: 'i64',
+      ratioToI64: 'i64::MAX / 10⁸',
+      implication: 'Фиксированный масштаб 10⁻⁸ в i64 переполняется уже на 92.2 млрд — меньше годового оборота крупного холдинга в RUB/KZT.'
+    },
+    {
+      label: 'JS Number (f64), 10⁻³ (BHD/KWD)',
+      shortLabel: 'JS Number, 10⁻³ (BHD/KWD)',
+      maxMajor: 9.007199254740992e12,
+      log10: Math.log10(9007199254740.992),
+      sciMantissa: '9.01',
+      sciExp: '12',
+      humanShort: '≈ 9 трлн',
+      exactStr: '9 007 199 254 740.992',
+      category: 'js_f64',
+      ratioToI64: 'Порог 2⁵³ при 3 знаках',
+      implication: 'Валюты с 3 знаками (KWD, BHD) теряют точность в 1 филс при передаче числом в JSON выше 9 трлн.'
+    },
+    {
+      label: 'i64, масштаб 10⁻⁶',
+      shortLabel: 'i64, 10⁻⁶',
+      maxMajor: 9.22337203685478e12,
+      log10: Math.log10(9223372036854.78),
+      sciMantissa: '9.22',
+      sciExp: '12',
+      humanShort: '≈ 9.2 трлн',
+      exactStr: '9 223 372 036 854.78',
+      category: 'i64',
+      ratioToI64: 'i64::MAX / 10⁶',
+      implication: 'Для накопленных оборотов холдинга в KZT или UZS порог 9.2 трлн достигается за несколько лет.'
+    },
+    {
+      label: 'JS Number (f64), 10⁻² (RUB/AED)',
+      shortLabel: 'JS Number, 10⁻² (RUB/AED)',
+      maxMajor: 9.007199254740992e13,
+      log10: Math.log10(90071992547409.92),
+      sciMantissa: '9.01',
+      sciExp: '13',
+      humanShort: '≈ 90 трлн',
+      exactStr: '90 071 992 547 409.92',
+      category: 'js_f64',
+      ratioToI64: 'Порог 2⁵³ при 2 знаках',
+      implication: 'Потеря точности в 1 копейку / филс выше 90 трлн при JSON-сериализации как Number.'
+    },
+    {
+      label: 'i64, масштаб 10⁻⁴',
+      shortLabel: 'i64, 10⁻⁴',
+      maxMajor: 9.223372036854776e14,
+      log10: Math.log10(922337203685477.62),
+      sciMantissa: '9.22',
+      sciExp: '14',
+      humanShort: '',
+      exactStr: '922 337 203 685 477.62',
+      category: 'i64',
+      ratioToI64: 'i64::MAX / 10⁴',
+      implication: 'Достаточно для итоговых сумм, но не защищает от переполнения при промежуточных умножениях.'
+    },
+    {
+      label: 'i64, масштаб 10⁻³ (BHD/KWD)',
+      shortLabel: 'i64, 10⁻³ (BHD/KWD)',
+      maxMajor: 9.223372036854776e15,
+      log10: Math.log10(9223372036854776.00),
+      sciMantissa: '9.22',
+      sciExp: '15',
+      humanShort: '',
+      exactStr: '9 223 372 036 854 776.00',
+      category: 'i64',
+      ratioToI64: 'i64::MAX / 10³',
+      implication: 'Покрывает хранение в минорных единицах BHD/KWD, но требует i128 для арифметики.'
+    },
+    {
+      label: 'i64, масштаб 10⁻² (RUB/AED)',
+      shortLabel: 'i64, 10⁻² (RUB/AED)',
+      maxMajor: 9.223372036854776e16,
+      log10: Math.log10(92233720368547760.00),
+      sciMantissa: '9.22',
+      sciExp: '16',
+      humanShort: '',
+      exactStr: '92 233 720 368 547 760.00',
+      category: 'i64',
+      ratioToI64: 'i64::MAX / 10²',
+      implication: 'Максимум для 2 знаков (как у PostgreSQL money), но ломается при смешанных масштабах валют и курсах.'
+    }
+  ];
+
+  const panel2Data = [
+    {
+      label: 'JS Number (f64) точный предел 2⁵³',
+      shortLabel: 'JS Number (2⁵³)',
+      log10: Math.log10(9007199254740992),
+      sciMantissa: '9.01',
+      sciExp: '15',
+      exactStr: '9 007 199 254 740 992',
+      category: 'limit_fail',
+      callout: '',
+      ratioToI64: '0.00098× от i64::MAX',
+      implication: 'Выше 2⁵³ целые числа в JS/IEEE 754 округляются до четных — любая денежная сумма в OpenAPI должна передаваться строкой.'
+    },
+    {
+      label: 'i64::MAX (предел 64-бит целого)',
+      shortLabel: 'i64::MAX',
+      log10: Math.log10(9.223372036854775807e18),
+      sciMantissa: '9.22',
+      sciExp: '18',
+      exactStr: '9 223 372 036 854 775 807',
+      category: 'limit_fail',
+      callout: '',
+      ratioToI64: '1.00× (граница i64)',
+      implication: 'Жесткий предел 64-битного знакового целого в SQLite INTEGER и PostgreSQL BIGINT.'
+    },
+    {
+      label: 'Оборот 50 трлн KZT (10 лет, 10⁻⁸)',
+      shortLabel: '50 трлн KZT (10⁻⁸)',
+      log10: Math.log10(5e21),
+      sciMantissa: '5.00',
+      sciExp: '21',
+      exactStr: '5 000 000 000 000 000 000 000',
+      category: 'overflow_demand',
+      callout: '542× > i64',
+      ratioToI64: '542.1× > i64::MAX',
+      implication: 'Накопленный 10-летний оборот холдинга в KZT при масштабе 10⁻⁸ вызывает переполнение i64 в 542 раза.'
+    },
+    {
+      label: '10 млн ед. × 500 тыс. KZT (10⁻⁶)',
+      shortLabel: '10 млн × 500 тыс. KZT (10⁻⁶)',
+      log10: Math.log10(5e24),
+      sciMantissa: '5.00',
+      sciExp: '24',
+      exactStr: '5 000 000 000 000 000 000 000 000',
+      category: 'overflow_demand',
+      callout: '5.4×10⁵× > i64',
+      ratioToI64: '542 101× > i64::MAX',
+      implication: 'Промежуточное произведение количества на цену (оба в 10⁻⁶) превышает i64::MAX в 540 000 раз до округления.'
+    },
+    {
+      label: 'i128::MAX (предел 128-бит целого)',
+      shortLabel: 'i128::MAX',
+      log10: 38.230809,
+      sciMantissa: '1.70',
+      sciExp: '38',
+      exactStr: '170 141 183 460 469 231 731 687 303 715 884 105 727',
+      category: 'limit_safe',
+      callout: 'запас >10¹³×',
+      ratioToI64: '1.84×10¹⁹× от i64::MAX (запас 3.4×10¹³× к стресс-тесту)',
+      implication: 'P0-контракт: вычисления в Rust на i128 / Decimal и хранение в PG NUMERIC полностью исключают переполнение.'
+    }
+  ];
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function el(tag, attrs, parent) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const k in attrs) {
+        node.setAttribute(k, attrs[k]);
+      }
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  function addSciText(parent, x, y, mantissa, exp, suffix, opts) {
+    const text = el('text', {
+      x: x,
+      y: y,
+      fill: opts.fill || 'var(--text-primary)',
+      'font-size': opts.fontSize || 11.5,
+      'font-weight': opts.fontWeight || 500,
+      'text-anchor': opts.anchor || 'start',
+      'dominant-baseline': 'middle'
+    }, parent);
+
+    if (mantissa) {
+      const t1 = el('tspan', {}, text);
+      t1.textContent = mantissa + '×10';
+    } else {
+      const t1 = el('tspan', {}, text);
+      t1.textContent = '10';
+    }
+    const tExp = el('tspan', {
+      dy: '-4',
+      'font-size': (opts.fontSize || 11.5) * 0.76
+    }, text);
+    tExp.textContent = exp;
+
+    if (suffix) {
+      const tSuf = el('tspan', {
+        dy: '4',
+        fill: opts.suffixFill || 'var(--text-secondary)',
+        'font-weight': 400,
+        'font-size': (opts.fontSize || 11.5) - 0.5
+      }, text);
+      tSuf.textContent = ' ' + suffix;
+    }
+    return text;
+  }
+
+  function colorForCategory(cat) {
+    switch (cat) {
+      case 'js_f64':
+      case 'overflow_demand':
+        return 'var(--bar-red)';
+      case 'i64':
+        return 'var(--bar-blue)';
+      case 'limit_fail':
+        return 'var(--bar-gray)';
+      case 'limit_safe':
+        return 'var(--bar-green)';
+      default:
+        return 'var(--bar-blue)';
+    }
+  }
+
+  // Tooltip controller
+  const tooltip = document.getElementById('tooltip');
+
+  function showTooltip(e, item, panelType) {
+    const valLabel = panelType === 1 ? 'Макс. сумма (осн. ед.)' : 'Сырое целое значение';
+    tooltip.innerHTML =
+      '<div class="tt-title">' + item.label + '</div>' +
+      '<div class="tt-row"><span class="tt-label">' + valLabel + ':</span><span class="tt-val">' + item.exactStr + '</span></div>' +
+      '<div class="tt-row"><span class="tt-label">Порядок (log₁₀):</span><span class="tt-val">' + item.sciMantissa + '×10<sup>' + item.sciExp + '</sup> (' + item.log10.toFixed(2) + ')</span></div>' +
+      '<div class="tt-row"><span class="tt-label">Отношение к i64:</span><span class="tt-val">' + item.ratioToI64 + '</span></div>' +
+      '<div class="tt-note">' + item.implication + '</div>';
+
+    tooltip.classList.add('visible');
+    moveTooltip(e);
+  }
+
+  function moveTooltip(e) {
+    const pad = 14;
+    const rect = tooltip.getBoundingClientRect();
+    let x = e.clientX + pad;
+    let y = e.clientY + pad;
+
+    if (x + rect.width > window.innerWidth - 8) {
+      x = Math.max(8, e.clientX - rect.width - pad);
+    }
+    if (y + rect.height > window.innerHeight - 8) {
+      y = Math.max(8, e.clientY - rect.height - pad);
+    }
+    tooltip.style.left = x + 'px';
+    tooltip.style.top = y + 'px';
+  }
+
+  function hideTooltip() {
+    tooltip.classList.remove('visible');
+  }
+
+  function attachHover(hitRect, item, panelType) {
+    hitRect.addEventListener('mouseenter', function (e) { showTooltip(e, item, panelType); });
+    hitRect.addEventListener('mousemove', moveTooltip);
+    hitRect.addEventListener('mouseleave', hideTooltip);
+    hitRect.addEventListener('focus', function () {
+      const box = hitRect.getBoundingClientRect();
+      showTooltip({ clientX: box.left + box.width * 0.5, clientY: box.top }, item, panelType);
+    });
+    hitRect.addEventListener('blur', hideTooltip);
+  }
+
+  function renderPanel1(container, width) {
+    container.innerHTML = '';
+    const isNarrow = width < 540;
+
+    const minExp = 9;
+    const maxExp = 18;
+    const ticks = [9, 12, 15, 18];
+
+    const marginLeft = isNarrow ? 6 : 228;
+    const marginRight = isNarrow ? 14 : 68;
+    const marginTop = 26;
+    const marginBottom = 26;
+
+    const rowHeight = isNarrow ? 42 : 29;
+    const barHeight = isNarrow ? 15 : 17;
+    const plotW = Math.max(180, width - marginLeft - marginRight);
+    const plotH = panel1Data.length * rowHeight;
+    const totalH = marginTop + plotH + marginBottom;
+
+    const xScale = function (val) {
+      return marginLeft + ((val - minExp) / (maxExp - minExp)) * plotW;
+    };
+
+    const svg = el('svg', {
+      class: 'chart-svg',
+      viewBox: '0 0 ' + width + ' ' + totalH,
+      width: width,
+      height: totalH,
+      role: 'img',
+      'aria-label': 'Горизонтальная столбчатая диаграмма порогов точного представления сумм в основных единицах'
+    }, container);
+
+    // Vertical gridlines
+    ticks.forEach(function (exp) {
+      const x = xScale(exp);
+      el('line', {
+        x1: x, y1: marginTop - 4,
+        x2: x, y2: marginTop + plotH,
+        stroke: exp === minExp ? 'var(--line)' : 'var(--grid-line)',
+        'stroke-width': exp === minExp ? 1.2 : 1
+      }, svg);
+
+      addSciText(svg, x, marginTop + plotH + 15, null, String(exp), null, {
+        fill: 'var(--text-secondary)',
+        fontSize: 11,
+        fontWeight: 400,
+        anchor: 'middle'
+      });
+    });
+
+    // Reference line at 10^12 (1 трлн)
+    const refX = xScale(12);
+    el('line', {
+      x1: refX, y1: marginTop - 6,
+      x2: refX, y2: marginTop + plotH + 2,
+      stroke: 'var(--ref-line)',
+      'stroke-width': 1.25,
+      'stroke-dasharray': '4 3'
+    }, svg);
+
+    const refLabel = el('text', {
+      x: refX,
+      y: marginTop - 13,
+      fill: 'var(--text-secondary)',
+      'font-size': 11,
+      'font-weight': 500,
+      'text-anchor': 'middle'
+    }, svg);
+    refLabel.textContent = '1 трлн (10¹²)';
+
+    // Bars
+    panel1Data.forEach(function (d, i) {
+      const rowY = marginTop + i * rowHeight;
+      const barY = isNarrow ? rowY + 18 : rowY + (rowHeight - barHeight) / 2;
+      const barW = Math.max(4, xScale(d.log10) - marginLeft);
+
+      // Hover hit area
+      const hit = el('rect', {
+        class: 'bar-hit',
+        x: 0,
+        y: rowY,
+        width: width,
+        height: rowHeight,
+        rx: 3,
+        tabindex: 0
+      }, svg);
+      attachHover(hit, d, 1);
+
+      // Y-axis label
+      const lbl = el('text', {
+        x: isNarrow ? marginLeft : marginLeft - 10,
+        y: isNarrow ? rowY + 11 : rowY + rowHeight / 2 + 1,
+        fill: 'var(--text-primary)',
+        'font-size': isNarrow ? 11.5 : 12,
+        'font-weight': d.category === 'js_f64' ? 500 : 400,
+        'text-anchor': isNarrow ? 'start' : 'end',
+        'dominant-baseline': 'middle',
+        'pointer-events': 'none'
+      }, svg);
+      lbl.textContent = isNarrow ? d.shortLabel : d.label;
+
+      // Bar rect
+      el('rect', {
+        x: marginLeft,
+        y: barY,
+        width: barW,
+        height: barHeight,
+        rx: 2.5,
+        fill: colorForCategory(d.category),
+        'pointer-events': 'none'
+      }, svg);
+
+      // Value label at bar tip (or right-aligned above bar on narrow if bar is near right edge)
+      const tipX = marginLeft + barW + 7;
+      const showInsideOrAbove = isNarrow && (tipX > width - 68);
+      if (showInsideOrAbove) {
+        addSciText(svg, width - marginRight, rowY + 11, d.sciMantissa, d.sciExp, '', {
+          fill: 'var(--text-primary)',
+          fontSize: 11,
+          fontWeight: 600,
+          anchor: 'end'
+        });
+      } else {
+        const suffix = (!isNarrow && d.humanShort) ? '(' + d.humanShort + ')' : '';
+        addSciText(svg, tipX, barY + barHeight / 2 + 0.5, d.sciMantissa, d.sciExp, suffix, {
+          fill: d.category === 'js_f64' ? 'var(--badge-red-text)' : 'var(--text-primary)',
+          fontSize: 11.5,
+          fontWeight: 600,
+          anchor: 'start'
+        });
+      }
+    });
+  }
+
+  function renderPanel2(container, width) {
+    container.innerHTML = '';
+    const isNarrow = width < 540;
+
+    const minExp = 15;
+    const maxExp = 40;
+    const ticks = [15, 18, 24, 30, 38];
+
+    const marginLeft = isNarrow ? 6 : 228;
+    const marginRight = isNarrow ? 14 : 68;
+    const marginTop = 28;
+    const marginBottom = 26;
+
+    const rowHeight = isNarrow ? 46 : 34;
+    const barHeight = isNarrow ? 16 : 20;
+    const plotW = Math.max(180, width - marginLeft - marginRight);
+    const plotH = panel2Data.length * rowHeight;
+    const totalH = marginTop + plotH + marginBottom;
+
+    const xScale = function (val) {
+      return marginLeft + ((val - minExp) / (maxExp - minExp)) * plotW;
+    };
+
+    const svg = el('svg', {
+      class: 'chart-svg',
+      viewBox: '0 0 ' + width + ' ' + totalH,
+      width: width,
+      height: totalH,
+      role: 'img',
+      'aria-label': 'Горизонтальная столбчатая диаграмма стресс-тестов переполнения i64 и запаса i128'
+    }, container);
+
+    // Vertical gridlines
+    ticks.forEach(function (exp) {
+      const x = xScale(exp);
+      el('line', {
+        x1: x, y1: marginTop - 4,
+        x2: x, y2: marginTop + plotH,
+        stroke: exp === minExp ? 'var(--line)' : 'var(--grid-line)',
+        'stroke-width': exp === minExp ? 1.2 : 1
+      }, svg);
+
+      addSciText(svg, x, marginTop + plotH + 15, null, String(exp), null, {
+        fill: 'var(--text-secondary)',
+        fontSize: 11,
+        fontWeight: 400,
+        anchor: 'middle'
+      });
+    });
+
+    // Vertical threshold marker at i64::MAX (log10 = 18.9649)
+    const i64X = xScale(Math.log10(9.223372036854775807e18));
+    el('line', {
+      x1: i64X, y1: marginTop - 6,
+      x2: i64X, y2: marginTop + plotH + 2,
+      stroke: 'var(--ref-danger)',
+      'stroke-width': 1.4,
+      'stroke-dasharray': '4 3'
+    }, svg);
+
+    const threshText = el('text', {
+      x: i64X + 4,
+      y: marginTop - 13,
+      fill: 'var(--ref-danger)',
+      'font-size': 11,
+      'font-weight': 700,
+      'text-anchor': 'start'
+    }, svg);
+    threshText.textContent = 'Порог i64::MAX (9.22×10¹⁸)';
+
+    // Bars
+    panel2Data.forEach(function (d, i) {
+      const rowY = marginTop + i * rowHeight;
+      const barY = isNarrow ? rowY + 20 : rowY + (rowHeight - barHeight) / 2;
+      const barW = Math.max(6, xScale(d.log10) - marginLeft);
+
+      const hit = el('rect', {
+        class: 'bar-hit',
+        x: 0,
+        y: rowY,
+        width: width,
+        height: rowHeight,
+        rx: 3,
+        tabindex: 0
+      }, svg);
+      attachHover(hit, d, 2);
+
+      // Y-axis label
+      const lbl = el('text', {
+        x: isNarrow ? marginLeft : marginLeft - 10,
+        y: isNarrow ? rowY + 11 : rowY + rowHeight / 2 + 1,
+        fill: 'var(--text-primary)',
+        'font-size': isNarrow ? 11.5 : 12,
+        'font-weight': d.category === 'overflow_demand' || d.category === 'limit_safe' ? 600 : 400,
+        'text-anchor': isNarrow ? 'start' : 'end',
+        'dominant-baseline': 'middle',
+        'pointer-events': 'none'
+      }, svg);
+      lbl.textContent = isNarrow ? d.shortLabel : d.label;
+
+      // Bar rect
+      el('rect', {
+        x: marginLeft,
+        y: barY,
+        width: barW,
+        height: barHeight,
+        rx: 2.5,
+        fill: colorForCategory(d.category),
+        'pointer-events': 'none'
+      }, svg);
+
+      const tipX = marginLeft + barW + 7;
+
+      if (d.category === 'limit_safe') {
+        // Put headroom callout inside the green bar near its right end, and value outside (or above on narrow)
+        if (barW > 110) {
+          const innerBadge = el('text', {
+            x: marginLeft + barW - 8,
+            y: barY + barHeight / 2 + 0.5,
+            fill: 'var(--badge-green-text)',
+            'font-size': 11,
+            'font-weight': 700,
+            'text-anchor': 'end',
+            'dominant-baseline': 'middle',
+            'pointer-events': 'none'
+          }, svg);
+          innerBadge.textContent = d.callout;
+        }
+        if (isNarrow) {
+          addSciText(svg, width - marginRight, rowY + 11, d.sciMantissa, d.sciExp, '', {
+            fill: 'var(--text-primary)',
+            fontSize: 11,
+            fontWeight: 600,
+            anchor: 'end'
+          });
+        } else {
+          addSciText(svg, tipX, barY + barHeight / 2 + 0.5, d.sciMantissa, d.sciExp, '', {
+            fill: 'var(--text-primary)',
+            fontSize: 11.5,
+            fontWeight: 600,
+            anchor: 'start'
+          });
+        }
+      } else if (d.category === 'overflow_demand') {
+        // Value label + explicit callout pill
+        addSciText(svg, tipX, barY + barHeight / 2 + 0.5, d.sciMantissa, d.sciExp, '', {
+          fill: 'var(--text-primary)',
+          fontSize: 11.5,
+          fontWeight: 600,
+          anchor: 'start'
+        });
+
+        const pillX = tipX + 64;
+        const pillText = d.callout;
+        const pillW = pillText.length * 6.5 + 14;
+        const canPlacePillNext = (pillX + pillW) < (width - 4);
+
+        if (canPlacePillNext) {
+          el('rect', {
+            x: pillX,
+            y: barY + 1,
+            width: pillW,
+            height: barHeight - 2,
+            rx: 3,
+            fill: 'var(--badge-red-bg)',
+            'pointer-events': 'none'
+          }, svg);
+          const pTxt = el('text', {
+            x: pillX + pillW / 2,
+            y: barY + barHeight / 2 + 0.5,
+            fill: 'var(--badge-red-text)',
+            'font-size': 10.5,
+            'font-weight': 700,
+            'text-anchor': 'middle',
+            'dominant-baseline': 'middle',
+            'pointer-events': 'none'
+          }, svg);
+          pTxt.textContent = pillText;
+        } else if (isNarrow) {
+          const pTxt = el('text', {
+            x: width - marginRight,
+            y: rowY + 11,
+            fill: 'var(--badge-red-text)',
+            'font-size': 10.5,
+            'font-weight': 700,
+            'text-anchor': 'end',
+            'dominant-baseline': 'middle',
+            'pointer-events': 'none'
+          }, svg);
+          pTxt.textContent = pillText;
+        }
+      } else {
+        addSciText(svg, tipX, barY + barHeight / 2 + 0.5, d.sciMantissa, d.sciExp, '', {
+          fill: 'var(--text-secondary)',
+          fontSize: 11.5,
+          fontWeight: 600,
+          anchor: 'start'
+        });
+      }
+    });
+  }
+
+  const p1Wrap = document.getElementById('panel1-wrap');
+  const p2Wrap = document.getElementById('panel2-wrap');
+
+  function renderAll() {
+    const w = Math.floor(p1Wrap.getBoundingClientRect().width) || 760;
+    renderPanel1(p1Wrap, w);
+    renderPanel2(p2Wrap, w);
+  }
+
+  renderAll();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(function () {
+      renderAll();
+    });
+    ro.observe(p1Wrap);
+  } else {
+    window.addEventListener('resize', renderAll);
+  }
+})();
+</script>
+
+</body></html>

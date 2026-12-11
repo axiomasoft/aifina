@@ -1,0 +1,1668 @@
+<!DOCTYPE html>
+<!-- saved from url=(0133)blob:https://4m82xjw0vg8003pdx0analp0zezvescdk4j8pkadgnh7bvhznl-h1039199418.scf.usercontent.goog/22f657e8-68de-4405-8fbc-acfd9ce8dbc7 -->
+<html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function(){'use strict';function k(c){c=Number(c.replace(/px$/,""));return Number.isFinite(c)?c:0}var m=new Set("SCRIPT STYLE TEMPLATE LINK META NOSCRIPT".split(" "));function n(c){var a=[],b=e=>{for(let f of e.children)m.has(f.tagName.toUpperCase())||(window.getComputedStyle(f).display==="contents"?b(f):a.push(f))};b(c);return a};var p={scrollY:0,paddingBottom:0,borderBottomWidth:0},q=0,r=0;
+function t(c=!1){var a=document.body;var b=document.documentElement;b=Math.max(a.scrollHeight,a.offsetHeight,b.offsetHeight,b.scrollHeight);var e=!!window.__gdmMeasureContentHeight;if(e){var f=[];for(h of n(a)){var g=h.getBoundingClientRect();let l=window.getComputedStyle(h);(l.position==="absolute"||l.position==="fixed")&&g.width<=1&&g.height<=1||f.push({bottom:g.bottom,width:g.width,height:g.height,marginBottom:k(l.marginBottom),h:l.position==="fixed"})}var h=f}else h=[];e?(a=window.getComputedStyle(a),
+a={scrollY:window.scrollY||0,paddingBottom:k(a.paddingBottom),borderBottomWidth:k(a.borderBottomWidth)}):a=p;if(e){e=a.paddingBottom===0&&a.borderBottomWidth===0;f=0;g=!1;for(var d of h){if(d.h)continue;if(d.width===0&&d.height===0)continue;h=d.bottom+(e?0:d.marginBottom);if(!g||h>f)f=h,g=!0}g&&(d=Math.ceil(f+a.scrollY+a.paddingBottom+a.borderBottomWidth),b=d>0?d:b)}d=document.documentElement.scrollWidth||document.body.scrollWidth;b>0&&d>0&&(c||b!==q||d!==r)&&(q=b,r=d,window.parent.postMessage({type:"contentDimensions",
+height:b,width:d},"*"))}var u=0;function v(){u||(u=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame(()=>{u=0;t()}):setTimeout(()=>{u=0;t()},16))}
+window.addEventListener("load",()=>{t(!0);setTimeout(()=>{t(!0)},500);if(window.ResizeObserver){let c=new WeakSet,a=new ResizeObserver(()=>{t()}),b=()=>{c.has(document.body)||(c.add(document.body),a.observe(document.body));for(let e of n(document.body))c.has(e)||(c.add(e),a.observe(e))};b();(new MutationObserver(()=>{b();v()})).observe(document.body,{attributes:!0,childList:!0,subtree:!0})}else(new MutationObserver(v)).observe(document.body,{attributes:!0,childList:!0,subtree:!0,characterData:!0})});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  // Ensure this script is executed only once
+  if (window.firebaseAuthBridgeScriptLoaded) {
+    return;
+  }
+  window.firebaseAuthBridgeScriptLoaded = true;
+
+  let nextTokenPromiseId = 0;
+
+  // Stores { resolve, reject } for ongoing token requests
+  const pendingTokenPromises = {};
+
+  // Listen for messages from the Host Application
+  window.addEventListener('message', function(event) {
+
+    const messageData = event.data;
+
+  if (messageData && messageData.type === 'RESOLVE_NEW_FIREBASE_TOKEN') {
+      const { success, token, error, promiseId } = messageData ?? {};
+      if (pendingTokenPromises[promiseId]) {
+        if (success) {
+          pendingTokenPromises[promiseId].resolve(token);
+        } else {
+          pendingTokenPromises[promiseId].reject(new Error(error || 'Token refresh failed from host.'));
+        }
+        delete pendingTokenPromises[promiseId];
+      }
+    }
+  });
+
+  // Expose a function for the Generated App to request a new Firebase token
+  window.requestNewFirebaseToken = function() {
+    const currentPromiseId = nextTokenPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingTokenPromises[currentPromiseId] = { resolve, reject };
+    });
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({
+        type: 'REQUEST_NEW_FIREBASE_TOKEN',
+        promiseId: currentPromiseId
+      }, '*');
+    } else {
+      pendingTokenPromises[currentPromiseId].reject(new Error('No parent window to request token from.'));
+      delete pendingTokenPromises[currentPromiseId];
+    }
+    return promise;
+  };
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.8-flash","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script><script data-bard-client-injected="true">((function(theme) {
+    function applyTheme(theme) {
+      const root = document.querySelector(':root');
+      if (root) {
+        root.dataset['theme'] = theme;
+      }
+    }
+
+    // Listen for messages from the parent window.
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === 'APPLY_THEME' && (event.data.theme === "light" || event.data.theme === "dark")) {
+        applyTheme(event.data.theme);
+      }
+    });
+
+    if (theme) {
+      applyTheme(theme);
+    }
+  }))("light")</script>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Пять юрисдикций на одном ядре: срез налоговых и транспортных требований 2026–2027</title>
+<link rel="preconnect" href="https://fonts.googleapis.com/">
+<link rel="preconnect" href="https://fonts.gstatic.com/" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #FFFFFF;
+    --text: #1B1C1D;
+    --text-secondary: #575B5F;
+    --line: #C4C7C5;
+    --line-subtle: #E5E7E6;
+    --surface-subtle: #F7F8F8;
+
+    --data-accent: #1A73E8;
+    --data-fg: #1558B0;
+    --data-bg: rgba(26, 115, 232, 0.09);
+    --data-border: rgba(26, 115, 232, 0.30);
+
+    --wasm-accent: #12B5CB;
+    --wasm-fg: #0A7B8B;
+    --wasm-bg: rgba(18, 181, 203, 0.10);
+    --wasm-border: rgba(18, 181, 203, 0.34);
+
+    --transport-accent: #FA903E;
+    --transport-fg: #B85A0D;
+    --transport-bg: rgba(250, 144, 62, 0.11);
+    --transport-border: rgba(250, 144, 62, 0.38);
+
+    --bridge-accent: #575B5F;
+    --bridge-fg: #44474A;
+    --bridge-bg: rgba(87, 91, 95, 0.09);
+    --bridge-border: rgba(87, 91, 95, 0.28);
+
+    --btn-active-bg: #1B1C1D;
+    --btn-active-fg: #FFFFFF;
+    --btn-hover-bg: #F1F3F4;
+
+    --driver-bg: #F1F3F4;
+    --driver-fg: #3C4043;
+    --driver-border: #DADCE0;
+
+    --link-color: #1A73E8;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141414;
+      --text: #FFFFFF;
+      --text-secondary: #A2A9B0;
+      --line: #4A5050;
+      --line-subtle: #292C2E;
+      --surface-subtle: #1D1F21;
+
+      --data-accent: #4DA3FF;
+      --data-fg: #7CB8FF;
+      --data-bg: rgba(26, 115, 232, 0.18);
+      --data-border: rgba(102, 157, 246, 0.40);
+
+      --wasm-accent: #12B5CB;
+      --wasm-fg: #54D2E3;
+      --wasm-bg: rgba(18, 181, 203, 0.16);
+      --wasm-border: rgba(84, 210, 227, 0.38);
+
+      --transport-accent: #FA903E;
+      --transport-fg: #FFB070;
+      --transport-bg: rgba(250, 144, 62, 0.16);
+      --transport-border: rgba(255, 176, 112, 0.38);
+
+      --bridge-accent: #A2A9B0;
+      --bridge-fg: #C5CBD1;
+      --bridge-bg: rgba(162, 169, 176, 0.14);
+      --bridge-border: rgba(162, 169, 176, 0.34);
+
+      --btn-active-bg: #FFFFFF;
+      --btn-active-fg: #141414;
+      --btn-hover-bg: #232628;
+
+      --driver-bg: #222527;
+      --driver-fg: #D2D6DA;
+      --driver-border: #3B4042;
+
+      --link-color: #7CB8FF;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #141414;
+    --text: #FFFFFF;
+    --text-secondary: #A2A9B0;
+    --line: #4A5050;
+    --line-subtle: #292C2E;
+    --surface-subtle: #1D1F21;
+
+    --data-accent: #4DA3FF;
+    --data-fg: #7CB8FF;
+    --data-bg: rgba(26, 115, 232, 0.18);
+    --data-border: rgba(102, 157, 246, 0.40);
+
+    --wasm-accent: #12B5CB;
+    --wasm-fg: #54D2E3;
+    --wasm-bg: rgba(18, 181, 203, 0.16);
+    --wasm-border: rgba(84, 210, 227, 0.38);
+
+    --transport-accent: #FA903E;
+    --transport-fg: #FFB070;
+    --transport-bg: rgba(250, 144, 62, 0.16);
+    --transport-border: rgba(255, 176, 112, 0.38);
+
+    --bridge-accent: #A2A9B0;
+    --bridge-fg: #C5CBD1;
+    --bridge-bg: rgba(162, 169, 176, 0.14);
+    --bridge-border: rgba(162, 169, 176, 0.34);
+
+    --btn-active-bg: #FFFFFF;
+    --btn-active-fg: #141414;
+    --btn-hover-bg: #232628;
+
+    --driver-bg: #222527;
+    --driver-fg: #D2D6DA;
+    --driver-border: #3B4042;
+
+    --link-color: #7CB8FF;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .container {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 12px 4px 16px;
+  }
+
+  .header {
+    margin-bottom: 14px;
+  }
+
+  .title {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    margin-bottom: 4px;
+  }
+
+  .subtitle {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Filter toolbar */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 0 12px;
+    border-bottom: 1.5px solid var(--text);
+    margin-bottom: 0;
+  }
+
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .filter-label {
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+    margin-right: 2px;
+  }
+
+  .filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 3px 10px;
+    cursor: pointer;
+    line-height: 1.4;
+  }
+
+  .filter-btn:hover {
+    background: var(--btn-hover-bg);
+  }
+
+  .filter-btn.active {
+    background: var(--btn-active-bg);
+    color: var(--btn-active-fg);
+    border-color: var(--btn-active-bg);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .dot-data { background: var(--data-accent); }
+  .dot-wasm { background: var(--wasm-accent); }
+  .dot-transport { background: var(--transport-accent); }
+  .dot-bridge { background: var(--bridge-accent); }
+
+  .core-note {
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .core-note strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  /* Matrix table */
+  .matrix {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  .matrix thead th {
+    text-align: left;
+    vertical-align: bottom;
+    padding: 9px 7px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .matrix thead th:first-child {
+    padding-left: 2px;
+    width: 72px;
+  }
+
+  .matrix thead th.col-coa { width: 124px; }
+  .matrix thead th.col-vat { width: 168px; }
+  .matrix thead th.col-payroll { width: 148px; }
+  .matrix thead th.col-edo { width: 144px; }
+  .matrix thead th.col-bridge { width: 136px; padding-right: 2px; }
+
+  .matrix tbody tr {
+    border-bottom: 1px solid var(--line-subtle);
+  }
+
+  .matrix tbody tr:last-child {
+    border-bottom: 1.5px solid var(--text);
+  }
+
+  .matrix tbody td {
+    vertical-align: top;
+    padding: 10px 7px;
+    font-size: 12px;
+    line-height: 1.38;
+    color: var(--text);
+    word-wrap: break-word;
+  }
+
+  .matrix tbody td:first-child {
+    padding-left: 2px;
+  }
+
+  .matrix tbody td:last-child {
+    padding-right: 2px;
+  }
+
+  /* Country cell */
+  .country-iso {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    line-height: 1.2;
+  }
+
+  .country-name {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  /* Cell content */
+  .cell-text {
+    display: block;
+    margin-bottom: 6px;
+  }
+
+  .cell-text b {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .cell-sub {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    padding: 1.5px 5.5px;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    line-height: 1.3;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .badge-data {
+    color: var(--data-fg);
+    background: var(--data-bg);
+    border-color: var(--data-border);
+  }
+
+  .badge-wasm {
+    color: var(--wasm-fg);
+    background: var(--wasm-bg);
+    border-color: var(--wasm-border);
+  }
+
+  .badge-transport {
+    color: var(--transport-fg);
+    background: var(--transport-bg);
+    border-color: var(--transport-border);
+  }
+
+  .badge-bridge {
+    color: var(--bridge-fg);
+    background: var(--bridge-bg);
+    border-color: var(--bridge-border);
+  }
+
+  .driver-pill {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 500;
+    color: var(--driver-fg);
+    background: var(--driver-bg);
+    border: 1px solid var(--driver-border);
+    border-radius: 3px;
+    padding: 1px 5px;
+    margin-top: 4px;
+    line-height: 1.35;
+  }
+
+  /* Dimming logic for layer filter */
+  .matrix.is-filtered td[data-layers] {
+    opacity: 0.24;
+  }
+
+  .matrix.is-filtered td.is-match {
+    opacity: 1;
+  }
+
+  .matrix.is-filtered td.is-match .badge:not(.is-badge-match) {
+    opacity: 0.28;
+  }
+
+  .matrix.is-filtered th[data-col-layers] {
+    opacity: 0.35;
+  }
+
+  .matrix.is-filtered th.is-col-match {
+    opacity: 1;
+    color: var(--text);
+  }
+
+  /* Footer: caption & sources */
+  .caption {
+    margin-top: 12px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  .caption b {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .sources {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--text-secondary);
+  }
+
+  .sources-label {
+    font-weight: 600;
+    color: var(--text);
+    margin-right: 4px;
+  }
+
+  .sources a {
+    color: var(--link-color);
+    text-decoration: none;
+  }
+
+  .sources a:hover {
+    text-decoration: underline;
+  }
+
+  .sources .sep {
+    margin: 0 4px;
+    color: var(--line);
+  }
+
+  /* Mobile card layout to avoid horizontal scrolling */
+  .cell-mobile-label {
+    display: none;
+  }
+
+  @media (max-width: 680px) {
+    .container {
+      padding: 10px 8px 14px;
+    }
+
+    .toolbar {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .matrix,
+    .matrix thead,
+    .matrix tbody,
+    .matrix tr,
+    .matrix td {
+      display: block;
+      width: 100%;
+    }
+
+    .matrix thead {
+      display: none;
+    }
+
+    .matrix tbody tr {
+      padding: 10px 0 8px;
+      border-bottom: 1.5px solid var(--line);
+    }
+
+    .matrix tbody td:first-child {
+      padding: 0 0 8px;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 1px solid var(--line-subtle);
+      margin-bottom: 4px;
+    }
+
+    .matrix tbody td:not(:first-child) {
+      display: grid;
+      grid-template-columns: 116px 1fr;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px dashed var(--line-subtle);
+    }
+
+    .matrix tbody td:last-child {
+      border-bottom: none;
+    }
+
+    .cell-mobile-label {
+      display: block;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-secondary);
+      padding-top: 1px;
+    }
+  }
+</style>
+</head>
+<body style="overflow: hidden;">
+<div class="container">
+  <header class="header">
+    <h1 class="title">Пять юрисдикций на одном ядре: срез налоговых и транспортных требований 2026–2027</h1>
+    <div class="subtitle">Сопоставление регуляторных контуров RU, BY, KZ, AE и UZ с исполняющими слоями .atcp v2 и Host Crypto/TLS Bridge</div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Фильтр по исполняющему слою">
+    <div class="filter-group" id="filter-group">
+      <span class="filter-label">Слой:</span>
+      <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true">Все слои</button>
+      <button type="button" class="filter-btn" data-filter="data" aria-pressed="false"><span class="dot dot-data"></span>Data .atcp</button>
+      <button type="button" class="filter-btn" data-filter="wasm" aria-pressed="false"><span class="dot dot-wasm"></span>Calc WASM</button>
+      <button type="button" class="filter-btn" data-filter="transport" aria-pressed="false"><span class="dot dot-transport"></span>Transport WASM</button>
+      <button type="button" class="filter-btn" data-filter="bridge" aria-pressed="false"><span class="dot dot-bridge"></span>Host Bridge</button>
+    </div>
+    <div class="core-note">Правки в ядре Rust: <strong>0 строк</strong></div>
+  </div>
+
+  <table class="matrix" id="matrix-table">
+    <thead>
+      <tr>
+        <th>Страна</th>
+        <th class="col-coa" data-col-layers="data">План счетов</th>
+        <th class="col-vat" data-col-layers="data wasm">НДС и корп. налоги</th>
+        <th class="col-payroll" data-col-layers="wasm">ЗП и соцвзносы</th>
+        <th class="col-edo" data-col-layers="transport">ЭДО и госпорталы</th>
+        <th class="col-bridge" data-col-layers="bridge">СКЗИ и Host Bridge</th>
+      </tr>
+    </thead>
+    <tbody id="matrix-body"><tr><td><div class="country-iso">RU</div><div class="country-name">Россия</div></td><td data-layers="data" class=""><span class="cell-mobile-label">План счетов</span><div><span class="cell-text"><b>Приказ 94н</b><span class="cell-sub">2-значный план счетов</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span></div></div></td><td data-layers="data wasm" class=""><span class="cell-mobile-label">НДС и налоги</span><div><span class="cell-text"><b>НДС 22%</b><span class="cell-sub">УСН 5% / 7%, порог 20 млн ₽</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="wasm" class=""><span class="cell-mobile-label">ЗП и взносы</span><div><span class="cell-text"><b>НДФЛ 13–22%</b><span class="cell-sub">РСВ 30% / 15,1%</span></span><div class="badges"><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="transport"><span class="cell-mobile-label">ЭДО и порталы</span><div><span class="cell-text">Диадок, СБИС<span class="cell-sub">ФНС ТКС, СФР СЭДО</span></span><div class="badges"><span class="badge badge-transport" data-badge-layer="transport" title="Фильтровать по слою: Transport">Transport</span></div></div></td><td data-layers="bridge"><span class="cell-mobile-label">СКЗИ и Bridge</span><div><span class="cell-text">КриптоПро CSP<span class="cell-sub">PKCS#11 / CAdES + ГОСТ TLS</span><span class="driver-pill">PKCS#11 + ГОСТ TLS Proxy</span></span><div class="badges"><span class="badge badge-bridge" data-badge-layer="bridge" title="Фильтровать по слою: Host Bridge">Host Bridge</span></div></div></td></tr><tr><td><div class="country-iso">BY</div><div class="country-name">Беларусь</div></td><td data-layers="data" class=""><span class="cell-mobile-label">План счетов</span><div><span class="cell-text"><b>Пост. № 50</b><span class="cell-sub">Вх. НДС на сч. 18</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span></div></div></td><td data-layers="data wasm" class=""><span class="cell-mobile-label">НДС и налоги</span><div><span class="cell-text"><b>НДС 20%</b> / 10% / 25%<span class="cell-sub">Прибыль 20% / 25%</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="wasm" class=""><span class="cell-mobile-label">ЗП и взносы</span><div><span class="cell-text"><b>Подоходный 13/25/30%</b><span class="cell-sub">ФСЗН 34% + 1%</span></span><div class="badges"><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="transport"><span class="cell-mobile-label">ЭДО и порталы</span><div><span class="cell-text">vat.gov.by ЭСЧФ<span class="cell-sub">SOAP, эТТН (СТТ / ЭДиН)</span></span><div class="badges"><span class="badge badge-transport" data-badge-layer="transport" title="Фильтровать по слою: Transport">Transport</span></div></div></td><td data-layers="bridge"><span class="cell-mobile-label">СКЗИ и Bridge</span><div><span class="cell-text">Avest AvCSP<span class="cell-sub">PKCS#11 криптопровайдер</span><span class="driver-pill">PKCS#11 / CAdES</span></span><div class="badges"><span class="badge badge-bridge" data-badge-layer="bridge" title="Фильтровать по слою: Host Bridge">Host Bridge</span></div></div></td></tr><tr><td><div class="country-iso">KZ</div><div class="country-name">Казахстан</div></td><td data-layers="data" class=""><span class="cell-mobile-label">План счетов</span><div><span class="cell-text"><b>Приказ № 185</b><span class="cell-sub">4-значный (МСФО)</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span></div></div></td><td data-layers="data wasm" class=""><span class="cell-mobile-label">НДС и налоги</span><div><span class="cell-text"><b>Новый НК: НДС 16%</b><span class="cell-sub">Мед 5%, порог 10 000 МРП (43,25 млн ₸)</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="wasm" class=""><span class="cell-mobile-label">ЗП и взносы</span><div><span class="cell-text"><b>ИПН 10/15%</b>, ОПВ 10%<span class="cell-sub">ОПВР 3,5%, СО 5%, ОСМС 2%+3%</span></span><div class="badges"><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="transport"><span class="cell-mobile-label">ЭДО и порталы</span><div><span class="cell-text">ИС ЭСФ (SOAP)<span class="cell-sub">СНТ, ФНО 300.00</span></span><div class="badges"><span class="badge badge-transport" data-badge-layer="transport" title="Фильтровать по слою: Transport">Transport</span></div></div></td><td data-layers="bridge"><span class="cell-mobile-label">СКЗИ и Bridge</span><div><span class="cell-text">NCALayer WS (:13579)<span class="cell-sub">Серверная: KalkanCrypt</span><span class="driver-pill">Local WS Relay</span></span><div class="badges"><span class="badge badge-bridge" data-badge-layer="bridge" title="Фильтровать по слою: Host Bridge">Host Bridge</span></div></div></td></tr><tr><td><div class="country-iso">AE</div><div class="country-name">ОАЭ</div></td><td data-layers="data" class=""><span class="cell-mobile-label">План счетов</span><div><span class="cell-text"><b>МСФО (IFRS)</b><span class="cell-sub">Свободная структура</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span></div></div></td><td data-layers="data wasm" class=""><span class="cell-mobile-label">НДС и налоги</span><div><span class="cell-text"><b>НДС 5%</b> (VAT 201)<span class="cell-sub">Корп. налог 9% (EmaraTax)</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="wasm" class=""><span class="cell-mobile-label">ЗП и взносы</span><div><span class="cell-text"><b>WPS SIF</b> (Пост. 340/2026)<span class="cell-sub">EOSG 21/30 дн. (DIFC/ADGM)</span></span><div class="badges"><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="transport"><span class="cell-mobile-label">ЭДО и порталы</span><div><span class="cell-text">Peppol PINT-AE (ASP)<span class="cell-sub">5-corner: пилот 07.2026, старт 01.2027</span></span><div class="badges"><span class="badge badge-transport" data-badge-layer="transport" title="Фильтровать по слою: Transport">Transport</span></div></div></td><td data-layers="bridge"><span class="cell-mobile-label">СКЗИ и Bridge</span><div><span class="cell-text">Standard TLS<span class="cell-sub">ASP mTLS / API-ключи</span><span class="driver-pill">Standard TLS / mTLS</span></span><div class="badges"><span class="badge badge-bridge" data-badge-layer="bridge" title="Фильтровать по слою: Host Bridge">Host Bridge</span></div></div></td></tr><tr><td><div class="country-iso">UZ</div><div class="country-name">Узбекистан</div></td><td data-layers="data" class=""><span class="cell-mobile-label">План счетов</span><div><span class="cell-text"><b>НСБУ № 21</b><span class="cell-sub">С 01.2025, 0000–9000</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span></div></div></td><td data-layers="data wasm" class=""><span class="cell-mobile-label">НДС и налоги</span><div><span class="cell-text"><b>НДС 12%</b> (упрощ. 6% с 06.2026)<span class="cell-sub">Оборот 4%/1%, порог 12 000 БРВ</span></span><div class="badges"><span class="badge badge-data" data-badge-layer="data" title="Фильтровать по слою: Data">Data</span><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="wasm" class=""><span class="cell-mobile-label">ЗП и взносы</span><div><span class="cell-text"><b>НДФЛ 12%</b><span class="cell-sub">Вкл. 0,1% ИНПС, соцналог 12%</span></span><div class="badges"><span class="badge badge-wasm" data-badge-layer="wasm" title="Фильтровать по слою: Calc WASM">Calc WASM</span></div></div></td><td data-layers="transport"><span class="cell-mobile-label">ЭДО и порталы</span><div><span class="cell-text">Didox / Soliq ЭСФ<span class="cell-sub">Коды ИКПУ (MXIK)</span></span><div class="badges"><span class="badge badge-transport" data-badge-layer="transport" title="Фильтровать по слою: Transport">Transport</span></div></div></td><td data-layers="bridge"><span class="cell-mobile-label">СКЗИ и Bridge</span><div><span class="cell-text">E-IMZO WS (:64443)<span class="cell-sub">Серверная: e-imzo-server</span><span class="driver-pill">Local WS Relay</span></span><div class="badges"><span class="badge badge-bridge" data-badge-layer="bridge" title="Фильтровать по слою: Host Bridge">Host Bridge</span></div></div></td></tr></tbody>
+  </table>
+
+  <p class="caption">
+    Сопоставление регуляторных ландшафтов 2026–2027 годов для <b>RU</b>, <b>BY</b>, <b>KZ</b>, <b>AE</b> и <b>UZ</b> подтверждает полную достаточность трёх универсальных слоёв (Data, Calc WASM, Transport WASM) и трёх хостовых драйверов Crypto/TLS Bridge (PKCS#11/CAdES, ГОСТ TLS Proxy, Local WS Relay) для запуска любой из пяти стран с нулевыми правками в ядре.
+  </p>
+
+  <div class="sources">
+    <span class="sources-label">Источники данных:</span>
+    <a href="https://www.kontur-extern.ru/info/53235-nalogovaya_reforma" target="_blank" rel="noopener noreferrer">Контур.Экстерн (РФ 2026)</a><span class="sep">·</span>
+    <a href="https://saby.ru/articles/accounting/limity_i_stavki_usn" target="_blank" rel="noopener noreferrer">Saby (УСН 2026)</a><span class="sep">·</span>
+    <a href="https://cryptopro.ru/sites/default/files/docs/csp/50r3/%D0%96%D0%A2%D0%AF%D0%98.00101-03%2096%2001.%20%D0%A0%D1%83%D0%BA%D0%BE%D0%B2%D0%BE%D0%B4%D1%81%D1%82%D0%B2%D0%BE%20%D0%BF%D1%80%D0%BE%D0%B3%D1%80%D0%B0%D0%BC%D0%BC%D0%B8%D1%81%D1%82%D0%B0.pdf" target="_blank" rel="noopener noreferrer">КриптоПро CSP</a><span class="sep">·</span>
+    <a href="https://www.minfin.gov.by/upload/accounting/acts/postmf_290611_50.pdf" target="_blank" rel="noopener noreferrer">Минфин РБ (Пост. 50)</a><span class="sep">·</span>
+    <a href="https://www.gb.by/buhuchet/plan-chetov/nalog-na-dobavlennuyu-stoimost-po-priobr/qbuh18-00-00001-001" target="_blank" rel="noopener noreferrer">Главный Бухгалтер (РБ)</a><span class="sep">·</span>
+    <a href="https://pravo.by/novosti/analitika/2026/january/91710/" target="_blank" rel="noopener noreferrer">Pravo.by</a><span class="sep">·</span>
+    <a href="https://murblz.com/belarus_taxes" target="_blank" rel="noopener noreferrer">Murblz (BY)</a><span class="sep">·</span>
+    <a href="https://avest.by/crypto/csp.htm" target="_blank" rel="noopener noreferrer">Avest AvCSP</a><span class="sep">·</span>
+    <a href="https://pro1c.kz/articles/mezhdunarodnye-standarty-finansovoy-otchetnosti/tipovoy-plan-schetov-s-2019-goda/" target="_blank" rel="noopener noreferrer">PRO1C.KZ (План счетов)</a><span class="sep">·</span>
+    <a href="https://pro1c.kz/news/zakonodatelstvo/izmeneniya-po-nds-s-1-yanvarya-2026-goda/" target="_blank" rel="noopener noreferrer">PRO1C.KZ (НК 2026)</a><span class="sep">·</span>
+    <a href="https://flextime.pro/blog/nds" target="_blank" rel="noopener noreferrer">Flextime (НДС РК)</a><span class="sep">·</span>
+    <a href="https://nalogikz.kz/docs/socialnye-i-zarplatnye-nalogi-v-kazahstane-v-2026-godu-ipn-opv-osms-i-socialnyj-nalog.html" target="_blank" rel="noopener noreferrer">NalogiKZ</a><span class="sep">·</span>
+    <a href="https://buh.mcfr.kz/article/315-obyazatelnye-pensionnye-vznosy-rabotodatelya" target="_blank" rel="noopener noreferrer">МЦФЭР (ОПВР РК)</a><span class="sep">·</span>
+    <a href="https://forum.pki.gov.kz/t/no-open-session-associated-with-user/4403" target="_blank" rel="noopener noreferrer">PKI.gov.kz (ИС ЭСФ)</a><span class="sep">·</span>
+    <a href="https://juicy-digital.kz/knowledge-base/egov-integration/" target="_blank" rel="noopener noreferrer">Juicy Digital (NCALayer)</a><span class="sep">·</span>
+    <a href="https://www.hr.simplysolved.ae/payroll-solution/payroll-end-of-service-gratuity/" target="_blank" rel="noopener noreferrer">SimplySolved (UAE)</a><span class="sep">·</span>
+    <a href="https://taxadepts.com/cloud-erp-for-vat-and-wps-compliance-uae" target="_blank" rel="noopener noreferrer">TaxAdepts (UAE)</a><span class="sep">·</span>
+    <a href="https://fyient.com/blog/uae-e-invoicing-mandate-2026-2027-guide" target="_blank" rel="noopener noreferrer">FYIENT (PINT-AE)</a><span class="sep">·</span>
+    <a href="https://www.bss.uz/article/443-nsbu-21---plan-schetov-buhgalterskogo-ucheta-finansovo-hozyaystvennoy-deyatelnosti" target="_blank" rel="noopener noreferrer">BSS.uz (НСБУ № 21)</a><span class="sep">·</span>
+    <a href="https://murblz.com/uzbekistan_taxes" target="_blank" rel="noopener noreferrer">Murblz (UZ)</a><span class="sep">·</span>
+    <a href="https://synclab.uz/ru/blog/integraciya-didox-esf" target="_blank" rel="noopener noreferrer">SyncLab (Didox)</a><span class="sep">·</span>
+    <a href="https://deepwiki.com/qo0p/e-imzo-doc/5.1-local-development-setup" target="_blank" rel="noopener noreferrer">E-IMZO Docs</a>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Theme synchronization with host page
+  function applyTheme(theme) {
+    if (theme === "dark" || theme === "light") {
+      document.documentElement.setAttribute("data-theme", theme);
+    }
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event && event.data && typeof event.data === "object" && event.data.theme) {
+      applyTheme(event.data.theme);
+    }
+  });
+
+  // Grounded 2026-2027 jurisdictional data
+  var JURISDICTIONS = [
+    {
+      iso: "RU",
+      name: "Россия",
+      coa: {
+        main: "<b>Приказ 94н</b>",
+        sub: "2-значный план счетов",
+        layers: ["data"]
+      },
+      vatAndCorpTax: {
+        main: "<b>НДС 22%</b>",
+        sub: "УСН 5% / 7%, порог 20 млн ₽",
+        layers: ["data", "wasm"]
+      },
+      payrollAndSocial: {
+        main: "<b>НДФЛ 13–22%</b>",
+        sub: "РСВ 30% / 15,1%",
+        layers: ["wasm"]
+      },
+      edoAndReporting: {
+        main: "Диадок, СБИС",
+        sub: "ФНС ТКС, СФР СЭДО",
+        layers: ["transport"]
+      },
+      skziAndBridge: {
+        main: "КриптоПро CSP",
+        sub: "PKCS#11 / CAdES + ГОСТ TLS",
+        driver: "PKCS#11 + ГОСТ TLS Proxy",
+        layers: ["bridge"]
+      }
+    },
+    {
+      iso: "BY",
+      name: "Беларусь",
+      coa: {
+        main: "<b>Пост. № 50</b>",
+        sub: "Вх. НДС на сч. 18",
+        layers: ["data"]
+      },
+      vatAndCorpTax: {
+        main: "<b>НДС 20%</b> / 10% / 25%",
+        sub: "Прибыль 20% / 25%",
+        layers: ["data", "wasm"]
+      },
+      payrollAndSocial: {
+        main: "<b>Подоходный 13/25/30%</b>",
+        sub: "ФСЗН 34% + 1%",
+        layers: ["wasm"]
+      },
+      edoAndReporting: {
+        main: "vat.gov.by ЭСЧФ",
+        sub: "SOAP, эТТН (СТТ / ЭДиН)",
+        layers: ["transport"]
+      },
+      skziAndBridge: {
+        main: "Avest AvCSP",
+        sub: "PKCS#11 криптопровайдер",
+        driver: "PKCS#11 / CAdES",
+        layers: ["bridge"]
+      }
+    },
+    {
+      iso: "KZ",
+      name: "Казахстан",
+      coa: {
+        main: "<b>Приказ № 185</b>",
+        sub: "4-значный (МСФО)",
+        layers: ["data"]
+      },
+      vatAndCorpTax: {
+        main: "<b>Новый НК: НДС 16%</b>",
+        sub: "Мед 5%, порог 10 000 МРП (43,25 млн ₸)",
+        layers: ["data", "wasm"]
+      },
+      payrollAndSocial: {
+        main: "<b>ИПН 10/15%</b>, ОПВ 10%",
+        sub: "ОПВР 3,5%, СО 5%, ОСМС 2%+3%",
+        layers: ["wasm"]
+      },
+      edoAndReporting: {
+        main: "ИС ЭСФ (SOAP)",
+        sub: "СНТ, ФНО 300.00",
+        layers: ["transport"]
+      },
+      skziAndBridge: {
+        main: "NCALayer WS (:13579)",
+        sub: "Серверная: KalkanCrypt",
+        driver: "Local WS Relay",
+        layers: ["bridge"]
+      }
+    },
+    {
+      iso: "AE",
+      name: "ОАЭ",
+      coa: {
+        main: "<b>МСФО (IFRS)</b>",
+        sub: "Свободная структура",
+        layers: ["data"]
+      },
+      vatAndCorpTax: {
+        main: "<b>НДС 5%</b> (VAT 201)",
+        sub: "Корп. налог 9% (EmaraTax)",
+        layers: ["data", "wasm"]
+      },
+      payrollAndSocial: {
+        main: "<b>WPS SIF</b> (Пост. 340/2026)",
+        sub: "EOSG 21/30 дн. (DIFC/ADGM)",
+        layers: ["wasm"]
+      },
+      edoAndReporting: {
+        main: "Peppol PINT-AE (ASP)",
+        sub: "5-corner: пилот 07.2026, старт 01.2027",
+        layers: ["transport"]
+      },
+      skziAndBridge: {
+        main: "Standard TLS",
+        sub: "ASP mTLS / API-ключи",
+        driver: "Standard TLS / mTLS",
+        layers: ["bridge"]
+      }
+    },
+    {
+      iso: "UZ",
+      name: "Узбекистан",
+      coa: {
+        main: "<b>НСБУ № 21</b>",
+        sub: "С 01.2025, 0000–9000",
+        layers: ["data"]
+      },
+      vatAndCorpTax: {
+        main: "<b>НДС 12%</b> (упрощ. 6% с 06.2026)",
+        sub: "Оборот 4%/1%, порог 12 000 БРВ",
+        layers: ["data", "wasm"]
+      },
+      payrollAndSocial: {
+        main: "<b>НДФЛ 12%</b>",
+        sub: "Вкл. 0,1% ИНПС, соцналог 12%",
+        layers: ["wasm"]
+      },
+      edoAndReporting: {
+        main: "Didox / Soliq ЭСФ",
+        sub: "Коды ИКПУ (MXIK)",
+        layers: ["transport"]
+      },
+      skziAndBridge: {
+        main: "E-IMZO WS (:64443)",
+        sub: "Серверная: e-imzo-server",
+        driver: "Local WS Relay",
+        layers: ["bridge"]
+      }
+    }
+  ];
+
+  var LAYER_META = {
+    data: { label: "Data", cls: "badge-data" },
+    wasm: { label: "Calc WASM", cls: "badge-wasm" },
+    transport: { label: "Transport", cls: "badge-transport" },
+    bridge: { label: "Host Bridge", cls: "badge-bridge" }
+  };
+
+  var COLUMNS = [
+    { key: "coa", label: "План счетов" },
+    { key: "vatAndCorpTax", label: "НДС и налоги" },
+    { key: "payrollAndSocial", label: "ЗП и взносы" },
+    { key: "edoAndReporting", label: "ЭДО и порталы" },
+    { key: "skziAndBridge", label: "СКЗИ и Bridge" }
+  ];
+
+  function renderBadges(layers) {
+    return (
+      '<div class="badges">' +
+      layers
+        .map(function (layer) {
+          var meta = LAYER_META[layer];
+          return (
+            '<span class="badge ' +
+            meta.cls +
+            '" data-badge-layer="' +
+            layer +
+            '" title="Фильтровать по слою: ' +
+            meta.label +
+            '">' +
+            meta.label +
+            "</span>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function renderTable() {
+    var tbody = document.getElementById("matrix-body");
+    var html = JURISDICTIONS.map(function (country) {
+      var cells = COLUMNS.map(function (col) {
+        var cell = country[col.key];
+        var driverHtml = cell.driver
+          ? '<span class="driver-pill">' + cell.driver + "</span>"
+          : "";
+        return (
+          '<td data-layers="' +
+          cell.layers.join(" ") +
+          '">' +
+          '<span class="cell-mobile-label">' +
+          col.label +
+          "</span>" +
+          "<div>" +
+          '<span class="cell-text">' +
+          cell.main +
+          (cell.sub ? '<span class="cell-sub">' + cell.sub + "</span>" : "") +
+          driverHtml +
+          "</span>" +
+          renderBadges(cell.layers) +
+          "</div>" +
+          "</td>"
+        );
+      }).join("");
+
+      return (
+        "<tr>" +
+        '<td><div class="country-iso">' +
+        country.iso +
+        '</div><div class="country-name">' +
+        country.name +
+        "</div></td>" +
+        cells +
+        "</tr>"
+      );
+    }).join("");
+
+    tbody.innerHTML = html;
+  }
+
+  var activeFilter = "all";
+
+  function applyFilter(layer) {
+    activeFilter = layer;
+    var table = document.getElementById("matrix-table");
+    var buttons = document.querySelectorAll(".filter-btn");
+    buttons.forEach(function (btn) {
+      var isAct = btn.getAttribute("data-filter") === layer;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
+    });
+
+    if (layer === "all") {
+      table.classList.remove("is-filtered");
+      table.querySelectorAll("td.is-match, th.is-col-match, .badge.is-badge-match").forEach(function (el) {
+        el.classList.remove("is-match", "is-col-match", "is-badge-match");
+      });
+      return;
+    }
+
+    table.classList.add("is-filtered");
+
+    table.querySelectorAll("th[data-col-layers]").forEach(function (th) {
+      var layers = th.getAttribute("data-col-layers").split(" ");
+      th.classList.toggle("is-col-match", layers.indexOf(layer) !== -1);
+    });
+
+    table.querySelectorAll("td[data-layers]").forEach(function (td) {
+      var layers = td.getAttribute("data-layers").split(" ");
+      var match = layers.indexOf(layer) !== -1;
+      td.classList.toggle("is-match", match);
+      td.querySelectorAll(".badge").forEach(function (badge) {
+        badge.classList.toggle(
+          "is-badge-match",
+          badge.getAttribute("data-badge-layer") === layer
+        );
+      });
+    });
+  }
+
+  renderTable();
+
+  // Filter buttons handler
+  document.getElementById("filter-group").addEventListener("click", function (e) {
+    var btn = e.target.closest(".filter-btn");
+    if (!btn) return;
+    var next = btn.getAttribute("data-filter");
+    if (next === activeFilter && next !== "all") {
+      applyFilter("all");
+    } else {
+      applyFilter(next);
+    }
+  });
+
+  // Clicking a badge inside the matrix toggles that layer filter
+  document.getElementById("matrix-body").addEventListener("click", function (e) {
+    var badge = e.target.closest(".badge[data-badge-layer]");
+    if (!badge) return;
+    var layer = badge.getAttribute("data-badge-layer");
+    applyFilter(layer === activeFilter ? "all" : layer);
+  });
+})();
+</script>
+
+</body></html>
