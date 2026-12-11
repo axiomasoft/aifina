@@ -286,6 +286,17 @@ pub fn compile_promote_ddl(spec: &DynamicTableSpec) -> Result<CompiledPromoteDdl
     for c in &spec.columns {
         validate_sql_ident(&spec.table_name, &c.name)?;
     }
+    // Key, index and RLS column names are spliced into the DDL; only declared (and therefore
+    // validated) columns may appear there.
+    let declared = |name: &String| spec.columns.iter().any(|c| &c.name == name);
+    let referenced = spec
+        .primary_key
+        .iter()
+        .chain(spec.indexes.iter().flat_map(|i| &i.columns));
+    let rls = spec.direction_column.iter().chain(&spec.sensitive_column);
+    if let Some(unknown) = referenced.chain(rls).find(|name| !declared(name)) {
+        return Err(bad(format!("`{unknown}` is not a declared column")));
+    }
     for idx in &spec.indexes {
         validate_sql_ident(&spec.table_name, &idx.name)?;
         if !idx.name.starts_with("ix_") || idx.columns.first().map(String::as_str) != Some("org_id")
@@ -373,7 +384,7 @@ mod tests {
             DynamicColumnSpec::not_null("amount_minor", LogicalType::MoneyMinorI64),
         ];
         cols.extend(DynamicColumnSpec::polymorphic_ref(None, true));
-        let ddl = compile_promote_ddl(&DynamicTableSpec {
+        let mut spec = DynamicTableSpec {
             schema: "public".into(),
             table_name: "plg_acme_fleet_00000001".into(),
             ir_uid: "01950000-0000-7000-8000-000000000001".into(),
@@ -389,7 +400,19 @@ mod tests {
             allow_in_sandbox: true,
             direction_column: None,
             sensitive_column: None,
-        })?;
+        };
+        let ddl = compile_promote_ddl(&spec)?;
+        for (key, index_column) in [("id", "id; --"), ("id) --", "id")] {
+            spec.primary_key[1] = key.into();
+            spec.indexes[0].columns[2] = index_column.into();
+            assert!(
+                compile_promote_ddl(&spec).is_err(),
+                "{key} / {index_column}"
+            );
+        }
+        (spec.primary_key[1], spec.indexes[0].columns[2]) = ("id".into(), "id".into());
+        spec.sensitive_column = Some("x', true, true); --".into());
+        assert!(compile_promote_ddl(&spec).is_err());
         for tok in [
             r#"CREATE TABLE "plg_acme_fleet_00000001""#,
             r#"TEXT COLLATE "C""#,
