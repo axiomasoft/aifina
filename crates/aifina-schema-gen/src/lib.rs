@@ -28,6 +28,7 @@ pub use rls_manifest::{
 };
 pub use schemas::{
     SchemaModule, SchemaRegistry, baseline_schema_registry, compose_baseline_specs,
+    core::edo::{AXIOMA_EDO_TABLES, AxiomaEdoSchema},
     core::pinning_and_cas::{BitemporalPackPinSchema, LeakFreeCasSchema},
     core::sync::{AxiomaSyncSchema, PG_SYNC_TABLES, SQLITE_SYNC_TABLES},
 };

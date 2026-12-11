@@ -9319,6 +9319,92 @@ CALL axioma.install_paired_force_rls('public', 'fin_accounting_period', 'org_id'
 DROP TRIGGER IF EXISTS trg_worm_fin_accounting_period_trunc ON public.fin_accounting_period;
 CREATE TRIGGER trg_worm_fin_accounting_period_trunc BEFORE TRUNCATE ON public.fin_accounting_period FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 
+-- Table: public.edo_mailbox
+CREATE TABLE IF NOT EXISTS public.edo_mailbox (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    operator_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(box_id)) > 0),
+    endpoint_uri TEXT COLLATE "C",
+    cursor_jcs TEXT COLLATE "C" CHECK ((cursor_jcs IS NULL OR ((cursor_jcs::jsonb IS NOT NULL)))),
+    overlap_window_seconds BIGINT NOT NULL DEFAULT 60 CHECK (overlap_window_seconds BETWEEN 0 AND 4294967295),
+    status TEXT COLLATE "C" NOT NULL DEFAULT 'ACTIVE',
+    updated_at_ms BIGINT NOT NULL CHECK (updated_at_ms >= 0),
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_mailbox_status CHECK (status IN ('ACTIVE','PAUSED','DISABLED')),
+    CONSTRAINT fk_edo_mailbox_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_mailbox_org_operator_box ON public.edo_mailbox (org_id, operator_code, box_id);
+CALL axioma.install_paired_force_rls('public', 'edo_mailbox', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_edo_mailbox_trunc ON public.edo_mailbox;
+CREATE TRIGGER trg_worm_edo_mailbox_trunc BEFORE TRUNCATE ON public.edo_mailbox FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.edo_envelope
+CREATE TABLE IF NOT EXISTS public.edo_envelope (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    mailbox_id TEXT COLLATE "C" NOT NULL CHECK (mailbox_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    operator_code TEXT COLLATE "C" NOT NULL CHECK (length(trim(operator_code)) > 0),
+    box_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(box_id)) > 0),
+    document_id TEXT COLLATE "C" CHECK ((document_id IS NULL OR (document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    direction TEXT COLLATE "C" NOT NULL,
+    counterparty_participant_id TEXT COLLATE "C" NOT NULL CHECK (length(trim(counterparty_participant_id)) > 0),
+    message_id TEXT COLLATE "C",
+    entity_id TEXT COLLATE "C" CHECK ((message_id IS NULL) = (entity_id IS NULL)),
+    state TEXT COLLATE "C" NOT NULL,
+    custody_refs_jcs TEXT COLLATE "C" NOT NULL DEFAULT '[]' CHECK ((custody_refs_jcs::jsonb IS NOT NULL)),
+    metadata_jcs TEXT COLLATE "C" CHECK ((metadata_jcs IS NULL OR ((metadata_jcs::jsonb IS NOT NULL)))),
+    updated_at_ms BIGINT NOT NULL CHECK (updated_at_ms >= 0),
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_envelope_direction CHECK (direction IN ('INBOUND','OUTBOUND')),
+    CONSTRAINT chk_edo_envelope_state CHECK (state IN ('DRAFT','QUEUED','CLAIMED','SENT','RECONCILE_UNKNOWN','FAILED_RETRYABLE','DELIVERED_OPERATOR','COUNTERPARTY_RECEIVED','ACCEPTED','CLARIFICATION_REQUESTED','REJECTED','IN_RECEIVED_RAW','QUARANTINED_BY_OPERATOR','MANDATE_HOLD','ROUTED_TO_CONSUMERS')),
+    CONSTRAINT fk_edo_envelope_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_edo_envelope_mailbox FOREIGN KEY (org_id, mailbox_id) REFERENCES edo_mailbox (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_envelope_org_operator_entity ON public.edo_envelope (org_id, operator_code, box_id, message_id, entity_id);
+CREATE INDEX IF NOT EXISTS idx_edo_envelope_org_state ON public.edo_envelope (org_id, state, updated_at_ms);
+CALL axioma.install_paired_force_rls('public', 'edo_envelope', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_edo_envelope_trunc ON public.edo_envelope;
+CREATE TRIGGER trg_worm_edo_envelope_trunc BEFORE TRUNCATE ON public.edo_envelope FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+-- Table: public.edo_sign_challenge
+CREATE TABLE IF NOT EXISTS public.edo_sign_challenge (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    envelope_id TEXT COLLATE "C" NOT NULL CHECK (envelope_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    actor_id TEXT COLLATE "C" NOT NULL CHECK (actor_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    session_id TEXT COLLATE "C" NOT NULL CHECK (session_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    intent_id TEXT COLLATE "C" NOT NULL CHECK (intent_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    payload_sha256_hex TEXT COLLATE "C" NOT NULL CHECK (length(payload_sha256_hex) = 64),
+    payload_ref TEXT COLLATE "C" NOT NULL CHECK (length(trim(payload_ref)) > 0),
+    sas_code TEXT COLLATE "C" NOT NULL CHECK (length(sas_code) = 4),
+    transport TEXT COLLATE "C" NOT NULL,
+    intent_jcs TEXT COLLATE "C" NOT NULL CHECK ((intent_jcs::jsonb IS NOT NULL)),
+    state TEXT COLLATE "C" NOT NULL DEFAULT 'ISSUED',
+    issued_at_ms BIGINT NOT NULL CHECK (issued_at_ms >= 0),
+    expires_at_ms BIGINT NOT NULL CHECK (expires_at_ms >= issued_at_ms),
+    consumed_at_ms BIGINT,
+    signature_blob_ref TEXT COLLATE "C",
+    cades_level TEXT COLLATE "C",
+    trusted_tsp_gen_time_ms BIGINT,
+    _unknown_fields TEXT COLLATE "C" NOT NULL DEFAULT '{}' CHECK ((_unknown_fields::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, id),
+    CONSTRAINT chk_edo_sign_challenge_transport CHECK (transport IN ('native_messaging','loopback_http_fallback')),
+    CONSTRAINT chk_edo_sign_challenge_state CHECK (state IN ('ISSUED','CONSUMED','UPGRADED','EXPIRED')),
+    CONSTRAINT chk_edo_sign_challenge_ttl_cap CHECK ((expires_at_ms - issued_at_ms) BETWEEN 1000 AND 120000),
+    CONSTRAINT fk_edo_sign_challenge_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_edo_sign_challenge_envelope FOREIGN KEY (org_id, envelope_id) REFERENCES edo_envelope (org_id, id) ON DELETE RESTRICT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_edo_sign_challenge_intent ON public.edo_sign_challenge (org_id, intent_id);
+CREATE INDEX IF NOT EXISTS idx_edo_sign_challenge_envelope ON public.edo_sign_challenge (org_id, envelope_id, state);
+CALL axioma.install_paired_force_rls('public', 'edo_sign_challenge', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_edo_sign_challenge_trunc ON public.edo_sign_challenge;
+CREATE TRIGGER trg_worm_edo_sign_challenge_trunc BEFORE TRUNCATE ON public.edo_sign_challenge FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
 CREATE INDEX IF NOT EXISTS ref_direction_path_idx ON ref_direction(org_id,hierarchy_path);
 CREATE UNIQUE INDEX IF NOT EXISTS party_fingerprint_uq ON party_party(org_id,dedup_fingerprint) WHERE dedup_fingerprint IS NOT NULL;
 ALTER TABLE party_party DROP CONSTRAINT IF EXISTS chk_party_person_privacy;

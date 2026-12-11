@@ -23,6 +23,7 @@ fn schema_registry_composes_core_holding_and_packs_deterministically() -> Result
     assert!(ids.contains(&"core.bitemporal_pack_pins"));
     assert!(ids.contains(&"core.leak_free_cas"));
     assert!(ids.contains(&"core.multi_country"));
+    assert!(ids.contains(&"core.axioma_edo"));
 
     let specs = reg.compose();
     let pg = compile_all_pg19_migration(&specs)?;
@@ -231,5 +232,16 @@ fn verifies_sync_bitemporal_pinning_leak_free_cas_and_multicountry_parity()
     assert_eq!(bank_spec.pii_columns().count(), 1);
     assert!(pg.contains("closing_fx_rate NUMERIC(20, 10) NOT NULL"));
     assert!(sq.contains("closing_fx_rate TEXT NOT NULL COLLATE BINARY"));
+
+    // 6. AxiomaEdoSchema Dual-DB parity & Paired FORCE RLS
+    for tbl in core::edo::AXIOMA_EDO_TABLES {
+        assert!(pg.contains(&format!("CREATE TABLE IF NOT EXISTS public.{tbl}")));
+        assert!(pg.contains(&format!(
+            "CALL axioma.install_paired_force_rls('public', '{tbl}', 'org_id'"
+        )));
+        assert!(sq.contains(&format!("CREATE TABLE IF NOT EXISTS {tbl} (")));
+    }
+    assert!(pg.contains("chk_edo_sign_challenge_ttl_cap"));
+    assert!(sq.contains("chk_edo_sign_challenge_ttl_cap"));
     Ok(())
 }
