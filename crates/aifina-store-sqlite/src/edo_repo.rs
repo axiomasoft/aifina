@@ -1,10 +1,10 @@
 //! Fenced worker transactions for the EDO mailbox.
+use crate::engines::edo_commands::{Change, EdoWorkStore, Work, transition};
 use crate::{
     adapters::tax::transaction::Transaction, local_authority_anchor::LocalAuthorityAnchor,
     standalone_db_opener::SqliteLifecycleHost,
 };
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::edo_commands::{Change, EdoWorkStore, Work, transition};
 use aifina_ports::BoxFuture;
 use aifina_tax::adapters::storage::failure;
 use futures_util::FutureExt;

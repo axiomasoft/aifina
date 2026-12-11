@@ -1,4 +1,4 @@
-//! PostgreSQL 19 [`VatSqlDriver`] backing [`aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo`].
+//! PostgreSQL 19 [`VatSqlDriver`] backing [`aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo`].
 
 use std::collections::BTreeMap;
 
@@ -6,10 +6,10 @@ use aifina_core::{
     CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx,
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
-use aifina_pack_ru_connector::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
-use aifina_pack_ru_connector::vat::dispatch_dto::VatGlPosting;
-use aifina_pack_ru_connector::vat::row_codec::{SqlCell, SqlParam, SqlRow};
-use aifina_pack_ru_connector::vat::sql_repo::VatSqlDriver;
+use aifina_store_sqlite::engines::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
+use aifina_store_sqlite::engines::vat::dispatch_dto::VatGlPosting;
+use aifina_store_sqlite::engines::vat::row_codec::{SqlCell, SqlParam, SqlRow};
+use aifina_store_sqlite::engines::vat::sql_repo::VatSqlDriver;
 use aifina_tax::adapters::records::TaxContext;
 use aifina_tax::ports::TaxStorePort;
 use sqlx::{Column, PgConnection, Postgres, Row, TypeInfo, ValueRef, postgres::PgArguments};

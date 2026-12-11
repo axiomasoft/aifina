@@ -250,7 +250,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keep each table's trigger batch addressable by incremental installers.
     let mut ranges = String::from("&[\n");
     for spec in baseline_table_specs() {
-        if !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org) {
+        if spec.dialect_scope == aifina_schema_gen::DialectScope::PostgresOnly
+            || spec.rls.tenant_account_scoped
+            || !(spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
+        {
             continue;
         }
         let is_core_org = spec.name == "core_organization";

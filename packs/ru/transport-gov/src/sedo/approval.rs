@@ -6,8 +6,8 @@ use aifina_core::{
     canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_crypto_gost::mchd_003::Mchd003Verdict;
-use aifina_pack_ru_connector::tks::approval::forbidden;
 use aifina_ports::{GostCertificateSummary, GostSignerPort, HumanActorProof, OneTimeSignChallenge};
+use axioma_submission::approval::forbidden;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use sha2::{Digest, Sha256};

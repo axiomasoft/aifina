@@ -1,7 +1,7 @@
 //! Dated accounting facts and activated regional pack used by the posting transaction.
 use super::*;
+use crate::engines::catering::eligibility::{AnnualEvidence, Policy, Turnover, decide};
 use aifina_core::{CurrencyCode, WireMoney};
-use aifina_pack_ru_connector::catering::eligibility::{AnnualEvidence, Policy, Turnover, decide};
 use aifina_tax::domain::pack::PackData;
 use std::collections::BTreeMap;
 type Row = BTreeMap<String, String>;
@@ -27,7 +27,7 @@ pub(super) async fn pack(
     date: BusinessDate,
     region: &str,
 ) -> Result<(Policy, PackData)> {
-    aifina_pack_ru_connector::catering::eligibility::load_release(
+    crate::engines::catering::eligibility::load_release(
         db,
         &ctx.tenant_id,
         &ctx.org_id,
@@ -109,7 +109,7 @@ pub(super) async fn assess(
         .ok_or_else(|| invalid("missing pack provenance"))?;
     let command = if let Some(at) = d.switch {
         let r=one(db.rows("SELECT pack_data_jcs,manifest_jcs FROM tax_pack_install WHERE org_id=$1 AND tenant_id=$2 AND content_sha256=$3",bind![org,tenant,base.as_str()]).await?)?;
-        let catalog = aifina_pack_ru_connector::RuVatPackConfig::from_installed_pack_data(
+        let catalog = crate::engines::RuVatPackConfig::from_installed_pack_data(
             &r["pack_data_jcs"],
             &r["manifest_jcs"],
         )?;

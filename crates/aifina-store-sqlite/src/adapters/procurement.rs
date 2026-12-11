@@ -2,6 +2,10 @@
 use super::{
     ru_vat::SqliteVatDriver, settlement::SqliteSettlementRepository, tax::transaction::Transaction,
 };
+use crate::engines::{
+    procurement::{self, ProcurementTransaction},
+    vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
+};
 use crate::standalone_db_opener::verify_foreign_keys_barrier;
 use aifina_bridges::{
     procurement::{Fact, Profile},
@@ -12,10 +16,6 @@ use aifina_core::{
     jcs_sha256_hex,
 };
 use aifina_ledger::ports::settlement::SettlementRepository;
-use aifina_pack_ru_connector::{
-    procurement::{self, ProcurementTransaction},
-    vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
-};
 use aifina_ports::{CommandEnvelope, FileCustodyPort, XsdValidator};
 use aifina_tax::ports::TaxStorePort;
 use serde::Deserialize;

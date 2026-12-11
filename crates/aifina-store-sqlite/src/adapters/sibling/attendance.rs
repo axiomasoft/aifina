@@ -6,14 +6,14 @@ use aifina_bridges::sibling::{
     deal::invalid,
     denied,
 };
+use aifina_config_payroll::payroll_attendance::{
+    self, AttendanceTransaction, PayrollAccount, PayrollResult,
+};
 use aifina_core::{
     ActorKind, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::TemporalSlice,
 };
 use aifina_ledger::domain::coa::BookScope;
-use aifina_pack_ru_connector::payroll_attendance::{
-    self, AttendanceTransaction, PayrollAccount, PayrollResult,
-};
 use aifina_ports::{CommandEnvelope, CommandReceipt};
 use aifina_tax::ports::{DualDbSqlTx, TaxStorePort};
 use futures_util::FutureExt;

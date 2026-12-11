@@ -6,12 +6,7 @@ use aifina_bridges::{
     construction::{ConstructionRoleWire, KsPackageEnvelope, M15OperationWire, M15ReportEnvelope},
     sibling::{deal::invalid, denied, unavailable},
 };
-use aifina_core::{
-    CommandReceiptId, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
-    apply_rational_rate, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
-};
-use aifina_ledger::domain::month_close::inputs::{Pbu18Origin, PriorDeferredTaxBalance};
-use aifina_pack_ru_connector::construction::{
+use aifina_config_construction::{
     RuConstructionPolicy,
     domain::{
         AcceptanceKind,
@@ -20,6 +15,11 @@ use aifina_pack_ru_connector::construction::{
     },
     posting::{Pbu18CloseCtx, plan_ru_acceptance, plan_ru_progress, plan_ru_tolling_off_balance},
 };
+use aifina_core::{
+    CommandReceiptId, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
+    apply_rational_rate, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
+};
+use aifina_ledger::domain::month_close::inputs::{Pbu18Origin, PriorDeferredTaxBalance};
 use aifina_ports::{CommandEnvelope, CommandReceipt};
 use aifina_tax::ports::TaxStorePort;
 use serde::{Deserialize, Serialize};

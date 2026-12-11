@@ -7,11 +7,11 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::ProblemDetails;
-use aifina_pack_ru_connector::{
+use aifina_store_pg::edo_repo::PgEdoStore;
+use aifina_store_sqlite::engines::{
     edo_commands as commands,
     edo_sync_worker::{EdoRuntime, MailboxConfig},
 };
-use aifina_store_pg::edo_repo::PgEdoStore;
 use axum::{
     Router,
     extract::{Extension, State},

@@ -15,8 +15,18 @@ finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
 sibling-test-fixtures = []
 
 [dependencies]
+aifina-assets.workspace = true
+aifina-config-construction.workspace = true
 aifina-config-marketplaces.workspace = true
+aifina-config-payroll.workspace = true
 aifina-config-trade.workspace = true
+aifina-render.workspace = true
+axioma-archive.workspace = true
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-integrations.workspace = true
+axioma-ocr.workspace = true
+axioma-submission.workspace = true
 base64.workspace = true
 aifina-bridges.workspace = true
 aifina-crypto-gost.workspace = true
@@ -27,8 +37,6 @@ reqwest = {workspace=true, features=["rustls-tls-webpki-roots"]}
 aifina-analytics.workspace = true
 aifina-docs.workspace = true
 aifina-treasury.workspace = true
-aifina-pack-ru-bank.workspace = true
-aifina-pack-ru-connector.workspace = true
 aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
 aifina-tax-host.workspace = true
@@ -49,7 +57,12 @@ aifina-xml-xsd = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 libsqlite3-sys = { workspace = true, features = ["sqlite3mc"] }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+encoding_rs = { workspace = true }
+quick-xml = { workspace = true }
+url = { workspace = true }
+cel = { workspace = true }
+uuid = { workspace = true }
 jiff = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
@@ -95,10 +108,10 @@ jni = { workspace = true }
 
 [dev-dependencies]
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
-encoding_rs.workspace = true
 aifina-client-bridge.workspace = true
-aifina-config-payroll.workspace = true
-aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest"] }
+aifina-pack-ru-pack-builder.workspace = true
+aifina-pack-ru-wasm.workspace = true
+aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest", "ru-harness"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 

@@ -108,23 +108,25 @@ pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SchemaGenError, upgrade_sql};
+    use super::upgrade_sql;
 
     #[test]
-    fn simplified_tax_upgrade_matches_both_checked_in_artifacts() -> Result<(), SchemaGenError> {
+    fn simplified_tax_upgrade_matches_both_checked_in_artifacts()
+    -> Result<(), Box<dyn std::error::Error>> {
         let pg = upgrade_sql(true)?;
         let sqlite = upgrade_sql(false)?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(
             pg,
-            include_str!(
-                "../../../packs/ru/connector/migrations/pg/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"
-            )
+            std::fs::read_to_string(
+                root.join("migrations/pg/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"),
+            )?
         );
         assert_eq!(
             sqlite,
-            include_str!(
-                "../../../packs/ru/connector/migrations/sqlite/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"
-            )
+            std::fs::read_to_string(
+                root.join("migrations/sqlite/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"),
+            )?
         );
         for table in [
             "ru_usn_kudir_lot_lattice",

@@ -6,7 +6,7 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
-use aifina_pack_ru_bank::{
+use aifina_store_sqlite::engines::bank::{
     storage,
     webhook_verifier::{Notice, Verified, denied},
 };

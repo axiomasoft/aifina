@@ -15,6 +15,7 @@ mod tax_tests;
 mod tests;
 
 use super::stock_storage::{field, one};
+use crate::engines::bank::statement::StatementStore;
 use aifina_config_marketplaces::{
     invalid,
     reconciliation::reconcile_report,
@@ -29,7 +30,6 @@ use aifina_ledger::{
     application::red_storno_service::{RedStornoService, ReverseCommand},
     domain::journal::PostingGroup,
 };
-use aifina_pack_ru_bank::statement::StatementStore;
 use aifina_tax::{
     adapters::{dispatch::verify_org, storage::failure},
     ports::{Param, TaxStorePort},

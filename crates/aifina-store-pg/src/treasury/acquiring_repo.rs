@@ -2,7 +2,7 @@
 use crate::adapters::{coa::PgCoaRepository, journal::Repository, tax::transaction::Transaction};
 use aifina_core::{BusinessDate, JournalEntryId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
-use aifina_pack_ru_bank::acquiring::{AcquiringJournal, JournalMapping, group};
+use aifina_store_sqlite::engines::bank::acquiring::{AcquiringJournal, JournalMapping, group};
 use aifina_tax::adapters::storage::failure;
 use aifina_treasury::acquiring::posting_service::Posting;
 impl AcquiringJournal for Transaction<'_> {

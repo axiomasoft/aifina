@@ -4,11 +4,27 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, scan_json_strict};
-use aifina_pack_ru_connector::regimes::AusnOutboxRelayStore;
 use aifina_ports::{EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, OutboxEvent};
 use serde_json::Value;
 
 use crate::invalid;
+
+/// Post-commit transactional outbox relay store for AUSN bank-markup events.
+pub trait AusnOutboxRelayStore {
+    /// Loads pending committed outbox events for `(org_id, topic)` in FIFO order.
+    fn load_pending_events(
+        &mut self,
+        org_id: &OrgId,
+        topic: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<OutboxEvent>, ProblemDetails>> + Send;
+
+    /// Marks an already delivered outbox event as `SENT`.
+    fn mark_event_sent(
+        &mut self,
+        org_id: &OrgId,
+        event_id: &PrefixedUlid,
+    ) -> impl std::future::Future<Output = Result<(), ProblemDetails>> + Send;
+}
 
 /// Canonical transactional outbox topic for confirmed AUSN bank markup (`protocol 1.3.3`).
 pub const AUSN_MARKUP_OUTBOX_TOPIC: &str = "ru.ausn.bank_markup.v1_3_3";

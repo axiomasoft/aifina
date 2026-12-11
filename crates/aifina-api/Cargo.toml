@@ -9,13 +9,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-assets.workspace = true
 aifina-bridges.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true
 aifina-docs.workspace = true
 aifina-treasury.workspace = true
-aifina-pack-ru-bank.workspace = true
-aifina-pack-ru-connector.workspace = true
+axioma-archive.workspace = true
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-integrations.workspace = true
+axioma-ocr.workspace = true
+axioma-submission.workspace = true
 aifina-config-payroll = { workspace = true }
 aifina-analytics.workspace = true
 aifina-ledger.workspace = true
@@ -66,7 +71,8 @@ zip.workspace = true
 aifina-xml-xsd.workspace = true
 rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-aifina-testkit.workspace = true
+aifina-pack-ru-pack-builder.workspace = true
+aifina-testkit = { workspace = true, features = ["ru-harness"] }
 aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }

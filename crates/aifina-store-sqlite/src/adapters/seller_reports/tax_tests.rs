@@ -4,7 +4,7 @@ use crate::adapters::{journal, settlement, tax};
 use crate::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_config_marketplaces::report::{Report, fingerprint, retain_source};
 use aifina_core::*;
-use aifina_pack_ru_connector::release_candidate::prepare_release;
+use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };

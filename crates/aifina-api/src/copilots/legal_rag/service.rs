@@ -1,8 +1,8 @@
 //! Deploy-time registry allowlist, mTLS gateway and dossier signing identity.
 use crate::adapters::payroll_egress::PayrollGateway;
 use aifina_core::ProblemDetails;
-use aifina_pack_ru_connector::art54_1_ru_registries::{RegistryConfig, RegistryHost};
 use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
+use aifina_store_sqlite::engines::art54_1_ru_registries::{RegistryConfig, RegistryHost};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
 

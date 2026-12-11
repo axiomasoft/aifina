@@ -1,6 +1,7 @@
 //! Bridge between the borrowed data-plane transaction and its real journal writer.
 use super::super::{coa::SqliteCoaRepository, tax::transaction::Transaction};
 use super::*;
+use crate::engines::vat::rounded_advance::RegisteredAdvance;
 use aifina_bridges::finbridge::{Movement, PostingDimensions};
 use aifina_core::{BusinessDate, Money, QtyMicro, domain::temporal::TemporalSlice};
 use aifina_ledger::{
@@ -14,11 +15,10 @@ use aifina_ledger::{
     },
     ports::coa::CoaRepository,
 };
-use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
 use futures_util::FutureExt;
 
 /// Engine-local operations on the connection already held by the command bus.
-pub trait JournalTx: aifina_pack_ru_connector::usn::UsnStore {
+pub trait JournalTx: crate::engines::usn::UsnStore {
     /// Dialect expression from the statement reconciler for the bank account’s dedicated GL account.
     const BANK_LEDGER_ACCOUNT: &'static str;
     /// Row lock retained until the receipt transaction commits.
@@ -250,7 +250,7 @@ impl JournalEvent<'_> {
 }
 impl JournalTx for Transaction<'_> {
     const BANK_LEDGER_ACCOUNT: &'static str =
-        <Self as aifina_pack_ru_bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
+        <Self as crate::engines::bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
     const SHARE_ROW_LOCK: &'static str = ""; // BEGIN IMMEDIATE already reserves the writer.
     fn serialize(&mut self, _: &[String]) -> impl Future<Output = Result<()>> + Send {
         std::future::ready(super::super::settlement::locks::verify_writer_lock(self.0))
@@ -263,7 +263,7 @@ impl JournalTx for Transaction<'_> {
     ) -> impl Future<Output = Result<()>> + Send {
         let driver = crate::adapters::ru_vat::SqliteVatDriver::with_ctx(self.0, ctx, key);
         std::future::ready(
-            aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo(driver)
+            crate::engines::vat::sql_repo::SqlRuVatRepo(driver)
                 .project_settlement_vat(batch)
                 .now_or_never()
                 .ok_or_else(|| invalid("SQLite advance reclassification yielded"))

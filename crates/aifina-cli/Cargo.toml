@@ -35,14 +35,12 @@ tokio.workspace = true
 aifina-store-sqlite.workspace = true
 aifina-store-pg.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 hex.workspace = true
 walkdir.workspace = true
 wasmparser.workspace = true
 wit-parser.workspace = true
 zip.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use aifina_core::{PaymentId, canonicalize_jcs_string};
-use aifina_pack_ru_bank::statement::{CATEGORIZE, IMPORT, TRANSACTIONS};
+use aifina_store_sqlite::engines::bank::statement::{CATEGORIZE, IMPORT, TRANSACTIONS};
 use aifina_testkit::document_scenario::Call;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};

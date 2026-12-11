@@ -1,9 +1,7 @@
 //! SQLite accounting data for catering route and writer tests.
-use aifina_core::{
-    CurrencyCode, Money, OrgId, TaxId, canonicalize_jcs_bytes, canonicalize_jcs_string,
-};
-use aifina_pack_ru_connector::release_candidate::{prepare_catering_region, prepare_release};
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use aifina_ports::FileCustodyPort;
+use aifina_tax::domain::pack::Archive;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 /// Error returned by the catering fixture.
@@ -11,17 +9,14 @@ pub type Error = Box<dyn std::error::Error>;
 /// Organization used by the shift-close scenario.
 pub const ORG: &str = "org_01J00000000000000000000001";
 /// Install the accounting data and regional tax overlay for the supplied wage.
-pub fn seed(db: &Connection, wage: &str) -> Result<(), Error> {
+pub fn seed_with_archives(
+    db: &Connection,
+    base: &Archive,
+    overlay: &Archive,
+    wage: &str,
+) -> Result<(), Error> {
     db.execute_batch(include_str!("fixtures/accounting.sql"))?;
-    let base = prepare_release("2026.10.0", vec![])?;
-    let (manifest, data) = base.parse()?;
-    let overlay = prepare_catering_region(
-        &manifest,
-        "RU-30",
-        2025,
-        Money::new(6000000, CurrencyCode::RUB)?,
-        "published",
-    )?;
+    let (_manifest, data) = base.parse()?;
     let id = TaxId::generate();
     let insert = |name, id: &TaxId, digest: &str, m: &[u8], d: String| -> Result<(), Error> {
         db.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs) VALUES (?1,'ten_01J00000000000000000000001',?2,?3,'tax_00000000000000000000000001','2026.10.0',?4,'verified','ACTIVE',1,'pkg_00000000000000000000000001',?5,?6,X'00','{}')",params![id.as_str(),ORG,name,digest,std::str::from_utf8(m)?,d])?;
@@ -50,6 +45,24 @@ pub fn seed(db: &Connection, wage: &str) -> Result<(), Error> {
     )?;
     db.execute_batch(&include_str!("fixtures/year.sql").replace("WAGE", wage))?;
     Ok(())
+}
+/// Convenience wrapper for unit tests inside `aifina-store-sqlite`.
+#[cfg(test)]
+pub fn seed(db: &Connection, wage: &str) -> Result<(), Error> {
+    use aifina_core::{CurrencyCode, Money};
+    use aifina_pack_ru_pack_builder::release_candidate::{
+        prepare_catering_region, prepare_release,
+    };
+    let base = prepare_release("2026.10.0", vec![])?;
+    let (manifest, _) = base.parse()?;
+    let overlay = prepare_catering_region(
+        &manifest,
+        "RU-30",
+        2025,
+        Money::new(6000000, CurrencyCode::RUB)?,
+        "published",
+    )?;
+    seed_with_archives(db, &base, &overlay, wage)
 }
 /// Build a closed shift with cash and card tenders.
 pub fn shift() -> Value {

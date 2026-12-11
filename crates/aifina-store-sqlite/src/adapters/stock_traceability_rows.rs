@@ -6,11 +6,9 @@ use super::{
     stock_reconciliation_rows::Result,
     stock_storage::{field, new_id, one},
 };
+use crate::engines::trade_traceability::{self as trade, Evidence, Profile, WithdrawalTask};
 use aifina_config_trade::marking::DayKind;
 use aifina_core::*;
-use aifina_pack_ru_connector::trade_traceability::{
-    self as trade, Evidence, Profile, WithdrawalTask,
-};
 use aifina_stock::{Pool, PostingPlan};
 use aifina_tax::ports::TaxStorePort;
 use serde::Serialize;

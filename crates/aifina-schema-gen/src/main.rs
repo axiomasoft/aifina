@@ -76,9 +76,7 @@ fn run_cli() -> Result<(), String> {
                 let dir = if file == "bank.sql" {
                     repo_root.join(format!("crates/aifina-store-{dialect}/sql/treasury"))
                 } else {
-                    repo_root
-                        .join("packs/ru/connector/migrations")
-                        .join(dialect)
+                    repo_root.join("migrations").join(dialect)
                 };
                 let path = dir.join(file);
                 let ddl = emit(pg).map_err(|e| e.to_string())?;

@@ -1,7 +1,7 @@
 //! Cabinet reward netting period lock, provisional accumulation, and closing UPD true-up.
 use super::*;
+use crate::engines::marketplaces::{ProvisionalComp, SellerTaxDelta, WbRewardInput};
 use aifina_core::CurrencyCode;
-use aifina_pack_ru_connector::marketplaces::{ProvisionalComp, SellerTaxDelta, WbRewardInput};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Deserialize)]

@@ -22,7 +22,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
     ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id DROP NOT NULL;");
-    ddl.push_str(super::ru_tks::MIGRATION);
+    ddl.push_str(&super::ru_tks::migration().map_err(|e| PgStoreError::Backend(e.to_string()))?);
     ddl.push_str("ALTER TABLE ru_tks_demand ADD COLUMN IF NOT EXISTS fns_authority_code TEXT COLLATE \"C\" CHECK (length(fns_authority_code)=4);");
     ddl.push_str(
         &aifina_schema_gen::archive_tables::upgrade_sql(true)
@@ -43,15 +43,16 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 pub(crate) mod transaction;
+use aifina_assets::adapters::sql as assets_repo;
 use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
-use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::bfo;
-use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 use aifina_store_sqlite::adapters::tax::stock_command;
 pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
 use aifina_store_sqlite::adapters::{seller_reports, stock, stock_storage};
+use aifina_store_sqlite::engines::bank::storage as bank;
+use aifina_store_sqlite::engines::bfo;
+use aifina_store_sqlite::engines::{archive, edo_commands as edo, ocr, ukep};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use bank::check_receipt;
@@ -194,7 +195,7 @@ pub async fn command(
         )
         .await;
     }
-    aifina_pack_ru_connector::tks::submission_orchestrator::command(
+    aifina_store_sqlite::engines::tks::submission_orchestrator::command(
         &mut transaction::Transaction(conn),
         &aifina_tax_host::CountryPackHost,
         ctx,

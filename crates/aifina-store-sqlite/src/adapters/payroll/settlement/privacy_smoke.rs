@@ -127,7 +127,7 @@ fn seed_full_env(
         db.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active_passive',TRUE,'{}','/','2026-01-01',1)", params![org, id("acv")?, acc, code])?;
     }
     db.execute("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES(?1,?2,'2026-01-01',1,?3)", params![org, id("pol")?, policy.to_string()])?;
-    let rel = aifina_pack_ru_connector::release_candidate::prepare_release(
+    let rel = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.11.0",
         b"payroll-p115-test".to_vec(),
     )?;

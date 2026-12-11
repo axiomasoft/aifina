@@ -1,9 +1,9 @@
 //! Wake the post-commit relay for this tenant using the configured controlled egress gateway.
 use crate::{adapters::payroll_egress::PayrollGateway, router::ApiState};
 use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx};
-use aifina_pack_ru_connector::tks::delivery::{Operators, deliver};
 use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse, QueryRequest};
 use aifina_store_pg::adapters::ru_tks::PgDeliveryStore;
+use aifina_store_sqlite::engines::tks::delivery::{Operators, deliver};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
 

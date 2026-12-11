@@ -142,10 +142,9 @@ pub async fn query(
     for r in rows {
         let field = |k: &str| r.get(k).ok_or_else(|| failure(format!("missing {k}")));
         let id = field("id")?;
-        let print =
-            aifina_pack_ru_connector::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
-                .await?
-                .data;
+        let print = crate::engines::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
+            .await?
+            .data;
         let header = &print["document"]["header"];
         let gross: WireMoney =
             serde_json::from_value(header["totals"]["gross"].clone()).map_err(failure)?;

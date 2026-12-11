@@ -1,12 +1,10 @@
 //! Invoke the signed RU seller-tax procedure on `post` and persist tax/register/GL/stock deltas.
 use super::*;
+use crate::engines::marketplaces::{InstalledSellerTaxPack, SellerTaxDelta, SellerTaxRequest};
 use aifina_core::{CurrencyCode, Money, QtyMicro, TaxId};
 use aifina_ledger::domain::{
     coa::{BookScope, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
-};
-use aifina_pack_ru_connector::marketplaces::{
-    InstalledSellerTaxPack, SellerTaxDelta, SellerTaxRequest,
 };
 use aifina_tax::{
     adapters::dispatch::PackHost,
@@ -481,7 +479,16 @@ pub(super) async fn post_with_tax(
         if let Some(d) = pack.manifest.wasm_module_sha256.as_deref() {
             require(hex::encode(Sha256::digest([])) == d, "missing wasm")?;
         }
-        pack.installed.run_native(&tax_req)?
+        #[cfg(test)]
+        {
+            pack.installed.run_native(&tax_req)?
+        }
+        #[cfg(not(test))]
+        {
+            return Err(invalid(
+                "installed seller tax pack requires a WASM component",
+            ));
+        }
     };
     let st_out = if posted {
         stock_posting::StockOutcome::default()

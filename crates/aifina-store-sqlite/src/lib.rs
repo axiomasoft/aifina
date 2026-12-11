@@ -58,6 +58,8 @@ pub const CRATE_NAME: &str = "aifina-store-sqlite";
 
 pub mod adapters;
 pub mod edo_repo;
+/// Dual-DB SQL orchestration engines decoupled from country packs.
+pub mod engines;
 pub use adapters::journal::apply_journal_migration;
 pub use adapters::month_close::apply_month_close_migration;
 pub use adapters::ru_regimes::migrate as apply_ru_regimes_migration;

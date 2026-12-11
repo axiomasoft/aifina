@@ -19,7 +19,7 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
     let core = init.core;
     let engine = &core.engine;
     let now = jiff::Timestamp::now().as_second();
-    let archive = aifina_pack_ru_connector::release_candidate::prepare_release(
+    let archive = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.9.1",
         aifina_testkit::tax_bundle::country_component()?,
     )?;
@@ -104,7 +104,7 @@ async fn tks_smoke_signed_queue_replays_one_receipt() -> Result<(), Box<dyn std:
     assert_eq!(rows.as_array().map(Vec::len), Some(1));
     assert_eq!(rows[0]["state"], "QUEUED");
     assert_eq!(rows[0]["snapshot_id"], snap);
-    use aifina_pack_ru_connector::tks::delivery::{Claim, DeliveryStore, Transition};
+    use aifina_store_sqlite::engines::tks::delivery::{Claim, DeliveryStore, Transition};
     let id = TaxId::parse(rows[0]["id"].as_str().ok_or("missing submission")?)?;
     let relay =
         aifina_store_sqlite::adapters::ru_tks::SqliteDeliveryStore(&engine.host, &engine.authority);

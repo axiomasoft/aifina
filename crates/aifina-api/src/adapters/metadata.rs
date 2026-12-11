@@ -82,7 +82,7 @@ async fn command(
     if command_ability(&key).is_none() {
         return unknown();
     }
-    use aifina_pack_ru_bank::treasury_requests as treasury;
+    use aifina_store_sqlite::engines::bank::treasury_requests as treasury;
     if matches!(
         key.as_str(),
         treasury::CREATE

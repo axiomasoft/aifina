@@ -53,7 +53,7 @@ impl LocalCoreEngine {
             let raw = self
                 .read_metadata(aifina_docs::storage::PRINT.into(), &filters)
                 .await?;
-            let artifact = aifina_pack_ru_connector::primary_print::render_saved(
+            let artifact = aifina_store_sqlite::engines::primary_print::render_saved(
                 &raw,
                 aifina_render::StampMode::None,
             )

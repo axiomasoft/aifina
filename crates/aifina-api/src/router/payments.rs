@@ -144,19 +144,19 @@ pub(crate) async fn handle_push_payment_draft(
             .authz
             .with_lock(|st| Ok(st.trusted_mfa.get(&proof.proof_token).cloned()))
             .ok()??;
-        Some(aifina_pack_ru_bank::proxyma::Approval {
+        Some(aifina_store_sqlite::engines::bank::proxyma::Approval {
             proof,
             evidence,
             registry_dir: runtime.preflight_dir.clone(),
         })
     });
-    let mut resp = aifina_pack_ru_bank::proxyma::DRAFT_APPROVAL
+    let mut resp = aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
         .scope(
             approval,
             crate::routes::bank_connections::enqueue(
                 state,
                 pctx,
-                aifina_pack_ru_bank::storage::DRAFT,
+                aifina_store_sqlite::engines::bank::storage::DRAFT,
             ),
         )
         .await;

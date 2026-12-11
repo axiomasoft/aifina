@@ -182,18 +182,23 @@ pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SchemaGenError, upgrade_sql};
+    use super::upgrade_sql;
 
     #[test]
-    fn ru_regimes_upgrade_matches_both_checked_in_artifacts() -> Result<(), SchemaGenError> {
+    fn ru_regimes_upgrade_matches_both_checked_in_artifacts()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (pg, sqlite) = (upgrade_sql(true)?, upgrade_sql(false)?);
-        let pg_sql = include_str!(
-            "../../../packs/ru/connector/migrations/pg/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql"
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pg_sql = std::fs::read_to_string(
+            root.join("migrations/pg/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql"),
+        )?;
+        let sq_sql = std::fs::read_to_string(
+            root.join("migrations/sqlite/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql"),
+        )?;
+        assert_eq!(
+            (pg.as_str(), sqlite.as_str()),
+            (pg_sql.as_str(), sq_sql.as_str())
         );
-        let sq_sql = include_str!(
-            "../../../packs/ru/connector/migrations/sqlite/0015_ru_osno_ausn_psn_patents_and_tourist_tax.sql"
-        );
-        assert_eq!((pg.as_str(), sqlite.as_str()), (pg_sql, sq_sql));
         for t in [
             "ru_tax_loss_pool",
             "ru_ausn_monthly_settlement",

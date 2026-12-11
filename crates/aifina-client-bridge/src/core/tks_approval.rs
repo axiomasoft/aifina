@@ -103,7 +103,7 @@ pub(super) fn payment(
     ctx: &TenantCtx,
     env: &CommandEnvelopeDto,
     body: &Value,
-) -> Result<aifina_pack_ru_bank::proxyma::Approval, ProblemDetails> {
+) -> Result<aifina_store_sqlite::engines::bank::proxyma::Approval, ProblemDetails> {
     let deny = || {
         ProblemDetails::from_code(
             "aifina.auth.ai_execution_forbidden",
@@ -134,7 +134,7 @@ pub(super) fn payment(
     let registry_dir = std::env::var_os("AIFINA_BANK_PREFLIGHT_DIR")
         .ok_or_else(deny)?
         .into();
-    Ok(aifina_pack_ru_bank::proxyma::Approval {
+    Ok(aifina_store_sqlite::engines::bank::proxyma::Approval {
         proof,
         evidence,
         registry_dir,

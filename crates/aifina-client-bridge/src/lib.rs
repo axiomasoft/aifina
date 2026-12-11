@@ -22,6 +22,7 @@ mod frb_generated;
 mod grid_session;
 #[cfg(test)]
 mod offline_license_integrity_tests;
+pub mod registries;
 pub mod runtime;
 
 /// Crate identifier.
@@ -35,17 +36,17 @@ extern crate self as aifina_client_bridge;
 
 tokio::task_local! {
     /// A native host binds its configured Proxyma gateway around an online bank command.
-    pub static BANK_CONNECTOR: std::sync::Arc<aifina_pack_ru_bank::proxyma::Proxyma>;
+    pub static BANK_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::bank::proxyma::Proxyma>;
 }
 
 tokio::task_local! {
     /// Native EDO operator configuration for the current host dispatch.
-    pub static EDO_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::edo_sync_worker::EdoRuntime>;
+    pub static EDO_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::edo_sync_worker::EdoRuntime>;
 }
 
 tokio::task_local! {
     /// Native host's configured SKZI, signing enrollment and registry gateway.
-    pub static UKEP_CONNECTOR: std::sync::Arc<aifina_pack_ru_connector::ukep::Runtime>;
+    pub static UKEP_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::ukep::Runtime>;
 }
 
 tokio::task_local! {

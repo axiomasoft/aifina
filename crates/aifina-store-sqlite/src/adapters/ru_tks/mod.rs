@@ -1,13 +1,13 @@
 //! TKS migration and post-commit delivery under the active writer fence.
-pub(crate) const MIGRATION: &str = include_str!(
-    "../../../../../packs/ru/connector/migrations/sqlite/0017_ru_tks_submission_outbox_docflow_demands.sql"
-);
+pub(crate) fn migration() -> Result<String, aifina_schema_gen::SchemaGenError> {
+    aifina_schema_gen::ru_tks_tables::upgrade_sql(false)
+}
+use crate::engines::tks::delivery::{Claim, DeliveryStore, Transition, transition};
+pub use crate::engines::tks::{approval, submission_orchestrator};
 use crate::{
     local_authority_anchor::LocalAuthorityAnchor, standalone_db_opener::SqliteLifecycleHost,
 };
 use aifina_core::{ProblemDetails, TaxId, TenantCtx};
-use aifina_pack_ru_connector::tks::delivery::{Claim, DeliveryStore, Transition, transition};
-pub use aifina_pack_ru_connector::tks::{approval, submission_orchestrator};
 use aifina_tax::adapters::storage::failure;
 use futures_util::FutureExt;
 use std::sync::RwLock;

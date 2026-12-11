@@ -126,7 +126,7 @@ pub(crate) async fn build_package(
         return jcs_problem_response(&e);
     }
     let key = if c.parsed_body.get("fileId").is_some() {
-        aifina_pack_ru_connector::archive::PACKAGE
+        aifina_store_sqlite::engines::archive::PACKAGE
     } else {
         PACKAGE
     };
@@ -180,7 +180,7 @@ pub(crate) async fn generate_bfo(
     dispatch_idempotent_command(
         s,
         c,
-        aifina_pack_ru_connector::bfo::GENERATE,
+        aifina_store_sqlite::engines::bfo::GENERATE,
         StatusCode::CREATED,
         |_| json!({}),
     )
@@ -198,7 +198,7 @@ pub(crate) async fn seal_bfo(
     dispatch_idempotent_command(
         s,
         c,
-        aifina_pack_ru_connector::bfo::SEAL,
+        aifina_store_sqlite::engines::bfo::SEAL,
         StatusCode::OK,
         |_| json!({}),
     )

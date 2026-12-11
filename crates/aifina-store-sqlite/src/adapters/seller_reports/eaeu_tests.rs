@@ -1,14 +1,14 @@
 //! Fast in-memory SQLite STRICT smoke tests for P10.6b EAEU dual-track compliance and 180d VAT.
 use super::*;
 use crate::adapters::{journal, tax};
+use crate::engines::{
+    eaeu::submitter::{TOPIC_FTS_STATFORM, TOPIC_KND_1151088},
+    tks::approval::ABILITY,
+};
 use aifina_authz::TrustedMfaEvidence;
 use aifina_config_marketplaces::report::fingerprint;
 use aifina_core::*;
-use aifina_pack_ru_connector::{
-    eaeu::submitter::{TOPIC_FTS_STATFORM, TOPIC_KND_1151088},
-    release_candidate::prepare_release,
-    tks::approval::ABILITY,
-};
+use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_partners::radar_projector::{OrgRadarSignalV1, PrecloseLight};
 use aifina_ports::HumanActorProof;
 use rusqlite::{Connection, TransactionBehavior, params};

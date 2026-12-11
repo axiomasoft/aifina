@@ -5,7 +5,7 @@ use crate::{
     router::{ApiState, dispatch_idempotent_command},
 };
 use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
-use aifina_pack_ru_bank::treasury_requests as treasury;
+use aifina_store_sqlite::engines::bank::treasury_requests as treasury;
 use axum::{
     Router,
     extract::{Extension, State},
@@ -169,7 +169,7 @@ pub(crate) async fn admit(
             return Err(problem);
         }
         if ability != treasury::READ {
-            aifina_pack_ru_bank::storage::full_scope(ctx)?;
+            aifina_store_sqlite::engines::bank::storage::full_scope(ctx)?;
         }
         if template == APPROVAL {
             bind(state, ctx, path, body).await?;

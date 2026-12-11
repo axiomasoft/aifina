@@ -6,14 +6,14 @@ pub(crate) mod stage_6v;
 #[cfg(test)]
 mod upgrade_tests;
 
-pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
+pub use crate::engines::vat::dispatch::{command_ability, query_ability};
 pub use migration::migrate;
 
+use crate::engines::vat::RuAdvanceVat76Coordinator;
+use crate::engines::vat::codec::map_db_error as db_err;
+use crate::engines::vat::row_codec::query_view;
+use crate::engines::vat::sql_repo::SqlRuVatRepo;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_pack_ru_connector::vat::RuAdvanceVat76Coordinator;
-use aifina_pack_ru_connector::vat::codec::map_db_error as db_err;
-use aifina_pack_ru_connector::vat::row_codec::query_view;
-use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_ports::QueryPage;
 use futures_util::FutureExt;
 use rusqlite::Connection;
@@ -51,7 +51,7 @@ pub fn command(
     }
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
     let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(conn, ctx, idempotency));
-    let res = aifina_pack_ru_connector::vat::dispatch::dispatch(
+    let res = crate::engines::vat::dispatch::dispatch(
         &mut repo,
         &ctx.org_id,
         key,
@@ -84,9 +84,9 @@ pub fn command(
 pub async fn register_rounded_advance(
     conn: &Connection,
     ctx: &TenantCtx,
-    capture: &aifina_pack_ru_connector::vat::rounded_advance::RoundedAdvanceCapture<'_>,
+    capture: &crate::engines::vat::rounded_advance::RoundedAdvanceCapture<'_>,
     now_ms: i64,
-) -> Result<aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance, ProblemDetails> {
+) -> Result<crate::engines::vat::rounded_advance::RegisteredAdvance, ProblemDetails> {
     super::settlement::locks::verify_writer_lock(conn)?;
     let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(
         conn,
@@ -126,7 +126,7 @@ pub(crate) fn load_optional_ru_coordinator(
     }
 }
 
-impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transaction<'_> {
+impl crate::engines::usn::UsnStore for super::tax::transaction::Transaction<'_> {
     fn purchase_claim(
         &mut self,
         ctx: &TenantCtx,
@@ -135,7 +135,7 @@ impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transa
         now: i64,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
         let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(self.0, ctx, key));
-        let claim = aifina_pack_ru_connector::vat::dispatch::dispatch(
+        let claim = crate::engines::vat::dispatch::dispatch(
             &mut repo,
             &ctx.org_id,
             "ru.vat.purchase_book.claim",

@@ -193,7 +193,7 @@ pub struct PgCommandBus {
     pre_admitted_shared: bool,
     entitlement_store: Option<Arc<PgEntitlementStore>>,
     migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
-    registry: Option<Arc<aifina_pack_ru_connector::art54_1_ru_registries::RegistryHost>>,
+    registry: Option<Arc<aifina_store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
     payroll_handler: Option<Arc<dyn PayrollCommandHandler>>,
 }
 
@@ -242,7 +242,7 @@ impl PgCommandBus {
     /// Use the configured registry for evidence refreshes.
     pub fn with_registry(
         mut self,
-        registry: Option<Arc<aifina_pack_ru_connector::art54_1_ru_registries::RegistryHost>>,
+        registry: Option<Arc<aifina_store_sqlite::engines::art54_1_ru_registries::RegistryHost>>,
     ) -> Self {
         self.registry = registry;
         self

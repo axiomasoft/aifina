@@ -3,22 +3,22 @@
 #[cfg(test)]
 mod tests;
 
-pub use aifina_pack_ru_connector::regimes::{command_ability, query_ability};
+pub use crate::engines::regimes::{command_ability, query_ability};
 
-use aifina_core::{
-    OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string,
-};
-use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
-use aifina_pack_ru_connector::regimes::{
+use crate::engines::regimes::{
     AusnOutboxRelayStore, RuRegimesDriver, map_regime_wasm_err,
     osno_close_adapter::{Stage8CloseInput, resolve_stage_8_osno_plan},
     outbox_from_tuple,
 };
-use aifina_pack_ru_connector::vat::{
+use crate::engines::vat::{
     codec::map_db_error as db_err,
     row_codec::{SqlParam, SqlRow},
     sql_repo::VatSqlDriver,
 };
+use aifina_core::{
+    OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string,
+};
+use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
 use aifina_ports::{OutboxEvent, QueryPage};
 use aifina_tax_host::tax_pack_host::TaxPackHost;
 use futures_util::FutureExt;
@@ -110,7 +110,7 @@ pub fn command(
     }
     aifina_tax::adapters::dispatch::authorize(ctx, Some(ab), true)?;
     let raw = canonicalize_jcs_string(payload).map_err(db_err)?;
-    let res = aifina_pack_ru_connector::regimes::dispatch(
+    let res = crate::engines::regimes::dispatch(
         &mut SqliteRegimesDriver { conn, ctx },
         key,
         &raw,
@@ -146,13 +146,9 @@ pub fn query(
     filters: &Value,
 ) -> Result<QueryPage, ProblemDetails> {
     aifina_tax::adapters::dispatch::authorize(ctx, query_ability(key), true)?;
-    let data = aifina_pack_ru_connector::regimes::query(
-        &mut SqliteRegimesDriver { conn, ctx },
-        key,
-        filters,
-    )
-    .now_or_never()
-    .ok_or_else(|| db_err("async query"))??;
+    let data = crate::engines::regimes::query(&mut SqliteRegimesDriver { conn, ctx }, key, filters)
+        .now_or_never()
+        .ok_or_else(|| db_err("async query"))??;
     Ok(QueryPage {
         data,
         next_cursor: None,

@@ -182,7 +182,7 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
     if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
         Some("bank.draft.push_unsigned")
     } else if path.starts_with("/api/v1/treasury/requests/") && path.ends_with("/approve") {
-        Some(aifina_pack_ru_bank::treasury_requests::APPROVE)
+        Some(aifina_store_sqlite::engines::bank::treasury_requests::APPROVE)
     } else if path == "/api/v1/partner/tax/batch-sign" {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/batch-sign") || path.ends_with("/sign-send") {
@@ -200,7 +200,7 @@ fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
     } else if path.starts_with("/api/v1/edo/envelopes/")
         && (path.ends_with("/prepare-sign") || path.ends_with("/submit-signature"))
     {
-        Some(aifina_pack_ru_connector::ukep::SUBMIT)
+        Some(aifina_store_sqlite::engines::ukep::SUBMIT)
     } else if path.ends_with("/submit") || path.ends_with("/submit-signature") {
         Some("tax.declaration.sign_submit")
     } else if path.ends_with("/sign-ukep") {

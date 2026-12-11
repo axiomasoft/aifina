@@ -3,12 +3,12 @@ use super::{
     stock_traceability::{GET, PREPARE, RECEIPT},
     tax,
 };
+use crate::engines::trade_traceability::WithdrawalTask;
 use aifina_config_trade::{
     stocktake,
     unbilled::{INVENTORY, WRITE_OFF},
 };
 use aifina_core::*;
-use aifina_pack_ru_connector::trade_traceability::WithdrawalTask;
 use aifina_testkit::{license::test_signing_key, month_close_fixtures::rub_json};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;

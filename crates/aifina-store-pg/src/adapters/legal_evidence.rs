@@ -41,7 +41,7 @@ pub(crate) async fn write(
     k: &str,
     payload: &serde_json::Value,
     req: &str,
-    c: Option<&aifina_pack_ru_connector::art54_1_ru_registries::dossier::Completed>,
+    c: Option<&aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
 ) -> Result<String, PgStoreError> {
     legal_evidence::write(&mut Transaction(tx.conn()), ctx, k, payload, req, c, false)
         .await

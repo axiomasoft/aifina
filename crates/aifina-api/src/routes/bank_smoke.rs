@@ -5,8 +5,8 @@ use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
     ActorId, ActorKind, OrgId, PaymentId, SessionId, TenantCtx, TenantId, canonicalize_jcs_bytes,
 };
-use aifina_pack_ru_bank::{proxyma::Proxyma, webhook_verifier::Notice};
 use aifina_ports::*;
+use aifina_store_sqlite::engines::bank::{proxyma::Proxyma, webhook_verifier::Notice};
 use aifina_store_sqlite::{
     adapters::tax,
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},

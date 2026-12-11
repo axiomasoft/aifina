@@ -1,10 +1,10 @@
 //! Typed gateway admission and fenced, committed statutory reply delivery.
 use super::adjustment::{Result, bind, conflict, invalid};
-use aifina_core::{OrgId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
-use aifina_pack_ru_connector::sedo::{
+use crate::engines::sedo::{
     approval::SignedReply,
     delivery::{Claim, DeliveryStore},
 };
+use aifina_core::{OrgId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use futures_util::FutureExt;
 use serde_json::Value;
@@ -145,7 +145,7 @@ impl DeliveryStore for LocalClaims<'_> {
     }
 }
 
-use aifina_pack_ru_connector::tks::approval::forbidden;
+use crate::engines::tks::approval::forbidden;
 use aifina_ports::{
     BoxFuture, DetachedCadesBesSignature, EgressPort, GostCertificateSummary, GostSignerPort,
     HumanActorProof, OneTimeSignChallenge, SigningSurface,

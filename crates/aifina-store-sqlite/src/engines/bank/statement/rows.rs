@@ -1,0 +1,106 @@
+//! Shared named projections and parameterized writes on the active store transaction.
+use super::*;
+use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
+use aifina_tax::ports::Param;
+use aifina_treasury::dedup::StatementRow;
+
+const PROJECTION: &str =
+    "SELECT id,account_id,CAST(booking_date AS TEXT) AS booking_date,CAST(amount_minor AS TEXT) AS minor,currency_code,
+    CASE WHEN is_credit THEN 'IN' ELSE 'OUT' END AS direction,provider_tx_id,
+    CASE WHEN provider_tx_id_mutable THEN '1' ELSE '0' END AS mutable,rrn,sbp_trx_id,settled_rail,
+    econ_fp_sha256,CAST(occurrence_seq AS TEXT) AS seq,dedup_slot_key,status,journal_entry_id,
+    counterparty_name,counterparty_inn,purpose FROM bnk_statement_tx WHERE org_id=$1";
+
+/// Read only account-owned rows. The caller holds the import lock before merging.
+/// Loads persisted statement rows matching `predicate` for the active tenant organization.
+pub async fn load(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    predicate: &str,
+    args: Vec<Param>,
+) -> Result<Vec<StatementRow>, ProblemDetails> {
+    let sql = format!("{PROJECTION} {predicate} ORDER BY booking_date,id");
+    db.rows(&sql, args)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let field = |key| {
+                r.get(key)
+                    .map(String::as_str)
+                    .ok_or_else(|| invalid("missing statement field"))
+            };
+            let status = field("status")?;
+            Ok(StatementRow {
+                scope: StatementScope {
+                    org: ctx.org_id.clone(),
+                    account: field("account_id")?.parse().map_err(invalid)?,
+                },
+                id: field("id")?.parse().map_err(invalid)?,
+                journal_entry_id: r
+                    .get("journal_entry_id")
+                    .map(|v| v.parse())
+                    .transpose()
+                    .map_err(invalid)?,
+                expired: status == "EXPIRED_HOLD",
+                econ_fp_sha256: field("econ_fp_sha256")?.into(),
+                dedup_slot_key: field("dedup_slot_key")?.into(),
+                entry: RawBankStatementEntry {
+                    external_entry_id: r.get("provider_tx_id").cloned().unwrap_or_default(),
+                    provider_tx_id_mutable: field("mutable")? == "1",
+                    rrn: r.get("rrn").cloned(),
+                    sbp_trx_id: r.get("sbp_trx_id").cloned(),
+                    settled_rail: r
+                        .get("settled_rail")
+                        .map(|s| serde_json::from_value(serde_json::json!(s)))
+                        .transpose()
+                        .map_err(invalid)?,
+                    status: if status == "POSTED_SETTLED" {
+                        Status::PostedSettled
+                    } else {
+                        Status::PendingHold
+                    },
+                    booking_date: aifina_core::BusinessDate::parse(field("booking_date")?)
+                        .map_err(invalid)?,
+                    amount: aifina_core::Money::new(
+                        field("minor")?.parse().map_err(invalid)?,
+                        field("currency_code")?.parse().map_err(invalid)?,
+                    )
+                    .map_err(invalid)?,
+                    is_credit: field("direction")? == "IN",
+                    counterparty_name: field("counterparty_name")?.into(),
+                    counterparty_inn: field("counterparty_inn")?.into(),
+                    purpose: field("purpose")?.into(),
+                    occurrence_seq: field("seq")?.parse().map_err(invalid)?,
+                },
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn save(
+    db: &mut impl TaxStorePort,
+    row: &StatementRow,
+    import: &PaymentId,
+) -> Result<(), ProblemDetails> {
+    let e = &row.entry;
+    let state = if row.expired {
+        "EXPIRED_HOLD"
+    } else if e.status == Status::PostedSettled {
+        "POSTED_SETTLED"
+    } else {
+        "PENDING_HOLD"
+    };
+    let rail = e
+        .settled_rail
+        .map(|r| serde_json::to_value(r).map_err(invalid))
+        .transpose()?;
+    db.execute("INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id,provider_tx_id_mutable,rrn,sbp_trx_id,settled_rail,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),$14,$15,$16,$17,$18,$19,$20)
+        ON CONFLICT(org_id,id) DO UPDATE SET booking_date=excluded.booking_date,provider_tx_id=excluded.provider_tx_id,provider_tx_id_mutable=excluded.provider_tx_id_mutable,rrn=excluded.rrn,sbp_trx_id=excluded.sbp_trx_id,settled_rail=excluded.settled_rail,econ_fp_sha256=excluded.econ_fp_sha256,occurrence_seq=excluded.occurrence_seq,dedup_slot_key=excluded.dedup_slot_key,status=excluded.status,counterparty_name=excluded.counterparty_name,counterparty_inn=excluded.counterparty_inn,purpose=excluded.purpose
+        WHERE bnk_statement_tx.account_id=excluded.account_id",vec![row.scope.org.as_str().into(),row.id.as_str().into(),row.scope.account.as_str().into(),import.as_str().into(),e.booking_date.to_string().into(),e.amount.minor.into(),e.amount.currency.as_str().into(),Param::Bool(e.is_credit),e.external_entry_id.as_str().into(),Param::Bool(e.provider_tx_id_mutable),e.rrn.as_deref().unwrap_or_default().into(),e.sbp_trx_id.as_deref().unwrap_or_default().into(),rail.as_ref().and_then(|v|v.as_str()).unwrap_or_default().into(),row.econ_fp_sha256.as_str().into(),i64::try_from(e.occurrence_seq).map_err(invalid)?.into(),row.dedup_slot_key.as_str().into(),state.into(),e.counterparty_name.as_str().into(),e.counterparty_inn.as_str().into(),e.purpose.as_str().into()]).await?;
+    Ok(())
+}
+
+pub(super) fn view(row: &StatementRow) -> serde_json::Value {
+    serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
+}

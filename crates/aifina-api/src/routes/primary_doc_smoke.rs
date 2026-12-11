@@ -75,7 +75,7 @@ impl CommandBus for CustodyBus {
         mut cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
-            use aifina_pack_ru_connector::ocr;
+            use aifina_store_sqlite::engines::ocr;
             assert_eq!(cmd.command_key, ocr::INTAKE);
             let input =
                 aifina_core::canonicalize_jcs_string(&cmd.payload).expect("canonical request");
@@ -88,7 +88,7 @@ impl CommandBus for CustodyBus {
 
 #[tokio::test]
 async fn ocr_clean_qr_http_draft_replay_and_org_isolation() -> Result<(), Error> {
-    use aifina_pack_ru_connector::ocr;
+    use aifina_store_sqlite::engines::ocr;
     use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
     let f = setup_schema(false, true).await?;
     let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;

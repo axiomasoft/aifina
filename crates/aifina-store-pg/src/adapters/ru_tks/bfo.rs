@@ -1,7 +1,7 @@
 //! Annual statement mutations inside the already admitted writer.
 use crate::adapters::{periods::locks, tax::transaction::Transaction};
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_pack_ru_connector::bfo;
+use aifina_store_sqlite::engines::bfo;
 pub(crate) async fn command(
     conn: &mut sqlx::PgConnection,
     ctx: &TenantCtx,
@@ -32,7 +32,7 @@ mod tests {
     #[test]
     fn bfo_pg_registers_scoped_operations() {
         use crate::adapters::tax::{command_ability, query_ability};
-        use aifina_pack_ru_connector::bfo;
+        use aifina_store_sqlite::engines::bfo;
         assert_eq!(command_ability(bfo::GENERATE), Some("tax.calculation.run"));
         assert_eq!(command_ability(bfo::SEAL), Some("ledger.period.hard_seal"));
         assert_eq!(query_ability(bfo::VIEW), Some("tax.calculation.run"));

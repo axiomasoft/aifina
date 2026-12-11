@@ -1,6 +1,6 @@
 use super::LocalCommand;
 use aifina_core::{JournalEntryId, ProblemDetails};
-use aifina_pack_ru_connector::bfo;
+use aifina_store_sqlite::engines::bfo;
 use aifina_store_sqlite::{
     adapters::{archive, journal, month_close, periods, ru_regimes, ru_vat, settlement, tax},
     local_vault_cas_adapter::LocalVaultCasAdapter,
@@ -77,7 +77,7 @@ impl LocalCommand<'_> {
         let key = cmd.command_key.as_str();
         let idem = &cmd.idempotency_key;
         if tax::command_ability(key).is_some() {
-            let body = if key == aifina_pack_ru_connector::ocr::INTAKE {
+            let body = if key == aifina_store_sqlite::engines::ocr::INTAKE {
                 dispatch_payload
             } else {
                 payload
@@ -86,7 +86,7 @@ impl LocalCommand<'_> {
                 tax::command(conn, ctx, key, body, idem, now_ms)
             })?;
             let id = crate::core::bfo::aggregate_id(&result)?;
-            if key == aifina_pack_ru_connector::archive::SEAL {
+            if key == aifina_store_sqlite::engines::archive::SEAL {
                 archive::retain_files(conn, cas, &ctx.org_id, &id)?;
             }
             return Ok(Some((id, result)));

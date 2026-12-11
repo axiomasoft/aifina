@@ -2,8 +2,8 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::dispatch_command;
 use aifina_core::{CommandReceiptId, JournalEntryId, TaxId};
-use aifina_pack_ru_connector::bfo;
 use aifina_ports::{CommandEnvelope, FileCustodyPort};
+use aifina_store_sqlite::engines::bfo;
 use aifina_testkit::{
     document_scenario::Call,
     journal_fixture::{

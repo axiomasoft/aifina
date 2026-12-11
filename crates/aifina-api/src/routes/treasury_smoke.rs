@@ -1,6 +1,6 @@
 use super::*;
 use aifina_core::{BusinessDate, CurrencyCode, Money, PartyId, PrefixedUlid};
-use aifina_pack_ru_bank::{
+use aifina_store_sqlite::engines::bank::{
     order_58n_builder::PaymentHeader, order_58n_loader::PaymentRules, treasury_requests as keys,
 };
 

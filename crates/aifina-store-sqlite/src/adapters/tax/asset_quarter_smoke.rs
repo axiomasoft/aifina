@@ -1,8 +1,8 @@
 //! Quarter close against the real SQLite repository and signed country component.
 use super::transaction::Transaction;
+use crate::engines::usn::command;
 use aifina_core::*;
 use aifina_ledger::{domain::coa::BookScope, ports::month_close::MonthCloseRepository};
-use aifina_pack_ru_connector::usn::command;
 use aifina_tax_host::CountryPackHost;
 use aifina_testkit::{usn_scenario, vat_scenario::fixtures};
 use rusqlite::{Connection, params};
@@ -100,7 +100,7 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
                 conn.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active',TRUE,'{}','/','2026-01-01',1)",params![org.as_str(),PrefixedUlid::generate("acv")?.as_str(),acc.as_str(),code])?;
             }
             let payload = json!({"assetId":asset,"sourceLineIds":[line],"assetClass":"FIXED","effectiveOn":"2026-05-01","estimate":{"salvage":zero,"lifeMonths":40,"method":"LINEAR"},"lowValueLimit":zero,"nuLifeMonths":40,"nuAmortBonusBps":0});
-            aifina_pack_ru_connector::assets_repo::command(
+            aifina_assets::adapters::sql::command(
                 &mut Transaction(&conn),
                 &ctx,
                 "assets.commission",

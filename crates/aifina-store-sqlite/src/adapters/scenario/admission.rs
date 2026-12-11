@@ -92,7 +92,8 @@ impl Plan {
             )
             .await?;
         }
-        let Some(row) = aifina_pack_ru_bank::statement::statement_row(db, ctx, &step.tx_id).await?
+        let Some(row) =
+            crate::engines::bank::statement::statement_row(db, ctx, &step.tx_id).await?
         else {
             return Ok(PostingDecision::Tier2(3));
         };

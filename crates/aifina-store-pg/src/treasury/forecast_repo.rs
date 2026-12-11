@@ -5,7 +5,7 @@ pub(super) const BANK_LEDGER_ACCOUNT: &str =
 #[test]
 fn forecast_dispatch_and_append_only_rls_installation() {
     use crate::adapters::tax::{command_ability, query_ability};
-    use aifina_pack_ru_bank::{forecast, treasury_requests};
+    use aifina_store_sqlite::engines::bank::{forecast, treasury_requests};
     assert_eq!(
         command_ability(forecast::GENERATE),
         Some(treasury_requests::CREATE)

@@ -13,7 +13,7 @@ use aifina_ledger::domain::account_determination::{
 use aifina_tax::domain::{
     cel::Predicate,
     pack::{Archive, Manifest},
-    posting_rules::{PostingRule, PostingRuleEngine},
+    posting_rules::{PostingRuleEngine, PostingRuleSpec},
 };
 use aifina_xml_xsd::libxml2_ffi::validate_xml_against_xsd_libxml2;
 use serde_json::{Value, json};
@@ -153,9 +153,9 @@ fn run_l1_static_checks(
         json_count += 1;
 
         if path.ends_with("posting_rules.json") {
-            let rules: Vec<PostingRule> = serde_json::from_value(val.clone())
+            let rules: Vec<PostingRuleSpec> = serde_json::from_value(val.clone())
                 .map_err(|e| err422("aifina.pack.invalid_posting_rules", format!("{path}: {e}")))?;
-            PostingRuleEngine::compile(rules)
+            PostingRuleEngine::compile(rules, 2)
                 .map_err(|e| err422("aifina.pack.invalid_cel", format!("{path}: {e}")))?;
             cel_count += 1;
         } else if path.ends_with("account_determination.json") {

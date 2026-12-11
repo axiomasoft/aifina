@@ -1,6 +1,6 @@
 use super::SqliteLocalCommandBus;
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::bfo;
+use aifina_store_sqlite::engines::bfo;
 impl SqliteLocalCommandBus {
     pub(super) async fn prepare_bfo(
         &self,

@@ -67,7 +67,7 @@ impl CommandBus for PgCommandBus {
                     .with_status(403));
                 }
             }
-            aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, &cmd.command_key)?;
+            aifina_store_sqlite::engines::check_register_scope(ctx, &cmd.command_key)?;
             let tax_ability = crate::adapters::tax::command_ability(&cmd.command_key)
                 .or((cmd.command_key == "coa.profile.bootstrap").then_some("ledger.coa.manage"))
                 .or_else(|| crate::adapters::ru_vat::command_ability(&cmd.command_key))
@@ -94,7 +94,7 @@ impl CommandBus for PgCommandBus {
             // enforced directly at the CommandBus boundary regardless of caller transport!
             enforce_command_bus_art86_barriers(ctx, &cmd, &self.router).await?;
 
-            aifina_pack_ru_connector::ukep::admit(
+            aifina_store_sqlite::engines::ukep::admit(
                 ctx,
                 &cmd.command_key,
                 &cmd.payload,
@@ -172,8 +172,8 @@ impl CommandBus for PgCommandBus {
                     now_ms,
                 )
                 .await?;
-            let dispatch_payload = if cmd.command_key == aifina_pack_ru_connector::ocr::INTAKE {
-                use aifina_pack_ru_connector::ocr;
+            let dispatch_payload = if cmd.command_key == aifina_store_sqlite::engines::ocr::INTAKE {
+                use aifina_store_sqlite::engines::ocr;
                 let custody =
                     crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
                 let root = ocr::receipt_root()?;
@@ -187,7 +187,7 @@ impl CommandBus for PgCommandBus {
             } else {
                 dispatch_payload
             };
-            let bfo = if cmd.command_key == aifina_pack_ru_connector::bfo::GENERATE {
+            let bfo = if cmd.command_key == aifina_store_sqlite::engines::bfo::GENERATE {
                 if current_pg_sandbox_mode() {
                     return Err(ProblemDetails::from_code(
                         "aifina.authz.access_denied",
@@ -202,7 +202,12 @@ impl CommandBus for PgCommandBus {
                     crate::with_pg_custody_context(
                         ctx.clone(),
                         self.pre_admitted_shared,
-                        aifina_pack_ru_connector::bfo::prepare(&read, &custody, ctx, &payload_jcs),
+                        aifina_store_sqlite::engines::bfo::prepare(
+                            &read,
+                            &custody,
+                            ctx,
+                            &payload_jcs,
+                        ),
                     )
                     .await?,
                 ))

@@ -4,12 +4,12 @@ use crate::{
     adapters::{settlement::PgSettlementRepository, tax::transaction::Transaction},
     begin_write_tx,
 };
+use aifina_config_payroll::payroll_attendance::{AttendanceTransaction, PayrollAccount};
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
 use aifina_ledger::domain::coa::BookScope;
-use aifina_pack_ru_connector::payroll_attendance::{AttendanceTransaction, PayrollAccount};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_sqlite::adapters::sibling::{
     attendance::{Admission, write},

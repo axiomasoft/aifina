@@ -2,8 +2,8 @@
 use super::LocalCoreEngine;
 use crate::{adapters::NativeSemanticQuery, api::CommandEnvelopeDto};
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::ukep;
 use aifina_ports::{CommandEnvelope, CommandReceipt};
+use aifina_store_sqlite::engines::ukep;
 use serde_json::Value;
 
 impl LocalCoreEngine {

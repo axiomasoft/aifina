@@ -5,9 +5,12 @@
 pub mod art54_1_ru_registries;
 pub mod ausn_bank_markup_outbox;
 pub mod eaeu;
+pub mod gateways;
 pub mod sedo;
 pub mod tks;
 pub mod trade_traceability;
+
+pub use gateways::{RuGovGatewayConfig, RuGovGatewayPlugin, register_ru_gov_gateways};
 
 use aifina_core::ProblemDetails;
 

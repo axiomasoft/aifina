@@ -1,10 +1,10 @@
 //! Dual-track EAEU compliance routing, 180-day 0% VAT lifecycle, and report projection.
 use super::*;
+use crate::engines::eaeu::{EaeuCompliancePolicy, classify_line, queue_status_code};
 use aifina_config_marketplaces::compliance::{
     DayKind, QueueStatus, ZeroRateTracker, cancel_on_return, verify_track_disjointness,
 };
 use aifina_core::{CurrencyCode, Money};
-use aifina_pack_ru_connector::eaeu::{EaeuCompliancePolicy, classify_line, queue_status_code};
 use aifina_partners::radar_projector::{OrgRadarSignalV1, PrecloseLight};
 use aifina_tax::domain::pack::PackData;
 

@@ -2,9 +2,9 @@ use super::{
     metadata,
     tax::{self, transaction::Transaction},
 };
+use crate::engines::bank::{forecast, statement, storage, treasury_requests as requests};
 use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
 use aifina_core::{ActorId, PaymentId, PrefixedUlid, TenantCtx};
-use aifina_pack_ru_bank::{forecast, statement, storage, treasury_requests as requests};
 use aifina_treasury::sync_worker::{Progress, Reply, Transition};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -205,10 +205,10 @@ async fn procurement_statement_holds_close() -> Result<(), Error> {
 #[tokio::test]
 async fn advance_uses_receipt_cash_account_without_changing_settlement_defaults()
 -> Result<(), Error> {
+    use crate::engines::procurement::ProcurementTransaction;
     use aifina_ledger::{
         domain::settlement::SettlementAccountMap, ports::settlement::SettlementRepository,
     };
-    use aifina_pack_ru_connector::procurement::ProcurementTransaction;
     let (_dir, host, ctx) = fixture().await?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;

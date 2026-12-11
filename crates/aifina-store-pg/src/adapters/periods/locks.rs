@@ -41,7 +41,7 @@ pub(crate) async fn apply(
             org,
         )
         .await?;
-        aifina_pack_ru_bank::statement::check_close(
+        aifina_store_sqlite::engines::bank::statement::check_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx,
             cmd.period_date,

@@ -6,7 +6,7 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::{PaymentId, ProblemDetails};
-use aifina_pack_ru_bank::statement;
+use aifina_store_sqlite::engines::bank::statement;
 use axum::{
     Router,
     extract::{Extension, Path, State},

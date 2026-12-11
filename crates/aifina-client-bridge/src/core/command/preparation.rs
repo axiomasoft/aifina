@@ -1,7 +1,7 @@
 use super::{LocalCommand, SqliteLocalCommandBus, write_problem};
 use aifina_core::ProblemDetails;
 use aifina_migration::ingest::staging;
-use aifina_pack_ru_connector::{art54_1_ru_registries::dossier, bfo};
+use aifina_store_sqlite::engines::{art54_1_ru_registries::dossier, bfo};
 use aifina_store_sqlite::{
     adapters::{hitl, legal_evidence, metadata::pre_enrich},
     standalone_db_opener::LocalImmediateTx,

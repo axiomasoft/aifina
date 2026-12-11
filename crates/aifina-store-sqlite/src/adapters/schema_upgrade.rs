@@ -94,12 +94,54 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
             .map_err(|e| backend(e.to_string()))?
         }
     }
+    let mut added_org_col = false;
+    for (col, def) in [
+        ("entity_timezone", "TEXT NOT NULL DEFAULT 'UTC'"),
+        ("region_pod", "TEXT"),
+        ("search_norm", "TEXT NOT NULL DEFAULT ''"),
+        ("_unknown_fields", "TEXT NOT NULL DEFAULT '{}'"),
+    ] {
+        if has("core_organization", "id")? && !has("core_organization", col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE core_organization ADD COLUMN {col} {def}"
+            ))
+            .map_err(|e| backend(e.to_string()))?;
+            added_org_col = true;
+        }
+    }
+    if added_org_col {
+        let cdc_enabled: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| backend(e.to_string()))?;
+        if cdc_enabled {
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS trg_core_organization_write_admission_upd;
+                 DROP TRIGGER IF EXISTS trg_core_organization_write_admission_del;
+                 DROP TRIGGER IF EXISTS trg_core_organization_cdc_ins;
+                 DROP TRIGGER IF EXISTS trg_core_organization_cdc_upd;
+                 DROP TRIGGER IF EXISTS trg_core_organization_cdc_del;",
+            )
+            .map_err(|e| backend(e.to_string()))?;
+            if let Some((_, range)) = CDC_TABLES
+                .iter()
+                .find(|(table, _)| *table == "core_organization")
+            {
+                conn.execute_batch(&CDC_DDL[range.clone()])
+                    .map_err(|e| backend(e.to_string()))?;
+            }
+        }
+    }
     let legacy = has("agt_events", "id")? && !has("agt_events", "confirmation_id")?;
     if legacy {
         conn.execute_batch("ALTER TABLE agt_events RENAME TO agt_events_legacy;")
             .map_err(|e| backend(e.to_string()))?;
     }
     // The stock invoice link creates its composite unique index on the document line.
+    use aifina_schema_gen::SchemaModule as _;
     let tables: Vec<_> = aifina_schema_gen::baseline_table_specs()
         .into_iter()
         .filter(|s| {
@@ -116,7 +158,14 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         .chain(aifina_schema_gen::seller_report_tables::tables())
         .chain(aifina_schema_gen::construction_tables::tables())
         .chain(aifina_schema_gen::holding_tables::tables())
+        .chain(aifina_schema_gen::schemas::holding::holding_multicountry_tables())
         .chain(aifina_schema_gen::reghub_tables::tables())
+        .chain(aifina_schema_gen::BitemporalPackPinSchema.tables())
+        .chain(aifina_schema_gen::LeakFreeCasSchema.tables())
+        .chain(aifina_schema_gen::schemas::core::multi_country::MultiCountrySchema.tables())
+        .chain(aifina_schema_gen::AxiomaIntegrationsSchema.tables())
+        .chain(aifina_schema_gen::AxiomaEdoSchema.tables())
+        .chain(aifina_schema_gen::AxiomaBankingSchema.tables())
         .collect();
     for spec in &tables {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)
@@ -220,6 +269,38 @@ pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()>
                 sql = sql.replace(column, &installed_column(conn, name, column)?);
             }
             conn.execute_batch(&sql)?;
+        } else if matches!(
+            *name,
+            "core_organization" | "fin_journal_entry" | "tax_return_snapshot"
+        ) {
+            let cols: &[&str] = match *name {
+                "core_organization" => &[
+                    "entity_timezone",
+                    "region_pod",
+                    "search_norm",
+                    "_unknown_fields",
+                ],
+                _ => &[
+                    "pinned_pack_sha256",
+                    "calc_wasm_sha256",
+                    "rule_trace_sha256",
+                ],
+            };
+            let mut compat = sql.to_owned();
+            for col in cols {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    [*name, *col],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    compat = compat
+                        .replace(&format!(" OR OLD.{col} IS NOT NEW.{col}"), "")
+                        .replace(&format!(", '{col}', NEW.{col}"), "")
+                        .replace(&format!(", '{col}', OLD.{col}"), "");
+                }
+            }
+            conn.execute_batch(&compat)?;
         } else {
             conn.execute_batch(sql)?;
         }

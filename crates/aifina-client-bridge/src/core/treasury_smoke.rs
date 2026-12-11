@@ -2,7 +2,7 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::{dispatch_command, query_metadata};
 use aifina_core::{PrefixedUlid, canonicalize_jcs_string};
-use aifina_pack_ru_bank::treasury_requests::{LIMITS, MANAGE};
+use aifina_store_sqlite::engines::bank::treasury_requests::{LIMITS, MANAGE};
 use aifina_testkit::document_scenario::Call;
 use aifina_testkit::posting_guest;
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ async fn treasury_request_smoke_native_limit_receipt_and_view()
 #[tokio::test]
 async fn forecast_native_command_receipt_and_ninety_day_projection()
 -> Result<(), Box<dyn std::error::Error>> {
-    use aifina_pack_ru_bank::forecast::{GENERATE, VIEW};
+    use aifina_store_sqlite::engines::bank::forecast::{GENERATE, VIEW};
     let (_root, _dir, _seal, org, init) = initialize().await?;
     let tx = init.core.engine.host.begin_immediate_write().await?;
     tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)

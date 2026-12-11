@@ -74,7 +74,7 @@ pub(crate) fn apply(
     cmd.validate(key, ctx)?;
     if key == "ledger.period.hard_close" {
         use futures_util::FutureExt;
-        aifina_pack_ru_bank::statement::check_close(
+        crate::engines::bank::statement::check_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx,
             cmd.period_date,

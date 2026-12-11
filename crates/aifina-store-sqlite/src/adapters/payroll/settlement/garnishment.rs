@@ -1,10 +1,10 @@
 //! Shared Dual-DB FSSP 229-ФЗ garnishment order registration, revocation, and per-tranche application.
 
+use aifina_config_payroll::{
+    payroll_adjustment::AdjustmentTransaction, payroll_settlement::TrancheGarnishment,
+};
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, TenantCtx, canonicalize_jcs_string,
-};
-use aifina_pack_ru_connector::{
-    payroll_adjustment::AdjustmentTransaction, payroll_settlement::TrancheGarnishment,
 };
 use aifina_ports::ports::payroll::{
     PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery, SensitivePayrollPosting,

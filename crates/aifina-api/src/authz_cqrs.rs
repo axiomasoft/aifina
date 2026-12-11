@@ -207,7 +207,7 @@ impl CommandBus for AuthzCommandBus {
             // M2: Co-commit SoD exception audit INSIDE the exact same PG mutation TX via
             // `with_pg_tx_hook`, while holding CP `FOR SHARE` locks + `axioma.authz_valid_until`!
             let db_audit_written = Arc::new(AtomicBool::new(false));
-            use aifina_pack_ru_bank::treasury_requests as treasury;
+            use aifina_store_sqlite::engines::bank::treasury_requests as treasury;
             let treasury_auth = if matches!(
                 cmd.command_key.as_str(),
                 treasury::CREATE | treasury::APPROVE | treasury::BATCH

@@ -3,6 +3,7 @@
 //! and parameterized PG 19 row I/O helpers (`T07` chunking, `> 2^53` safe i64s).
 
 mod catalog;
+mod dag;
 mod operational_tables;
 mod upsert;
 
@@ -358,7 +359,10 @@ mod tests {
             "duplicate migration table"
         );
         for spec in baseline_table_specs() {
-            if spec.rls.tenant_scoped || spec.rls.shared_nullable_org {
+            if spec.dialect_scope == aifina_schema_gen::DialectScope::DualDb
+                && !spec.rls.tenant_account_scoped
+                && (spec.rls.tenant_scoped || spec.rls.shared_nullable_org)
+            {
                 assert!(
                     dag_set.remove(spec.name),
                     "baseline table `{}` missing from MIGRATION_TABLE_DAG",
@@ -372,7 +376,11 @@ mod tests {
                     meta.bucket_col
                 );
             } else {
-                assert!(!dag_set.contains(spec.name), "global catalog {}", spec.name);
+                assert!(
+                    !dag_set.contains(spec.name),
+                    "non-org-migration table {}",
+                    spec.name
+                );
             }
         }
         for op_tbl in [

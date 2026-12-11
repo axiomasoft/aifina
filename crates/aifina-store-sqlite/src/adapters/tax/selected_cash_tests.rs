@@ -1,5 +1,6 @@
 //! Signed capture and tax evidence on the transaction shared by both writers.
 use super::transaction::Transaction;
+use crate::engines::usn::{self, SelectedCash};
 use crate::{adapters::journal::Repository, licensing};
 use aifina_bridges::finbridge::{FactValidator, TrustedSource, ValidatedFact};
 use aifina_core::*;
@@ -11,7 +12,6 @@ use aifina_ledger::{
         periods::statutory_policy::PinnedTaxRate,
     },
 };
-use aifina_pack_ru_connector::usn::{self, SelectedCash};
 use aifina_tax_host::CountryPackHost;
 use aifina_testkit::{
     journal_fixture::{CASH_VERSION, JournalFixture, RECEIVABLE_VERSION},

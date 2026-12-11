@@ -2,6 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use aifina_config_payroll::{
+    payroll_adjustment::{self, AdjustmentTransaction, require_slot},
+    payroll_settlement::{retention::resolve_retention, summary::plan_summary_legs},
+};
 use aifina_core::{
     BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string, jcs_sha256_hex,
@@ -10,10 +14,6 @@ use aifina_org::pii_vault::{
     BlindIndexFieldKind, CipherSlot, CreateSubjectInput, PiiEnvelopeCrypto, PiiVaultError,
     PreparedSubjectBundle, RetentionBasis, SubjectCategory, compute_release_retain_until,
     retention::utc_date_from_epoch_secs,
-};
-use aifina_pack_ru_connector::{
-    payroll_adjustment::{self, AdjustmentTransaction, require_slot},
-    payroll_settlement::{retention::resolve_retention, summary::plan_summary_legs},
 };
 use aifina_ports::ExternalRetentionKeyringPort;
 use aifina_ports::ports::payroll::{

@@ -64,7 +64,7 @@ pub(crate) fn admit(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let ability = match template {
-        super::ukep::PREPARE | super::ukep::SUBMIT => aifina_pack_ru_connector::ukep::SUBMIT,
+        super::ukep::PREPARE | super::ukep::SUBMIT => aifina_store_sqlite::engines::ukep::SUBMIT,
         super::ukep::VALIDATE => "edo.mchd.manage",
         super::ukep::MANDATES | super::edo::LIST => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
@@ -78,7 +78,7 @@ pub(crate) fn admit(
         ROOT | INTAKE => "doc.primary.draft",
         ONE | RENDER | DRAFT => "doc.primary.read",
         POST | SEAL => "doc.primary.post",
-        MANIFEST => aifina_pack_ru_connector::archive::EXPORT,
+        MANIFEST => aifina_store_sqlite::engines::archive::EXPORT,
         _ => return Ok(()),
     };
     if let Some(p) = s
@@ -178,7 +178,7 @@ pub(crate) async fn render(
             .map_err(bad)?
             .unwrap_or(StampMode::None);
         let projection = canonicalize_jcs_string(&page.data).map_err(bad)?;
-        aifina_pack_ru_connector::primary_print::render_saved(&projection, stamp)
+        aifina_store_sqlite::engines::primary_print::render_saved(&projection, stamp)
             .await
             .map(|p| p.pdf_bytes)
     }
@@ -197,7 +197,7 @@ pub(crate) async fn intake(
     dispatch_idempotent_command(
         s,
         c,
-        aifina_pack_ru_connector::ocr::INTAKE,
+        aifina_store_sqlite::engines::ocr::INTAKE,
         StatusCode::CREATED,
         |_| json!({}),
     )
@@ -209,8 +209,13 @@ pub(crate) async fn draft(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<String>,
 ) -> Response {
-    super::personas::execute_query_view(s, c, aifina_pack_ru_connector::ocr::GET, json!({"id":id}))
-        .await
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::GET,
+        json!({"id":id}),
+    )
+    .await
 }
 
 #[utoipa::path(get,path="/api/v1/docs/archive/{docId}/manifest",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Sealed archive manifest")))]
@@ -222,7 +227,7 @@ pub(crate) async fn manifest(
     super::personas::execute_query_view(
         s,
         c,
-        aifina_pack_ru_connector::archive::MANIFEST,
+        aifina_store_sqlite::engines::archive::MANIFEST,
         json!({"id":id}),
     )
     .await
@@ -235,7 +240,7 @@ pub(crate) async fn seal(
     dispatch_idempotent_command(
         s,
         c,
-        aifina_pack_ru_connector::archive::SEAL,
+        aifina_store_sqlite::engines::archive::SEAL,
         StatusCode::CREATED,
         |v| json!({"aggregateId":v["docId"]}),
     )

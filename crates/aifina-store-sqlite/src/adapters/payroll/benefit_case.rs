@@ -4,11 +4,9 @@ use super::{
     adjustment::{Result, bind, conflict, field, invalid, one},
     delivery_claim,
 };
+use crate::engines::sedo::{self, CaseState, Message, Phase};
+use aifina_config_payroll::payroll_adjustment::{AdjustmentTransaction, require_slot};
 use aifina_core::{BusinessDate, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
-use aifina_pack_ru_connector::{
-    payroll_adjustment::{AdjustmentTransaction, require_slot},
-    sedo::{self, CaseState, Message, Phase},
-};
 use aifina_ports::ports::payroll::{
     PayrollCommandHandler, PayrollRepo, PayrollRepoAnswer, PayrollRepoQuery,
 };
@@ -38,7 +36,7 @@ pub async fn run(
     now: i64,
 ) -> Result<String> {
     let org = ctx.org_id.as_str();
-    let deny = aifina_pack_ru_connector::tks::approval::forbidden;
+    let deny = crate::engines::tks::approval::forbidden;
     let signed = delivery_claim::Admission::check(ctx, p, key == REPLY)?;
     if !ctx.read_sensitive {
         return Err(deny());

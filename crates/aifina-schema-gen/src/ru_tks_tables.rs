@@ -177,22 +177,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tks_smoke_ru_tks_ddl_parity() -> Result<(), SchemaGenError> {
+    fn tks_smoke_ru_tks_ddl_parity() -> Result<(), Box<dyn std::error::Error>> {
         let baseline = crate::baseline_table_specs();
-        for (pg, artifact) in [
-            (
-                true,
-                include_str!(
-                    "../../../packs/ru/connector/migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql"
-                ),
-            ),
-            (
-                false,
-                include_str!(
-                    "../../../packs/ru/connector/migrations/sqlite/0017_ru_tks_submission_outbox_docflow_demands.sql"
-                ),
-            ),
-        ] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pg_sql = std::fs::read_to_string(
+            root.join("migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql"),
+        )?;
+        let sq_sql = std::fs::read_to_string(
+            root.join("migrations/sqlite/0017_ru_tks_submission_outbox_docflow_demands.sql"),
+        )?;
+        for (pg, artifact) in [(true, pg_sql.as_str()), (false, sq_sql.as_str())] {
             assert_eq!(upgrade_sql(pg)?, artifact);
             for name in [OUTBOX, FLOW, DEMAND, ITEM] {
                 assert!(

@@ -1,11 +1,11 @@
 //! TKS migration and post-commit delivery under the active writer fence.
-pub(crate) const MIGRATION: &str = include_str!(
-    "../../../../../packs/ru/connector/migrations/pg/0017_ru_tks_submission_outbox_docflow_demands.sql"
-);
+pub(crate) fn migration() -> Result<String, aifina_schema_gen::SchemaGenError> {
+    aifina_schema_gen::ru_tks_tables::upgrade_sql(true)
+}
 use crate::{PgStoreError, placement_router::PlacementRouter, token_bucket::PerOrgTokenBucket};
 use aifina_core::{ProblemDetails, TaxId, TenantCtx};
-use aifina_pack_ru_connector::tks::delivery::{Claim, DeliveryStore, Transition, transition};
-pub use aifina_pack_ru_connector::tks::{approval, submission_orchestrator};
+use aifina_store_sqlite::engines::tks::delivery::{Claim, DeliveryStore, Transition, transition};
+pub use aifina_store_sqlite::engines::tks::{approval, submission_orchestrator};
 
 /// Worker dependencies used for every reservation and acknowledgement.
 pub struct PgDeliveryStore<'a>(pub &'a PlacementRouter, pub &'a PerOrgTokenBucket);

@@ -17,6 +17,7 @@ use aifina_api::workers::crypto_shredding_scheduler::{
 };
 use aifina_api::workers::finbridge::start_finbridge;
 use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_canonical_openapi_jcs, build_router};
+use aifina_server::composition::{ComposedPlatform, CompositionConfig};
 use aifina_server::shutdown::{GracefulShutdown, wait_for_os_shutdown_signal};
 use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime};
 use tokio::net::TcpListener;
@@ -63,7 +64,18 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     };
     let pg_config = PgServerConfig::from_env()?;
     let default_pod_id = pg_config.default_pod_id.clone();
-    let state = Arc::new(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?);
+    let composed = ComposedPlatform::compose(&CompositionConfig::from_env())
+        .map_err(|p| format!("composition root failed: {} ({})", p.code, p.detail))?;
+    tracing::info!(
+        active_packs = ?composed.active_packs,
+        edo_operators = ?composed.edo.registered_codes(),
+        bank_providers = ?composed.bank.provider_codes(),
+        submission_gateways = ?composed.submission.codes(),
+        "composed platform transport registries"
+    );
+    let state = Arc::new(
+        composed.apply(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?),
+    );
 
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
     // hosted organizations (plus any explicitly pinned AIFINA_BOOT_AUTHORITY_ORG_ID) strictly

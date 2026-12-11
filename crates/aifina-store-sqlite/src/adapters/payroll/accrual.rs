@@ -1,11 +1,11 @@
 //! Source-scoped, atomic application of the pack's earnings plan on either writer.
 use super::adjustment::{Result, bind, conflict, field, invalid, one};
-use aifina_core::{
-    CurrencyCode, DateRange, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
-};
-use aifina_pack_ru_connector::{
+use aifina_config_payroll::{
     earnings::accrual::{Accrual, Origin},
     payroll_adjustment::{AdjustmentTransaction, require_slot},
+};
+use aifina_core::{
+    CurrencyCode, DateRange, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ports::ports::payroll::{
     HrEmploymentRecord, PayrollRepo, PayrollRepoAnswer, PayrollRepoMutation, PayrollRepoQuery,
@@ -35,7 +35,7 @@ pub async fn order(
     now: i64,
 ) -> Result<String> {
     let org = ctx.org_id.as_str();
-    let denied = aifina_pack_ru_connector::tks::approval::forbidden;
+    let denied = crate::engines::tks::approval::forbidden;
     verify_org(&mut repo.data(), ctx).await?;
     if !ctx.read_sensitive
         || !matches!(
@@ -98,7 +98,7 @@ async fn employee(
         return Err(invalid("missing employment"));
     };
     if emp.direction_id.as_str() != dir {
-        return Err(aifina_pack_ru_connector::tks::approval::forbidden());
+        return Err(crate::engines::tks::approval::forbidden());
     }
     Ok(emp)
 }

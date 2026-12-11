@@ -35,3 +35,5 @@ pub mod vat_scenario;
 
 #[cfg(feature = "finbridge")]
 pub mod finbridge;
+#[cfg(feature = "ru-harness")]
+pub mod ru_harness;

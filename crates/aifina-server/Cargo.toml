@@ -8,11 +8,28 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["pack-ru"]
+pack-ru = [
+    "dep:aifina-pack-ru-transport-bank",
+    "dep:aifina-pack-ru-transport-edo",
+    "dep:aifina-pack-ru-transport-gov",
+    "dep:aifina-pack-ru-transport-skzi",
+]
+
 [dependencies]
 aifina-api = { workspace = true }
 aifina-core = { workspace = true }
+aifina-ports = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-wasm-host = { workspace = true }
+axioma-banking = { workspace = true }
+axioma-edo = { workspace = true }
+axioma-submission = { workspace = true }
+aifina-pack-ru-transport-bank = { workspace = true, optional = true }
+aifina-pack-ru-transport-edo = { workspace = true, optional = true }
+aifina-pack-ru-transport-gov = { workspace = true, optional = true }
+aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -25,5 +42,6 @@ http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 tokio-tungstenite = { workspace = true }
+
 [lints]
 workspace = true

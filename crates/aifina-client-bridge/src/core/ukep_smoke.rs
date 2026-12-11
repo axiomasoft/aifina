@@ -6,8 +6,8 @@ use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes,
 };
 use aifina_crypto_gost::streebog_256;
-use aifina_pack_ru_connector::ukep::*;
 use aifina_ports::*;
+use aifina_store_sqlite::engines::ukep::*;
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use std::sync::{

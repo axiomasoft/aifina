@@ -29,16 +29,21 @@ impl BankWorkStore for SqliteBankStore {
         Box::pin(async move {
             crate::adapters::ru_tks::SqliteDeliveryStore(&self.0, &self.1)
                 .with_writer(|conn| {
-                    aifina_pack_ru_bank::storage::transition(&mut Transaction(conn), ctx, step, now)
-                        .now_or_never()
-                        .ok_or_else(|| failure("asynchronous SQLite work"))?
+                    crate::engines::bank::storage::transition(
+                        &mut Transaction(conn),
+                        ctx,
+                        step,
+                        now,
+                    )
+                    .now_or_never()
+                    .ok_or_else(|| failure("asynchronous SQLite work"))?
                 })
                 .await
         })
     }
 }
 
-impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
     const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     fn lock_budget(
         &mut self,
@@ -63,6 +68,34 @@ impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
                 )
                 .map_err(failure),
         )
+    }
+    fn create_payment_order_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        body: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        let res = crate::engines::bank::payment_orders::create(self, ctx, body)
+            .now_or_never()
+            .ok_or_else(|| failure("asynchronous SQLite payment order write"))
+            .and_then(|r| r.map(|_| ()));
+        std::future::ready(res)
+    }
+    fn load_statement_row_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        id: &aifina_core::PrefixedUlid,
+    ) -> impl Future<Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>> + Send
+    {
+        let res = crate::engines::bank::statement::rows::load(
+            self,
+            ctx,
+            "AND id=$2",
+            vec![ctx.org_id.as_str().into(), id.as_str().into()],
+        )
+        .now_or_never()
+        .ok_or_else(|| failure("asynchronous SQLite statement load"))
+        .and_then(|r| r.map(|mut rows| rows.pop()));
+        std::future::ready(res)
     }
 }
 

@@ -14,7 +14,7 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
         for ability in [
             Some("ledger.entry.post"),
             Some("ledger.entry.reverse"),
-            aifina_pack_ru_connector::vat::dispatch::command_ability("ru.vat.purchase_book.claim"),
+            crate::engines::vat::dispatch::command_ability("ru.vat.purchase_book.claim"),
         ] {
             aifina_tax::adapters::dispatch::authorize(ctx, ability, false)?;
         }
@@ -47,9 +47,7 @@ pub(super) fn authorize(ctx: &TenantCtx, kind: FactType) -> Result<()> {
             authorize("ledger.entry.reverse")?;
             aifina_tax::adapters::dispatch::authorize(
                 ctx,
-                aifina_pack_ru_connector::vat::dispatch::command_ability(
-                    "ru.vat.sales_book.record",
-                ),
+                crate::engines::vat::dispatch::command_ability("ru.vat.sales_book.record"),
                 false,
             )?;
         }

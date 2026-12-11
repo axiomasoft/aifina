@@ -16,7 +16,7 @@ pub(super) async fn lock(
 #[test]
 fn treasury_request_smoke_handlers_and_rls() {
     use crate::adapters::tax::{command_ability, query_ability};
-    use aifina_pack_ru_bank::treasury_requests::*;
+    use aifina_store_sqlite::engines::bank::treasury_requests::*;
     for k in [CREATE, APPROVE, MANAGE] {
         assert_eq!(command_ability(k), Some(k));
     }

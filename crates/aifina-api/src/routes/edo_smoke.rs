@@ -1,7 +1,7 @@
 //! Exercise both operator feeds against the same encrypted standalone writer and CAS.
 use super::*;
 use aifina_core::ProblemDetails;
-use aifina_pack_ru_connector::edo_sync_worker::EdoRuntime;
+use aifina_store_sqlite::engines::edo_sync_worker::EdoRuntime;
 use aifina_store_sqlite::{
     edo_repo::SqliteEdoStore, local_vault_cas_adapter::LocalVaultCasAdapter,
 };
@@ -166,7 +166,7 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
 
 #[tokio::test]
 async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
-    use aifina_pack_ru_connector::ukep::Runtime;
+    use aifina_store_sqlite::engines::ukep::Runtime;
     let mut f = setup_for(true).await?;
     let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
     let now = jiff::Timestamp::now().as_second();

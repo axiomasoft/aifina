@@ -1,11 +1,11 @@
 use super::*;
-use aifina_bridges::finbridge::{AppliedReceipt, PostingPlan, ValidatedFact};
-use aifina_core::{JournalEntryId, TaxId, canonicalize_jcs_string};
-use aifina_ledger::domain::coa::BookScope;
-use aifina_pack_ru_connector::{
+use crate::engines::{
     usn::{self, SelectedCash},
     vat::rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture},
 };
+use aifina_bridges::finbridge::{AppliedReceipt, PostingPlan, ValidatedFact};
+use aifina_core::{JournalEntryId, TaxId, canonicalize_jcs_string};
+use aifina_ledger::domain::coa::BookScope;
 use serde_json::json;
 
 pub(super) fn statutory_entry(group: &SealedGroup) -> Result<&JournalEntryId> {
@@ -179,7 +179,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         fact: &ValidatedFact,
         receipt: &AppliedReceipt,
     ) -> Result<RegisteredAdvance> {
-        use aifina_pack_ru_connector::vat::codec::rate_code_from_rule;
+        use crate::engines::vat::codec::rate_code_from_rule;
         use aifina_tax::{
             adapters::records::TaxContext,
             domain::{
@@ -209,7 +209,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     f.economic_date.to_string().into(),
                     canonicalize_jcs_string(pin).map_err(invalid)?.into(),
                     fact.economic_content_sha256().into(),
-                    aifina_pack_ru_connector::vat::vat_books_1137_service::vat_period_for_date(
+                    crate::engines::vat::vat_books_1137_service::vat_period_for_date(
                         f.economic_date,
                     )
                     .into(),

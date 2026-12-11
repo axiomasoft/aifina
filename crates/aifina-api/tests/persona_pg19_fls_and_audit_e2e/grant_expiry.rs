@@ -6,7 +6,7 @@ mod resource_grants;
 mod treasury_fixture;
 
 use super::*;
-use aifina_pack_ru_bank::treasury_requests::{APPROVE, CREATE};
+use aifina_store_sqlite::engines::bank::treasury_requests::{APPROVE, CREATE};
 use treasury_fixture::TreasuryFixture;
 
 #[tokio::test]

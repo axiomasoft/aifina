@@ -52,7 +52,7 @@ pub(crate) fn admit(
     {
         return Err(p);
     }
-    aifina_pack_ru_bank::storage::full_scope(ctx)?;
+    aifina_store_sqlite::engines::bank::storage::full_scope(ctx)?;
     if method == "POST" && (template.contains("{assetId}") || (lease && template.contains("{id}")))
     {
         let field = if lease { "contractId" } else { "assetId" };

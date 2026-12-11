@@ -1,10 +1,10 @@
 //! Dated legal reads and tenant-scoped counterparty checks on the active transaction.
 use super::hitl::{denied, invalid};
+use crate::engines::art54_1_ru_registries::dossier::{Completed, Deal};
 use aifina_core::{
     BusinessDate, PartyId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_docs::legal_rag::{LegalAsOf, sources::LegalSources};
-use aifina_pack_ru_connector::art54_1_ru_registries::dossier::{Completed, Deal};
 use aifina_ports::{QueryPage, QueryRequest};
 use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
@@ -228,12 +228,12 @@ pub async fn prepare(
     cmd: &aifina_ports::CommandEnvelope,
     payload: &Value,
     host: impl FnOnce() -> Result<
-        std::sync::Arc<aifina_pack_ru_connector::art54_1_ru_registries::RegistryHost>,
+        std::sync::Arc<crate::engines::art54_1_ru_registries::RegistryHost>,
         ProblemDetails,
     >,
     now: i64,
 ) -> Result<Option<Completed>, ProblemDetails> {
-    use aifina_pack_ru_connector::art54_1_ru_registries::{Registry, dossier};
+    use crate::engines::art54_1_ru_registries::{Registry, dossier};
     if cmd.command_key != REFRESH {
         return Ok(None);
     }

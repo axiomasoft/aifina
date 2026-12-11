@@ -4,7 +4,8 @@ use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 
 use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
-use aifina_pack_ru_connector::release_candidate::prepare_release;
+#[cfg(feature = "ru-harness")]
+use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
@@ -166,6 +167,7 @@ pub fn resolve_ru_wasm_bytes() -> Result<Vec<u8>, String> {
 }
 
 /// Signs a test prerelease of the bundled files and the locally compiled guest under a delegated test publisher.
+#[cfg(feature = "ru-harness")]
 pub fn build_ru_vat_release(at_sec: i64) -> Result<Release, String> {
     let version = "2026.9.1-test.1";
     let publisher = SigningKey::from_bytes(&[25; 32]);

@@ -72,7 +72,7 @@ async fn earnings_fixture(monthly: i64, climate: i64) -> Result<(Fixture, String
     let policy = json!({"payrollAccounts":{"RSBU":roles},"payrollContributions":{"tariff":"eligible_sme","injury":{"num":1,"den":1000}}});
     db.execute("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES(?1,?2,'2025-01-01',1,?3)",params![org,id("pol"),policy.to_string()])?;
     let release =
-        aifina_pack_ru_connector::release_candidate::prepare_release("2026.10.0", vec![])?;
+        aifina_pack_ru_pack_builder::release_candidate::prepare_release("2026.10.0", vec![])?;
     let (manifest, pack) = release.parse()?;
     use sha2::{Digest, Sha256};
     let digest = hex::encode(Sha256::digest(&release.bytes));

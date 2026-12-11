@@ -3,8 +3,8 @@ use crate::{
     PerOrgTokenBucket, PgStoreError, PlacementRouter, adapters::tax::transaction::Transaction,
 };
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::edo_commands::{Change, EdoWorkStore, Work, transition};
 use aifina_ports::BoxFuture;
+use aifina_store_sqlite::engines::edo_commands::{Change, EdoWorkStore, Work, transition};
 use std::sync::Arc;
 /// Worker store using the placement writer, its scoped TenantTx and commit fence.
 pub struct PgEdoStore(pub Arc<PlacementRouter>, pub Arc<PerOrgTokenBucket>);

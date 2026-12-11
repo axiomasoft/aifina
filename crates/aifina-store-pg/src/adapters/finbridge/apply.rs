@@ -1,14 +1,14 @@
 use super::*;
 use crate::adapters::{coa::PgCoaRepository, tax::transaction::Transaction};
 use aifina_ledger::domain::journal::sealed::SealedGroup;
-use aifina_pack_ru_connector::vat::rounded_advance::RegisteredAdvance;
 use aifina_store_sqlite::adapters::finbridge::{
     AdvanceRegister, JournalEvent, JournalTx, SettlementRegister,
 };
+use aifina_store_sqlite::engines::vat::rounded_advance::RegisteredAdvance;
 
 impl JournalTx for Transaction<'_> {
     const BANK_LEDGER_ACCOUNT: &'static str =
-        <Self as aifina_pack_ru_bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
+        <Self as aifina_store_sqlite::engines::bank::statement::StatementStore>::BANK_LEDGER_ACCOUNT;
     const SHARE_ROW_LOCK: &'static str = " FOR SHARE OF l";
     async fn serialize(&mut self, keys: &[String]) -> Result<(), ProblemDetails> {
         crate::adapters::settlement::locks::acquire_contract_advisory_locks(self.0, keys).await
@@ -20,7 +20,7 @@ impl JournalTx for Transaction<'_> {
         key: &str,
     ) -> Result<(), ProblemDetails> {
         let driver = crate::adapters::ru_vat::PgVatDriver::with_ctx(self.0, ctx, key);
-        aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo(driver)
+        aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo(driver)
             .project_settlement_vat(batch)
             .await
     }

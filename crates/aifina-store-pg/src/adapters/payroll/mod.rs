@@ -9,10 +9,10 @@ pub mod delivery_claim;
 mod mutations;
 pub mod reads;
 
+use aifina_config_payroll::payroll_adjustment;
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use aifina_pack_ru_connector::payroll_adjustment;
 use aifina_ports::BoxFuture;
 use aifina_ports::ports::payroll::{
     DynAsyncPayrollRepo, HrEfs1OutboxRecord, HrEmploymentRecord, HrPersonRecord,

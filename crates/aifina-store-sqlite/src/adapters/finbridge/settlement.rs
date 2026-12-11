@@ -176,7 +176,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
         };
         for ability in [
             aifina_ledger::adapters::settlement::ability(ability),
-            aifina_pack_ru_connector::vat::dispatch::command_ability("ru.vat.sales_book.record"),
+            crate::engines::vat::dispatch::command_ability("ru.vat.sales_book.record"),
         ] {
             aifina_tax::adapters::dispatch::authorize(ctx, ability, D::STANDALONE)?;
         }

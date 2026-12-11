@@ -136,7 +136,7 @@ pub(crate) async fn reconciliation(
             .to_owned();
         let lines: Vec<_> = serde_json::from_value(page.data["rows"].clone()).map_err(invalid)?;
         let bytes = tokio::task::spawn_blocking(move || {
-            aifina_pack_ru_connector::reports::reconciliation_act_501::render(
+            aifina_store_sqlite::engines::reports::reconciliation_act_501::render(
                 &title, period, &lines,
             )
         })

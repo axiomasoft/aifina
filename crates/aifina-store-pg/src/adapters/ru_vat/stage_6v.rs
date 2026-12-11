@@ -6,14 +6,14 @@ use aifina_ledger::domain::month_close::QuarterVatTurnover;
 use aifina_ledger::domain::month_close::inputs::Vat170Input;
 use aifina_ledger::domain::month_close::stages_tax::Vat170Plan;
 use aifina_ledger::domain::periods::statutory_policy::PinnedMonthClosePolicy;
-use aifina_pack_ru_connector::ports::{RuVatPackConfig, RuVatRepository};
-use aifina_pack_ru_connector::vat::codec::err_pd;
-use aifina_pack_ru_connector::vat::pack_storage::{
+use aifina_store_sqlite::engines::ports::{RuVatPackConfig, RuVatRepository};
+use aifina_store_sqlite::engines::vat::codec::err_pd;
+use aifina_store_sqlite::engines::vat::pack_storage::{
     active_ru_pack_sha256 as sql_pack_sha, load_optional_ru_pack,
     quarter_vat_turnover as load_turnover, resolve_stage_6v_with_runner,
 };
-use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
-use aifina_pack_ru_connector::vat::stage_6v_bridge::{
+use aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
+use aifina_store_sqlite::engines::vat::stage_6v_bridge::{
     PendingSeparateProp, build_separate_prop_row, map_wasm_art170_err,
 };
 use aifina_tax_host::tax_pack_host::TaxPackHost;

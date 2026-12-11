@@ -1,8 +1,8 @@
 //! Economic replay and all report, stock, journal and receipt effects share the caller's transaction.
 use super::*;
+use crate::engines::catering::posting::{Allocation, Books, Inventory};
 use aifina_bridges::shift_close;
 use aifina_core::{CurrencyCode, Money, OrgTimeZone};
-use aifina_pack_ru_connector::catering::posting::{Allocation, Books, Inventory};
 use aifina_ports::DualDbSqlTx;
 use journal::CateringTransaction;
 use serde::Deserialize;
@@ -113,7 +113,7 @@ async fn shifts<T: CateringTransaction>(
         currency,
     )?;
     let links = if shift.parts.values().flatten().any(|r| !r.slips.is_empty()) {
-        aifina_pack_ru_connector::catering::bank::links(
+        crate::engines::catering::bank::links(
             &mut tx.data(),
             ctx,
             &shift,
@@ -246,7 +246,7 @@ async fn stock(
             let purchased = valuation["purchased"]
                 .as_bool()
                 .ok_or_else(|| invalid("missing stock category"))?;
-            let aifina_pack_ru_connector::catering::posting::Valuation::Confirmed { cost, entries } =
+            let crate::engines::catering::posting::Valuation::Confirmed { cost, entries } =
                 books.kitchen(Some(cost), purchased)?
             else {
                 return Err(invalid("missing valuation"));

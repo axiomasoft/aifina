@@ -12,14 +12,21 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
+aifina-assets.workspace = true
 aifina-bridges.workspace = true
+aifina-config-construction.workspace = true
+aifina-config-payroll.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-parser-worker.workspace = true
 aifina-analytics.workspace = true
 aifina-docs.workspace = true
 aifina-treasury.workspace = true
-aifina-pack-ru-bank.workspace = true
-aifina-pack-ru-connector.workspace = true
+axioma-archive.workspace = true
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-integrations.workspace = true
+axioma-ocr.workspace = true
+axioma-submission.workspace = true
 aifina-tax.workspace = true
 aifina-wasm-host.workspace = true
 aifina-tax-host.workspace = true
@@ -59,7 +66,7 @@ tracing = { workspace = true }
 aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 base64.workspace = true
 zip = { workspace = true }
-aifina-testkit = { workspace = true, features = ["finbridge"] }
+aifina-testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
 aifina-api = { workspace = true }
 aifina-schema-gen = { workspace = true }
 axum = { workspace = true }

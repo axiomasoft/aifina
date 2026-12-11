@@ -20,7 +20,14 @@ hex.workspace = true
 aifina-core.workspace = true
 aifina-ports.workspace = true
 aifina-ledger.workspace = true
-aifina-pack-ru-connector.workspace = true
+aifina-pack-ru-pack-builder = { workspace = true, optional = true }
+aifina-pack-ru-transport-bank = { workspace = true, optional = true }
+aifina-pack-ru-transport-edo = { workspace = true, optional = true }
+aifina-pack-ru-transport-gov = { workspace = true, optional = true }
+aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-submission.workspace = true
 aifina-schema-gen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,8 +39,16 @@ wasm-encoder = { workspace = true, optional = true }
 
 # Fixtures with heavy or cyclic-looking dependencies are opt-in for the crates that use them.
 [features]
-finbridge = ["dep:aifina-bridges"]
+default = ["ru-harness"]
+finbridge = ["dep:aifina-bridges", "ru-harness"]
 migration-archive = ["dep:rust_xlsxwriter"]
+ru-harness = [
+    "dep:aifina-pack-ru-pack-builder",
+    "dep:aifina-pack-ru-transport-bank",
+    "dep:aifina-pack-ru-transport-edo",
+    "dep:aifina-pack-ru-transport-gov",
+    "dep:aifina-pack-ru-transport-skzi",
+]
 wasm-guest = ["dep:wasm-encoder"]
 
 [lints]

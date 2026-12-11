@@ -72,10 +72,7 @@ members = [
     "packs/common/wasm",
     "packs/ru/wasm",
     "packs/ae/wasm",
-    "packs/ru/connector",
     "packs/ru/pack-builder",
-    "packs/ru/connector/worker",
-    "packs/ru/connector/bank",
     "packs/ru/transport-gov",
     "crates/axioma-archive",
     "crates/axioma-ocr",
@@ -182,9 +179,8 @@ aifina-config-marketplaces = { path = "configs/marketplaces/crates/aifina-config
 aifina-config-trade = { path = "configs/trade/crates/aifina-config-trade" }
 aifina-pack-common-wasm  = { path = "packs/common/wasm", default-features = false }
 aifina-pack-ru-wasm      = { path = "packs/ru/wasm", default-features = false }
-aifina-pack-ru-bank = { path = "packs/ru/connector/bank", default-features = false }
+aifina-pack-ru-pack-builder = { path = "packs/ru/pack-builder", default-features = false }
 aifina-pack-ru-transport-bank = { path = "packs/ru/transport-bank", default-features = false }
-aifina-pack-ru-connector = { path = "packs/ru/connector", default-features = false }
 aifina-pack-ru-transport-gov = { path = "packs/ru/transport-gov", default-features = false }
 axioma-archive        = { path = "crates/axioma-archive", default-features = false }
 axioma-ocr            = { path = "crates/axioma-ocr", default-features = false }

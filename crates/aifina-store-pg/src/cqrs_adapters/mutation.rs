@@ -13,10 +13,10 @@ use crate::adapters::{coa, journal, metadata, month_close, periods, settlement};
 pub(super) struct TxCommand {
     pub studio_head:
         Arc<std::sync::Mutex<Option<aifina_studio::application::overlay_sandbox::ActiveRevision>>>,
-    pub diligence: Option<aifina_pack_ru_connector::art54_1_ru_registries::dossier::Completed>,
+    pub diligence: Option<aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
     pub migration: Option<aifina_migration::ingest::staging::Prepared>,
     pub migration_keyring: Option<Arc<dyn aifina_ports::ExternalRetentionKeyringPort>>,
-    pub bfo: Option<Arc<aifina_pack_ru_connector::bfo::Prepared>>,
+    pub bfo: Option<Arc<aifina_store_sqlite::engines::bfo::Prepared>>,
     pub ctx: TenantCtx,
     pub key: String,
     pub payload: Value,
@@ -196,7 +196,7 @@ impl TxCommand {
         {
             return Ok(MutationReceipt::Domain(result));
         }
-        if let Some(result) = Box::pin(aifina_pack_ru_connector::bfo::with_artifacts(
+        if let Some(result) = Box::pin(aifina_store_sqlite::engines::bfo::with_artifacts(
             self.bfo.clone(),
             month_close::dispatch_or_payroll(
                 self.payroll.as_deref(),

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::adapters::ru_vat::SqliteVatDriver;
+use crate::engines::vat::sql_repo::SqlRuVatRepo;
 use aifina_core::{
     BusinessDate, JournalEntryId, OrgId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx,
 };
@@ -12,7 +13,6 @@ use aifina_ledger::domain::settlement::{
     TaxPeriodLockState, VatSheetKind,
 };
 use aifina_ledger::ports::settlement::{SettlementRepository, SettlementScopeFilter};
-use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::codec::{batch_from_row, open_item_from_row, rounding_mode_as_str};
@@ -31,7 +31,7 @@ pub(crate) struct SqliteSettlementRepository<'a> {
     pub(crate) active_close_run_id: Option<PrefixedUlid>,
     pub(crate) license_admission_epoch: Option<i64>,
     pub(crate) pending_ru_vat_prop:
-        Option<aifina_pack_ru_connector::vat::stage_6v_bridge::PendingSeparateProp>,
+        Option<crate::engines::vat::stage_6v_bridge::PendingSeparateProp>,
 }
 
 impl<'a> SqliteSettlementRepository<'a> {

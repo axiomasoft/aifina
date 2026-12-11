@@ -63,7 +63,17 @@ impl Fixture {
         journal::apply_journal_migration(db)?;
         settlement::apply_settlement_migration(db)?;
         licensing::apply_sqlite_licensing_migrations(db)?;
-        seed(db, wage)?;
+        let base =
+            aifina_pack_ru_pack_builder::release_candidate::prepare_release("2026.10.0", vec![])?;
+        let (manifest, _) = base.parse()?;
+        let overlay = aifina_pack_ru_pack_builder::release_candidate::prepare_catering_region(
+            &manifest,
+            "RU-30",
+            2025,
+            aifina_core::Money::new(6000000, aifina_core::CurrencyCode::RUB)?,
+            "published",
+        )?;
+        seed_with_archives(db, &base, &overlay, wage)?;
         if licensed {
             let mut env: Value = serde_json::from_str(&signed_license(&sk)?)?;
             let payload = &mut env["envelope"]["payload"];

@@ -6,13 +6,13 @@ use aifina_bridges::sibling::{
     deal::invalid,
     denied,
 };
+use aifina_config_payroll::payroll_attendance::PayrollAccount;
 use aifina_core::{
     BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     domain::temporal::TemporalSlice,
 };
 use aifina_docs::storage::batch::value_batches;
 use aifina_ledger::domain::coa::BookScope;
-use aifina_pack_ru_connector::payroll_attendance::PayrollAccount;
 use aifina_tax::ports::{Param, TaxStorePort};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

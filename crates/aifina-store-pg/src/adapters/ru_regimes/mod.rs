@@ -1,22 +1,22 @@
 //! PostgreSQL 19 RU regimes CQRS adapters, Stage 8 WASM hook, outbox relay, and `0015` migration.
 
-pub use aifina_pack_ru_connector::regimes::{command_ability, query_ability};
+pub use aifina_store_sqlite::engines::regimes::{command_ability, query_ability};
 
 use aifina_core::{
     OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string,
 };
 use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
-use aifina_pack_ru_connector::regimes::{
+use aifina_ports::{OutboxEvent, QueryPage};
+use aifina_store_sqlite::engines::regimes::{
     AusnOutboxRelayStore, RuRegimesDriver, map_regime_wasm_err,
     osno_close_adapter::{Stage8CloseInput, resolve_stage_8_osno_plan},
     outbox_from_tuple,
 };
-use aifina_pack_ru_connector::vat::{
+use aifina_store_sqlite::engines::vat::{
     codec::map_db_error,
     row_codec::{SqlParam, SqlRow},
     sql_repo::VatSqlDriver,
 };
-use aifina_ports::{OutboxEvent, QueryPage};
 use aifina_tax_host::tax_pack_host::TaxPackHost;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
@@ -113,7 +113,7 @@ pub async fn command(
         .await
         .map_err(|e| e.to_problem_details())?;
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
-    aifina_pack_ru_connector::regimes::dispatch(
+    aifina_store_sqlite::engines::regimes::dispatch(
         &mut PgRegimesDriver { conn, ctx },
         key,
         &raw,
@@ -134,9 +134,12 @@ pub async fn query(
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
-    let data =
-        aifina_pack_ru_connector::regimes::query(&mut PgRegimesDriver { conn, ctx }, key, filters)
-            .await?;
+    let data = aifina_store_sqlite::engines::regimes::query(
+        &mut PgRegimesDriver { conn, ctx },
+        key,
+        filters,
+    )
+    .await?;
     Ok(QueryPage {
         data,
         next_cursor: None,

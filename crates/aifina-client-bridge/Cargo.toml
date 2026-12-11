@@ -18,16 +18,32 @@ native-c-abi = []
 desktop-pkcs11 = ["aifina-crypto-gost/pkcs11-hardware"]
 mobile-nfc = []
 biometric-proof = []
+pack-ru = [
+    "dep:aifina-pack-ru-transport-bank",
+    "dep:aifina-pack-ru-transport-edo",
+    "dep:aifina-pack-ru-transport-gov",
+    "dep:aifina-pack-ru-transport-skzi",
+]
 test-hooks = []
 
 [dependencies]
 aifina-api.workspace = true
+aifina-assets.workspace = true
 aifina-parser-worker.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true
-aifina-pack-ru-connector.workspace = true
 aifina-docs.workspace = true
-aifina-pack-ru-bank.workspace = true
+aifina-treasury.workspace = true
+axioma-archive.workspace = true
+axioma-banking.workspace = true
+axioma-edo.workspace = true
+axioma-integrations.workspace = true
+axioma-ocr.workspace = true
+axioma-submission.workspace = true
+aifina-pack-ru-transport-bank = { workspace = true, optional = true }
+aifina-pack-ru-transport-edo = { workspace = true, optional = true }
+aifina-pack-ru-transport-gov = { workspace = true, optional = true }
+aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
 base64.workspace = true
 aifina-authz.workspace = true
 ring = "0.17.14"
@@ -62,7 +78,8 @@ lopdf.workspace = true
 zip.workspace = true
 encoding_rs.workspace = true
 tempfile = { workspace = true }
-aifina-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest"] }
+aifina-pack-ru-pack-builder.workspace = true
+aifina-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest", "ru-harness"] }
 
 # Copy of `[workspace.lints]`: `unsafe_code` is relaxed from `forbid` to `deny` for the
 # audited FFI/OS modules, and Cargo cannot override a single inherited lint. Keep in sync.

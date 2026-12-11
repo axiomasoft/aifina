@@ -1,9 +1,9 @@
 //! Exercise the transaction-bound VAT register against real signed rules and settlement history.
 use super::*;
 use crate::adapters::ru_vat;
+use crate::engines::vat::rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture};
 use aifina_bridges::finbridge::{AppliedReceipt, VatRule};
 use aifina_ledger::adapters::periods::storage::decode_tax_rate;
-use aifina_pack_ru_connector::vat::rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture};
 use fixtures::{BUYER_CONTRACT, BUYER_PARTY};
 mod clearing;
 mod rejections;

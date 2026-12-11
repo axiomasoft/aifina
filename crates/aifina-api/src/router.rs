@@ -116,10 +116,22 @@ type AuthorityDrDepsTuple = (
 pub struct ApiState {
     /// Online subscriptions bound by the composition root. Empty on the default host.
     pub finbridge: Vec<Arc<crate::workers::finbridge::Subscription>>,
-    pub(crate) ukep: Option<Arc<aifina_pack_ru_connector::ukep::Runtime>>,
+    pub(crate) ukep: Option<Arc<aifina_store_sqlite::engines::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,
     pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
+    /// Pluggable EDO operator transport registry wired by the composition root.
+    pub edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,
+    /// Pluggable banking provider transport registry wired by the composition root.
+    pub bank_registry: Arc<axioma_banking::BankProviderRegistry>,
+    /// Pluggable external statutory submission gateway registry wired by the composition root.
+    pub submission_registry: Arc<axioma_submission::SubmissionGatewayRegistry>,
+    /// Optional document signing port registered by the composition root.
+    pub signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
+    /// Optional mandate verifier port registered by the composition root.
+    pub mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
+    /// Optional signature upgrade port registered by the composition root.
+    pub signature_upgrade: Option<Arc<dyn aifina_ports::SignatureUpgradePort>>,
     /// Runtime configuration (`enable_migrations = false`).
     pub config: ApiConfig,
     /// Readiness flag flipped to `false` on shutdown (`GET /readyz` -> `503`).

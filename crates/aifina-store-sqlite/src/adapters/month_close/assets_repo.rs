@@ -1,6 +1,7 @@
 //! Asset schedules included in the month-close snapshot and receipt transaction.
 use super::{db_err, policy_loader::load_close_bundle};
 use crate::adapters::{settlement::SqliteSettlementRepository, tax::transaction::Transaction};
+use aifina_assets::adapters::sql::{close_period, load_schedules};
 use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails};
 use aifina_ledger::{
     domain::{
@@ -9,7 +10,6 @@ use aifina_ledger::{
     },
     ports::month_close::{LoadedCloseBundle, MonthCloseRepository, MonthCloseRunRecord},
 };
-use aifina_pack_ru_connector::assets_repo::{close_period, load_schedules};
 use rusqlite::{OptionalExtension, params};
 impl SqliteSettlementRepository<'_> {
     pub(super) async fn active_run(
@@ -21,7 +21,7 @@ impl SqliteSettlementRepository<'_> {
             let end = period_end_date(period)?;
             let mut db = Transaction(self.conn);
             close_period(&mut db, &self.ctx.org_id, end, self.now_ms).await?;
-            aifina_pack_ru_connector::usn::asset_quarter::accrue(
+            crate::engines::usn::asset_quarter::accrue(
                 &mut db,
                 &aifina_tax_host::CountryPackHost,
                 self.ctx,

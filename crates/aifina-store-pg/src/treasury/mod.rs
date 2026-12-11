@@ -29,7 +29,7 @@ impl BankWorkStore for PgBankStore {
                     move |tx| {
                         let (ctx, step) = (owned.clone(), step.clone());
                         Box::pin(async move {
-                            aifina_pack_ru_bank::storage::transition(
+                            aifina_store_sqlite::engines::bank::storage::transition(
                                 &mut Transaction(tx.conn()),
                                 &ctx,
                                 step,
@@ -47,7 +47,7 @@ impl BankWorkStore for PgBankStore {
     }
 }
 
-impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
+impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> {
     const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
         treasury_repo::lock(self, org, id).await
@@ -68,6 +68,29 @@ impl aifina_pack_ru_bank::statement::StatementStore for Transaction<'_> {
             .fetch_one(&mut *self.0)
             .await
             .map_err(aifina_tax::adapters::storage::failure)
+    }
+    async fn create_payment_order_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        body: &str,
+    ) -> Result<(), ProblemDetails> {
+        aifina_store_sqlite::engines::bank::payment_orders::create(self, ctx, body)
+            .await
+            .map(|_| ())
+    }
+    async fn load_statement_row_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        id: &aifina_core::PrefixedUlid,
+    ) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
+        Ok(aifina_store_sqlite::engines::bank::statement::rows::load(
+            self,
+            ctx,
+            "AND id=$2",
+            vec![ctx.org_id.as_str().into(), id.as_str().into()],
+        )
+        .await?
+        .pop())
     }
 }
 

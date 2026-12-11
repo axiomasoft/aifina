@@ -3,15 +3,30 @@
 use super::tax::transaction::Transaction;
 use crate::{PlacementRouter, TenantPrologueCtx, begin_write_tx, with_pg_custody_context};
 use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
+use aifina_config_construction::RuConstructionPolicy;
 use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::{
-    construction::RuConstructionPolicy, release_candidate::prepare_release,
-};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_sqlite::{
     adapters::construction::{Admission, apply_command, local_tx},
     standalone_db_opener::SqliteLifecycleHost,
 };
+use aifina_tax::{domain::pack::PackData, ports::TaxStorePort};
+
+async fn load_active_pack(
+    store: &mut impl TaxStorePort,
+    org_id: &str,
+) -> Result<PackData, ProblemDetails> {
+    let rows = store
+        .rows(
+            "SELECT pack_data_jcs FROM tax_pack_install WHERE org_id=$1 AND status='ACTIVE' ORDER BY installed_at_ms DESC, id DESC LIMIT 1",
+            vec![org_id.into()],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| invalid("missing active installed tax pack"))?;
+    serde_json::from_str(&row["pack_data_jcs"]).map_err(invalid)
+}
 
 fn policy_date(now_ms: i64) -> Result<BusinessDate, ProblemDetails> {
     let ts = jiff::Timestamp::from_millisecond(now_ms).map_err(invalid)?;
@@ -54,15 +69,13 @@ impl CommandBus for Writer<'_> {
             let (ctx, admit, now, permit) = (ctx.clone(), self.1.clone(), self.2, self.3);
             let runtime = tokio::runtime::Handle::current();
             tokio::task::spawn_blocking(move || {
-                runtime.block_on(with_pg_custody_context(ctx, permit, async move {
-                    let (_, pack) = prepare_release("2026.10.0", vec![])
-                        .map_err(unavailable)?
-                        .parse()?;
-                    let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
+                runtime.block_on(with_pg_custody_context(ctx.clone(), permit, async move {
                     let mut tx = begin_write_tx(&route.rw_pool, &prologue)
                         .await
                         .map_err(|e| e.to_problem_details())?;
                     let mut store = Transaction(tx.conn());
+                    let pack = load_active_pack(&mut store, ctx.org_id.as_str()).await?;
+                    let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
                     let receipt = apply_command(&mut store, &pol, &admit, &cmd, now).await?;
                     tx.commit().await.map_err(|e| e.to_problem_details())?;
                     Ok(receipt)
@@ -88,12 +101,12 @@ impl CommandBus for LocalWriter<'_> {
             let (admit, now) = (self.1.clone(), self.2);
             let rt = tokio::runtime::Handle::current();
             tokio::task::spawn_blocking(move || {
-                let (_, pack) = prepare_release("2026.10.0", vec![])
-                    .map_err(unavailable)?
-                    .parse()?;
-                let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
                 let mut store = local_tx(&tx)?;
-                let receipt = rt.block_on(apply_command(&mut store, &pol, &admit, &cmd, now))?;
+                let receipt = rt.block_on(async {
+                    let pack = load_active_pack(&mut store, admit.ctx.org_id.as_str()).await?;
+                    let pol = RuConstructionPolicy::from_pack(&pack, policy_date(now)?)?;
+                    apply_command(&mut store, &pol, &admit, &cmd, now).await
+                })?;
                 drop(store);
                 tx.commit().map_err(unavailable)?;
                 Ok(receipt)

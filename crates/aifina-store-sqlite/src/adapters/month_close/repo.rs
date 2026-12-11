@@ -290,7 +290,7 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
         Option<aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan>,
         ProblemDetails,
     > {
-        let inp = aifina_pack_ru_connector::regimes::osno_close_adapter::Stage8CloseInput {
+        let inp = crate::engines::regimes::osno_close_adapter::Stage8CloseInput {
             period,
             pnl,
             ebt_nu,

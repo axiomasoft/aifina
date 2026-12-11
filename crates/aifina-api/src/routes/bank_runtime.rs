@@ -3,9 +3,9 @@ pub(super) use crate::adapters::payroll_egress::PinnedGateway as Gateway;
 use crate::{adapters::payroll_egress::PayrollGateway, router::ApiState};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_licensing::TrustedKeyRing;
-use aifina_pack_ru_bank::proxyma::{DRAFT_APPROVAL, Proxyma, deliver};
 use aifina_ports::BoxFuture;
 use aifina_store_pg::treasury::PgBankStore;
+use aifina_store_sqlite::engines::bank::proxyma::{DRAFT_APPROVAL, Proxyma, deliver};
 use aifina_treasury::sync_worker::{BankTransport, BankWorkStore, Reply, Reservation};
 use serde::Deserialize;
 use std::{

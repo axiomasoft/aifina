@@ -4,13 +4,12 @@ use super::construction::{
 };
 use super::{schema_upgrade, tax::transaction::Transaction};
 use aifina_bridges::construction::{KS_PACKAGE_SCHEMA, M15_REPORT_SCHEMA};
+use aifina_config_construction::RuConstructionPolicy;
 use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx,
     TenantId,
 };
-use aifina_pack_ru_connector::{
-    construction::RuConstructionPolicy, release_candidate::prepare_release,
-};
+use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_schema_gen::DualDbDdlCompiler;
 use rusqlite::Connection;
 

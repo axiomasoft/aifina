@@ -6,6 +6,7 @@
 pub mod approval;
 pub mod calendar;
 pub mod delivery;
+pub mod registry;
 pub mod workflow;
 
 pub use approval::SubmissionApprovalGuard;
@@ -13,6 +14,10 @@ pub use calendar::{
     CalendarDay, CalendarDeadlineCalculator, CalendarYear, DayKind, DeadlineCalculator,
 };
 pub use delivery::{DeliveryClaim, DeliveryEndpoint, DeliveryStore, deliver};
+pub use registry::{
+    SubmissionGatewayPlugin, SubmissionGatewayReceipt, SubmissionGatewayRegistry,
+    SubmissionGatewayRequest,
+};
 pub use workflow::{
     ComplianceWorkflowFSM, WorkflowInstance, WorkflowSpec, WorkflowStepRecord, WorkflowTransition,
     WorkflowTransitionOutcome,

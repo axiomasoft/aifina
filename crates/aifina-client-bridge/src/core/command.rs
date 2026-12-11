@@ -33,7 +33,7 @@ impl CommandBus for SqliteLocalCommandBus {
             receipts::validate_key(&cmd.idempotency_key)?;
             let (version, payload) = command_envelope::unpack(&cmd.payload)?;
 
-            aifina_pack_ru_connector::ukep::admit(
+            aifina_store_sqlite::engines::ukep::admit(
                 ctx,
                 &cmd.command_key,
                 payload,

@@ -356,23 +356,23 @@ where
         );
     }
     let frozen_jcs = if aifina_migration::opening::command(logical_cmd)
-        || aifina_pack_ru_connector::assets_repo::command_ability(logical_cmd).is_some()
+        || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
             logical_cmd,
             aifina_migration::ingest::staging::INGEST
-                | aifina_pack_ru_connector::ocr::INTAKE
-                | aifina_pack_ru_connector::archive::PACKAGE
-                | aifina_pack_ru_connector::archive::SEAL
-                | aifina_pack_ru_bank::treasury_requests::CREATE
-                | aifina_pack_ru_bank::treasury_requests::APPROVE
-                | aifina_pack_ru_bank::treasury_requests::CANCEL
-                | aifina_pack_ru_bank::treasury_requests::SETTLE
-                | aifina_pack_ru_bank::treasury_requests::BATCH
-                | aifina_pack_ru_bank::treasury_requests::MANAGE
-                | aifina_pack_ru_bank::forecast::GENERATE
-                | aifina_pack_ru_bank::acquiring::RECONCILE
-                | aifina_pack_ru_bank::statement::IMPORT
-                | aifina_pack_ru_bank::statement::CATEGORIZE
+                | aifina_store_sqlite::engines::ocr::INTAKE
+                | aifina_store_sqlite::engines::archive::PACKAGE
+                | aifina_store_sqlite::engines::archive::SEAL
+                | aifina_store_sqlite::engines::bank::treasury_requests::CREATE
+                | aifina_store_sqlite::engines::bank::treasury_requests::APPROVE
+                | aifina_store_sqlite::engines::bank::treasury_requests::CANCEL
+                | aifina_store_sqlite::engines::bank::treasury_requests::SETTLE
+                | aifina_store_sqlite::engines::bank::treasury_requests::BATCH
+                | aifina_store_sqlite::engines::bank::treasury_requests::MANAGE
+                | aifina_store_sqlite::engines::bank::forecast::GENERATE
+                | aifina_store_sqlite::engines::bank::acquiring::RECONCILE
+                | aifina_store_sqlite::engines::bank::statement::IMPORT
+                | aifina_store_sqlite::engines::bank::statement::CATEGORIZE
         ) {
         match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,

@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::engines::regimes::ausn_bank_markup_outbox::{
+    AUSN_MARKUP_OUTBOX_TOPIC, AusnBankMarkupOutboxDispatcher,
+};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
-};
-use aifina_pack_ru_connector::regimes::ausn_bank_markup_outbox::{
-    AUSN_MARKUP_OUTBOX_TOPIC, AusnBankMarkupOutboxDispatcher,
 };
 use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use rusqlite::{Connection, params};
@@ -67,7 +67,7 @@ fn setup_db(org: &OrgId, tenant: &TenantId, fu: &str) -> Connection {
         "tax_01J0000000000000000000012R",
     );
     conn.execute_batch(&format!("INSERT INTO core_organization(id) VALUES ('{org}');INSERT INTO regc_package(id) VALUES ('{pkg}');INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from) VALUES ('{jur}','RU','COUNTRY','RU','RUB','2020-01-01');")).expect("seed1");
-    let archive = aifina_pack_ru_connector::release_candidate::prepare_release(
+    let archive = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.9.1-test.1",
         aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes().expect("RU WASI component"),
     )

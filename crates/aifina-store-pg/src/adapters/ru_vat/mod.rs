@@ -4,15 +4,15 @@ pub(crate) mod driver;
 mod migration;
 pub(crate) mod stage_6v;
 
-pub use aifina_pack_ru_connector::vat::dispatch::{command_ability, query_ability};
+pub use aifina_store_sqlite::engines::vat::dispatch::{command_ability, query_ability};
 pub use migration::migrate;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_pack_ru_connector::vat::RuAdvanceVat76Coordinator;
-use aifina_pack_ru_connector::vat::codec::map_db_error;
-use aifina_pack_ru_connector::vat::row_codec::query_view;
-use aifina_pack_ru_connector::vat::sql_repo::SqlRuVatRepo;
 use aifina_ports::QueryPage;
+use aifina_store_sqlite::engines::vat::RuAdvanceVat76Coordinator;
+use aifina_store_sqlite::engines::vat::codec::map_db_error;
+use aifina_store_sqlite::engines::vat::row_codec::query_view;
+use aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo;
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -48,7 +48,7 @@ pub async fn command(
     }
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
     let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(conn, ctx, idempotency));
-    aifina_pack_ru_connector::vat::dispatch::dispatch(
+    aifina_store_sqlite::engines::vat::dispatch::dispatch(
         &mut repo,
         &ctx.org_id,
         key,
@@ -88,7 +88,7 @@ pub(crate) async fn load_optional_ru_coordinator(
     }
 }
 
-impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transaction<'_> {
+impl aifina_store_sqlite::engines::usn::UsnStore for super::tax::transaction::Transaction<'_> {
     async fn purchase_claim(
         &mut self,
         ctx: &TenantCtx,
@@ -97,7 +97,7 @@ impl aifina_pack_ru_connector::usn::UsnStore for super::tax::transaction::Transa
         now: i64,
     ) -> Result<(), ProblemDetails> {
         let mut repo = SqlRuVatRepo(PgVatDriver::with_ctx(self.0, ctx, key));
-        let claim = aifina_pack_ru_connector::vat::dispatch::dispatch(
+        let claim = aifina_store_sqlite::engines::vat::dispatch::dispatch(
             &mut repo,
             &ctx.org_id,
             "ru.vat.purchase_book.claim",

@@ -8,7 +8,16 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use crate::engines::tks::{
+    approval::{ABILITY, Approval},
+    submission_orchestrator as orch,
+};
 use aifina_authz::TrustedMfaEvidence;
+use aifina_config_payroll::payroll_statutory::{
+    self,
+    precheck::validate_xml_offline,
+    prefetch::{HostPiiScope, PersonPii},
+};
 use aifina_config_payroll::{
     application::{
         egress_verify::{deliver_efs1_via_egress, issue_efs1_step_up_proof},
@@ -20,18 +29,8 @@ use aifina_core::{
     PrefixedUlid, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_org::pii_vault::{AadContextParts, PiiEnvelopeCrypto, scan_text_for_raw_pii};
-use aifina_pack_ru_connector::{
-    payroll_statutory::{
-        self, compile_return_xml,
-        precheck::validate_xml_offline,
-        prefetch::{HostPiiScope, PersonPii},
-    },
-    release_candidate::prepare_release,
-    tks::{
-        approval::{ABILITY, Approval},
-        submission_orchestrator as orch,
-    },
-};
+use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
+use aifina_pack_ru_wasm::compile_return_xml;
 use aifina_ports::{
     BoxFuture, EgressPort, EgressRequest, EgressResponse, HumanActorProof, UiSchemaDocument,
 };
@@ -77,7 +76,7 @@ impl PackHost for NativeTaxHost {
 }
 impl CountryTaxPackRunner for NativeTaxHost {
     fn run_period_procedure(&mut self, code: &str, batch: &str) -> Result<String, ProblemDetails> {
-        let ds = aifina_pack_ru_connector::payroll_tax::dispatch_procedure(code, batch)
+        let ds = aifina_pack_ru_wasm::dispatch_procedure(code, batch)
             .map_err(|e| ProblemDetails::from_code(&e.code, e.detail).with_status(422))?;
         let w: Vec<Value> = ds.into_iter().map(|d| json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect();
         canonicalize_jcs_string(&w).map_err(|e| {

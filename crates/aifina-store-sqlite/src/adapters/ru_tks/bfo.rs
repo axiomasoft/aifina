@@ -1,7 +1,7 @@
 //! Annual statement mutations inside the already admitted writer.
 use crate::adapters::{periods::locks, tax::transaction::Transaction};
+use crate::engines::bfo;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_pack_ru_connector::bfo;
 use futures_util::FutureExt;
 pub(crate) fn command(
     conn: &rusqlite::Connection,

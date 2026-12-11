@@ -26,7 +26,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
-    sql.push_str(super::ru_tks::MIGRATION);
+    sql.push_str(&super::ru_tks::migration().map_err(|e| SqliteOpenError::Backend(e.to_string()))?);
     sql.push_str(
         &aifina_schema_gen::archive_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
@@ -63,11 +63,12 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
 
 pub(crate) mod transaction;
 use super::{seller_reports, stock, stock_storage};
+use crate::engines::bank::storage as bank;
+use crate::engines::bfo;
+use crate::engines::{archive, edo_commands as edo, ocr, ukep};
+use aifina_assets::adapters::sql as assets_repo;
 use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
-use aifina_pack_ru_bank::storage as bank;
-use aifina_pack_ru_connector::bfo;
-use aifina_pack_ru_connector::{archive, assets_repo, edo_commands as edo, ocr, ukep};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
 /// Capability registry shared with direct CQRS and the native bridge.
 pub fn command_ability(key: &str) -> Option<&'static str> {
@@ -83,7 +84,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         .or_else(|| ukep::command_ability(key))
         .or_else(|| edo::command_ability(key))
         .or_else(|| bank::command_ability(key))
-        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::command_ability(key))
+        .or_else(|| crate::engines::tks::submission_orchestrator::command_ability(key))
 }
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
@@ -107,7 +108,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         .or_else(|| ukep::query_ability(key))
         .or_else(|| edo::query_ability(key))
         .or_else(|| bank::query_ability(key))
-        .or_else(|| aifina_pack_ru_connector::tks::submission_orchestrator::query_ability(key))
+        .or_else(|| crate::engines::tks::submission_orchestrator::query_ability(key))
 }
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
@@ -178,7 +179,7 @@ pub fn command(
     } else if bank::command_ability(key).is_some() {
         immediate(bank::enqueue(&mut tx, ctx, key, &raw, idempotency, now))?
     } else {
-        aifina_pack_ru_connector::tks::submission_orchestrator::command(
+        crate::engines::tks::submission_orchestrator::command(
             &mut tx,
             &aifina_tax_host::CountryPackHost,
             ctx,
@@ -229,7 +230,7 @@ pub fn query(
 
 /// Authorize and execute a read on the local SQLite or routed PostgreSQL transaction.
 pub async fn query_in_tx(
-    tx: &mut impl aifina_pack_ru_bank::statement::StatementStore,
+    tx: &mut impl crate::engines::bank::statement::StatementStore,
     ctx: &TenantCtx,
     key: &str,
     filters: &Value,
@@ -275,14 +276,8 @@ pub async fn query_in_tx(
         return ocr::storage::get(tx, ctx, filters["id"].as_str()).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
-        return aifina_pack_ru_connector::primary_print::query(
-            tx,
-            ctx,
-            key,
-            filters["id"].as_str(),
-            now,
-        )
-        .await;
+        return crate::engines::primary_print::query(tx, ctx, key, filters["id"].as_str(), now)
+            .await;
     }
     if ukep::query_ability(key).is_some() {
         return ukep::query(tx, ctx, key, filters, now).await;
@@ -299,15 +294,8 @@ pub async fn query_in_tx(
     let result = if bank::query_ability(key).is_some() {
         bank::query(tx, ctx, key, &raw).await?
     } else {
-        aifina_pack_ru_connector::tks::submission_orchestrator::query(
-            tx,
-            ctx,
-            key,
-            &raw,
-            now,
-            payload_hex,
-        )
-        .await?
+        crate::engines::tks::submission_orchestrator::query(tx, ctx, key, &raw, now, payload_hex)
+            .await?
     };
     Ok(aifina_ports::QueryPage {
         data: serde_json::from_str(&result).map_err(failure)?,
@@ -385,8 +373,8 @@ use super::{
     stock_storage::one,
     stock_traceability_rows::{self as trace_rows, Source},
 };
+use crate::engines::trade_traceability::{self as trade, Profile};
 use aifina_core::Money;
-use aifina_pack_ru_connector::trade_traceability::{self as trade, Profile};
 use aifina_tax::adapters::dispatch::verify_org;
 use stock::{Execution, StockWriter};
 

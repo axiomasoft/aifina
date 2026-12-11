@@ -1,7 +1,7 @@
 use super::SqliteLocalCommandBus;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_migration::ingest::staging::{self, Prepared};
-use aifina_pack_ru_connector::ocr;
+use aifina_store_sqlite::engines::ocr;
 use serde_json::Value;
 
 pub(super) fn open_keyring(
@@ -161,7 +161,7 @@ pub(super) fn authorize_command(ctx: &TenantCtx, key: &str) -> Result<(), Proble
     if aifina_migration::opening::command(key) {
         aifina_migration::opening::admit(ctx, key, true)?;
     }
-    aifina_pack_ru_connector::assets_repo::check_register_scope(ctx, key)
+    aifina_store_sqlite::engines::check_register_scope(ctx, key)
 }
 
 pub(super) async fn claim_confirmation(

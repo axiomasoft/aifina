@@ -52,7 +52,7 @@ async fn signed_procurement_award_replay() -> Result<(), Box<dyn std::error::Err
         "../../../aifina-store-sqlite/src/adapters/catering/fixtures/accounting.sql"
     ))?;
     let release =
-        aifina_pack_ru_connector::release_candidate::prepare_release("2026.10.0", vec![])?;
+        aifina_pack_ru_pack_builder::release_candidate::prepare_release("2026.10.0", vec![])?;
     let (_, policy) = release.parse()?;
     db.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs) VALUES('tax_00000000000000000000000002',?1,?2,'pack.ru.vat.2026','tax_00000000000000000000000001','2026.10.0',lower(hex(zeroblob(32))),'verified','ACTIVE',1,1,'pkg_00000000000000000000000001',?3,?4,X'00','{}')",(TEN,ORG,std::str::from_utf8(&release.manifest)?,canonicalize_jcs_string(&policy)?))?;
     db.execute_batch(&format!("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES('{ORG}','pty_00000000000000000000000001',1,'COMPANY','Buyer','buyer','{{}}',1,0,'/');

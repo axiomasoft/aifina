@@ -1,8 +1,8 @@
 //! Daily consumption of due evidence for operator-provisioned archive service identities.
 use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails, TenantCtx};
-use aifina_pack_ru_connector::archive::restamp::DRAIN;
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::PgCommandBus;
+use aifina_store_sqlite::engines::archive::restamp::DRAIN;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 

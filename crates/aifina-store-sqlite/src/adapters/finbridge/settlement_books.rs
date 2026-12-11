@@ -3,10 +3,7 @@ use super::{
     settlement::{Advance, PaymentLink, contract, document},
     *,
 };
-use aifina_bridges::finbridge::PostingPlan;
-use aifina_core::{JournalEntryId, Money, TaxId, canonicalize_jcs_string};
-use aifina_ledger::domain::settlement::TaxPeriodLockState;
-use aifina_pack_ru_connector::{
+use crate::engines::{
     ports::*,
     vat::{
         advance_vat_76_coordinator::{build_col_7a_shipment_ref, build_line_5b_and_col_11a},
@@ -16,6 +13,9 @@ use aifina_pack_ru_connector::{
         sql_repo::{SqlRuVatRepo, VatSqlDriver},
     },
 };
+use aifina_bridges::finbridge::PostingPlan;
+use aifina_core::{JournalEntryId, Money, TaxId, canonicalize_jcs_string};
+use aifina_ledger::domain::settlement::TaxPeriodLockState;
 
 pub(super) enum BookOperation<'a> {
     Shipment {
@@ -418,7 +418,7 @@ impl SettlementRegister<'_> {
     }
 }
 
-use aifina_pack_ru_connector::vat::dispatch_dto::CommittedTaxSource;
+use crate::engines::vat::dispatch_dto::CommittedTaxSource;
 async fn obligation_entry(
     repo: &mut impl RuVatDispatchPort,
     src: &CommittedTaxSource,

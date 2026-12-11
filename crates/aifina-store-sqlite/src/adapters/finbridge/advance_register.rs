@@ -1,13 +1,13 @@
 //! Bridge the VAT writer to the cash assessment already committed in this same transaction.
 use super::{Result, invalid};
-use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, OrgId, TaxId, TenantCtx};
-use aifina_pack_ru_connector::vat::{
+use crate::engines::vat::{
     dispatch,
     dispatch_dto::VatGlPosting,
     rounded_advance::{RegisteredAdvance, RoundedAdvanceCapture},
     row_codec::{SqlParam, SqlRow},
     sql_repo::{SqlRuVatRepo, VatSqlDriver},
 };
+use aifina_core::{CurrencyCode, DocumentId, JournalEntryId, OrgId, TaxId, TenantCtx};
 
 /// Registration inputs derived from the admitted fact and sealed posting.
 pub struct AdvanceRegister<'a> {

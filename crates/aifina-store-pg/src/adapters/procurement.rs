@@ -7,11 +7,11 @@ use aifina_bridges::sibling::deal::invalid;
 use aifina_bridges::sibling::{denied, unavailable};
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ledger::ports::settlement::SettlementRepository;
-use aifina_pack_ru_connector::{
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx};
+use aifina_store_sqlite::engines::{
     procurement::ProcurementTransaction,
     vat::{dispatch_dto::RuVatDispatchPort, sql_repo::SqlRuVatRepo},
 };
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, DualDbSqlTx};
 use aifina_store_sqlite::{
     adapters::procurement::{Admission, COMMAND, local_repository, prepare},
     standalone_db_opener::SqliteLifecycleHost,
@@ -117,7 +117,7 @@ async fn write(
     drop(db);
     let mut digest = [0; 32];
     hex::decode_to_slice(a.digest(), &mut digest).map_err(invalid)?;
-    let result = aifina_pack_ru_connector::procurement::apply(
+    let result = aifina_store_sqlite::engines::procurement::apply(
         repo,
         &coordinates,
         event,

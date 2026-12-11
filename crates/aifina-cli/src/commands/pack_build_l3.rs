@@ -37,7 +37,7 @@ pub(super) fn check_wit_semver_compat(
                     .push_file(&path)
                     .map_err(|e| err422("aifina.pack.wit_parse_error", e.to_string()))?;
                 for (_, pkg) in resolve.packages.iter() {
-                    if let Some(ver) = &pkg.version {
+                    if let Some(ver) = &pkg.name.version {
                         baseline_versions.insert(
                             format!("{}:{}", pkg.name.namespace, pkg.name.name),
                             ver.clone(),
@@ -64,7 +64,9 @@ pub(super) fn check_wit_semver_compat(
                     .map_err(|e| err422("aifina.pack.wit_parse_error", e.to_string()))?;
                 for (_, pkg) in resolve.packages.iter() {
                     let key = format!("{}:{}", pkg.name.namespace, pkg.name.name);
-                    if let (Some(base), Some(ver)) = (baseline_versions.get(&key), &pkg.version) {
+                    if let (Some(base), Some(ver)) =
+                        (baseline_versions.get(&key), &pkg.name.version)
+                    {
                         let compat = if base.major > 0 {
                             ver.major == base.major && ver >= base
                         } else {
@@ -95,7 +97,7 @@ pub(super) fn check_typst_fixtures(
             let text = std::str::from_utf8(bytes)
                 .map_err(|e| err422("aifina.pack.invalid_typst_utf8", format!("{path}: {e}")))?;
             if let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) {
-                virtual_files.insert(name.to_owned(), text.to_owned());
+                virtual_files.insert(name.to_owned(), bytes.clone());
             }
             if path.contains("bfo_") || path.ends_with("act.typ") || path.ends_with("invoice.typ") {
                 targets.push((path.clone(), text.to_owned()));

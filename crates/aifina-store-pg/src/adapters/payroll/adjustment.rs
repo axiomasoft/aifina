@@ -1,7 +1,7 @@
 //! Bind the shared adjustment workflow to the existing payroll transaction.
 use super::{PgPayrollRepo, ProblemDetails};
 use crate::adapters::tax::transaction::Transaction;
-use aifina_pack_ru_connector::payroll_adjustment::AdjustmentTransaction;
+use aifina_config_payroll::payroll_adjustment::AdjustmentTransaction;
 use aifina_ports::ports::payroll::{AsyncRepoAdapter, PayrollRepo};
 use aifina_store_sqlite::adapters::finbridge::lock_close;
 use aifina_tax::ports::TaxStorePort;

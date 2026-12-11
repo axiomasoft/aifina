@@ -75,7 +75,7 @@ fn personnel(
         db.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,?3,'RSBU','active_passive','RUB','2026-01-01')",params![org,acc,code])?;
         db.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,1,?3,?4,'balance','active_passive',TRUE,'{}','/','2026-01-01',1)",params![org,id("acv"),acc,code])?;
     }
-    let release = aifina_pack_ru_connector::release_candidate::prepare_release(
+    let release = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
         "2026.10.0",
         b"payroll-native-test".to_vec(),
     )?;

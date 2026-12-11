@@ -46,7 +46,7 @@ pub(crate) async fn generate(
     crate::routes::treasury::command(
         state,
         ctx,
-        aifina_pack_ru_bank::forecast::GENERATE,
+        aifina_store_sqlite::engines::bank::forecast::GENERATE,
         StatusCode::CREATED,
     )
     .await

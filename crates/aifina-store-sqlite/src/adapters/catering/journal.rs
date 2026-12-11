@@ -1,9 +1,9 @@
 //! Dated book mappings use the chart and journal on the caller's connection.
 use super::*;
+use crate::engines::bank::acquiring::{JournalMapping, group};
+use crate::engines::catering::posting::Entry;
 use aifina_core::{CurrencyCode, Money};
 use aifina_ledger::ports::coa::CoaRepository;
-use aifina_pack_ru_bank::acquiring::{JournalMapping, group};
-use aifina_pack_ru_connector::catering::posting::Entry;
 
 /// Extend the transaction's document and journal repositories with its effective chart.
 pub trait CateringTransaction: aifina_docs::transaction::PrimaryTransaction {

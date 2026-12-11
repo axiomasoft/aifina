@@ -69,6 +69,12 @@ impl ApiState {
             assistant: None,
             finbridge: Vec::new(),
             bank: None,
+            edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
+            bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
+            submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),
+            signing_port: None,
+            mandate_verifier: None,
+            signature_upgrade: None,
             config,
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
@@ -227,6 +233,12 @@ impl ApiState {
             assistant: None,
             finbridge: Vec::new(),
             bank: None,
+            edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
+            bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
+            submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),
+            signing_port: None,
+            mandate_verifier: None,
+            signature_upgrade: None,
             config,
             ready: AtomicBool::new(true),
             active_tx_count: AtomicU64::new(0),
@@ -354,6 +366,34 @@ impl ApiState {
             clock_fn,
         ));
         state
+    }
+
+    /// Installs composition-root transport registries onto [`ApiState`].
+    #[must_use]
+    pub fn with_registries(
+        mut self,
+        edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,
+        bank_registry: Arc<axioma_banking::BankProviderRegistry>,
+        submission_registry: Arc<axioma_submission::SubmissionGatewayRegistry>,
+    ) -> Self {
+        self.edo_registry = edo_registry;
+        self.bank_registry = bank_registry;
+        self.submission_registry = submission_registry;
+        self
+    }
+
+    /// Installs composition-root cryptographic signing and mandate ports onto [`ApiState`].
+    #[must_use]
+    pub fn with_signing_ports(
+        mut self,
+        signing_port: Option<Arc<dyn aifina_ports::DocumentSigningPort>>,
+        mandate_verifier: Option<Arc<dyn aifina_ports::MandateVerifierPort>>,
+        signature_upgrade: Option<Arc<dyn aifina_ports::SignatureUpgradePort>>,
+    ) -> Self {
+        self.signing_port = signing_port;
+        self.mandate_verifier = mandate_verifier;
+        self.signature_upgrade = signature_upgrade;
+        self
     }
 }
 use aifina_ports::CommandBus;

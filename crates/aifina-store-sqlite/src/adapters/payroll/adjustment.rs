@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::{ProblemDetails, SqlitePayrollRepo};
 use crate::adapters::finbridge::lock_close;
 use crate::adapters::tax::transaction::Transaction;
-use aifina_pack_ru_connector::payroll_adjustment::AdjustmentTransaction;
+use aifina_config_payroll::payroll_adjustment::AdjustmentTransaction;
 use aifina_ports::ports::payroll::{PayrollRepo, SyncRepoAdapter};
 use aifina_tax::ports::TaxStorePort;
 #[cfg(not(test))]
@@ -105,7 +105,7 @@ mod native {
     }
     impl CountryTaxPackRunner for Host {
         fn run_period_procedure(&mut self, code: &str, batch: &str) -> Result<String> {
-            let deltas = aifina_pack_ru_connector::payroll_tax::dispatch_procedure(code, batch)
+            let deltas = aifina_pack_ru_wasm::dispatch_procedure(code, batch)
                 .map_err(|e| invalid(e.detail))?;
             let wire = deltas
                 .into_iter()

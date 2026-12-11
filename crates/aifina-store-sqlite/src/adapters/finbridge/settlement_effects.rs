@@ -145,7 +145,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     &json!({"sourceDocId":document(p)?,"filingUnitId":unit}),
                 )
                 .map_err(invalid)?;
-                let raw = aifina_pack_ru_connector::usn::command(
+                let raw = crate::engines::usn::command(
                     &mut self.db,
                     &aifina_tax_host::CountryPackHost,
                     ctx,

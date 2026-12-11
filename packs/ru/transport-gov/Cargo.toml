@@ -16,20 +16,24 @@ aifina-config-payroll.workspace = true
 aifina-config-trade.workspace = true
 aifina-core.workspace = true
 aifina-crypto-gost.workspace = true
-aifina-pack-ru-connector.workspace = true
+aifina-pack-ru-transport-skzi.workspace = true
 aifina-pack-ru-wasm.workspace = true
 aifina-parties.workspace = true
 aifina-ports.workspace = true
 aifina-render.workspace = true
+aifina-tax.workspace = true
+aifina-xml-xsd.workspace = true
 axioma-submission.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 jiff.workspace = true
+quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true
