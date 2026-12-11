@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use aifina_ci::canary_gate::run_canary_gate;
+use aifina_ci::clean_core_gate::run_clean_core_gate;
 use aifina_ci::corpus_and_writeset::{
     check_workspace_dag_and_deny, verify_corpus_lock, verify_write_set,
 };
@@ -166,6 +167,14 @@ fn run_cli() -> Result<(), CiError> {
             println!(
                 "aifina-ci workspace-boundaries: PASS ({} known exception(s) in {ALLOW_LIST})",
                 report.found.len()
+            );
+            Ok(())
+        }
+        "clean-core" => {
+            let report = run_clean_core_gate(&repo_root)?;
+            println!(
+                "aifina-ci clean-core: PASS ({} manifests, {} axioma-* files checked)",
+                report.manifests_checked, report.axioma_files_checked
             );
             Ok(())
         }

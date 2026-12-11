@@ -216,4 +216,31 @@ mod tests {
         assert!(!cleaned.contains("HINT"));
         assert!(!cleaned.contains("7707083893"));
     }
+
+    #[test]
+    fn sanitized_db_error_strips_multi_column_pg_detail_pii_payload() {
+        let err = SanitizedDbError::from_raw_parts(
+            Some("23505"),
+            Some(
+                "DETAIL: Key (snils, passport, iban)=(112-233-445 95, 4512 345678, AE070331234567890123456) already exists.",
+            ),
+            Some("HINT: check Key (email)=(alice@example.invalid)"),
+            "INSERT INTO pty_party (snils, passport, iban) VALUES ('112-233-445 95', '4512 345678', 'AE070331234567890123456')",
+        );
+        let serialized = serde_json::to_string(&err).unwrap_or_default();
+        let all = format!(
+            "{err} | {err:?} | {serialized} | {:?}",
+            err.to_problem_details()
+        );
+        for pii in [
+            "112-233-445 95",
+            "4512 345678",
+            "AE070331234567890123456",
+            "alice@example.invalid",
+            "DETAIL",
+            "HINT",
+        ] {
+            assert!(!all.contains(pii), "SanitizedDbError leaked `{pii}`");
+        }
+    }
 }

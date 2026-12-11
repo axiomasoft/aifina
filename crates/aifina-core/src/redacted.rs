@@ -159,4 +159,24 @@ mod tests {
         assert!(!json_out.contains("1234567890"));
         Ok(())
     }
+
+    #[test]
+    fn redacted_never_leaks_raw_pii_in_debug_or_display() {
+        let payloads = [
+            "7707083893",
+            "112-233-445 95",
+            "4512 345678",
+            "AE070331234567890123456",
+            "alice@example.invalid",
+        ];
+        for raw in payloads {
+            let wrapped = Redacted::new(raw.to_owned());
+            let disp = format!("{wrapped}");
+            let dbg = format!("{wrapped:?}");
+            assert_eq!(disp, REDACTED_PLACEHOLDER);
+            assert_eq!(dbg, REDACTED_PLACEHOLDER);
+            assert!(!disp.contains(raw));
+            assert!(!dbg.contains(raw));
+        }
+    }
 }

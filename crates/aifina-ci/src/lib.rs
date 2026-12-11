@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod canary_gate;
+pub mod clean_core_gate;
 pub mod corpus_and_writeset;
 pub mod h10_coverage_gate;
 pub mod jcs_gate;
