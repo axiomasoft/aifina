@@ -3005,6 +3005,7 @@ CREATE TABLE IF NOT EXISTS pay_contrib_rsv_buckets_ledger (
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON pay_contrib_rsv_buckets_ledger (org_id, source_id, movement_kind, bucket);
+CREATE INDEX IF NOT EXISTS pay_contrib_period_person_idx ON pay_contrib_rsv_buckets_ledger (org_id, for_period_month, person_id);
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_upd BEFORE UPDATE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS trg_sqlite_worm_pay_contrib_rsv_buckets_ledger_del BEFORE DELETE ON pay_contrib_rsv_buckets_ledger BEGIN SELECT RAISE(ABORT, 'ERR_WORM_IMMUTABLE'); END;
 

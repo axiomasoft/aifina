@@ -3764,6 +3764,7 @@ CREATE TABLE IF NOT EXISTS public.pay_contrib_rsv_buckets_ledger (
     FOREIGN KEY (org_id, direction_id) REFERENCES ref_direction (org_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pay_contrib_bucket_source_uq ON public.pay_contrib_rsv_buckets_ledger (org_id, source_id, movement_kind, bucket);
+CREATE INDEX IF NOT EXISTS pay_contrib_period_person_idx ON public.pay_contrib_rsv_buckets_ledger (org_id, for_period_month, person_id);
 CALL axioma.install_paired_force_rls('public', 'pay_contrib_rsv_buckets_ledger', 'org_id', 'direction_id', 'is_sensitive', true, false, false);
 DROP TRIGGER IF EXISTS trg_worm_pay_contrib_rsv_buckets_ledger ON public.pay_contrib_rsv_buckets_ledger;
 CREATE TRIGGER trg_worm_pay_contrib_rsv_buckets_ledger BEFORE UPDATE OR DELETE ON public.pay_contrib_rsv_buckets_ledger FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
