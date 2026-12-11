@@ -846,11 +846,15 @@ dependencies = [
  "aifina-core",
  "aifina-ledger",
  "aifina-pack-common-wasm",
+ "aifina-parser-sandbox",
+ "aifina-ports",
+ "aifina-xml-xsd",
  "dlmalloc",
  "encoding_rs",
  "proptest",
  "rlibc",
  "wit-bindgen",
+ "zip",
 ]
 
 [[package]]

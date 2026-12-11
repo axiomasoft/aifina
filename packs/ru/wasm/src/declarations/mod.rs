@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bfo_0710099_v511;
+pub mod demand_504_builder;
 mod xml_return_compiler;
 
 pub use xml_return_compiler::ReturnCompiler;

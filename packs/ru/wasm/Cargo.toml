@@ -24,7 +24,11 @@ encoding_rs.workspace = true
 [dev-dependencies]
 aifina-core.workspace = true
 aifina-ledger.workspace = true
+aifina-parser-sandbox.workspace = true
+aifina-ports.workspace = true
+aifina-xml-xsd.workspace = true
 proptest = { workspace = true }
+zip.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"
