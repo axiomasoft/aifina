@@ -169,7 +169,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
     .err()
     .ok_or_else(|| "decreasing tarifflerPolicyEpoch must fail 409 in SQLite".to_owned())?;
     assert_eq!(ep_err.status, 409);
-    assert_eq!(ep_err.code, "aifina.license.stale_policy_epoch");
+    assert_eq!(ep_err.code, "axioma.license.stale_policy_epoch");
 
     // Blocker 3: Conflicting payload at SAME seq=1 -> 409 quarantine, MUST persist across restart!
     let env_1_conflict = sign_envelope(
@@ -301,7 +301,7 @@ async fn frb_sqlite_conflict_quarantine_clock_rollback_policy_epoch_and_hw_probe
         .err()
         .ok_or_else(|| "activation with rolled-back OS clock must fail 403".to_owned())?;
     assert_eq!(rb_err.status, 403);
-    assert_eq!(rb_err.code, "aifina.license.clock_rollback_detected");
+    assert_eq!(rb_err.code, "axioma.license.clock_rollback_detected");
 
     // Restart SQLite core: TAMPER_FAIL_CLOSED written during failed activation MUST persist!
     let _ = shutdown_graceful(&init2.core, 2500)

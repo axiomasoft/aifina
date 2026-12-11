@@ -7440,7 +7440,7 @@ CREATE TABLE IF NOT EXISTS party_bank_accounts (
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
     _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
     PRIMARY KEY (org_id, id),
-    CONSTRAINT chk_party_bank_accounts_scheme CHECK (scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_party_bank_accounts_scheme CHECK (scheme IN ('DOMESTIC_CLEARING','IBAN_ISO13616','SWIFT_CORR')),
     CONSTRAINT fk_party_bank_accounts_party FOREIGN KEY (org_id, party_id) REFERENCES party_party (org_id, id) ON DELETE RESTRICT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_party_bank_accounts_party ON party_bank_accounts (org_id, party_id, scheme);
@@ -7677,7 +7677,7 @@ CREATE TABLE IF NOT EXISTS bank_statement_entry (
     updated_at_ms INTEGER NOT NULL,
     _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
     PRIMARY KEY (org_id, id),
-    CONSTRAINT chk_bank_stmt_entry_scheme CHECK (account_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_stmt_entry_scheme CHECK (account_scheme IN ('DOMESTIC_CLEARING','IBAN_ISO13616','SWIFT_CORR')),
     CONSTRAINT chk_bank_stmt_entry_settled_journal CHECK (status = 'POSTED_SETTLED' OR journal_entry_id IS NULL),
     CONSTRAINT fk_bank_stmt_entry_org FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT,
     CONSTRAINT fk_bank_stmt_entry_conn FOREIGN KEY (org_id, connection_id) REFERENCES bank_connection (org_id, id) ON DELETE RESTRICT
@@ -7709,7 +7709,7 @@ CREATE TABLE IF NOT EXISTS bank_payment_draft (
     updated_at_ms INTEGER NOT NULL,
     _unknown_fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(_unknown_fields) = 1),
     PRIMARY KEY (org_id, id),
-    CONSTRAINT chk_bank_payment_draft_schemes CHECK (payer_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR') AND payee_scheme IN ('RU_BIK_ACC','IBAN_ISO13616','SWIFT_CORR')),
+    CONSTRAINT chk_bank_payment_draft_schemes CHECK (payer_scheme IN ('DOMESTIC_CLEARING','IBAN_ISO13616','SWIFT_CORR') AND payee_scheme IN ('DOMESTIC_CLEARING','IBAN_ISO13616','SWIFT_CORR')),
     CONSTRAINT chk_bank_payment_draft_unsigned_only CHECK (state IN ('DRAFT','BEC_HOLD','VALIDATED','UPLOADED_DRAFT')),
     CONSTRAINT chk_bank_payment_draft_bank_status CHECK (bank_status IS NULL OR bank_status IN ('for-sign','CREATED','INITIATED')),
     CONSTRAINT chk_bank_payment_draft_bec_reason CHECK (state <> 'BEC_HOLD' OR (bec_hold_reason IS NOT NULL AND length(trim(bec_hold_reason)) > 0)),

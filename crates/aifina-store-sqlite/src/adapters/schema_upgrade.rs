@@ -135,6 +135,46 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
             }
         }
     }
+    for table in ["fin_journal_entry", "tax_return_snapshot"] {
+        let mut added = false;
+        for col in [
+            "pinned_pack_sha256",
+            "calc_wasm_sha256",
+            "rule_trace_sha256",
+        ] {
+            if has(table, "id")? && !has(table, col)? {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {col} TEXT CHECK ({col} IS NULL OR length({col}) = 64)"
+                ))
+                .map_err(|e| backend(e.to_string()))?;
+                added = true;
+            }
+        }
+        if added {
+            let cdc_enabled: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| backend(e.to_string()))?;
+            if cdc_enabled {
+                conn.execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS trg_{table}_write_admission_ins;
+                     DROP TRIGGER IF EXISTS trg_{table}_write_admission_upd;
+                     DROP TRIGGER IF EXISTS trg_{table}_write_admission_del;
+                     DROP TRIGGER IF EXISTS trg_{table}_cdc_ins;
+                     DROP TRIGGER IF EXISTS trg_{table}_cdc_upd;
+                     DROP TRIGGER IF EXISTS trg_{table}_cdc_del;"
+                ))
+                .map_err(|e| backend(e.to_string()))?;
+                if let Some((_, range)) = CDC_TABLES.iter().find(|(t, _)| *t == table) {
+                    conn.execute_batch(&CDC_DDL[range.clone()])
+                        .map_err(|e| backend(e.to_string()))?;
+                }
+            }
+        }
+    }
     let legacy = has("agt_events", "id")? && !has("agt_events", "confirmation_id")?;
     if legacy {
         conn.execute_batch("ALTER TABLE agt_events RENAME TO agt_events_legacy;")

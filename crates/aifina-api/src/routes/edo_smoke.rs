@@ -159,7 +159,7 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
         )
         .await
         .expect_err("custody failure");
-    assert_eq!(err.code, "aifina.infra.storage_io");
+    assert_eq!(err.code, "axioma.infra.storage_io");
     assert_eq!(read(cursor).await?, saved);
     Ok(())
 }

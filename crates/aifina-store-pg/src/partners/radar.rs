@@ -73,8 +73,8 @@ impl PartnerRadarRepository for PgPartnerRadarRepository {
             .bind(signal.ens_free_saldo_minor)
             .bind(signal.unposted_edo_ocr_count)
             .bind(signal.payroll_next_ens_due_on.as_deref())
-            .bind(signal.fns_demand_min_workdays)
-            .bind(signal.usn_20m_threshold_bps)
+            .bind(signal.authority_demand_min_workdays)
+            .bind(signal.turnover_threshold_bps)
             .bind(signal.month_close_step)
             .bind(signal.preclose_light.as_str())
             .bind(signal.mtd_uho_count)
@@ -164,8 +164,8 @@ impl PartnerRadarRepository for PgPartnerRadarRepository {
                         ens_free_saldo_minor: r.get(8usize),
                         unposted_edo_ocr_count: r.get(9usize),
                         payroll_next_ens_due_on: r.get(10usize),
-                        fns_demand_min_workdays: r.get(11usize),
-                        usn_20m_threshold_bps: r.get(12usize),
+                        authority_demand_min_workdays: r.get(11usize),
+                        turnover_threshold_bps: r.get(12usize),
                         month_close_step: r.get(13usize),
                         preclose_light: PrecloseLight::parse(&light_raw)?,
                         mtd_uho_count: r.get(15usize),

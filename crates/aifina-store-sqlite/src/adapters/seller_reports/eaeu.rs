@@ -309,7 +309,7 @@ async fn sweep_180d(
             continue;
         };
         let eid = PrefixedUlid::generate("evt").map_err(invalid)?;
-        let sig: OrgRadarSignalV1 = serde_json::from_value(json!({"partnerFirmId":firm,"orgId":org,"orgDisplayName":name,"taxRegimeCode":r["seller_tax_regime"],"sourceHlc":format!("{now:020}:{eid}"),"signalSeq":now.max(0),"ensFreeSaldoMinor":0,"fnsDemandMinWorkdays":null,"bankStatementLagDays":0,"unpostedEdoOcrCount":0,"payrollNextEnsDueOn":null,"usn20mThresholdBps":0,"monthCloseStep":11,"precloseLight":PrecloseLight::Red,"mtdUhoCount":0,"urgencyScore":100})).map_err(invalid)?;
+        let sig: OrgRadarSignalV1 = serde_json::from_value(json!({"partnerFirmId":firm,"orgId":org,"orgDisplayName":name,"taxRegimeCode":r["seller_tax_regime"],"sourceHlc":format!("{now:020}:{eid}"),"signalSeq":now.max(0),"ensFreeSaldoMinor":0,"authorityDemandMinWorkdays":null,"bankStatementLagDays":0,"unpostedEdoOcrCount":0,"payrollNextEnsDueOn":null,"turnoverThresholdBps":0,"monthCloseStep":11,"precloseLight":PrecloseLight::Red,"mtdUhoCount":0,"urgencyScore":100})).map_err(invalid)?;
         sig.validate().map_err(invalid)?;
         let body = canonicalize_jcs_string(&sig).map_err(invalid)?;
         let (rid, qid_s, es, rl) = (

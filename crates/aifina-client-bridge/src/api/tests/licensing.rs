@@ -81,7 +81,7 @@ async fn idempotency_replay_checks_expected_version_across_restarts() -> Result<
         .await
         .err()
         .ok_or("accepted a non-object direction")?;
-    assert_eq!(invalid.code, "aifina.validation.invalid_payload");
+    assert_eq!(invalid.code, "axioma.validation.invalid_payload");
     second.payload_jcs = direction_payload("Sales")?;
     let committed = dispatch_command(&init.core, second.clone())
         .await

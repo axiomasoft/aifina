@@ -69,7 +69,7 @@ async fn studio_publish_rollback_preserves_native_cst() -> Result<(), Box<dyn st
             ])
             .env("AIFINA_STUDIO_SMOKE_CHILD", "1")
             .env(
-                "AIFINA_STUDIO_VERIFIER_KEYS",
+                "AXIOMA_STUDIO_VERIFIER_KEYS",
                 json!({"axioma_ir_gate_v2":STANDARD.encode(key.verifying_key().to_bytes())})
                     .to_string(),
             )

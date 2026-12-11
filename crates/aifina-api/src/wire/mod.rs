@@ -216,12 +216,15 @@ pub fn jcs_problem_response_with_headers(
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, PROBLEM_JSON_CONTENT_TYPE);
-    if problem.code == "aifina.auth.policy_epoch_stale"
-        && let Some(epoch) = problem
-            .violations
-            .iter()
-            .find(|v| v.field == "aifina_policy_epoch" && v.code == "current_epoch")
-        && let Ok(epoch) = epoch.message.parse::<u64>()
+    if matches!(
+        problem.code.as_str(),
+        "aifina.auth.policy_epoch_stale" | "axioma.auth.policy_epoch_stale"
+    ) && let Some(epoch) = problem.violations.iter().find(|v| {
+        matches!(
+            v.field.as_str(),
+            "aifina_policy_epoch" | "target_policy_epoch"
+        ) && v.code == "current_epoch"
+    }) && let Ok(epoch) = epoch.message.parse::<u64>()
     {
         builder = builder.header("X-Axioma-Current-Policy-Epoch", epoch);
     }

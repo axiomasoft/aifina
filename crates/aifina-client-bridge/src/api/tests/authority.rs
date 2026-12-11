@@ -118,7 +118,7 @@ async fn stale_cloned_db_opens_read_only_without_writing_and_rejects_dispatch_wi
     .err()
     .ok_or_else(|| "expected 423 on cloned DB write".to_owned())?;
     assert_eq!(write_err.status, 423);
-    assert_eq!(write_err.code, "aifina.storage.cloned_instance_read_only");
+    assert_eq!(write_err.code, "axioma.storage.cloned_instance_read_only");
 
     let cas_err = store_attachment_bytes(
         &cloned,

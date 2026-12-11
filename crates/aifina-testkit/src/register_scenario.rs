@@ -58,8 +58,8 @@ pub(crate) async fn exercise(
             "partyId",
             party.as_str(),
             "attributes",
-            json!({"name":"Alpha","kpp":null,"taxStatus":"STANDARD"}),
-            json!({"name":"Beta","kpp":null,"taxStatus":"STANDARD"}),
+            json!({"name":"Alpha","branchCode":null,"taxStatus":"STANDARD"}),
+            json!({"name":"Beta","branchCode":null,"taxStatus":"STANDARD"}),
         ),
         (
             "info.version.supersede",

@@ -125,7 +125,7 @@ async fn invalid_launch_stops_before_dispatch() -> Result<(), Error> {
     assert_eq!(stale.status(), 409);
     assert_eq!(stale.headers()["X-Axioma-Current-Policy-Epoch"], "42");
     let problem: Value = serde_json::from_slice(&to_bytes(stale.into_body(), 8192).await?)?;
-    assert_eq!(problem["code"], "aifina.auth.policy_epoch_stale");
+    assert_eq!(problem["code"], "axioma.auth.policy_epoch_stale");
     assert!(fixture.dispatched.0.get().is_none());
     Ok(())
 }
