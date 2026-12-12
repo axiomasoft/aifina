@@ -147,7 +147,7 @@ fn inv_bill_2_lifecycle_grace_14_legacy_and_expired_read_export() -> Result<(), 
         0,
     )
     .map_err(|e| e.to_string())?;
-    // New primary operational doc in unpaid period -> 402 aifina.license.read_only_grace_expired:
+    // New primary operational doc in unpaid period -> 402 axioma.license.read_only_grace_expired:
     let err_primary = EntitlementStateMachine::check_operation_admission(
         &st_legacy,
         OperationLicenseClass::StandardCommercialMutation,
@@ -159,7 +159,7 @@ fn inv_bill_2_lifecycle_grace_14_legacy_and_expired_read_export() -> Result<(), 
     .err()
     .ok_or_else(|| "new primary doc in LEGACY_STATUTORY_COMPLETION must return 402".to_owned())?;
     assert_eq!(err_primary.status, 402);
-    assert_eq!(err_primary.code, "aifina.license.read_only_grace_expired");
+    assert_eq!(err_primary.code, "axioma.license.read_only_grace_expired");
 
     // Day 15 with paid periods closed -> EXPIRED_READ_EXPORT_ONLY:
     let st_expired = eval_at(&env.envelope.payload, day15, true)?;
@@ -175,7 +175,7 @@ fn inv_bill_2_lifecycle_grace_14_legacy_and_expired_read_export() -> Result<(), 
     .err()
     .ok_or_else(|| "new entry in EXPIRED_READ_EXPORT_ONLY must return 402".to_owned())?;
     assert_eq!(err_write.status, 402);
-    assert_eq!(err_write.code, "aifina.license.read_only_grace_expired");
+    assert_eq!(err_write.code, "axioma.license.read_only_grace_expired");
 
     // OSV / BFO PDF/A / full archive export ALWAYS remain allowed (`200 OK`, INV-BILL-2)!
     EntitlementStateMachine::check_operation_admission(
@@ -204,7 +204,7 @@ fn plane_c_slot_gating_owner_and_plane_b_inv_regc_9_and_quota_rank() -> Result<(
     let st = eval_at(&env.envelope.payload, now_secs, false)?;
     assert_eq!(st.mode, EntitlementMode::Active);
 
-    // Owner/CEO without conf:construction -> 402 aifina.license.slot_not_entitled (exempts_super_admin=false)
+    // Owner/CEO without conf:construction -> 402 axioma.license.slot_not_entitled (exempts_super_admin=false)
     let slot_err = EntitlementStateMachine::check_operation_admission(
         &st,
         OperationLicenseClass::SlotScopedMutation {
@@ -218,7 +218,7 @@ fn plane_c_slot_gating_owner_and_plane_b_inv_regc_9_and_quota_rank() -> Result<(
     .err()
     .ok_or_else(|| "missing conf:construction must return 402".to_owned())?;
     assert_eq!(slot_err.status, 402);
-    assert_eq!(slot_err.code, "aifina.license.slot_not_entitled");
+    assert_eq!(slot_err.code, "axioma.license.slot_not_entitled");
 
     // INV-REGC-9: installed .atcp tax calculation succeeds with expired Plane B!
     EntitlementStateMachine::check_operation_admission(

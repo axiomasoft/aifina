@@ -102,7 +102,7 @@ fn hw_quorum_3_of_5_shamir_gf256_297_and_clock_rollback() -> Result<(), String> 
     }) {
         ClockGuardVerdict::TamperRollbackDetected { problem, .. } => {
             assert_eq!(problem.status, 403);
-            assert_eq!(problem.code, "aifina.license.clock_rollback_detected");
+            assert_eq!(problem.code, "axioma.license.clock_rollback_detected");
         }
         ClockGuardVerdict::Valid { .. } => return Err("600s rollback must trigger 403".to_owned()),
     }

@@ -85,7 +85,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
         .err()
         .ok_or_else(|| "Plane C mutant must fail".to_owned())?;
     assert_eq!(err_c.status, 403);
-    assert_eq!(err_c.code, "aifina.license.clock_rollback_detected");
+    assert_eq!(err_c.code, "axioma.license.clock_rollback_detected");
 
     // 3. 1-byte tamper in Plane B (`planeBRegcontent.tksSubmissionOrgsQuota`) -> 403 fail-closed
     let mut mut_b = examples[0].clone();
@@ -95,7 +95,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
         .err()
         .ok_or_else(|| "Plane B mutant must fail".to_owned())?;
     assert_eq!(err_b.status, 403);
-    assert_eq!(err_b.code, "aifina.license.clock_rollback_detected");
+    assert_eq!(err_b.code, "axioma.license.clock_rollback_detected");
 
     // 4. 1-byte tamper in Plane A (`planeAInstance.expiresAt`) -> 403 fail-closed
     let mut mut_a = examples[0].clone();
@@ -105,7 +105,7 @@ fn verifies_both_schema_examples_and_rejects_1byte_tamper_across_all_3_planes() 
         .err()
         .ok_or_else(|| "Plane A mutant must fail".to_owned())?;
     assert_eq!(err_a.status, 403);
-    assert_eq!(err_a.code, "aifina.license.clock_rollback_detected");
+    assert_eq!(err_a.code, "axioma.license.clock_rollback_detected");
 
     Ok(())
 }
@@ -291,7 +291,7 @@ fn tariffler_policy_epoch_monotonicity_and_local_hw_probe_roundtrip() -> Result<
         .err()
         .ok_or_else(|| "decreasing tarifflerPolicyEpoch must fail 409".to_owned())?;
     assert_eq!(rb.status, 409);
-    assert_eq!(rb.code, "aifina.license.stale_policy_epoch");
+    assert_eq!(rb.code, "axioma.license.stale_policy_epoch");
 
     // Major 2: real host hardware probe must populate canonical traits and satisfy 3-of-5 quorum.
     let probed = aifina_licensing::probe_local_hw_traits();

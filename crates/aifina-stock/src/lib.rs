@@ -4,8 +4,8 @@
 
 use aifina_core::{AccountId, OrgId, PrefixedUlid};
 pub use axioma_stock::{
-    Balance, CostPool, CostPoolKey, Custody, Method, Movement, Origin, Position, Posting, Receipt,
-    StockError, stocktake,
+    Balance, Consumption, CostPool, CostPoolKey, Custody, Lineage, Method, Movement, Origin,
+    Position, Posting, Receipt, StockError, stocktake,
 };
 
 /// Provisional valuation of a physical issue and FIFO settlement with `AccountId` defaults.
