@@ -125,6 +125,9 @@ pub fn verify(
     let epoch = json
         .get("aifina_policy_epoch")
         .or_else(|| json.get("target_policy_epoch"));
+    if json.get("aifina_epoch_min").is_some() && json.get("target_epoch_min").is_some() {
+        return Err(invalid("duplicate epoch minimum"));
+    }
     let minimum = json
         .get("aifina_epoch_min")
         .or_else(|| json.get("target_epoch_min"))

@@ -207,7 +207,7 @@ async fn human_proof_sibling_org_epoch_ws_revocation_and_jcs_failure() -> Result
     assert_eq!(st_orgb_stale, StatusCode::CONFLICT);
     assert_eq!(
         serde_json::from_slice::<Value>(&b_orgb_stale).map_err(|e| e.to_string())?["code"],
-        json!("aifina.auth.policy_epoch_stale")
+        json!("axioma.auth.policy_epoch_stale")
     );
 
     // Matching org_b epoch 5 succeeds with org_b context!

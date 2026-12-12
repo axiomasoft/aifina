@@ -214,7 +214,7 @@ async fn test_negative_barriers_chunked_4mib_json_boundary_mcp_ai_seams_and_open
     .await?;
     assert_eq!(st_stale, StatusCode::CONFLICT);
     let j_stale: Value = serde_json::from_slice(&b_stale).map_err(|e| e.to_string())?;
-    assert_eq!(j_stale["code"], json!("aifina.auth.policy_epoch_stale"));
+    assert_eq!(j_stale["code"], json!("axioma.auth.policy_epoch_stale"));
 
     // TTL > 45s -> rejected (401)!
     let mut long_ttl = claims.clone();
