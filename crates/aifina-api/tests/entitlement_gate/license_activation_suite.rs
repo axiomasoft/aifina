@@ -2,7 +2,7 @@
 //! - Cross-account `.axlic` placement check on activation
 //! - CP conflict quarantine propagated to pod + lagging pod rejects CP `StaleRejected`
 //! - Direct `EntitlementPort::activate_offline_axlic` rejected fail-closed (`403`)
-//! - `tarifflerPolicyEpoch` monotonicity (`409 aifina.license.stale_policy_epoch`)
+//! - `tarifflerPolicyEpoch` monotonicity (`409 axioma.license.stale_policy_epoch`)
 //! - Production `ApiState` uses PG-backed PII vault & fail-closed production flag
 
 use std::sync::Arc;
@@ -204,7 +204,7 @@ async fn license_activation_enforces_account_binding_conflict_quarantine_and_pol
         StatusCode::CONFLICT,
         "lower policy epoch must fail 409: {raw_ep}"
     );
-    assert_eq!(j_ep["code"], "aifina.license.stale_policy_epoch");
+    assert_eq!(j_ep["code"], "axioma.license.stale_policy_epoch");
 
     // Equal policy epoch=10 at seq=2 succeeds!
     let env_2_ok = build_custom_axlic(

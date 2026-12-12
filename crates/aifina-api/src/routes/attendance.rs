@@ -180,7 +180,7 @@ impl CommandBus for LocalWriter<'_> {
                     Ok(Some(_)) => {}
                     Ok(None) => return Err(missing()),
                     Err(SqliteLicenseReject::Problem(p))
-                        if p.code == "aifina.license.slot_not_entitled"
+                        if p.code == "axioma.license.slot_not_entitled"
                             || p.detail.starts_with("no verified .axlic") =>
                     {
                         return Err(missing());

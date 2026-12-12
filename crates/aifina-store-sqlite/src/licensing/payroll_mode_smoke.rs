@@ -107,6 +107,12 @@ async fn slot_switch_preserves_register() -> Result<(), Error> {
 
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
+        assert_eq!(
+            store
+                .check_slot_on_conn(db, org, "conf:payroll_zup", NOW)
+                .map_err(|e| format!("{e:?}"))?,
+            full
+        );
         for key in [
             "hr.staffing_slot.create",
             "hr.order.hire",

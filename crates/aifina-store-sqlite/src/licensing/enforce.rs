@@ -56,7 +56,7 @@ impl SqliteEntitlementStore {
             1,
         ) {
             Ok(()) => Ok(true),
-            Err(p) if p.code == "aifina.license.slot_not_entitled" => Ok(false),
+            Err(p) if p.code == "axioma.license.slot_not_entitled" => Ok(false),
             Err(p) => Err(p),
         }
     }

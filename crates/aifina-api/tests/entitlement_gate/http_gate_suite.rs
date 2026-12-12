@@ -207,7 +207,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
             "missing conf:construction must return 402 even for builtin.owner".to_owned()
         })?;
     assert_eq!(slot_err.status, 402);
-    assert_eq!(slot_err.code, "aifina.license.slot_not_entitled");
+    assert_eq!(slot_err.code, "axioma.license.slot_not_entitled");
 
     // 5. Stale seq=1 rejected with 409 aifina.license.stale_envelope_seq!
     let stale_env_1 = build_signed_axlic(
@@ -304,7 +304,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     )
     .await?;
     assert_eq!(st_new_exp, StatusCode::PAYMENT_REQUIRED);
-    assert_eq!(j_new_exp["code"], "aifina.license.read_only_grace_expired");
+    assert_eq!(j_new_exp["code"], "axioma.license.read_only_grace_expired");
 
     // /readyz fails closed if readiness toggled false.
     state.ready.store(false, Ordering::Release);
