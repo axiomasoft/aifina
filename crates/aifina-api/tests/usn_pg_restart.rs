@@ -113,7 +113,7 @@ async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Res {
     let cf_p = json!({"filingUnitId":u1,"sourceEntryId":fs.entry,"sourceLineId":sources[1].line,"taxEventId":ev_f});
     let cf_e = CommandEnvelope {
         command_key: LOT.into(),
-        idempotency_key: "flt-r".into(),
+        idempotency_key: Call::new(LOT, "flt-r", Value::Null).idempotency,
         payload: cf_p,
     };
     assert_eq!(bus.dispatch(&c, cf_e).await.expect_err("409").status, 409);
