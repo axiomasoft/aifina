@@ -368,3 +368,6 @@ impl PaymentRequestService {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

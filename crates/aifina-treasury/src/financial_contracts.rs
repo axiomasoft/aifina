@@ -150,3 +150,6 @@ impl FinancialContractScheduleService {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests;
