@@ -1,17 +1,49 @@
 //! Controlled Proxyma Open Banking transport and shared RU `BankProviderPlugin` wire adapter.
 
+use std::fmt;
+
 use aifina_core::{BusinessDate, DateRange, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
-    AcquiringSlipBatch, BankAccountRef, BankAccountRefExt, BankDraftReceipt, BankEgressClient,
-    BankProviderPlugin, BankTransportCtx, DraftOnlyEgressEnforcer, DraftStatus, DynamicQrRequest,
-    DynamicQrTicket, NormalizedStatementBatch, ValidatedPaymentDraft,
+    AcquiringSlipBatch, BankAccountRef, BankAccountRefExt, BankDataError, BankDraftReceipt,
+    BankEgressClient, BankProviderPlugin, BankTransportCtx, DraftOnlyEgressEnforcer, DraftStatus,
+    DynamicQrRequest, DynamicQrTicket, NormalizedStatementBatch, ValidatedPaymentDraft,
     draft_only_enforcer::verify_human_draft_proof,
     transport::{decode_egress_json, upstream_error, verify_https_url},
 };
 use serde::Serialize;
 
 use crate::nspk_qr::NspkQrRegistration;
+
+/// Errors raised when decoding or mapping a provider-native bank wire payload.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WireDecodeError {
+    /// Strict JSON or schema mismatch (including wrong-profile bodies).
+    MalformedPayload,
+    /// Missing or invalid provider request identifier.
+    InvalidRequestId,
+    /// Unknown or unsupported provider status or direction token.
+    UnknownStatus(String),
+    /// Domain normalization rejected the decoded fields.
+    Domain(BankDataError),
+}
+
+impl fmt::Display for WireDecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MalformedPayload => f.write_str("malformed provider wire payload"),
+            Self::InvalidRequestId => f.write_str("invalid provider request identifier"),
+            Self::UnknownStatus(s) => write!(f, "unknown provider status: {s}"),
+            Self::Domain(err) => err.fmt(f),
+        }
+    }
+}
+impl std::error::Error for WireDecodeError {}
+impl From<BankDataError> for WireDecodeError {
+    fn from(err: BankDataError) -> Self {
+        Self::Domain(err)
+    }
+}
 
 /// Deployment-supplied HTTPS endpoint and SHA-256 TLS pin for the Proxyma gateway.
 #[derive(Clone, Debug, PartialEq, Eq)]

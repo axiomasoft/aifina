@@ -33,12 +33,14 @@ impl NspkQrRegistration {
             return Err(BankDataError::InvalidAmount);
         }
         if self.qrc_id.trim().is_empty()
+            || self.qrc_id != self.qrc_id.trim()
             || self
                 .payload_url
                 .strip_prefix(NSPK_QR_URL_PREFIX)
                 .and_then(|path| path.split(['?', '#']).next())
                 != Some(self.qrc_id.as_str())
             || self.expires_at_epoch_seconds <= now_epoch_seconds
+            || self.expires_at_epoch_seconds.checked_mul(1000).is_none()
         {
             return Err(BankDataError::QrTicket);
         }

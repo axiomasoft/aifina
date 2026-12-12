@@ -165,12 +165,14 @@ impl QrRegistration {
             return Err(BankDataError::InvalidAmount);
         }
         if self.qrc_id.trim().is_empty()
+            || self.qrc_id != self.qrc_id.trim()
             || self
                 .payload_url
                 .strip_prefix("https://qr.nspk.ru/")
                 .and_then(|path| path.split(['?', '#']).next())
                 != Some(self.qrc_id.as_str())
             || self.expires_at_epoch_seconds <= now_seconds
+            || self.expires_at_epoch_seconds.checked_mul(1000).is_none()
         {
             return Err(BankDataError::QrTicket);
         }
@@ -219,3 +221,6 @@ pub mod forecast;
 mod ru_ens_piggy_bank;
 pub mod treasury_requests;
 pub mod treasury_shield;
+
+#[cfg(test)]
+mod profile_conformance_tests;

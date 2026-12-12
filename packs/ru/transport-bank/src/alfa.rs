@@ -1,13 +1,15 @@
 //! Alfa Business plugin (`alfa`, `for-sign` drafts, numeric `StatementType` wire codec).
 
-use aifina_core::{BusinessDate, DateRange, ProblemDetails};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
     BankTransportCtx, DraftStatus, DynamicQrRequest, DynamicQrTicket, NormalizedStatementBatch,
-    ValidatedPaymentDraft,
+    NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::{RuStatementLine, WireDecodeError};
 
 use crate::proxyma::{
     ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
@@ -25,6 +27,16 @@ impl StatementType {
     pub const fn code(self) -> u8 {
         self.0
     }
+
+    /// Maps Alfa `StatementType` to normalized status (`0` posted, `1` hold, `2` balance-only).
+    #[must_use]
+    pub const fn entry_status(self) -> Option<StatementEntryStatus> {
+        match self.0 {
+            0 => Some(StatementEntryStatus::PostedSettled),
+            1 => Some(StatementEntryStatus::PendingHold),
+            _ => None,
+        }
+    }
 }
 
 impl TryFrom<u8> for StatementType {
@@ -34,6 +46,67 @@ impl TryFrom<u8> for StatementType {
         match code {
             0..=2 => Ok(Self(code)),
             _ => Err(BankDataError::StatementType(code)),
+        }
+    }
+}
+
+/// Typed Alfa Business statement wire record (`StatementType` `0`, `1`, or `2`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AlfaWireStatementRecord {
+    /// Alfa transaction UUID or balance snapshot reference.
+    pub uuid: String,
+    /// Numeric statement type (`0` posted, `1` hold, `2` balance-only).
+    pub statement_type: StatementType,
+    /// Booking date.
+    pub transaction_date: BusinessDate,
+    /// Exact transaction amount.
+    pub amount_rub: Money,
+    /// `"CREDIT"` or `"DEBIT"`.
+    pub direction: String,
+    /// Counterparty display name.
+    pub contragent_name: String,
+    /// Counterparty INN.
+    pub contragent_inn: String,
+    /// Remittance purpose.
+    pub payment_purpose: String,
+    /// Optional retrieval reference number.
+    pub rrn: Option<String>,
+}
+
+/// Decodes an Alfa Business wire record; returns `Ok(None)` for balance-only (`StatementType=2`).
+pub fn decode_wire_record(
+    raw: &[u8],
+    occurrence_seq: u64,
+) -> Result<Option<NormalizedStatementEntry>, WireDecodeError> {
+    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: AlfaWireStatementRecord =
+        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let is_credit = match wire.direction.as_str() {
+        "CREDIT" => true,
+        "DEBIT" => false,
+        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
+    };
+    let line = RuStatementLine {
+        external_entry_id: wire.uuid,
+        booking_date: wire.transaction_date,
+        amount: wire.amount_rub,
+        is_credit,
+        counterparty_name: wire.contragent_name,
+        counterparty_inn: wire.contragent_inn,
+        purpose: wire.payment_purpose,
+        rrn: wire.rrn,
+    };
+    match wire.statement_type.entry_status() {
+        Some(status) => Ok(Some(line.normalize(status, occurrence_seq)?)),
+        None => {
+            if line.external_entry_id.trim().is_empty() {
+                return Err(BankDataError::MissingReference.into());
+            }
+            if line.amount.minor < 0 {
+                return Err(BankDataError::InvalidAmount.into());
+            }
+            Ok(None)
         }
     }
 }

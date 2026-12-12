@@ -11,6 +11,11 @@ pub mod tbank;
 pub mod tochka;
 pub mod vtb_cbr_fapi;
 
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod provider_fixtures;
+
 use std::sync::Arc;
 
 use aifina_core::{BusinessDate, Money, canonicalize_jcs_bytes};
@@ -23,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub use alfa::AlfaPlugin;
 pub use modulbank::ModulbankPlugin;
 pub use nspk_qr::{NSPK_QR_URL_PREFIX, NspkQrRegistration};
-pub use proxyma::{ProxymaConfig, ProxymaPlugin};
+pub use proxyma::{ProxymaConfig, ProxymaPlugin, WireDecodeError};
 pub use sber_gost::SberGostPlugin;
 pub use tbank::TbankPlugin;
 pub use tochka::TochkaPlugin;
@@ -404,11 +409,12 @@ mod tests {
             requests: Mutex::new(Vec::new()),
             response_body: receipt_json,
         };
+        let axioma_evidence = evidence.to_axioma();
         let tctx = BankTransportCtx {
             tenant: &tenant,
             egress: &egress,
             now_ms: now_secs * 1000,
-            mfa_evidence: Some(&evidence),
+            mfa_evidence: Some(&axioma_evidence),
             secret_ref: "sec_01J00000000000000000000001",
             idempotency_key: "idem-1",
         };

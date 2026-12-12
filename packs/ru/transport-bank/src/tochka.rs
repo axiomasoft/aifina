@@ -1,18 +1,19 @@
 //! Tochka Open API bank plugin (`tochka`, `for-sign` drafts, SBP & Digital Ruble rail normalization).
 
-use aifina_core::{BusinessDate, DateRange, ProblemDetails};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
     BankTransportCtx, DraftStatus, DynamicQrRequest, DynamicQrTicket, NormalizedStatementBatch,
     NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
 };
+use serde::Deserialize;
 
-use crate::RuStatementLine;
 use crate::proxyma::{
     ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
     fetch_statement_via_proxyma, push_draft_via_proxyma,
 };
+use crate::{RuStatementLine, WireDecodeError};
 
 /// Tochka Open API plugin implementing [`BankProviderPlugin`].
 #[derive(Clone, Debug)]
@@ -26,6 +27,22 @@ impl TochkaPlugin {
     pub const fn new(config: ProxymaConfig) -> Self {
         Self { config }
     }
+}
+
+/// Returns `true` when `id` is a canonical 36-byte ASCII hex UUID (`8-4-4-4-12`).
+#[must_use]
+pub fn is_ascii_uuid36(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(idx, &b)| {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
 }
 
 /// Normalizes a settled Tochka statement line, classifying SBP (32 ASCII alphanumeric) and
@@ -42,13 +59,69 @@ pub fn settled_line(
                 entry.rail_code = Some("sbp".to_owned());
                 entry.rail_reference = Some(id.to_owned());
             }
-            36 if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
+            36 if is_ascii_uuid36(id) => {
                 entry.rail_code = Some("digital_ruble".to_owned());
             }
             _ => return Err(BankDataError::RailId),
         }
     }
     Ok(entry)
+}
+
+/// Typed Tochka Open API statement transaction wire record.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TochkaWireTransaction {
+    /// Tochka transaction identifier (preserving leading zeros).
+    pub transaction_id: String,
+    /// Booking date.
+    pub document_date: BusinessDate,
+    /// Exact transaction amount.
+    pub amount: Money,
+    /// `"Credit"` or `"Debit"`.
+    pub credit_debit_indicator: String,
+    /// `"Booked"` or `"Pending"`.
+    pub status: String,
+    /// Counterparty display name.
+    pub counterparty_name: String,
+    /// Counterparty INN.
+    pub counterparty_inn: String,
+    /// Remittance description.
+    pub description: String,
+    /// Optional settlement rail ID (32-char SBP or 36-char Digital Ruble UUID).
+    pub trx_id: Option<String>,
+    /// Optional retrieval reference number.
+    pub rrn: Option<String>,
+}
+
+/// Decodes a Tochka-native wire transaction JSON payload and normalizes it through [`settled_line`].
+pub fn decode_wire_transaction(
+    raw: &[u8],
+    occurrence_seq: u64,
+) -> Result<NormalizedStatementEntry, WireDecodeError> {
+    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: TochkaWireTransaction =
+        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let is_credit = match wire.credit_debit_indicator.as_str() {
+        "Credit" => true,
+        "Debit" => false,
+        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
+    };
+    let line = RuStatementLine {
+        external_entry_id: wire.transaction_id,
+        booking_date: wire.document_date,
+        amount: wire.amount,
+        is_credit,
+        counterparty_name: wire.counterparty_name,
+        counterparty_inn: wire.counterparty_inn,
+        purpose: wire.description,
+        rrn: wire.rrn,
+    };
+    match wire.status.as_str() {
+        "Booked" => Ok(settled_line(line, occurrence_seq, wire.trx_id.as_deref())?),
+        "Pending" => Ok(line.normalize(StatementEntryStatus::PendingHold, occurrence_seq)?),
+        other => Err(WireDecodeError::UnknownStatus(other.to_owned())),
+    }
 }
 
 impl BankProviderPlugin for TochkaPlugin {

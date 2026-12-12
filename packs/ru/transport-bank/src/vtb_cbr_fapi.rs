@@ -1,13 +1,16 @@
 //! VTB / CBR FAPI Open Banking plugin (`vtb_cbr_fapi`, `CREATED` drafts, PAR + PKCE S256).
 
-use aifina_core::{BusinessDate, DateRange, ProblemDetails};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
     BankTransportCtx, DraftStatus, DynamicQrRequest, DynamicQrTicket, NormalizedStatementBatch,
-    ValidatedPaymentDraft, compute_pkce_s256_challenge,
+    NormalizedStatementEntry, StatementEntryStatus, ValidatedPaymentDraft,
+    compute_pkce_s256_challenge,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::{RuStatementLine, WireDecodeError};
 
 use crate::proxyma::{
     ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
@@ -50,6 +53,66 @@ impl<'a> PushedAuthorizationRequest<'a> {
             code_challenge: pkce.code_challenge,
         })
     }
+}
+
+/// Typed VTB / CBR FAPI Open Banking statement wire transaction.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VtbFapiWireTransaction {
+    /// Required `x-fapi-interaction-id` correlation identifier.
+    pub fapi_interaction_id: String,
+    /// Bank entry reference (preserving leading zeros).
+    pub entry_reference: String,
+    /// Booking date.
+    pub booking_date: BusinessDate,
+    /// Exact transaction amount.
+    pub amount: Money,
+    /// ISO 20022 `"CRDT"` or `"DBIT"`.
+    pub credit_debit_indicator: String,
+    /// ISO 20022 `"BOOK"` (posted) or `"PDNG"` (hold).
+    pub status: String,
+    /// Counterparty display name.
+    pub party_name: String,
+    /// Counterparty tax identifier.
+    pub party_tax_id: String,
+    /// Unstructured remittance text.
+    pub remittance_info: String,
+    /// Optional retrieval reference number.
+    pub rrn: Option<String>,
+}
+
+/// Decodes a VTB / CBR FAPI wire transaction JSON payload and normalizes it.
+pub fn decode_wire_transaction(
+    raw: &[u8],
+    occurrence_seq: u64,
+) -> Result<NormalizedStatementEntry, WireDecodeError> {
+    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: VtbFapiWireTransaction =
+        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    if wire.fapi_interaction_id.trim().is_empty() {
+        return Err(WireDecodeError::InvalidRequestId);
+    }
+    let status = match wire.status.as_str() {
+        "BOOK" => StatementEntryStatus::PostedSettled,
+        "PDNG" => StatementEntryStatus::PendingHold,
+        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
+    };
+    let is_credit = match wire.credit_debit_indicator.as_str() {
+        "CRDT" => true,
+        "DBIT" => false,
+        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
+    };
+    let line = RuStatementLine {
+        external_entry_id: wire.entry_reference,
+        booking_date: wire.booking_date,
+        amount: wire.amount,
+        is_credit,
+        counterparty_name: wire.party_name,
+        counterparty_inn: wire.party_tax_id,
+        purpose: wire.remittance_info,
+        rrn: wire.rrn,
+    };
+    Ok(line.normalize(status, occurrence_seq)?)
 }
 
 /// VTB CBR FAPI plugin implementing [`BankProviderPlugin`].

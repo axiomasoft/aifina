@@ -4,6 +4,22 @@ use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry, bank::Settle
 
 use crate::engines::bank::{BankDataError, StatementLine};
 
+/// Returns `true` when `id` is a canonical 36-byte ASCII hex UUID (`8-4-4-4-12`).
+#[must_use]
+pub fn is_ascii_uuid36(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(idx, &b)| {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
 /// Classify a settled rail reference without treating it as the bank's document number.
 pub fn settled_line(
     line: StatementLine,
@@ -17,9 +33,7 @@ pub fn settled_line(
                 entry.sbp_trx_id = Some(id.to_owned());
                 SettledRail::Sbp
             }
-            36 if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
-                SettledRail::DigitalRuble
-            }
+            36 if is_ascii_uuid36(id) => SettledRail::DigitalRuble,
             _ => return Err(BankDataError::RailId),
         });
     }
