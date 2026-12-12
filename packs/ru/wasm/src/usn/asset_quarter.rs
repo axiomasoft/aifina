@@ -6,15 +6,15 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::json::{JObj, JVal, jcs_obj, req_minor_str, req_obj, req_str};
+use crate::json::{JObj, JVal, jcs_obj, req_str};
 use crate::localization::{BatchEvalRequest, EvalOutputItem, trace_item};
 use crate::math::PackErr;
-use crate::osno::{days_from_civil, parse_iso_date};
+use crate::osno::{money_field, parse_iso_date};
 use crate::vat::codec::wire_money;
 
-fn iso_day(date: &str) -> Result<i64, PackErr> {
-    let (y, m, d) = parse_iso_date(date)?;
-    Ok(days_from_civil(y, m, d))
+fn is_quarter_end(date: &str) -> Result<bool, PackErr> {
+    let (_, month, day) = parse_iso_date(date)?;
+    Ok(matches!((month, day), (3 | 12, 31) | (6 | 9, 30)))
 }
 
 /// Evaluates `ru.usn.asset_quarter` under `aifina:localization@2.0.0`.
@@ -24,8 +24,8 @@ pub fn evaluate_asset_quarter(
     facts: &JObj,
 ) -> Result<(Vec<EvalOutputItem>, String), PackErr> {
     let quarter_end = req_str(facts, "quarter_end")?;
-    let (_, q_month, _) = parse_iso_date(quarter_end)?;
-    if q_month % 3 != 0 {
+    super::lot::open_period(facts, quarter_end)?;
+    if !is_quarter_end(quarter_end)? {
         let res_jcs = jcs_obj(&[("quarter_close_required", JVal::Bool(false))]);
         let item = trace_item(
             &req.operation_code,
@@ -38,14 +38,19 @@ pub fn evaluate_asset_quarter(
 
     let ccy = req_str(facts, "currency")?;
     let op_date = req_str(facts, "operation_date")?;
-    let paid = req_minor_str(req_obj(facts, "paid")?, "minor")?;
-    let gross = req_minor_str(req_obj(facts, "gross")?, "minor")?;
+    super::lot::open_period(facts, op_date)?;
+    let paid = money_field(facts, "paid", ccy)?;
+    let gross = money_field(facts, "gross", ccy)?;
     let paid_cap = paid.min(gross);
-    let prior_recognized = req_minor_str(req_obj(facts, "prior_recognized")?, "minor")?;
-    let expense_gr5 = req_minor_str(req_obj(facts, "expense_gr5")?, "minor")?;
-    let new_recognized = req_minor_str(req_obj(facts, "new_recognized")?, "minor")?;
+    let prior_recognized = money_field(facts, "prior_recognized", ccy)?;
+    let expense_gr5 = money_field(facts, "expense_gr5", ccy)?;
+    let new_recognized = money_field(facts, "new_recognized", ccy)?;
 
-    if iso_day(op_date)? > iso_day(quarter_end)?
+    if !is_quarter_end(op_date)?
+        || paid_cap < 0
+        || prior_recognized < 0
+        || new_recognized < 0
+        || op_date > quarter_end
         || prior_recognized.checked_add(expense_gr5) != Some(new_recognized)
         || new_recognized > paid_cap
     {
