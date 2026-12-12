@@ -69,11 +69,11 @@
 ### P4.6a Law Watch and RegCloud
 
 - [PASS-2] P4.6a · `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs:1`. Exercise upgrades, restart and cross-organization RLS/FK enforcement once slice b installs the migrations.
-- [PASS-2] P4.6a · `packs/ru/connector/src/law_watch/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters.
+- [PASS-2] P4.6a · `crates/axioma-content-watch-worker/src/release_policy.rs:1`. Domain independent-reader, 500-profile regional polygon, queue/quorum, breaker (live consecutive-rejection latching vs legacy rolling 2/20 spec) and TUF release-policy boundaries closed in W3.1a; persisted evidence from execution adapters remains open for W3.1c.
 
 ### P4.6a (Law Watch / RegCloud Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
-- `[PASS-2]` `packs/ru/connector/src/law_watch/{mod.rs,release.rs}`: expand host/quote normalization, extra-quorum vote handling, and persisted TUF cryptographic signature verification boundaries once P4.6b adapters land.
-- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs` & `aifina-tax/src/domain/amendment.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation and superseded bitemporal/currency-mismatch matrices.
+- `[PASS-2]` `packs/ru/connector/src/law_watch/{mod.rs,release.rs}`: persisted TUF cryptographic signature verification boundaries remain open for W3.1c (domain host/quote/quorum/breaker/release-policy boundaries closed in W3.1a).
+- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/regcloud_tables.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation in W3.1b (`aifina-tax/src/domain/amendment.rs` superseded bitemporal, error-precedence, signed-delta, currency-mismatch, overflow, and safe-harbor matrices closed in W3.1a).
 
 ### P4.6b Law Watch installation and publisher
 

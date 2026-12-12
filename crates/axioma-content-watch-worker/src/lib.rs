@@ -4,6 +4,8 @@
 //! the verified installer request to encrypted custody and print its immutable receipt.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod release_policy;
 mod sandbox;
 mod sources;
 

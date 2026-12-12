@@ -174,6 +174,9 @@ impl RevokedPackImpactScanner {
 }
 
 #[cfg(test)]
+mod visibility;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aifina_core::CurrencyCode;
