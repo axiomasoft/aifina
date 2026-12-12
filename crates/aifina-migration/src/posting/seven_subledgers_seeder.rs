@@ -56,7 +56,7 @@ impl Subledger {
             Self::UsnPaidLots => false,
             Self::AssetsLeases => matches!(major, "01" | "02" | "03"),
             Self::Payroll => matches!(major, "70" | "96"),
-            Self::TaxEquity => matches!(major, "68" | "69" | "84"),
+            Self::TaxEquity => matches!(major, "09" | "68" | "69" | "77" | "84"),
         }
     }
 }

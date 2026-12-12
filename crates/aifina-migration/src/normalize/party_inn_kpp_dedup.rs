@@ -204,6 +204,30 @@ pub struct OpeningBalance<'a> {
 }
 
 impl<'a> DonorBalance<'a> {
+    /// Validate signed tax, permanent and temporary amounts before taking magnitudes.
+    /// Deferred balances have their own snapshot and never participate in this identity.
+    pub fn normalize_with_tax(
+        self,
+        components: Option<[Money; 3]>,
+    ) -> Result<OpeningBalance<'a>, NormalizeError> {
+        let major = self.code.trim().split('.').next().unwrap_or_default();
+        if self.is_tax_tracked_nu && !matches!(major, "68" | "69" | "99" | "09" | "77" | "19") {
+            let parts = components.ok_or(NormalizeError::Balance)?;
+            let sum = parts.into_iter().try_fold(0_i128, |total, m| {
+                if m.currency != self.base_amount.currency {
+                    return Err(NormalizeError::Balance);
+                }
+                total
+                    .checked_add(i128::from(m.minor))
+                    .ok_or(NormalizeError::Balance)
+            })?;
+            if sum != i128::from(self.base_amount.minor) {
+                return Err(NormalizeError::Balance);
+            }
+        }
+        self.normalize()
+    }
+
     /// Normalize signed sides, donor 000, off-balance accounts and stranded stock value.
     pub fn normalize(self) -> Result<OpeningBalance<'a>, NormalizeError> {
         if !self.is_postable
@@ -231,7 +255,7 @@ impl<'a> DonorBalance<'a> {
             (side, _) => side,
         };
         Ok(OpeningBalance {
-            source_code: if self.code.trim() == "000" {
+            source_code: if matches!(self.code.trim(), "00" | "000") {
                 "000.LEGACY_1C"
             } else {
                 self.code.trim()
@@ -251,8 +275,12 @@ impl<'a> DonorBalance<'a> {
                 .map(|(rate, mode)| rate.rule(mode))
                 .transpose()
                 .map_err(|_| NormalizeError::Balance)?,
-            anomaly: (self.qty == Some(QtyMicro(0)) && self.base_amount.minor != 0)
-                .then_some("zero_qty_residual_lot"),
+            anomaly: match self.qty {
+                Some(QtyMicro(0)) if self.base_amount.minor != 0 => Some("zero_qty_residual_lot"),
+                Some(QtyMicro(q)) if q < 0 => Some("inv_short_position"),
+                _ if self.base_amount.minor < 0 => Some("OPENING_NEGATIVE_ALLOWED_ONCE"),
+                _ => None,
+            },
         })
     }
 }

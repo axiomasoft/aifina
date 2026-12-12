@@ -41,6 +41,17 @@ pub fn reconcile_opening(
     if plan.class_mismatch {
         blockers.push("ERR_MIG_ECON_CLASS_MISMATCH");
     }
+    // Opening entries are dated the day before cutover. At year end the
+    // income, expense and profit accounts must have been closed.
+    if plan.date.inner().month() == 12
+        && plan.date.inner().day() == 31
+        && gl.iter().any(|r| {
+            matches!(r.account.split('.').next(), Some("90" | "91" | "99"))
+                && (r.closing_debit_minor != 0 || r.closing_credit_minor != 0)
+        })
+    {
+        blockers.push("MIG_REFORMATION_MISSING_BLOCKER");
+    }
     if subledgers.iter().any(|p| !p.available) {
         blockers.push("MIG_SUBLEDGER_MISSING");
     }

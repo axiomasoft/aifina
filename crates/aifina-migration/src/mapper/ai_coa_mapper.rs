@@ -132,7 +132,14 @@ impl MappingDecision {
     }
     /// Enforce FSBU classification before releasing either deterministic or suggested mappings.
     pub fn class_approved(&self) -> bool {
-        self.mapping.from_class == self.mapping.to_class || self.status == MappingStatus::Confirmed
+        // The broad current-asset group includes both stock and cash. Moving between
+        // these statement lines requires explicit review even within that group.
+        let source = self.mapping.source.split('.').next();
+        let target = self.mapping.target.split('.').next();
+        let stock_to_cash = matches!(source, Some("10" | "41" | "43" | "45"))
+            && matches!(target, Some("50" | "51" | "52"));
+        self.status == MappingStatus::Confirmed
+            || (self.mapping.from_class == self.mapping.to_class && !stock_to_cash)
     }
     /// Unconfirmed proposals and class changes are quarantined at opening.
     pub fn posting_code(&self) -> Option<&str> {

@@ -185,6 +185,36 @@ impl OpeningPlan {
 }
 
 impl OpeningEntry {
+    /// Seed a manual settlement without inventing a donor document. Preserve the
+    /// resolved analytical key so opposite sides remain independently reconcilable.
+    pub fn manual_open_item(
+        &self,
+        document: Option<&aifina_core::DocumentId>,
+    ) -> Result<(&'static str, crate::OpenItemRow), OlapError> {
+        if !matches!(self.account.split('.').next(), Some("60" | "62" | "76")) {
+            return Err(OlapError::QueryFailed("invalid settlement account".into()));
+        }
+        let key = self
+            .subconto
+            .as_ref()
+            .ok_or_else(|| OlapError::QueryFailed("missing settlement analytics".into()))?;
+        let (open_debit_minor, open_credit_minor) = self.sides();
+        let origin = if document.is_some() {
+            "1C_MANUAL"
+        } else {
+            "1C_MANUAL_NO_SETTLEMENT_DOC"
+        };
+        Ok((
+            origin,
+            crate::OpenItemRow {
+                account: self.account.clone(),
+                subconto: key.to_string(),
+                open_debit_minor,
+                open_credit_minor,
+            },
+        ))
+    }
+
     fn sides(&self) -> (i64, i64) {
         let base = self.base_amount.minor;
         if self.side == LegSide::Debit {
