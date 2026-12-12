@@ -27,8 +27,7 @@ pub(super) fn validate_prior(
     scope: &StatementScope,
     prior: &[StatementRow],
 ) -> Result<PriorIndex, DedupError> {
-    let (mut org_ids, mut by_slot, mut by_fp_seq) =
-        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut org_ids, mut by_slot) = (BTreeSet::new(), BTreeSet::new());
     let (mut by_provider, mut by_rail) = (BTreeMap::new(), BTreeMap::new());
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, row) in prior.iter().enumerate() {
@@ -51,7 +50,6 @@ pub(super) fn validate_prior(
         if row.econ_fp_sha256 != fp
             || row.dedup_slot_key != format!("{fp}:{}", row.entry.occurrence_seq)
             || !by_slot.insert(row.dedup_slot_key.clone())
-            || !by_fp_seq.insert((fp.clone(), row.entry.occurrence_seq))
         {
             return Err(DedupError::Conflict);
         }
@@ -88,11 +86,7 @@ pub(super) fn validate_entries(entries: &[RawBankStatementEntry]) -> Result<(), 
     Ok(())
 }
 
-pub(super) struct BatchClassification {
-    pub(super) disps: Vec<Disp>,
-    pub(super) promoted_to_fp: BTreeMap<usize, String>,
-    pub(super) splits: BTreeSet<usize>,
-}
+pub(super) type Classified = (Vec<Disp>, BTreeMap<usize, String>, BTreeSet<usize>);
 
 pub(super) fn classify_batch(
     prior: &[StatementRow],
@@ -100,49 +94,50 @@ pub(super) fn classify_batch(
     entries: &[RawBankStatementEntry],
     fps: &[String],
     mode: IncrementalPositionMode,
-) -> Result<BatchClassification, DedupError> {
+) -> Result<Classified, DedupError> {
     let (mut disps, mut seen) = (
         Vec::with_capacity(entries.len()),
         BTreeMap::<usize, (usize, String)>::new(),
     );
     let (mut promoted_to_fp, mut splits) = (BTreeMap::<usize, String>::new(), BTreeSet::new());
-    let (mut b_prov, mut b_rail) = (BTreeMap::new(), BTreeMap::new());
+    let (mut b_prov, mut b_rail, mut seen_ord) = (
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::<(bool, usize, &str), u64>::new(),
+    );
     let confirmed = mode == IncrementalPositionMode::ConfirmedProviderOrdinal;
     for (src, e) in entries.iter().enumerate() {
         let fp = &fps[src];
         if let Some((p, by_rail)) = match_pair(e, &index.by_provider, &index.by_rail)? {
             let ex = &prior[p];
             check_compat(&ex.entry, e, by_rail)?;
-            if let Some(&(prev_src, ref prev_fp)) = seen.get(&p) {
-                check_compat(&entries[prev_src], e, by_rail)?;
-                if confirmed
-                    && prev_fp == fp
-                    && entries[prev_src].occurrence_seq != e.occurrence_seq
+            if confirmed {
+                seen_ord
+                    .entry((true, p, ex.econ_fp_sha256.as_str()))
+                    .or_insert(ex.entry.occurrence_seq);
+                if seen_ord
+                    .insert((true, p, fp.as_str()), e.occurrence_seq)
+                    .is_some_and(|prev| prev != e.occurrence_seq)
                 {
                     return Err(DedupError::Conflict);
-                }
-                if ex.entry.status == Status::PostedSettled && e.status == Status::PendingHold {
-                    disps.push(Disp::Noop(p));
-                    continue;
-                }
-                if prev_fp != fp {
-                    if !(entries[prev_src].status == Status::PendingHold
-                        && e.status == Status::PostedSettled)
-                    {
-                        return Err(DedupError::Conflict);
-                    }
-                    splits.insert(src);
                 }
             }
+            if let Some(&(prev_src, _)) = seen.get(&p) {
+                check_compat(&entries[prev_src], e, by_rail)?;
+            }
             if ex.entry.status == Status::PostedSettled && e.status == Status::PendingHold {
-                if confirmed
-                    && ex.econ_fp_sha256 == *fp
-                    && e.occurrence_seq != ex.entry.occurrence_seq
+                disps.push(Disp::Noop(p));
+                continue;
+            }
+            if let Some(&(prev_src, ref prev_fp)) = seen.get(&p)
+                && prev_fp != fp
+            {
+                if !(entries[prev_src].status == Status::PendingHold
+                    && e.status == Status::PostedSettled)
                 {
                     return Err(DedupError::Conflict);
                 }
-                disps.push(Disp::Noop(p));
-                continue;
+                splits.insert(src);
             }
             let promoted = ex.econ_fp_sha256 != *fp;
             if promoted {
@@ -153,8 +148,6 @@ pub(super) fn classify_batch(
                     return Err(DedupError::Conflict);
                 }
                 promoted_to_fp.insert(p, fp.clone());
-            } else if confirmed && e.occurrence_seq != ex.entry.occurrence_seq {
-                return Err(DedupError::Conflict);
             }
             seen.insert(p, (src, fp.clone()));
             disps.push(Disp::Matched(p, fp.clone(), promoted));
@@ -162,24 +155,27 @@ pub(super) fn classify_batch(
         }
         if let Some((head, by_rail)) = match_pair(e, &b_prov, &b_rail)? {
             check_compat(&entries[head], e, by_rail)?;
-            let downgrade =
-                entries[head].status == Status::PostedSettled && e.status == Status::PendingHold;
-            if fps[head] != *fp {
-                if entries[head].status == Status::PendingHold && e.status == Status::PostedSettled
-                {
-                    splits.insert(src);
-                    disps.push(Disp::Alias(head, false));
-                } else if downgrade {
-                    disps.push(Disp::Alias(head, true));
-                } else {
-                    return Err(DedupError::Conflict);
-                }
-            } else if confirmed && entries[head].occurrence_seq != e.occurrence_seq {
+            if confirmed
+                && seen_ord
+                    .insert((false, head, fp.as_str()), e.occurrence_seq)
+                    .is_some_and(|prev| prev != e.occurrence_seq)
+            {
                 return Err(DedupError::Conflict);
-            } else {
+            }
+            let (h_st, same_fp) = (entries[head].status, fps[head] == *fp);
+            let downgrade = h_st == Status::PostedSettled && e.status == Status::PendingHold;
+            if same_fp || downgrade {
                 disps.push(Disp::Alias(head, downgrade));
+            } else if h_st == Status::PendingHold && e.status == Status::PostedSettled {
+                splits.insert(src);
+                disps.push(Disp::Alias(head, false));
+            } else {
+                return Err(DedupError::Conflict);
             }
             continue;
+        }
+        if confirmed {
+            seen_ord.insert((false, src, fp.as_str()), e.occurrence_seq);
         }
         if let Some(k) = stable_provider_id(e) {
             b_prov.insert(k.to_owned(), src);
@@ -189,11 +185,7 @@ pub(super) fn classify_batch(
         }
         disps.push(Disp::Unmatched(fp.clone()));
     }
-    Ok(BatchClassification {
-        disps,
-        promoted_to_fp,
-        splits,
-    })
+    Ok((disps, promoted_to_fp, splits))
 }
 
 pub(super) fn resolve_complete_ids(

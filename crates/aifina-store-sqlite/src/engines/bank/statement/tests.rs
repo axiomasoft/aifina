@@ -18,42 +18,32 @@ type Raw = RawBankStatementEntry;
 const DAY1: &str = "2026-04-13";
 const DAY2: &str = "2026-04-14";
 const DAY3: &str = "2026-04-15";
-const ACC1: &str = "40702810200000000001";
-const ACC2: &str = "40702810200000000002";
+const ACC: [&str; 3] = [
+    "40702810200000000001",
+    "40702810200000000002",
+    "40702810200000000003",
+];
 
 struct Fixture {
-    conn: Connection,
     ctx: TenantCtx,
     cid: PaymentId,
     account: Account,
-    org_id: OrgId,
     j: [JournalEntryId; 2],
 }
 
 type DbRes<T> = Result<T, ProblemDetails>;
-struct Db<'a> {
-    tx: SqlTx<'a>,
-    ctx: &'a TenantCtx,
-    cid: &'a PaymentId,
-}
+struct Db<'a>(SqlTx<'a>, &'a Fixture);
 
 impl<'a> Db<'a> {
-    fn new(conn: &'a Connection, ctx: &'a TenantCtx, cid: &'a PaymentId) -> Self {
-        Self {
-            tx: SqlTx(conn),
-            ctx,
-            cid,
-        }
-    }
     async fn load(&mut self, acc: &PrefixedUlid) -> DbRes<Vec<StatementRow>> {
-        let args = vec![self.ctx.org_id.as_str().into(), acc.as_str().into()];
-        rows::load(&mut self.tx, self.ctx, "AND account_id=$2", args).await
+        let args = vec![self.1.ctx.org_id.as_str().into(), acc.as_str().into()];
+        rows::load(&mut self.0, &self.1.ctx, "AND account_id=$2", args).await
     }
     async fn poll(&mut self, a: &str, p: DateRange, e: Vec<Raw>) -> DbRes<String> {
-        import_poll(&mut self.tx, self.ctx, self.cid, &batch(a, p, e)).await
+        import_poll(&mut self.0, &self.1.ctx, &self.1.cid, &batch(a, p, e)).await
     }
     async fn merge(&mut self, acc: &Account, b: &RawBankStatementBatch) -> DbRes<PaymentId> {
-        merge(&mut self.tx, self.ctx, acc, b, None, false).await
+        merge(&mut self.0, &self.1.ctx, acc, b, None, false).await
     }
 }
 
@@ -69,16 +59,11 @@ fn ulid(p: &str, n: u64) -> Result<PrefixedUlid, Err> {
     Ok(PrefixedUlid::from_parts(p, 1, 0, n)?)
 }
 
-fn setup() -> Result<Fixture, Err> {
+fn setup() -> Result<(Connection, Fixture), Err> {
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     let (org_id, cid) = (OrgId::from_parts(1, 0, 1), PaymentId::from_parts(1, 0, 9));
-    let (acc, gl, ver, igk) = (
-        ulid("pay", 1)?,
-        ulid("acc", 1)?,
-        ulid("acc", 2)?,
-        ulid("ext", 1)?,
-    );
+    let (acc, gl, ver) = (ulid("pay", 1)?, ulid("acc", 1)?, ulid("acc", 2)?);
     let j = [
         JournalEntryId::from_parts(1, 0, 11),
         JournalEntryId::from_parts(1, 0, 12),
@@ -99,8 +84,8 @@ fn setup() -> Result<Fixture, Err> {
     tx.execute("INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES(?1,'RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING", params![ulid("cur", 1)?.as_str()])?;
     tx.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,1,'51.1','RSBU','active','RUB','2026-01-01')", params![org_id.as_str(), gl.as_str()])?;
     tx.execute("INSERT INTO fin_account_version(id,org_id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at,is_pre_tax_profit) VALUES(?1,?2,1,?3,'51.1','balance','active',1,'{}','/','2026-01-01',1,0)", params![ver.as_str(), org_id.as_str(), gl.as_str()])?;
-    tx.execute("INSERT INTO bnk_connection(org_id,id,igk_contract_id,provider_code,expires_at_ms,proxyma_secret_ref) VALUES(?1,?2,?3,'tochka',4000000000000,'sec_1')", params![org_id.as_str(), cid.as_str(), igk.as_str()])?;
-    tx.execute("INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')", params![org_id.as_str(), acc.as_str(), cid.as_str(), ACC1])?;
+    tx.execute("INSERT INTO bnk_connection(org_id,id,igk_contract_id,provider_code,expires_at_ms,proxyma_secret_ref) VALUES(?1,?2,?3,'tochka',4000000000000,'sec_1')", params![org_id.as_str(), cid.as_str(), ulid("ext", 1)?.as_str()])?;
+    tx.execute("INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')", params![org_id.as_str(), acc.as_str(), cid.as_str(), ACC[0]])?;
     for (idx, jid) in j.iter().enumerate() {
         let base = u64::try_from(idx * 2 + 1)?;
         tx.execute("INSERT INTO fin_journal_entry(id,org_id,created_at,seal_entry_id,book_code,occurred_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,recon_bridge_code) VALUES(?1,?2,1,?1,'RSBU',?3,'2026-04',1,'seed','regular',0,'usr_01','RUB','IDENTICAL')", params![jid.as_str(), org_id.as_str(), DAY1])?;
@@ -116,14 +101,15 @@ fn setup() -> Result<Fixture, Err> {
         currency: CurrencyCode::RUB,
         exponent: 2,
     };
-    Ok(Fixture {
+    Ok((
         conn,
-        ctx,
-        cid,
-        account,
-        org_id,
-        j,
-    })
+        Fixture {
+            ctx,
+            cid,
+            account,
+            j,
+        },
+    ))
 }
 
 fn entry(ext: &str, mut_id: bool, st: Status, credit: bool) -> Result<Raw, Err> {
@@ -144,28 +130,60 @@ fn entry(ext: &str, mut_id: bool, st: Status, credit: bool) -> Result<Raw, Err> 
     })
 }
 
-fn check_row(r: &StatementRow, id: &PrefixedUlid, seq: u64, j: Option<&JournalEntryId>) {
-    assert_eq!(
-        (&r.id, r.entry.occurrence_seq, r.journal_entry_id.as_ref()),
-        (id, seq, j)
-    );
-}
-
-fn check_state(rows: &[StatementRow], id: &PrefixedUlid, d: BusinessDate, st: Status, seq: u64) {
-    let r = rows.iter().find(|x| &x.id == id).expect("row");
-    assert_eq!(
-        (r.entry.booking_date, r.entry.status, r.entry.occurrence_seq),
-        (d, st, seq)
-    );
+async fn check_chain(
+    db: &mut Db<'_>,
+    n: u64,
+    num: &str,
+    range: DateRange,
+    split: bool,
+) -> Result<Account, Err> {
+    let (d2, d3) = (BusinessDate::parse(DAY2)?, BusinessDate::parse(DAY3)?);
+    let acc = Account {
+        id: ulid("pay", n)?,
+        ..db.1.account
+    };
+    let (org, cid) = (db.1.ctx.org_id.as_str(), db.1.cid.as_str());
+    db.0.0.execute("INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')", params![org, acc.id.as_str(), cid, num])?;
+    let mut h0 = entry("h0", false, Status::PendingHold, true)?;
+    let mut h1 = entry("h1", false, Status::PendingHold, true)?;
+    (h0.sbp_trx_id, h0.settled_rail, h1.booking_date) =
+        (Some(format!("rail-{n}")), Some(SettledRail::Sbp), d2);
+    db.merge(&acc, &batch(num, range, vec![h0.clone(), h1.clone()]))
+        .await?;
+    let seeded = db.load(&acc.id).await?;
+    let (mut s0, mut s1) = (h0.clone(), h1);
+    (s0.booking_date, s0.status, s1.booking_date, s1.status) =
+        (d2, Status::PostedSettled, d3, Status::PostedSettled);
+    let seq = if split {
+        vec![s1.clone(), h0.clone(), s0.clone()]
+    } else {
+        vec![s0.clone(), s1.clone()]
+    };
+    let b = batch(num, range, seq);
+    db.merge(&acc, &b).await?;
+    let after = db.load(&acc.id).await?;
+    assert_eq!(after.len(), 2);
+    for (id, d, s) in [(&seeded[0].id, d2, 1), (&seeded[1].id, d3, 0)] {
+        let r = after.iter().find(|x| &x.id == id).expect("row");
+        assert!(
+            r.entry.booking_date == d
+                && r.entry.status == Status::PostedSettled
+                && r.entry.occurrence_seq == s
+        );
+    }
+    db.merge(&acc, &b).await?;
+    db.merge(&acc, &batch(num, range, vec![s1, s0, h0])).await?;
+    assert_eq!(db.load(&acc.id).await?, after);
+    Ok(acc)
 }
 
 #[tokio::test]
 async fn rows_roundtrip_expired_hold_and_strict_validation() -> TestResult {
-    let f = setup()?;
-    let imp = PaymentId::generate();
-    f.conn.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES(?1,?2,?3,?4,?5,?5)", params![f.org_id.as_str(), imp.as_str(), f.account.id.as_str(), "a".repeat(64), DAY1])?;
+    let (conn, f) = setup()?;
+    let (imp, oid) = (PaymentId::generate(), f.ctx.org_id.as_str());
+    conn.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES(?1,?2,?3,?4,?5,?5)", params![oid, imp.as_str(), f.account.id.as_str(), "a".repeat(64), DAY1])?;
     let scope = StatementScope {
-        org: f.org_id.clone(),
+        org: f.ctx.org_id.clone(),
         account: f.account.id.clone(),
     };
     let (mut seq, h) = (50_u64, entry("h-1", false, Status::PendingHold, false)?);
@@ -174,12 +192,12 @@ async fn rows_roundtrip_expired_hold_and_strict_validation() -> TestResult {
         PaymentId::from_parts(2, 0, seq).into()
     })?;
     StatementDedupEngine::close_day(&scope, BusinessDate::parse(DAY1)?, &mut rows);
-    let mut db = Db::new(&f.conn, &f.ctx, &f.cid);
-    rows::save(&mut db.tx, &rows[0], &imp).await?;
+    let mut db = Db(SqlTx(&conn), &f);
+    rows::save(&mut db.0, &rows[0], &imp).await?;
     let loaded = db.load(&f.account.id).await?;
-    assert_eq!(loaded, rows);
     assert!(
-        loaded[0].expired
+        loaded == rows
+            && loaded[0].expired
             && loaded[0].entry.status == Status::PendingHold
             && !loaded[0].needs_posting()
     );
@@ -190,76 +208,63 @@ async fn rows_roundtrip_expired_hold_and_strict_validation() -> TestResult {
     cases[3].entry.occurrence_seq = u64::MAX;
     cases[4].entry.is_credit = !cases[4].entry.is_credit;
     for c in &cases {
-        assert!(rows::save(&mut db.tx, c, &imp).await.is_err());
+        assert!(rows::save(&mut db.0, c, &imp).await.is_err());
     }
-    let (oid, rid, jid) = (f.org_id.as_str(), rows[0].id.as_str(), f.j[0].as_str());
-    let s1 = "UPDATE bnk_statement_tx SET journal_entry_id=?3 WHERE org_id=?1 AND id=?2";
-    let s2 = "UPDATE bnk_statement_tx SET status='UNKNOWN_STATE' WHERE org_id=?1 AND id=?2";
-    assert!(f.conn.execute(s1, params![oid, rid, jid]).is_err());
-    assert!(f.conn.execute(s2, params![oid, rid]).is_err());
+    let (rid, jid) = (rows[0].id.as_str(), f.j[0].as_str());
+    let q1 = "UPDATE bnk_statement_tx SET journal_entry_id=?3 WHERE org_id=?1 AND id=?2";
+    let q2 = "UPDATE bnk_statement_tx SET status='UNKNOWN_STATE' WHERE org_id=?1 AND id=?2";
+    assert!(conn.execute(q1, params![oid, rid, jid]).is_err());
+    assert!(conn.execute(q2, params![oid, rid]).is_err());
     Ok(())
 }
 
 #[tokio::test]
 async fn import_poll_incremental_tail_replay_twins_and_treasury_shield() -> TestResult {
-    let mut f = setup()?;
+    let (mut conn, f) = setup()?;
     let period = DateRange::new(BusinessDate::parse(DAY1)?, BusinessDate::parse(DAY2)?)?;
     let a = entry("ext-a", false, Status::PostedSettled, true)?;
     let mut b = entry("ext-b", false, Status::PostedSettled, true)?;
     let c = entry("ext-c", false, Status::PostedSettled, false)?;
     let d = entry("ext-d", false, Status::PostedSettled, true)?;
-    let sql_tx = f
-        .conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut db = Db::new(&sql_tx, &f.ctx, &f.cid);
-    db.poll(ACC1, period, vec![a.clone(), b.clone()]).await?;
+    let sql_tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut db = Db(SqlTx(&sql_tx), &f);
+    db.poll(ACC[0], period, vec![a.clone(), b.clone()]).await?;
     let init = db.load(&f.account.id).await?;
     assert_eq!(init.len(), 2);
+    let oid = f.ctx.org_id.as_str();
     let link = "UPDATE bnk_statement_tx SET journal_entry_id=?3 WHERE org_id=?1 AND id=?2";
     for (row, jid) in init.iter().zip(&f.j) {
-        sql_tx.execute(
-            link,
-            params![f.org_id.as_str(), row.id.as_str(), jid.as_str()],
-        )?;
+        sql_tx.execute(link, params![oid, row.id.as_str(), jid.as_str()])?;
     }
     (b.rrn, b.purpose) = (Some("000888".into()), "Enriched B".into());
-    db.poll(ACC1, period, vec![b.clone(), c.clone()]).await?;
+    db.poll(ACC[0], period, vec![b.clone(), c.clone()]).await?;
     let after = db.load(&f.account.id).await?;
     assert_eq!(after.len(), 3);
-    check_row(&after[0], &init[0].id, 0, Some(&f.j[0]));
-    check_row(&after[1], &init[1].id, 1, Some(&f.j[1]));
-    assert_eq!(after[1].entry.rrn.as_deref(), Some("000888"));
-    assert_eq!(after[2].entry.occurrence_seq, 0);
-
-    let inc_q = "SELECT statement_tx_id FROM treasury_shield_incident WHERE org_id=?1";
-    let inc_tx: String = sql_tx.query_row(inc_q, [f.org_id.as_str()], |r| r.get(0))?;
+    for (i, row) in after.iter().take(2).enumerate() {
+        assert!(row.id == init[i].id && row.entry.occurrence_seq == i as u64);
+        assert_eq!(row.journal_entry_id.as_ref(), Some(&f.j[i]));
+    }
+    assert!(after[1].entry.rrn.as_deref() == Some("000888") && after[2].entry.occurrence_seq == 0);
+    let q = "SELECT statement_tx_id FROM treasury_shield_incident WHERE org_id=?1";
+    let inc_tx: String = sql_tx.query_row(q, [oid], |r| r.get(0))?;
     assert_eq!(inc_tx, after[2].id.as_str());
-    assert!(
-        statement_row(&mut db.tx, db.ctx, &after[0].id)
-            .await?
-            .is_some()
-    );
-    assert!(
-        statement_row(&mut db.tx, db.ctx, &after[1].id)
-            .await?
-            .is_some()
-    );
-    let blocked = statement_row(&mut db.tx, db.ctx, &after[2].id)
+    for id in [&after[0].id, &after[1].id] {
+        assert!(statement_row(&mut db.0, &f.ctx, id).await?.is_some());
+    }
+    let blocked = statement_row(&mut db.0, &f.ctx, &after[2].id)
         .await
         .expect_err("shield");
     assert!(blocked.detail.contains("IGK_EXTERNAL_VIOLATION"));
-
     for entries in [vec![c.clone()], vec![a, b.clone(), c]] {
-        db.poll(ACC1, period, entries).await?;
+        db.poll(ACC[0], period, entries).await?;
         assert_eq!(db.load(&f.account.id).await?, after);
     }
-    db.poll(ACC1, period, vec![d]).await?;
+    db.poll(ACC[0], period, vec![d]).await?;
     let after_d = db.load(&f.account.id).await?;
     assert_eq!((after_d.len(), after_d[3].entry.occurrence_seq), (4, 2));
-
     let mut bad_amt = b;
     bad_amt.amount = Money::new(55_555, CurrencyCode::RUB)?;
-    assert!(db.poll(ACC1, period, vec![bad_amt]).await.is_err());
+    assert!(db.poll(ACC[0], period, vec![bad_amt]).await.is_err());
     assert_eq!(db.load(&f.account.id).await?, after_d);
     sql_tx.commit()?;
     Ok(())
@@ -267,54 +272,30 @@ async fn import_poll_incremental_tail_replay_twins_and_treasury_shield() -> Test
 
 #[tokio::test]
 async fn merge_complete_close_day_twins_and_cross_date_hold_promotion() -> TestResult {
-    let mut f = setup()?;
-    let (d1, d2, d3) = (
-        BusinessDate::parse(DAY1)?,
-        BusinessDate::parse(DAY2)?,
-        BusinessDate::parse(DAY3)?,
-    );
+    let (mut conn, f) = setup()?;
+    let d1 = BusinessDate::parse(DAY1)?;
+    let (d2, d3) = (BusinessDate::parse(DAY2)?, BusinessDate::parse(DAY3)?);
     let (day1, range) = (DateRange::new(d1, d1)?, DateRange::new(d1, d3)?);
     let mut t1 = entry("000142", true, Status::PendingHold, true)?;
     let t2 = entry("142", true, Status::PendingHold, true)?;
     let hs = entry("hold-stable", false, Status::PendingHold, true)?;
-    let sql_tx = f
-        .conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut db = Db::new(&sql_tx, &f.ctx, &f.cid);
+    let sql_tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut db = Db(SqlTx(&sql_tx), &f);
     let z = WireMoney::new(0, CurrencyCode::RUB);
-    let cm = [z, z];
-    let b1 = batch(ACC1, day1, vec![t1.clone(), t2, hs.clone()]);
-    merge(&mut db.tx, db.ctx, &f.account, &b1, Some(&cm), true).await?;
+    let b1 = batch(ACC[0], day1, vec![t1.clone(), t2, hs.clone()]);
+    merge(&mut db.0, &f.ctx, &f.account, &b1, Some(&[z, z]), true).await?;
     let closed = db.load(&f.account.id).await?;
     assert!(closed.len() == 3 && closed.iter().all(|r| r.expired && !r.needs_posting()));
-    db.poll(ACC1, day1, vec![hs]).await?;
+    db.poll(ACC[0], day1, vec![hs]).await?;
     assert_eq!(db.load(&f.account.id).await?, closed);
-
-    let acc2 = Account {
-        id: ulid("pay", 2)?,
-        ..f.account
-    };
-    sql_tx.execute("INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')", params![f.org_id.as_str(), acc2.id.as_str(), f.cid.as_str(), ACC2])?;
-    let mut h0 = entry("hold-0", false, Status::PendingHold, true)?;
-    (h0.sbp_trx_id, h0.settled_rail) = (Some("rail-h0".into()), Some(SettledRail::Sbp));
-    let mut h1 = entry("hold-1", false, Status::PendingHold, true)?;
-    h1.booking_date = d2;
-    let b_init = batch(ACC2, range, vec![h0.clone(), h1.clone()]);
-    db.merge(&acc2, &b_init).await?;
-    let seeded = db.load(&acc2.id).await?;
-    (h0.booking_date, h0.status) = (d2, Status::PostedSettled);
-    (h1.booking_date, h1.status) = (d3, Status::PostedSettled);
-    let b_chain = batch(ACC2, range, vec![h0, h1]);
-    db.merge(&acc2, &b_chain).await?;
-    let after = db.load(&acc2.id).await?;
-    assert_eq!(after.len(), 2);
-    check_state(&after, &seeded[0].id, d2, Status::PostedSettled, 1);
-    check_state(&after, &seeded[1].id, d3, Status::PostedSettled, 0);
-    db.merge(&acc2, &b_chain).await?;
-    assert_eq!(db.load(&acc2.id).await?, after);
+    let acc2 = check_chain(&mut db, 2, ACC[1], range, false).await?;
+    let _acc3 = check_chain(&mut db, 3, ACC[2], range, true).await?;
     t1.booking_date = d2;
-    let b_ambig = batch(ACC2, range, vec![t1]);
-    assert!(db.merge(&acc2, &b_ambig).await.is_err());
+    assert!(
+        db.merge(&acc2, &batch(ACC[1], range, vec![t1]))
+            .await
+            .is_err()
+    );
     sql_tx.commit()?;
     Ok(())
 }

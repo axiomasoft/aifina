@@ -8,13 +8,15 @@ use aifina_ports::RawBankStatementEntry;
 use axioma_banking::dedup::{NormalizedStatementRow, StatementDedup};
 
 use self::classify::{
-    BatchClassification, Disp, apply_entry_update, check_compat, classify_batch, eligible,
-    has_stable_identity, resolve_complete_ids, validate_entries, validate_prior,
+    Disp, apply_entry_update, check_compat, classify_batch, eligible, has_stable_identity,
+    resolve_complete_ids, validate_entries, validate_prior,
 };
 use super::{
     DedupError, IncrementalPositionMode, StatementMergeOutcome, StatementRow, StatementScope,
     econ_fp_sha256, normalized_to_row, raw_to_normalized, row_to_normalized,
 };
+
+type Slots = BTreeMap<String, BTreeSet<u64>>;
 
 enum Slot {
     Retained(usize),
@@ -45,7 +47,7 @@ pub(super) fn merge_incremental(
     mode: IncrementalPositionMode,
     mut next_id: impl FnMut() -> PrefixedUlid,
 ) -> Result<StatementMergeOutcome, DedupError> {
-    merge_incremental_dyn(scope, prior, entries, mode, &mut next_id)
+    merge_incremental_dyn(scope, prior, entries, mode, None, &mut next_id)
 }
 
 fn merge_incremental_dyn(
@@ -53,6 +55,7 @@ fn merge_incremental_dyn(
     prior: &[StatementRow],
     entries: &[RawBankStatementEntry],
     mode: IncrementalPositionMode,
+    persisted: Option<&Slots>,
     next_id: &mut dyn FnMut() -> PrefixedUlid,
 ) -> Result<StatementMergeOutcome, DedupError> {
     let mut index = validate_prior(scope, prior)?;
@@ -60,20 +63,36 @@ fn merge_incremental_dyn(
     if entries.is_empty() {
         return Ok(StatementMergeOutcome {
             rows: prior.to_vec(),
-            resolved_ids: Vec::new(),
+            resolved_ids: vec![],
         });
     }
     let fps: Vec<_> = entries
         .iter()
         .map(|e| econ_fp_sha256(scope, e))
         .collect::<Result<_, _>>()?;
-    let BatchClassification {
-        disps,
-        promoted_to_fp,
-        splits,
-    } = classify_batch(prior, &index, entries, &fps, mode)?;
+    let (disps, promoted_to_fp, splits) = classify_batch(prior, &index, entries, &fps, mode)?;
     if !splits.is_empty() {
-        return apply_subbatches(scope, prior, entries, mode, &splits, next_id);
+        let own = persisted.is_none().then(|| {
+            let mut m = Slots::new();
+            for (fp, g) in &index.groups {
+                let seqs = g.iter().map(|&i| prior[i].entry.occurrence_seq).collect();
+                m.insert(fp.clone(), seqs);
+            }
+            m
+        });
+        let slots = persisted.or(own.as_ref());
+        let (mut rows, mut resolved_ids, mut start) =
+            (prior.to_vec(), Vec::with_capacity(entries.len()), 0);
+        for split in splits.into_iter().chain(std::iter::once(entries.len())) {
+            if split > start {
+                let s = &entries[start..split];
+                let sub = merge_incremental_dyn(scope, &rows, s, mode, slots, next_id)?;
+                rows = sub.rows;
+                resolved_ids.extend(sub.resolved_ids);
+                start = split;
+            }
+        }
+        return Ok(StatementMergeOutcome { rows, resolved_ids });
     }
     let (mut out_rows, mut resolved, mut target_fps) =
         (prior.to_vec(), vec![None; entries.len()], BTreeSet::new());
@@ -98,7 +117,8 @@ fn merge_incremental_dyn(
     };
     for fp in target_fps {
         let group = index.groups.get(&fp).map(Vec::as_slice).unwrap_or(&[]);
-        ctx.apply_group(&fp, group, &promoted_to_fp, &mut || next_id())?;
+        let res = persisted.and_then(|s| s.get(&fp));
+        ctx.apply_group(&fp, group, res, &promoted_to_fp, &mut || next_id())?;
     }
     for (idx, disp) in disps.iter().enumerate() {
         if let Disp::Alias(head, _) = disp {
@@ -139,6 +159,20 @@ struct GroupPlan<'a, 'b> {
 }
 
 impl GroupPlan<'_, '_> {
+    fn bind_prior(&mut self, p: usize, seq: u64, src: usize, sources: Vec<usize>) {
+        self.consumed.insert(p);
+        self.claimed.insert(seq);
+        self.plan.insert(seq, Slot::Prior(p, sources, false));
+        self.ctx.resolved[src] = Some(self.ctx.prior[p].id.clone());
+    }
+
+    fn alloc_new(&mut self, sources: Vec<usize>) -> Result<(), DedupError> {
+        let seq = alloc_next_seq(&mut self.cursor)?;
+        self.claimed.insert(seq);
+        self.plan.insert(seq, Slot::New(sources));
+        Ok(())
+    }
+
     fn place_unmatched(&mut self, src: usize) -> Result<(), DedupError> {
         let (e, sources) = (&self.ctx.entries[src], collect_sources(src, self.ctx.disps));
         if self.ctx.mode == IncrementalPositionMode::ConfirmedProviderOrdinal {
@@ -151,11 +185,9 @@ impl GroupPlan<'_, '_> {
                     return Err(DedupError::Conflict);
                 }
                 check_compat(&self.ctx.prior[p].entry, e, false)?;
-                self.consumed.insert(p);
-                self.plan.insert(seq, Slot::Prior(p, sources, false));
-                self.ctx.resolved[src] = Some(self.ctx.prior[p].id.clone());
+                self.bind_prior(p, seq, src, sources);
             } else {
-                self.cursor = Some(self.cursor.map_or(seq, |c| c.max(seq)));
+                self.cursor = self.cursor.max(Some(seq));
                 self.plan.insert(seq, Slot::New(sources));
             }
             return Ok(());
@@ -164,27 +196,17 @@ impl GroupPlan<'_, '_> {
             if !self.remaining.is_empty() || !self.promoted_seq.is_empty() {
                 return Err(DedupError::Conflict);
             }
-            let seq = alloc_next_seq(&mut self.cursor)?;
-            self.claimed.insert(seq);
-            self.plan.insert(seq, Slot::New(vec![src]));
-            return Ok(());
+            return self.alloc_new(vec![src]);
         }
         if let Some(&p) = self
             .remaining
             .iter()
             .find(|&&i| !self.consumed.contains(&i) && eligible(&self.ctx.prior[i], e))
         {
-            let seq = self.ctx.prior[p].entry.occurrence_seq;
-            self.consumed.insert(p);
-            self.claimed.insert(seq);
-            self.plan.insert(seq, Slot::Prior(p, sources, false));
-            self.ctx.resolved[src] = Some(self.ctx.prior[p].id.clone());
+            self.bind_prior(p, self.ctx.prior[p].entry.occurrence_seq, src, sources);
             return Ok(());
         }
-        let seq = alloc_next_seq(&mut self.cursor)?;
-        self.claimed.insert(seq);
-        self.plan.insert(seq, Slot::New(sources));
-        Ok(())
+        self.alloc_new(sources)
     }
 }
 
@@ -193,27 +215,31 @@ impl GroupCtx<'_> {
         &mut self,
         target_fp: &str,
         group: &[usize],
+        reserved: Option<&BTreeSet<u64>>,
         promoted_to_fp: &BTreeMap<usize, String>,
         next_id: &mut impl FnMut() -> PrefixedUlid,
     ) -> Result<(), DedupError> {
+        let seq_of = |i: usize| self.prior[i].entry.occurrence_seq;
         let remaining: Vec<usize> = group
             .iter()
             .copied()
             .filter(|i| !promoted_to_fp.contains_key(i))
             .collect();
-        let prior_by_seq: BTreeMap<u64, usize> = remaining
-            .iter()
-            .map(|&i| (self.prior[i].entry.occurrence_seq, i))
-            .collect();
+        let prior_by_seq: BTreeMap<u64, usize> =
+            remaining.iter().map(|&i| (seq_of(i), i)).collect();
         let plan = prior_by_seq
             .iter()
             .map(|(&s, &i)| (s, Slot::Retained(i)))
             .collect();
-        let cursor = group.last().map(|&i| self.prior[i].entry.occurrence_seq);
-        let claimed = group
+        let cursor = group
+            .last()
+            .map(|&i| seq_of(i))
+            .max(reserved.and_then(|s| s.last().copied()));
+        let claimed: BTreeSet<u64> = group
             .iter()
-            .filter(|i| promoted_to_fp.contains_key(i))
-            .map(|&i| self.prior[i].entry.occurrence_seq)
+            .map(|&i| seq_of(i))
+            .chain(reserved.into_iter().flatten().copied())
+            .filter(|s| !prior_by_seq.contains_key(s))
             .collect();
         let mut gp = GroupPlan {
             ctx: self,
@@ -264,11 +290,7 @@ impl GroupCtx<'_> {
         }
         let plan = gp.plan;
         let contiguous = !plan.is_empty()
-            && plan
-                .keys()
-                .copied()
-                .enumerate()
-                .all(|(i, s)| u64::try_from(i).ok() == Some(s));
+            && u64::try_from(plan.len()).is_ok_and(|n| plan.keys().copied().eq(0..n));
         let multi = plan
             .values()
             .any(|a| matches!(a, Slot::Prior(_, s, _) | Slot::New(s) if s.len() > 1));
@@ -390,27 +412,6 @@ fn push_prior_slot(
         },
         _ => Err(DedupError::Conflict),
     }
-}
-
-fn apply_subbatches(
-    scope: &StatementScope,
-    prior: &[StatementRow],
-    entries: &[RawBankStatementEntry],
-    mode: IncrementalPositionMode,
-    splits: &BTreeSet<usize>,
-    next_id: &mut dyn FnMut() -> PrefixedUlid,
-) -> Result<StatementMergeOutcome, DedupError> {
-    let (mut rows, mut resolved_ids, mut start) =
-        (prior.to_vec(), Vec::with_capacity(entries.len()), 0);
-    for split in splits.iter().copied().chain(std::iter::once(entries.len())) {
-        if split > start {
-            let sub = merge_incremental_dyn(scope, &rows, &entries[start..split], mode, next_id)?;
-            rows = sub.rows;
-            resolved_ids.extend(sub.resolved_ids);
-            start = split;
-        }
-    }
-    Ok(StatementMergeOutcome { rows, resolved_ids })
 }
 
 fn collect_sources(head: usize, disps: &[Disp]) -> Vec<usize> {
