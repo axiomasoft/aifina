@@ -252,7 +252,7 @@
 
 ### Card W6.3 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
-- [ ] `L237` (Tier A [Hydrogen xHigh]): - **[PASS-2] P8.1a (Stateless MCP 2026-07-28 & 128 Tools Core):** §6a.4 300-tree nested context-key proptest & full token-boundary regex, plugin collision matrix, 50-query disclosure corpus & cursor/watermark tampering deferred to PASS-2.
+- [x] `L237` (Tier A [Hydrogen xHigh]): - **[PASS-2] P8.1a (Stateless MCP 2026-07-28 & 128 Tools Core):** §6a.4 300-tree nested context-key proptest & full token-boundary regex, plugin collision matrix, 50-query disclosure corpus & cursor/watermark tampering deferred to PASS-2. *(closed W6.3a sha=89dfd625)*
 - [ ] `L238` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2a, `crates/aifina-schema-gen/src/agent_tables.rs:1`. Verify upgrades, persisted monotone taint and application-role isolation on PG19 and encrypted SQLite alongside the P8.2b adapters. Exercise concurrent token consumption, replay and TX2 rollback after restart.
 - [ ] `L239` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P8.2a (2-TX HITL & XPIA Core):** Defer PG19/SQLite3MC populated schema upgrades, persisted monotone taint & axioma_app RLS isolation, concurrent token CAS/replay/TX2 rollback, and Tier-2 requires_mfa HITL delegation matrix to PASS-2.
 - [ ] `L240` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2b §6b.4, `crates/aifina-store-pg/src/adapters/hitl.rs:1`. Run the 213 conformance vectors, process-death/restart and populated upgrade/FK tests on PG19 and encrypted SQLite. Verify application-role isolation, WORM events and monotone taint across two organizations.
