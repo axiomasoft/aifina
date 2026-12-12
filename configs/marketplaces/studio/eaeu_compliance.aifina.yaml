@@ -1,0 +1,48 @@
+# schema: aifina.studio/v2
+form:
+  schema_id: sellers.eaeu_compliance
+  revision_id: cst_01J9Z8Y7X6W5V4T3S2R1Q0P9N9
+  entity_ref: sellers.report
+  title: EAEU filings and zero-rate VAT
+  slots:
+    - doc.seller_report.tabs
+  nodes:
+    - id: filing_actions
+      component: AfToolbar
+      # Both operations require tax.declaration.sign_submit and a verified human proof.
+      actions:
+        - actionId: submit_statform
+          label: Confirm and queue StatForm
+          command: sellers_eaeu.submit_statform
+          emphasis: primary
+          requiresHumanProof: true
+        - actionId: submit_indirect_tax
+          label: Confirm and queue KND 1151088
+          command: sellers_eaeu.submit_knd1151088
+          emphasis: secondary
+          requiresHumanProof: true
+    - id: customs_queue
+      component: AfDataGrid
+      queryRef: sellers.report.get#eaeuQueue
+      columns:
+        - { key: country_code, title: Country, kind: text }
+        - { key: compliance_track, title: Track, kind: text }
+        - { key: status, title: Status, kind: badge }
+        - { key: sla_due_on, title: Earliest deadline, kind: date }
+        - { key: upd7d_due_on, title: UPD due, kind: date }
+        - { key: fts_statform10wd_due_on, title: StatForm due, kind: date }
+        - { key: knd1151088_due_on, title: KND 1151088 due, kind: date }
+        - { key: vat0pct180d_confirm_due, title: VAT proof due, kind: date }
+        - { key: fts_reg_number, title: Registration, kind: text }
+        - { key: supersedes_fts_reg_no, title: Previous registration, kind: text }
+    - id: vat_tracker
+      component: AfDataGrid
+      queryRef: sellers.report.get#vatZeroTracker
+      columns:
+        - { key: queue_id, title: Filing, kind: text }
+        - { key: status, title: VAT status, kind: badge }
+        - { key: confirm_due_on, title: Confirmation due, kind: date }
+        - { key: fns_statement_list_ref, title: Statement list, kind: text }
+        # WireMoney values come directly from the tracker.
+        - { key: recalc_vat, title: VAT, kind: money }
+        - { key: recalc_penalty, title: Penalty, kind: money }

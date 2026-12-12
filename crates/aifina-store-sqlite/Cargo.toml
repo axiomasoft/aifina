@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+ci-shadow-uppsala = ["aifina-xml-xsd/ci-shadow-uppsala"]
 default = ["storage-safety-gate"]
 storage-safety-gate = []
 finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
@@ -102,6 +103,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+proptest.workspace = true
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 aifina-client-bridge.workspace = true
 aifina-pack-ru-pack-builder.workspace = true

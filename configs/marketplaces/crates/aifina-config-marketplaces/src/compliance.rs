@@ -202,23 +202,30 @@ pub fn route_cross_border(
 pub fn verify_track_disjointness<'a>(
     items: impl IntoIterator<Item = (&'a str, &'a RoutedCompliance)>,
 ) -> Result<(), ProblemDetails> {
-    let (mut t1, mut t2) = (BTreeSet::new(), BTreeSet::new());
+    use ComplianceTrack::*;
+    let mut seen = BTreeSet::new();
     for (id, x) in items {
-        let is_t1 = x.track == ComplianceTrack::MarketplaceBuyoutDomestic;
-        let ok = if is_t1 {
-            x.status == QueueStatus::ExemptFiledByMarketplace
-                && x.buyout_due_on.is_some()
-                && x.customs_stat_due_on.is_none()
-        } else {
-            x.buyout_due_on.is_none() && x.customs_stat_due_on.is_some()
-        };
-        if !ok {
+        if !seen.insert(id) {
+            return Err(bad(format!("duplicate track assignment for `{id}`"), 409));
+        }
+        let buyout = x.track == MarketplaceBuyoutDomestic;
+        let sla = [
+            x.buyout_due_on,
+            x.customs_stat_due_on,
+            x.import_declaration_due_on,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        if (x.status == QueueStatus::ExemptFiledByMarketplace) != buyout
+            || x.buyout_due_on.is_some() != buyout
+            || x.customs_stat_due_on.is_some() == buyout
+            || x.import_declaration_due_on.is_some() != (x.track == CrossBorderImport)
+            || x.zero_rate_confirm_due_on.is_some() != (x.track == DirectExportCustoms)
+            || sla != Some(x.sla_due_on)
+        {
             return Err(bad(format!("bijection violated for `{id}`"), 409));
         }
-        (if is_t1 { &mut t1 } else { &mut t2 }).insert(id);
-    }
-    if t1.intersection(&t2).next().is_some() {
-        return Err(bad("Track1 ∩ Track2 != ∅", 409));
     }
     Ok(())
 }

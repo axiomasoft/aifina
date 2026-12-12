@@ -5,6 +5,7 @@ use super::{
 };
 use crate::engines::{
     eaeu::{
+        EaeuCompliancePolicy,
         statform_xml::{StatFormLineInput, generate_statform_packages},
         submitter::{
             HumanSubmissionApproval, Knd1151088Input, TOPIC_FTS_STATFORM, TOPIC_KND_1151088,
@@ -16,8 +17,9 @@ use crate::engines::{
 use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
 use aifina_config_marketplaces::compliance::Direction;
 use aifina_core::{ActorKind, CurrencyCode, RationalRate, apply_rational_rate};
+use aifina_parser_sandbox::resolve_parser_worker_binary;
 use aifina_ports::HumanActorProof;
-use aifina_xml_xsd::Libxml2XsdValidator;
+mod validation;
 
 fn epoch_secs(ms: i64) -> i64 {
     if ms > 10_000_000_000 { ms / 1_000 } else { ms }
@@ -31,16 +33,15 @@ fn verify_human(
         .get("humanProof")
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()
-        .map_err(invalid)?;
+        .map_err(|_| forbidden())?;
     let ev: Option<TrustedMfaEvidence> = p
         .get("mfaEvidence")
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()
-        .map_err(invalid)?;
+        .map_err(|_| forbidden())?;
     let ai = p
         .get("delegatedByAi")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .is_some_and(|v| v.as_bool() != Some(false));
     let (Some(proof), Some(evidence)) = (hp, ev) else {
         return Err(forbidden());
     };
@@ -64,6 +65,31 @@ fn req_s<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     opt_s(v, k).ok_or_else(|| invalid(k))
 }
 
+fn cabinet_scope(ctx: &TenantCtx, p: &Value) -> Result<Option<PrefixedUlid>> {
+    if p.get("orgId").is_some_and(|id| id != ctx.org_id.as_str()) {
+        return Err(invalid("foreign organization").with_status(403));
+    }
+    p.get("cabinetId")
+        .map(|_| req_id(p, "cabinetId"))
+        .transpose()
+}
+
+fn check_cabinet(scope: &mut Option<PrefixedUlid>, actual: &str) -> Result<()> {
+    if scope.as_ref().is_some_and(|id| id.as_str() != actual) {
+        return Err(invalid("foreign cabinet").with_status(403));
+    }
+    if scope.is_none() {
+        *scope = Some(PrefixedUlid::parse(actual).map_err(invalid)?);
+    }
+    Ok(())
+}
+
+fn magnitude(row: &Row, key: &str) -> Result<i64> {
+    field::<i64>(row, key)?
+        .checked_abs()
+        .ok_or_else(|| invalid("amount overflow").with_status(422))
+}
+
 pub(super) async fn submit_statform(
     db: &mut impl SellerWriter,
     ctx: &TenantCtx,
@@ -78,6 +104,11 @@ pub(super) async fn submit_statform(
         delegated_by_ai: false,
     };
     let qids: Vec<PrefixedUlid> = serde_json::from_value(p["queueIds"].clone()).map_err(invalid)?;
+    let mut cabinet = cabinet_scope(ctx, p)?;
+    let mut seen = std::collections::BTreeSet::new();
+    if qids.iter().any(|id| !seen.insert(id.as_str())) {
+        return Err(invalid("duplicate queue ID").with_status(409));
+    }
     let (month, inn, name) = (
         req_s(p, "reportingMonth")?,
         req_s(p, "declarantInn")?,
@@ -87,22 +118,29 @@ pub(super) async fn submit_statform(
     let fx_d = p.get("fxToUsdDen").and_then(Value::as_i64).unwrap_or(90);
     let org = ctx.org_id.as_str();
     db.lock(org, "sellers.eaeu.submit_statform").await?;
-    require(!qids.is_empty(), "queueIds must not be empty")?;
+    require(!qids.is_empty(), "queueIds must not be empty").map_err(|e| e.with_status(422))?;
     let (pol, _) = load_policy(db, ctx, None).await?;
+    require(fx_n > 0 && fx_d > 0, "positive FX rate required").map_err(|e| e.with_status(422))?;
     let fx = RationalRate::new(fx_n, fx_d).map_err(invalid)?;
     let mut items = Vec::with_capacity(qids.len());
-    let (mut dir_opt, mut sup) = (None, opt_s(p, "supersedesFtsRegNo").map(str::to_owned));
-    let qsql = "SELECT q.eaeu_country_code,q.compliance_track,q.tnved_10_code,CAST(q.gross_weight_mg AS TEXT) AS w,q.status,q.supersedes_fts_reg_no,CAST(COALESCE(l.buyer_paid_minor,l.net_for_pay_minor) AS TEXT) AS inv,CAST(l.qty_micro AS TEXT) AS qty,rp.currency FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id JOIN mkt_seller_report rp ON rp.org_id=l.org_id AND rp.id=l.report_id WHERE q.org_id=$1 AND q.id=$2";
+    let (mut dir_opt, mut sup) = (None, None);
+    let qsql = "SELECT rp.seller_cabinet_id,q.eaeu_country_code,q.compliance_track,q.tnved_10_code,CAST(q.gross_weight_mg AS TEXT) AS w,q.status,q.fts_reg_number,q.supersedes_fts_reg_no,CAST(COALESCE(l.buyer_paid_minor,l.net_for_pay_minor) AS TEXT) AS inv,CAST(l.qty_micro AS TEXT) AS qty,rp.currency FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id JOIN mkt_seller_report rp ON rp.org_id=l.org_id AND rp.id=l.report_id AND rp.seller_cabinet_id=l.seller_cabinet_id WHERE q.org_id=$1 AND q.id=$2";
     for qid in &qids {
         let r = one(db, qsql, bind![org, qid.as_str()]).await?;
+        check_cabinet(&mut cabinet, &r["seller_cabinet_id"])?;
         let tr = r["compliance_track"].as_str();
         if tr == "MP_BUYOUT_DOMESTIC_UPD" {
             return Err(invalid("Track 1 buyout is exempt").with_status(409));
         }
-        if !matches!(
-            r["status"].as_str(),
-            "PENDING" | "PENDING_CANCELLATION_ON_RETURN"
-        ) {
+        let import_without_customs = tr == "EAEU_IMPORT_INDIRECT_TAX_1151088"
+            && r["status"] == "SUBMITTED"
+            && !r.contains_key("fts_reg_number");
+        if !import_without_customs
+            && !matches!(
+                r["status"].as_str(),
+                "PENDING" | "PENDING_CANCELLATION_ON_RETURN"
+            )
+        {
             return Err(invalid("queue item not eligible").with_status(409));
         }
         let d = if tr == "EAEU_IMPORT_INDIRECT_TAX_1151088" {
@@ -113,21 +151,26 @@ pub(super) async fn submit_statform(
         require(
             dir_opt.replace(d).is_none_or(|prev| prev == d),
             "mixed directions",
-        )?;
-        sup = sup.or_else(|| r.get("supersedes_fts_reg_no").cloned());
+        )
+        .map_err(|e| e.with_status(422))?;
+        let previous = r.get("supersedes_fts_reg_no").cloned();
+        if (!items.is_empty() && sup != previous)
+            || opt_s(p, "supersedesFtsRegNo").is_some_and(|s| Some(s) != previous.as_deref())
+        {
+            return Err(invalid("conflicting registration reference").with_status(409));
+        }
+        sup = previous;
         items.push(StatFormLineInput {
             country_code: r["eaeu_country_code"].clone(),
             currency: field(&r, "currency")?,
             tnved_10: r.get("tnved_10_code").cloned().unwrap_or_default(),
             gross_weight_mg: field(&r, "w")?,
-            invoice_minor: field::<i64>(&r, "inv")?.abs(),
+            invoice_minor: magnitude(&r, "inv")?,
             qty_micro: field(&r, "qty")?,
             fx_to_usd: fx,
         });
     }
-    let mut val = Libxml2XsdValidator::new();
-    let xsd = pol.statform_xsd.as_bytes().to_vec();
-    val.register_schema(pol.statform_schema_id.clone(), xsd);
+    let val = validation::FilingValidator::new(&pol, resolve_parser_worker_binary())?;
     let fil = (month, dir_opt.unwrap_or(Direction::Export), sup.as_deref());
     let pkgs = generate_statform_packages(&pol, (inn, name), fil, &items, &val)?;
     let mut eids = Vec::with_capacity(pkgs.len());
@@ -141,10 +184,12 @@ pub(super) async fn submit_statform(
     let reg = opt_s(p, "ftsRegNumber")
         .map(str::to_owned)
         .unwrap_or_else(|| first.to_string());
-    let usql = "UPDATE mkt_eaeu_customs_stat_queue SET status='SUBMITTED',fts_reg_number=$3 WHERE org_id=$1 AND id=$2";
+    let usql = "UPDATE mkt_eaeu_customs_stat_queue SET status='SUBMITTED',fts_reg_number=$3 WHERE org_id=$1 AND id=$2 AND (status IN ('PENDING','PENDING_CANCELLATION_ON_RETURN') OR (status='SUBMITTED' AND compliance_track='EAEU_IMPORT_INDIRECT_TAX_1151088' AND fts_reg_number IS NULL))";
     for qid in &qids {
         let (q, rg) = (qid.as_str(), reg.as_str());
-        db.execute(usql, bind![org, q, rg]).await?;
+        if db.execute(usql, bind![org, q, rg]).await? != 1 {
+            return Err(invalid("queue state changed").with_status(409));
+        }
     }
     jcs(
         &json!({"aggregateId":first,"topic":TOPIC_FTS_STATFORM,"packageCount":pkgs.len(),"outboxEventIds":eids,"ftsRegNumber":reg,"status":"SUBMITTED"}),
@@ -169,16 +214,22 @@ pub(super) async fn submit_knd1151088(
     let org = ctx.org_id.as_str();
     db.lock(org, qid.as_str()).await?;
     let (pol, _) = load_policy(db, ctx, None).await?;
-    let sql = "SELECT q.eaeu_country_code,q.compliance_track,q.knd1151088_due_on,CAST(COALESCE(l.buyer_paid_minor,l.net_for_pay_minor) AS TEXT) AS bm,rp.currency FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id JOIN mkt_seller_report rp ON rp.org_id=l.org_id AND rp.id=l.report_id WHERE q.org_id=$1 AND q.id=$2";
+    let sql = "SELECT rp.seller_cabinet_id,q.eaeu_country_code,q.compliance_track,q.status,q.knd1151088_due_on,CAST(COALESCE(l.buyer_paid_minor,l.net_for_pay_minor) AS TEXT) AS bm,rp.currency FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id JOIN mkt_seller_report rp ON rp.org_id=l.org_id AND rp.id=l.report_id AND rp.seller_cabinet_id=l.seller_cabinet_id WHERE q.org_id=$1 AND q.id=$2";
     let r = one(db, sql, bind![org, qid.as_str()]).await?;
+    check_cabinet(&mut cabinet_scope(ctx, p)?, &r["seller_cabinet_id"])?;
+    if !matches!(r["status"].as_str(), "PENDING" | "SUBMITTED") {
+        return Err(invalid("queue item not eligible").with_status(409));
+    }
     if r["compliance_track"] != "EAEU_IMPORT_INDIRECT_TAX_1151088" {
         return Err(invalid("KND 1151088 applies only to import track").with_status(409));
     }
     let ccy: CurrencyCode = field(&r, "currency")?;
     let base: WireMoney = match p.get("indirectTaxBase") {
         Some(v) => serde_json::from_value(v.clone()).map_err(invalid)?,
-        None => WireMoney::new(field::<i64>(&r, "bm")?.abs(), ccy),
+        None => WireMoney::new(magnitude(&r, "bm")?, ccy),
     };
+    base.minor_in(ccy)
+        .map_err(|e| invalid(e).with_status(422))?;
     let vat: WireMoney = match p.get("indirectVat") {
         Some(v) => serde_json::from_value(v.clone()).map_err(invalid)?,
         None => {
@@ -198,10 +249,16 @@ pub(super) async fn submit_knd1151088(
         import_statement_ref: stmt_ref.into(),
     };
     let env = build_knd1151088_outbox(ctx, Some(&ap), secs, &pol, &inp)?;
-    let (eid, q) = (env.envelope_id.as_str(), qid.as_str());
-    enqueue_outbox(db, (org, eid, env.topic), &env.payload_jcs, now).await?;
-    let usql = "UPDATE mkt_eaeu_customs_stat_queue SET status='SUBMITTED',fts_reg_number=COALESCE(fts_reg_number,$3) WHERE org_id=$1 AND id=$2 AND status='PENDING'";
-    db.execute(usql, bind![org, q, eid]).await?;
+    // A KND filing must never stand in for an FTS registration. Use the queue ULID
+    // under the import prefix so the outbox PK also rejects new-key replays.
+    let eid = PrefixedUlid::parse(&format!("imp_{}", qid.ulid_body())).map_err(invalid)?;
+    enqueue_outbox(db, (org, eid.as_str(), env.topic), &env.payload_jcs, now).await?;
+    if r["status"] == "PENDING" {
+        let sql = "UPDATE mkt_eaeu_customs_stat_queue SET status='SUBMITTED' WHERE org_id=$1 AND id=$2 AND status='PENDING'";
+        if db.execute(sql, bind![org, qid.as_str()]).await? != 1 {
+            return Err(invalid("queue state changed").with_status(409));
+        }
+    }
     jcs(
         &json!({"aggregateId":eid,"topic":TOPIC_KND_1151088,"outboxEventId":eid,"queueId":qid,"formKnd":pol.import_knd,"dueOn":due_on,"status":"SUBMITTED"}),
     )
