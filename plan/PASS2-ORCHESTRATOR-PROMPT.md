@@ -59,24 +59,30 @@
 4. **Stage 3 (Merge & Hygiene):** `git merge --ff-only`, перевод карточки в `PROGRESS.md` из `[PASS-1: CORE]` в `[PASS-2: HARDENED]`, удаление worktree и ro-bundle, prune неиспользуемых артефактов `> 120` мин и `docker volume prune -f` после PG19-тестов.
 
 ## 6. ПОСТОЯННЫЕ ОПТИМИЗАЦИИ PASS-2 (ОБЯЗАТЕЛЬНЫ ПРИ КАЖДОМ ЗАПУСКЕ)
-1. **Сборка и защита диска (`$AIFINA_SUPERVISOR_STATE_DIR/{cargo-env.sh,disk-guard.sh}`):**
-   - `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, `RUSTFLAGS="-C link-arg=-fuse-ld=lld"`, `CARGO_BUILD_JOBS=8` (на 32 CPU / 31 GiB RAM). Уменьшает `debug/deps` в 3–4× (`438 MB` вместо `15 GB`) и ускоряет линковку в 3–4×.
-   - Жёсткий порог `disk-guard.sh`: блок запуска при `< 15 GB` свободного места, запрет legacy 3-го `cargo-target`, авто-prune тестовых бинарей `> 50 MB` (`--prune-slot <lane>`) и `release/`-артефактов после закрытия карточки.
-2. **4 параллельных crate-affinity lane (`cargo-target-{a,b,c,d}`):**
-   - Lane A: Store / PG19 (`aifina-store-pg`, `aifina-store-sqlite`, `aifina-api`)
-   - Lane B: Packs / XML / Render (`packs/ru/*`, `aifina-xml-xsd`, `aifina-render`, `aifina-treasury`)
-   - Lane C: Pure Domain (`aifina-ledger`, `aifina-tax`, `aifina-stock`, `aifina-assets`, `configs/*`)
-   - Lane D: Migration / CI / Bridges / Docs (`aifina-migration`, `aifina-parser-worker`, `aifina-ci`, `aifina-docs`)
-3. **Кросс-семейный конвейер с `codex/gpt-6.3-astra` (когда доступна):**
-   - Детализация всех карточек (`specs/<CARD>-spec.md`) выполняется на `gpt-6.3-astra (high)`.
-   - Stage 1 на Lane C/D (и сложных слайсах): автор **`codex/gpt-6.3-astra (medium/high)`** → независимый Stage 2 ревьюер **`agy/gemini-4-neon-medium/high (:ro)`** (подтверждено: `W6.1a` **9 мин под ключ, R1 APPROVED**; `W5.6b` **10m16s Stage 1**).
-   - Stage 1 на Lane A/B: автор **`agy/gemini-4-neon-medium/high`** → независимый Stage 2 ревьюер **`codex/gpt-6.3-astra (:ro bwrap)`**.
-4. **6-пунктовый протокол Stage 1 для выхода на R1 APPROVED:**
-   - Обязательный Stage 0 Scout (`Hydrogen Low` + `ast-facts.json`), если спека старше HEAD.
+1. **Сборка, CPU-троттлинг и защита диска (`$AIFINA_SUPERVISOR_STATE_DIR/{cargo-env.sh,disk-guard.sh}`):**
+   - `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_BUILD_JOBS=4`, `RAYON_NUM_THREADS=4`, `RUST_TEST_THREADS=4`, воркеры запускаются под `nice -n 15` (пик 3×4 = 12 потоков на 32 CPU — без голодания хоста).
+   - **Target-scoped RUSTFLAGS:** `unset RUSTFLAGS` + `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-Wl,--threads=4"` (глобальный `RUSTFLAGS` ломал `wasm32-wasip2` линковку в `wasm-component-ld` кодом 101 на `W3.4`/`W3.2b`).
+   - **Умный `disk-guard.sh`:** порог `< 20 GB` + `DISK_STOP`; без `--prune-slot` НЕ трогает активные слоты; `--prune-slot <a|b|c>` на свободном слоте удаляет 1.55 GB `libaifina_client_bridge.a`, утёкший `debug/incremental/`, тяжёлые тест-бинари `> 30 MB`, `release/`, дедуплицирует multi-hash `.rlib`/`.rmeta` (оставляя свежий тёплый хэш — 0 холодных пересборок) и жнёт мёртвые `OnceLock` PG19-контейнеры `aifina-*`.
+2. **3 параллельных crate-affinity слота (`cargo-target-{a,b,c}`) и правило PG19:**
+   - **Slot A (`cargo-target-a`):** Heavy PG19 Store / FinBridge / Regimes (`aifina-store-pg`, `aifina-store-sqlite`).
+   - **Slot B (`cargo-target-b`):** Dual-DB API / Bridge / Testkit / Packs (`aifina-api`, `aifina-client-bridge`, `aifina-testkit`, `packs/ru/*`).
+   - **Slot C (`cargo-target-c`):** Pure Domain / WASM / Bridges / Studio / Migration (`aifina-bridges`, `aifina-tax`, `aifina-treasury`, `aifina-assets`, `aifina-studio`, `aifina-migration`, `aifina-xml-xsd`, `packs/ru/wasm`).
+   - **Ограничение PG19:** одновременно не более **2** PG19 Docker-слотов (Slot A + Slot B) и **1** pure-domain слот (Slot C) — стабильно удерживает RAM < 22 GiB и диск > 25 GB.
+3. **Кросс-семейный конвейер Astra → Neon (доказанная метрика PASS-2):**
+   - **Default Stage 1 → Stage 2:** автор **`codex/gpt-6.3-astra (medium` для pure-domain / `high` для PG19 & multi-crate)** → независимый Stage 2 ревьюер **`agy/gemini-4-neon-medium/high (:ro)`**.
+   - **Подтверждённый результат (2026-12-12):** **21+ подряд код-апрувов Astra → Neon** (22/24 = **91.7% R1 APPROVED**, **7/7 = 100% PG19 Docker R1 APPROVED**, медиана 12.6 мин pure-domain / 27.0 мин PG19, ~5.9 слайсов/час — **16.9×** быстрее раннего режима).
+   - Для обратного кросс-семейного ревью `codex-stage2.sh` поддерживает `--effort low|medium|high` (`CODEX_REASONING_EFFORT`, `low` для R2).
+4. **Автоматизированные однокомандные обёртки (`$AIFINA_SUPERVISOR_STATE_DIR/`):**
+   - **Stage 1:** `run-slice.sh --slice <ID> --slot <a|b|c> --spec specs/<W>-spec.md --crates "<c1,c2>" --lines "L..." [--pg19] [--effort high|medium]` — эксклюзивный `flock -n` на слот, безопасная Python-генерация промпта без shell-экспансии backticks (исключает баг `W7.1a`), авто-инжекция Freshness Delta (`HEAD` + `erp-sdk` SHA), `disk-guard.sh --prune-slot`, `cargo-env.sh`, `nice -n 15`.
+   - **Stage 2:** `run-review.sh --slice <ID> --spec specs/<W>-spec.md [--round 1] [--reviewer neon-high|neon-medium|codex-low|codex-medium]` — готовит `review-inputs/<ID>/{diff.patch,stat.txt,prompt.md}` и печатает сводку `<= 8` строк.
+   - **Stage 3:** `merge-slice.sh --slice <ID> --slot <a|b|c> --lines "L..." --exec "..." --rev "..."` — проверяет `APPROVED`, делает безопасный `cherry-pick`, автоматически закрывает `TECH_DEBT.md` и `plan/PASS2-EXECUTION-QUEUE.md` через `sync-tech-debt.py`, обновляет `PROGRESS.md` без дублей, удаляет worktree/review-inputs и вызывает `disk-guard.sh --prune-slot <slot>`.
+   - **Аудит и бэкфилл долга:** `sync-tech-debt.py --audit` и `sync-tech-debt.py --backfill-from-progress [--dry-run|--apply]`.
+5. **6-пунктовый протокол Stage 1 для выхода на R1 APPROVED:**
+   - Проверять пути/символы спеки по живому `HEAD` и `ast-facts.json` (устаревший пин `erp-sdk 04439734` и пути `crates/aifina-rs/` игнорировать).
    - Запрет круговых `.clone()`/round-trip assertions — только независимые литеральные `EXPECT`-таблицы.
-   - Негативные тесты строго через production-entrypoint с проверкой точных HTTP/RFC-9457 кодов ошибок.
-   - Новые PASS-2 матрицы выносить в отдельные `tests/<clean_domain_name>.rs` (не раздувать `--lib`).
-   - Предкоммитный self-review `git diff` по каждому пункту `§6-PASS2` до коммита; `TECH_DEBT.md` закрывает супервизор при merge.
+   - Негативные тесты строго через production-entrypoint с проверкой точных HTTP/RFC-9457/SQLSTATE кодов ошибок.
+   - Новые PASS-2 матрицы выносить в отдельные `tests/<clean_domain_name>.rs` (`<= 480` LOC) и гонять только таргетные тест-бинари (не компилировать весь пакет).
+   - Предкоммитный self-review `git diff` по каждому пункту `§6-PASS2`; `TECH_DEBT.md` закрывает супервизор через `merge-slice.sh` / `sync-tech-debt.py`.
    - `Hydrogen xHigh` отключён для Stage 1 по 2-Strike Auto-Fallback (`W4.3a`, `W4.3b`).
 
 Начинай прямо сейчас с **Wave 0** (preflight + сверка `TECH_DEBT.md` с `HEAD`).
