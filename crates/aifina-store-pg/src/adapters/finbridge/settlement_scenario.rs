@@ -1,15 +1,14 @@
 //! PASS-2 uses the application pool for bus calls and the fixture owner to inspect committed rows.
 use crate::metadata_database;
-use crate::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PlacementFreezeState, PlacementRouter, PodRoute,
-    PodTierKind,
-};
+#[path = "../../../tests/support/finbridge_host.rs"]
+mod finbridge_host;
+use crate::{PgCommandBus, PlacementRouter};
 use aifina_core::{
     ActorKind, DocumentId, PrefixedUlid, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_sqlite::adapters::finbridge::{
-    fixtures::{Case, Database, facts::*, matrix, retained, service},
+    fixtures::{Case, facts::*, matrix, retained, service},
     service::INGEST,
 };
 use aifina_testkit::{
@@ -17,6 +16,7 @@ use aifina_testkit::{
     vat_scenario::fixtures::*,
 };
 use ed25519_dalek::SigningKey;
+use finbridge_host::{FixtureDb, Host};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
@@ -25,7 +25,12 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[tokio::test]
 #[ignore = "PASS-2 requires a fresh PG19 database with cluster roles and separate owner/runtime DSNs"]
 async fn signed_settlement_through_pg_command_bus() -> TestResult {
-    let (owner, mut ctx, bus, _) = host().await?;
+    let Host {
+        owner,
+        mut ctx,
+        bus,
+        ..
+    } = Host::fresh("signed_settlement").await?;
     let org = ctx.org_id.to_string();
     let release = build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     sqlx::raw_sql(AssertSqlSafe(seed_ru_vat_sql(&ctx.org_id, &release, true)?))
@@ -226,147 +231,58 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
     );
 }
 
-async fn host() -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
-    let owner = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_OWNER_DSN")?).await?;
-    metadata_database::apply_dp_ddl(&owner).await?;
-    org_host(owner).await
-}
-
-async fn org_host(
-    owner: PgPool,
-) -> TestResult<(PgPool, TenantCtx, PgCommandBus, crate::PgSemanticQuery)> {
-    let runtime = PgPool::connect(&std::env::var("AIFINA_TEST_PG19_RUNTIME_DSN")?).await?;
-    let scoped: bool = sqlx::query_scalar(
-        "SELECT current_user='aifina_runtime' AND pg_has_role(current_user,'axioma_app','USAGE') AND row_security_active('public.sync_inbox'::regclass)",
+async fn accounting_case(name: &'static str, case: Case) -> TestResult {
+    let host = Host::fresh(name).await?;
+    matrix::exercise(
+        &SettlementSetup,
+        &FixtureDb::new(&host.owner, &host.ctx),
+        &host.bus,
+        &host.query,
+        host.ctx.clone(),
+        case,
     )
-    .fetch_one(&runtime)
-    .await?;
-    assert!(
-        scoped,
-        "FinBridge bus requires the RLS-constrained application pool"
-    );
-    let ctx = TenantCtx {
-        org_id: aifina_core::OrgId::generate(),
-        tenant_id: aifina_core::TenantId::generate(),
-        actor_id: aifina_core::ActorId::generate(),
-        actor_kind: ActorKind::Human,
-        session_id: aifina_core::SessionId::generate(),
-        active_role_id: "owner".into(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: aifina_core::CommandReceiptId::generate(),
-        visible_direction_ids: "*".into(),
-        read_sensitive: true,
-    };
-    let org = ctx.org_id.to_string();
-    metadata_database::seed_pg_org_and_accounts(
-        &owner,
-        ctx.tenant_id.as_str(),
-        &org,
-        1,
-        "ACTIVE",
-        false,
-    )
-    .await?;
-    let router = Arc::new(PlacementRouter::new_empty());
-    router.register_pod_pools("settle", runtime.clone(), runtime.clone());
-    router.seed_l1_route(PodRoute {
-        org_id: org.clone(),
-        pod_id: "settle".into(),
-        db_name: "settle".into(),
-        tier_kind: PodTierKind::DedicatedDb,
-        placement_epoch: 1,
-        freeze_state: PlacementFreezeState::Active,
-        rw_pool: runtime.clone(),
-        ro_pool: runtime,
-    });
-    let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
-    Ok((owner, ctx, bus, crate::PgSemanticQuery::new(router)))
-}
-
-struct FixtureDb<'a>(&'a PgPool);
-
-impl Database for FixtureDb<'_> {
-    const PG: bool = true;
-    async fn execute(&self, sql: &str) -> TestResult {
-        sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
-            .execute(self.0)
-            .await?;
-        Ok(())
-    }
-    async fn rows(&self, sql: &str) -> TestResult<Vec<String>> {
-        Ok(sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
-            .fetch_all(self.0)
-            .await?)
-    }
-    async fn snapshot(&self, table: &str) -> TestResult<Vec<String>> {
-        self.rows(&format!(
-            "SELECT to_jsonb(t)::text FROM {table} t ORDER BY 1"
-        ))
-        .await
-    }
+    .await
 }
 
 #[tokio::test]
 #[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_osno() -> TestResult {
-    let (db, ctx, bus, query) = host().await?;
     let [accounting, closed_quarter] = matrix::OSNO_CASES;
-    matrix::exercise(
-        &SettlementSetup,
-        &FixtureDb(&db),
-        &bus,
-        &query,
-        ctx,
-        accounting,
-    )
-    .await?;
-    let (db, ctx, bus, query) = org_host(db).await?;
-    matrix::exercise(
-        &SettlementSetup,
-        &FixtureDb(&db),
-        &bus,
-        &query,
-        ctx,
-        closed_quarter,
-    )
-    .await?;
-    let (db, ctx, bus, query) = org_host(db).await?;
-    matrix::exercise(
-        &SettlementSetup,
-        &FixtureDb(&db),
-        &bus,
-        &query,
-        ctx,
-        Case::Checkpoint,
-    )
-    .await
+    accounting_case("accounting", accounting).await?;
+    accounting_case("closed_quarter", closed_quarter).await?;
+    accounting_case("checkpoint", Case::Checkpoint).await
 }
 
 #[tokio::test]
 #[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_usn() -> TestResult {
-    let (db, ctx, bus, query) = host().await?;
-    matrix::exercise(
-        &SettlementSetup,
-        &FixtureDb(&db),
-        &bus,
-        &query,
-        ctx,
-        Case::Usn,
-    )
-    .await
+    accounting_case("simplified", Case::Usn).await
 }
 
 #[tokio::test]
 #[ignore = "PASS-2 requires PG19 owner/runtime pools"]
 async fn retained_signed_collection_on_postgres_bus() -> TestResult {
-    let (owner, mut ctx, bus, query) = host().await?;
-    ctx.actor_kind = ActorKind::Service;
-    ctx.active_role_id = "chief_accountant".into();
+    let mut host = Host::fresh("retained").await?;
+    host.ctx.actor_kind = ActorKind::Service;
+    host.ctx.active_role_id = "chief_accountant".into();
     let key = SigningKey::from_bytes(&[13; 32]);
-    let svc = service(&ctx, &key);
-    retained::exercise(&FixtureDb(&owner), &svc, &key, &ctx, &bus, &query).await?;
+    let svc = service(&host.ctx, &key);
+    retained::exercise(
+        &FixtureDb::new(&host.owner, &host.ctx),
+        &svc,
+        &key,
+        &host.ctx,
+        &host.bus,
+        &host.query,
+    )
+    .await?;
+    let Host {
+        owner,
+        ctx,
+        bus,
+        query,
+        ..
+    } = host.reopen().await?;
     let mut collection = svc
         .inspect(&query, &ctx, json!({"retained":true}))
         .await?

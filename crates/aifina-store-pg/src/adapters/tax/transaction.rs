@@ -67,6 +67,25 @@ impl TaxStorePort for Transaction<'_> {
         sql: &str,
         args: Vec<Param>,
     ) -> Result<Vec<BTreeMap<String, String>>, ProblemDetails> {
+        // FOR SHARE also applies the UPDATE policy, which admits only register
+        // periods. Serialize the statutory read with transition_book_period,
+        // then read in a fresh statement snapshot. Bank rows still use FOR SHARE.
+        const PERIOD: &str =
+            include_str!("../../../../aifina-store-sqlite/sql/finbridge/posting_period.sql");
+        let sql = if sql.strip_suffix(" FOR SHARE OF l") == Some(PERIOD) {
+            let [_, Param::Text(org), Param::Text(month)] = args.as_slice() else {
+                return Err(failure("invalid posting period parameters"));
+            };
+            let book = aifina_ledger::domain::coa::BookScope::Rsbu.as_str();
+            sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+                .bind(format!("{org}:period:{book}:{month}"))
+                .execute(&mut *self.0)
+                .await
+                .map_err(failure)?;
+            PERIOD
+        } else {
+            sql
+        };
         let bound = bind_sql_params(args).map_err(failure)?;
         let rows = sqlx::query_with(AssertSqlSafe(sql.to_owned()), bound)
             .fetch_all(&mut *self.0)
