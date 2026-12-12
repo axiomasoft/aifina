@@ -55,10 +55,42 @@ fn amount(cell: &CellValue) -> Result<i64, XmlXsdError> {
     }
 }
 
+// Only account totals can cross the OsvSheetRow boundary. Fold the leaves
+// bottom-up and require every printed subtotal to reconcile on all six sides.
+struct Level {
+    line: OsvSheetRow,
+    children: Option<[[i128; 2]; 3]>,
+}
+
+fn finish_levels(
+    stack: &mut Vec<Level>,
+    depth: usize,
+    out: &mut Vec<OsvSheetRow>,
+) -> Result<(), XmlXsdError> {
+    while stack.len() > depth {
+        let Level { line, children } = stack.pop().ok_or_else(|| invalid("missing OSV parent"))?;
+        let amounts = line.balances.map(|pair| pair.map(i128::from));
+        if children.is_some_and(|sum| sum != amounts) {
+            return Err(invalid("OSV subtotal mismatch"));
+        }
+        if let Some(parent) = stack.last_mut() {
+            let sum = parent.children.get_or_insert_default();
+            for (total, value) in sum.iter_mut().flatten().zip(amounts.into_iter().flatten()) {
+                *total += value;
+            }
+        } else {
+            out.push(line);
+        }
+    }
+    Ok(())
+}
+
 fn parse_sheet(rows: &[ParsedRow], out: &mut Vec<OsvSheetRow>) -> Result<bool, XmlXsdError> {
     let mut account_col = None;
     let mut sections = BTreeMap::new();
     let mut columns = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut indent = None;
     let mut header_complete = false;
     for row in rows {
         if row.cells.is_empty() {
@@ -112,19 +144,36 @@ fn parse_sheet(rows: &[ParsedRow], out: &mut Vec<OsvSheetRow>) -> Result<bool, X
         let Some(cell) = row.cells.iter().find(|c| Some(c.col) == account_col) else {
             return Err(invalid("missing OSV account"));
         };
+        let depth = match &cell.value {
+            CellValue::Text { value } if value.starts_with(char::is_whitespace) => {
+                let prefix = &value[..value.len() - value.trim_start().len()];
+                let unit = *indent.get_or_insert(prefix);
+                let depth = prefix.len() / unit.len();
+                if depth == 0 || depth > 3 || depth > stack.len() || prefix != unit.repeat(depth) {
+                    return Err(invalid("invalid OSV subconto indentation"));
+                }
+                depth
+            }
+            _ => 0,
+        };
+        finish_levels(&mut stack, depth, out)?;
         let account = match &cell.value {
             CellValue::Text { value } => value.trim().to_owned(),
             CellValue::Int { value } => value.to_string(),
             CellValue::Decimal { decimal_str, .. } => decimal_str.clone(),
             _ => return Err(invalid("invalid OSV account")),
         };
-        if matches!(
-            account.trim_end_matches(':').to_lowercase().as_str(),
-            "итого" | "total"
-        ) {
+        if depth == 0
+            && matches!(
+                account.trim_end_matches(':').to_lowercase().as_str(),
+                "итого" | "total"
+            )
+        {
             continue;
         }
-        if account.is_empty() || !account.chars().all(|c| c.is_alphanumeric() || c == '.') {
+        if account.is_empty()
+            || depth == 0 && !account.chars().all(|c| c.is_alphanumeric() || c == '.')
+        {
             return Err(invalid("invalid OSV account code"));
         }
         let mut line = OsvSheetRow {
@@ -136,8 +185,12 @@ fn parse_sheet(rows: &[ParsedRow], out: &mut Vec<OsvSheetRow>) -> Result<bool, X
                 line.balances[group][side] = amount(&cell.value)?;
             }
         }
-        out.push(line);
+        stack.push(Level {
+            line,
+            children: None,
+        });
     }
+    finish_levels(&mut stack, 0, out)?;
     Ok(header_complete)
 }
 
