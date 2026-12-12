@@ -1,6 +1,6 @@
 //! Sber Business GOST transport plugin (`sber_gost`, `CREATED` unsigned draft queue).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -10,8 +10,8 @@ use axioma_banking::{
 use serde::Deserialize;
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 use crate::{RuBankProfile, RuStatementLine, WireDecodeError};
 
@@ -57,9 +57,7 @@ pub fn decode_wire_transaction(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<NormalizedStatementEntry, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: SberGostWireTransaction =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: SberGostWireTransaction = decode_strict_wire(raw)?;
     if !is_valid_rquid(&wire.rq_uid) {
         return Err(WireDecodeError::InvalidRequestId);
     }
@@ -68,11 +66,7 @@ pub fn decode_wire_transaction(
         "HOLD" => StatementEntryStatus::PendingHold,
         other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
     };
-    let is_credit = match wire.direction.as_str() {
-        "CREDIT" => true,
-        "DEBIT" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let is_credit = parse_direction(&wire.direction, "CREDIT", "DEBIT")?;
     let line = RuStatementLine {
         external_entry_id: wire.operation_id,
         booking_date: wire.document_date,

@@ -186,9 +186,21 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    struct RecordingEgress {
-        requests: Mutex<Vec<EgressRequest>>,
-        response_body: Vec<u8>,
+    pub(crate) struct RecordingEgress {
+        pub(crate) requests: Mutex<Vec<EgressRequest>>,
+        pub(crate) response_body: Vec<u8>,
+    }
+
+    impl RecordingEgress {
+        pub(crate) fn new(response_body: Vec<u8>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                response_body,
+            }
+        }
+        pub(crate) fn count(&self) -> usize {
+            self.requests.lock().map(|g| g.len()).unwrap_or(usize::MAX)
+        }
     }
 
     impl EgressPort for RecordingEgress {
@@ -209,7 +221,7 @@ mod tests {
         }
     }
 
-    fn sample_line(date: BusinessDate, amount: Money) -> RuStatementLine {
+    pub(crate) fn sample_line(date: BusinessDate, amount: Money) -> RuStatementLine {
         RuStatementLine {
             external_entry_id: "00017".into(),
             booking_date: date,
@@ -432,19 +444,27 @@ mod tests {
             assert!(captured[0].enforce_draft_only_payload_guard);
         }
 
-        // AI actor must be rejected with 403 before any egress call.
+        // AI actor and missing MFA evidence must both be rejected with 403 before any egress call.
         let mut ai_tenant = tenant.clone();
         ai_tenant.actor_kind = ActorKind::Ai;
-        let ai_tctx = BankTransportCtx {
-            tenant: &ai_tenant,
-            ..tctx
-        };
-        let err = plugin
-            .push_unsigned_payment_draft(&ai_tctx, &conn_id, &proof, &draft)
-            .await
-            .err()
-            .ok_or("expected AI rejection")?;
-        assert_eq!(err.status, 403);
+        for denied_ctx in [
+            BankTransportCtx {
+                tenant: &ai_tenant,
+                ..tctx
+            },
+            BankTransportCtx {
+                mfa_evidence: None,
+                ..tctx
+            },
+        ] {
+            let err = plugin
+                .push_unsigned_payment_draft(&denied_ctx, &conn_id, &proof, &draft)
+                .await
+                .err()
+                .ok_or("expected draft refusal")?;
+            assert_eq!(err.status, 403);
+            assert_eq!(egress.count(), 1);
+        }
         Ok(())
     }
 }

@@ -136,6 +136,19 @@ fn decode<T: DeserializeOwned>(response: &EgressResponse) -> Result<T, ProblemDe
     scan_json_strict(&response.body_bytes).map_err(|_| upstream())?;
     serde_json::from_slice(&response.body_bytes).map_err(|_| upstream())
 }
+fn decode_statement_batch(
+    response: &EgressResponse,
+) -> Result<RawBankStatementBatch, ProblemDetails> {
+    let batch: RawBankStatementBatch = decode(response)?;
+    for entry in &batch.entries {
+        if entry.external_entry_id.trim().is_empty() || entry.amount.minor < 0 {
+            return Err(upstream());
+        }
+        crate::engines::bank::tochka::validate_settlement_reference(entry)
+            .map_err(|_| upstream())?;
+    }
+    Ok(batch)
+}
 /// Authority, connection and single-operation reservation supplied by the fenced host.
 pub struct Connector<'a> {
     /// Configured authenticated gateway.
@@ -231,7 +244,7 @@ impl BankTransport for Proxyma {
                         .map_err(|_| upstream())?,
                 ),
                 Operation::Statement(_) | Operation::Poll(_) => {
-                    Reply::Statement(Box::new(decode(&response)?))
+                    Reply::Statement(Box::new(decode_statement_batch(&response)?))
                 }
             })
         })
@@ -247,7 +260,7 @@ impl BankConnectorPort for Connector<'_> {
     ) -> BoxFuture<'a, Result<RawBankStatementBatch, ProblemDetails>> {
         Box::pin(async move {
             self.bind(org, conn)?;
-            decode(
+            decode_statement_batch(
                 &self
                     .call(
                         "statement.fetch",

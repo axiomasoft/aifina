@@ -1,6 +1,6 @@
 //! Modulbank plugin (`modulbank`, `for-sign` unsigned draft queue).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -10,8 +10,8 @@ use axioma_banking::{
 use serde::Deserialize;
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 use crate::{RuBankProfile, RuStatementLine, WireDecodeError};
 
@@ -59,16 +59,10 @@ pub fn decode_wire_operation(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<NormalizedStatementEntry, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: ModulbankWireOperation =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: ModulbankWireOperation = decode_strict_wire(raw)?;
     let status = parse_operation_status(&wire.status)
         .ok_or_else(|| WireDecodeError::UnknownStatus(wire.status.clone()))?;
-    let is_credit = match wire.direction.as_str() {
-        "Credit" => true,
-        "Debit" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let is_credit = parse_direction(&wire.direction, "Credit", "Debit")?;
     let line = RuStatementLine {
         external_entry_id: wire.abs_id,
         booking_date: wire.executed_date,

@@ -1,6 +1,6 @@
 //! Alfa Business plugin (`alfa`, `for-sign` drafts, numeric `StatementType` wire codec).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{RuStatementLine, WireDecodeError};
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 
 /// Checked Alfa Business `StatementType` (`0`, `1`, or `2`), independent of debit/credit direction.
@@ -79,14 +79,8 @@ pub fn decode_wire_record(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<Option<NormalizedStatementEntry>, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: AlfaWireStatementRecord =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let is_credit = match wire.direction.as_str() {
-        "CREDIT" => true,
-        "DEBIT" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let wire: AlfaWireStatementRecord = decode_strict_wire(raw)?;
+    let is_credit = parse_direction(&wire.direction, "CREDIT", "DEBIT")?;
     let line = RuStatementLine {
         external_entry_id: wire.uuid,
         booking_date: wire.transaction_date,

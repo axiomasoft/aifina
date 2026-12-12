@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use aifina_core::{BusinessDate, DateRange, ProblemDetails};
+use aifina_core::{BusinessDate, DateRange, ProblemDetails, scan_json_strict};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankAccountRefExt, BankDataError, BankDraftReceipt,
@@ -11,7 +11,7 @@ use axioma_banking::{
     draft_only_enforcer::verify_human_draft_proof,
     transport::{decode_egress_json, upstream_error, verify_https_url},
 };
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::nspk_qr::NspkQrRegistration;
 
@@ -42,6 +42,25 @@ impl std::error::Error for WireDecodeError {}
 impl From<BankDataError> for WireDecodeError {
     fn from(err: BankDataError) -> Self {
         Self::Domain(err)
+    }
+}
+
+pub(crate) fn decode_strict_wire<T: DeserializeOwned>(raw: &[u8]) -> Result<T, WireDecodeError> {
+    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)
+}
+
+pub(crate) fn parse_direction(
+    raw: &str,
+    credit: &str,
+    debit: &str,
+) -> Result<bool, WireDecodeError> {
+    if raw == credit {
+        Ok(true)
+    } else if raw == debit {
+        Ok(false)
+    } else {
+        Err(WireDecodeError::UnknownStatus(raw.to_owned()))
     }
 }
 
@@ -105,7 +124,7 @@ pub(crate) async fn fetch_statement_via_proxyma(
         routing_code: Option<&'a str>,
         period: DateRange,
     }
-    call_proxyma(
+    let batch: NormalizedStatementBatch = call_proxyma(
         config,
         ctx,
         provider_code,
@@ -118,7 +137,14 @@ pub(crate) async fn fetch_statement_via_proxyma(
             period,
         },
     )
-    .await
+    .await?;
+    for entry in &batch.entries {
+        if entry.external_entry_id.trim().is_empty() || entry.amount.minor < 0 {
+            return Err(upstream_error());
+        }
+        crate::tochka::validate_settlement_reference(entry).map_err(|_| upstream_error())?;
+    }
+    Ok(batch)
 }
 
 pub(crate) async fn fetch_acquiring_via_proxyma(

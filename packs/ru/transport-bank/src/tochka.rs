@@ -1,6 +1,6 @@
 //! Tochka Open API bank plugin (`tochka`, `for-sign` drafts, SBP & Digital Ruble rail normalization).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -10,8 +10,8 @@ use axioma_banking::{
 use serde::Deserialize;
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 use crate::{RuStatementLine, WireDecodeError};
 
@@ -43,6 +43,22 @@ pub fn is_ascii_uuid36(id: &str) -> bool {
             b.is_ascii_hexdigit()
         }
     })
+}
+
+/// Validates settlement rail references on a normalized statement entry.
+pub fn validate_settlement_reference(
+    entry: &NormalizedStatementEntry,
+) -> Result<(), BankDataError> {
+    match (entry.rail_code.as_deref(), entry.rail_reference.as_deref()) {
+        (Some("sbp"), Some(id))
+            if id.len() == 32 && id.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            Ok(())
+        }
+        (Some("digital_ruble"), None) | (None, None) => Ok(()),
+        (Some("digital_ruble"), Some(id)) if is_ascii_uuid36(id) => Ok(()),
+        _ => Err(BankDataError::RailId),
+    }
 }
 
 /// Normalizes a settled Tochka statement line, classifying SBP (32 ASCII alphanumeric) and
@@ -99,14 +115,8 @@ pub fn decode_wire_transaction(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<NormalizedStatementEntry, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: TochkaWireTransaction =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let is_credit = match wire.credit_debit_indicator.as_str() {
-        "Credit" => true,
-        "Debit" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let wire: TochkaWireTransaction = decode_strict_wire(raw)?;
+    let is_credit = parse_direction(&wire.credit_debit_indicator, "Credit", "Debit")?;
     let line = RuStatementLine {
         external_entry_id: wire.transaction_id,
         booking_date: wire.document_date,

@@ -1,6 +1,6 @@
 //! VTB / CBR FAPI Open Banking plugin (`vtb_cbr_fapi`, `CREATED` drafts, PAR + PKCE S256).
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::{RuStatementLine, WireDecodeError};
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 
 /// Back-channel Pushed Authorization Request (PAR) parameters bound via RFC 7636 PKCE S256.
@@ -86,9 +86,7 @@ pub fn decode_wire_transaction(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<NormalizedStatementEntry, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: VtbFapiWireTransaction =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: VtbFapiWireTransaction = decode_strict_wire(raw)?;
     if wire.fapi_interaction_id.trim().is_empty() {
         return Err(WireDecodeError::InvalidRequestId);
     }
@@ -97,11 +95,7 @@ pub fn decode_wire_transaction(
         "PDNG" => StatementEntryStatus::PendingHold,
         other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
     };
-    let is_credit = match wire.credit_debit_indicator.as_str() {
-        "CRDT" => true,
-        "DBIT" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let is_credit = parse_direction(&wire.credit_debit_indicator, "CRDT", "DBIT")?;
     let line = RuStatementLine {
         external_entry_id: wire.entry_reference,
         booking_date: wire.booking_date,

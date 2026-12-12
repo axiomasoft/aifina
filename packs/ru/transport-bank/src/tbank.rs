@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails, scan_json_strict};
+use aifina_core::{BusinessDate, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankConnectionId, BoxFuture, HumanActorProof};
 use axioma_banking::{
     AcquiringSlipBatch, BankAccountRef, BankDataError, BankDraftReceipt, BankProviderPlugin,
@@ -13,8 +13,8 @@ use jiff::civil::{Time, time};
 use serde::Deserialize;
 
 use crate::proxyma::{
-    ProxymaConfig, create_nspk_qr_via_proxyma, fetch_acquiring_via_proxyma,
-    fetch_statement_via_proxyma, push_draft_via_proxyma,
+    ProxymaConfig, create_nspk_qr_via_proxyma, decode_strict_wire, fetch_acquiring_via_proxyma,
+    fetch_statement_via_proxyma, parse_direction, push_draft_via_proxyma,
 };
 use crate::{RuStatementLine, WireDecodeError};
 
@@ -87,19 +87,13 @@ pub fn decode_wire_operation(
     raw: &[u8],
     occurrence_seq: u64,
 ) -> Result<NormalizedStatementEntry, WireDecodeError> {
-    scan_json_strict(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
-    let wire: TbankWireOperation =
-        serde_json::from_slice(raw).map_err(|_| WireDecodeError::MalformedPayload)?;
+    let wire: TbankWireOperation = decode_strict_wire(raw)?;
     let status = match wire.operation_status.as_str() {
         "Authorization" => StatementEntryStatus::PendingHold,
         "Transaction" => StatementEntryStatus::PostedSettled,
         other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
     };
-    let is_credit = match wire.type_of_operation.as_str() {
-        "Credit" => true,
-        "Debit" => false,
-        other => return Err(WireDecodeError::UnknownStatus(other.to_owned())),
-    };
+    let is_credit = parse_direction(&wire.type_of_operation, "Credit", "Debit")?;
     let moscow_time: Time = wire
         .moscow_time
         .parse()
