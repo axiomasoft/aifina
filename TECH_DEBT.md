@@ -150,12 +150,12 @@
 - **[PASS-2] P5.5a (Treasury Core):** Exercise all 7 contract-kind rounding/day-count boundary matrices, concurrent reservation/settlement replay, and live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/restart/FK suites once P5.5b adapters land.
 
 - [PASS-2] P5.5b — `packs/ru/connector/bank/src/treasury_requests.rs` and both `src/treasury/treasury_repo.rs` adapters. Run the §6b.3 live PG19 and file-backed SQLite3MC upgrade, restart and FK matrix. Check statement replay, failure between reservation and audit, direct BEC CHECK, cross-organization and sensitive-article isolation through SQL and HTTP, and 20 concurrent requests against one budget line.
-- [PASS-2] P5.6a — `crates/aifina-rs/crates/aifina-schema-gen/src/treasury_tables.rs:16`. Verify snapshot isolation under the PG application role and SQLite3MC upgrade/reopen through the persistence adapters.
+- [PASS-2: CLOSED W4.7c sha=d095411a] P5.6a — `crates/aifina-rs/crates/aifina-schema-gen/src/treasury_tables.rs:16`. Verify snapshot isolation under the PG application role and SQLite3MC upgrade/reopen through the persistence adapters.
 - [PASS-2: CLOSED W4.7b sha=30896ba6] P5.6a — `crates/aifina-rs/crates/aifina-treasury/src/forecast/cash_gap_engine.rs:10`. Extend boundary coverage for aggregate overflow, overlapping commitments, and production calendar overrides when wiring the forecast data sources.
 - **[PASS-2: CLOSED W4.7b sha=30896ba6] P5.6a (Cash Forecast & ENS Reserve Core):** Verify live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/reopen persistence adapters, aggregate `i64` overflow boundaries, overlapping commitment dedup, and production work-calendar feeds in PASS-2.
 
-- [PASS-2] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys.
-- [PASS-2] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host.
+- [PASS-2: CLOSED W4.7c sha=d095411a] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys.
+- [PASS-2: CLOSED W4.7c sha=d095411a] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host.
 
 ## Первичные документы
 

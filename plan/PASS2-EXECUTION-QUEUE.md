@@ -132,11 +132,11 @@
 
 ### Card W4.7 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L153` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.6a — `crates/aifina-schema-gen/src/treasury_tables.rs:16`. Verify snapshot isolation under the PG application role and SQLite3MC upgrade/reopen through the persistence adapters.
+- [x] `L153` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.6a — `crates/aifina-schema-gen/src/treasury_tables.rs:16`. Verify snapshot isolation under the PG application role and SQLite3MC upgrade/reopen through the persistence adapters. *(closed W4.7c sha=d095411a)*
 - [x] `L154` (Tier B [Neon Medium]): - [PASS-2] P5.6a — `crates/aifina-treasury/src/forecast/cash_gap_engine.rs:10`. Extend boundary coverage for aggregate overflow, overlapping commitments, and production calendar overrides when wiring the forecast data sources. *(closed W4.7b sha=30896ba6)*
 - [x] `L155` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P5.6a (Cash Forecast & ENS Reserve Core):** Verify live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/reopen persistence adapters, aggregate `i64` overflow boundaries, overlapping commitment dedup, and production work-calendar feeds in PASS-2. *(closed W4.7b sha=30896ba6)*
-- [ ] `L157` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys.
-- [ ] `L158` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host.
+- [x] `L157` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.6b §6b.3 — `packs/ru/connector/bank/src/ru_ens_piggy_bank.rs:24`. Compare PG19 and SQLite3MC daily-series hashes after reopen and populated upgrades in Asia/Kamchatka, including June 29 and December 30 statutory dates and SQLite foreign keys. *(closed W4.7c sha=d095411a)*
+- [x] `L158` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.6b §6b.4 — `packs/ru/connector/bank/src/forecast/mod.rs:39`. Exercise concurrent generation, receipt replay, rollback, and cross-tenant/org reads and writes as axioma_app and through the native host. *(closed W4.7c sha=d095411a)*
 
 ## Wave 5: Primary Docs, Inventory/Assets, BFO & Dual-DB Parity (P6.x)
 
