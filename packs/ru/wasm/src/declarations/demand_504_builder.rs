@@ -35,6 +35,12 @@ pub fn demand_deadlines(
     article: DemandArticle,
     working_dates: &BTreeSet<String>,
 ) -> Result<DemandDeadlines, PackErr> {
+    for date in [delivered_on, received_on]
+        .into_iter()
+        .chain(working_dates.iter().map(String::as_str))
+    {
+        crate::osno::parse_iso_date(date)?;
+    }
     if received_on < delivered_on {
         return Err(PackErr::invalid("receipt predates demand delivery"));
     }
@@ -90,9 +96,10 @@ pub fn build_answer(
             .map(DemandAnswer::AmendedReturn)
             .ok_or_else(|| PackErr::invalid("correction number overflow"));
     }
+    let demand_id = super::attribute(demand_id)?;
     let mut xml = format!(
         r#"<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="ON_OTTRNDS_{}" ВерсФорм="5.04"><ТаблПоясн>"#,
-        escape_xml(demand_id)
+        demand_id
     );
     for item in items {
         for field in [item.item_code, item.explanation] {

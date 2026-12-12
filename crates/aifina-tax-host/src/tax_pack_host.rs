@@ -12,6 +12,9 @@ use wasmtime::{Store, component::Component};
 pub(crate) mod component_cache;
 
 #[cfg(test)]
+#[path = "tax_pack_host/tests/statutory_stream.rs"]
+mod statutory_stream;
+#[cfg(test)]
 mod trap_mapping;
 
 #[expect(
@@ -67,6 +70,10 @@ fn instantiate_guest(
         Err(err) => Err((err, Some(store))),
     }
 }
+
+// Keep individual WIT calls within the existing fuel and deadline even for structured rows.
+// A caller chunk remains atomic at the sink and is still limited to 2,000 rows.
+const ROWS_PER_CALL: usize = 400;
 
 impl TaxPackHost {
     /// Instantiate the component on the batch engine with no database or ambient host imports.
@@ -149,6 +156,9 @@ impl TaxPackHost {
         chunks: impl IntoIterator<Item = (&'a str, &'a str)>,
         emit: impl FnMut(&[u8]) -> wasmtime::Result<()>,
     ) -> wasmtime::Result<()> {
+        let parsed: serde_json::Value =
+            serde_json::from_str(header).map_err(wasmtime::Error::msg)?;
+        check_base_snapshot(&parsed)?;
         self.stream_chunks(
             form,
             version,
@@ -161,7 +171,18 @@ impl TaxPackHost {
                 if rows.len() > 2000 {
                     return Err(wasmtime::Error::msg("chunk exceeds 2000 rows"));
                 }
-                Ok((section, raw.to_owned()))
+                if rows.len() <= ROWS_PER_CALL {
+                    return Ok((section, vec![raw.to_owned()]));
+                }
+                // Never normalize a duplicate key or a noncanonical amount into an accepted row.
+                check_jcs(raw, &rows)?;
+                let parts = rows
+                    .chunks(ROWS_PER_CALL)
+                    .map(|part| {
+                        aifina_core::canonicalize_jcs_string(part).map_err(wasmtime::Error::msg)
+                    })
+                    .collect::<wasmtime::Result<_>>()?;
+                Ok((section, parts))
             }),
             emit,
         )
@@ -177,7 +198,7 @@ impl TaxPackHost {
         period: &str,
         header: &str,
         boxes: &[TagAggregate],
-        chunks: impl IntoIterator<Item = wasmtime::Result<(&'a str, String)>>,
+        chunks: impl IntoIterator<Item = wasmtime::Result<(&'a str, Vec<String>)>>,
         mut emit: impl FnMut(&[u8]) -> wasmtime::Result<()>,
     ) -> wasmtime::Result<()> {
         let compiler = self.guest.aifina_tax_streaming().stream_compiler();
@@ -186,13 +207,20 @@ impl TaxPackHost {
             compiler.call_constructor(&mut self.store, form, version, period, header, boxes)?;
         let result = (|| {
             for result in chunks {
-                let (section, chunk) = result?;
-                arm(&mut self.store)?;
-                emit(
-                    &compiler
+                let (section, parts) = result?;
+                let mut output = Vec::new();
+                for chunk in parts {
+                    arm(&mut self.store)?;
+                    let bytes = compiler
                         .call_push_chunk(&mut self.store, handle, section, &chunk)?
-                        .map_err(|e| wasmtime::Error::msg(e.detail))?,
-                )?;
+                        .map_err(|e| wasmtime::Error::msg(e.detail))?;
+                    if output.is_empty() {
+                        output = bytes;
+                    } else {
+                        output.extend(bytes);
+                    }
+                }
+                emit(&output)?;
             }
             arm(&mut self.store)?;
             emit(
@@ -202,10 +230,30 @@ impl TaxPackHost {
             )
         })();
         arm(&mut self.store)?;
-        handle.resource_drop(&mut self.store)?;
-        result
+        let cleanup = handle.resource_drop(&mut self.store);
+        result.and(cleanup)
     }
 }
+// The pure guest can require a reference for carried sections. Parse its typed ID here,
+// before the compact and streaming paths diverge.
+fn check_base_snapshot(header: &serde_json::Value) -> wasmtime::Result<()> {
+    let input = header.get("input").unwrap_or(header);
+    if let Some(id) = input.get("baseSnapshotId").filter(|v| !v.is_null()) {
+        aifina_core::TaxId::parse(id.as_str().unwrap_or_default()).map_err(wasmtime::Error::msg)?;
+    }
+    Ok(())
+}
+
+fn check_jcs(raw: &str, value: &impl serde::Serialize) -> wasmtime::Result<()> {
+    aifina_core::scan_json_strict(raw.as_bytes()).map_err(wasmtime::Error::msg)?;
+    if aifina_core::canonicalize_jcs_string(value).map_err(wasmtime::Error::msg)? != raw {
+        return Err(wasmtime::Error::msg(
+            "declaration input must be canonical JCS",
+        ));
+    }
+    Ok(())
+}
+
 /// Map a guest or host failure to the `aifina.tax.component_failed` problem (HTTP 422).
 pub fn component_failed(e: impl ToString) -> aifina_core::ProblemDetails {
     aifina_core::ProblemDetails::from_code("aifina.tax.component_failed", e.to_string())
@@ -255,7 +303,7 @@ impl TaxPackHost {
         let values=deltas.into_iter().map(|d|serde_json::json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect::<Vec<_>>();
         aifina_core::canonicalize_jcs_string(&values).map_err(component_failed)
     }
-    /// Compile a filing, streaming its input rows in 2000-row chunks when there are more than 2000.
+    /// Compile a filing, streaming large batches within the per-export budget.
     pub fn compile_filing(
         &mut self,
         form: &str,
@@ -273,12 +321,14 @@ impl TaxPackHost {
             .collect::<Vec<_>>();
         let mut filing: serde_json::Value =
             serde_json::from_str(batch).map_err(component_failed)?;
-        if let Some(input) = filing.get_mut("input")
-            && input["rows"]
-                .as_array()
-                .is_some_and(|rows| rows.len() > 2000)
-        {
-            let serde_json::Value::Array(rows) = input["rows"].take() else {
+        check_base_snapshot(&filing).map_err(component_failed)?;
+        if filing["input"]["rows"].as_array().is_some_and(|rows| {
+            rows.len() > 2000
+                || (rows.len() > ROWS_PER_CALL
+                    && rows.iter().any(|row| row.get("sectionCode").is_some()))
+        }) {
+            check_jcs(batch, &filing).map_err(component_failed)?;
+            let serde_json::Value::Array(rows) = filing["input"]["rows"].take() else {
                 return Err(component_failed("expected filing rows"));
             };
             let header = aifina_core::canonicalize_jcs_string(&filing).map_err(component_failed)?;
@@ -289,9 +339,9 @@ impl TaxPackHost {
                 period,
                 &header,
                 &boxes,
-                rows.chunks(2000).map(|chunk| {
+                rows.chunks(ROWS_PER_CALL).map(|chunk| {
                     aifina_core::canonicalize_jcs_string(&chunk)
-                        .map(|json| ("main", json))
+                        .map(|json| ("main", vec![json]))
                         .map_err(wasmtime::Error::msg)
                 }),
                 |bytes| {

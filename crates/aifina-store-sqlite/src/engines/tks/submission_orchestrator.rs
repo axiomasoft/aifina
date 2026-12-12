@@ -1,4 +1,8 @@
 //! Transactional submission and demand handlers shared by both production stores.
+#[cfg(test)]
+#[path = "tests/submission_authority.rs"]
+mod submission_authority;
+
 use super::{
     approval,
     demand_504_builder::{DemandAnswer, DemandItem, build_answer},
@@ -83,6 +87,99 @@ struct SignedReturn {
 }
 fn decode(s: &str) -> Result<Vec<u8>, ProblemDetails> {
     STANDARD.decode(s).map_err(invalid)
+}
+// Reject detached signatures over different bytes before queuing. Full chain verification
+// remains in the certified provider after the transaction.
+fn require_content_binding(
+    bytes: &[u8],
+    signature: &[u8],
+    detail: &str,
+) -> Result<[u8; 32], ProblemDetails> {
+    let cms = aifina_crypto_gost::inspect_cms_der(signature)?;
+    let digest = aifina_crypto_gost::streebog_256(bytes);
+    if cms.digest_oid != "1.2.643.7.1.1.2.2"
+        || !cms.has_signing_cert_v2
+        || cms.content_digest_hex != hex::encode(digest)
+    {
+        return Err(invalid(detail));
+    }
+    Ok(digest)
+}
+
+// Only the signing engine can attest scope and parent checks for this exact payload.
+// Check the latest lookup before filtering status so a revocation cannot expose an older grant.
+async fn require_authority(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    digest: &[u8; 32],
+    signature: &[u8],
+    mandate: Option<&aifina_ports::MchdAttachment>,
+    now: i64,
+) -> Result<(), ProblemDetails> {
+    use aifina_tax::ports::Param;
+    let denied = || {
+        ProblemDetails::from_code(
+            "aifina.authz.access_denied",
+            "current mandate bound to the signed return required",
+        )
+        .with_status(403)
+    };
+    let rows = db
+        .rows(
+            "SELECT s.inspection_jcs,s.actor_id,s.mchd_id,m.mchd_guid,m.principal_inn,c.status,c.request_id
+         FROM doc_ukep_signature s
+         LEFT JOIN doc_mchd_registry m ON m.org_id=s.org_id AND m.id=s.mchd_id
+           AND m.representative_vault_id=s.signer_vault_id
+           AND s.t_sig_ms BETWEEN m.valid_from_ms AND m.valid_to_ms
+           AND $4 BETWEEN m.valid_from_ms AND m.valid_to_ms AND s.t_sig_ms <= $4
+         LEFT JOIN doc_mchd_cache c ON c.org_id=m.org_id AND c.mchd_id=m.id
+           AND c.id=(SELECT x.id FROM doc_mchd_cache x WHERE x.org_id=m.org_id AND x.mchd_id=m.id
+                     ORDER BY x.received_at_ms DESC,x.id DESC LIMIT 1)
+           AND c.received_at_ms BETWEEN $5 AND $4 AND c.received_at_ms >= s.t_sig_ms
+           AND c.consumed_at_ms BETWEEN c.received_at_ms AND $4 AND c.cache_mode='SINGLE_USE'
+         WHERE s.org_id=$1 AND s.payload_streebog256=$2 AND s.cms_der=$3 LIMIT 2",
+            vec![
+                ctx.org_id.as_str().into(),
+                Param::Bytes(digest.to_vec()),
+                Param::Bytes(signature.to_vec()),
+                now.into(),
+                now.saturating_sub(999).into(),
+            ],
+        )
+        .await?;
+    // Direct external signatures have no local signing record. Never allow stripping
+    // the attachment from a registered representative's signature.
+    if rows.is_empty() && mandate.is_none() {
+        return Ok(());
+    }
+    let [row] = rows.as_slice() else {
+        return Err(denied());
+    };
+    if row["actor_id"] != ctx.actor_id.as_str() {
+        return Err(denied());
+    }
+    let proof: serde_json::Value =
+        serde_json::from_str(&row["inspection_jcs"]).map_err(|_| denied())?;
+    match (proof["requiresMandate"].as_bool(), mandate) {
+        (Some(false), None) if !row.contains_key("mchd_id") => Ok(()),
+        (Some(true), Some(m))
+            if row.get("mchd_guid") == Some(&m.mchd_guid)
+                && row
+                    .get("request_id")
+                    .is_some_and(|id| proof["mandateRequestId"] == *id)
+                && row.get("status").is_some_and(|s| s == "ACTIVE")
+                && row
+                    .get("principal_inn")
+                    .is_some_and(|inn| !inn.is_empty() && proof["principalInn"] == *inn) =>
+        {
+            let refs = [&m.xml_bytes, &m.signature_bytes]
+                .map(|b| format!("vault://sha256/{}", hex::encode(Sha256::digest(b))));
+            (proof["mandateFiles"] == json!(refs))
+                .then_some(())
+                .ok_or_else(denied)
+        }
+        _ => Err(denied()),
+    }
 }
 fn malformed(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()).with_status(400)
@@ -214,15 +311,20 @@ pub async fn command(
     }
     host.validate(&form.schema, xsd, &xml)?;
     let signature = decode(&req.signature_b64)?;
-    let cms = aifina_crypto_gost::inspect_cms_der(&signature)?;
-    let digest = aifina_crypto_gost::streebog_256(&xml);
-    if cms.digest_oid != "1.2.643.7.1.1.2.2"
-        || !cms.has_signing_cert_v2
-        || cms.content_digest_hex != hex::encode(digest)
-    {
-        return Err(invalid("CAdES-BES must bind the exact validated return"));
-    }
+    let digest = require_content_binding(
+        &xml,
+        &signature,
+        "CAdES-BES must bind the exact validated return",
+    )?;
     let mchd = req.mchd.map(Attachment::validated).transpose()?;
+    require_authority(db, ctx, &digest, &signature, mchd.as_ref(), now).await?;
+    if let Some(mandate) = &mchd {
+        require_content_binding(
+            &mandate.xml_bytes,
+            &mandate.signature_bytes,
+            "CAdES-BES must bind the exact mandate",
+        )?;
+    }
     let id = req.submission_id.unwrap_or_else(TaxId::generate);
     let org = ctx.org_id.as_str();
     let knd = snap

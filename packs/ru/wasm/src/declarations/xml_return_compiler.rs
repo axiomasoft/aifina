@@ -65,6 +65,14 @@ impl ReturnCompiler {
                 });
             }
         }
+        if flags.contains(&Some(1)) {
+            let base = req_str(as_obj(input, "input")?, "baseSnapshotId")?;
+            if !base.starts_with("tax_") || base.len() != 30 {
+                return Err(PackErr::invalid(
+                    "unchanged book requires a base tax snapshot",
+                ));
+            }
+        }
         if knd != "1151001" && flags != [None; 2] {
             return Err(PackErr::invalid("VAT books require KND 1151001"));
         }
@@ -158,7 +166,8 @@ impl ReturnCompiler {
             }
             self.advance(&mut xml, &mut cursor, idx)?;
             let number = attribute(req_str(row, "invoiceNumber")?)?;
-            let date = attribute(req_str(row, "invoiceDate")?)?;
+            let date = req_str(row, "invoiceDate")?;
+            crate::osno::parse_iso_date(date)?;
             let vat = req_obj(row, "vat")?;
             if req_str(vat, "currency")? != "RUB" {
                 return Err(PackErr::invalid("invoice VAT currency must be RUB"));

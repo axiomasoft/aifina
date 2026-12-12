@@ -27,6 +27,8 @@ use crate::{
     LocalWsRelayConfig, MchdFormat, Pkcs11DriverConfig, SkziRuntimeConfig, UkepSigningRuntime,
 };
 
+mod authority;
+
 struct StubCrypto;
 impl CryptoProvider for StubCrypto {
     fn sign_detached(
@@ -42,11 +44,12 @@ impl CryptoProvider for StubCrypto {
     }
     fn verify_detached(
         &self,
-        _payload: &[u8],
+        payload: &[u8],
         sig: &CmsSignature,
     ) -> Result<VerificationReport, ProblemDetails> {
         Ok(VerificationReport {
-            valid: sig.detached && !sig.der_bytes.is_empty(),
+            // This fixture signs the Streebog digest. Require the exact input on verification.
+            valid: sig.detached && sig.der_bytes == aifina_crypto_gost::streebog_256(payload),
             cades_level: sig.level,
             status_code: 0,
             trusted_tsp_gen_time_ms: Some(1_750_000_000_000),
@@ -185,7 +188,8 @@ fn sample_intent(now: i64) -> Result<SigningIntentEnvelope, Box<dyn std::error::
         org_id: OrgId::parse("org_01J00000000000000000000001")?,
         actor_id: ActorId::parse("usr_01J00000000000000000000001")?,
         canonical_payload_jcs: r#"{"doc":"upd-503"}"#.to_owned(),
-        payload_sha256_hex: "b".repeat(64),
+        payload_sha256_hex: "dc1a82c6cb10ec87ec6fbf193d7e2e7a702b23a5582c0d65839384ca4927b94a"
+            .into(),
         metadata: SigningDisplayMetadata {
             document_id: PrefixedUlid::parse("doc_01J00000000000000000000001")?,
             document_type: "upd_5_03".to_owned(),

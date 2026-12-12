@@ -232,6 +232,15 @@ impl CprrMandateClient {
         report: &VerificationReport,
         now_ms: i64,
     ) -> Result<MandateRegistryOutcome, ProblemDetails> {
+        if !report.valid || report.status_code != 0 {
+            return Err(invalid("invalid document signature report"));
+        }
+        if !crate::tks::mchd_envelope::is_hyphenated_guid(&binding.guid)
+            || binding.authority_code.trim().is_empty()
+            || binding.authority_name.trim().is_empty()
+        {
+            return Err(invalid("invalid mandate identity or scope"));
+        }
         let t_sig_ms = report
             .trusted_tsp_gen_time_ms
             .ok_or_else(|| invalid("missing trusted TSP signature timestamp"))?;

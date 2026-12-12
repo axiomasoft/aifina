@@ -187,25 +187,26 @@ mod tests {
             id.as_str()
         );
         let flags = r#"{"NO_NDS.81":0,"NO_NDS.91":1}"#;
-        let batch = format!(r#"{{"rows":[{row}],"sectionFlags":{flags}}}"#);
-        assert_eq!(crate::json::to_jcs_string(&parse_json(&batch)?), batch);
+        let batch = format!(
+            r#"{{"baseSnapshotId":"tax_01J00000000000000000000001","rows":[{row}],"sectionFlags":{flags}}}"#
+        );
         let boxes = [("RU:VAT:S3:L010:TAX".into(), turnover.balance.minor)];
         let compile = || compile_return_xml("1151001", "5.12", "2026-Q1", &boxes, &batch);
         let bytes = compile()?;
-        assert_eq!(bytes, compile()?);
+        let expected = r#"<?xml version="1.0" encoding="windows-1251"?><Файл ВерсФорм="5.12"><Документ КНД="1151001" Период="2026-Q1"><НДС><Показатель Код="RU:VAT:S3:L010:TAX" СумРуб="30000" ОстКоп="40"/><КнигаПокуп КодРазд="NO_NDS.81" ПризнСвед="0"><СчетФактура Номер="doc_01J00000000000000000000000" Дата="2026-03-31" НДСКоп="3000040"/></КнигаПокуп><КнигаПрод КодРазд="NO_NDS.91" ПризнСвед="1"></КнигаПрод></НДС></Документ></Файл>"#;
         let (xml, errors) = encoding_rs::WINDOWS_1251.decode_without_bom_handling(&bytes);
         assert!(!errors);
-        assert!(xml.contains(r#"ВерсФорм="5.12"><Документ КНД="1151001""#));
-        assert!(xml.contains(r#"СумРуб="30000" ОстКоп="40""#));
-        assert!(xml.contains(r#"КодРазд="NO_NDS.81" ПризнСвед="0"><СчетФактура"#));
-        assert!(xml.contains(id.as_str()));
-        assert!(xml.contains(r#"КодРазд="NO_NDS.91" ПризнСвед="1"></КнигаПрод>"#));
-        let header = format!(r#"{{"sectionFlags":{flags}}}"#);
+        assert_eq!(xml, expected);
+        let header = format!(
+            r#"{{"baseSnapshotId":"tax_01J00000000000000000000001","sectionFlags":{flags}}}"#
+        );
         let mut stream = ReturnCompiler::new("1151001", "5.12", "2026-Q1", &boxes, &header)?;
         let mut out = stream.push_chunk("NO_NDS.81", &format!("[{row}]"))?;
         assert!(!out.is_empty());
         out.extend(stream.finish()?);
-        assert_eq!(out, bytes);
+        let (stream_xml, errors) = encoding_rs::WINDOWS_1251.decode_without_bom_handling(&out);
+        assert!(!errors);
+        assert_eq!(stream_xml, expected);
         for (knd, version) in [
             ("1152017", "5.08"),
             ("1152017", "5.09"),
