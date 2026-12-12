@@ -60,7 +60,16 @@ fn check() -> Result<Value> {
         let bytes = fs::read(tools::file(name)?).map_err(invalid)?;
         match path.extension().and_then(|e| e.to_str()) {
             Some("yaml") => {
-                aifina_studio::adapters::yaml_loader::load_file(&path)?;
+                use aifina_studio::domain::invalid as invalid_form;
+                if path.parent() != Some(Path::new("studio"))
+                    || !(name.ends_with(".aifina.yaml") || name.ends_with(".axioma.yaml"))
+                {
+                    return Err(invalid_form(
+                        "Expected studio/*.aifina.yaml or studio/*.axioma.yaml",
+                    ));
+                }
+                let content = std::str::from_utf8(&bytes).map_err(invalid_form)?;
+                aifina_studio::adapters::yaml_loader::load(content)?;
             }
             Some("wit") => {
                 wit_parser::Resolve::default()

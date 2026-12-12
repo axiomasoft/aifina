@@ -14,10 +14,19 @@ pub(super) const RETURN_CANCEL: &str = "sellers.eaeu.return_cancel";
 pub(super) const SUBMIT_STATFORM: &str = "sellers.eaeu.submit_statform";
 pub(super) const SUBMIT_KND1151088: &str = "sellers.eaeu.submit_knd1151088";
 
-pub(super) fn ability(key: &str) -> Option<&'static str> {
+// Studio actions use two segments. Resolve only the declared filing actions.
+fn canonical_command(key: &str) -> &str {
     match key {
+        "sellers_eaeu.submit_statform" => SUBMIT_STATFORM,
+        "sellers_eaeu.submit_knd1151088" => SUBMIT_KND1151088,
+        _ => key,
+    }
+}
+
+pub(super) fn ability(key: &str) -> Option<&'static str> {
+    match canonical_command(key) {
         CONFIRM_0VAT | SWEEP_180D | RETURN_CANCEL => Some("sellers.report.post"),
-        SUBMIT_STATFORM | SUBMIT_KND1151088 => Some("tax.declaration.sign_submit"),
+        SUBMIT_STATFORM | SUBMIT_KND1151088 => Some(crate::engines::tks::approval::ABILITY),
         _ => None,
     }
 }
@@ -28,7 +37,7 @@ pub(super) async fn dispatch(
     p: &Value,
     now: i64,
 ) -> Result<String> {
-    match key {
+    match canonical_command(key) {
         CONFIRM_0VAT => confirm_0vat(db, ctx, p).await,
         SWEEP_180D => sweep_180d(db, ctx, p, now).await,
         RETURN_CANCEL => return_cancel(db, ctx, p).await,
@@ -326,6 +335,15 @@ async fn sweep_180d(
     jcs(&json!({"aggregateId":ctx.org_id,"asOf":as_of,"expiredCount":exp.len(),"expired":exp}))
 }
 
+// Studio grids require snake_case keys. Reuse the serialized report values, including nulls.
+fn add_studio_columns(rows: &mut [Value], columns: &[(&str, &str)]) {
+    for row in rows {
+        for &(alias, field) in columns {
+            row[alias] = row[field].clone();
+        }
+    }
+}
+
 /// Returns `(eaeuQueue, vatZeroTracker)` arrays projected for `sellers.report.get`.
 pub(super) async fn report_projection(
     db: &mut impl TaxStorePort,
@@ -333,7 +351,7 @@ pub(super) async fn report_projection(
     report: &str,
 ) -> Result<(Value, Value)> {
     let qsql = "SELECT q.id,q.report_line_id,q.eaeu_country_code,q.compliance_track,q.tnved_10_code,CAST(q.gross_weight_mg AS TEXT) AS w,q.notification_date,q.upd_7d_due_on,q.fts_statform_10wd_due_on,q.knd1151088_due_on,q.sla_due_on,q.vat_0pct_180d_confirm_due,q.fts_reg_number,q.supersedes_fts_reg_no,q.status FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id WHERE q.org_id=$1 AND l.report_id=$2 ORDER BY q.id";
-    let q: Vec<Value> = db.rows(qsql, bind![org, report]).await?.iter().map(|r| {
+    let mut q: Vec<Value> = db.rows(qsql, bind![org, report]).await?.iter().map(|r| {
         json!({"id":r["id"],"reportLineId":r["report_line_id"],"countryCode":r["eaeu_country_code"],"complianceTrack":r["compliance_track"],"tnved10Code":r.get("tnved_10_code"),"grossWeightMg":r.get("w").and_then(|s|s.parse::<i64>().ok()),"notificationDate":r.get("notification_date"),"upd7dDueOn":r.get("upd_7d_due_on"),"ftsStatform10wdDueOn":r.get("fts_statform_10wd_due_on"),"knd1151088DueOn":r.get("knd1151088_due_on"),"slaDueOn":r["sla_due_on"],"vat0pct180dConfirmDue":r.get("vat_0pct_180d_confirm_due"),"ftsRegNumber":r.get("fts_reg_number"),"supersedesFtsRegNo":r.get("supersedes_fts_reg_no"),"status":r["status"]})
     }).collect();
     let ssql = "SELECT s.id,s.queue_id,s.report_line_id,s.shipment_date,s.confirm_due_on,s.seller_tax_regime,s.fallback_vat_rate_code,CAST(s.export_base_minor AS TEXT) AS b,s.currency,s.status,s.fns_statement_list_ref,s.confirmed_on,s.vat_section4_quarter,CAST(s.recalc_vat_minor AS TEXT) AS rv,CAST(s.recalc_penalty_minor AS TEXT) AS rp,s.recalc_account_code,s.radar_signal_event_id FROM mkt_eaeu_import_statement_165nk s JOIN mkt_seller_report_line l ON l.org_id=s.org_id AND l.id=s.report_line_id WHERE s.org_id=$1 AND l.report_id=$2 ORDER BY s.id";
@@ -347,5 +365,29 @@ pub(super) async fn report_projection(
         };
         t.push(json!({"id":r["id"],"queueId":r["queue_id"],"reportLineId":r["report_line_id"],"shipmentDate":r["shipment_date"],"confirmDueOn":r["confirm_due_on"],"sellerTaxRegime":r["seller_tax_regime"],"fallbackVatRateCode":r["fallback_vat_rate_code"],"exportBase":WireMoney::new(field(&r,"b")?,ccy),"status":r["status"],"fnsStatementListRef":r.get("fns_statement_list_ref"),"confirmedOn":r.get("confirmed_on"),"vatSection4Quarter":r.get("vat_section4_quarter"),"recalcVat":wm("rv")?,"recalcPenalty":wm("rp")?,"recalcAccountCode":r.get("recalc_account_code"),"radarSignalEventId":r.get("radar_signal_event_id")}));
     }
+    add_studio_columns(
+        &mut q,
+        &[
+            ("country_code", "countryCode"),
+            ("compliance_track", "complianceTrack"),
+            ("sla_due_on", "slaDueOn"),
+            ("upd7d_due_on", "upd7dDueOn"),
+            ("fts_statform10wd_due_on", "ftsStatform10wdDueOn"),
+            ("knd1151088_due_on", "knd1151088DueOn"),
+            ("vat0pct180d_confirm_due", "vat0pct180dConfirmDue"),
+            ("fts_reg_number", "ftsRegNumber"),
+            ("supersedes_fts_reg_no", "supersedesFtsRegNo"),
+        ],
+    );
+    add_studio_columns(
+        &mut t,
+        &[
+            ("queue_id", "queueId"),
+            ("confirm_due_on", "confirmDueOn"),
+            ("fns_statement_list_ref", "fnsStatementListRef"),
+            ("recalc_vat", "recalcVat"),
+            ("recalc_penalty", "recalcPenalty"),
+        ],
+    );
     Ok((Value::Array(q), Value::Array(t)))
 }

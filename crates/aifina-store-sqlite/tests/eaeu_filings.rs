@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 const STAT: &str = "sellers.eaeu.submit_statform";
 const KND: &str = "sellers.eaeu.submit_knd1151088";
+const STUDIO_STAT: &str = "sellers_eaeu.submit_statform";
+const STUDIO_KND: &str = "sellers_eaeu.submit_knd1151088";
 const STAT_TOPIC: &str = "ru.eaeu.fts_statform";
 const KND_TOPIC: &str = "ru.eaeu.knd1151088";
 const INVALID: &str = "aifina.validation.invalid_payload";
@@ -24,9 +26,13 @@ fn post(f: &mut Fx) -> Test<Vec<Value>> {
 }
 
 fn shipments() -> Test<(Fx, String, String)> {
+    shipments_with_export("B2C_KVO26")
+}
+
+fn shipments_with_export(segment: &str) -> Test<(Fx, String, String)> {
     let mut f = Fx::new()?;
     f.seed(REPORT,&[
-        ("out","B2C_KVO26",90_000,"2026-05-15",json!({"destinationCountry":"112","commodityCode":"6109100000","grossWeightMg":1500,"direction":"EXPORT"})),
+        ("out",segment,90_000,"2026-05-15",json!({"destinationCountry":"112","commodityCode":"6109100000","grossWeightMg":1500,"direction":"EXPORT"})),
         ("in","EAEU_DIRECT_EXPORT",100_000,"2026-05-18",json!({"destinationCountry":"417","commodityCode":"6109100001","grossWeightMg":4000,"direction":"IMPORT"})),
     ])?;
     let q = post(&mut f)?;
@@ -71,7 +77,7 @@ fn pristine(f: &Fx, count: usize) -> Test {
 #[test]
 fn human_approval_precedes_filing_validation() -> Test {
     let (mut f, _, id) = shipments()?;
-    for key in [STAT, KND] {
+    for key in [STAT, KND, STUDIO_STAT, STUDIO_KND] {
         assert_eq!(
             tax::command_ability(key),
             Some("tax.declaration.sign_submit")
@@ -334,21 +340,63 @@ fn managed_form_exposes_server_deadlines_and_human_actions() -> Test {
     let source = include_str!("../../../configs/marketplaces/studio/eaeu_compliance.aifina.yaml");
     let loaded = aifina_studio::adapters::yaml_loader::load(source)?;
     let doc: Value = serde_json::from_slice(&loaded.jcs)?;
-    let nodes = &doc["root"]["children"][0]["children"];
+    let nodes = doc["root"]["children"][0]["children"]
+        .as_array()
+        .ok_or("nodes")?;
+    assert_eq!(nodes.len(), 3);
     let actions = nodes[0]["actions"].as_array().ok_or("filing actions")?;
     assert_eq!(actions.len(), 2);
-    for (i, command) in [
-        "sellers_eaeu.submit_statform",
-        "sellers_eaeu.submit_knd1151088",
-    ]
-    .iter()
-    .enumerate()
+    let (mut f, export_id, id) = shipments_with_export("EAEU_DIRECT_EXPORT")?;
+    for (action, (expected, topic)) in actions
+        .iter()
+        .zip([(STUDIO_STAT, STAT_TOPIC), (STUDIO_KND, KND_TOPIC)])
     {
-        assert_eq!(actions[i]["command"], *command);
-        assert_eq!(actions[i]["requiresHumanProof"], true);
+        let command = action["command"].as_str().ok_or("command")?;
+        assert_eq!(command, expected);
+        assert_eq!(action["requiresHumanProof"], true);
+        let result = f.cmd(command, request(&f, &[&id])?)?;
+        assert_eq!(result["status"], "SUBMITTED");
+        assert_eq!(result["topic"], topic);
+        assert_eq!(f.outbox(topic)?.len(), 1);
     }
+    f.cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-11-12"}))?;
+    let report = f.get(REPORT)?;
     assert_eq!(nodes[1]["queryRef"], "sellers.report.get#eaeuQueue");
     assert_eq!(nodes[2]["queryRef"], "sellers.report.get#vatZeroTracker");
+    for grid in &nodes[1..] {
+        assert_eq!(grid["component"], "AfDataGrid");
+        let field = grid["queryRef"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sellers.report.get#"))
+            .ok_or("query")?;
+        let rows = report[field].as_array().ok_or("grid rows")?;
+        assert!(!rows.is_empty());
+        for col in grid["columns"].as_array().ok_or("columns")? {
+            let key = col["key"].as_str().ok_or("column key")?;
+            for row in rows {
+                assert!(row.get(key).is_some(), "{field} missing {key}");
+            }
+        }
+    }
+    let import = report["eaeuQueue"]
+        .as_array()
+        .ok_or("queue")?
+        .iter()
+        .find(|r| r["id"] == id)
+        .ok_or("import")?;
+    assert_eq!(import["country_code"], "KG");
+    assert_eq!(import["knd1151088_due_on"], "2026-06-20");
+    assert_eq!(import["fts_reg_number"], import["ftsRegNumber"]);
+    let vat = &report["vatZeroTracker"][0];
+    assert_eq!(vat["queue_id"], export_id);
+    assert_eq!(vat["confirm_due_on"], "2026-11-11");
+    for (alias, field, minor) in [
+        ("recalc_vat", "recalcVat", "19800"),
+        ("recalc_penalty", "recalcPenalty", "0"),
+    ] {
+        assert_eq!(vat[alias], json!({"minor":minor,"currency":"RUB"}));
+        assert_eq!(vat[field], vat[alias]);
+    }
     for (index, expected) in [
         (
             1,
