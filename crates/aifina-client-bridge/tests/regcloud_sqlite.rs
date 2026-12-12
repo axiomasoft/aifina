@@ -14,6 +14,8 @@ use tokio::{sync::Barrier, time::timeout};
 mod journal_host;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+#[path = "regcloud_sqlite/regcontent.rs"]
+mod regcontent;
 #[path = "regcloud_sqlite/upgrade.rs"]
 mod upgrade;
 use encrypted_connection::with_encrypted_conn;
@@ -36,16 +38,24 @@ fn audit(db: &Connection, org: &OrgId) -> Result<Audit, String> {
 
 #[tokio::test]
 async fn sealed_output_and_duplicate_imports() -> TestRes {
-    Box::pin(import(false)).await
+    Box::pin(import(false, false)).await
 }
 
 #[tokio::test]
 async fn signed_credits_and_overlapping_rules() -> TestRes {
-    Box::pin(import(true)).await
+    Box::pin(import(true, false)).await
 }
 
-async fn import(credit: bool) -> TestRes {
-    let (root, dir, seal, org, init) = initialize().await?;
+async fn import(credit: bool, publish: bool) -> TestRes {
+    // The shared component pool has two slots. Keep both available to the
+    // contenders in one scenario while other independent stores wait.
+    static COMPONENTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = COMPONENTS.lock().await;
+    let (root, dir, seal, org, init) = if publish {
+        initialize_for(OrgId::from_parts(1, 0, 77)).await?
+    } else {
+        initialize().await?
+    };
     let close = async |core| {
         shutdown_graceful(&core, 5000)
             .await
@@ -66,20 +76,46 @@ async fn import(credit: bool) -> TestRes {
         .await
         .map_err(|e| e.to_string())
     };
-    let s = Scenario::new(jiff::Timestamp::now().as_second(), credit)?;
+    let series = if publish {
+        let cas = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+            root.path().join("vault"),
+            zeroize::Zeroizing::new([42; 32]),
+        )?;
+        Some(
+            Box::pin(aifina_testkit::regcloud_import::Series::issue(
+                &org,
+                root.path(),
+                &cas,
+            ))
+            .await?,
+        )
+    } else {
+        None
+    };
+    let legacy;
+    let (s, catalog) = if let Some(batch) = &series {
+        (&batch.scenario, batch.catalog.clone())
+    } else {
+        legacy = Scenario::new(jiff::Timestamp::now().as_second(), credit)?;
+        (&legacy, legacy.catalog(&org)?)
+    };
     let execute = |sql: &str| {
         with_encrypted_conn(&path, |db| db.execute_batch(sql).map_err(|e| e.to_string()))
     };
     execute(&format!(
         "BEGIN IMMEDIATE; INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES ('{org}',1000,'Test','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{{}}') ON CONFLICT(id) DO NOTHING; {} COMMIT;",
-        s.catalog(&org)?
+        catalog
     ))?;
     let core = reopen().await?;
     let filed = Box::pin(s.file(callbacks!(dispatch, core, org), callbacks!(query, core))).await?;
     close(core).await?;
     execute(&format!(
         "BEGIN IMMEDIATE; {SEAL} AND org_id='{org}'; {} COMMIT;",
-        fault(false)
+        if publish {
+            regcontent::FAULT.into()
+        } else {
+            fault(false)
+        }
     ))?;
     let core = reopen().await?;
     s.future(callbacks!(dispatch, core, org)).await?;
@@ -88,6 +124,19 @@ async fn import(credit: bool) -> TestRes {
     let before = inspect()?;
     s.baseline(&filed, &before)?;
     let core = reopen().await?;
+    if let Some(batch) = &series {
+        for call in batch.invalid()? {
+            let e = dispatch_command(&core, envelope(&org, call)?)
+                .await
+                .err()
+                .ok_or("unsigned evidence")?;
+            assert_eq!(
+                (e.status, e.code.as_str()),
+                (422, "aifina.tax.tuf_invalid"),
+                "{e:?}"
+            );
+        }
+    }
     for (who, call, status, code) in [
         (
             &OrgId::generate(),
@@ -109,12 +158,15 @@ async fn import(credit: bool) -> TestRes {
     }
     close(core).await?;
     assert_eq!(inspect()?, before);
+    if let Some(batch) = &series {
+        regcontent::check(&path, &org, batch, 0)?;
+    }
     execute("DROP TRIGGER reject_draft")?;
     let core = reopen().await?;
     let barrier = Barrier::new(2);
     timeout(
         Duration::from_secs(30),
-        race(&s, async |call| {
+        race(s, async |call| {
             barrier.wait().await;
             (callbacks!(dispatch, core, org))(call).await
         }),
@@ -132,6 +184,9 @@ async fn import(credit: bool) -> TestRes {
     let saved = inspect()?;
     assert_eq!(saved.archive, before.archive);
     assert_eq!(saved.receipts.len(), if credit { 2 } else { 3 });
+    if let Some(batch) = &series {
+        regcontent::check(&path, &org, batch, 1)?;
+    }
     let (key, id, jcs) = saved.winner()?;
     let core = reopen().await?;
     let receipt = dispatch_command(&core, envelope(&org, s.apply(key))?)
@@ -146,6 +201,77 @@ async fn import(credit: bool) -> TestRes {
             receipt.aggregate_id
         )
     );
+    if let Some(batch) = series {
+        let replay = batch.correction(&filed, &before, &saved)?;
+        let old = dispatch_command(&core, envelope(&org, replay)?)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(old.idempotency_replayed);
+        assert!(
+            saved
+                .archive
+                .iter()
+                .any(|r| r.starts_with(&old.cmd_receipt_id) && r.contains(&old.aggregate_id))
+        );
+        let err = dispatch_command(&core, envelope(&org, batch.short_quorum()?)?)
+            .await
+            .err()
+            .ok_or("short release quorum")?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (422, "aifina.tax.tuf_invalid")
+        );
+        for i in 1..6 {
+            dispatch_command(&core, envelope(&org, batch.call(i, &format!("feed-{i}")))?)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        close(core).await?;
+        execute(regcontent::FAULT)?;
+        let core = reopen().await?;
+        let advance = || envelope(&org, batch.call(6, "advance"));
+        let err = dispatch_command(&core, advance()?)
+            .await
+            .err()
+            .ok_or("interrupted cursor")?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (500, "aifina.tax.storage_error")
+        );
+        assert!(err.detail.contains("draft fault"));
+        close(core).await?;
+        regcontent::check(&path, &org, &batch, 6)?;
+        execute("DROP TRIGGER reject_draft")?;
+        let core = reopen().await?;
+        dispatch_command(&core, advance()?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let refusal = dispatch_command(&core, envelope(&org, batch.call(7, "refuse"))?)
+            .await
+            .err()
+            .ok_or("golden mismatch")?;
+        assert_eq!(
+            (refusal.status, refusal.code.as_str()),
+            (422, "aifina.tax.atcp_golden_dry_run_failed")
+        );
+        close(core).await?;
+        let core = reopen().await?;
+        for call in batch.regressions()? {
+            let stale = dispatch_command(&core, envelope(&org, call)?)
+                .await
+                .err()
+                .ok_or("rollback")?;
+            assert_eq!(
+                (stale.status, stale.code.as_str()),
+                (409, "aifina.tax.tuf_rollback_detected")
+            );
+        }
+        close(core).await?;
+        let final_state = inspect()?;
+        assert_eq!(final_state.counts, "8/8/1/2");
+        assert_eq!(final_state.archive, before.archive);
+        return regcontent::check(&path, &org, &batch, 7);
+    }
     Box::pin(s.verify(
         &filed,
         &saved,

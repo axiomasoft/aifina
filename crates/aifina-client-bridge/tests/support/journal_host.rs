@@ -39,7 +39,7 @@ macro_rules! callbacks {
         }
     };
 }
-pub(super) async fn initialize() -> Result<
+type LocalHost = Result<
     (
         tempfile::TempDir,
         String,
@@ -48,14 +48,17 @@ pub(super) async fn initialize() -> Result<
         InitializedLocalCore,
     ),
     String,
-> {
+>;
+pub(super) async fn initialize() -> LocalHost {
+    initialize_for(OrgId::generate()).await
+}
+pub(super) async fn initialize_for(org: OrgId) -> LocalHost {
     let root = tempfile::tempdir().map_err(|e| e.to_string())?;
     let dir = root.path().join("store");
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let sk = write_test_axlic_keys(&dir)?;
     let dir = dir.to_string_lossy().into_owned();
     let seal = root.path().join("seal").to_string_lossy().into_owned();
-    let org = OrgId::generate();
     let password = "StoreTesting#2026!";
     let init = initialize_local_core(
         dir.clone(),

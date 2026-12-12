@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const DAY: i64 = 86_400_000;
-fn invalid(detail: impl ToString) -> ProblemDetails {
+pub(super) fn invalid(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.tax.tuf_invalid", detail.to_string()).with_status(422)
 }
 fn rollback() -> ProblemDetails {
@@ -92,9 +92,31 @@ struct Hashes {
 }
 #[derive(Deserialize)]
 struct Target {
+    #[serde(default)]
+    custom: Custom,
+
     length: u64,
     hashes: Hashes,
 }
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Custom {
+    publisher_policy: Option<super::evidence::PublisherPolicy>,
+    revocation_advisory: Option<Advisory>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Advisory {
+    revoked_pack_sha256: String,
+}
+
+pub(crate) struct VerifiedTarget {
+    pub policy: Option<super::evidence::PublisherPolicy>,
+    pub revoked: Option<[u8; 32]>,
+    pub version: u64,
+    pub expires: i64,
+}
+
 #[derive(Deserialize)]
 struct Targets {
     targets: BTreeMap<String, Target>,
@@ -129,6 +151,8 @@ pub struct TrustState {
     pub(crate) max_observed_utc: i64,
     #[serde(default)]
     max_exported_utc: i64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    revoked: BTreeSet<String>,
 }
 
 fn read(raw: &str) -> Result<Signed, ProblemDetails> {
@@ -209,6 +233,10 @@ fn check_link(
 }
 
 impl TrustState {
+    pub(crate) fn ends_at_current_root(&self, metadata: &BundleMetadata) -> bool {
+        metadata.roots.last() == Some(&self.root)
+    }
+
     /// Initialize solely from an operator-provisioned root.
     pub fn from_anchor(root: &str) -> Result<Self, ProblemDetails> {
         let s = read(root)?;
@@ -221,6 +249,7 @@ impl TrustState {
             versions: BTreeMap::new(),
             max_observed_utc: 0,
             max_exported_utc: 0,
+            revoked: BTreeSet::new(),
         })
     }
 
@@ -267,6 +296,24 @@ impl TrustState {
         manifest: &[u8],
         sig: &[u8],
     ) -> Result<Self, ProblemDetails> {
+        self.verify_target(b, at_ms, session_elapsed_ms, name, archive, manifest, sig)
+            .map(|(next, _)| next)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Same independent signed artifacts as verify"
+    )]
+    pub(crate) fn verify_target(
+        &self,
+        b: &BundleMetadata,
+        at_ms: i64,
+        session_elapsed_ms: u64,
+        name: &str,
+        archive: &[u8],
+        manifest: &[u8],
+        sig: &[u8],
+    ) -> Result<(Self, VerifiedTarget), ProblemDetails> {
         let mut next = self.clone();
         let lower = self
             .max_observed_utc
@@ -322,6 +369,7 @@ impl TrustState {
         }
         check_link(&ts, "snapshot.json", &b.snapshot, &snapshot)?;
         check_link(&snapshot, "targets.json", &b.targets, &targets)?;
+        let mut header: Header = decode(&targets)?;
         let mut catalog: Targets = decode(&targets)?;
         let (role, public) = if let Some((id, raw)) = &b.delegated {
             let d = catalog
@@ -345,6 +393,7 @@ impl TrustState {
             check_link(&snapshot, &format!("{id}.json"), raw, &s)?;
             verify(&s, &auth.role, &d.keys)?;
             next.observe(id, "targets", &s, at_ms, 90)?;
+            header = decode(&s)?;
             catalog = decode(&s)?;
             (auth.role.keyids, d.keys)
         } else {
@@ -352,7 +401,7 @@ impl TrustState {
         };
         let target = catalog
             .targets
-            .get(name)
+            .remove(name)
             .ok_or_else(|| invalid("target absent"))?;
         if target.hashes.sha256 != digest
             || Some(target.length) != u64::try_from(archive.len()).ok()
@@ -368,6 +417,29 @@ impl TrustState {
             return Err(invalid("manifest signature"));
         }
         next.max_observed_utc = at_ms;
-        Ok(next)
+        let revoked = if let Some(advisory) = target.custom.revocation_advisory {
+            let hash = advisory.revoked_pack_sha256;
+            let mut bytes = [0; 32];
+            hex::decode_to_slice(&hash, &mut bytes).map_err(invalid)?;
+            if hex::encode(bytes) != hash {
+                return Err(invalid("noncanonical revoked digest"));
+            }
+            next.revoked.insert(hash);
+            Some(bytes)
+        } else {
+            None
+        };
+        if next.revoked.contains(&digest) {
+            return Err(invalid("revoked target"));
+        }
+        Ok((
+            next,
+            VerifiedTarget {
+                policy: target.custom.publisher_policy,
+                revoked,
+                version: header.version,
+                expires: timestamp(&header.expires)?,
+            },
+        ))
     }
 }

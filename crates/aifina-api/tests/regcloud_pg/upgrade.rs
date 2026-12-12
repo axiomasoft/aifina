@@ -100,7 +100,7 @@ pub(super) async fn upgrade(server: &TestPg19, admin: &PgPool) -> TestRes {
     Ok(())
 }
 
-async fn catalog(pool: &PgPool) -> TestRes {
+pub(super) async fn catalog(pool: &PgPool) -> TestRes {
     for (i, column, parent, deferred) in EDGES {
         let edges=sqlx::query_as::<_,(String,String,bool,bool)>(
             "SELECT a.attname::text,b.attname::text,c.condeferrable,c.condeferred FROM pg_constraint c
@@ -148,7 +148,7 @@ async fn catalog(pool: &PgPool) -> TestRes {
     Ok(())
 }
 
-async fn deny(
+pub(super) async fn deny(
     pool: &PgPool,
     c: &TenantCtx,
     role: &str,

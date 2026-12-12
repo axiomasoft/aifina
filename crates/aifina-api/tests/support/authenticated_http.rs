@@ -44,19 +44,31 @@ pub(super) async fn open_http_host(
         CancellationToken::new(),
     );
     for &(tok, active_role) in roles {
+        let (actor_id, session_id, valid_from_secs, valid_to_secs) =
+            if active_role == "external_auditor" {
+                let at = jiff::Timestamp::now().as_second();
+                (
+                    aifina_core::ActorId::generate(),
+                    aifina_core::SessionId::generate(),
+                    at - 1,
+                    Some(at + 3600),
+                )
+            } else {
+                (ctx.actor_id.clone(), ctx.session_id.clone(), 0, None)
+            };
         state
             .authz
             .grant_role(
                 UserRoleAssignment {
                     id: format!("asn_{active_role}"),
                     org_id: ctx.org_id.clone(),
-                    user_id: ctx.actor_id.to_string(),
+                    user_id: actor_id.to_string(),
                     role_id: PersonaId::parse(active_role)
                         .ok_or("unknown fixture persona")?
                         .builtin_role_key()
                         .to_owned(),
-                    valid_from_secs: 0,
-                    valid_to_secs: None,
+                    valid_from_secs,
+                    valid_to_secs,
                     granted_by: "usr_root".into(),
                     grant_reason: "authenticated HTTP fixture".into(),
                 },
@@ -68,9 +80,9 @@ pub(super) async fn open_http_host(
             BearerSession {
                 tenant_id: ctx.tenant_id.clone(),
                 org_id: ctx.org_id.clone(),
-                actor_id: ctx.actor_id.clone(),
+                actor_id,
                 actor_kind: ctx.actor_kind,
-                session_id: ctx.session_id.clone(),
+                session_id,
                 active_role_id: active_role.into(),
                 policy_epoch: ctx.policy_epoch,
                 staff_epoch: ctx.staff_epoch,

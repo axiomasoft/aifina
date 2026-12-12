@@ -4,10 +4,11 @@ pub use crate::ports::contracts::InstallReceipt;
 use crate::{
     application::{
         activation::{check_overlay, requires_install},
+        evidence::SignedEvidence,
         trust::{BundleMetadata, TrustState},
     },
     domain::pack::Archive,
-    ports::{Param, TaxStorePort},
+    ports::{Param, TaxStorePort, contracts::InstallRequest},
 };
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -45,6 +46,18 @@ pub async fn install(
     archive: Archive,
     metadata: &BundleMetadata,
     target: &str,
+    now: i64,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<InstallReceipt, ProblemDetails> {
+    install_import(db, ctx, archive, (metadata, target), None, now, validate).await
+}
+
+pub(super) async fn install_import(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    archive: Archive,
+    (metadata, name): (&BundleMetadata, &str),
+    evidence: Option<(&InstallRequest, &SignedEvidence)>,
     now: i64,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
 ) -> Result<InstallReceipt, ProblemDetails> {
@@ -105,16 +118,30 @@ pub async fn install(
         )
         .with_status(403));
     }
-    let next = state.verify(
+    // A redelivery includes its original root path. Only an already-installed,
+    // proof-matched bundle may reuse the durable successor root.
+    let mut replay;
+    let metadata = if !install && evidence.is_some() && state.ends_at_current_root(metadata) {
+        replay = metadata.clone();
+        replay.roots.clear();
+        &replay
+    } else {
+        metadata
+    };
+    let (next, target) = state.verify_target(
         metadata,
         observed.max(floor),
         u64::try_from(floor.saturating_sub(state.max_observed_utc).max(0)).map_err(missing)?,
-        target,
+        name,
         &archive.bytes,
         &archive.manifest,
         &archive.signature,
     )?;
+    let publication = target.authenticate(&ctx.org_id, evidence)?;
     if !install {
+        if let Some(p) = publication {
+            p.persist(db, org, &hash, now, false).await?;
+        }
         let id = TaxId::parse(field(&current[0], "id")?).map_err(missing)?;
         return Ok(InstallReceipt {
             aggregate_id: id,
@@ -308,8 +335,19 @@ pub async fn install(
         vec![org.into(), id.as_str().into(), now.into()],
     )
     .await?;
+    if let Some(p) = publication {
+        p.persist(db, org, &hash, now, true).await?;
+    }
     if previous.is_some() {
-        super::amendments::stage(db, ctx, code, &id, &hash, &data, now).await?;
+        super::amendments::stage(
+            db,
+            ctx,
+            code,
+            (&id, &hash, &data),
+            target.revoked.as_ref(),
+            now,
+        )
+        .await?;
     }
     Ok(InstallReceipt {
         aggregate_id: id,

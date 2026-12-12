@@ -13,19 +13,19 @@ const LEFT: &str = "doc_01J00000000000000000000006";
 
 /// Signed fixture and independent expected outcomes.
 pub struct Scenario {
-    first: Release,
+    pub(crate) first: Release,
     future: Option<Release>,
-    next: Release,
+    pub(crate) next: Release,
     conflict: Release,
 }
 
 /// A posted event and the original return identity.
 pub struct Filed {
-    unit: String,
-    event: String,
-    snapshot: String,
+    pub(crate) unit: String,
+    pub(crate) event: String,
+    pub(crate) snapshot: String,
     reversed: String,
-    original_rule: String,
+    pub(crate) original_rule: String,
 }
 
 /// Ordered SQL projections, compared before failure, after retry and across restart.
@@ -99,7 +99,12 @@ impl Scenario {
     /// Corrupt just one targets signature.
     pub fn invalid(&self) -> Result<Call, String> {
         let mut call = self.apply("invalid");
-        let raw = &mut call.body["metadata"]["targets"];
+        let body = if call.body.get("bundle").is_some() {
+            &mut call.body["bundle"]
+        } else {
+            &mut call.body
+        };
+        let raw = &mut body["metadata"]["targets"];
         let mut signed: Value =
             serde_json::from_str(raw.as_str().ok_or("targets")?).map_err(|e| e.to_string())?;
         signed["signatures"][0]["sig"] = json!("00".repeat(64));

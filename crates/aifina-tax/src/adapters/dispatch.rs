@@ -85,14 +85,31 @@ pub async fn command(
     verify_org(db, ctx).await?;
     let result = match key {
         "tax.install_pack" | "tax.regcontent.apply_bundle" => {
-            let req: InstallRequest = parse(payload)?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Import {
+                bundle: InstallRequest,
+                evidence: crate::application::evidence::SignedEvidence,
+            }
+            let (req, evidence) = if key == "tax.regcontent.apply_bundle" {
+                aifina_core::scan_json_strict(payload.as_bytes()).map_err(missing)?;
+                match parse::<InstallRequest>(payload) {
+                    Ok(req) => (req, None),
+                    Err(_) => {
+                        let pair: Import = parse(payload)?;
+                        (pair.bundle, Some(pair.evidence))
+                    }
+                }
+            } else {
+                (parse(payload)?, None)
+            };
             canonicalize_jcs_string(
-                &install::install(
+                &install::install_import(
                     db,
                     ctx,
                     host.archive(&req)?,
-                    &req.metadata,
-                    &req.target,
+                    (&req.metadata, &req.target),
+                    evidence.as_ref().map(|e| (&req, e)),
                     now,
                     |n, s, x| host.validate(n, s, x),
                 )

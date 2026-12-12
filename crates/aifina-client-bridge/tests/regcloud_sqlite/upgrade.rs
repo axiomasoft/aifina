@@ -120,7 +120,7 @@ async fn populated_archive_survives_repeated_upgrade() -> TestRes {
     evidence(&db, 7)
 }
 
-fn reject(db: &Connection, sql: &str, code: i32) -> TestRes {
+pub(super) fn reject(db: &Connection, sql: &str, code: i32) -> TestRes {
     let err = db.execute(sql, []).err().ok_or("forbidden write")?;
     assert_eq!(
         err.sqlite_error().map(|e| e.extended_code),

@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     domain::{
-        amendment::{AmendmentProposalEngine, FilingSnapshot, FilingState, Reassessment},
+        amendment::{
+            AmendmentProposalEngine, FilingSnapshot, FilingState, Reassessment,
+            RevokedPackImpactScanner,
+        },
         pack::PackData,
     },
     ports::{Param, TaxStorePort},
@@ -82,13 +85,21 @@ pub(super) async fn stage(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     code: &str,
-    install: &TaxId,
-    hash: &str,
-    data: &PackData,
+    (install, hash, data): (&TaxId, &str, &PackData),
+    revoked: Option<&[u8; 32]>,
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let org = ctx.org_id.as_str();
-    let snapshots=db.rows("SELECT s.id,s.filing_unit_id,s.form_code,s.reporting_period,s.input_snapshot_sha256,l.id AS lock_id FROM tax_return_snapshot s JOIN tax_period_lock l ON l.org_id=s.org_id AND l.filing_unit_id=s.filing_unit_id AND l.reporting_period=s.reporting_period JOIN tax_pack_install p ON p.org_id=s.org_id AND p.id=s.pack_id WHERE s.org_id=$1 AND p.tenant_id=$2 AND p.pack_code=$3 AND l.lock_status='FILED_LOCKED' AND s.base_snapshot_id IS NULL AND s.status IN ('READY_FOR_SIGN','FILED_LOCKED') AND s.knowledge_cutoff_at<=$4 ORDER BY s.filing_unit_id,s.id", vec![org.into(),ctx.tenant_id.as_str().into(),code.into(),now.into()]).await?;
+    let snapshots=db.rows("SELECT s.id,s.pack_sha256,s.rule_snapshot_hash,u.reporting_currency,l.period_end,
+        CAST(s.knowledge_cutoff_at AS TEXT) AS cutoff,s.filing_unit_id,s.form_code,s.reporting_period,
+        s.input_snapshot_sha256,l.id AS lock_id FROM tax_return_snapshot s
+        JOIN tax_filing_unit u ON u.org_id=s.org_id AND u.id=s.filing_unit_id
+        JOIN tax_period_lock l ON l.org_id=s.org_id AND l.filing_unit_id=s.filing_unit_id AND l.reporting_period=s.reporting_period
+        JOIN tax_pack_install p ON p.org_id=s.org_id AND p.id=s.pack_id AND p.content_sha256=s.pack_sha256
+        WHERE s.org_id=$1 AND p.tenant_id=$2 AND u.tenant_id=$2 AND p.pack_code=$3 AND l.lock_status='FILED_LOCKED'
+        AND s.base_snapshot_id IS NULL AND s.status IN ('READY_FOR_SIGN','FILED_LOCKED') AND s.knowledge_cutoff_at<=$4
+        ORDER BY s.filing_unit_id,s.id", vec![org.into(),ctx.tenant_id.as_str().into(),code.into(),now.into()]).await?;
+    let mut seen = std::collections::BTreeSet::new();
     for snapshot in snapshots {
         let unit = field(&snapshot, "filing_unit_id")?;
         db.lock(org, unit).await?;
@@ -96,28 +107,16 @@ pub(super) async fn stage(
         let mut adjustments = Vec::new();
         for row in rows {
             let date = BusinessDate::parse(field(&row, "economic_date")?).map_err(missing)?;
-            if !data
+            let applicable = data
                 .rules
                 .iter()
-                .any(|r| r.valid_from <= date && r.valid_to.is_none_or(|end| date < end))
-            {
+                .any(|r| r.valid_from <= date && r.valid_to.is_none_or(|end| date < end));
+            if !applicable && revoked.is_none() {
                 continue;
             }
-            let revised = resolve(
-                db,
-                ctx,
-                &TaxContext {
-                    filing_unit_id: TaxId::parse(unit).map_err(missing)?,
-                    source_doc_id: DocumentId::parse(field(&row, "source_doc_id")?)
-                        .map_err(missing)?,
-                },
-                now,
-            )
-            .await?;
-            if field(&revised.unit, "content_sha256")? != hash {
-                continue;
-            }
-            let zero = Money::zero(revised.quote.basis.reporting_amount.currency);
+            let zero = Money::zero(
+                CurrencyCode::parse(field(&snapshot, "reporting_currency")?).map_err(missing)?,
+            );
             let legs=db.rows("SELECT entry_kind,reporting_currency,CAST(reporting_tax_minor AS TEXT) AS minor FROM tax_ledger_entry WHERE org_id=$1 AND event_id=$2 ORDER BY id",vec![org.into(),field(&row,"id")?.into()]).await?;
             let filed_total = legs.iter().try_fold(zero, |sum, leg| {
                 let tax = Money::new(
@@ -136,9 +135,51 @@ pub(super) async fn stage(
                 rule_snapshot_hash: digest(field(&row, "rule_snapshot_hash")?)?,
                 liability: filed_total,
             };
-            let revised_total = revised.quote.legs.iter().try_fold(zero, |sum, l| {
-                add_leg(sum, l.entry_kind.as_str(), l.reporting_tax)
-            })?;
+            let filing = FilingSnapshot {
+                valid_on: BusinessDate::parse(field(&snapshot, "period_end")?).map_err(missing)?,
+                rule_snapshot_hash: digest(field(&snapshot, "rule_snapshot_hash")?)?,
+                pack_sha256: digest(field(&snapshot, "pack_sha256")?)?,
+                recorded_at_ms: amount(&snapshot, "cutoff")?,
+                ..original.clone()
+            };
+            let affected = revoked.is_some_and(|digest| {
+                RevokedPackImpactScanner::affected(
+                    &ctx.org_id,
+                    digest,
+                    now,
+                    std::slice::from_ref(&filing),
+                )
+                .any(|s| s.snapshot_id == original.snapshot_id)
+            });
+            if !(affected || applicable)
+                || !seen.insert((original.snapshot_id.clone(), field(&row, "id")?.to_owned()))
+            {
+                continue;
+            }
+            // An advisory alone opens review without applying a later rate to an earlier period.
+            let (rule_hash, revised_total) = if applicable {
+                let revised = resolve(
+                    db,
+                    ctx,
+                    &TaxContext {
+                        filing_unit_id: TaxId::parse(unit).map_err(missing)?,
+                        source_doc_id: DocumentId::parse(field(&row, "source_doc_id")?)
+                            .map_err(missing)?,
+                    },
+                    now,
+                )
+                .await?;
+
+                if field(&revised.unit, "content_sha256")? != hash && !affected {
+                    continue;
+                }
+                let revised_total = revised.quote.legs.iter().try_fold(zero, |sum, l| {
+                    add_leg(sum, l.entry_kind.as_str(), l.reporting_tax)
+                })?;
+                (revised.quote.rule_snapshot_hash, revised_total)
+            } else {
+                (field(&row, "rule_snapshot_hash")?.to_owned(), filed_total)
+            };
             let reassessed = Reassessment {
                 org_id: ctx.org_id.clone(),
                 snapshot_id: original.snapshot_id.clone(),
@@ -148,7 +189,7 @@ pub(super) async fn stage(
                 },
                 recorded_at_ms: now,
                 pack_sha256: digest(hash)?,
-                rule_snapshot_hash: digest(&revised.quote.rule_snapshot_hash)?,
+                rule_snapshot_hash: digest(&rule_hash)?,
                 liability: revised_total,
             };
             if let Some(proposal) = AmendmentProposalEngine::propose(
@@ -162,7 +203,7 @@ pub(super) async fn stage(
                 let adjustment = Adjustment {
                     event_id: TaxId::parse(field(&row, "id")?).map_err(missing)?,
                     proposal_id: TaxId::generate(),
-                    rule_snapshot_hash: revised.quote.rule_snapshot_hash,
+                    rule_snapshot_hash: rule_hash,
                     liability_delta: proposal.liability_delta,
                 };
                 ProposalRow {

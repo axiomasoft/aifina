@@ -7,6 +7,7 @@ pub mod install;
 mod intervals;
 pub mod pack_pins;
 pub mod precheck;
+mod regcloud;
 
 /// A separate monotonic wall-time budget for each live predicate execution.
 fn live_deadline() -> impl cel::Interrupt {

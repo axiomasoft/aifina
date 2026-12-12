@@ -102,7 +102,7 @@ pub(super) async fn ingest<'a>(
     allowlisted_hosts: &[String],
     selected: &str,
     cas: &impl FileCustodyPort,
-) -> Result<(&'a str, Vec<u8>)> {
+) -> Result<(&'a str, &'a str, Vec<u8>)> {
     let mut source = None;
     let client = PinnedHttps { allowlisted_hosts };
     for f in feeds {
@@ -126,8 +126,8 @@ pub(super) async fn ingest<'a>(
             &super::hash(&bytes),
         )
         .await?;
-        if f.channel == selected {
-            source = Some((host, bytes));
+        if f.channel == selected && source.replace((host, f.url.as_str(), bytes)).is_some() {
+            return Err("duplicate selected channel".into());
         }
     }
     source.ok_or_else(|| "selected channel absent".into())

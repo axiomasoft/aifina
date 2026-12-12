@@ -11,10 +11,14 @@ use aifina_testkit::{
 use sqlx::AssertSqlSafe;
 use std::{sync::OnceLock, time::Duration};
 use tokio::{sync::Barrier, time::timeout};
+#[path = "support/authenticated_http.rs"]
+mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
+#[path = "regcloud_pg/regcontent.rs"]
+mod regcontent;
 #[path = "support/role_tx.rs"]
 mod scoped;
 #[path = "regcloud_pg/upgrade.rs"]
@@ -54,9 +58,12 @@ fn envelope(call: Call) -> CommandEnvelope {
     }
 }
 
+// Only bootstrap touches cluster-wide roles. Scenarios use independent databases.
+static BOOTSTRAP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[tokio::test]
 async fn populated_evidence_and_signed_reinstallation() -> TestRes {
     let pg = server()?;
+    let guard = BOOTSTRAP.lock().await;
     let c = ctx();
     let admin = initialize(pg, &[&c]).await?;
     sqlx::query("CREATE DATABASE watch_credit")
@@ -65,24 +72,54 @@ async fn populated_evidence_and_signed_reinstallation() -> TestRes {
     let other = ctx();
     let credit = initialize_in(pg, &[&other], "watch_credit").await?;
     upgrade::upgrade(pg, &admin).await?;
-    Box::pin(import(pg, admin, c, DB, false)).await?;
-    Box::pin(import(pg, credit, other, "watch_credit", true)).await
+    drop(guard);
+    Box::pin(import(pg, admin, c, DB, false, None)).await?;
+    Box::pin(import(pg, credit, other, "watch_credit", true, None)).await
 }
 
-async fn import(pg: &TestPg19, admin: PgPool, c: TenantCtx, db: &str, credit: bool) -> TestRes {
+async fn import(
+    pg: &TestPg19,
+    admin: PgPool,
+    c: TenantCtx,
+    db: &str,
+    credit: bool,
+    scopes: Option<(TenantCtx, TenantCtx)>,
+) -> TestRes {
     let mut manager = c.clone();
     manager.active_role_id = "org_admin".into();
-    let s = Scenario::new(jiff::Timestamp::now().as_second(), credit)?;
+    let legacy;
+    let batch;
+    let (s, catalog) = if scopes.is_some() {
+        let dir = tempfile::tempdir()?;
+        let cas = aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter::new(
+            dir.path().join("vault"),
+            zeroize::Zeroizing::new([42; 32]),
+        )?;
+        batch = Some(
+            Box::pin(aifina_testkit::regcloud_import::Series::issue(
+                &c.org_id,
+                dir.path(),
+                &cas,
+            ))
+            .await?,
+        );
+        let b = batch.as_ref().ok_or("publication")?;
+        (&b.scenario, b.catalog.clone())
+    } else {
+        batch = None;
+        legacy = Scenario::new(jiff::Timestamp::now().as_second(), credit)?;
+        (&legacy, legacy.catalog(&c.org_id)?)
+    };
     let mut seed = admin.begin().await?;
     sqlx::query("SET LOCAL session_replication_role=replica")
         .execute(&mut *seed)
         .await?;
-    sqlx::raw_sql(AssertSqlSafe(s.catalog(&c.org_id)?))
+    sqlx::raw_sql(AssertSqlSafe(catalog))
         .execute(&mut *seed)
         .await?;
     seed.commit().await?;
     let connect = async || {
-        let (pool, bus, reads) = if credit {
+        let (pool, bus, reads) = if db != DB {
             open_in(pg, &[&c], db).await
         } else {
             open(pg, &[&c]).await
@@ -114,6 +151,32 @@ async fn import(pg: &TestPg19, admin: PgPool, c: TenantCtx, db: &str, credit: bo
     s.future(write).await?;
     let before = audit(&admin, &c).await?;
     s.baseline(&filed, &before)?;
+    if let (Some(b), Some((sibling, foreign))) = (&batch, scopes) {
+        for call in b.invalid()? {
+            let e = bus
+                .dispatch(&manager, envelope(call))
+                .await
+                .err()
+                .ok_or("evidence refusal")?;
+            assert_eq!(
+                (e.status, e.code.as_str()),
+                (422, "aifina.tax.tuf_invalid"),
+                "{e:?}"
+            );
+        }
+        let replay = Box::pin(regcontent::exercise(pg, &admin, &c, b, &filed, &before)).await?;
+        let receipt = bus.dispatch(&c, envelope(replay)).await?;
+        assert!(receipt.idempotency_replayed);
+        assert!(before.archive.contains(&format!(
+            "{}/{}",
+            receipt.cmd_receipt_id,
+            canonicalize_jcs_string(&receipt.data)?
+        )));
+        regcontent::isolation(&admin, &c, &sibling, &foreign).await?;
+        pool.close().await;
+        admin.close().await;
+        return Ok(());
+    }
     sqlx::raw_sql(AssertSqlSafe(fault(true)))
         .execute(&admin)
         .await?;
@@ -148,7 +211,7 @@ async fn import(pg: &TestPg19, admin: PgPool, c: TenantCtx, db: &str, credit: bo
     let barrier = Barrier::new(2);
     timeout(
         Duration::from_secs(30),
-        race(&s, async |call| {
+        race(s, async |call| {
             let writer = if barrier.wait().await.is_leader() {
                 &bus
             } else {

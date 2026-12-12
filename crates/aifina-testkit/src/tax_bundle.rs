@@ -1,31 +1,16 @@
 //! Reproducible signed releases with multi-role GL profiles, overlays, and golden vectors.
-use aifina_core::{OrgId, canonicalize_jcs_bytes, canonicalize_jcs_string};
+use aifina_core::OrgId;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-fn sha(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-fn canonical(value: &Value) -> Result<String, String> {
-    canonicalize_jcs_string(value).map_err(|e| e.to_string())
-}
-/// Create a canonical metadata envelope with the specified distinct test signers.
-pub fn envelope(signed: Value, signers: &[(&str, &SigningKey)]) -> Result<String, String> {
-    let bytes = canonicalize_jcs_bytes(&signed).map_err(|e| e.to_string())?;
-    let sigs: Vec<_> = signers
-        .iter()
-        .map(|(k, sk)| json!({"keyid":k,"sig":hex::encode(sk.sign(&bytes).to_bytes())}))
-        .collect();
-    canonical(&json!({"signed":signed,"signatures":sigs}))
-}
-fn link(raw: &str, version: u32) -> Value {
-    json!({"version":version,"length":raw.len(),"hashes":{"sha256":sha(raw.as_bytes())}})
-}
+pub(crate) mod signing;
+pub use signing::envelope;
+pub(crate) use signing::link;
+use signing::{canonical, sha};
 /// Signed wire command and global catalog registration for a release.
 pub struct Release {
     /// Body passed through CommandBus.

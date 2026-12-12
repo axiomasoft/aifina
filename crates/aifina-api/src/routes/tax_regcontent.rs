@@ -35,7 +35,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
 
 /// Apply a signed offline pack under tax.regcontent.manage.
 #[utoipa::path(post,path="/api/v1/tax/regcontent/apply-bundle", tag="tax",
-    request_body(content=Object, description="Signed InstallRequest containing target, base64 archive, optional component and TUF metadata"),
+    request_body(content=Object, description="Signed InstallRequest or strict {bundle: InstallRequest, evidence: SignedEvidence} for targets with a signed publisherPolicy"),
     responses((status=201,description="Installation receipt"),(status=403,description="Missing tax.regcontent.manage"),(status=422,description="Bundle refused")))]
 pub(crate) async fn apply_bundle(
     State(state): State<Arc<ApiState>>,

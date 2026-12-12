@@ -4,6 +4,7 @@
 //! the verified installer request to encrypted custody and print its immutable receipt.
 #![forbid(unsafe_code)]
 
+mod evidence;
 #[cfg(test)]
 mod release_policy;
 mod sandbox;
@@ -72,6 +73,7 @@ struct Job {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Approvals {
     reviewers: BTreeMap<ActorId, String>,
     signatures: BTreeMap<String, String>,
@@ -82,6 +84,12 @@ struct Approvals {
 struct Statement<'a> {
     org: &'a OrgId,
     channel: &'a str,
+    source_uri: &'a str,
+    blob_ref: String,
+    published_on: BusinessDate,
+    extractor_provider: &'a str,
+    verifier_provider: &'a str,
+    verification_jcs: String,
     source_sha256: String,
     candidate_sha256: String,
     bundle_sha256: String,
@@ -139,7 +147,7 @@ pub async fn run() -> Result<()> {
     let mut dmk = zeroize::Zeroizing::new([0; 32]);
     hex::decode_to_slice(std::str::from_utf8(&key)?.trim(), &mut *dmk)?;
     let cas = LocalVaultCasAdapter::new(policy.vault.clone(), dmk)?;
-    let (host, raw) = sources::ingest(
+    let (host, uri, raw) = sources::ingest(
         &policy.org,
         &policy.sources,
         &policy.allowlisted_hosts,
@@ -231,6 +239,14 @@ pub async fn run() -> Result<()> {
     let statement = Statement {
         org: &policy.org,
         channel: &job.channel,
+        source_uri: uri,
+        blob_ref: format!("vault://sha256/{}", hash(&raw)),
+        published_on: passage.published_on,
+        extractor_provider: &policy.extractor.provider,
+        verifier_provider: &policy.verifier.provider,
+        verification_jcs: aifina_core::canonicalize_jcs_string(&NormChange::deserialize(
+            &verification,
+        )?)?,
         source_sha256: hash(&raw),
         candidate_sha256: hex::encode(candidate.digest()),
         bundle_sha256: hash(&bytes),
@@ -317,8 +333,17 @@ pub async fn run() -> Result<()> {
             &statement.bundle_sha256,
         )
         .await?;
+    let evidence = evidence::export(
+        &cas,
+        &statement,
+        &approvals,
+        &raw,
+        candidate.payload_jcs(),
+        &shadow_bytes,
+    )
+    .await?;
     std::io::stdout().write_all(&canonicalize_jcs_bytes(
-        &serde_json::json!({"ceremony": ceremony, "bundle": receipt}),
+        &serde_json::json!({"ceremony": ceremony, "bundle": receipt, "evidence":evidence}),
     )?)?;
     Ok(())
 }
