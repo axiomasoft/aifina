@@ -98,7 +98,8 @@ impl EgressPort for Gateway {
                 Some("statement.fetch") => {
                     self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     json!({
-                        "account20":body["data"]["account20"],"period":body["data"]["period"],
+                        "account20": body["data"].get("account20").unwrap_or(&json!("12345678901234567890")),
+                        "period": body["data"].get("period").unwrap_or(&json!({"start":"2026-04-14","end":"2026-04-14"})),
                         "entries":[{"externalEntryId":"posted-17","status":"POSTED_SETTLED","bookingDate":"2026-04-14",
                         "amount":{"minor":"215","currency":"RUB"},"isCredit":true,"counterpartyInn":"321","counterpartyName":"Supplier",
                         "purpose":"Invoice 17","occurrenceSeq":0}]

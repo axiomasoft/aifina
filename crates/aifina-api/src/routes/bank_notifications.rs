@@ -157,7 +157,7 @@ async fn job_row(
     host.with_reader(move |db| {
         Ok(db
             .query_row(
-                "SELECT connection_id, job_kind, request_jcs FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2",
+                "SELECT connection_id, job_kind, state FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2",
                 [id.as_str(), k.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -165,6 +165,61 @@ async fn job_row(
     })
     .await
     .map_err(Into::into)
+}
+
+async fn wait_idle(state: &Arc<ApiState>, idle_refs: usize) -> Result<(), Error> {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while Arc::strong_count(state) > idle_refs {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| format!("idle timeout (refs={})", Arc::strong_count(state)))?;
+    Ok(())
+}
+
+async fn assert_settled(
+    f: &BankFixture,
+    prov: &str,
+    idle_refs: usize,
+    digest: Option<&str>,
+    expected: i64,
+) -> Result<(), Error> {
+    let id = f.org.as_str().to_owned();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let org = id.clone();
+            let done = f
+                .host
+                .with_reader(move |db| {
+                    Ok(db
+                        .query_row(
+                            "SELECT count(*) FROM bnk_sync_job WHERE org_id=?1 AND state='DONE'",
+                            [org.as_str()],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .expect("done job count"))
+                })
+                .await
+                .expect("reader");
+            if done == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| format!("{prov}: timeout waiting for {expected} DONE jobs"))?;
+    wait_idle(&f.state, idle_refs).await?;
+    assert_eq!(count_jobs(&f.host, &f.org).await?, expected);
+    assert_eq!(f.gateway.1.load(Ordering::SeqCst), expected as usize);
+    if let Some(key) = digest {
+        assert_eq!(
+            job_row(&f.host, &f.org, key).await?,
+            (f.conn.as_str().into(), "STATEMENT".into(), "DONE".into())
+        );
+    }
+    Ok(())
 }
 
 fn invalid_sigs(state: &ApiState) -> u64 {
@@ -208,12 +263,7 @@ async fn rebuild_rotated(
         gateway,
     } = f;
     drop(app);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while Arc::strong_count(&state) > 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    wait_idle(&state, 1).await?;
     let mut state = Arc::try_unwrap(state).map_err(|_| "ApiState still referenced")?;
     let empty = ApiState::new(ApiConfig::default(), Default::default());
     (state.bank, state.command_bus, state.semantic_query) =
@@ -281,6 +331,17 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             SigningKey::from_bytes(&[seed2; 32]),
         );
         let f = setup_with_provider(false, false, prov, sk1.clone()).await?;
+        {
+            let tx = f.host.begin_immediate_write().await?;
+            let db = tx.conn()?;
+            install_journal_tables(db)?;
+            db.execute(
+                "INSERT INTO ref_currency VALUES(?1,'RUB','643',2,'HALF_EVEN','HALF_EVEN',1)",
+                [PaymentId::generate().as_str()],
+            )?;
+            tx.commit()?;
+        }
+        let idle_refs = Arc::strong_count(&f.state);
         let path = format!("/api/v1/webhooks/bank/{prov}");
 
         let n1 = mk_notice(&f.org, &f.conn, prov, ev1);
@@ -301,15 +362,7 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             (&env1["data"], &env1["meta"]["idempotencyReplayed"]),
             (&json!({"status": "QUEUED"}), &json!(false))
         );
-        assert_eq!(count_jobs(&f.host, &f.org).await?, 1);
-        assert_eq!(
-            job_row(&f.host, &f.org, &digest1).await?,
-            (
-                f.conn.as_str().into(),
-                "STATEMENT".into(),
-                format!("\"{ev1}\"")
-            )
-        );
+        assert_settled(&f, prov, idle_refs, Some(&digest1), 1).await?;
 
         // 2. Duplicate delivery with different caller Idempotency-Key replays exact receipt.
         let (st_dup, hdr_dup, raw_dup) =
@@ -319,7 +372,7 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             serde_json::from_slice::<Value>(&raw_dup)?["meta"]["cmdReceiptId"].as_str(),
             Some(receipt1)
         );
-        assert_eq!(count_jobs(&f.host, &f.org).await?, 1);
+        assert_settled(&f, prov, idle_refs, None, 1).await?;
 
         // 3. Concurrent duplicate delivery (two simultaneous contenders, distinct caller keys).
         let n2 = mk_notice(&f.org, &f.conn, prov, ev2);
@@ -348,20 +401,6 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
                     || (st == 409 && problem_code(raw) == "aifina.idempotency.command_in_progress")
             );
         }
-        assert_eq!(count_jobs(&f.host, &f.org).await?, 2);
-        assert_eq!(
-            job_row(
-                &f.host,
-                &f.org,
-                &expected_digest(&f.org, &f.conn, prov, ev2),
-            )
-            .await?,
-            (
-                f.conn.as_str().into(),
-                "STATEMENT".into(),
-                format!("\"{ev2}\"")
-            )
-        );
         let (st_after, hdr_after, _) = post_webhook(
             &f.app,
             prov,
@@ -374,9 +413,12 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             (st_after, replayed(&hdr_after), invalid_sigs(&f.state)),
             (202, Some("true"), 0)
         );
+        let digest2 = expected_digest(&f.org, &f.conn, prov, ev2);
+        assert_settled(&f, prov, idle_refs, Some(&digest2), 2).await?;
 
         // 4. Reopen encrypted SQLite host + rebuild BankRuntime with rotated public key (sk2).
         let f = rebuild_rotated(f, prov, sk2.clone()).await?;
+        let idle_refs = Arc::strong_count(&f.state);
         // 4a. Old signature (sk1) MUST fail 401 BEFORE idempotency replay.
         let (st_old, _, raw_old) =
             post_webhook(&f.app, prov, body1.clone(), Some(&sig1), "rot-old").await?;
@@ -384,9 +426,10 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             (
                 st_old,
                 problem_code(&raw_old).as_str(),
-                invalid_sigs(&f.state)
+                invalid_sigs(&f.state),
+                f.gateway.1.load(Ordering::SeqCst),
             ),
-            (401, "aifina.auth.unauthenticated", 1)
+            (401, "aifina.auth.unauthenticated", 1, 2)
         );
 
         // 4b. Fresh signature (sk2) over identical event 1 reuses original receipt, 0 new jobs.
@@ -403,7 +446,7 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             serde_json::from_slice::<Value>(&raw_re)?["meta"]["cmdReceiptId"].as_str(),
             Some(receipt1)
         );
-        assert_eq!(count_jobs(&f.host, &f.org).await?, 2);
+        assert_settled(&f, prov, idle_refs, None, 2).await?;
 
         // 4c. Brand new event signed with rotated key sk2 is admitted cleanly.
         let n3 = mk_notice(&f.org, &f.conn, prov, ev3);
@@ -416,12 +459,9 @@ async fn bank_notifications_six_providers_delivery_dedup_and_key_rotation() -> R
             "rot-new",
         )
         .await?;
-        assert_eq!(
-            (st3, replayed(&hdr3), count_jobs(&f.host, &f.org).await?),
-            (202, Some("false"), 3)
-        );
-        // Independent external effect counter: duplicates never amplify external fetches beyond distinct events.
-        assert!(f.gateway.1.load(Ordering::SeqCst) <= 3);
+        assert_eq!((st3, replayed(&hdr3)), (202, Some("false")));
+        let digest3 = expected_digest(&f.org, &f.conn, prov, ev3);
+        assert_settled(&f, prov, idle_refs, Some(&digest3), 3).await?;
     }
     Ok(())
 }
