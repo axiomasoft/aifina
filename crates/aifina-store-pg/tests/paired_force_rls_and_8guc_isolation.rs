@@ -125,3 +125,6 @@ mod sqlite_seals;
 
 #[path = "paired_force_rls_and_8guc_isolation/vat_advance.rs"]
 mod vat_advance;
+
+#[path = "paired_force_rls_and_8guc_isolation/regimes_scope.rs"]
+mod regimes_scope;

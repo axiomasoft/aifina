@@ -414,31 +414,23 @@ async fn concurrent_close_replacement_fault_rollback_and_journal_schema_upgrade(
         Call::new("ledger.post_manual_memo", "gl-jun-rev", jun_rev),
     )
     .await?;
-    command(&bus, &org_c, Call::new("ledger.month_close.inputs.set", "cc-jun-inp", json!({"bookCode": "RSBU", "postingPeriod": "2026-06", "stageData": december_stage_data(&sc.direction_id, &sc.article_id, &sc.deferred_obj_ids)}))).await?;
-    let run_p = json!({"bookCode": "RSBU", "postingPeriod": "2026-06"});
-    let (r_a, r_b) = tokio::join!(
-        command(
-            &bus,
-            &org_c,
-            Call::new("ledger.month_close.run", "cc-race-a", run_p.clone())
-        ),
-        command(
-            &bus,
-            &org_c,
-            Call::new("ledger.month_close.run", "cc-race-b", run_p)
-        ),
-    );
-    r_a?;
-    r_b?;
-    let raced = query(
-        &reads,
+    let mut stages = december_stage_data(&sc.direction_id, &sc.article_id, &sc.deferred_obj_ids);
+    stages["vat170"]["taxableRevenueMinor"] = rub_json(500_000);
+    // Match the 2,500 reduction in current tax with a 10,000 increase in taxable TD.
+    stages["deferredTaxObjects"][0]["carryingBuMinor"] = rub_json(2_510_000);
+    command(
+        &bus,
         &org_c,
-        "fin.month_close_run",
-        json!({"bookCode": "RSBU", "postingPeriod": "2026-06"}),
+        Call::new(
+            "ledger.month_close.inputs.set",
+            "cc-jun-inp",
+            json!({"bookCode": "RSBU", "postingPeriod": "2026-06", "stageData": stages}),
+        ),
     )
     .await?;
-    assert_eq!(raced["runs"].as_array().map(Vec::len), Some(1));
-    assert_eq!(raced["runs"][0]["status"], json!("SUCCEEDED"));
+    regimes_contention::june_close(&admin, &pool, &bus, &reads, &org_c)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // 3. Real P3.6 predecessor PG upgrade preserving seals AND FX history!
     verify_p36_pg_upgrade(pg, &admin).await?;
@@ -448,3 +440,9 @@ async fn concurrent_close_replacement_fault_rollback_and_journal_schema_upgrade(
     admin.close().await;
     Ok(())
 }
+
+#[path = "month_close_pg_restart/regimes_contention.rs"]
+mod regimes_contention;
+
+#[path = "month_close_pg_restart/ausn_redelivery.rs"]
+mod ausn_redelivery;

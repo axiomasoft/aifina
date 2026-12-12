@@ -138,7 +138,7 @@ const CATALOG: &str = "SELECT entry FROM (
  UNION ALL SELECT concat_ws('/',relrowsecurity,relforcerowsecurity,relacl::text) FROM pg_class WHERE oid='public.ru_vat_advance_ledger'::regclass
  ) objects ORDER BY entry";
 
-fn assert_sqlstate<T>(result: Result<T, sqlx::Error>, expected: &str) -> TestResult {
+pub(super) fn assert_sqlstate<T>(result: Result<T, sqlx::Error>, expected: &str) -> TestResult {
     let err = result
         .err()
         .ok_or("database unexpectedly accepted the write")?;

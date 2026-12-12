@@ -6,6 +6,7 @@ use aifina_core::{
     OrgId, PrefixedUlid, ProblemDetails, TenantCtx, TenantId, canonicalize_jcs_string,
 };
 use aifina_ledger::domain::month_close::stages_tax::CurrentProfitTaxPlan;
+use aifina_ports::sql::DualDbSqlTx;
 use aifina_ports::{OutboxEvent, QueryPage};
 use aifina_store_sqlite::engines::regimes::{
     AusnOutboxRelayStore, RuRegimesDriver, map_regime_wasm_err,
@@ -112,6 +113,17 @@ pub async fn command(
     crate::adapters::tax::verify_org(conn, ctx)
         .await
         .map_err(|e| e.to_problem_details())?;
+    // Serialize the status read and upsert even when no draft exists yet.
+    if key == "ru.regimes.ausn.settle"
+        && let (Some(unit), Some(month)) = (
+            payload["filing_unit_id"].as_str(),
+            payload["period_month"].as_str(),
+        )
+    {
+        crate::adapters::tax::transaction::Transaction(conn)
+            .lock_entity(ctx.org_id.as_str(), &format!("ausn:{unit}:{month}"))
+            .await?;
+    }
     let raw = canonicalize_jcs_string(payload).map_err(map_db_error)?;
     aifina_store_sqlite::engines::regimes::dispatch(
         &mut PgRegimesDriver { conn, ctx },

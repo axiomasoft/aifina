@@ -109,6 +109,7 @@ dependencies = [
  "aifina-migration",
  "aifina-org",
  "aifina-pack-ru-pack-builder",
+ "aifina-pack-ru-transport-gov",
  "aifina-parser-sandbox",
  "aifina-partners",
  "aifina-ports",

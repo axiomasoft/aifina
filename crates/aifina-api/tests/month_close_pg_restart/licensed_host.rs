@@ -17,7 +17,10 @@ pub(super) async fn open_with_payroll(
     journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
 ) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
     let (pool, bus, reads) = open(pg, contexts).await?;
-    let bus = licensed_bus(bus, placement(&pool, contexts))?;
+    // HR hires require the same external custody across host restarts.
+    static KEYS: std::sync::LazyLock<Arc<aifina_org::pii_vault::InMemoryExternalRetentionKeyring>> =
+        std::sync::LazyLock::new(Arc::default);
+    let bus = licensed_bus(bus, placement(&pool, contexts))?.with_migration_keyring(KEYS.clone());
     Ok((
         pool,
         bus.with_payroll_handler(payroll_handler(journal)),
