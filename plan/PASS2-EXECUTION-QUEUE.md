@@ -71,9 +71,9 @@
 ### Card W3.3 — Tier B [Neon High] `[PG19 Docker]`
 
 - [x] `L94` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/ru_tks_tables.rs`: run live PG19 Paired FORCE RLS/WORM + SQLite3MC populated 0017 upgrade, restart, FK, and concurrent dedup suites once P4.7b adapters land. *(closed W3.3a sha=15f5b16a)*
-- [ ] `L96` (Tier B [Neon High]): - [PASS-2] P4.7b · `packs/ru/transport-gov/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK.
+- [ ] `L96` [DEV-HARDENED W3.3c sha=0018c0ad] (Tier B [Neon High]): - [PASS-2] P4.7b · `packs/ru/transport-gov/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK. *(closed W3.3c sha=0018c0ad)*
 - [x] `L97` (Tier B [Neon High]): - [PASS-2] P4.7b · `crates/aifina-store-pg/src/adapters/ru_tks/mod.rs:1` and the SQLite counterpart — populated upgrade/restart, FK inspection, paired RLS across tenants, concurrent claims/replay and writer handover with an unresolved operator receipt. *(closed W3.3a sha=15f5b16a)*
-- [ ] `L100` (Tier B [Neon High]): - `[PASS-2]` `packs/ru/transport-gov/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix).
+- [ ] `L100` [DEV-HARDENED W3.3c sha=0018c0ad] (Tier B [Neon High]): - `[PASS-2]` `packs/ru/transport-gov/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix). *(closed W3.3c sha=0018c0ad)*
 - [x] `L101` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-store-{pg,sqlite}/src/adapters/ru_tks/mod.rs`: run live PG19 Paired FORCE RLS (`axioma_app`) + SQLite3MC populated upgrade/restart, FK check, concurrent claim/replay, and writer-handover lost-ACK suites. *(closed W3.3a sha=15f5b16a)*
 
 ### Card W3.4 — Tier A [Hydrogen xHigh]

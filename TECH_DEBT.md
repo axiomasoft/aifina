@@ -93,11 +93,11 @@
 - `[PASS-2: DEV-HARDENED W3.2b sha=b08c91af]` `packs/ru/wasm/src/declarations/xml_return_compiler.rs` & `packs/ru/connector/src/tks/demand_504_builder.rs`: validate emitted KND/ON_OTTRNDS Windows-1251 XML against official FNS XSDs, >2000-row multi-chunk streams, and signed `.atcp` calendar/MChD signature matrices.
 - `[PASS-2: CLOSED W3.3a sha=15f5b16a]` `crates/aifina-rs/crates/aifina-schema-gen/src/ru_tks_tables.rs`: run live PG19 Paired FORCE RLS/WORM + SQLite3MC populated 0017 upgrade, restart, FK, and concurrent dedup suites once P4.7b adapters land.
 
-- [PASS-2] P4.7b · `packs/ru/connector/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK.
+- [PASS-2: DEV-HARDENED W3.3c sha=0018c0ad — external SKZI/TKS sandbox release-ops open] P4.7b · `packs/ru/connector/src/tks/delivery.rs:1` — exercise E2E-11 against operator sandboxes and certified SKZI, six authoritative XSDs, MChD authority/expiry, XXE/CEL/AI refusals, retention and primary outage with lost ACK.
 - [PASS-2: CLOSED W3.3a sha=15f5b16a] P4.7b · `crates/aifina-rs/crates/aifina-store-pg/src/adapters/ru_tks/mod.rs:1` and the SQLite counterpart — populated upgrade/restart, FK inspection, paired RLS across tenants, concurrent claims/replay and writer handover with an unresolved operator receipt.
 
 ### P4.7b (TKS Submission Outbox, HumanActorProof, PDF417 & ENS Wiring) — [PASS-1: CORE] Deferred [PASS-2] Notes
-- `[PASS-2]` `packs/ru/connector/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix).
+- `[PASS-2: DEV-HARDENED W3.3c sha=0018c0ad — external SKZI/TKS sandbox release-ops open]` `packs/ru/connector/src/tks/{delivery.rs,submission_orchestrator.rs}`: run full E2E-11 (6 official FNS XSDs + uppsala shadow diff, Astral->Kontur 503 failover, inbound demand persistence/dedup, MChD/SKZI & XXE negative matrix).
 - `[PASS-2: CLOSED W3.3a sha=15f5b16a]` `crates/aifina-rs/crates/aifina-store-{pg,sqlite}/src/adapters/ru_tks/mod.rs`: run live PG19 Paired FORCE RLS (`axioma_app`) + SQLite3MC populated upgrade/restart, FK check, concurrent claim/replay, and writer-handover lost-ACK suites.
 - `[PASS-2]` `packs/ru`: refresh legacy AUSN test expected WASM digest after P4.7a WASM rebuild.
 
