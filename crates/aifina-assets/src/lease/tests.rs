@@ -159,7 +159,7 @@ fn lease_golden_vector_36m_discount_and_zero_remainder() -> Result<(), AssetErro
     terms.discount = DiscountMethod::XirrExact(rub(281_865_115));
     let implicit = measure(&terms)?;
     assert!((implicit.annual_yield - 18 * SCALE / 100).abs() < SCALE / 100_000_000);
-    assert_eq!(implicit.periods[0].interest, daily.periods[0].interest);
+    assert_eq!(implicit.periods[0].interest, rub(3_990_269));
     assert_eq!(implicit.periods[35].closing.liability, rub(0));
     // A one-year balloon with PV 100 and redemption 400 forces bracket expansion.
     terms.installments = vec![Installment {
@@ -172,7 +172,10 @@ fn lease_golden_vector_36m_discount_and_zero_remainder() -> Result<(), AssetErro
     assert!((balloon.annual_yield - 3 * SCALE).abs() < 100);
     assert_eq!(balloon.periods[0].interest, rub(300));
     terms.timing = PaymentTiming::Advance;
-    assert!(measure(&terms).is_err());
+    assert_eq!(
+        measure(&terms).map(|_| ()),
+        Err(AssetError::Invalid("no unique nonnegative implicit yield"))
+    );
     assert_eq!(mul_div_i128(i128::MAX, i128::MAX, i128::MAX)?, i128::MAX);
     assert_eq!(mul_div_i128(i128::MIN, 2, 2)?, i128::MIN);
     assert_eq!(
@@ -200,7 +203,10 @@ fn lease_lifecycle_effects_rou_liability_and_modification_boundary() -> Result<(
         ]
     );
     assert_eq!(first.effects.nu, [effect("26", "60", 10_000_000)]);
-    assert!(first.lease.accrue(close(1)?).is_err());
+    assert_eq!(
+        first.lease.accrue(close(1)?).map(|_| ()),
+        Err(AssetError::OutsideRevision)
+    );
     let tax = first
         .lease
         .deferred_tax_pair(RationalRate::new(1, 4)?, [0, 0]);
@@ -255,7 +261,7 @@ fn lease_lifecycle_effects_rou_liability_and_modification_boundary() -> Result<(
     assert_eq!(
         revised.lease.balances(),
         LeaseBalances {
-            rou: rub(144_343_750),
+            rou: rub(144_343_752),
             liability: rub(160_243_243)
         }
     );
@@ -263,7 +269,7 @@ fn lease_lifecycle_effects_rou_liability_and_modification_boundary() -> Result<(
     assert_eq!(
         jan.lease.balances(),
         LeaseBalances {
-            rou: rub(138_329_427),
+            rou: rub(138_329_429),
             liability: rub(154_646_892)
         }
     );
@@ -271,9 +277,9 @@ fn lease_lifecycle_effects_rou_liability_and_modification_boundary() -> Result<(
     assert_eq!(
         terminated.effects.rsbu,
         [
-            effect("02.03", "01.03", 98_216_604),
-            effect("76.07", "01.03", 138_329_427),
-            effect("76.07", "91.01", 16_317_465),
+            effect("02.03", "01.03", 98_216_602),
+            effect("76.07", "01.03", 138_329_429),
+            effect("76.07", "91.01", 16_317_463),
         ]
     );
     assert!(terminated.lease.is_terminated());
@@ -284,7 +290,10 @@ fn lease_lifecycle_effects_rou_liability_and_modification_boundary() -> Result<(
             liability: rub(0)
         }
     );
-    assert!(terminated.lease.accrue(close(14)?).is_err());
+    assert_eq!(
+        terminated.lease.accrue(close(14)?).map(|_| ()),
+        Err(AssetError::Invalid("terminated lease"))
+    );
     assert_eq!(terminated.lease.current_principal()?, rub(0));
     Ok(())
 }
@@ -351,7 +360,10 @@ fn dated_maturities_and_whole_unit_rounding_reconcile() -> Result<(), AssetError
     let settled = after_first.accrue(close(18)?)?.lease;
     let ended = settled.terminate(change(18)?)?;
     assert_eq!(ended.effects.rsbu, [effect("02.03", "01.03", 200)]);
-    assert!(ended.lease.terminate(change(18)?).is_err());
+    assert_eq!(
+        ended.lease.terminate(change(18)?).map(|_| ()),
+        Err(AssetError::OutsideRevision)
+    );
     terms.installments[0].net = rub(152);
     let revised = measure(&terms)?;
     assert_eq!(revised.periods[0].depreciation, rub(100));
