@@ -41,31 +41,19 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), PgStoreError> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/finbridge_baseline.rs"]
+mod finbridge_baseline;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
-    use std::io::{Cursor, Read};
-
-    fn installed_baseline(
-        bytes: &[u8],
-        sha256: &str,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let mut ddl = String::new();
-        zip::ZipArchive::new(Cursor::new(bytes))?
-            .by_name("baseline.sql")?
-            .read_to_string(&mut ddl)?;
-        assert_eq!(hex::encode(Sha256::digest(&ddl)), sha256);
-        Ok(ddl)
-    }
+    use finbridge_baseline::Installed;
 
     #[test]
     fn deployed_receipt_groups_are_recovered_before_cdc_is_installed()
     -> Result<(), Box<dyn std::error::Error>> {
         // Both deployed PG 0003 paths at 9eff921 have blob 4041924c.
-        let deployed = installed_baseline(
-            include_bytes!("../../../sql/finbridge/tests/installed_receipts.zip"),
-            "58edfb071a4ad2f59141093fc4b0b00a0dd658b230454d90f571fc6a56589af8",
-        )?;
+        let deployed = Installed::Receipts.baseline()?;
         assert!(deployed.contains(finbridge_tables::ECONOMIC_FK));
         assert!(!deployed.contains("finbridge_fact_posting_group"));
         let forward = forward_sql()?;
@@ -99,10 +87,7 @@ mod tests {
     #[test]
     fn deployed_index_is_recovered_before_active_uniqueness_and_fencing()
     -> Result<(), Box<dyn std::error::Error>> {
-        let deployed = installed_baseline(
-            include_bytes!("../../../sql/finbridge/tests/installed_quarantine.zip"),
-            "4518edc2d40511c8a8b856427de2daf610f6d2244618e3e0ade8f1105951d787",
-        )?;
+        let deployed = Installed::Quarantine.baseline()?;
         assert!(deployed.contains("uq_finbridge_quarantine_economic ON public.finbridge_quarantine (org_id, source_fact_ref, economic_content_sha256) WHERE (economic_content_sha256 IS NOT NULL)"));
         assert!(!deployed.contains("finbridge_economic_identity"));
         let forward = forward_sql()?;
