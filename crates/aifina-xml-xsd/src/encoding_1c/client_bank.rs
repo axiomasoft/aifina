@@ -97,10 +97,24 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
         documents.push(doc);
     }
 
+    let declared_encoding = header_fields.get("Кодировка").cloned();
+    if declared_encoding
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case("utf-8") || d.eq_ignore_ascii_case("utf8"))
+        && !matches!(
+            decoded.encoding,
+            DetectedEncoding::Utf8 | DetectedEncoding::Utf8Bom
+        )
+    {
+        return Err(invalid(
+            "declared UTF-8 encoding does not match payload bytes",
+        ));
+    }
+
     Ok(ClientBankExchangeDoc {
         encoding: decoded.encoding,
         format_version: header_fields.get("ВерсияФормата").cloned(),
-        declared_encoding: header_fields.get("Кодировка").cloned(),
+        declared_encoding,
         sender: header_fields.get("Отправитель").cloned(),
         receiver: header_fields.get("Получатель").cloned(),
         header_fields,
@@ -309,6 +323,26 @@ mod tests {
         ] {
             assert!(parse_client_bank_1c(bad_structure.as_bytes()).is_err());
         }
+
+        // Declared UTF-8 with whitespace around '=' or past the 4 KiB scan window on CP1251 bytes.
+        let spaced_declared_utf8 = concat!(
+            "1CClientBankExchange\nКодировка =UTF-8\nСекцияРасчСчет\n",
+            "РасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла\n",
+        );
+        let (spaced_cp1251, _, _) = WINDOWS_1251.encode(spaced_declared_utf8);
+        assert!(matches!(
+            parse_client_bank_1c(&spaced_cp1251),
+            Err(XmlXsdError::XmlMalformedOrEncoding(_))
+        ));
+        let padded_header = format!(
+            "1CClientBankExchange\nОтправитель={}\nКодировка = UTF-8\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла\n",
+            "А".repeat(4200)
+        );
+        let (padded_cp1251, _, _) = WINDOWS_1251.encode(&padded_header);
+        assert!(matches!(
+            parse_client_bank_1c(&padded_cp1251),
+            Err(XmlXsdError::XmlMalformedOrEncoding(_))
+        ));
 
         let known = BTreeMap::from([("001".to_owned(), CurrencyCode::RUB)]);
         let bad_imports = [

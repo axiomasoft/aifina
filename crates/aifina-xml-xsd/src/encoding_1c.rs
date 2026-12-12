@@ -101,10 +101,10 @@ fn detect_client_bank_directive(raw: &[u8]) -> Option<DetectedEncoding> {
     // Only scan the first 4 KiB header region.
     let head = &raw[..raw.len().min(4096)];
 
-    // "Кодировка=" encoded in UTF-8, windows-1251, and IBM866.
-    const KEY_UTF8: &[u8] = "Кодировка=".as_bytes();
-    const KEY_WIN1251: &[u8] = &[0xCA, 0xEE, 0xE4, 0xE8, 0xF0, 0xEE, 0xE2, 0xEA, 0xE0, b'='];
-    const KEY_CP866: &[u8] = &[0x8A, 0xAE, 0xA4, 0xA8, 0xE0, 0xAE, 0xA2, 0xAA, 0xA0, b'='];
+    // "Кодировка" encoded in UTF-8, windows-1251, and IBM866.
+    const KEY_UTF8: &[u8] = "Кодировка".as_bytes();
+    const KEY_WIN1251: &[u8] = &[0xCA, 0xEE, 0xE4, 0xE8, 0xF0, 0xEE, 0xE2, 0xEA, 0xE0];
+    const KEY_CP866: &[u8] = &[0x8A, 0xAE, 0xA4, 0xA8, 0xE0, 0xAE, 0xA2, 0xAA, 0xA0];
 
     let patterns: [(&[u8], DetectedEncoding); 3] = [
         (KEY_UTF8, DetectedEncoding::Utf8),
@@ -112,18 +112,18 @@ fn detect_client_bank_directive(raw: &[u8]) -> Option<DetectedEncoding> {
         (KEY_CP866, DetectedEncoding::Ibm866),
     ];
 
-    for (key, encoding) in patterns {
-        if let Some(idx) = find_subslice(head, key) {
-            let after = &head[idx + key.len()..];
-            let line_end = after
-                .iter()
-                .position(|&b| b == b'\r' || b == b'\n')
-                .unwrap_or(after.len());
-            let val = after[..line_end].trim_ascii();
-            if val.eq_ignore_ascii_case(b"utf-8") || val.eq_ignore_ascii_case(b"utf8") {
-                return Some(DetectedEncoding::Utf8);
+    for line in head.split(|&b| b == b'\n') {
+        let trimmed = line.trim_ascii();
+        for (key, encoding) in patterns {
+            if let Some(after_key) = trimmed.strip_prefix(key)
+                && let Some(after_eq) = after_key.trim_ascii_start().strip_prefix(b"=")
+            {
+                let val = after_eq.trim_ascii();
+                if val.eq_ignore_ascii_case(b"utf-8") || val.eq_ignore_ascii_case(b"utf8") {
+                    return Some(DetectedEncoding::Utf8);
+                }
+                return Some(encoding);
             }
-            return Some(encoding);
         }
     }
     None
@@ -439,6 +439,8 @@ mod tests {
         bad_bom.extend_from_slice(&cp1251);
         let declared_utf8_src = base.replace("Кодировка=Windows", "Кодировка=UTF-8");
         let (declared_utf8_cp1251_bytes, _, _) = WINDOWS_1251.encode(&declared_utf8_src);
+        let spaced_utf8_src = base.replace("Кодировка=Windows", "Кодировка =UTF-8");
+        let (spaced_utf8_cp1251_bytes, _, _) = WINDOWS_1251.encode(&spaced_utf8_src);
         let utf8_key_bad_body = b"1CClientBankExchange\n\xD0\x9A\xD0\xBE\xD0\xB4\xD0\xB8\xD1\x80\xD0\xBE\xD0\xB2\xD0\xBA\xD0\xB0=UTF-8\n\xFF\n";
         let utf8_windows_dir_invalid_body =
             b"1CClientBankExchange\n\xD0\x9A\xD0\xBE\xD0\xB4\xD0\xB8\xD1\x80\xD0\xBE\xD0\xB2\xD0\xBA\xD0\xB0=Windows\n\xFF\n";
@@ -446,6 +448,7 @@ mod tests {
             b"".as_slice(),
             &bad_bom,
             declared_utf8_cp1251_bytes.as_ref(),
+            spaced_utf8_cp1251_bytes.as_ref(),
             utf8_key_bad_body.as_slice(),
             utf8_windows_dir_invalid_body.as_slice(),
         ] {

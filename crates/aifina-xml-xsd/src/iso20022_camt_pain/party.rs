@@ -139,65 +139,84 @@ impl PartyIds {
     }
 }
 
-impl PartyEntry {
-    fn extract(&self, tax_schemes: &[&str]) -> Result<PartyIdentity, XmlXsdError> {
-        let mut out = PartyIdentity {
-            name: non_empty_trimmed(self.name.as_deref()),
-            tax_id: self
-                .id
-                .as_ref()
-                .map(|id| id.extract_tax_id(tax_schemes))
-                .transpose()?
-                .flatten(),
-        };
-        if let Some(pty) = &self.party {
-            let wrapped = PartyIdentity {
-                name: non_empty_trimmed(pty.name.as_deref()),
-                tax_id: pty
-                    .id
-                    .as_ref()
-                    .map(|id| id.extract_tax_id(tax_schemes))
-                    .transpose()?
-                    .flatten(),
-            };
-            merge_identity(&mut out, wrapped)?;
+#[derive(Default)]
+struct IdentityAccumulator {
+    name: Option<String>,
+    tax_id: Option<String>,
+    has_paired: bool,
+}
+
+impl IdentityAccumulator {
+    fn push(&mut self, next: PartyIdentity) -> Result<(), XmlXsdError> {
+        if next.name.is_none() && next.tax_id.is_none() {
+            return Ok(());
         }
-        Ok(out)
+        if let (Some(left), Some(right)) = (&self.name, &next.name)
+            && left != right
+        {
+            return Err(invalid("conflicting counterparty name"));
+        }
+        if let (Some(left), Some(right)) = (&self.tax_id, &next.tax_id)
+            && left != right
+        {
+            return Err(invalid("conflicting counterparty tax id"));
+        }
+        if next.name.is_some() && next.tax_id.is_some() {
+            self.has_paired = true;
+        }
+        if self.name.is_none() {
+            self.name = next.name;
+        }
+        if self.tax_id.is_none() {
+            self.tax_id = next.tax_id;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<PartyIdentity, XmlXsdError> {
+        if self.name.is_some() && self.tax_id.is_some() && !self.has_paired {
+            return Err(invalid(
+                "ambiguous counterparty identity across transaction details",
+            ));
+        }
+        Ok(PartyIdentity {
+            name: self.name,
+            tax_id: self.tax_id,
+        })
     }
 }
 
-fn merge_identity(acc: &mut PartyIdentity, next: PartyIdentity) -> Result<(), XmlXsdError> {
-    if next.name.is_none() && next.tax_id.is_none() {
-        return Ok(());
+fn extract_fields(
+    name: Option<&str>,
+    id: Option<&PartyIds>,
+    tax_schemes: &[&str],
+) -> Result<PartyIdentity, XmlXsdError> {
+    Ok(PartyIdentity {
+        name: non_empty_trimmed(name),
+        tax_id: id
+            .map(|ids| ids.extract_tax_id(tax_schemes))
+            .transpose()?
+            .flatten(),
+    })
+}
+
+impl PartyEntry {
+    fn extract(&self, tax_schemes: &[&str]) -> Result<PartyIdentity, XmlXsdError> {
+        let mut acc = IdentityAccumulator::default();
+        acc.push(extract_fields(
+            self.name.as_deref(),
+            self.id.as_ref(),
+            tax_schemes,
+        )?)?;
+        if let Some(pty) = &self.party {
+            acc.push(extract_fields(
+                pty.name.as_deref(),
+                pty.id.as_ref(),
+                tax_schemes,
+            )?)?;
+        }
+        acc.finish()
     }
-    if acc.name.is_none() && acc.tax_id.is_none() {
-        *acc = next;
-        return Ok(());
-    }
-    if let (Some(left), Some(right)) = (&acc.name, &next.name)
-        && left != right
-    {
-        return Err(invalid("conflicting counterparty name"));
-    }
-    if let (Some(left), Some(right)) = (&acc.tax_id, &next.tax_id)
-        && left != right
-    {
-        return Err(invalid("conflicting counterparty tax id"));
-    }
-    let shares_name = acc.name.is_some() && next.name.is_some();
-    let shares_tax_id = acc.tax_id.is_some() && next.tax_id.is_some();
-    if !shares_name && !shares_tax_id {
-        return Err(invalid(
-            "ambiguous counterparty identity across transaction details",
-        ));
-    }
-    if acc.name.is_none() {
-        acc.name = next.name;
-    }
-    if acc.tax_id.is_none() {
-        acc.tax_id = next.tax_id;
-    }
-    Ok(())
 }
 
 /// Extracts `(counterparty_name, counterparty_inn)` from `NtryDtls/TxDtls/RltdPties`.
@@ -206,7 +225,7 @@ pub(super) fn extract_counterparty(
     is_credit: bool,
     tax_schemes: &[&str],
 ) -> Result<(String, String), XmlXsdError> {
-    let mut resolved = PartyIdentity::default();
+    let mut acc = IdentityAccumulator::default();
     for detail in details {
         for tx in &detail.transactions {
             let Some(parties) = &tx.parties else {
@@ -218,11 +237,11 @@ pub(super) fn extract_counterparty(
                 parties.creditor.as_ref()
             };
             if let Some(party) = opposite {
-                let next = party.extract(tax_schemes)?;
-                merge_identity(&mut resolved, next)?;
+                acc.push(party.extract(tax_schemes)?)?;
             }
         }
     }
+    let resolved = acc.finish()?;
     Ok((
         resolved.name.unwrap_or_default(),
         resolved.tax_id.unwrap_or_default(),
@@ -364,13 +383,26 @@ mod tests {
             conflicting_cases[0]
         );
         assert!(parse_camt(multi_acct_bad.as_bytes(), day_range()?, |_| Some(2)).is_err());
-        // Consistent repeated details succeed
-        let same_ok = wrap(
-            r#"<Ntry><Amt Ccy="RUB">50.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-04-14</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>Alpha</Nm><Id><OrgId><Othr><Id>0077</Id><SchmeNm><Cd>TXID</Cd></SchmeNm></Othr></OrgId></Id></Dbtr></RltdPties></TxDtls><TxDtls><RltdPties><Dbtr><Pty><Nm>Alpha</Nm></Pty></Dbtr></RltdPties></TxDtls></NtryDtls></Ntry>"#,
-        );
-        let parsed = parse_camt(same_ok.as_bytes(), day_range()?, |_| Some(2))?;
-        assert_eq!(parsed[0].entries[0].counterparty_name, "Alpha");
-        assert_eq!(parsed[0].entries[0].counterparty_inn, "0077");
+        // Consistent repeated details succeed regardless of TxDtls ordering
+        let a = r#"<TxDtls><RltdPties><Dbtr><Pty><Nm>Alpha</Nm></Pty></Dbtr></RltdPties></TxDtls>"#;
+        let b = r#"<TxDtls><RltdPties><Dbtr><Id><OrgId><Othr><Id>0077</Id><SchmeNm><Cd>TXID</Cd></SchmeNm></Othr></OrgId></Id></Dbtr></RltdPties></TxDtls>"#;
+        let c = r#"<TxDtls><RltdPties><Dbtr><Nm>Alpha</Nm><Id><OrgId><Othr><Id>0077</Id><SchmeNm><Cd>TXID</Cd></SchmeNm></Othr></OrgId></Id></Dbtr></RltdPties></TxDtls>"#;
+        for order in [
+            [a, b, c],
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+        ] {
+            let same_ok = wrap(&format!(
+                r#"<Ntry><Amt Ccy="RUB">50.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-04-14</Dt></BookgDt><NtryDtls>{}{}{}</NtryDtls></Ntry>"#,
+                order[0], order[1], order[2]
+            ));
+            let parsed = parse_camt(same_ok.as_bytes(), day_range()?, |_| Some(2))?;
+            assert_eq!(parsed[0].entries[0].counterparty_name, "Alpha");
+            assert_eq!(parsed[0].entries[0].counterparty_inn, "0077");
+        }
         Ok(())
     }
 
@@ -405,37 +437,27 @@ mod tests {
         let (cp1251_xml, _, _) = encoding_rs::WINDOWS_1251.encode(&cp1251_src);
         assert!(parse_camt(&cp1251_xml, range, |_| Some(2)).is_err());
 
+        let ns_short = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.8";
+        let ns_long = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.008";
         for (ns, rep, sect) in [
             (ns53, "BkToCstmrDbtCdtNtfctn", "Ntfctn"),
             (ns54, "BkToCstmrStmt", "Stmt"),
-            (
-                "urn:iso:std:iso:20022:tech:xsd:camt.053.001.8",
-                "BkToCstmrStmt",
-                "Stmt",
-            ),
-            (
-                "urn:iso:std:iso:20022:tech:xsd:camt.053.001.008",
-                "BkToCstmrStmt",
-                "Stmt",
-            ),
+            (ns_short, "BkToCstmrStmt", "Stmt"),
+            (ns_long, "BkToCstmrStmt", "Stmt"),
         ] {
             let xml = base_ok("10.00", "BOOK", "<Dt>2026-04-14</Dt>", ns, rep, sect);
             assert!(parse_camt(xml.as_bytes(), range, |_| Some(2)).is_err());
         }
+        let dt_ok = "<Dt>2026-04-14</Dt>";
         let bad_entries = [
-            ("10.00", "BOOK", "<Dt>2026-04-14</Dt>", None),
-            ("10.00", "BOOK", "<Dt>2026-04-14</Dt>", Some(5)),
-            ("10.123", "BOOK", "<Dt>2026-04-14</Dt>", Some(2)),
-            ("10.5", "BOOK", "<Dt>2026-04-14</Dt>", Some(0)),
-            ("-1.00", "BOOK", "<Dt>2026-04-14</Dt>", Some(2)),
-            ("10000000000000.00", "BOOK", "<Dt>2026-04-14</Dt>", Some(2)),
-            (
-                "9999999999999999999999999999.00",
-                "BOOK",
-                "<Dt>2026-04-14</Dt>",
-                Some(2),
-            ),
-            ("10.00", "INFO", "<Dt>2026-04-14</Dt>", Some(2)),
+            ("10.00", "BOOK", dt_ok, None),
+            ("10.00", "BOOK", dt_ok, Some(5)),
+            ("10.123", "BOOK", dt_ok, Some(2)),
+            ("10.5", "BOOK", dt_ok, Some(0)),
+            ("-1.00", "BOOK", dt_ok, Some(2)),
+            ("10000000000000.00", "BOOK", dt_ok, Some(2)),
+            ("9999999999999999999999999999.00", "BOOK", dt_ok, Some(2)),
+            ("10.00", "INFO", dt_ok, Some(2)),
             ("10.00", "BOOK", "<DtTm>2026-04-14Tbad</DtTm>", Some(2)),
             ("10.00", "BOOK", "<Dt>2026-04-13</Dt>", Some(2)),
             ("10.00", "BOOK", "<Dt>2026-04-15</Dt>", Some(2)),
