@@ -821,6 +821,7 @@ dependencies = [
  "aifina-migration",
  "aifina-parser-sandbox",
  "aifina-ports",
+ "aifina-testkit",
  "hex",
  "serde",
  "serde_json",

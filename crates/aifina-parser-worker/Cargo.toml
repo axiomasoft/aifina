@@ -25,5 +25,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true }
 
+[dev-dependencies]
+aifina-testkit = { workspace = true, features = ["migration-archive"] }
+
 [lints]
 workspace = true
