@@ -257,6 +257,7 @@ dependencies = [
  "aifina-core",
  "aifina-licensing",
  "aifina-org",
+ "aifina-parser-sandbox",
  "aifina-ports",
  "aifina-store-pg",
  "aifina-store-sqlite",
@@ -681,12 +682,14 @@ dependencies = [
  "aifina-tax",
  "aifina-tax-host",
  "aifina-wasm-host",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hex",
  "jiff 0.2.46",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "zip",
 ]
 

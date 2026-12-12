@@ -13,6 +13,7 @@ aifina-chaos = { workspace = true }
 aifina-core = { workspace = true }
 aifina-licensing = { workspace = true }
 aifina-org = { workspace = true }
+aifina-parser-sandbox.workspace = true
 aifina-ports = { workspace = true }
 aifina-store-pg = { workspace = true }
 aifina-store-sqlite = { workspace = true }

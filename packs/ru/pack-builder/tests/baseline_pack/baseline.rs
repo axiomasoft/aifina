@@ -1,11 +1,13 @@
 //! Fast signed pack checks with the actual archive reader, rule calculator and WIT guest.
 use aifina_core::TaxId;
-use aifina_parser_sandbox::atcp_archive::read_pack;
 use aifina_tax::domain::pack::{Archive, Manifest, ParentPack};
+use aifina_tax_host::atcp_archive::read_pack;
 use aifina_tax_host::tax_pack_host::TaxPackHost;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, error::Error, path::Path};
 
+mod archive_policy;
+mod territories;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 fn archive(path: &str) -> Result<Archive> {
     let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))?;
@@ -17,6 +19,13 @@ fn archive(path: &str) -> Result<Archive> {
         files: data.files,
         module: None,
     })
+}
+
+fn no_xml(_: &str, _: &str, _: &[u8]) -> std::result::Result<(), aifina_core::ProblemDetails> {
+    Err(aifina_core::ProblemDetails::from_code(
+        "unexpected_xml",
+        "monetary fixtures only",
+    ))
 }
 
 #[test]
@@ -42,12 +51,6 @@ fn federal_golden_amounts_and_overlay_composition() -> Result<()> {
         .into_iter()
         .map(|r| (TaxId::generate(), r))
         .collect();
-    let no_xml = |_: &str, _: &str, _: &[u8]| {
-        Err(aifina_core::ProblemDetails::from_code(
-            "unexpected_xml",
-            "monetary fixtures only",
-        ))
-    };
     ov.golden(&rules, &no_xml)?;
     ru.golden(&rules, &no_xml)?;
     let ae = archive("../../ae/atcp/releases/2026.1.0/ae-federal-2026.atcp")?;

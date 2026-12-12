@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod filing;
+pub use filing::validate_filing;
+
 pub(crate) fn fail(e: impl std::fmt::Display) -> CiError {
     CiError::Gate(e.to_string())
 }

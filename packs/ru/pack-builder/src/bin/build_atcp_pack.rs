@@ -13,11 +13,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fs,
     io::{Cursor, Write},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -51,7 +51,11 @@ fn build(dir: &Path, recipe: Recipe) -> Result<Archive> {
     let mut inventory = Vec::new();
     for (name, src) in recipe.sources {
         checked_path(&name)?;
-        let mut bytes = fs::read(dir.join(checked_path(&src)?))?;
+        let path = dir.join(checked_path(&src)?);
+        if !path.canonicalize()?.starts_with(dir.canonicalize()?) {
+            return Err("source escapes pack".into());
+        }
+        let mut bytes = fs::read(path)?;
         if name.ends_with(".json") {
             scan_json_strict(&bytes)?;
             bytes = canonicalize_jcs_bytes(&serde_json::from_slice::<Value>(&bytes)?)?;
@@ -170,6 +174,9 @@ impl Repository {
 }
 
 fn artifact(path: &Path, bytes: &[u8], verify: bool) -> Result<()> {
+    if path.is_symlink() {
+        return Err(format!("symlink release artifact: {}", path.display()).into());
+    }
     if verify {
         if fs::read(path)? != bytes {
             return Err(format!("release mismatch: {}", path.display()).into());
@@ -180,17 +187,25 @@ fn artifact(path: &Path, bytes: &[u8], verify: bool) -> Result<()> {
     }
     Ok(())
 }
-fn run(country: &str, verify: bool) -> Result<()> {
+fn releases() -> Result<BTreeMap<String, Archive>> {
     let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut releases = BTreeMap::new();
     for (c, path) in [("ru", "baseline/releases.json"), ("ae", "releases.json")] {
         let dir = packs.join(c).join("atcp");
-        let recipes: Vec<Recipe> = serde_json::from_slice(&fs::read(dir.join(path))?)?;
+        let raw = fs::read(dir.join(path))?;
+        scan_json_strict(&raw)?;
+        let recipes: Vec<Recipe> = serde_json::from_slice(&raw)?;
         for recipe in recipes {
             let id = recipe.manifest["packId"].as_str().ok_or("missing packId")?;
             let version = recipe.manifest["version"]
                 .as_str()
                 .ok_or("missing version")?;
+            if recipe.manifest["jurisdiction"] != c.to_uppercase()
+                || id.contains('/')
+                || version.contains('/')
+            {
+                return Err("invalid release identity".into());
+            }
             let name = format!("{version}/{id}.atcp");
             checked_path(&name)?;
             if releases
@@ -201,47 +216,138 @@ fn run(country: &str, verify: bool) -> Result<()> {
             }
         }
     }
-    let repo = Repository::new(&releases)?;
+    Ok(releases)
+}
+
+fn inventory(dir: &Path, expected: &BTreeSet<PathBuf>) -> Result<()> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err("invalid release directory".into());
+    }
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let path = item.path();
+        if item.file_type()?.is_dir() && expected.iter().any(|p| p.starts_with(&path) && p != &path)
+        {
+            inventory(&path, expected)?;
+        } else if !item.file_type()?.is_file() || !expected.contains(&path) {
+            return Err(format!("unexpected release entry {}", path.display()).into());
+        }
+    }
+    Ok(())
+}
+fn companion(country: &str, packs: &Path) -> Result<String> {
+    let file = if country == "ru" {
+        PathBuf::from(
+            std::env::var_os("AIFINA_RU_VAT_COMPONENT").ok_or("missing AIFINA_RU_VAT_COMPONENT")?,
+        )
+    } else {
+        PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").ok_or("missing CARGO_TARGET_DIR")?)
+            .join("wasm32-wasip2/release/aifina_pack_ae_wasm.wasm")
+    };
+    let bytes = fs::read(file)?;
+    aifina_wasm_host::validate_wasm_policy(&bytes, 16 << 20, true)?;
+    let digest = sha(&bytes);
+    if country == "ae" && fs::read(packs.join("ae/ae.wasm"))? != bytes {
+        return Err(format!("AE detached component differs from build {digest}").into());
+    }
+    Ok(digest)
+}
+
+fn outputs(
+    country: &str,
+    releases: &BTreeMap<String, Archive>,
+    clock: i64,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let repo = Repository::new(releases)?;
     let root = TrustState::from_anchor(&repo.root)?;
-    let clock = "2026-12-04T00:00:00Z"
-        .parse::<jiff::Timestamp>()?
-        .as_millisecond();
-    let dir = packs.join(country).join("atcp/releases");
+    let mut files = BTreeMap::new();
     for (name, bytes) in [
         ("root", &repo.root),
         ("targets", &repo.targets),
         ("snapshot", &repo.snapshot),
         ("timestamp", &repo.timestamp),
     ] {
-        artifact(
-            &dir.join(format!("tuf/{name}.json")),
-            bytes.as_bytes(),
-            verify,
-        )?;
+        files.insert(
+            PathBuf::from(format!("releases/tuf/{name}.json")),
+            bytes.as_bytes().to_vec(),
+        );
     }
-    for (name, a) in &releases {
+    for (name, a) in releases {
         let manifest: Value = serde_json::from_slice(&a.manifest)?;
+        let meta = repo.metadata(a)?;
+        root.verify(&meta, clock, 0, name, &a.bytes, &a.manifest, &a.signature)?;
         if manifest["jurisdiction"] != country.to_uppercase() {
             continue;
         }
-        let meta = repo.metadata(a)?;
-        root.verify(&meta, clock, 0, name, &a.bytes, &a.manifest, &a.signature)?;
-        artifact(&dir.join(name), &a.bytes, verify)?;
-        artifact(
-            &dir.join(format!("{name}.export.json")),
-            meta.export.as_bytes(),
-            verify,
-        )?;
+        files.insert(PathBuf::from(format!("releases/{name}")), a.bytes.clone());
+        files.insert(
+            PathBuf::from(format!("releases/{name}.export.json")),
+            meta.export.into_bytes(),
+        );
         if country == "ae" {
-            if manifest["wasm_module_sha256"] != sha(&fs::read(packs.join("ae/ae.wasm"))?) {
-                return Err("component digest mismatch".into());
-            }
-            artifact(&dir.join("../manifest.jcs.json"), &a.manifest, verify)?;
-            artifact(&dir.join("../manifest.jcs.sig"), &a.signature, verify)?;
+            files.insert("manifest.jcs.json".into(), a.manifest.clone());
+            files.insert("manifest.jcs.sig".into(), a.signature.clone());
+        }
+    }
+    Ok(files)
+}
+fn run(country: &str, verify: bool) -> Result<()> {
+    let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let releases = releases()?;
+    let dir = packs.join(country).join("atcp");
+    let files = outputs(country, &releases, jiff::Timestamp::now().as_millisecond())?;
+    if verify || dir.join("releases").exists() {
+        inventory(
+            &dir.join("releases"),
+            &files.keys().map(|p| dir.join(p)).collect(),
+        )?;
+    }
+    if verify {
+        for (path, data) in &files {
+            artifact(&dir.join(path), data, true)?;
+        }
+    }
+    // Generation publishes joint TUF targets. Check the other country's inputs
+    // before writing anything, even when only one output tree was requested.
+    verify_companion(country, &packs, &releases)?;
+    if !verify {
+        verify_companion(if country == "ru" { "ae" } else { "ru" }, &packs, &releases)?;
+        for (path, data) in files {
+            artifact(&dir.join(path), &data, false)?;
         }
     }
     Ok(())
 }
+fn verify_companion(
+    country: &str,
+    packs: &Path,
+    releases: &BTreeMap<String, Archive>,
+) -> Result<()> {
+    let digest = companion(country, packs)?;
+    let mut count = 0;
+    for archive in releases.values() {
+        let m: Value = serde_json::from_slice(&archive.manifest)?;
+        if m["jurisdiction"] == country.to_uppercase() && m["packKind"] == "federal_base" {
+            count += 1;
+            if m["wasm_module_sha256"] != digest {
+                return Err(format!(
+                    "{country} component digest mismatch: built {digest}, pinned {}",
+                    m["wasm_module_sha256"]
+                )
+                .into());
+            }
+        }
+    }
+    let expected = if country == "ru" { 3 } else { 1 };
+    if count != expected {
+        return Err("incorrect federal release count".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "build_atcp_pack/signed_releases.rs"]
+mod signed_releases;
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !(args.len() == 2 || args.len() == 3 && args[2] == "--verify-reproducible")

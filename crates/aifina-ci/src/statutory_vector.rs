@@ -156,45 +156,8 @@ fn verify_jcs_example(v: &Value) -> Result<(), CiError> {
     Ok(())
 }
 
-fn mirror(dir: &Path) -> Result<BTreeSet<String>, CiError> {
-    #[derive(Deserialize)]
-    struct Mirror {
-        files: BTreeMap<String, Entry>,
-    }
-    #[derive(Deserialize)]
-    struct Entry {
-        sha256: String,
-    }
-    let dir = dir.join("xsd_mirror");
-    let (value, _) = canonical(&dir.join("xsd_manifest.lock.json"))?;
-    let lock: Mirror = serde_json::from_value(value).map_err(invalid)?;
-    let mut names = BTreeSet::new();
-    for file in fs::read_dir(&dir).map_err(invalid)? {
-        let file = file.map_err(invalid)?;
-        let name = file
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid("invalid schema filename"))?;
-        if name == "xsd_manifest.lock.json" {
-            continue;
-        }
-        let entry = lock
-            .files
-            .get(&name)
-            .ok_or_else(|| invalid("unlisted XSD"))?;
-        if !file.file_type().map_err(invalid)?.is_file()
-            || !name.ends_with(".xsd")
-            || hex::encode(Sha256::digest(fs::read(file.path()).map_err(invalid)?)) != entry.sha256
-        {
-            return Err(invalid("invalid XSD inventory entry"));
-        }
-        names.insert(name);
-    }
-    if names.len() != lock.files.len() || names.is_empty() {
-        return Err(invalid("incomplete XSD inventory"));
-    }
-    Ok(names)
-}
+mod mirror;
+pub(crate) use mirror::mirror;
 fn merkle(mut level: Vec<[u8; 32]>) -> Result<String, CiError> {
     while level.len() > 1 {
         level = level
@@ -232,9 +195,18 @@ pub(super) fn verify(manifest: &Path) -> Result<(), CiError> {
     let schemas = mirror(dir)?;
     let releases = publication_dates()?;
     let mut paths = BTreeSet::new();
-    for entry in WalkDir::new(dir.join("vectors")).min_depth(1) {
+    let vectors = dir.join("vectors");
+    if !vectors.symlink_metadata().map_err(invalid)?.is_dir() {
+        return Err(invalid("invalid vector directory"));
+    }
+    for entry in WalkDir::new(vectors).min_depth(1) {
         let entry = entry.map_err(invalid)?;
-        if entry.file_type().is_dir() && entry.depth() == 1 {
+        if entry.file_type().is_dir()
+            && entry.depth() == 1
+            && FAMILIES
+                .iter()
+                .any(|(name, _, _)| entry.file_name() == *name)
+        {
             continue;
         }
         if !entry.file_type().is_file() || entry.depth() != 2 {

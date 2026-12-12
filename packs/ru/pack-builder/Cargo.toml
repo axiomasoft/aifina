@@ -23,6 +23,8 @@ sha2.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true
 aifina-pack-ru-wasm.workspace = true
 aifina-tax-host.workspace = true
 
