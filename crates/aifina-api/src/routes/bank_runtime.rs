@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicU64},
 };
 
 pub(crate) fn unavailable() -> ProblemDetails {
@@ -25,6 +25,7 @@ pub(crate) struct BankRuntime {
     pub(crate) preflight_dir: PathBuf,
     pub(super) payment_mfa_keys: TrustedKeyRing,
     pub(super) keys: TrustedKeyRing,
+    pub(super) invalid_webhook_signatures: AtomicU64,
     pub(super) store: Arc<dyn BankWorkStore>,
     pub(super) transport: Arc<dyn BankTransport>,
 }
@@ -82,6 +83,7 @@ impl BankRuntime {
                     .unwrap_or_else(|| "payee-preflight".into()),
             ),
             keys,
+            invalid_webhook_signatures: AtomicU64::new(0),
             store: Arc::new(store),
             transport: Arc::new(Proxyma {
                 egress: Arc::new(Gateway(gateway)),

@@ -68,7 +68,10 @@ impl SemanticQuery for Local {
     }
 }
 #[derive(Default)]
-struct Gateway(std::sync::atomic::AtomicUsize);
+struct Gateway(
+    std::sync::atomic::AtomicUsize,
+    std::sync::atomic::AtomicUsize,
+);
 impl EgressPort for Gateway {
     fn send_signed_or_pinned_request<'a>(
         &'a self,
@@ -92,12 +95,15 @@ impl EgressPort for Gateway {
                 Some("qr.register") => {
                     json!({"amount":body["data"]["amount"],"qrcId":"Q17","payloadUrl":"https://qr.nspk.ru/Q17","expiresAtEpochSeconds":4_000_000_000_i64})
                 }
-                Some("statement.fetch") => json!({
-                    "account20":body["data"]["account20"],"period":body["data"]["period"],
-                    "entries":[{"externalEntryId":"posted-17","status":"POSTED_SETTLED","bookingDate":"2026-04-14",
-                    "amount":{"minor":"215","currency":"RUB"},"isCredit":true,"counterpartyInn":"321","counterpartyName":"Supplier",
-                    "purpose":"Invoice 17","occurrenceSeq":0}]
-                }),
+                Some("statement.fetch") => {
+                    self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    json!({
+                        "account20":body["data"]["account20"],"period":body["data"]["period"],
+                        "entries":[{"externalEntryId":"posted-17","status":"POSTED_SETTLED","bookingDate":"2026-04-14",
+                        "amount":{"minor":"215","currency":"RUB"},"isCredit":true,"counterpartyInn":"321","counterpartyName":"Supplier",
+                        "purpose":"Invoice 17","occurrenceSeq":0}]
+                    })
+                }
                 _ => {
                     return Err(aifina_core::ProblemDetails::from_code(
                         "aifina.bank.ambiguous",
@@ -219,6 +225,20 @@ async fn setup_for(payment: bool) -> Result<BankFixture, Error> {
     setup_schema(payment, false).await
 }
 async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Error> {
+    setup_with_provider(
+        payment,
+        acquiring,
+        "tochka",
+        SigningKey::from_bytes(&[9; 32]),
+    )
+    .await
+}
+async fn setup_with_provider(
+    payment: bool,
+    acquiring: bool,
+    provider: &str,
+    sk: SigningKey,
+) -> Result<BankFixture, Error> {
     let dir = tempfile::tempdir()?;
     let db_dir = dir.path().join("db");
     std::fs::create_dir(&db_dir)?;
@@ -229,7 +249,6 @@ async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Err
         DeviceProfile::Desktop,
         0,
     )?);
-    let sk = SigningKey::from_bytes(&[9; 32]);
     let seal = LocalAuthorityAnchor::initialize_new(
         dir.path().join("seal"),
         &db_dir,
@@ -261,7 +280,7 @@ async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Err
         )?;
     }
     tax::migrate(db)?;
-    db.execute("INSERT INTO bnk_connection(id,org_id,provider_code,proxyma_secret_ref,expires_at_ms) VALUES(?1,?2,'tochka','sec_01J00000000000000000000001',4000000000000)",[conn.as_str(),org.as_str()])?;
+    db.execute("INSERT INTO bnk_connection(id,org_id,provider_code,proxyma_secret_ref,expires_at_ms) VALUES(?1,?2,?3,'sec_01J00000000000000000000001',4000000000000)",[conn.as_str(),org.as_str(),provider])?;
     db.execute(
         "INSERT INTO bnk_account VALUES(?1,?2,?3,'12345678901234567890','123456789','RUB')",
         [account.as_str(), org.as_str(), conn.as_str()],
@@ -270,7 +289,7 @@ async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Err
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     let store = Arc::new(SqliteBankStore(host.clone(), Arc::new(RwLock::new(seal))));
     let mut keys = aifina_licensing::TrustedKeyRing::empty();
-    keys.insert("tochka", sk.verifying_key());
+    keys.insert(provider, sk.verifying_key());
     let gateway = Arc::new(Gateway::default());
     state.bank = Some(Arc::new(BankRuntime {
         payment_mfa_keys: {
@@ -280,10 +299,11 @@ async fn setup_schema(payment: bool, acquiring: bool) -> Result<BankFixture, Err
         },
         preflight_dir: dir.path().join("preflight"),
         keys,
+        invalid_webhook_signatures: Default::default(),
         store: store.clone(),
         transport: Arc::new(Proxyma {
             egress: gateway.clone(),
-            endpoint: "https://bank.test".into(),
+            endpoint: "https://bank.test/proxyma".into(),
             pin: "00".repeat(32),
         }),
     }));
@@ -435,6 +455,8 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
 
 #[path = "acquiring_smoke.rs"]
 mod acquiring;
+#[path = "bank_notifications.rs"]
+mod notifications;
 #[path = "payment_order_smoke.rs"]
 mod payment_orders;
 #[path = "statement_smoke.rs"]
