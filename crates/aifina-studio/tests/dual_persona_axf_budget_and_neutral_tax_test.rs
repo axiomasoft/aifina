@@ -1,10 +1,9 @@
 //! Shared persona contract, exact-money projections, visibility and screen budgets.
 use aifina_core::{
-    ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, Money, OrgId, PaymentId,
-    PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, canonicalize_jcs_bytes,
-    jcs_sha256_hex,
+    ActorId, ActorKind, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid,
+    SessionId, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, HumanActorProof};
+use aifina_ports::HumanActorProof;
 use aifina_studio::{
     axf_compiler::{AxfCompiler, CompiledShell, ShellMutation, ShellPersona},
     chief_workbench_schema,
@@ -13,7 +12,7 @@ use aifina_studio::{
     personas::{
         AxfBinding,
         owner_cockpit_schema::{
-            AxIntent, AxfSignalData, CashOutlook, OwnerActionCenter, OwnerAnalytics, OwnerMeasures,
+            AxIntent, AxfSignalData, CashOutlook, OwnerAnalytics, OwnerMeasures,
         },
     },
 };
@@ -167,22 +166,20 @@ fn free_cash_excludes_earmarked_igk_and_enp_neutral_intent() -> Result {
     let owner = compiler(ShellPersona::Owner);
     let mut snapshot = Snapshot::new()?;
     let normal = snapshot.owner(&owner)?;
-    assert_eq!(
-        signal(&normal, "free_cash")?.value,
-        WireMoney::new(1_150_000, RUB)
-    );
     let reserve = signal(&normal, "tax_reserve")?;
-    assert_eq!(reserve.value, WireMoney::new(80_000, RUB));
-    assert_eq!(reserve.comparison.minor, 70_000);
     assert_eq!(reserve.scheduled_days, Some([5, 25, 28]));
-    for id in [
-        "free_cash",
-        "tax_reserve",
-        "profit_mtd",
-        "forecast_minimum",
-        "overdue_receivables",
-    ] {
-        assert_eq!(signal(&normal, id)?.intent, AxIntent::Neutral);
+    let expect = [
+        ("free_cash", 1_150_000, 999_000),
+        ("tax_reserve", 80_000, 70_000),
+        ("profit_mtd", 25_000, 24_000),
+        ("forecast_minimum", 1_150_000, 980_000),
+        ("overdue_receivables", 0, 1_000),
+    ];
+    for (id, current, previous) in expect {
+        let card = signal(&normal, id)?;
+        assert_eq!(card.value, WireMoney::new(current, RUB), "{id}");
+        assert_eq!(card.comparison, WireMoney::new(previous, RUB), "{id}");
+        assert_eq!(card.intent, AxIntent::Neutral);
     }
     snapshot.analytics.profit_mtd.minor = -1;
     let loss = snapshot.owner(&owner)?;
@@ -332,106 +329,104 @@ fn dual_persona_canonical_jcs_fixture_parity() -> Result {
     Ok(())
 }
 
-// A ready bus lets this synchronous contract test observe the actual command and receipt.
-struct ReceiptBus;
-impl CommandBus for ReceiptBus {
-    fn dispatch<'a>(
-        &'a self,
-        ctx: &'a TenantCtx,
-        command: CommandEnvelope,
-    ) -> BoxFuture<'a, std::result::Result<CommandReceipt, aifina_core::ProblemDetails>> {
-        Box::pin(std::future::ready(Ok(CommandReceipt {
-            cmd_receipt_id: ctx.correlation_id.clone(),
-            status_code: 202,
-            data: json!({"key":command.command_key,"orderId":command.payload["orderId"]}),
-            idempotency_replayed: false,
-        })))
-    }
-}
+#[path = "support/persona.rs"]
+mod persona;
+use persona::ReceiptBus;
 
-fn ready<F: Future>(f: F) -> Result<F::Output> {
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::pin::pin!(f).poll(&mut cx) {
-        std::task::Poll::Ready(value) => Ok(value),
-        std::task::Poll::Pending => Err("expected synchronous test bus".into()),
-    }
-}
-
-#[test]
-fn payment_draft_requires_fresh_session_bound_human_confirmation() -> Result {
-    let mut ctx = TenantCtx {
-        tenant_id: TenantId::from_parts(1, 0, 1),
-        org_id: OrgId::from_parts(1, 0, 2),
-        actor_id: ActorId::from_parts(1, 0, 3),
-        actor_kind: ActorKind::Human,
-        session_id: SessionId::from_parts(1, 0, 4),
-        active_role_id: "owner".into(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: CommandReceiptId::from_parts(1, 0, 5),
-        visible_direction_ids: String::new(),
-        read_sensitive: false,
-    };
-    let order = PaymentId::from_parts(1, 0, 7);
-    let proof = HumanActorProof {
-        actor_user_id: ctx.actor_id.clone(),
-        session_id: ctx.session_id.clone(),
-        proof_token: "test-confirmation".into(),
-        issued_at_epoch_seconds: 100,
-        max_age_seconds: 600,
-    };
-    let draft = |ctx: &TenantCtx, now| {
-        OwnerActionCenter::confirmed_draft(ctx, &order, &proof, now, "owner-confirm-payment".into())
-    };
+#[tokio::test]
+async fn payment_draft_requires_fresh_session_bound_human_confirmation() -> Result {
     let owner = compiler(ShellPersona::Owner);
     let snapshot = Snapshot::new()?;
     let screen = snapshot.owner(&owner)?;
-    let confirm = || ShellMutation::ConfirmDraft {
-        order: &order,
-        proof: &proof,
-        now: 101,
-        idempotency_key: "owner-confirm-payment".into(),
+    let ctx = persona::context("owner");
+    let order = PaymentId::from_parts(1, 0, 7);
+    let bus = ReceiptBus::default();
+    let confirm = async |shell: &CompiledShell,
+                         actor: &aifina_core::TenantCtx,
+                         action: &str,
+                         proof: &HumanActorProof,
+                         now| {
+        shell
+            .dispatch(
+                &bus,
+                actor,
+                action,
+                ShellMutation::ConfirmDraft {
+                    order: &order,
+                    proof,
+                    now,
+                    idempotency_key: "owner-confirm-payment".into(),
+                },
+            )
+            .await
     };
-    let receipt = ready(screen.dispatch(&ReceiptBus, &ctx, "confirm_draft", confirm()))??;
-    assert_eq!(
-        receipt.data,
-        json!({"key":"bank.push_payment_order_draft","orderId":order})
-    );
-    let private = AxfCompiler {
-        pdp: &|id| id != "confirm_draft",
-        ..owner
+    let evidence = |user, session, token: &str, age| HumanActorProof {
+        actor_user_id: ActorId::from_parts(1, 0, user),
+        session_id: SessionId::from_parts(1, 0, session),
+        proof_token: token.into(),
+        issued_at_epoch_seconds: 100,
+        max_age_seconds: age,
     };
-    let hidden = snapshot.owner(&private)?;
-    assert!(!hidden.dialogs.contains("confirm_draft"));
-    assert!(ready(hidden.dispatch(&ReceiptBus, &ctx, "confirm_draft", confirm()))?.is_err());
+    for (user, session, kind, token, age, now) in [
+        (3, 4, ActorKind::Human, "", 300, 100),
+        (3, 4, ActorKind::Human, " \t", 300, 100),
+        (3, 4, ActorKind::Human, "future", 300, 99),
+        (3, 4, ActorKind::Human, "zero", 0, 100),
+        (3, 4, ActorKind::Human, "negative", -1, 100),
+        (3, 4, ActorKind::Human, "expired", 1, 102),
+        (3, 4, ActorKind::Human, "capped", 600, 401),
+        (6, 4, ActorKind::Human, "wrong-user", 300, 101),
+        (3, 9, ActorKind::Human, "wrong-session", 300, 101),
+        (3, 4, ActorKind::Ai, "automated", 300, 101),
+    ] {
+        let mut actor = persona::context("owner");
+        actor.actor_kind = kind;
+        let proof = evidence(user, session, token, age);
+        let error = confirm(&screen, &actor, "confirm_draft", &proof, now)
+            .await
+            .err()
+            .ok_or("dispatch unexpectedly succeeded")?;
+        assert_eq!(error.code, "aifina.auth.ai_execution_forbidden", "{token}");
+    }
+    let proof = evidence(3, 4, "test-confirmation", 600);
+    for denied in ["confirm_draft", "owner_action_center"] {
+        let hidden = snapshot.owner(&AxfCompiler {
+            pdp: &|id| id != denied,
+            ..owner
+        })?;
+        assert!(hidden.dialogs.is_empty());
+        assert_eq!(
+            confirm(&hidden, &ctx, "confirm_draft", &proof, 101)
+                .await
+                .err()
+                .ok_or("dispatch unexpectedly succeeded")?
+                .code,
+            "aifina.auth.permission_denied"
+        );
+    }
     let chief = chief_workbench_schema(&compiler(ShellPersona::ChiefAccountant))?;
-    assert!(ready(chief.dispatch(&ReceiptBus, &ctx, "post_primary", confirm()))?.is_err());
-    let post = CommandEnvelope {
-        command_key: "docs.post_primary".into(),
-        idempotency_key: "primary-post-once".into(),
-        payload: json!({}),
-    };
     assert_eq!(
-        ready(chief.dispatch(
-            &ReceiptBus,
-            &ctx,
-            "post_primary",
-            ShellMutation::PostPrimary(post)
-        ))??
-        .data["key"],
-        "docs.post_primary"
+        confirm(&chief, &ctx, "post_primary", &proof, 101)
+            .await
+            .err()
+            .ok_or("dispatch unexpectedly succeeded")?
+            .code,
+        "aifina.auth.permission_denied"
     );
-    let command = draft(&ctx, 400)?;
+    assert!(bus.0.lock().map_err(|_| "bus poisoned")?.is_empty());
     assert_eq!(
-        command.payload,
-        json!({"orderId":order,"humanProofToken":"test-confirmation"})
+        confirm(&screen, &ctx, "confirm_draft", &proof, 400)
+            .await?
+            .status_code,
+        202
     );
-    assert_eq!(command.command_key, "bank.push_payment_order_draft");
-    assert!(draft(&ctx, 401).is_err());
-    ctx.actor_kind = ActorKind::Ai;
-    assert!(draft(&ctx, 101).is_err());
-    ctx.actor_kind = ActorKind::Human;
-    ctx.session_id = SessionId::from_parts(1, 0, 9);
-    assert!(draft(&ctx, 101).is_err());
+    let commands = bus.0.into_inner().map_err(|_| "bus poisoned")?;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].command_key, "bank.push_payment_order_draft");
+    assert_eq!(commands[0].idempotency_key, "owner-confirm-payment");
+    assert_eq!(
+        commands[0].payload,
+        json!({"orderId":"pay_00000000010000000000000007","humanProofToken":"test-confirmation"})
+    );
     Ok(())
 }
