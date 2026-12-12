@@ -18,8 +18,8 @@ use std::path::PathBuf;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
-    signers: Vec<Signer>,
-    mandate_dir: PathBuf,
+    pub(super) signers: Vec<Signer>,
+    pub(super) mandate_dir: PathBuf,
     libcades_path: String,
     skzi_product: String,
     skzi_version: String,
@@ -29,13 +29,13 @@ pub struct Settings {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Signer {
-    org_id: OrgId,
-    actor_id: ActorId,
-    principal_inn: String,
-    cert_thumbprint: String,
-    vault_id: PrefixedUlid,
-    requires_mandate: bool,
+pub(super) struct Signer {
+    pub(super) org_id: OrgId,
+    pub(super) actor_id: ActorId,
+    pub(super) principal_inn: String,
+    pub(super) cert_thumbprint: String,
+    pub(super) vault_id: PrefixedUlid,
+    pub(super) requires_mandate: bool,
 }
 /// Server- or hardware-verified factor bound to the current session.
 pub type Factors = (HumanActorProof, TrustedMfaEvidence);

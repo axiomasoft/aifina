@@ -82,20 +82,31 @@ pub(super) fn verify_factor(
     Ok((proof, ev))
 }
 
-pub(super) fn verify(
+pub(super) async fn verify(
+    engine: &super::LocalCoreEngine,
     ctx: &TenantCtx,
     env: &CommandEnvelopeDto,
     body: &Value,
 ) -> Result<Approval, ProblemDetails> {
     let (proof, ev) = verify_factor(ctx, env, body, ABILITY, "AIFINA_TKS_HUMAN_KEYS")?;
-    Approval::verify(
+    let approval = Approval::verify(
         ctx,
         body,
         proof,
         &ev,
         false,
         jiff::Timestamp::now().as_second(),
-    )
+    )?;
+    let runtime = crate::UKEP_CONNECTOR.try_with(std::sync::Arc::clone).ok();
+    approval
+        .preflight(
+            ctx,
+            body,
+            &crate::adapters::NativeSemanticQuery(engine.host.clone()),
+            engine.cas.as_ref(),
+            runtime.as_deref(),
+        )
+        .await
 }
 
 /// The enrolled hardware key signs the exact order, amount, account, organization and session.

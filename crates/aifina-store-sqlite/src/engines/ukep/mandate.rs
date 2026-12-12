@@ -1,6 +1,6 @@
 use super::*;
 use crate::engines::edo_commands as edo;
-use aifina_core::{Money, OrgId, canonicalize_jcs_bytes};
+use aifina_core::{BusinessDate, Money, OrgId, canonicalize_jcs_bytes};
 use aifina_crypto_gost::{
     CprrStatus, CprrThreeFieldEvidence, Mchd003ValidationInput, Mchd003Verdict, MchdParentLink,
 };
@@ -8,11 +8,12 @@ use aifina_ports::{
     CadesLevel, CmsSignature, CryptoProvider, EgressHttpMethod, EgressRequest, FileCustodyPort,
     VerificationReport,
 };
+use sha2::Digest;
 
 /// Trusted mandate references and document policy, provisioned for the exact envelope digest.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Mandate {
+pub(crate) struct Mandate {
     id: PrefixedUlid,
     guid: String,
     principal_inn: String,
@@ -36,12 +37,12 @@ struct Parent {
     allows_subdelegation: bool,
     authority_codes: Vec<String>,
 }
-pub(super) enum RegistryCheck {
+pub(crate) enum RegistryCheck {
     Valid(Box<Verified>),
     Hold(Box<(Mandate, CprrThreeFieldEvidence)>),
     Pending,
 }
-pub(super) struct Verified {
+pub(crate) struct Verified {
     mandate: Mandate,
     evidence: CprrThreeFieldEvidence,
     verdict: Mchd003Verdict,
@@ -72,11 +73,11 @@ impl RegistryCheck {
             _ => None,
         }
     }
-    pub(super) async fn save(
+    pub(crate) async fn save(
         &self,
         db: &mut impl TaxStorePort,
         ctx: &TenantCtx,
-        id: &DocumentId,
+        id: Option<&DocumentId>,
         now: i64,
     ) -> Result<(), ProblemDetails> {
         let org = ctx.org_id.as_str();
@@ -111,6 +112,7 @@ impl RegistryCheck {
             }
         }
         if matches!(self, Self::Hold(_)) {
+            let id = id.ok_or_else(denied)?;
             let delivery = format!("mchd-2007-{id}");
             if db
                 .rows(
@@ -183,6 +185,19 @@ impl Runtime {
         crypto: &dyn CryptoProvider,
         report: &VerificationReport,
     ) -> Result<RegistryCheck, ProblemDetails> {
+        self.validate_binding(m, org, cas, crypto, report, false)
+            .await
+    }
+
+    async fn validate_binding(
+        &self,
+        m: Mandate,
+        org: &OrgId,
+        cas: &dyn FileCustodyPort,
+        crypto: &dyn CryptoProvider,
+        report: &VerificationReport,
+        tax: bool,
+    ) -> Result<RegistryCheck, ProblemDetails> {
         let time = report
             .trusted_tsp_gen_time_ms
             .ok_or_else(|| invalid("missing trusted signature time"))?;
@@ -194,6 +209,10 @@ impl Runtime {
                 .get_blob_stream(org, &m.grantor_signature, None, None)
                 .await?,
         };
+        if tax && (m.xml.0 != reference(&xml) || m.grantor_signature.0 != reference(&cms.der_bytes))
+        {
+            return Err(denied());
+        }
         let id = PrefixedUlid::generate("req").map_err(invalid)?;
         let evidence = match self.lookup(org, &m, &report.signer_inn, &id).await {
             Ok(e) => e,
@@ -221,7 +240,7 @@ impl Runtime {
             now_ms: now,
             request_id: Some(&id),
             document_amount: m.document_amount,
-            is_tax_declaration: false,
+            is_tax_declaration: tax,
             cprr_evidence: Some(&evidence),
             parent_chain: &parents,
         };
@@ -243,4 +262,90 @@ impl Runtime {
             Err(e) => Err(e),
         }
     }
+}
+
+impl RegistryCheck {
+    pub(crate) fn fresh_at(&self, now: i64) -> bool {
+        matches!(self, Self::Valid(v) if now.checked_sub(v.evidence.received_at_ms)
+            .is_some_and(|age| (0..1000).contains(&age))
+            && BusinessDate::from_utc_ms(now).is_ok_and(|d| d <= v.verdict.valid_to))
+    }
+}
+
+impl Runtime {
+    // Reuse the enrolled identity, trusted mandate catalog, custody, pinned gateway and worker.
+    pub(crate) async fn declaration(
+        &self,
+        ctx: &TenantCtx,
+        (xml, filer): (&[u8], Option<(String, bool)>),
+        signature: &CmsSignature,
+        attachment: Option<&aifina_ports::MchdAttachment>,
+        cas: &dyn FileCustodyPort,
+        crypto: &dyn CryptoProvider,
+    ) -> Result<Option<RegistryCheck>, ProblemDetails> {
+        let meta = crypto.inspect_cms_metadata(signature)?;
+        let mut enrolled = self.settings.signers.iter().filter(|s| {
+            s.org_id == ctx.org_id
+                && s.actor_id == ctx.actor_id
+                && !s.cert_thumbprint.is_empty()
+                && s.cert_thumbprint
+                    .eq_ignore_ascii_case(&meta.signer_thumbprint)
+        });
+        let signer = enrolled.next().ok_or_else(denied)?;
+        if meta.signature_value_digest.is_empty()
+            || enrolled.next().is_some()
+            || signer.principal_inn.is_empty()
+            || filer.is_some_and(|(inn, delegated)| {
+                inn != signer.principal_inn || delegated != signer.requires_mandate
+            })
+            || signer.requires_mandate != attachment.is_some()
+        {
+            return Err(denied());
+        }
+        let report = crypto.verify_detached(xml, signature)?;
+        if !report.valid || report.status_code != 0 || report.signer_inn.is_empty() {
+            return Err(denied());
+        }
+        let Some(file) = attachment else {
+            return (report.signer_inn == signer.principal_inn)
+                .then_some(None)
+                .ok_or_else(denied);
+        };
+        // A 5.02/5.03 profile needs its own verifier. Never reinterpret it as 003.
+        if file.format_version != "EMCHD_1_003" {
+            return Err(denied());
+        }
+        let digest = hex::encode(aifina_crypto_gost::streebog_256(xml));
+        let path = self
+            .settings
+            .mandate_dir
+            .join(ctx.org_id.as_str())
+            .join("declarations")
+            .join(format!("{digest}.json"));
+        let m: Mandate = serde_json::from_slice(&std::fs::read(path).map_err(|_| unavailable())?)
+            .map_err(|_| unavailable())?;
+
+        if !m.matches_signer(&signer.principal_inn, &signer.vault_id)
+            || m.guid != file.mchd_guid
+            || m.authority_code.trim().is_empty()
+            || m.authority_name.trim().is_empty()
+            || m.document_amount.is_some()
+            || m.xml.0 != reference(&file.xml_bytes)
+            || m.grantor_signature.0 != reference(&file.signature_bytes)
+        {
+            return Err(denied());
+        }
+        match self
+            .validate_binding(m, &ctx.org_id, cas, crypto, &report, true)
+            .await?
+        {
+            v @ RegistryCheck::Valid(_) => Ok(Some(v)),
+            RegistryCheck::Hold(_) => Err(denied()),
+            RegistryCheck::Pending => Err(unavailable()),
+        }
+    }
+}
+
+fn reference(b: &[u8]) -> String {
+    format!("vault://sha256/{}", hex::encode(sha2::Sha256::digest(b)))
 }

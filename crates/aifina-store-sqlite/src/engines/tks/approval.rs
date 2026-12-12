@@ -9,6 +9,8 @@ pub const ABILITY: &str = "tax.declaration.sign_submit";
 
 /// Scoped only around the single command admitted by the authenticated transport.
 pub struct Approval {
+    tenant: aifina_core::TenantId,
+    pub(super) certified: Option<std::sync::Arc<super::authority::Verified>>,
     org: OrgId,
     digest: String,
     proof: HumanActorProof,
@@ -25,7 +27,46 @@ pub fn forbidden() -> ProblemDetails {
     .with_status(403)
 }
 
+/// The MFA issuer registers the entire opaque token, including this operation digest.
+/// The bearer cannot append or replace the suffix of a registered token.
+pub fn operation(
+    ctx: &TenantCtx,
+    body: &serde_json::Value,
+    issued: i64,
+) -> Result<String, ProblemDetails> {
+    jcs_sha256_hex(
+        &serde_json::json!({"ability":ABILITY, "tenantId":ctx.tenant_id,
+        "orgId":ctx.org_id,"actorId":ctx.actor_id,"sessionId":ctx.session_id,
+        "issuedAt":issued,"payload":body}),
+    )
+    .map_err(super::invalid)
+}
+
+pub(super) fn certified() -> Option<std::sync::Arc<super::authority::Verified>> {
+    CURRENT.try_with(|a| a.certified.clone()).ok().flatten()
+}
+
 impl Approval {
+    /// Verify a server-registered token for the exact URL-bound return.
+    pub fn verify_registered(
+        ctx: &TenantCtx,
+        payload: &serde_json::Value,
+        proof: HumanActorProof,
+        evidence: &TrustedMfaEvidence,
+        delegated_by_ai: bool,
+        now: i64,
+    ) -> Result<Self, ProblemDetails> {
+        let digest = operation(ctx, payload, proof.issued_at_epoch_seconds)?;
+        if !proof
+            .proof_token
+            .rsplit_once('.')
+            .is_some_and(|(opaque, suffix)| !opaque.is_empty() && suffix == digest)
+        {
+            return Err(forbidden());
+        }
+        Self::verify(ctx, payload, proof, evidence, delegated_by_ai, now)
+    }
+
     /// Bind trusted MFA evidence to a single tenant and canonical request.
     pub fn verify(
         ctx: &TenantCtx,
@@ -55,11 +96,29 @@ impl Approval {
             Some(&binding),
             now,
         )?;
+        super::submission_orchestrator::decode_request(payload)?;
         Ok(Self {
+            tenant: ctx.tenant_id.clone(),
+            certified: None,
             org: ctx.org_id.clone(),
             proof,
             digest: jcs_sha256_hex(payload).map_err(super::invalid)?,
         })
+    }
+
+    pub(super) fn recheck(
+        &self,
+        ctx: &TenantCtx,
+        body: &serde_json::Value,
+    ) -> Result<(), ProblemDetails> {
+        (self.tenant == ctx.tenant_id
+            && self.org == ctx.org_id
+            && ctx.actor_kind == ActorKind::Human
+            && self.proof.actor_user_id == ctx.actor_id
+            && self.proof.session_id == ctx.session_id
+            && self.digest == jcs_sha256_hex(body).map_err(super::invalid)?)
+        .then_some(())
+        .ok_or_else(forbidden)
     }
 
     /// Keep the approved body, identity and expiration available through commit.
@@ -81,17 +140,12 @@ pub fn check(
     if key != SUBMIT {
         return Ok(());
     }
-    let digest = jcs_sha256_hex(payload).map_err(super::invalid)?;
     CURRENT
         .try_with(|a| {
-            a.org == ctx.org_id
-                && ctx.actor_kind == ActorKind::Human
-                && a.proof.actor_user_id == ctx.actor_id
-                && a.proof.session_id == ctx.session_id
-                && a.proof.is_valid_at(now)
-                && a.digest == digest
+            if !a.proof.is_valid_at(now) {
+                return Err(forbidden());
+            }
+            a.recheck(ctx, payload)
         })
-        .unwrap_or(false)
-        .then_some(())
-        .ok_or_else(forbidden)
+        .map_err(|_| forbidden())?
 }

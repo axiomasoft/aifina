@@ -54,7 +54,10 @@ pub(super) fn wake(state: Arc<ApiState>, ctx: TenantCtx, outbound: bool) {
         if let Err(e) = aifina_store_pg::with_pg_custody_context(
             ctx.clone(),
             false,
-            drain(&state, &ctx, PathBuf::from(path), outbound),
+            aifina_store_sqlite::engines::tks::authority::with_signers(
+                state.ukep.clone(),
+                drain(&state, &ctx, PathBuf::from(path), outbound),
+            ),
         )
         .await
         {

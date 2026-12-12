@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/receipt_hold.rs"]
+mod receipt_hold;
 #[path = "../../aifina-testkit/tests/support/tks_recovery.rs"]
 mod recovery;
 use recovery::{Case, FAULTS, QUEUED, TestResult, outage};
@@ -196,6 +198,7 @@ async fn run(mode: &'static str) -> TestResult {
     let open = || Writer::open(path, authority, &key, &bundle);
     let old = open().await?;
     old.queue(&case).await?;
+    receipt_hold::refuse_nonstatutory(&case, &old).await?;
     if !matches!(mode, "paused" | "accepted") {
         let provider = case.outage(&old.store(), mode).await?;
         old.close().await?;
@@ -239,6 +242,7 @@ async fn run(mode: &'static str) -> TestResult {
     }
     case.invalid_receipts(&current.store()).await?;
     current.verify(false).await?;
+    receipt_hold::verify(&case, &current).await?;
     faults(&case, &current).await?;
     current.close().await?;
 
@@ -248,6 +252,7 @@ async fn run(mode: &'static str) -> TestResult {
     let original = next.verify(true).await?.ok_or("missing receipt")?;
     next.close().await?;
     let last = open().await?;
+    receipt_hold::locked(&org, &last.vault).await?;
     case.replay(&last.store(), &last.vault).await?;
     assert_eq!(last.verify(true).await?, Some(original));
     last.close().await?;

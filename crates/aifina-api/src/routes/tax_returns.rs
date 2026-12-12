@@ -88,7 +88,7 @@ pub(crate) async fn submit(
                     .contains(c.tenant_ctx.session_id.as_str()),
             ))
         })?;
-        Approval::verify(
+        Approval::verify_registered(
             &c.tenant_ctx,
             &c.parsed_body,
             proof,
@@ -102,6 +102,17 @@ pub(crate) async fn submit(
         Err(e) => return jcs_problem_response(&e),
     };
     let ctx = c.tenant_ctx.clone();
+    let check = approval.preflight(
+        &ctx,
+        &c.parsed_body,
+        s.semantic_query.as_ref(),
+        s.custody.as_ref(),
+        s.ukep.as_deref(),
+    );
+    let approval = match aifina_store_pg::with_pg_custody_context(ctx.clone(), false, check).await {
+        Ok(a) => a,
+        Err(e) => return jcs_problem_response(&e),
+    };
     let response = approval
         .run(dispatch_idempotent_command(
             s.clone(),

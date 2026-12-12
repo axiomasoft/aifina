@@ -5,6 +5,7 @@ mod submission_authority;
 
 use super::{
     approval,
+    authority::require_authority,
     demand_504_builder::{DemandAnswer, DemandItem, build_answer},
     demands, invalid,
     mchd_envelope::MchdFormat,
@@ -56,7 +57,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Attachment {
+pub(super) struct Attachment {
     format_version: String,
     mchd_guid: String,
     xml_b64: String,
@@ -64,7 +65,7 @@ struct Attachment {
 }
 
 impl Attachment {
-    fn validated(self) -> Result<aifina_ports::MchdAttachment, ProblemDetails> {
+    pub(super) fn validated(self) -> Result<aifina_ports::MchdAttachment, ProblemDetails> {
         let (format, agency) = match self.format_version.as_str() {
             "FNS_5_02" => (MchdFormat::Fns502, TaxAgency::Fns),
             "FNS_5_03" => (MchdFormat::Fns503, TaxAgency::Fns),
@@ -81,22 +82,25 @@ impl Attachment {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct SignedReturn {
-    return_id: TaxId,
+pub(super) struct SignedReturn {
+    pub(super) return_id: TaxId,
     submission_id: Option<TaxId>,
-    authority_code: String,
-    signature_b64: String,
-    mchd: Option<Attachment>,
+    pub(super) authority_code: String,
+    pub(super) signature_b64: String,
+    pub(super) mchd: Option<Attachment>,
     response: Option<demands::Response>,
     #[serde(default, rename = "approvalIssuedAt")]
     _approval_issued_at: Option<i64>,
+}
+pub(super) fn decode_request(payload: &serde_json::Value) -> Result<SignedReturn, ProblemDetails> {
+    serde_json::from_value(payload.clone()).map_err(malformed)
 }
 fn decode(s: &str) -> Result<Vec<u8>, ProblemDetails> {
     STANDARD.decode(s).map_err(invalid)
 }
 // Reject detached signatures over different bytes before queuing. Full chain verification
 // remains in the certified provider after the transaction.
-fn require_content_binding(
+pub(super) fn require_content_binding(
     bytes: &[u8],
     signature: &[u8],
     detail: &str,
@@ -112,81 +116,6 @@ fn require_content_binding(
     Ok(digest)
 }
 
-// Only the signing engine can attest scope and parent checks for this exact payload.
-// Check the latest lookup before filtering status so a revocation cannot expose an older grant.
-async fn require_authority(
-    db: &mut impl TaxStorePort,
-    ctx: &TenantCtx,
-    digest: &[u8; 32],
-    signature: &[u8],
-    mandate: Option<&aifina_ports::MchdAttachment>,
-    now: i64,
-) -> Result<(), ProblemDetails> {
-    use aifina_tax::ports::Param;
-    let denied = || {
-        ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "current mandate bound to the signed return required",
-        )
-        .with_status(403)
-    };
-    let rows = db
-        .rows(
-            "SELECT s.inspection_jcs,s.actor_id,s.mchd_id,m.mchd_guid,m.principal_inn,c.status,c.request_id
-         FROM doc_ukep_signature s
-         LEFT JOIN doc_mchd_registry m ON m.org_id=s.org_id AND m.id=s.mchd_id
-           AND m.representative_vault_id=s.signer_vault_id
-           AND s.t_sig_ms BETWEEN m.valid_from_ms AND m.valid_to_ms
-           AND $4 BETWEEN m.valid_from_ms AND m.valid_to_ms AND s.t_sig_ms <= $4
-         LEFT JOIN doc_mchd_cache c ON c.org_id=m.org_id AND c.mchd_id=m.id
-           AND c.id=(SELECT x.id FROM doc_mchd_cache x WHERE x.org_id=m.org_id AND x.mchd_id=m.id
-                     ORDER BY x.received_at_ms DESC,x.id DESC LIMIT 1)
-           AND c.received_at_ms BETWEEN $5 AND $4 AND c.received_at_ms >= s.t_sig_ms
-           AND c.consumed_at_ms BETWEEN c.received_at_ms AND $4 AND c.cache_mode='SINGLE_USE'
-         WHERE s.org_id=$1 AND s.payload_streebog256=$2 AND s.cms_der=$3 LIMIT 2",
-            vec![
-                ctx.org_id.as_str().into(),
-                Param::Bytes(digest.to_vec()),
-                Param::Bytes(signature.to_vec()),
-                now.into(),
-                now.saturating_sub(999).into(),
-            ],
-        )
-        .await?;
-    // Direct external signatures have no local signing record. Never allow stripping
-    // the attachment from a registered representative's signature.
-    if rows.is_empty() && mandate.is_none() {
-        return Ok(());
-    }
-    let [row] = rows.as_slice() else {
-        return Err(denied());
-    };
-    if row["actor_id"] != ctx.actor_id.as_str() {
-        return Err(denied());
-    }
-    let proof: serde_json::Value =
-        serde_json::from_str(&row["inspection_jcs"]).map_err(|_| denied())?;
-    match (proof["requiresMandate"].as_bool(), mandate) {
-        (Some(false), None) if !row.contains_key("mchd_id") => Ok(()),
-        (Some(true), Some(m))
-            if row.get("mchd_guid") == Some(&m.mchd_guid)
-                && row
-                    .get("request_id")
-                    .is_some_and(|id| proof["mandateRequestId"] == *id)
-                && row.get("status").is_some_and(|s| s == "ACTIVE")
-                && row
-                    .get("principal_inn")
-                    .is_some_and(|inn| !inn.is_empty() && proof["principalInn"] == *inn) =>
-        {
-            let refs = [&m.xml_bytes, &m.signature_bytes]
-                .map(|b| format!("vault://sha256/{}", hex::encode(Sha256::digest(b))));
-            (proof["mandateFiles"] == json!(refs))
-                .then_some(())
-                .ok_or_else(denied)
-        }
-        _ => Err(denied()),
-    }
-}
 fn malformed(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string()).with_status(400)
 }
@@ -201,6 +130,23 @@ struct Snapshot {
     xsd_sha256: String,
     pack_data: String,
 }
+impl Snapshot {
+    fn schema(&self) -> Result<(String, String, String), ProblemDetails> {
+        let data: PackData = serde_json::from_str(&self.pack_data).map_err(invalid)?;
+        let form = data
+            .forms
+            .get(&self.form_code)
+            .ok_or_else(|| invalid("missing signed form mapping"))?;
+        let xsd = data
+            .schemas
+            .get(&form.schema)
+            .ok_or_else(|| invalid("missing pinned XSD"))?;
+        if hex::encode(Sha256::digest(xsd.as_bytes())) != self.xsd_sha256 {
+            return Err(invalid("signed XSD digest mismatch"));
+        }
+        Ok((form.schema.clone(), xsd.clone(), form.version.clone()))
+    }
+}
 async fn load(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -210,7 +156,7 @@ async fn load(
     let sql=format!("SELECT s.form_code,s.status,CAST(s.cel_critical_refusal_count AS TEXT) AS refusals,s.xsd_sha256,f.content_sha256,{xml_hex} AS xml_hex,CAST(p.pack_data_jcs AS TEXT) AS pack_data
         FROM tax_return_snapshot s JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id
         JOIN tax_pack_install p ON p.org_id=s.org_id AND p.id=s.pack_id
-        WHERE s.org_id=$1 AND p.tenant_id=$2 AND s.id=$3");
+        WHERE s.org_id=$1 AND p.tenant_id=$2 AND s.id=$3 AND s.pack_sha256=p.content_sha256");
     let rows = db
         .rows(
             &sql,
@@ -308,19 +254,8 @@ pub async fn command(
             .await;
     }
     let (snap, xml) = load(db, ctx, &req.return_id, xml_hex).await?;
-    let data: PackData = serde_json::from_str(&snap.pack_data).map_err(invalid)?;
-    let form = data
-        .forms
-        .get(&snap.form_code)
-        .ok_or_else(|| invalid("missing signed form mapping"))?;
-    let xsd = data
-        .schemas
-        .get(&form.schema)
-        .ok_or_else(|| invalid("missing pinned XSD"))?;
-    if hex::encode(Sha256::digest(xsd.as_bytes())) != snap.xsd_sha256 {
-        return Err(invalid("signed XSD digest mismatch"));
-    }
-    host.validate(&form.schema, xsd, &xml)?;
+    let (name, xsd, _) = snap.schema()?;
+    host.validate(&name, &xsd, &xml)?;
     let signature = decode(&req.signature_b64)?;
     let digest = require_content_binding(
         &xml,
@@ -328,7 +263,14 @@ pub async fn command(
         "CAdES-BES must bind the exact validated return",
     )?;
     let mchd = req.mchd.map(Attachment::validated).transpose()?;
-    require_authority(db, ctx, &digest, &signature, mchd.as_ref(), now).await?;
+    if let Some(proof) = approval::certified() {
+        proof.consume(db, ctx, &digest, now).await?;
+    } else {
+        require_authority(db, ctx, &digest, &signature, mchd.as_ref(), now).await?;
+        if mchd.is_some() {
+            return Err(super::authority::denied());
+        }
+    }
     if let Some(mandate) = &mchd {
         require_content_binding(
             &mandate.xml_bytes,
@@ -454,7 +396,9 @@ pub async fn query(
                 return p.for_signing(&target.return_id);
             }
             let (s, xml) = load(db, ctx, &target.return_id, xml_hex).await?;
-            let mut result = json!({"aggregateId":target.return_id,"xmlB64":STANDARD.encode(&xml),"formKnd":s.form_code.trim_start_matches("KND"),"digestToSign":hex::encode(aifina_crypto_gost::streebog_256(&xml))});
+            let (name, xsd, version) = s.schema()?;
+            aifina_tax_host::atcp_archive::validate_schema(&name, &xsd, &xml)?;
+            let mut result = json!({"aggregateId":target.return_id,"formVersion":version,"xmlB64":STANDARD.encode(&xml),"formKnd":s.form_code.trim_start_matches("KND"),"digestToSign":hex::encode(aifina_crypto_gost::streebog_256(&xml))});
             if key == "ru.tks.export" {
                 result["pdfB64"] = json!(
                     STANDARD.encode(

@@ -129,7 +129,7 @@ impl<S: DeliveryStore + Send + Sync> TaxSubmissionPort for TksOperator<'_, S> {
             }
             let mchd=self.mchd.map(|m|json!({"mchdGuid":m.mchd_guid,"formatVersion":m.format_version,"xmlB64":STANDARD.encode(&m.xml_bytes),"signatureB64":STANDARD.encode(&m.signature_bytes)}));
             let payload = json!({"returnId":id,"submissionId":id,"authorityCode":self.authority,"signatureB64":STANDARD.encode(sig),"mchd":mchd});
-            let approval = Approval::verify(
+            let approval = Approval::verify_registered(
                 self.ctx,
                 &payload,
                 proof.clone(),
@@ -137,6 +137,15 @@ impl<S: DeliveryStore + Send + Sync> TaxSubmissionPort for TksOperator<'_, S> {
                 self.delegated_by_ai,
                 (self.clock)() / 1000,
             )?;
+            let approval = approval
+                .preflight(
+                    self.ctx,
+                    &payload,
+                    self.reads,
+                    self.custody,
+                    super::authority::signers().as_deref(),
+                )
+                .await?;
             let cmd = CommandEnvelope {
                 command_key: SUBMIT.into(),
                 idempotency_key: jcs_sha256_hex(&payload).map_err(invalid)?,

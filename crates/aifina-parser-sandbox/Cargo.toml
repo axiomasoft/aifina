@@ -16,6 +16,9 @@ path = "src/lib.rs"
 name = "aifina-parser-sandbox-probe"
 path = "src/bin/aifina-parser-sandbox-probe.rs"
 
+[features]
+ci-shadow-uppsala = ["aifina-xml-xsd/ci-shadow-uppsala"]
+
 [dependencies]
 image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
 rxing = { workspace = true, features = ["decoders","qrcode"] }

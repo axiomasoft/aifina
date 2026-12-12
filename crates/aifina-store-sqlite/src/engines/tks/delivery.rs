@@ -247,6 +247,45 @@ pub async fn transition(
         _ => Err(invalid("invalid TKS delivery transition")),
     }
 }
+// A slow claim or a signed primary refusal can outlive a single-use registry lookup.
+struct AuthorizedRelay<'a> {
+    ctx: &'a TenantCtx,
+    id: &'a TaxId,
+    primary: &'a str,
+    gateway: &'a dyn EgressPort,
+    custody: &'a dyn FileCustodyPort,
+    registry: Option<crate::engines::ukep::RegistryCheck>,
+}
+impl EgressPort for AuthorizedRelay<'_> {
+    fn send_signed_or_pinned_request<'a>(
+        &'a self,
+        request: &'a EgressRequest,
+    ) -> aifina_ports::BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
+        Box::pin(async move {
+            let at = jiff::Timestamp::now().as_millisecond();
+            if request.connector_key != self.primary
+                || self.registry.as_ref().is_some_and(|r| !r.fresh_at(at))
+            {
+                let raw = std::str::from_utf8(
+                    request
+                        .body_bytes
+                        .as_deref()
+                        .ok_or_else(super::authority::denied)?,
+                )
+                .map_err(invalid)?;
+                super::authority::verify_send(self.ctx, self.id, self.custody, raw, at).await?;
+            }
+            self.gateway.send_signed_or_pinned_request(request).await
+        })
+    }
+    fn lookup_delivery_receipt<'a>(
+        &'a self,
+        org: &'a OrgId,
+        key: &'a str,
+    ) -> aifina_ports::BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
+        self.gateway.lookup_delivery_receipt(org, key)
+    }
+}
 /// Dispatch one authorized, committed event. Unknown ACKs stay reserved across providers.
 pub async fn deliver(
     store: &impl DeliveryStore,
@@ -257,12 +296,12 @@ pub async fn deliver(
     custody: &dyn FileCustodyPort,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    let verified = match store.transition(ctx, id, Transition::Inspect, now).await? {
+    let (verified, registry) = match store.transition(ctx, id, Transition::Inspect, now).await? {
         Claim::Send(raw) => {
-            verify_signatures(&raw, now)?;
-            Some(raw)
+            let check = super::authority::verify_send(ctx, id, custody, &raw, now).await?;
+            (Some(raw), check)
         }
-        Claim::Lookup | Claim::Complete => None,
+        Claim::Lookup | Claim::Complete => (None, None),
     };
     let (provider, endpoint) = ops.selected();
     let request = verified
@@ -275,7 +314,14 @@ pub async fn deliver(
         store,
         ctx,
         id,
-        egress,
+        &AuthorizedRelay {
+            ctx,
+            id,
+            primary: provider,
+            gateway: egress,
+            custody,
+            registry,
+        },
         now,
         claim,
         request.map(|r| (ops, r)),
@@ -287,7 +333,11 @@ pub async fn deliver(
     if !(200..300).contains(&response.status_code) {
         return Err(invalid("operator acceptance unresolved"));
     }
+    aifina_core::scan_json_strict(&response.body_bytes).map_err(invalid)?;
     let pdo: TksPdoReceipt = serde_json::from_slice(&response.body_bytes).map_err(invalid)?;
+    if aifina_core::canonicalize_jcs_bytes(&pdo).map_err(invalid)? != response.body_bytes {
+        return Err(invalid("noncanonical operator receipt"));
+    }
     if pdo.submission_id != *id.as_prefixed() {
         return Err(invalid("operator returned an unrelated receipt"));
     }
@@ -299,6 +349,17 @@ pub async fn deliver(
             id.as_str(),
         )
         .await?;
+    let sha = hex::encode(Sha256::digest(&response.body_bytes));
+    if blob.sha256_hex != sha
+        || blob.blob_ref.0 != format!("vault://sha256/{sha}")
+        || blob.size_bytes != response.body_bytes.len() as u64
+        || custody
+            .get_blob_stream(&ctx.org_id, &blob.blob_ref, None, None)
+            .await?
+            != response.body_bytes
+    {
+        return Err(invalid("operator receipt custody mismatch"));
+    }
     let until = (now / 1000)
         .checked_add(6 * 366 * 86400)
         .ok_or_else(|| invalid("retention timestamp overflow"))?;
@@ -310,7 +371,11 @@ pub async fn deliver(
             until,
         )
         .await?;
-    if !hold.locked_http_423 || hold.retain_until_epoch_seconds < until {
+    if hold.blob_ref != blob.blob_ref
+        || hold.mode != CustodyHoldMode::LegalHold
+        || !hold.locked_http_423
+        || hold.retain_until_epoch_seconds < until
+    {
         return Err(invalid("operator receipt hold failed"));
     }
     store
@@ -370,57 +435,6 @@ impl OperatorEndpoint {
             tls_pin_sha256: Some(self.pin.clone()),
         })
     }
-}
-
-fn verify_signatures(raw: &str, now: i64) -> Result<(), ProblemDetails> {
-    use aifina_crypto_gost::{SkziCryptoProvider, SkziIdentity};
-    use aifina_ports::{CadesLevel, CmsSignature, CryptoProvider, MchdAttachment};
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Payload {
-        xml_b64: String,
-        signature_b64: String,
-        mchd: Option<MchdAttachment>,
-    }
-    let p: Payload = serde_json::from_str(raw).map_err(invalid)?;
-    let timestamp = jiff::Timestamp::from_millisecond(now).map_err(invalid)?;
-    let date = timestamp.to_zoned(jiff::tz::TimeZone::UTC).date();
-    let mut crypto = SkziCryptoProvider::new(
-        SkziIdentity {
-            product: "CryptoPro CSP".into(),
-            version: std::env::var("AIFINA_TKS_CSP_VERSION")
-                .map_err(|_| invalid("missing installed CSP version"))?,
-        },
-        aifina_core::BusinessDate::parse(&date.to_string()).map_err(invalid)?,
-        now / 1000,
-    );
-    if let Ok(path) = std::env::var("AIFINA_TKS_LIBCADES") {
-        crypto.libcades_path = path;
-    }
-    let check = |bytes: &[u8], der_bytes: Vec<u8>| {
-        let r = crypto.verify_detached(
-            bytes,
-            &CmsSignature {
-                der_bytes,
-                level: CadesLevel::CadesBes,
-                detached: true,
-            },
-        )?;
-        if r.valid {
-            Ok(())
-        } else {
-            Err(invalid("invalid detached QES"))
-        }
-    };
-    check(
-        &STANDARD.decode(p.xml_b64).map_err(invalid)?,
-        STANDARD.decode(p.signature_b64).map_err(invalid)?,
-    )?;
-    if let Some(m) = p.mchd {
-        check(&m.xml_bytes, m.signature_bytes)?;
-    }
-    Ok(())
 }
 
 // Polling advances docflow timestamps. The immutable PDO event retains the acceptance time.

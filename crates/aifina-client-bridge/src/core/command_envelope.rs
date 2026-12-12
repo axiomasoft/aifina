@@ -129,7 +129,8 @@ impl LocalCoreEngine {
             == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
         {
             Some(
-                super::tks_approval::verify(&ctx, &envelope, &payload_val)
+                super::tks_approval::verify(self, &ctx, &envelope, &payload_val)
+                    .await
                     .map_err(problem_from_core)?,
             )
         } else {

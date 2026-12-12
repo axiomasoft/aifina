@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 mod mandate;
 mod runtime;
-use mandate::RegistryCheck;
+pub(crate) use mandate::RegistryCheck;
 pub use runtime::{Factors, Runtime, Settings};
 
 /// Issue a scoped JWS over the original bytes.
@@ -276,7 +276,7 @@ pub async fn command(
         .await?;
     }
     if let Some(check) = &p.mandate {
-        check.save(db, ctx, &p.envelope_id, now).await?;
+        check.save(db, ctx, Some(&p.envelope_id), now).await?;
     }
     if let Action::Signature {
         principal,
