@@ -72,6 +72,14 @@ impl ZeroRawNumberValidator {
                 "literal narrative text contains a number",
             ));
         }
+        // Template delimiters belong to the typed slot channel. Even a single
+        // brace could complete a placeholder across adjacent text fragments.
+        if text.contains(['{', '}']) {
+            return Err(invalid(
+                "unknown_number_slot",
+                "unresolved template delimiter",
+            ));
+        }
         Ok(())
     }
 }
@@ -90,15 +98,18 @@ impl<'a> VerifiedNarrative<'a> {
         parts: &[NarrativePart<'a>],
         slots: &'a BTreeMap<String, NumberSlot>,
     ) -> Result<Self, ProblemDetails> {
+        for part in parts {
+            if let NarrativePart::Text(text) = part {
+                ZeroRawNumberValidator::validate(text)?;
+            }
+        }
         parts
             .iter()
             .map(|part| match part {
-                NarrativePart::Text(text) => {
-                    ZeroRawNumberValidator::validate(text)?;
-                    Ok(VerifiedPart::Text(text))
-                }
+                NarrativePart::Text(text) => Ok(VerifiedPart::Text(text)),
                 NarrativePart::Slot(key) => slots
                     .get(*key)
+                    .filter(|_| !key.trim().is_empty() && !key.contains(['{', '}']))
                     .map(VerifiedPart::Number)
                     .ok_or_else(|| invalid("unknown_number_slot", "unresolved number slot")),
             })

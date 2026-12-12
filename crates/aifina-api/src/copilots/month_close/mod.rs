@@ -9,91 +9,40 @@ pub use aifina_analytics::month_close::{
 pub mod mc_predicates_16_to_26_tax_pack_bridge;
 
 #[cfg(test)]
+#[path = "../../../tests/support/month_close_controls.rs"]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::{
+        fixtures::{RULES, clean_snapshot, signed_pack},
         mc_predicates_01_to_15_gl_ar_ap::{LedgerControls, Reconciliation},
         mc_predicates_16_to_26_tax_pack_bridge::MonthCloseRules,
         mc_predicates_27_to_36_fsbu_pbu18_flux::StatementControls,
-        month_close_copilot_service::MonthCloseSnapshot,
         osv_before_after_simulator::{TrialBalance, simulate},
     };
-    use aifina_core::{BusinessDate, CurrencyCode, WireMoney, canonicalize_jcs_bytes};
+    use aifina_core::{BusinessDate, CurrencyCode, WireMoney};
     use aifina_ledger::domain::month_close::inputs::PrecheckFacts;
-    use ed25519_dalek::{Signer, SigningKey};
-    use serde_json::json;
-    use sha2::{Digest, Sha256};
-    use std::{
-        collections::BTreeMap,
-        error::Error,
-        io::{Cursor, Write},
-    };
-    use zip::{ZipWriter, write::SimpleFileOptions};
-
-    fn signed_pack(key: &SigningKey) -> Result<Vec<u8>, Box<dyn Error>> {
-        let path = "rules/month_close_mc16_mc26_cel.json";
-        let rules =
-            include_bytes!("../../../../../packs/ru/atcp/rules/month_close_mc16_mc26_cel.json");
-        let manifest = canonicalize_jcs_bytes(
-            &json!({"contentPackVersion":2,"packId":"month-close","files":[
-                {"path":path,"size_bytes":rules.len(),"sha256":hex::encode(Sha256::digest(rules))}
-            ]}),
-        )?;
-        let signature = key.sign(&manifest).to_bytes();
-        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [
-            (path, rules.as_slice()),
-            ("manifest.jcs.json", &manifest),
-            ("manifest.jcs.sig", &signature),
-        ] {
-            archive.start_file(name, SimpleFileOptions::default())?;
-            archive.write_all(bytes)?;
-        }
-        Ok(archive.finish()?.into_inner())
-    }
+    use ed25519_dalek::SigningKey;
+    use std::{collections::BTreeMap, error::Error};
 
     #[test]
     fn copilot_mc_36_predicates_smoke() -> Result<(), Box<dyn Error>> {
         let key = aifina_testkit::license::test_signing_key();
-        let bytes = signed_pack(&key)?;
-        assert!(
+        let bytes = signed_pack(&key, RULES, RULES)?;
+        assert_eq!(
             MonthCloseRules::from_signed_pack(
                 &bytes,
                 &SigningKey::from_bytes(&[63; 32]).verifying_key()
             )
-            .is_err()
+            .err()
+            .ok_or("wrong key accepted")?
+            .code,
+            "aifina.copilot.invalid_month_close_rules"
         );
         let rules = MonthCloseRules::from_signed_pack(&bytes, &key.verifying_key())?;
         let period = "2026-03";
-        let tax_inputs = [
-            "advance_deduction_due",
-            "advance_tax_booked",
-            "advance_tax_deducted",
-            "advance_tax_due",
-            "agent_tax_due",
-            "agent_tax_withheld",
-            "allocation_difference",
-            "director_base_minor",
-            "director_subject",
-            "elected_band",
-            "eligible_activity",
-            "income_excluding_tax",
-            "income_minor",
-            "income_register_net",
-            "ineligible_lot_expenses",
-            "missing_shipment_refs",
-            "obsolete_rate_shipments",
-            "prohibited_input_credit",
-            "purchase_book_difference",
-            "qualifying_share_bps",
-            "reduced_contributions",
-            "sales_book_difference",
-            "unapplied_deduction_due",
-        ]
-        .map(|key| (key.to_owned(), 0));
-        let mut snapshot = MonthCloseSnapshot {
-            tax: BTreeMap::from([("settlement".into(), BTreeMap::from(tax_inputs))]),
-            ..Default::default()
-        };
+        let mut snapshot = clean_snapshot();
         let clean = snapshot.evaluate(period, &rules)?;
         assert!(clean.passed && clean.findings.is_empty());
         assert_eq!(clean.checks_evaluated, 36);
@@ -161,7 +110,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .map(|f| f.rule_code.clone())
+                .map(|f| f.rule_code.as_str())
                 .collect::<Vec<_>>(),
             (1..=36).map(|i| format!("MC-{i:02}")).collect::<Vec<_>>()
         );
@@ -193,7 +142,14 @@ mod tests {
             .get_mut("settlement")
             .ok_or("missing fixture")?
             .remove("director_base_minor");
-        assert!(snapshot.evaluate(period, &rules).is_err());
+        assert_eq!(
+            snapshot
+                .evaluate(period, &rules)
+                .err()
+                .ok_or("missing error")?
+                .code,
+            "aifina.copilot.invalid_month_close_rules"
+        );
 
         let base = TrialBalance {
             currency: CurrencyCode::EUR,
