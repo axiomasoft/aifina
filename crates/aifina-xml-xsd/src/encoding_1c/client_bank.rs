@@ -77,7 +77,9 @@ pub fn parse_client_bank_1c(raw: &[u8]) -> Result<ClientBankExchangeDoc, XmlXsdE
                 }
                 doc.fields.insert(k.to_owned(), v.to_owned());
             } else if let Some(fields) = &mut account {
-                fields.insert(k.to_owned(), v.to_owned());
+                if fields.insert(k.to_owned(), v.to_owned()).is_some() {
+                    return Err(invalid("duplicate account field"));
+                }
             } else {
                 header_fields.insert(k.to_owned(), v.to_owned());
             }
@@ -175,89 +177,114 @@ pub fn import_client_bank_accounts(
     doc: &ClientBankExchangeDoc,
     known: &BTreeMap<String, CurrencyCode>,
 ) -> Result<Vec<AccountImport>, XmlXsdError> {
-    doc.accounts
-        .iter()
-        .map(|section| {
-            let field = |key| {
-                section
-                    .get(key)
-                    .ok_or_else(|| invalid(format!("missing {key}")))
+    // Index disjoint account intervals once. Each document can contribute one
+    // movement per side, even when the file contains many daily sections.
+    let mut intervals = BTreeMap::<_, BTreeMap<BusinessDate, (BusinessDate, usize)>>::new();
+    let mut imports = Vec::with_capacity(doc.accounts.len());
+    for section in &doc.accounts {
+        let field = |key| {
+            section
+                .get(key)
+                .ok_or_else(|| invalid(format!("missing {key}")))
+        };
+        let number = field("РасчСчет")?;
+        if number.trim().is_empty() {
+            return Err(invalid("empty account"));
+        }
+        if !known.contains_key(number) {
+            imports.push(AccountImport::UnknownAccountProposal(number.clone()));
+            continue;
+        }
+        let period = DateRange::new(date(field("ДатаНачала")?)?, date(field("ДатаКонца")?)?)
+            .map_err(invalid)?;
+        let ranges = intervals.entry(number.as_str()).or_default();
+        if ranges
+            .range(..=period.end())
+            .next_back()
+            .is_some_and(|(_, (end, _))| *end >= period.start())
+        {
+            return Err(invalid("overlapping account sections"));
+        }
+        ranges.insert(period.start(), (period.end(), imports.len()));
+        imports.push(AccountImport::Known(RawBankStatementBatch {
+            account20: number.clone(),
+            period,
+            entries: Vec::new(),
+        }));
+    }
+    for row in &doc.documents {
+        let value = |key| row.fields.get(key).map_or("", String::as_str);
+        let payer = value("ПлательщикСчет");
+        let recipient = value("ПолучательСчет");
+        for (number, credit) in [(payer, false), (recipient, true)] {
+            let Some(ranges) = intervals.get(number) else {
+                continue;
             };
-            let number = field("РасчСчет")?;
-            if number.trim().is_empty() {
-                return Err(invalid("empty account"));
+            if payer == recipient {
+                return Err(invalid("ambiguous same-account transfer"));
             }
-            let Some(&currency) = known.get(number) else {
-                return Ok(AccountImport::UnknownAccountProposal(number.clone()));
+            let booked = value(if credit {
+                "ДатаПоступило"
+            } else {
+                "ДатаСписано"
+            });
+            let booking_date = match (booked, row.date.as_deref()) {
+                ("", None | Some("")) if ranges.len() == 1 => {
+                    let &(end, _) = ranges
+                        .values()
+                        .next()
+                        .ok_or_else(|| invalid("missing account interval"))?;
+                    end
+                }
+                ("", None | Some("")) => return Err(invalid("ambiguous undated hold")),
+                ("", Some(day)) => date(day)?,
+                (day, _) => date(day)?,
             };
-            let period = DateRange::new(date(field("ДатаНачала")?)?, date(field("ДатаКонца")?)?)
-                .map_err(invalid)?;
-            let mut entries = Vec::new();
-            for row in &doc.documents {
-                let value = |key| row.fields.get(key).map_or("", String::as_str);
-                let credit = value("ПолучательСчет") == number;
-                let debit = value("ПлательщикСчет") == number;
-                if !credit && !debit {
-                    continue;
-                }
-                if credit && debit {
-                    return Err(invalid("ambiguous same-account transfer"));
-                }
-                let booked = value(if credit {
-                    "ДатаПоступило"
+            let (_, &(_, index)) = ranges
+                .range(..=booking_date)
+                .next_back()
+                .filter(|(_, (end, _))| *end >= booking_date)
+                .ok_or_else(|| invalid("booking outside account sections"))?;
+            let AccountImport::Known(batch) = &mut imports[index] else {
+                return Err(invalid("unknown account interval"));
+            };
+            let currency = known[number];
+            let minor = row
+                .amount_minor
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| invalid("missing or negative amount"))?;
+            batch.entries.push(RawBankStatementEntry {
+                external_entry_id: row.number.clone().unwrap_or_default(),
+                provider_tx_id_mutable: true,
+                rrn: None,
+                sbp_trx_id: None,
+                settled_rail: None,
+                status: if booked.is_empty() {
+                    BankStatementEntryStatus::PendingHold
                 } else {
-                    "ДатаСписано"
-                });
-                let minor = row
-                    .amount_minor
-                    .filter(|n| *n >= 0)
-                    .ok_or_else(|| invalid("missing or negative amount"))?;
-                entries.push(RawBankStatementEntry {
-                    external_entry_id: row.number.clone().unwrap_or_default(),
-                    provider_tx_id_mutable: true,
-                    rrn: None,
-                    sbp_trx_id: None,
-                    settled_rail: None,
-                    status: if booked.is_empty() {
-                        BankStatementEntryStatus::PendingHold
-                    } else {
-                        BankStatementEntryStatus::PostedSettled
-                    },
-                    booking_date: if booked.is_empty() {
-                        row.date
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .map(date)
-                            .transpose()?
-                            .unwrap_or(period.end())
-                    } else {
-                        date(booked)?
-                    },
-                    amount: Money::new(minor, currency).map_err(invalid)?,
-                    is_credit: credit,
-                    counterparty_name: value(if credit {
-                        "Плательщик"
-                    } else {
-                        "Получатель"
-                    })
-                    .to_owned(),
-                    counterparty_inn: value(if credit {
-                        "ПлательщикИНН"
-                    } else {
-                        "ПолучательИНН"
-                    })
-                    .to_owned(),
-                    purpose: value("НазначениеПлатежа").to_owned(),
-                    occurrence_seq: 0,
-                });
-            }
-            Ok(AccountImport::Known(RawBankStatementBatch {
-                account20: number.clone(),
-                period,
-                entries,
-            }))
-        })
-        .collect()
+                    BankStatementEntryStatus::PostedSettled
+                },
+                booking_date,
+                amount: Money::new(minor, currency).map_err(invalid)?,
+                is_credit: credit,
+                counterparty_name: value(if credit {
+                    "Плательщик"
+                } else {
+                    "Получатель"
+                })
+                .to_owned(),
+                counterparty_inn: value(if credit {
+                    "ПлательщикИНН"
+                } else {
+                    "ПолучательИНН"
+                })
+                .to_owned(),
+                purpose: value("НазначениеПлатежа").to_owned(),
+                occurrence_seq: 0,
+            });
+        }
+    }
+    Ok(imports)
 }
 
 #[cfg(test)]

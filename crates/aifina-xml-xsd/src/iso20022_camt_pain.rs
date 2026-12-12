@@ -1,6 +1,8 @@
 //! ISO 20022 bank statement/notification import and unsigned credit transfer export.
 
+mod balances;
 mod party;
+pub use balances::{CamtStatement, parse_camt_with_balances};
 
 use crate::{XmlXsdError, libxml2_ffi::precheck_xml_safety};
 use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, PaymentId};
@@ -34,6 +36,8 @@ struct Document {
 struct Account {
     #[serde(rename = "Acct")]
     account: AccountId,
+    #[serde(rename = "Bal", default)]
+    balances: Vec<balances::Balance>,
     #[serde(rename = "Ntry", default)]
     entries: Vec<Entry>,
 }
@@ -44,6 +48,8 @@ struct Choice<T> {
 }
 #[derive(Deserialize)]
 struct AccountId {
+    #[serde(rename = "Ccy")]
+    currency: Option<CurrencyCode>,
     #[serde(rename = "Id")]
     id: Choice<IdChoice>,
 }
@@ -124,29 +130,23 @@ fn factor(exponent: u8) -> Result<i64, XmlXsdError> {
     Ok(10_i64.pow(u32::from(exponent)))
 }
 
-impl Entry {
-    fn normalize(
-        self,
-        exponent: impl Fn(CurrencyCode) -> Option<u8>,
-    ) -> Result<RawBankStatementEntry, XmlXsdError> {
-        let is_credit = matches!(self.direction, Direction::Credit);
-        let (counterparty_name, counterparty_inn) =
-            party::extract_counterparty(&self.details, is_credit, party::DEFAULT_TAX_SCHEMES)?;
-        let ccy = self.amount.currency;
+impl Amount {
+    fn money(self, exponent: impl Fn(CurrencyCode) -> Option<u8>) -> Result<Money, XmlXsdError> {
+        let ccy = self.currency;
         let scale = factor(exponent(ccy).ok_or_else(|| invalid("unknown currency exponent"))?)?;
-        let amount = rust_decimal::Decimal::from_str_exact(self.amount.value.trim())
+        let amount = rust_decimal::Decimal::from_str_exact(self.value.trim())
             .map_err(invalid)?
             .checked_mul(scale.into())
             .ok_or_else(|| invalid("amount overflow"))?;
         if amount.is_sign_negative() || !amount.fract().is_zero() {
             return Err(invalid("invalid minor units"));
         }
-        let status = match self.status.code.as_str() {
-            "BOOK" => BankStatementEntryStatus::PostedSettled,
-            "PDNG" => BankStatementEntryStatus::PendingHold,
-            _ => return Err(invalid("unsupported entry status")),
-        };
-        let date = match self.date.value {
+        Money::new(i64::try_from(amount).map_err(invalid)?, ccy).map_err(invalid)
+    }
+}
+impl Booking {
+    fn day(self) -> Result<BusinessDate, XmlXsdError> {
+        Ok(match self {
             Booking::Dt(date) => date,
             Booking::DtTm(raw) => {
                 let (d, t) = raw
@@ -160,7 +160,25 @@ impl Entry {
                 }
                 BusinessDate::parse(d).map_err(invalid)?
             }
+        })
+    }
+}
+
+impl Entry {
+    fn normalize(
+        self,
+        exponent: impl Fn(CurrencyCode) -> Option<u8>,
+    ) -> Result<RawBankStatementEntry, XmlXsdError> {
+        let is_credit = matches!(self.direction, Direction::Credit);
+        let (counterparty_name, counterparty_inn) =
+            party::extract_counterparty(&self.details, is_credit, party::DEFAULT_TAX_SCHEMES)?;
+        let amount = self.amount.money(exponent)?;
+        let status = match self.status.code.as_str() {
+            "BOOK" => BankStatementEntryStatus::PostedSettled,
+            "PDNG" => BankStatementEntryStatus::PendingHold,
+            _ => return Err(invalid("unsupported entry status")),
         };
+        let date = self.date.value.day()?;
         let lines: Vec<_> = self
             .details
             .into_iter()
@@ -181,7 +199,7 @@ impl Entry {
             settled_rail: None,
             status,
             booking_date: date,
-            amount: Money::new(i64::try_from(amount).map_err(invalid)?, ccy).map_err(invalid)?,
+            amount,
             is_credit,
             counterparty_name,
             counterparty_inn,
@@ -201,6 +219,13 @@ pub fn parse_camt(
     period: DateRange,
     exponent: impl Fn(CurrencyCode) -> Option<u8>,
 ) -> Result<Vec<RawBankStatementBatch>, XmlXsdError> {
+    Ok(parse_camt_with_balances(raw, period, exponent)?
+        .into_iter()
+        .map(|s| s.batch)
+        .collect())
+}
+
+fn read_accounts(raw: &[u8]) -> Result<Vec<Account>, XmlXsdError> {
     precheck_xml_safety(raw).map_err(invalid)?;
     let mut reader = NsReader::from_reader(raw);
     let namespace = loop {
@@ -239,33 +264,7 @@ pub fn parse_camt(
     {
         return Err(invalid("unexpected camt namespace"));
     }
-    accounts
-        .into_iter()
-        .map(|account| {
-            let account20 = match account.account.id.value {
-                IdChoice::Iban(id) | IdChoice::Othr { id } => id,
-            };
-            if account20.trim().is_empty() {
-                return Err(invalid("empty account"));
-            }
-            let entries = account
-                .entries
-                .into_iter()
-                .map(|e| e.normalize(&exponent))
-                .collect::<Result<Vec<_>, _>>()?;
-            if entries
-                .iter()
-                .any(|e| e.booking_date < period.start() || e.booking_date > period.end())
-            {
-                return Err(invalid("booking outside import period"));
-            }
-            Ok(RawBankStatementBatch {
-                account20,
-                period,
-                entries,
-            })
-        })
-        .collect()
+    Ok(accounts)
 }
 
 /// Fields for a single unsigned customer credit transfer.

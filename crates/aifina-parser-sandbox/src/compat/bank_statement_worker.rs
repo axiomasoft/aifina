@@ -7,7 +7,7 @@ use aifina_ports::{
 };
 use aifina_xml_xsd::{
     encoding_1c::{AccountImport, import_client_bank_accounts, parse_client_bank_1c},
-    iso20022_camt_pain::parse_camt,
+    iso20022_camt_pain::parse_camt_with_balances,
 };
 
 fn invalid(error: impl std::fmt::Display) -> ProblemDetails {
@@ -24,7 +24,15 @@ impl BankStatementParserPort for SandboxedParserHost {
             catalog: catalog.clone(),
         };
         let outcome = self.execute_raw(&SandboxQuota::default_spreadsheet(), &request, bytes)?;
-        serde_json::from_value(extract_worker_payload(outcome)?).map_err(invalid)
+        // The worker envelope carries the code and detail, without an HTTP status.
+        let payload = extract_worker_payload(outcome).map_err(|error| {
+            if error.code == "aifina.bank.invalid_statement" {
+                error.with_status(422)
+            } else {
+                error
+            }
+        })?;
+        serde_json::from_value(payload).map_err(invalid)
     }
 }
 
@@ -42,6 +50,7 @@ pub(super) fn parse(
                 .map(|(k, (ccy, _))| (k.clone(), *ccy))
                 .collect();
             let doc = parse_client_bank_1c(bytes).map_err(invalid)?;
+            let mut days = std::collections::BTreeMap::new();
             for (section, fields) in import_client_bank_accounts(&doc, &accounts)
                 .map_err(invalid)?
                 .into_iter()
@@ -49,45 +58,71 @@ pub(super) fn parse(
             {
                 match section {
                     AccountImport::Known(batch) => {
-                        if batch.period.start() == batch.period.end() {
-                            match (
-                                fields.get("НачальныйОстаток"),
-                                fields.get("КонечныйОстаток"),
-                            ) {
-                                (Some(open), Some(close)) => {
-                                    let money = |s: &str| {
+                        if fields
+                            .get("Валюта")
+                            .is_some_and(|c| c != accounts[&batch.account20].as_str())
+                        {
+                            return Err(invalid("wrong statement currency"));
+                        }
+                        match (
+                            fields.get("НачальныйОстаток"),
+                            fields.get("КонечныйОстаток"),
+                        ) {
+                            (Some(open), Some(close)) => {
+                                let money = |s: &str| {
+                                    let n =
                                         aifina_xml_xsd::encoding_1c::parse_decimal_to_minor_i64(s)
-                                            .map(|n| {
-                                                aifina_core::WireMoney::new(
-                                                    n,
-                                                    accounts[&batch.account20],
-                                                )
-                                            })
-                                            .map_err(invalid)
-                                    };
-                                    let key = format!("{}:{}", batch.account20, batch.period.end());
-                                    if file
-                                        .daily_balances
-                                        .insert(key, [money(open)?, money(close)?])
-                                        .is_some()
-                                    {
-                                        return Err(invalid("duplicate daily balance"));
+                                            .map_err(invalid)?;
+                                    aifina_core::Money::new(n, accounts[&batch.account20])
+                                        .map(aifina_core::WireMoney::from)
+                                        .map_err(invalid)
+                                };
+                                let pair = [money(open)?, money(close)?];
+                                if batch.period.start() == batch.period.end() {
+                                    days.insert(
+                                        (batch.account20.clone(), batch.period.end()),
+                                        pair,
+                                    );
+                                } else {
+                                    let mut total = i128::from(pair[0].minor);
+                                    for row in &batch.entries {
+                                        if row.status
+                                            == aifina_ports::BankStatementEntryStatus::PostedSettled
+                                        {
+                                            let n = i128::from(row.amount.minor);
+                                            total += if row.is_credit { n } else { -n };
+                                        }
+                                    }
+                                    if total != i128::from(pair[1].minor) {
+                                        return Err(invalid("inconsistent statement totals"));
                                     }
                                 }
-                                (None, None) => (),
-                                _ => return Err(invalid("incomplete daily balance")),
                             }
+                            (None, None) => (),
+                            _ => return Err(invalid("incomplete daily balance")),
                         }
                         file.batches.push(batch);
                     }
                     AccountImport::UnknownAccountProposal(number) => {
+                        if catalog.accounts.contains_key(&number) {
+                            return Err(invalid("unsupported client-bank account exponent"));
+                        }
                         file.unknown_accounts.push(number)
                     }
                 }
             }
+            for ((number, day), pair) in &days {
+                if let Ok(next) = day.checked_add_days(1)
+                    && let Some([open, _]) = days.get(&(number.clone(), next))
+                    && pair[1] != *open
+                {
+                    return Err(invalid("discontinuous daily balances"));
+                }
+                file.daily_balances.insert(format!("{number}:{day}"), *pair);
+            }
         }
         BankFileFormat::Camt => {
-            for batch in parse_camt(bytes, catalog.period, |ccy| {
+            for statement in parse_camt_with_balances(bytes, catalog.period, |ccy| {
                 catalog
                     .accounts
                     .values()
@@ -96,7 +131,15 @@ pub(super) fn parse(
             })
             .map_err(invalid)?
             {
-                if catalog.accounts.contains_key(&batch.account20) {
+                let batch = statement.batch;
+                if let Some((currency, _)) = catalog.accounts.get(&batch.account20) {
+                    if statement.currency.is_some_and(|c| c != *currency) {
+                        return Err(invalid("wrong statement currency"));
+                    }
+                    for (day, pair) in statement.daily_balances {
+                        file.daily_balances
+                            .insert(format!("{}:{day}", batch.account20), pair);
+                    }
                     file.batches.push(batch);
                 } else {
                     file.unknown_accounts.push(batch.account20);

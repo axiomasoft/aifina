@@ -31,6 +31,9 @@ pub async fn reconcile(
     rows: &[StatementRow],
 ) -> Result<(), ProblemDetails> {
     let [opening, closing] = *balances;
+    if opening.currency != closing.currency {
+        return Err(invalid("inconsistent bank currencies"));
+    }
     let org = org_id.as_str();
     let settings = db
         .query_rows(
@@ -67,8 +70,8 @@ pub async fn reconcile(
     let ccy = opening.currency;
     let accounts = db
         .query_rows(
-            "SELECT code FROM fin_account WHERE org_id=$1 AND id=$2 AND currency=$3 AND book_scope IN ('RSBU','SHARED')",
-            vec![org.into(), gl.as_str().into(), ccy.as_str().into()],
+            "SELECT f.code FROM fin_account f JOIN bnk_account b ON b.org_id=f.org_id AND b.currency_code=f.currency WHERE f.org_id=$1 AND f.id=$2 AND f.currency=$3 AND b.id=$4 AND f.book_scope IN ('RSBU','SHARED')",
+            vec![org.into(), gl.as_str().into(), ccy.as_str().into(),account.as_str().into()],
         )
         .await?;
     let code = accounts
@@ -79,7 +82,10 @@ pub async fn reconcile(
     let mut inflow = 0_i64;
     let mut outflow = 0_i64;
     for row in rows.iter().filter(|r| {
-        r.entry.booking_date == day && r.entry.status == BankStatementEntryStatus::PostedSettled
+        &r.scope.org == org_id
+            && &r.scope.account == account
+            && r.entry.booking_date == day
+            && r.entry.status == BankStatementEntryStatus::PostedSettled
     }) {
         let sum = if row.entry.is_credit {
             &mut inflow

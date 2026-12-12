@@ -24,7 +24,8 @@ pub async fn statement_row(
 
 use crate::engines::bank::storage::{encode, invalid};
 use aifina_core::{
-    CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex,
+    BusinessDate, CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
+    WireMoney, jcs_sha256_hex,
 };
 use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
 use aifina_ports::{
@@ -153,19 +154,49 @@ pub(crate) async fn import_file(
     })?;
     let file = SandboxedParserHost::new(worker, None).parse_statement(
         &request,
-        &STANDARD.decode(cmd.file_base64).map_err(invalid)?,
+        &STANDARD.decode(&cmd.file_base64).map_err(invalid)?,
     )?;
+    // Outer totals are validated in isolation but deliberately absent from
+    // daily_balances. Bind these accounts to the source file as well.
+    let envelopes: BTreeSet<_> = file
+        .batches
+        .iter()
+        .filter(|b| cmd.format == BankFileFormat::ClientBank && b.period.start() != b.period.end())
+        .map(|b| b.account20.clone())
+        .collect();
+    let source = (!envelopes.is_empty())
+        .then(|| jcs_sha256_hex(&cmd.file_base64))
+        .transpose()
+        .map_err(invalid)?;
     let mut imports = Vec::new();
-    let mut batches = file.batches;
-    batches.sort_by(|a, b| a.account20.cmp(&b.account20));
-    for batch in batches {
+    // A file can contain several dated sections for one account. Merge movements
+    // together before applying any final-day hold expiration.
+    let mut batches = BTreeMap::<String, RawBankStatementBatch>::new();
+    for batch in file.batches {
+        if let Some(prior) = batches.get_mut(&batch.account20) {
+            prior.period = DateRange::new(
+                prior.period.start().min(batch.period.start()),
+                prior.period.end().max(batch.period.end()),
+            )
+            .map_err(invalid)?;
+            prior.entries.extend(batch.entries);
+        } else {
+            batches.insert(batch.account20.clone(), batch);
+        }
+    }
+    let mut evidence = BTreeMap::<String, DailyPairs>::new();
+    for (key, pair) in file.daily_balances {
+        let (number, date) = key.rsplit_once(':').ok_or_else(|| invalid("balance key"))?;
+        let day = BusinessDate::parse(date).map_err(invalid)?;
+        evidence.entry(number.into()).or_default().insert(day, pair);
+    }
+    for (number, batch) in batches {
         let account = catalog
-            .get(&batch.account20)
+            .get(&number)
             .ok_or_else(|| invalid("unknown account"))?;
-        let closing =
-            file.daily_balances
-                .get(&format!("{}:{}", batch.account20, batch.period.end()));
-        imports.push(merge(db, ctx, account, &batch, closing).await?);
+        let pairs = evidence.remove(&number).unwrap_or_default();
+        let envelope = source.as_deref().filter(|_| envelopes.contains(&number));
+        imports.push(merge(db, ctx, account, &batch, pairs, envelope).await?);
     }
     encode(
         &serde_json::json!({"aggregateId":cmd.connection_id,"imports":imports,"unknownAccounts":file.unknown_accounts}),
@@ -182,15 +213,18 @@ pub(crate) async fn import_poll(
     let account = catalog
         .get(&batch.account20)
         .ok_or_else(|| invalid("provider returned a foreign account"))?;
-    encode(&merge(db, ctx, account, batch, None).await?)
+    encode(&merge(db, ctx, account, batch, DailyPairs::new(), None).await?)
 }
+
+type DailyPairs = BTreeMap<BusinessDate, [WireMoney; 2]>;
 
 async fn merge(
     db: &mut impl StatementStore,
     ctx: &TenantCtx,
     account: &Account,
     batch: &RawBankStatementBatch,
-    closing: Option<&[aifina_core::WireMoney; 2]>,
+    evidence: DailyPairs,
+    envelope: Option<&str>,
 ) -> Result<PaymentId, ProblemDetails> {
     let org = ctx.org_id.as_str();
     let id = account.id.as_str();
@@ -207,37 +241,78 @@ async fn merge(
     }
     // Serialize cross-day hold promotion as well as natural day slots.
     db.lock(org, id).await?;
-    for day in &days {
-        db.lock(org, &format!("{id}:{day}")).await?;
-    }
-    let digest = jcs_sha256_hex(&(batch, closing)).map_err(invalid)?;
-    let prev=db.rows("SELECT id FROM bnk_statement_import WHERE org_id=$1 AND account_id=$2 AND source_sha256=$3",vec![org.into(),id.into(),digest.as_str().into()]).await?;
     let scope = StatementScope {
         org: ctx.org_id.clone(),
         account: account.id.clone(),
     };
-    let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
-    let stored_balances = balance::stored(db, &scope, batch.period).await?;
-    if let Some(old) = prev.first().and_then(|r| r.get("id")) {
-        for (day, balances) in stored_balances {
-            balance::reconcile(db, &scope, day, &balances, &prior).await?;
+    let start = batch.period.start();
+    let end = batch.period.end();
+    let window = DateRange::new(
+        start.checked_add_days(-1).unwrap_or(start),
+        end.checked_add_days(1).unwrap_or(end),
+    )
+    .map_err(invalid)?;
+    let mut pairs = DailyPairs::new();
+    for (day, pair) in balance::stored(db, &scope, window).await? {
+        if pairs.insert(day, pair).is_some() {
+            return Err(invalid("duplicate stored day"));
         }
+    }
+    days.extend(pairs.keys().copied());
+    days.extend(evidence.keys().copied());
+    for day in days {
+        db.lock(org, &format!("{id}:{day}")).await?;
+    }
+    // Preserve historical source identities for intraday and single-day imports.
+    let digest = if envelope.is_none() && (evidence.is_empty() || start == end) {
+        jcs_sha256_hex(&(batch, evidence.get(&end)))
+    } else {
+        jcs_sha256_hex(&(batch, evidence.iter().collect::<Vec<_>>(), envelope))
+    }
+    .map_err(invalid)?;
+    let prev=db.rows("SELECT id FROM bnk_statement_import WHERE org_id=$1 AND account_id=$2 AND source_sha256=$3",vec![org.into(),id.into(),digest.as_str().into()]).await?;
+    let replay = prev.first().and_then(|r| r.get("id"));
+    for (day, pair) in evidence {
+        if day < start || day > end {
+            return Err(invalid("balance outside statement"));
+        }
+        // Old receipts cannot overwrite newer corrected evidence.
+        if replay.is_none() || !pairs.contains_key(&day) {
+            pairs.insert(day, pair);
+        }
+    }
+    let mut previous = None;
+    for (&day, &[open, close]) in &pairs {
+        if open.currency != account.currency
+            || close.currency != account.currency
+            || previous.is_some_and(|(next, last)| next == Some(day) && last != open)
+        {
+            return Err(invalid("inconsistent daily balances"));
+        }
+        previous = Some((day.checked_add_days(1).ok(), close));
+    }
+    pairs.retain(|day, _| *day >= start && *day <= end);
+    let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
+    let mut merged;
+    let updated = if replay.is_some() {
+        &prior
+    } else {
+        merged = StatementDedupEngine::merge(&scope, &prior, &batch.entries, || {
+            PaymentId::generate().into()
+        })
+        .map_err(invalid)?;
+        for day in pairs.keys() {
+            StatementDedupEngine::close_day(&scope, *day, &mut merged);
+        }
+        &merged
+    };
+    for (day, pair) in pairs {
+        balance::reconcile(db, &scope, day, &pair, updated).await?;
+    }
+    if let Some(old) = replay {
         return old.parse().map_err(invalid);
     }
     let receipt = PaymentId::generate();
-    let mut updated = StatementDedupEngine::merge(&scope, &prior, &batch.entries, || {
-        PaymentId::generate().into()
-    })
-    .map_err(invalid)?;
-    for (day, balances) in stored_balances {
-        if closing.is_none() || day != batch.period.end() {
-            balance::reconcile(db, &scope, day, &balances, &updated).await?;
-        }
-    }
-    if let Some(balances) = closing {
-        StatementDedupEngine::close_day(&scope, batch.period.end(), &mut updated);
-        balance::reconcile(db, &scope, batch.period.end(), balances, &updated).await?;
-    }
     db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
     for (i, row) in updated.iter().enumerate() {
         if prior.get(i) != Some(row) {
@@ -246,7 +321,7 @@ async fn merge(
         }
     }
     let mut identities = BTreeMap::new();
-    for row in &updated {
+    for row in updated {
         let e = &row.entry;
         if !e.provider_tx_id_mutable && !e.external_entry_id.is_empty() {
             identities.insert((0, e.external_entry_id.as_str()), &row.id);
