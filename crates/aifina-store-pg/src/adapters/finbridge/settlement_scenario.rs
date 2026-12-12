@@ -5,6 +5,7 @@ mod clearing;
 mod finbridge_host;
 #[path = "../../../../aifina-api/tests/support/licensed_bus.rs"]
 mod licensed_bus;
+mod matrix_restart;
 #[path = "../../../tests/support/signed_setup.rs"]
 mod signed_setup;
 use crate::{PgCommandBus, PlacementRouter};
@@ -181,29 +182,39 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
 }
 
 async fn accounting_case(name: &'static str, case: Case) -> TestResult {
-    let host = Host::fresh(name).await?;
+    let host = signed_setup::licensed(Host::fresh(name).await?)?;
+    licensed_bus::activate_license(&host.bus, &host.ctx, 1).await?;
+    let bus = matrix_restart::MatrixBus {
+        setup: signed_setup::SetupBus(&host.bus),
+        refusals: Default::default(),
+    };
     matrix::exercise(
         &SettlementSetup,
-        &FixtureDb::new(&host.owner, &host.ctx),
-        &host.bus,
+        &matrix_restart::MatrixDb(FixtureDb::new(&host.owner, &host.ctx)),
+        &bus,
         &host.query,
         host.ctx.clone(),
         case,
     )
-    .await
+    .await?;
+    bus.check(case)?;
+    matrix_restart::verify(host, case).await
 }
 
 #[tokio::test]
-#[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_osno() -> TestResult {
     let [accounting, closed_quarter] = matrix::OSNO_CASES;
-    accounting_case("accounting", accounting).await?;
-    accounting_case("closed_quarter", closed_quarter).await?;
-    accounting_case("checkpoint", Case::Checkpoint).await
+    let (main, credits, checkpoint) = tokio::join!(
+        Box::pin(accounting_case("accounting", accounting)),
+        Box::pin(accounting_case("closed_quarter", closed_quarter)),
+        Box::pin(accounting_case("checkpoint", Case::Checkpoint)),
+    );
+    main?;
+    credits?;
+    checkpoint
 }
 
 #[tokio::test]
-#[ignore = "PASS-2 requires a fresh PG19 database and owner/runtime pools"]
 async fn signed_bus_accounting_matrix_usn() -> TestResult {
     accounting_case("simplified", Case::Usn).await
 }
