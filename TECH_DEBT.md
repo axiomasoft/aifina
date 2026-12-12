@@ -87,7 +87,7 @@
 ### P4.7a statutory submission core
 
 - [PASS-2: DEV-HARDENED W3.2b sha=b08c91af] P4.7a · `packs/ru/wasm/src/declarations/xml_return_compiler.rs:1` and `packs/ru/connector/src/tks/demand_504_builder.rs:1`. Verify statutory XML against the authority XSD inventory, large books, amended returns and the signed production calendar. Exercise the authority-specific MChD signature/authorization matrix with the submission adapter.
-- [PASS-2] P4.7a · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_tks_tables.rs:1`. Verify populated upgrades, restart, concurrent deduplication and tenant isolation on PostgreSQL 19 and SQLite3MC with the slice-b adapters.
+- [PASS-2: CLOSED W3.2c sha=b60e732c] P4.7a · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_tks_tables.rs:1`. Verify populated upgrades, restart, concurrent deduplication and tenant isolation on PostgreSQL 19 and SQLite3MC with the slice-b adapters.
 
 ### P4.7a (TKS, KND Declarations, MChD & ON_OTTRNDS 5.04 Pure Core & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2: DEV-HARDENED W3.2b sha=b08c91af]` `packs/ru/wasm/src/declarations/xml_return_compiler.rs` & `packs/ru/connector/src/tks/demand_504_builder.rs`: validate emitted KND/ON_OTTRNDS Windows-1251 XML against official FNS XSDs, >2000-row multi-chunk streams, and signed `.atcp` calendar/MChD signature matrices.
