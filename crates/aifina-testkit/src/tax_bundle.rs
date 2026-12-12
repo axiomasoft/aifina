@@ -115,12 +115,34 @@ pub fn dated_release(
     from: &str,
     num: i64,
 ) -> Result<Release, String> {
+    scoped_release(at, rev, expected, from, num, None, None)
+}
+
+// The credit-only filing maps its sole box to the form's total control.
+pub(crate) fn scoped_release(
+    at: i64,
+    rev: u32,
+    expected: i64,
+    from: &str,
+    num: i64,
+    end: Option<&str>,
+    credit: Option<i64>,
+) -> Result<Release, String> {
     let ver = format!("{rev}.0.0");
-    let rules = json!([
+    let mut rules = json!([
         {"rule_code":"standard","valid_from":from,"rate_num":num,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'invoice' && base_minor > 0","repartition":{"net":1},"entry_kind":"TAX_OUTPUT","gl_role":"liability","legal_source_ref":"schedule/1"},
         {"rule_code":"credit_input","valid_from":from,"rate_num":1,"rate_den":10,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'bill' && base_minor > 0","repartition":{"credit":1},"entry_kind":"TAX_INPUT","gl_role":"credit","legal_source_ref":"schedule/2"},
         {"rule_code":"transit_advance","valid_from":from,"rate_num":1,"rate_den":11,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'advance' && base_minor > 0","repartition":{"transit_a":1,"transit_b":1},"entry_kind":"TAX_ADVANCE","gl_role":"transit","legal_source_ref":"schedule/3"}
     ]);
+    if let Some(end) = end {
+        for rule in rules.as_array_mut().ok_or("rules array")? {
+            rule["valid_to"] = json!(end);
+        }
+    }
+    if let Some(rate) = credit {
+        rules[1]["rate_num"] = json!(rate);
+        rules[1]["repartition"] = json!({"net":1});
+    }
     let pr = |code: &str, elig: &str| json!({"code":code,"eligibility":elig,"name":"General","tax_family":"SALES_USE","accounting_basis":"ACCRUAL","deduction_mode":"NONE","filing_cadence":"MONTHLY","currency":"USD","exponent":2,"coa_profile":"general","threshold":money_usd(1000),"threshold_rule":"standard"});
     let basis = json!({"amount":money_usd(1005),"reporting_amount":money_usd(1005),"exponent":2,"reporting_exponent":2});
     let module = country_component()?;

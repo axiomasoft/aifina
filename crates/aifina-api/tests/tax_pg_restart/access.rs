@@ -44,24 +44,9 @@ pub(super) async fn seal(
     Ok(())
 }
 
-async fn role_tx<'a>(
-    pool: &'a PgPool,
-    ctx: &TenantCtx,
-    role: &str,
-    write: bool,
-) -> Result<TenantTx<'a>, Box<dyn std::error::Error>> {
-    let p = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
-    let pr = if write {
-        TenantTxPrologue::write(p)
-    } else {
-        TenantTxPrologue::read(p)
-    };
-    let mut tx = TenantTx::begin(pool, pr).await?;
-    sqlx::query(AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
-        .execute(tx.conn())
-        .await?;
-    Ok(tx)
-}
+#[path = "../support/role_tx.rs"]
+mod scoped;
+use scoped::role_tx;
 
 pub(super) async fn verify(
     pool: &PgPool,

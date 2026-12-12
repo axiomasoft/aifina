@@ -1,7 +1,9 @@
 //! Restore the frozen data-plane catalog under a real encrypted native host identity.
 use super::{TestRes, fixtures, with_encrypted_conn};
 use aifina_core::{OrgId, TaxId};
-use aifina_store_sqlite::rusqlite::{Connection, params_from_iter, types::Value};
+use aifina_store_sqlite::rusqlite::Connection;
+#[path = "../support/native_bootstrap.rs"]
+mod native_bootstrap;
 use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
 use std::path::Path;
 
@@ -37,29 +39,7 @@ fn copy_native_bootstrap(src: &Connection, dst: &Connection, org: &OrgId) -> Res
         fresh_write
             .execute_batch(&aifina_testkit::vat_scenario::snapshots::fresh_snapshot_sql(org))?;
         fresh_write.rollback()?;
-        for name in [
-            "_aifina_authority_state",
-            "sys_doc_sequence",
-            "local_cmd_receipt",
-        ] {
-            let ddl: String = src.query_row(
-                "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
-                [name],
-                |r| r.get(0),
-            )?;
-            dst.execute_batch(&ddl)?;
-            let mut rows = src.prepare(&format!("SELECT * FROM {name}"))?;
-            let n = rows.column_count();
-            let placeholders = vec!["?"; n].join(", ");
-            let mut insert = dst.prepare(&format!("INSERT INTO {name} VALUES ({placeholders})"))?;
-            let mut rows = rows.query([])?;
-            while let Some(row) = rows.next()? {
-                let values = (0..n)
-                    .map(|i| row.get::<_, Value>(i))
-                    .collect::<Result<Vec<_>, _>>()?;
-                insert.execute(params_from_iter(values))?;
-            }
-        }
+        native_bootstrap::copy(src, dst)?;
         Ok(())
     };
     copy().map_err(|e| e.to_string())

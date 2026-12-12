@@ -29,10 +29,21 @@ pub(super) async fn open(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
 ) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
-    let pool = PgPool::connect(&pg.dsn(DB, "aifina_runtime", "metadata_runtime"))
+    open_in(pg, contexts, DB).await
+}
+pub(super) async fn open_in(
+    pg: &TestPg19,
+    contexts: &[&TenantCtx],
+    db: &str,
+) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+    let pool = PgPool::connect(&pg.dsn(db, "aifina_runtime", "metadata_runtime"))
         .await
         .map_err(|e| e.to_string())?;
-    let router = placement(&pool, contexts);
+    let router = if db == DB {
+        placement(&pool, contexts)
+    } else {
+        placement_in(&pool, contexts, db)
+    };
     Ok((
         pool,
         PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
@@ -40,13 +51,20 @@ pub(super) async fn open(
     ))
 }
 pub(super) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {
+    placement_in(pool, contexts, DB)
+}
+pub(super) fn placement_in(
+    pool: &PgPool,
+    contexts: &[&TenantCtx],
+    db: &str,
+) -> Arc<PlacementRouter> {
     let router = Arc::new(PlacementRouter::new_empty());
-    router.register_pod_pools(DB, pool.clone(), pool.clone());
+    router.register_pod_pools(db, pool.clone(), pool.clone());
     for c in contexts {
         router.seed_l1_route(PodRoute {
             org_id: c.org_id.to_string(),
-            pod_id: DB.into(),
-            db_name: DB.into(),
+            pod_id: db.into(),
+            db_name: db.into(),
             tier_kind: PodTierKind::DedicatedDb,
             placement_epoch: 1,
             freeze_state: PlacementFreezeState::Active,
@@ -104,7 +122,14 @@ pub(super) async fn query(
     .map_err(|e| e.to_string())
 }
 pub(super) async fn initialize(pg: &TestPg19, contexts: &[&TenantCtx]) -> Result<PgPool, String> {
-    let admin = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin"))
+    initialize_in(pg, contexts, DB).await
+}
+pub(super) async fn initialize_in(
+    pg: &TestPg19,
+    contexts: &[&TenantCtx],
+    db: &str,
+) -> Result<PgPool, String> {
+    let admin = PgPool::connect(&pg.dsn(db, "postgres", "metadata_admin"))
         .await
         .map_err(|e| e.to_string())?;
     sqlx::raw_sql(include_str!(

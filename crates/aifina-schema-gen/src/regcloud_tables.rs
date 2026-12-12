@@ -161,10 +161,47 @@ pub(crate) fn append_foreign_keys(name: &str, ddl: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DualDbDdlCompiler, SchemaGenError, baseline_table_specs};
+    use crate::{DualDbDdlCompiler, baseline_table_specs};
 
     #[test]
-    fn law_watch_regcloud_schema_dual_ddl_smoke() -> Result<(), SchemaGenError> {
+    fn law_watch_regcloud_schema_dual_ddl_smoke() -> Result<(), Box<dyn std::error::Error>> {
+        let pg = include_str!("../../../migrations/pg/0016_ru_regcloud_law_watch_hitl_and_tuf.sql");
+        let sqlite =
+            include_str!("../../../migrations/sqlite/0016_ru_regcloud_law_watch_hitl_and_tuf.sql");
+        assert_eq!(upgrade_sql(true)?, pg);
+
+        // The published SQLite artifact predates strict ULID validation. Compile
+        // its original column profile, then pin the exact live delta separately.
+        let mut published = String::new();
+        let mut current = sqlite.to_owned();
+        for mut table in tables() {
+            for c in &mut table.columns {
+                if c.ty != PrefixedUlid {
+                    continue;
+                }
+                let name = c.name;
+                c.ty = CanonicalText;
+                c.extra_check = Some(match name {
+                    "id" => "length(id) BETWEEN 30 AND 31",
+                    "org_id" => "length(org_id) BETWEEN 30 AND 31",
+                    "source_cursor_id" => "length(source_cursor_id) BETWEEN 30 AND 31",
+                    "raw_act_id" => "length(raw_act_id) BETWEEN 30 AND 31",
+                    "norm_diff_id" => "length(norm_diff_id) BETWEEN 30 AND 31",
+                    "candidate_patch_id" => "length(candidate_patch_id) BETWEEN 30 AND 31",
+                    "shadow_run_id" => "length(shadow_run_id) BETWEEN 30 AND 31",
+                    "hitl_review_id" => "length(hitl_review_id) BETWEEN 30 AND 31",
+                    _ => return Err("unrecognized historical ID".into()),
+                });
+                let old = format!("length({name}) BETWEEN 30 AND 31)");
+                let strict = format!(
+                    "length({name}) BETWEEN 30 AND 31 AND instr({name}, char(0)) = 0 AND ({name} GLOB '[a-z][a-z][a-z]_[0-7]*' OR {name} GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr({name}, -27, 1) = '_' AND substr({name}, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*')"
+                );
+                current = current.replace(&old, &strict);
+            }
+            published.push_str(&DualDbDdlCompiler::compile_sqlite_strict(&table)?);
+        }
+        assert_eq!(published, sqlite);
+        assert_eq!(upgrade_sql(false)?, current);
         let catalog = baseline_table_specs();
         let specs: Vec<_> = catalog
             .iter()
