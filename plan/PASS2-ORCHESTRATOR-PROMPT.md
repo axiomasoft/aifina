@@ -58,5 +58,26 @@
 3. **Stage 2 (`aifina-pragmatic-reviewer`, `:ro` без `.git`):** проверка `§6-PASS2` и `AGENTS.md` L0. BLOCKER/MAJOR только с воспроизводимым свидетельством.
 4. **Stage 3 (Merge & Hygiene):** `git merge --ff-only`, перевод карточки в `PROGRESS.md` из `[PASS-1: CORE]` в `[PASS-2: HARDENED]`, удаление worktree и ro-bundle, prune неиспользуемых артефактов `> 120` мин и `docker volume prune -f` после PG19-тестов.
 
+## 6. ПОСТОЯННЫЕ ОПТИМИЗАЦИИ PASS-2 (ОБЯЗАТЕЛЬНЫ ПРИ КАЖДОМ ЗАПУСКЕ)
+1. **Сборка и защита диска (`$AIFINA_SUPERVISOR_STATE_DIR/{cargo-env.sh,disk-guard.sh}`):**
+   - `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`, `RUSTFLAGS="-C link-arg=-fuse-ld=lld"`, `CARGO_BUILD_JOBS=8` (на 32 CPU / 31 GiB RAM). Уменьшает `debug/deps` в 3–4× (`438 MB` вместо `15 GB`) и ускоряет линковку в 3–4×.
+   - Жёсткий порог `disk-guard.sh`: блок запуска при `< 15 GB` свободного места, запрет legacy 3-го `cargo-target`, авто-prune тестовых бинарей `> 50 MB` (`--prune-slot <lane>`) и `release/`-артефактов после закрытия карточки.
+2. **4 параллельных crate-affinity lane (`cargo-target-{a,b,c,d}`):**
+   - Lane A: Store / PG19 (`aifina-store-pg`, `aifina-store-sqlite`, `aifina-api`)
+   - Lane B: Packs / XML / Render (`packs/ru/*`, `aifina-xml-xsd`, `aifina-render`, `aifina-treasury`)
+   - Lane C: Pure Domain (`aifina-ledger`, `aifina-tax`, `aifina-stock`, `aifina-assets`, `configs/*`)
+   - Lane D: Migration / CI / Bridges / Docs (`aifina-migration`, `aifina-parser-worker`, `aifina-ci`, `aifina-docs`)
+3. **Кросс-семейный конвейер с `codex/gpt-6.3-astra` (когда доступна):**
+   - Детализация всех карточек (`specs/<CARD>-spec.md`) выполняется на `gpt-6.3-astra (high)`.
+   - Stage 1 на Lane C/D (и сложных слайсах): автор **`codex/gpt-6.3-astra (medium/high)`** → независимый Stage 2 ревьюер **`agy/gemini-4-neon-medium/high (:ro)`** (подтверждено: `W6.1a` **9 мин под ключ, R1 APPROVED**; `W5.6b` **10m16s Stage 1**).
+   - Stage 1 на Lane A/B: автор **`agy/gemini-4-neon-medium/high`** → независимый Stage 2 ревьюер **`codex/gpt-6.3-astra (:ro bwrap)`**.
+4. **6-пунктовый протокол Stage 1 для выхода на R1 APPROVED:**
+   - Обязательный Stage 0 Scout (`Hydrogen Low` + `ast-facts.json`), если спека старше HEAD.
+   - Запрет круговых `.clone()`/round-trip assertions — только независимые литеральные `EXPECT`-таблицы.
+   - Негативные тесты строго через production-entrypoint с проверкой точных HTTP/RFC-9457 кодов ошибок.
+   - Новые PASS-2 матрицы выносить в отдельные `tests/<clean_domain_name>.rs` (не раздувать `--lib`).
+   - Предкоммитный self-review `git diff` по каждому пункту `§6-PASS2` до коммита; `TECH_DEBT.md` закрывает супервизор при merge.
+   - `Hydrogen xHigh` отключён для Stage 1 по 2-Strike Auto-Fallback (`W4.3a`, `W4.3b`).
+
 Начинай прямо сейчас с **Wave 0** (preflight + сверка `TECH_DEBT.md` с `HEAD`).
 ```
