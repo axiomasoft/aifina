@@ -1,10 +1,8 @@
 //! Thin (`<= 200 LOC`) hardened FFI wrapper over the configured `libxml2` build.
 
-use std::cell::RefCell;
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::{ptr, sync::Once};
-
 use aifina_ports::XsdViolation;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::{cell::RefCell, ptr, sync::Once};
 
 /// Disable network access (`XML_PARSE_NONET`).
 pub const XML_PARSE_NONET: i32 = 1 << 11;
@@ -34,32 +32,28 @@ pub const MAX_XML_DEPTH: usize = 64;
 
 #[repr(C)]
 struct XmlError {
-    domain: c_int,
+    _domain: c_int,
     code: c_int,
     message: *const c_char,
-    level: c_int,
-    file: *const c_char,
+    _level: c_int,
+    _file: *const c_char,
     line: c_int,
-    str1: *const c_char,
-    str2: *const c_char,
-    str3: *const c_char,
-    int1: c_int,
+    _strs: [*const c_char; 3],
+    _int1: c_int,
     int2: c_int,
 }
-
 type ExtLoader = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_void) -> *mut c_void;
 type ErrFn = unsafe extern "C" fn(*mut c_void, *const XmlError);
-
 #[allow(unsafe_code)]
 unsafe extern "C" {
     fn xmlInitParser();
     fn xmlSetExternalEntityLoader(f: ExtLoader);
     fn xmlReadMemory(
-        buf: *const c_char,
-        len: c_int,
-        url: *const c_char,
-        enc: *const c_char,
-        opts: c_int,
+        b: *const c_char,
+        l: c_int,
+        u: *const c_char,
+        e: *const c_char,
+        o: c_int,
     ) -> *mut c_void;
     fn xmlFreeDoc(doc: *mut c_void);
     fn xmlSchemaNewMemParserCtxt(buf: *const c_char, len: c_int) -> *mut c_void;
@@ -127,57 +121,63 @@ pub fn precheck_xml_safety(bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Validates UTF-8 `xml` against `xsd` via the linked `libxml2` library.
-#[allow(unsafe_code)]
-pub fn validate_xml_against_xsd_libxml2(
+pub(crate) struct CompiledSchema(*mut c_void);
+impl Drop for CompiledSchema {
+    fn drop(&mut self) {
+        #[expect(unsafe_code, reason = "free compiled libxml2 schema on drop")]
+        // SAFETY: `self.0` was allocated by `xmlSchemaParse` and exclusively owned here.
+        unsafe {
+            xmlSchemaFree(self.0)
+        }
+    }
+}
+fn nz(p: *mut c_void, e: &str) -> Result<*mut c_void, String> {
+    (!p.is_null()).then_some(p).ok_or_else(|| e.into())
+}
+#[expect(unsafe_code, reason = "libxml2 schema parse FFI boundary")]
+pub(crate) fn compile_xsd_schema(xsd: &[u8]) -> Result<CompiledSchema, String> {
+    precheck_xml_safety(xsd).map_err(str::to_owned)?;
+    let slen = c_int::try_from(xsd.len()).map_err(|_| "xml_size_out_of_bounds")?;
+    // SAFETY: `xsd` is a valid non-empty buffer with `slen <= i32::MAX`.
+    unsafe {
+        let pctx = nz(
+            xmlSchemaNewMemParserCtxt(xsd.as_ptr().cast(), slen),
+            "xsd_parser_alloc_failed",
+        )?;
+        let s = xmlSchemaParse(pctx);
+        xmlSchemaFreeParserCtxt(pctx);
+        Ok(CompiledSchema(nz(s, "xsd_compile_failed")?))
+    }
+}
+#[expect(unsafe_code, reason = "libxml2 validation against compiled schema")]
+pub(crate) fn validate_with_compiled(
     xml: &[u8],
-    xsd: &[u8],
+    schema: &CompiledSchema,
 ) -> Result<Vec<XsdViolation>, String> {
     precheck_xml_safety(xml).map_err(str::to_owned)?;
-    precheck_xml_safety(xsd).map_err(str::to_owned)?;
-    INIT.call_once(|| {
-        // SAFETY: One-time global libxml2 initialization and external-entity loader lockdown.
-        unsafe {
-            xmlInitParser();
-            xmlSetExternalEntityLoader(deny_ext);
-        }
+    // SAFETY: One-time global libxml2 initialization and external-entity loader lockdown.
+    INIT.call_once(|| unsafe {
+        xmlInitParser();
+        xmlSetExternalEntityLoader(deny_ext);
     });
     let xlen = c_int::try_from(xml.len()).map_err(|_| "xml_size_out_of_bounds")?;
-    let slen = c_int::try_from(xsd.len()).map_err(|_| "xml_size_out_of_bounds")?;
     VIOLATIONS.with(|c| c.borrow_mut().clear());
-    // SAFETY: Valid slices + lengths; every libxml2 pointer is freed on all paths before return.
+    let p = xml.as_ptr().cast();
+    let enc = c"UTF-8".as_ptr();
+    // SAFETY: Valid slice + live `CompiledSchema`; doc and valid ctxt freed before return.
     unsafe {
-        let doc = xmlReadMemory(
-            xml.as_ptr().cast(),
-            xlen,
-            ptr::null(),
-            c"UTF-8".as_ptr(),
-            SAFE_PARSE_FLAGS,
-        );
-        if doc.is_null() {
-            return Err("xml_malformed".to_owned());
-        }
-        let pctx = xmlSchemaNewMemParserCtxt(xsd.as_ptr().cast(), slen);
-        if pctx.is_null() {
-            xmlFreeDoc(doc);
-            return Err("xsd_parser_alloc_failed".to_owned());
-        }
-        let schema = xmlSchemaParse(pctx);
-        xmlSchemaFreeParserCtxt(pctx);
-        if schema.is_null() {
-            xmlFreeDoc(doc);
-            return Err("xsd_compile_failed".to_owned());
-        }
-        let vctx = xmlSchemaNewValidCtxt(schema);
+        let doc = nz(
+            xmlReadMemory(p, xlen, ptr::null(), enc, SAFE_PARSE_FLAGS),
+            "xml_malformed",
+        )?;
+        let vctx = xmlSchemaNewValidCtxt(schema.0);
         if vctx.is_null() {
-            xmlSchemaFree(schema);
             xmlFreeDoc(doc);
-            return Err("xsd_valid_ctxt_alloc_failed".to_owned());
+            return Err("xsd_valid_ctxt_alloc_failed".into());
         }
         xmlSchemaSetValidStructuredErrors(vctx, Some(on_error), ptr::null_mut());
         let rc = xmlSchemaValidateDoc(vctx, doc);
         xmlSchemaFreeValidCtxt(vctx);
-        xmlSchemaFree(schema);
         xmlFreeDoc(doc);
         let mut out = VIOLATIONS.with(|c| std::mem::take(&mut *c.borrow_mut()));
         if rc != 0 && out.is_empty() {
@@ -190,4 +190,11 @@ pub fn validate_xml_against_xsd_libxml2(
         }
         Ok(out)
     }
+}
+/// Validates UTF-8 `xml` against `xsd` via the linked `libxml2` library.
+pub fn validate_xml_against_xsd_libxml2(
+    xml: &[u8],
+    xsd: &[u8],
+) -> Result<Vec<XsdViolation>, String> {
+    crate::validate_cached_libxml2(xml, xsd)
 }

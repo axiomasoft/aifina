@@ -15,6 +15,8 @@ pub mod spreadsheet_calamine;
 pub mod transcode;
 pub mod zip_bomb_guard;
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -97,7 +99,10 @@ impl Libxml2XsdValidator {
 
     /// Registers an offline XSD 1.0 schema byte buffer under `schema_id`.
     pub fn register_schema(&mut self, schema_id: impl Into<String>, xsd_bytes: Vec<u8>) {
-        self.schemas.insert(schema_id.into(), xsd_bytes);
+        self.schemas.insert(
+            schema_id.into(),
+            maybe_transcode_cp1251(&xsd_bytes).into_owned(),
+        );
     }
 
     /// Validates `xml_bytes` against `xsd_bytes` directly using the linked libxml2 build.
@@ -171,13 +176,41 @@ impl XsdValidator for Libxml2XsdValidator {
     }
 }
 
-fn maybe_transcode_cp1251(xml_bytes: &[u8]) -> Vec<u8> {
+thread_local! {
+    static SCHEMA_CACHE: RefCell<BTreeMap<[u8; 32], libxml2_ffi::CompiledSchema>> = const { RefCell::new(BTreeMap::new()) };
+}
+pub(crate) fn validate_cached_libxml2(
+    xml: &[u8],
+    xsd: &[u8],
+) -> Result<Vec<aifina_ports::XsdViolation>, String> {
+    let key = *blake3::hash(xsd).as_bytes();
+    let miss = SCHEMA_CACHE.with(|c| !c.borrow().contains_key(&key));
+    if miss {
+        let compiled = libxml2_ffi::compile_xsd_schema(xsd)?;
+        SCHEMA_CACHE.with(|c| {
+            let mut m = c.borrow_mut();
+            if m.len() >= 32 {
+                m.clear();
+            }
+            m.insert(key, compiled);
+        });
+    }
+    SCHEMA_CACHE.with(|c| {
+        let borrow = c.borrow();
+        let schema = borrow
+            .get(&key)
+            .ok_or_else(|| "xsd_cache_missing".to_owned())?;
+        libxml2_ffi::validate_with_compiled(xml, schema)
+    })
+}
+
+fn maybe_transcode_cp1251(xml_bytes: &[u8]) -> Cow<'_, [u8]> {
     if xml_bytes.contains(&0)
         || xml_bytes.starts_with(&[0xFE, 0xFF])
         || xml_bytes.starts_with(&[0xFF, 0xFE])
     {
         // Preserve raw bytes so precheck_xml_safety rejects UTF-16/NUL fail-closed!
-        return xml_bytes.to_vec();
+        return Cow::Borrowed(xml_bytes);
     }
     let head_len = xml_bytes.len().min(256);
     let head_ascii: Vec<u8> = xml_bytes[..head_len]
@@ -187,9 +220,9 @@ fn maybe_transcode_cp1251(xml_bytes: &[u8]) -> Vec<u8> {
     if head_ascii.windows(12).any(|w| w == b"windows-1251")
         || head_ascii.windows(6).any(|w| w == b"cp1251")
     {
-        transcode::transcode_cp1251_xml(xml_bytes)
+        Cow::Owned(transcode::transcode_cp1251_xml(xml_bytes))
     } else {
-        xml_bytes.to_vec()
+        Cow::Borrowed(xml_bytes)
     }
 }
 

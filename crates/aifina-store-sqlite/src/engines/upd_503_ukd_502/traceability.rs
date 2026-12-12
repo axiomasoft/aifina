@@ -5,6 +5,29 @@ use aifina_core::{PrefixedUlid, TenantCtx};
 use aifina_tax::ports::TaxStorePort;
 use std::collections::BTreeSet;
 
+fn digits(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_digit())
+}
+fn is_rnpt(code: &str) -> bool {
+    let mut g = code.split('/');
+    [8, 6, 7]
+        .into_iter()
+        .all(|w| g.next().is_some_and(|s| digits(s, w)))
+        && g.next().is_some_and(|s| digits(s, 3) || digits(s, 4))
+        && g.next().is_none()
+}
+fn qty_11(raw: i128) -> String {
+    let (w, f) = (
+        raw / aifina_core::QtyScaled11::SCALE,
+        (raw % aifina_core::QtyScaled11::SCALE).unsigned_abs(),
+    );
+    if f == 0 {
+        w.to_string()
+    } else {
+        format!("{w}.{}", format!("{f:011}").trim_end_matches('0'))
+    }
+}
+
 impl Xml {
     pub(super) fn marks(
         &mut self,
@@ -20,6 +43,34 @@ impl Xml {
             self.close("КИЗ")?;
         }
         self.close("НомСредИдентТов")?;
+        self.close("ДопСведТов")
+    }
+    pub(super) fn rnpt_traces(
+        &mut self,
+        line: &aifina_docs::model::DocPrimaryLine,
+    ) -> Result<(), ProblemDetails> {
+        let rnpts: Vec<&str> = line
+            .traces
+            .iter()
+            .map(|t| t.code.as_str())
+            .filter(|c| is_rnpt(c))
+            .collect();
+        if rnpts.is_empty() {
+            return Ok(());
+        }
+        let (qty, mut net) = (qty_11(line.qty_scaled_11.raw()), String::new());
+        let cost = decimal(&mut net, line.totals.net.minor);
+        self.element("ДопСведТов", &[], false)?;
+        for code in rnpts {
+            let attrs = [
+                ("НомТовПрослеж", code),
+                ("ЕдИзмПрослеж", "796"),
+                ("НаимЕдИзмПрослеж", "шт"),
+                ("КолВЕдПрослеж", &qty),
+                ("СтТовБезНДСПрослеж", cost),
+            ];
+            self.element("СведПрослеж", &attrs, true)?;
+        }
         self.close("ДопСведТов")
     }
 }

@@ -262,6 +262,8 @@ pub(super) fn upd(
         )?;
         if t.agent_transfer {
             x.marks(l)?;
+        } else {
+            x.rnpt_traces(l)?;
         }
         x.vat("СумНал", decimal(&mut vat, l.totals.vat.minor))?;
         x.close("СведТов")?;

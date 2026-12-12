@@ -374,6 +374,7 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             allocation_key: cmd.allocation_key.unwrap_or_else(|| "__DIRECT__".into()),
             ip_ogrnip: cmd.ip_ogrnip,
             ip_ogrnip_date: cmd.ip_ogrnip_date,
+            rnpt_traces: Vec::new(),
             now_ms,
         },
     )?;
