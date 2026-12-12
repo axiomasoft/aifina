@@ -173,6 +173,10 @@ pub fn upgrade_sql(postgres: bool) -> Result<String, SchemaGenError> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/tks_release.rs"]
+mod tks_release;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -187,7 +191,7 @@ mod tests {
             root.join("migrations/sqlite/0017_ru_tks_submission_outbox_docflow_demands.sql"),
         )?;
         for (pg, artifact) in [(true, pg_sql.as_str()), (false, sq_sql.as_str())] {
-            assert_eq!(upgrade_sql(pg)?, artifact);
+            assert_eq!(upgrade_sql(pg)?, tks_release::current(pg, artifact));
             for name in [OUTBOX, FLOW, DEMAND, ITEM] {
                 assert!(
                     baseline

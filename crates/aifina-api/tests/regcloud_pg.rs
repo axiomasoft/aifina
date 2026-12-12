@@ -17,6 +17,8 @@ mod http;
 mod journal_host;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
+#[path = "support/tax_predecessor.rs"]
+mod predecessor;
 #[path = "regcloud_pg/regcontent.rs"]
 mod regcontent;
 #[path = "support/role_tx.rs"]

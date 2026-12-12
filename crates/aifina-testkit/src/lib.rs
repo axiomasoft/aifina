@@ -31,6 +31,7 @@ pub mod tax_guards;
 pub mod tax_history;
 pub mod tax_reconcile;
 pub mod tax_scenario;
+pub mod tks_history;
 pub mod usn_scenario;
 pub mod vat_advance;
 pub mod vat_scenario;

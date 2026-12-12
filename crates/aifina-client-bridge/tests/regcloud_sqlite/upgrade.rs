@@ -1,52 +1,17 @@
 //! A populated, encrypted predecessor, separate from the current host schema.
-use super::{PASSWORD, TestRes, initialize, shutdown_graceful, with_encrypted_conn};
+pub(super) use super::predecessor::reject;
+use super::predecessor::{self, count, evidence};
+use super::{PASSWORD, TestRes, initialize, shutdown_graceful};
 use aifina_core::TaxId;
 use aifina_store_sqlite::{
-    adapters::{ru_vat, tax},
-    rusqlite::{self, Connection, TransactionBehavior, ffi},
+    adapters::tax,
+    rusqlite::{Connection, TransactionBehavior, ffi},
     standalone_db_opener::{
         DeviceProfile, SqliteLifecycleHost, SqliteOpenError, SyncProfile, open_hardened_connection,
     },
     three_slot_keystore::ThreeSlotKeystoreFile,
 };
-use aifina_testkit::{
-    regcloud::*,
-    vat_scenario::fixtures::{self, P41_ORG_ID as ORG},
-};
-#[path = "../support/native_bootstrap.rs"]
-mod native_bootstrap;
-
-fn count(db: &Connection, sql: &str) -> rusqlite::Result<i64> {
-    db.query_row(sql, [], |r| r.get(0))
-}
-
-fn evidence(db: &Connection, expected_tables: i64) -> TestRes {
-    assert_eq!(count(db, "PRAGMA foreign_keys")?, 1);
-    assert_eq!(
-        count(db, "SELECT count(*) FROM pragma_foreign_key_check")?,
-        0
-    );
-    assert_eq!(
-        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
-        "ok"
-    );
-    assert_eq!(
-        count(
-            db,
-            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name GLOB 'regcloud_*'"
-        )?,
-        expected_tables
-    );
-    for (sql, expected) in historical_rows(false) {
-        let got = db
-            .prepare(sql)?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert_eq!(got, expected);
-    }
-    Ok(())
-}
-
+use aifina_testkit::{regcloud::*, vat_scenario::fixtures::P41_ORG_ID as ORG};
 #[tokio::test]
 async fn populated_archive_survives_repeated_upgrade() -> TestRes {
     let (root, dir, seal, org, init) = initialize().await?;
@@ -62,24 +27,7 @@ async fn populated_archive_survives_repeated_upgrade() -> TestRes {
     let archive = path.join("archive.aifina");
     let (sync, device) = (SyncProfile::Normal, DeviceProfile::Desktop);
     let host = SqliteLifecycleHost::open(&archive, &key, sync, device, 0)?;
-    let tx = host.begin_immediate_write().await?;
-    let db = tx.conn()?;
-    with_encrypted_conn(&path, |src| {
-        native_bootstrap::copy(src, db).map_err(|e| e.to_string())
-    })?;
-    let (schema, guards) = fixtures::predecessor_p41_schema(false)?;
-    db.execute_batch(&schema)?;
-    for org in [ORG, SIBLING] {
-        db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,tenant_account_id,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Archive','ZZ','USD','LEGAL_ENTITY',?2,1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org,TENANT])?;
-    }
-    db.execute_batch(&history(false))?;
-    tx.commit()?;
-    let tx = host.begin_immediate_write().await?;
-    let db = tx.conn()?;
-    db.execute_batch(&guards)?;
-    ru_vat::migrate(db)?;
-    db.execute_batch(&predecessor(false)?)?;
-    tx.commit()?;
+    predecessor::seed(&host, &path).await?;
     for expected in [0, 7] {
         let tx = host.begin_immediate_write().await?;
         evidence(tx.conn()?, expected)?;
@@ -120,42 +68,8 @@ async fn populated_archive_survives_repeated_upgrade() -> TestRes {
     evidence(&db, 7)
 }
 
-pub(super) fn reject(db: &Connection, sql: &str, code: i32) -> TestRes {
-    let err = db.execute(sql, []).err().ok_or("forbidden write")?;
-    assert_eq!(
-        err.sqlite_error().map(|e| e.extended_code),
-        Some(code),
-        "{err}"
-    );
-    if code == ffi::SQLITE_CONSTRAINT_TRIGGER {
-        assert_eq!(err.to_string(), "ERR_WORM_IMMUTABLE");
-    }
-    Ok(())
-}
-
 fn matrix(db: &mut Connection) -> TestRes {
-    for (i, column, parent, _) in EDGES {
-        let mut stmt=db.prepare("SELECT id,seq,\"from\",\"to\" FROM pragma_foreign_key_list(?1) WHERE \"table\"=?2 ORDER BY id,seq")?;
-        let rows = stmt
-            .query_map([TABLES[i], parent], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert_eq!(rows.len(), 2);
-        let id = rows[0].0;
-        assert_eq!(
-            rows,
-            [
-                (id, 0, "org_id".into(), "org_id".into()),
-                (id, 1, column.into(), "id".into())
-            ]
-        );
-    }
+    predecessor::keys(db, &TABLES, &EDGES)?;
     let ids = TABLES.map(|_| TaxId::generate());
     let other = TABLES.map(|_| TaxId::generate());
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

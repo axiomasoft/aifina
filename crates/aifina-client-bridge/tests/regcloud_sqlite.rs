@@ -14,6 +14,8 @@ use tokio::{sync::Barrier, time::timeout};
 mod journal_host;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+#[path = "support/tax_predecessor.rs"]
+mod predecessor;
 #[path = "regcloud_sqlite/regcontent.rs"]
 mod regcontent;
 #[path = "regcloud_sqlite/upgrade.rs"]
