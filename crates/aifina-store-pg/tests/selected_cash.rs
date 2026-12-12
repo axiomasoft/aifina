@@ -19,50 +19,18 @@ use aifina_store_sqlite::adapters::finbridge::{
     fixtures::{Case, facts::*, service},
     service::{INGEST, Service},
 };
-use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
 use serde_json::{Value, json};
 use std::sync::Arc;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-// The shared setup spans chart management, publishing and provisioning.
-// Dispatch under the appropriate PG persona for each real command.
-struct SetupBus<'a>(&'a aifina_store_pg::PgCommandBus);
-impl CommandBus for SetupBus<'_> {
-    fn dispatch<'a>(
-        &'a self,
-        ctx: &'a TenantCtx,
-        cmd: CommandEnvelope,
-    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::CommandReceipt, ProblemDetails>> {
-        Box::pin(async move {
-            let mut actor = ctx.clone();
-            if cmd.command_key == "tax.install_pack" {
-                actor.active_role_id = "org_admin".into();
-            }
-            self.0.dispatch(&actor, cmd).await
-        })
-    }
-}
-
-fn licensed(mut host: Host) -> TestResult<Host> {
-    let router = journal_host::placement(&host.runtime, &[&host.ctx]);
-    host.bus = licensed_bus::licensed_bus(host.bus, router)?;
-    Ok(host)
-}
+#[path = "support/signed_setup.rs"]
+mod signed_setup;
+use signed_setup::licensed;
 
 async fn setup(name: &'static str) -> TestResult<Host> {
-    let mut host = licensed(Host::fresh(name).await?)?;
-    licensed_bus::activate_license(&host.bus, &host.ctx, 1).await?;
-    SettlementSetup
-        .seed(
-            &FixtureDb::new(&host.owner, &host.ctx),
-            &SetupBus(&host.bus),
-            &host.ctx,
-            Case::Usn,
-            jiff::Timestamp::now().as_second(),
-        )
-        .await?;
+    let (mut host, _, _) = signed_setup::seed(name, Case::Usn).await?;
     host.ctx.actor_kind = ActorKind::Service;
     Ok(host)
 }
