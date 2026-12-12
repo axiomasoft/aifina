@@ -10,6 +10,26 @@ use wasm_encoder as enc;
 // mismatch it returns the document id as its hint. On-post returns two lines.
 /// Encode the posting component that expects `total` in `currency`.
 pub fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    metered_guest(total, currency, 1, &[])
+}
+
+/// Sign fixture bytes with a test-only guest publisher key.
+pub fn sign_guest(message: &[u8]) -> ([u8; 32], Vec<u8>) {
+    use ed25519_dalek::{Signer, SigningKey};
+    let key = SigningKey::from_bytes(&[47; 32]);
+    (
+        key.verifying_key().to_bytes(),
+        key.sign(message).to_bytes().to_vec(),
+    )
+}
+
+/// Insert a metering workload before the same canonical on-post result.
+pub fn metered_guest(
+    total: i64,
+    currency: &str,
+    maximum_pages: u64,
+    workload: &[enc::Instruction<'_>],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let accounts = [
         "acc_01J00000000000000000000051",
         "acc_01J00000000000000000000062",
@@ -24,7 +44,7 @@ pub fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::error::
     let mut memories = enc::MemorySection::new();
     module.section(memories.memory(enc::MemoryType {
         minimum: 1,
-        maximum: Some(1),
+        maximum: Some(maximum_pages),
         memory64: false,
         shared: false,
         page_size_log2: None,
@@ -66,7 +86,8 @@ pub fn guest(total: i64, currency: &str) -> Result<Vec<u8>, Box<dyn std::error::
         I32Const(0),
         End,
     ]));
-    code.function(&function(&[I32Const(16), End]));
+    let mut post = function(workload);
+    code.function(post.instruction(&I32Const(16)).instruction(&End));
     // These are the only two input strings. Use disjoint slots for their lengths.
     code.function(&function(&[
         I32Const(512),

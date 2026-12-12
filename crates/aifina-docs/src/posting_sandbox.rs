@@ -93,6 +93,15 @@ impl<'a> PostingSandbox<'a> {
     ) -> wasmtime::Result<Self> {
         validate_imports(bytes)?;
         let component = Component::from_binary(runtime.hook_engine(), bytes)?;
+        Self::link(runtime, component, bytes.len(), context)
+    }
+
+    fn link(
+        runtime: &'a WasmHostRuntime,
+        component: Component,
+        size: usize,
+        context: String,
+    ) -> wasmtime::Result<Self> {
         let mut linker = runtime.build_strict_linker(WorkloadClass::MicroHook)?;
         linker
             .instance("aifina:docs/context@1.0.0")?
@@ -101,7 +110,7 @@ impl<'a> PostingSandbox<'a> {
         Ok(Self {
             runtime,
             guest,
-            size_kib: (bytes.len() as u64).div_ceil(1024),
+            size_kib: (size as u64).div_ceil(1024),
         })
     }
 
@@ -228,6 +237,9 @@ impl<'a> PostingSandbox<'a> {
 use aifina_testkit::posting_guest;
 
 #[cfg(test)]
+mod budgets;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aifina_core::canonicalize_jcs_bytes;
@@ -237,6 +249,20 @@ mod tests {
     fn posting_hook_wit_and_import_guard() -> Result<(), Box<dyn std::error::Error>> {
         let runtime =
             WasmHostRuntime::new(aifina_wasm_host::DeploymentProfile::OfficeDesktop4GiB, true)?;
+        let sandbox = PostingSandbox::prepare(&runtime, &posting_guest::guest(TOTAL, "USD")?)?;
+        let doc = DocumentId::from_parts(1, 0, 1);
+        let total = WireMoney::new(TOTAL, CurrencyCode::USD);
+        assert_eq!(
+            canonicalize_jcs_bytes(&total)?,
+            br#"{"currency":"USD","minor":"9007199254740993"}"#
+        );
+        let mut event = PostingEvent {
+            extension: &ExtensionId::from_parts(1, 0, 2),
+            org: &OrgId::from_parts(1, 0, 3),
+            document: &doc,
+            total,
+            kill_state: Arc::new(AtomicU8::new(0)),
+        };
         for name in [
             "wasi:clocks/wall-clock@0.2.0",
             "wasi:random/random@0.2.0",
@@ -256,27 +282,14 @@ mod tests {
             assert!(
                 matches!(err.downcast_ref::<PolicyViolation>(),Some(PolicyViolation::ForbiddenImport {import_name}) if import_name==name)
             );
+            sandbox.before_post(&event).map_err(HookFailure::problem)?;
         }
-        let sandbox = PostingSandbox::prepare(&runtime, &posting_guest::guest(TOTAL, "USD")?)?;
-        let doc = DocumentId::from_parts(1, 0, 1);
-        let total = WireMoney::new(TOTAL, CurrencyCode::USD);
-        assert_eq!(
-            canonicalize_jcs_bytes(&total)?,
-            br#"{"currency":"USD","minor":"9007199254740993"}"#
-        );
-        let mut event = PostingEvent {
-            extension: &ExtensionId::from_parts(1, 0, 2),
-            org: &OrgId::from_parts(1, 0, 3),
-            document: &doc,
-            total,
-            kill_state: Arc::new(AtomicU8::new(0)),
-        };
         sandbox.before_post(&event).map_err(HookFailure::problem)?;
         let delta = sandbox.on_post(&event).map_err(HookFailure::problem)?;
         delta.validate(&[]).map_err(HookFailure::problem)?;
         assert_eq!(delta.lines.len(), 2);
         assert_eq!(delta.lines[0].debit, Money::new(17, CurrencyCode::USD)?);
-        assert_eq!(delta.lines[1].credit, delta.lines[0].debit);
+        assert_eq!(delta.lines[1].credit, Money::new(17, CurrencyCode::USD)?);
         event.total.minor -= 1;
         let problem = sandbox
             .before_post(&event)

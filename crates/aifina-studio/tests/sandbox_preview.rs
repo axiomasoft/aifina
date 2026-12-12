@@ -420,3 +420,6 @@ fn signed_layout_and_axf_reject_over_budget_and_nested_dialogs() -> Result {
     }
     Ok(())
 }
+
+#[path = "sandbox_preview/source_roundtrip.rs"]
+mod source_roundtrip;
