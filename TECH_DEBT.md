@@ -274,7 +274,7 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 ### P9.2a sibling admission
 
 - [PASS-2] P9.2a §6a.4 — `aifina-store-pg/src/adapters/flexcrm.rs` and `aifina-store-sqlite/src/adapters/flexcrm.rs`. Exercise replica contention, expiry cleanup under load, store outages, populated upgrades and encrypted host restart.
-- [PASS-2] P9.2a §6a.1–2 — `aifina-bridges/src/flexcrm/sibling.rs`. Extend signed boundary coverage across both transports, including key rotation, identity aliases and ambiguous or revoked grants.
+- [PASS-2: CLOSED W7.1a sha=8e8f18db] P9.2a §6a.1–2 — `aifina-bridges/src/flexcrm/sibling.rs`. Extend signed boundary coverage across both transports, including key rotation, identity aliases and ambiguous or revoked grants.
 
 ### P9.2b deal invoices
 
