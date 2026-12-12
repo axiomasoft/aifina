@@ -68,7 +68,8 @@ pub(super) async fn prepare(
             let m = WireMoney::from(line.net_for_pay)
                 .minor_in(currency)
                 .map_err(invalid)?
-                .abs();
+                .checked_abs()
+                .ok_or_else(|| invalid("reward magnitude overflow").with_status(422))?;
             line_rewards.push(if line.operation == "COMMISSION" {
                 m
             } else {
@@ -91,11 +92,30 @@ pub(super) async fn prepare(
         _ => h["id"].clone(),
     };
     require(!period_key.is_empty(), "missing reward period key")?;
+    if netting_period == "MONTHLY_UPD_TRUEUP"
+        && (Some(period_key.as_str()) != h["period_end"].get(..7)
+            || cmd.is_some_and(|c| {
+                c.is_closing_upd
+                    && c.document_ref
+                        .as_deref()
+                        .is_none_or(|d| d.trim().is_empty())
+            }))
+    {
+        return Err(invalid("invalid reward month or closing reference").with_status(422));
+    }
+    if let Some(c) = cmd {
+        for weight in c.rate_weights.values() {
+            require(
+                weight.minor_in(currency).map_err(invalid)? >= 0,
+                "negative reward weight",
+            )?;
+        }
+    }
     let (org, cab) = (ctx.org_id.as_str(), sel.cabinet_id.as_str());
     db.lock(org, &format!("mkt_reward:{cab}:{period_key}"))
         .await?;
     let existing = db.rows(
-        "SELECT vat_rate_code,CAST(commissions_minor AS TEXT) AS comm,CAST(supplements_minor AS TEXT) AS supp,
+        "SELECT currency,netting_mode,tax_event_id,vat_rate_code,CAST(commissions_minor AS TEXT) AS comm,CAST(supplements_minor AS TEXT) AS supp,
          CAST(comp_gross_minor AS TEXT) AS cg,CAST(comp_vat_minor AS TEXT) AS cv,
          CAST(comp_net_income_minor AS TEXT) AS cn,CAST(upd_expense_minor AS TEXT) AS upd,
          closing_upd_ref,journal_entry_id,posted_report_ids_jcs
@@ -110,6 +130,9 @@ pub(super) async fn prepare(
     );
     let (mut p_comm, mut p_supp, mut saved_close) = (0i64, 0i64, None::<String>);
     for r in &existing {
+        if r["currency"] != h["currency"] || r["netting_mode"] != netting_period {
+            return Err(invalid("reward period currency or mode changed").with_status(409));
+        }
         if let Some(c) = r.get("closing_upd_ref") {
             saved_close = Some(c.clone());
         }
@@ -177,9 +200,21 @@ pub(super) async fn prepare(
             let saved_net = p_comm
                 .checked_sub(p_supp)
                 .ok_or_else(|| invalid("saved net overflow"))?;
-            let same = (counted && cur_comm == 0 && cur_supp == 0)
-                || (cur_comm == p_comm && cur_supp == p_supp)
-                || (saved_net == net && p_comm == comm && p_supp == supp);
+            let event = existing
+                .first()
+                .and_then(|r| r.get("tax_event_id"))
+                .ok_or_else(|| invalid("missing closing evidence"))?;
+            let row=one(db,"SELECT context_snapshot_jcs,source_doc_id FROM tax_event WHERE org_id=$1 AND id=$2",bind![org,event.as_str()]).await?;
+            let snap: Value =
+                serde_json::from_str(&row["context_snapshot_jcs"]).map_err(invalid)?;
+            let prior = &snap["wb_reward"];
+            let same = counted
+                && row["source_doc_id"] == h["document_id"]
+                && cmd.is_some_and(|c| {
+                    prior["rateWeights"] == json!(c.rate_weights)
+                        && prior["updVatRateCode"] == json!(c.upd_vat_rate_code)
+                        && (c.reward_items.is_empty() || (cur_comm == p_comm && cur_supp == p_supp))
+                });
             if !same {
                 return Err(invalid("closing UPD economic content changed").with_status(409));
             }

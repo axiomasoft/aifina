@@ -7,6 +7,9 @@ mod payout;
 mod reward_period;
 mod rows;
 pub use rows::{SourcePage, SourcePageBus};
+#[cfg(test)]
+#[path = "../../tests/seller_reports/signed_deltas.rs"]
+mod signed_deltas;
 mod stock_posting;
 mod tax_posting;
 #[cfg(test)]
@@ -201,6 +204,12 @@ pub async fn command(
         POST => {
             rows::post(db, ctx, &sel, &h, payload, receipt, now).await?;
             let after = one(db, HEADER, sel.args(ctx)).await?;
+            if h["posting_status"] != "POSTED"
+                && after["posting_status"] == "POSTED"
+                && payload.get("filingUnitId").is_some()
+            {
+                stock_posting::recognize_lots(db, ctx, &after, now).await?;
+            }
             if after["complete"] == "yes" && after["posting_status"] != "BLOCKED_DELTA_MISMATCH" {
                 eaeu::route_report_lines(db, ctx, &after, payload, now).await?;
             }

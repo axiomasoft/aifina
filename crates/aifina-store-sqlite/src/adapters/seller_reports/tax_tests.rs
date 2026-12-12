@@ -4,7 +4,6 @@ use crate::adapters::{journal, settlement, tax};
 use crate::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_config_marketplaces::report::{Report, fingerprint, retain_source};
 use aifina_core::*;
-use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
 };
@@ -18,6 +17,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DAY: &str = "2026-04-10";
 const NOW: i64 = 1_775_779_200_000;
+pub(super) static SELLER_HOST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Writer(Mutex<Connection>);
 impl Writer {
@@ -68,6 +68,7 @@ impl SemanticQuery for Writer {
 
 struct TaxFixture {
     writer: Writer,
+    omit_buyer_paid: bool,
     ctx: TenantCtx,
     cab: PrefixedUlid,
     contract: PrefixedUlid,
@@ -79,6 +80,7 @@ struct TaxFixture {
 }
 
 struct SignedPackZip {
+    module: Option<Vec<u8>>,
     bytes: Vec<u8>,
     manifest: Vec<u8>,
     sig: Vec<u8>,
@@ -87,7 +89,10 @@ struct SignedPackZip {
 }
 
 fn signed_zip(signer: &SigningKey, signed: bool) -> Test<SignedPackZip> {
-    let rel = prepare_release("2026.10.0", vec![])?;
+    let rel = aifina_pack_ru_pack_builder::release_candidate::prepare_release(
+        "2026.10.0",
+        aifina_testkit::vat_scenario::fixtures::resolve_ru_wasm_bytes()?,
+    )?;
     let sig = if signed {
         signer.sign(&rel.manifest).to_bytes().to_vec()
     } else {
@@ -110,6 +115,7 @@ fn signed_zip(signer: &SigningKey, signed: bool) -> Test<SignedPackZip> {
     let bytes = zip.finish()?.into_inner();
     let sha256 = hex::encode(Sha256::digest(&bytes));
     Ok(SignedPackZip {
+        module: rel.module,
         bytes,
         manifest: rel.manifest,
         sig,
@@ -120,6 +126,9 @@ fn signed_zip(signer: &SigningKey, signed: bool) -> Test<SignedPackZip> {
 
 impl TaxFixture {
     fn new(signed_pack: bool) -> Test<Self> {
+        Self::with_lot(signed_pack, 1000000, 30000000)
+    }
+    fn with_lot(signed_pack: bool, qty: i64, cost: i64) -> Test<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON")?;
         db.execute_batch(include_str!(
@@ -157,6 +166,7 @@ impl TaxFixture {
             SigningKey::from_bytes(&[9u8; 32]),
         );
         let SignedPackZip {
+            module,
             bytes: pbytes,
             manifest: mf,
             sig,
@@ -194,9 +204,9 @@ impl TaxFixture {
                  INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,is_tax_tracked_nu,name_i18n,parent_path,valid_from,recorded_at) VALUES('{org}','{avid}',1,'{aid}','{code}','balance','active_passive',1,1,'{{}}','/','2026-01-01',1);"
             ))?;
         }
-        db.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs)
-            VALUES(?1,?2,?3,'pack.ru.vat.2026',?4,'2026.10.0',?5,?6,'ACTIVE',1,1,?7,?8,?9,?10,?11)",
-            params![pid.as_str(), ten, org, jur.as_str(), psha, STANDARD.encode(&sig), pkg.as_str(), std::str::from_utf8(&mf)?, djcs, pbytes, trust])?;
+        db.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs,module_bytes)
+            VALUES(?1,?2,?3,'pack.ru.vat.2026',?4,'2026.10.0',?5,?6,'ACTIVE',1,1,?7,?8,?9,?10,?11,?12)",
+            params![pid.as_str(), ten, org, jur.as_str(), psha, STANDARD.encode(&sig), pkg.as_str(), std::str::from_utf8(&mf)?, djcs, pbytes, trust,module])?;
         let (acc45, mov, lot, basis): (String, _, _, _) = (
             db.query_row(
                 "SELECT id FROM fin_account WHERE org_id=?1 AND code='45.01'",
@@ -212,14 +222,15 @@ impl TaxFixture {
             "INSERT INTO tax_regime(id,created_at,name_i18n,payer_kinds,compatible_with,org_id,pack_install_id,jurisdiction_id,code,name,tax_family,accounting_basis,deduction_mode,filing_cadence,valid_from,recorded_at_ms,config_json) VALUES('{rid}',1,'{{}}','[]','[]','{org}','{pid}','{jur}','ru_osno_vat_22','OSNO','INDIRECT_VAT_GST','ACCRUAL','FULL_CREDIT','QUARTERLY','2026-01-01',1,'{{}}');
              INSERT INTO tax_filing_unit(id,tenant_id,org_id,jurisdiction_id,regime_id,reporting_currency,reporting_exponent,effective_from,recorded_at_ms,coa_profile_ref) VALUES('{unit}','{ten}','{org}','{jur}','{rid}','RUB',2,'2026-01-01',1,'rsbu');
              INSERT INTO tax_period_lock(id,org_id,filing_unit_id,reporting_period,period_start,period_end,lock_status,pack_sha256,rule_snapshot_hash) VALUES('{lock_id}','{org}','{unit}','2026-Q2','2026-04-01','2026-06-30','OPEN','{h1}','{h2}');
-             INSERT INTO inv_stock_movement(org_id,item_id,item_variant_id,warehouse_id,custody,id,basis_id,qty_micro) VALUES('{org}','{item_id}','{variant}','{wh}','IN_TRANSIT_AGENT','{mov}','{basis}',1000000);
-             INSERT INTO inv_cost_lot_state(org_id,item_id,item_variant_id,warehouse_id,custody,id,account_id,currency,method,movement_id,root_lot_id,lot_seq,orig_acquisition_date,orig_qty_micro,orig_cost_minor,orig_reserve_minor,remaining_qty_micro,remaining_cost_minor,remaining_reserve_minor) VALUES('{org}','{item_id}','{variant}','{wh}','IN_TRANSIT_AGENT','{lot}','{acc45}','RUB','FIFO','{mov}','{lot}',1,'2026-04-01',1000000,30000000,0,1000000,30000000,0);
+             INSERT INTO inv_stock_movement(org_id,item_id,item_variant_id,warehouse_id,custody,id,basis_id,qty_micro) VALUES('{org}','{item_id}','{variant}','{wh}','IN_TRANSIT_AGENT','{mov}','{basis}',{qty});
+             INSERT INTO inv_cost_lot_state(org_id,item_id,item_variant_id,warehouse_id,custody,id,account_id,currency,method,movement_id,root_lot_id,lot_seq,orig_acquisition_date,orig_qty_micro,orig_cost_minor,orig_reserve_minor,remaining_qty_micro,remaining_cost_minor,remaining_reserve_minor) VALUES('{org}','{item_id}','{variant}','{wh}','IN_TRANSIT_AGENT','{lot}','{acc45}','RUB','FIFO','{mov}','{lot}',1,'2026-04-01',{qty},{cost},0,{qty},{cost},0);
              COMMIT;"
         ))?;
         let dir = tempfile::tempdir()?;
         let cas = LocalVaultCasAdapter::new(dir.path(), [7; 32].into())?;
         Ok(Self {
             writer: Writer(Mutex::new(db)),
+            omit_buyer_paid: false,
             ctx,
             cab,
             contract,
@@ -257,7 +268,7 @@ impl TaxFixture {
                 bank_payout: m(ctrl),
             },
         };
-        let (identities, rep_lines): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+        let (identities, mut rep_lines): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
         let bytes = canonicalize_jcs_bytes(&(ext_id, ctrl, &rep_lines))?;
         let stored = retain_source(
             &self.cas,
@@ -267,6 +278,12 @@ impl TaxFixture {
             jiff::Timestamp::from_millisecond(NOW)?,
         )
         .await?;
+        // Model a legacy importer that retained the full page but missed a tax fact.
+        if self.omit_buyer_paid {
+            for line in &mut rep_lines {
+                line.buyer_paid = None;
+            }
+        }
         let source = SourcePage {
             custody_sha256: stored.sha256_hex.clone(),
             document_id: doc.clone(),
@@ -321,185 +338,9 @@ impl TaxFixture {
     }
 }
 
-#[tokio::test]
-async fn report_then_payout() -> Test {
-    let (f, m) = (TaxFixture::new(true)?, |n| {
-        WireMoney::new(n, CurrencyCode::RUB)
-    });
-    let fp = |k| fingerprint(&f.ctx.org_id, "WB", &["r1", k]);
-    let (fs, fc, fpen) = (fp("s")?, fp("c")?, fp("p")?);
-    let lines = vec![
-        (
-            vec!["r1".into(), "s".into()],
-            serde_json::from_value(
-                json!({"fingerprint":fs,"operation":"SALE","buyerSegment":"B2C_KVO26","qtyMicro":"1000000","netForPay":m(61_000_000),"buyerPaid":m(61_000_000),"economicDate":DAY,"vatRateCode":"22/122"}),
-            )?,
-        ),
-        (
-            vec!["r1".into(), "c".into()],
-            serde_json::from_value(
-                json!({"fingerprint":fc,"operation":"COMMISSION","buyerSegment":"B2C_KVO26","qtyMicro":"0","netForPay":m(-5_000_000),"reward":m(5_000_000)}),
-            )?,
-        ),
-        (
-            vec!["r1".into(), "p".into()],
-            serde_json::from_value(
-                json!({"fingerprint":fpen,"operation":"PENALTY","buyerSegment":"B2C_KVO26","qtyMicro":"0","netForPay":m(-1_000_000)}),
-            )?,
-        ),
-    ];
-    let doc = f.stage("wb-r1", DAY, 55_000_000, lines).await?;
-    let res = f.cmd(POST, "wb-r1", json!({"filingUnitId":f.unit,"wbNettingPeriod":"REPORT_WEEKLY","stockItems":{&fs:{"itemVariantId":f.variant}}}), "post-r1").await?;
-    assert_eq!(res["postingStatus"], "POSTED");
-    assert_eq!(
-        f.q_i64(
-            "SELECT sales_gross_minor FROM ru_vat_sales_book WHERE org_id=?1 AND kvo_code='26'"
-        )?,
-        61_000_000
-    );
-    assert_eq!(
-        f.q_i64("SELECT vat_22_minor FROM ru_vat_sales_book WHERE org_id=?1 AND kvo_code='26'")?,
-        11_000_000
-    );
-    assert_eq!(f.q_i64("SELECT l.nu_amount_minor FROM fin_journal_line l JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id JOIN fin_journal_entry e ON e.org_id=l.org_id AND e.id=l.entry_id WHERE l.org_id=?1 AND e.book_code='RSBU' AND v.code='91.02' AND l.side='debit'")?, 0);
-    assert_eq!(f.q_i64("SELECT l.amount_minor FROM fin_journal_line l JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id JOIN fin_journal_entry e ON e.org_id=l.org_id AND e.id=l.entry_id WHERE l.org_id=?1 AND e.book_code='RSBU' AND v.code='45.01' AND l.side='credit'")?, 30_000_000);
-    assert_eq!(
-        f.q_i64("SELECT SUM(remaining_qty_micro) FROM inv_cost_lot_state WHERE org_id=?1")?,
-        0
-    );
-    let (v51, v76): (String, String) = f.writer.with(|db| {
-        Ok((
-            db.query_row(
-                "SELECT id FROM fin_account_version WHERE org_id=?1 AND code='51'",
-                [f.ctx.org_id.as_str()],
-                |r| r.get(0),
-            )
-            .map_err(invalid)?,
-            db.query_row(
-                "SELECT id FROM fin_account_version WHERE org_id=?1 AND code='76.09'",
-                [f.ctx.org_id.as_str()],
-                |r| r.get(0),
-            )
-            .map_err(invalid)?,
-        ))
-    })?;
-    let bank_e = f.writer.with(|db| {
-        let eid = JournalEntryId::generate();
-        let mut fx = aifina_testkit::journal_fixture::JournalFixture::new(
-            f.ctx.org_id.as_str(),
-            f.ctx.actor_id.as_str(),
-            eid.as_str(),
-            DAY,
-            &v51,
-            &v76,
-        );
-        (fx.document, fx.statutory, fx.amount) = (Some(doc.clone()), true, 55_000_000);
-        let mut p = fx.posting().map_err(invalid)?;
-        for e in &mut p.entries {
-            e.lines[1].leg.hot_slots.contract_id = Some(f.contract.clone());
-        }
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(invalid)?;
-        let raw = journal::dispatch(
-            &tx,
-            &f.ctx,
-            "ledger.post_manual_memo",
-            &json!(p),
-            "bank-55",
-            NOW,
-        )?
-        .ok_or_else(|| invalid("bank"))?;
-        tx.commit().map_err(invalid)?;
-        Ok(
-            serde_json::from_str::<Value>(&raw).map_err(invalid)?["entryId"]
-                .as_str()
-                .ok_or_else(|| invalid("id"))?
-                .to_owned(),
-        )
-    })?;
-    let row_id = PrefixedUlid::generate("bnk")?;
-    f.writer.with(|db| {
-        let (org, c, a, imp) = (f.ctx.org_id.as_str(), PrefixedUlid::generate("bnk").map_err(invalid)?, PrefixedUlid::generate("acc").map_err(invalid)?, PrefixedUlid::generate("imp").map_err(invalid)?);
-        let (h1, h2) = ("c".repeat(64), "d".repeat(64));
-        db.execute_batch(&format!(
-            "INSERT INTO bnk_connection(org_id,id,provider_code,proxyma_secret_ref) VALUES('{org}','{c}','bank','vault:b');
-             INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES('{org}','{a}','{c}','00000000000000000000','000000000','RUB');
-             INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES('{org}','{imp}','{a}','{h1}','{DAY}','{DAY}');
-             INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,journal_entry_id,counterparty_name,counterparty_inn,purpose) VALUES('{org}','{row_id}','{a}','{imp}','{DAY}',55000000,'RUB',1,0,'{h2}',0,'p1','POSTED_SETTLED','{bank_e}','WB','7721546864','Payout');"
-        )).map_err(invalid)
-    })?;
-    let counts = || {
-        Ok::<_, Box<dyn std::error::Error>>((
-            f.q_i64("SELECT count(*) FROM tax_ledger_entry WHERE org_id=?1")?,
-            f.q_i64("SELECT count(*) FROM inv_stock_movement WHERE org_id=?1")?,
-            f.q_i64("SELECT count(*) FROM fin_posting_group WHERE org_id=?1")?,
-        ))
-    };
-    let before = counts()?;
-    for k in ["pay-1", "pay-2"] {
-        f.cmd(PAYOUT, "wb-r1", json!({"bankStatementRowId": row_id}), k)
-            .await?;
-    }
-    let view = f
-        .writer
-        .execute(
-            &f.ctx,
-            QueryRequest {
-                view_key: GET.into(),
-                filters: json!({"cabinetId":f.cab,"externalReportId":"wb-r1"}),
-                limit: 10,
-                cursor: None,
-            },
-        )
-        .await?
-        .data;
-    assert_eq!(view["payout"]["status"], "MATCHED_ZERO_DELTA");
-    assert_eq!(
-        (
-            view["payout"]["settled"]["minor"].as_str(),
-            view["payout"]["residual"]["minor"].as_str()
-        ),
-        (Some("55000000"), Some("0"))
-    );
-    assert_eq!(before, counts()?);
-    Ok(())
-}
-
-#[tokio::test]
-async fn monthly_close_replay() -> Test {
-    let m = |n| WireMoney::new(n, CurrencyCode::RUB);
-    let bad = TaxFixture::new(false)?;
-    let fp0 = fingerprint(&bad.ctx.org_id, "WB", &["u1", "w1"])?;
-    bad.stage("u1", "2026-04-07", 6_100_000, vec![(vec!["u1".into(), "w1".into()], serde_json::from_value(json!({"fingerprint":fp0,"operation":"MP_REWARD_NEGATIVE_COMP","buyerSegment":"B2C_KVO26","qtyMicro":"0","netForPay":m(6_100_000),"reward":m(-6_100_000)}))?)]).await?;
-    assert!(bad.cmd(POST, "u1", json!({"filingUnitId":bad.unit,"wbReward":{"periodKey":"2026-04","nettingPeriod":"MONTHLY_UPD_TRUEUP","isClosingUpd":false,"rateWeights":{"22/122":m(61_000_000)}}}), "u-post").await.is_err());
-
-    let f = TaxFixture::new(true)?;
-    let (fp1, fp2) = (
-        fingerprint(&f.ctx.org_id, "WB", &["w1", "rw"])?,
-        fingerprint(&f.ctx.org_id, "WB", &["w2", "rw"])?,
-    );
-    f.stage("wb-w1", "2026-04-07", 6_100_000, vec![(vec!["w1".into(), "rw".into()], serde_json::from_value(json!({"fingerprint":fp1,"operation":"MP_REWARD_NEGATIVE_COMP","buyerSegment":"B2C_KVO26","qtyMicro":"0","netForPay":m(6_100_000),"reward":m(-6_100_000)}))?)]).await?;
-    f.cmd(POST, "wb-w1", json!({"filingUnitId":f.unit,"wbReward":{"periodKey":"2026-04","nettingPeriod":"MONTHLY_UPD_TRUEUP","isClosingUpd":false,"rateWeights":{"22/122":m(61_000_000)}}}), "w1-post").await?;
-    f.stage("wb-w2", "2026-04-30", -9_000_000, vec![(vec!["w2".into(), "rw".into()], serde_json::from_value(json!({"fingerprint":fp2,"operation":"COMMISSION","buyerSegment":"B2C_KVO26","qtyMicro":"0","netForPay":m(-9_000_000),"reward":m(9_000_000)}))?)]).await?;
-    let close = json!({"filingUnitId":f.unit,"wbReward":{"periodKey":"2026-04","nettingPeriod":"MONTHLY_UPD_TRUEUP","isClosingUpd":true,"documentRef":"UPD-2026-04","rateWeights":{"22/122":m(61_000_000)}}});
-    f.cmd(POST, "wb-w2", close.clone(), "w2-close-1").await?;
-    let snap = || {
-        Ok::<_, Box<dyn std::error::Error>>((
-        f.q_i64("SELECT count(*) FROM fin_journal_entry WHERE org_id=?1 AND book_code='RSBU' AND is_red_storno=1")?,
-        f.q_i64("SELECT count(*) FROM tax_event WHERE org_id=?1")?,
-        f.q_i64("SELECT SUM(sales_gross_minor) FROM ru_vat_sales_book WHERE org_id=?1")?,
-        f.q_i64("SELECT SUM(vat_22_minor) FROM ru_vat_sales_book WHERE org_id=?1")?,
-        f.q_i64("SELECT upd_expense_minor FROM mkt_reward_netting_period WHERE org_id=?1 AND upd_period_key='2026-04'")?,
-        f.q_i64("SELECT SUM(l.amount_minor) FROM fin_journal_line l JOIN fin_account_version v ON v.org_id=l.org_id AND v.id=l.account_version_id JOIN fin_journal_entry e ON e.org_id=l.org_id AND e.id=l.entry_id WHERE l.org_id=?1 AND e.book_code='RSBU' AND v.code='44.01' AND l.side='debit'")?,
-    ))
-    };
-    assert_eq!(snap()?, (1, 2, 0, 0, 2_900_000, 2_900_000));
-    f.cmd(POST, "wb-w2", close, "w2-close-2").await?;
-    assert_eq!(snap()?, (1, 2, 0, 0, 2_900_000, 2_900_000));
-    let Err(err) = f.cmd(POST, "wb-w2", json!({"filingUnitId":f.unit,"wbReward":{"periodKey":"2026-04","nettingPeriod":"MONTHLY_UPD_TRUEUP","isClosingUpd":true,"documentRef":"UPD-2026-04-ALT","rateWeights":{"22/122":m(61_000_000)}}}), "w2-close-3").await else {
-        return Err("expected 409 conflict".into());
-    };
-    assert_eq!(err.status, 409);
-    Ok(())
-}
+#[path = "../../../tests/seller_reports/payout.rs"]
+mod payout;
+#[path = "../../../tests/seller_reports/returns.rs"]
+mod returns;
+#[path = "../../../tests/seller_reports/rewards.rs"]
+mod rewards;
