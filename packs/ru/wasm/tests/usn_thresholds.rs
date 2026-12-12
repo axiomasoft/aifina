@@ -205,3 +205,143 @@ fn prior_band_uses_its_own_deflator_and_region_quarantine_expires_after_three_pe
         );
     }
 }
+
+#[test]
+fn special_election_12q_and_first_exit_lock_matrix() {
+    const LOCK: &str = "aifina.tax.usn_special_vat_lock_12q";
+    let eval = |cur: &str, dt: &str, f: bool, u: bool, q: i64| {
+        let p = format!(
+            r#"{{"catalog_attrs":{CATALOG},"operation":"ASSESS","event_date":"{dt}","current_vat_mode":"{cur}","chosen_vat_mode":"GENERAL_22","cash_receipt":{{"minor":"0","currency":"RUB"}},"ytd_before_receipt":{{"minor":"0","currency":"RUB"}},"headcount":1,"residual_assets":{{"minor":"0","currency":"RUB"}},"first_special_election":{f},"exit_window_used":{u},"completed_special_quarters":{q}}}"#
+        );
+        let ds = dispatch_procedure(EVAL, &p)?;
+        Ok::<_, PackErr>(as_obj(&parse_json(&ds[0].metadata_json)?, "m")?.clone())
+    };
+    for cur in ["USN_VAT_5", "USN_VAT_7"] {
+        for (f, u, hi) in [(true, false, 13), (true, true, 13), (false, false, 12)] {
+            for q in i64::from(u || !f)..=hi {
+                let ok = q >= 12 || (f && !u && (1..=4).contains(&q));
+                match (ok, eval(cur, "2026-10-01", f, u, q)) {
+                    (true, Ok(o)) => {
+                        assert_eq!(o["vat_mode"], strval("GENERAL_22"));
+                        assert_eq!(o["effective_from"], strval("2026-10-01"));
+                        assert_eq!(o["regime_cut"], JVal::Bool(true));
+                    }
+                    (false, Err(e)) => assert_eq!(e.code, LOCK),
+                    (a, r) => panic!("allowed={a} q={q}: {r:?}"),
+                }
+            }
+        }
+    }
+    for d in ["2026-01-01", "2026-04-01", "2026-07-01", "2026-10-01"] {
+        let o = eval("USN_VAT_5", d, true, false, 2).expect("q");
+        assert_eq!(o["effective_from"], strval(d));
+    }
+    for d in ["2026-10-02", "2026-11-01", "2026-02-01", "2026-05-15"] {
+        assert_eq!(
+            eval("USN_VAT_5", d, true, false, 2).expect_err("bad").code,
+            LOCK
+        );
+    }
+}
+
+#[test]
+fn error_precedence_usn_loss_overrides_12q_lock_and_rate_stepups() {
+    let cat = parse_json(CATALOG).expect("cat");
+    let c = as_obj(&cat, "c").expect("c");
+    let pol = req_obj(req_obj(c, "usn").expect("u"), "policy").expect("p");
+    let y26 = req_obj(req_obj(c, "usn_year").expect("y"), "2026").expect("26");
+    let p = |o, k| req_str(o, k).expect(k).parse::<i128>().expect("i128");
+    let (dn, dd) = (p(y26, "deflator_num"), p(y26, "deflator_den"));
+    let sc = |k| i64::try_from((p(pol, k) * dn + dd / 2) / dd).expect("i64");
+    let (al, hl) = (sc("asset_base_minor"), sc("hard_base_minor"));
+    let hc = i64::try_from(p(pol, "headcount_limit")).expect("hc");
+    let ph = i64::try_from(p(y26, "prior_hard_minor")).expect("ph");
+    let ex = i64::try_from(p(y26, "exemption_minor")).expect("ex");
+
+    let run = |op: &str, dt: &str, ytd: i64, ast: i64, pr: i64, h: i64, extra: &str| {
+        let p_j = if pr > 0 {
+            format!(r#","prior_year_income":{{"minor":"{pr}","currency":"RUB"}}"#)
+        } else {
+            String::new()
+        };
+        let req = format!(
+            r#"{{"catalog_attrs":{CATALOG},"operation":"{op}","event_date":"{dt}","cash_receipt":{{"minor":"0","currency":"RUB"}},"ytd_before_receipt":{{"minor":"{ytd}","currency":"RUB"}},"headcount":{h},"residual_assets":{{"minor":"{ast}","currency":"RUB"}}{p_j}{extra}}}"#
+        );
+        let ds = dispatch_procedure(EVAL, &req)?;
+        Ok::<_, PackErr>(as_obj(&parse_json(&ds[0].metadata_json)?, "m")?.clone())
+    };
+    let lk = r#","current_vat_mode":"USN_VAT_5","chosen_vat_mode":"GENERAL_22","first_special_election":true,"exit_window_used":false,"completed_special_quarters":6"#;
+    let e6 = run("ASSESS", "2026-10-01", 0, 0, 0, 1, lk).expect_err("q6");
+    assert_eq!(e6.code, "aifina.tax.usn_special_vat_lock_12q");
+    let o = run("ASSESS", "2026-10-01", 0, 0, 0, hc + 1, lk).expect("loss");
+    assert_eq!(
+        (&o["vat_mode"], &o["effective_from"]),
+        (&strval("OSNO"), &strval("2026-10-01"))
+    );
+    assert_eq!(
+        (&o["lost_usn"], &o["regime_cut"]),
+        (&JVal::Bool(true), &JVal::Bool(true))
+    );
+
+    let base = r#","current_vat_mode":"EXEMPT_145","chosen_vat_mode":"USN_VAT_5""#;
+    let check =
+        |op: &str, dt: &str, ytd: i64, ast: i64, pr: i64, em: &str, ee: &str, lost: bool| {
+            let out = run(op, dt, ytd, ast, pr, 1, base).expect(dt);
+            assert_eq!(out["vat_mode"], strval(em));
+            assert_eq!(out["effective_from"], strval(ee));
+            assert_eq!(out["lost_usn"], JVal::Bool(lost));
+        };
+    check(
+        "ASSESS",
+        "2026-08-19",
+        ex + 1,
+        al,
+        0,
+        "USN_VAT_5",
+        "2026-09-01",
+        false,
+    );
+    check(
+        "ASSESS",
+        "2026-08-19",
+        ex + 1,
+        al + 1,
+        0,
+        "OSNO",
+        "2026-08-01",
+        true,
+    );
+    check(
+        "ASSESS",
+        "2026-12-15",
+        hl + 1,
+        0,
+        0,
+        "OSNO",
+        "2026-12-01",
+        true,
+    );
+    check(
+        "ASSESS",
+        "2026-12-15",
+        ex + 1,
+        0,
+        0,
+        "USN_VAT_5",
+        "2027-01-01",
+        false,
+    );
+    check(
+        "ONBOARD",
+        "2026-01-15",
+        0,
+        0,
+        ph + 1,
+        "OSNO",
+        "2026-01-01",
+        true,
+    );
+    for yr in ["2028-06-01", "2029-01-01"] {
+        assert!(run("ASSESS", yr, 0, 0, 0, hc + 10, base).is_err());
+    }
+}

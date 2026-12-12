@@ -195,6 +195,9 @@ pub(super) fn assessment_facts(settings: &Value, batch: &mut Value, currency: &s
     struct Facts {
         headcount: i64,
         residual_assets: Money,
+        completed_special_quarters: Option<i64>,
+        first_special_election: Option<bool>,
+        exit_window_used: Option<bool>,
     }
     let facts: Facts = serde_json::from_value(settings.clone()).map_err(invalid)?;
     batch["headcount"] = json!(facts.headcount);
@@ -202,5 +205,14 @@ pub(super) fn assessment_facts(settings: &Value, batch: &mut Value, currency: &s
         return Err(invalid("asset valuation outside filing currency"));
     }
     batch["residual_assets"] = json!(facts.residual_assets);
+    if let Some(q) = facts.completed_special_quarters {
+        batch["completed_special_quarters"] = json!(q);
+    }
+    if let Some(first) = facts.first_special_election {
+        batch["first_special_election"] = json!(first);
+    }
+    if let Some(used) = facts.exit_window_used {
+        batch["exit_window_used"] = json!(used);
+    }
     Ok(())
 }

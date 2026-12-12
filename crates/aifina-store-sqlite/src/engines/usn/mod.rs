@@ -5,6 +5,7 @@ mod cash;
 mod lot;
 mod onboarding;
 mod thresholds;
+mod supersession;
 mod vat_cut;
 pub use cash::{SelectedCash, commit_selected_cash};
 pub use vat_cut::UsnStore;

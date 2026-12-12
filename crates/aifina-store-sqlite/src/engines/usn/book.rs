@@ -14,9 +14,11 @@ pub(super) async fn read(
     ctx: &TenantCtx,
     q: Filters,
 ) -> Result<String> {
-    let rows=db.rows("SELECT b.id,b.operation_date,b.primary_doc_ref_text,b.operation_content,b.entry_category,b.lot_lattice_id,b.tax_event_id,b.source_entry_id,b.currency_code,CAST(b.income_gr4_minor AS TEXT) AS income,CAST(b.expense_gr5_minor AS TEXT) AS expense,b.vat_mode,b.effective_from,e.pack_sha256,e.rule_snapshot_hash FROM ru_usn_kudir_entry b JOIN tax_event e ON e.org_id=b.org_id AND e.id=b.tax_event_id AND e.filing_unit_id=b.filing_unit_id JOIN tax_period_lock p ON p.org_id=b.org_id AND p.filing_unit_id=b.filing_unit_id AND b.operation_date BETWEEN p.period_start AND p.period_end WHERE b.org_id=$1 AND e.tenant_id=$2 AND b.filing_unit_id=$3 AND p.reporting_period=$4 ORDER BY b.operation_date,b.id",
-        vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),q.filing_unit_id.as_str().into(),q.period.into()]).await?;
-    let entries=rows.iter().map(|r|{
+    let chain = supersession::lineage(db, ctx, &q.filing_unit_id).await?;
+    let rows=db.rows("SELECT b.id,b.filing_unit_id,e.filing_unit_id AS event_unit_id,b.operation_date,b.primary_doc_ref_text,b.operation_content,b.entry_category,b.lot_lattice_id,b.tax_event_id,b.source_entry_id,b.currency_code,CAST(b.income_gr4_minor AS TEXT) AS income,CAST(b.expense_gr5_minor AS TEXT) AS expense,b.vat_mode,b.effective_from,e.pack_sha256,e.rule_snapshot_hash FROM ru_usn_kudir_entry b JOIN tax_event e ON e.org_id=b.org_id AND e.id=b.tax_event_id JOIN tax_period_lock p ON p.org_id=b.org_id AND p.filing_unit_id=e.filing_unit_id AND b.operation_date BETWEEN p.period_start AND p.period_end WHERE b.org_id=$1 AND e.tenant_id=$2 AND p.reporting_period=$3 ORDER BY b.operation_date,b.id",
+        vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),q.period.into()]).await?;
+    let in_chain = |id: &str| chain.iter().any(|u| u.as_str() == id);
+    let entries=rows.iter().filter(|r| r.get("filing_unit_id").is_some_and(|u| in_chain(u)) && r.get("event_unit_id").is_some_and(|u| in_chain(u))).map(|r|{
         let c=field(r,"currency_code")?;
         Ok(json!({"id":field(r,"id")?,"operationDate":field(r,"operation_date")?,"primaryDocRef":field(r,"primary_doc_ref_text")?,
             "operationContent":field(r,"operation_content")?,"category":field(r,"entry_category")?,"incomeGr4":mk_money(number(r,"income")?,c)?,

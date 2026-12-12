@@ -153,6 +153,7 @@ impl Case {
             "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
         ))?;
         crate::adapters::journal::apply_journal_migration(&db)?;
+        db.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
         let ctx = TenantCtx {
             tenant_id: TenantId::generate(),
             org_id: OrgId::generate(),

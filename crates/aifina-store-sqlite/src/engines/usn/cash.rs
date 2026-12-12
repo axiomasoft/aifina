@@ -16,6 +16,9 @@ pub(super) struct Commit {
     filing_unit_id: TaxId,
     source_doc_id: DocumentId,
     reporting_period: Option<String>,
+    completed_special_quarters: Option<i64>,
+    first_special_election: Option<bool>,
+    exit_window_used: Option<bool>,
 }
 
 /// Capture evidence supplied by the admitted apply transaction after journal sealing.
@@ -124,6 +127,9 @@ pub async fn commit_selected_cash(
         filing_unit_id: selected.filing_unit.clone(),
         source_doc_id: selected.document.clone(),
         reporting_period: None,
+        completed_special_quarters: None,
+        first_special_election: None,
+        exit_window_used: None,
     };
     commit(db, host, ctx, request, Some(selected), idem, now)
         .await?
@@ -159,9 +165,14 @@ pub(super) async fn commit(
         return Ok(None);
     };
     let date = BusinessDate::parse(field(source, "economic_date")?).map_err(invalid)?;
+    let resolved_unit = supersession::resolve_for_date(db, ctx, unit, date).await?;
+    let unit = &resolved_unit;
     let pack_row = dated_pack(db, ctx, unit, &date.to_string(), now).await?;
     let Some(initial) = mode(field(&pack_row, "code")?) else {
-        return Ok(None);
+        let replayed =
+            supersession::replay_booked(db, ctx, &req.filing_unit_id, source, selected, date, now)
+                .await?;
+        return replayed.as_deref().map(receipt).transpose();
     };
     db.lock(org, unit.as_str()).await?;
     let period = open_period(db, ctx, unit, &date.to_string()).await?;
@@ -247,8 +258,11 @@ pub(super) async fn commit(
     let active = effective_mode(db, org, unit, date, initial).await?;
     let current = active.as_str();
     let settings: Value = parse(field(source, "settings")?)?;
+    let elected = settings["usnVatElection"].as_str();
     let choice = if current == "EXEMPT_145" {
-        settings["usnVatElection"].as_str().unwrap_or(current)
+        elected.unwrap_or(current)
+    } else if matches!(current, "USN_VAT_5" | "USN_VAT_7") && elected == Some("GENERAL_22") {
+        "GENERAL_22"
     } else {
         current
     };
@@ -265,10 +279,17 @@ pub(super) async fn commit(
         "cash_receipt":gross,"prior_year_income":income("prior")?.map(|v|mk_money(v,ccy)).transpose()?,
         "ytd_before_receipt":mk_money(income("current")?.unwrap_or_default(),ccy)?});
     assessment_facts(&settings, &mut batch, ccy)?;
+    supersession::apply_lock_overrides(
+        &mut batch,
+        req.completed_special_quarters,
+        req.first_special_election,
+        req.exit_window_used,
+    );
     let pack = Installed::read(&pack_row)?;
     let decisions: Vec<Decision> = pack
         .run(db, host, ctx, now, "RU_USN_THRESHOLD_EVAL", batch)
-        .await?;
+        .await
+        .map_err(supersession::map_lock_err)?;
     let [decision] = decisions.as_slice() else {
         return Err(invalid("expected one cash assessment"));
     };
@@ -296,7 +317,7 @@ pub(super) async fn commit(
         "GENERAL_22" => "vat_advance_22",
         _ => "cash_receipt",
     };
-    if kind != expected && !(kind == "cash_refund" && vat == 0 && gross.minor < 0) {
+    if kind != expected && !supersession::refund_allowed(kind, current, gross.minor, vat) {
         return Err(invalid("cash document does not match effective VAT mode"));
     }
     let threshold_net = if selected.is_some() {
@@ -340,6 +361,22 @@ pub(super) async fn commit(
     if updated != 1 {
         return Err(invalid("missing or ambiguous threshold window"));
     }
+    let cc = supersession::CommitCtx {
+        ctx,
+        unit,
+        pack_row: &pack_row,
+        pack: &pack,
+        period: &period,
+        settings: &settings,
+        prior: income("prior")?,
+        current,
+        date,
+        event_id: event.aggregate_id.as_str(),
+        entry,
+        ccy,
+        now,
+    };
+    supersession::after_commit(db, host, &cc, decision).await?;
     canonicalize_jcs_string(&event).map(Some).map_err(invalid)
 }
 

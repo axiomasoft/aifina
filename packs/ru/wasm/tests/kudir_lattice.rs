@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use aifina_pack_ru_wasm::{
     dispatch_procedure,
-    json::{as_obj, parse_json, req_str},
+    json::{as_obj, parse_json, req_minor_str, req_obj, req_str},
 };
 use aifina_pack_ru_wasm::{math::PackErr, vat::DeltaOut};
 
@@ -22,35 +22,49 @@ fn row(category: &str, date: &str, fields: &str) -> String {
 #[derive(Default)]
 struct Lot {
     received: bool,
+    cost_net: i64,
+    input_vat: i64,
     paid: i64,
     sold: i64,
     shortage: i64,
     prior: [i64; 2],
     cut: bool,
+    restore: bool,
     excluded: bool,
 }
 impl Lot {
+    fn standard() -> Self {
+        Self {
+            cost_net: 10_000_000,
+            input_vat: 2_200_000,
+            ..Self::default()
+        }
+    }
+
     fn snapshot(&self) -> String {
         let mode = if self.excluded {
             "EXCLUDED_DEDUCTIBLE_22"
         } else {
             "SEPARATE_KUDIR_LINE"
         };
+        let net = if self.received { self.cost_net } else { 0 };
+        let vat = if self.received { self.input_vat } else { 0 };
         row(
             "GOODS_RESALE",
             "2026-10-22",
             &format!(
-                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{}"#,
+                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{},"restore_to_separate_kudir":{}"#,
                 self.received,
                 if self.received { 100 } else { 0 },
                 self.sold,
                 self.shortage,
-                money(if self.received { 10_000_000 } else { 0 }),
-                money(if self.received { 2_200_000 } else { 0 }),
+                money(net),
+                money(vat),
                 money(self.paid),
                 money(self.prior[0]),
                 money(self.prior[1]),
-                self.cut
+                self.cut,
+                self.restore
             ),
         )
     }
@@ -66,6 +80,11 @@ impl Lot {
                 "INPUT_VAT_PP8" => 1,
                 "LOT_VAT_REGIME_CUT" => {
                     self.excluded = true;
+                    continue;
+                }
+                "LOT_VAT_REGIME_RESTORE" => {
+                    self.excluded = false;
+                    self.prior[1] = req_minor_str(req_obj(obj, "recognized_vat")?, "minor")?;
                     continue;
                 }
                 other => unreachable!("unexpected {other}"),
@@ -86,7 +105,7 @@ fn every_receipt_payment_sale_order_closes_each_book_category_exactly() {
         [2, 0, 1],
         [2, 1, 0],
     ] {
-        let mut lot = Lot::default();
+        let mut lot = Lot::standard();
         for (index, event) in order.into_iter().enumerate() {
             match event {
                 0 => lot.received = true,
@@ -123,7 +142,7 @@ fn regime_cut_excludes_shortage_and_preserves_old_vat_on_replay() {
         paid: 12_200_000,
         sold: 50,
         shortage: 10,
-        ..Lot::default()
+        ..Lot::standard()
     };
     lot.apply().expect("apply lot facts");
     lot.cut = true;
@@ -140,6 +159,94 @@ fn regime_cut_excludes_shortage_and_preserves_old_vat_on_replay() {
             .code,
         "aifina.tax.usn_lot_invariant_violation"
     );
+}
+
+#[test]
+fn all_24_four_event_permutations_close_telescopically_and_replay_idempotently() {
+    let mut perms = Vec::with_capacity(24);
+    for a in 0..4u8 {
+        for b in 0..4u8 {
+            for c in 0..4u8 {
+                if b != a && c != a && c != b {
+                    perms.push([a, b, c, 6 - a - b - c]);
+                }
+            }
+        }
+    }
+    assert_eq!(perms.len(), 24);
+    for order in perms {
+        let (mut lot, mut ns, mut vs) = (Lot::standard(), 0i64, 0i64);
+        for ev in order {
+            match ev {
+                0 => lot.received = true,
+                1 => lot.paid += 4_880_000,
+                2 => lot.sold += 80,
+                _ => lot.paid += 7_320_000,
+            }
+            for d in lot.apply().expect("4-ev") {
+                let m = parse_json(&d.metadata_json).expect("json");
+                let o = as_obj(&m, "m").expect("obj");
+                assert_eq!(req_str(o, "root_cost_lot_id").expect("r"), ROOT);
+                let x = i64::from(d.sign) * d.base_minor;
+                if req_str(o, "category").expect("c") == "GOODS_COST_PP23" {
+                    ns += x;
+                } else {
+                    vs += x;
+                }
+            }
+            let exp = match (lot.received && lot.sold > 0, lot.paid) {
+                (false, _) | (_, 0) => [0, 0],
+                (_, 4_880_000) => [4_000_000, 880_000],
+                (_, 7_320_000) => [6_000_000, 1_320_000],
+                _ => [8_000_000, 1_760_000],
+            };
+            assert_eq!((lot.prior, [ns, vs]), (exp, exp));
+            assert!(lot.apply().expect("idem").is_empty());
+        }
+        lot.sold = 100;
+        assert_eq!(
+            (lot.apply().expect("close").len(), lot.prior),
+            (2, [10_000_000, 2_200_000])
+        );
+        assert!(lot.apply().expect("idem").is_empty());
+        (lot.cost_net, lot.input_vat, lot.paid, lot.sold) = (9_000_000, 1_980_000, 10_980_000, 80);
+        assert!(lot.apply().expect("ukd").iter().all(|d| d.sign == -1));
+        assert_eq!(lot.prior, [7_200_000, 1_584_000]);
+        assert!(lot.apply().expect("idem").is_empty());
+    }
+}
+
+#[test]
+fn reverse_vat_regime_restore_resumes_kudir_vat_without_double_counting() {
+    let mut lot = Lot::standard();
+    (lot.received, lot.paid, lot.sold, lot.shortage) = (true, 12_200_000, 50, 10);
+    lot.apply().expect("init");
+    assert_eq!(lot.prior, [5_000_000, 1_100_000]);
+    lot.cut = true;
+    let c = lot.apply().expect("cut");
+    assert_eq!((c.len(), c[0].sign, c[0].tax_minor), (1, 1, 880_000));
+    (lot.cut, lot.sold) = (false, 70);
+    assert_eq!(
+        (lot.apply().expect("ex").len(), lot.prior),
+        (1, [7_000_000, 1_100_000])
+    );
+    lot.restore = true;
+    let r = lot.apply().expect("restore");
+    assert_eq!((r.len(), r[0].sign, r[0].tax_minor), (1, -1, 440_000));
+    assert_eq!(r[0].entry_kind, "TAX_INPUT");
+    lot.restore = false;
+    assert!(!lot.excluded && lot.apply().expect("idem").is_empty());
+    lot.sold = 90;
+    let fin = lot.apply().expect("resumed");
+    let v = fin
+        .iter()
+        .find(|d| d.metadata_json.contains("INPUT_VAT_PP8"))
+        .expect("vat");
+    assert_eq!((fin.len(), v.sign, v.base_minor), (2, 1, 440_000));
+    assert_eq!(lot.prior, [9_000_000, 1_980_000]);
+    (lot.cut, lot.restore) = (true, true);
+    let e = dispatch_procedure("RU_USN_KUDIR_LATTICE", &lot.snapshot()).expect_err("conflict");
+    assert_eq!(e.code, "aifina.tax.usn_lot_invariant_violation");
 }
 
 #[test]

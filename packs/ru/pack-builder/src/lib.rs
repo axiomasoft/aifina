@@ -80,6 +80,8 @@ pub fn bundled_archive(module: Option<Vec<u8>>) -> Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn bundled_archive_parses_cleanly() -> Result<(), Box<dyn std::error::Error>> {
@@ -87,6 +89,40 @@ mod tests {
         let (manifest, data) = archive.parse()?;
         assert_eq!(manifest.jurisdiction, "RU");
         assert!(!data.rules.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn release_verification_rejects_tampered_manifest_signature_and_inventory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut kb = [0u8; 32];
+        hex::decode_to_slice(RU_PACK_PUBLISHER_PUBKEY_HEX, &mut kb)?;
+        let (vk, sig) = (
+            VerifyingKey::from_bytes(&kb)?,
+            Signature::from_slice(BUNDLED_MANIFEST_SIG)?,
+        );
+        let raw = BUNDLED_MANIFEST_JCS.as_bytes();
+        vk.verify_strict(raw, &sig)?;
+        let mut bad_m = raw.to_vec();
+        bad_m[0] ^= 0x01;
+        assert!(vk.verify_strict(&bad_m, &sig).is_err());
+        let mut bad_s = BUNDLED_MANIFEST_SIG.to_vec();
+        bad_s[0] ^= 0x80;
+        assert!(
+            vk.verify_strict(raw, &Signature::from_slice(&bad_s)?)
+                .is_err()
+        );
+        let mj: serde_json::Value = serde_json::from_str(BUNDLED_MANIFEST_JCS)?;
+        let f = &mj["files"].as_array().ok_or("files")?[0];
+        let (path, sha) = (
+            f["path"].as_str().ok_or("path")?,
+            f["sha256"].as_str().ok_or("sha")?,
+        );
+        let mut arch = bundled_archive(None);
+        let e = arch.files.get_mut(path).ok_or("entry")?;
+        assert_eq!(hex::encode(Sha256::digest(&*e)), sha);
+        e[0] ^= 0xFF;
+        assert_ne!(hex::encode(Sha256::digest(&*e)), sha);
         Ok(())
     }
 }

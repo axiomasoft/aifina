@@ -107,7 +107,9 @@ pub(super) async fn record(
     now: i64,
 ) -> Result<String> {
     let org = ctx.org_id.as_str();
-    let unit = &req.filing_unit_id;
+    let (event_unit, chain) =
+        supersession::resolve_event_unit(db, ctx, &req.filing_unit_id, &req.tax_event_id).await?;
+    let unit = &event_unit;
     db.lock(org, unit.as_str()).await?;
     let source = one(
         db,
@@ -130,7 +132,8 @@ pub(super) async fn record(
     db.lock(org, root).await?;
     let seen=db.rows("SELECT id,filing_unit_id,source_entry_id,tax_event_id FROM ru_usn_lot_event WHERE org_id=$1 AND source_line_id=$2",vec![org.into(),req.source_line_id.as_str().into()]).await?;
     if let Some(r) = seen.first() {
-        if field(r, "filing_unit_id")? != unit.as_str()
+        let seen_unit = field(r, "filing_unit_id")?;
+        if !chain.iter().any(|u| u.as_str() == seen_unit)
             || field(r, "source_entry_id")? != req.source_entry_id.as_str()
             || field(r, "tax_event_id")? != req.tax_event_id.as_str()
         {
@@ -152,7 +155,9 @@ pub(super) async fn record(
     let state = db.rows(STATE, vec![org.into(), root.into()]).await?;
     let old = state.first();
     if let Some(s) = old
-        && (field(s, "filing_unit_id")? != unit.as_str()
+        && (!chain
+            .iter()
+            .any(|u| u.as_str() == s.get("filing_unit_id").map_or("", String::as_str))
             || field(s, "currency_code")? != ccy
             || field(s, "item_variant_id")? != a.item_variant_id.as_str()
             || field(s, "expense_category")? != a.expense_category)
@@ -161,6 +166,10 @@ pub(super) async fn record(
             "root lot belongs to a different filing unit, item, category or currency",
         ));
     }
+    let lot_unit = old
+        .map(|s| TaxId::parse(field(s, "filing_unit_id")?).map_err(invalid))
+        .transpose()?
+        .unwrap_or_else(|| unit.clone());
     if source
         .get("product_ref")
         .is_some_and(|p| p != a.item_variant_id.as_str())
@@ -301,7 +310,7 @@ pub(super) async fn record(
             vec![
                 org.into(),
                 lot_id.as_str().into(),
-                unit.as_str().into(),
+                lot_unit.as_str().into(),
                 root.into(),
                 a.item_variant_id.as_str().into(),
                 ccy.into(),
@@ -332,7 +341,7 @@ pub(super) async fn record(
         vec![
             org.into(),
             event.as_str().into(),
-            unit.as_str().into(),
+            lot_unit.as_str().into(),
             lot_id.as_str().into(),
             req.tax_event_id.as_str().into(),
             req.source_entry_id.as_str().into(),
@@ -351,7 +360,7 @@ pub(super) async fn record(
     .await?;
     for delta in expenses {
         Line {
-            unit,
+            unit: &lot_unit,
             lot: Some(&lot_id),
             event: req.tax_event_id.as_str(),
             source: req.source_entry_id.as_str(),

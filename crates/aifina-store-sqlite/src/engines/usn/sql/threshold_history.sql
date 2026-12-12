@@ -17,4 +17,5 @@ SELECT t.window_key, t.filing_unit_id, t.rule_id, r.code, u.reporting_currency,
   JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id
   JOIN tax_period_lock p ON p.org_id=u.org_id AND p.filing_unit_id=u.id AND p.reporting_period=t.window_key
  WHERE t.org_id=$1 AND u.tenant_id=$2 AND u.effective_from<=$3
-   AND (u.effective_to IS NULL OR u.effective_to>$3) AND substr(r.code,1,7)='ru_usn_'
+   AND (u.effective_to IS NULL OR u.effective_to>$3)
+   AND (substr(r.code,1,7)='ru_usn_' OR r.code='ru_osno_vat_22')
