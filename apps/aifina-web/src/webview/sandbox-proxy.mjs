@@ -18,8 +18,10 @@ export function sandboxProxy(directory, index, parentOrigin) {
       const match = /^\/extensions\/(ext_[0-7][0-9A-HJKMNP-TV-Z]{25})$/.exec(url.pathname);
       const uri = url.searchParams.get('resource');
       const entry = match && Object.hasOwn(index,match[1]) && Object.hasOwn(index[match[1]],uri) && index[match[1]][uri];
-      if (req.method !== 'GET' || !entry || !/^[0-9a-f]{64}$/.test(entry.sha256) ||
-          !Array.isArray(entry.scriptHashes) || !entry.scriptHashes.every(h=>/^sha256-[A-Za-z0-9+/]{43}=$/.test(h))) {
+      if (req.method !== 'GET' || !uri || url.searchParams.size !== 1 ||
+          !/^(ui|axioma-ext|aifina-ext):\/\/[a-z0-9._/-]+$/.test(uri) ||
+          uri.split('/').slice(2).some(s=>!s || s==='.' || s==='..') || !entry || !/^[0-9a-f]{64}$/.test(entry.sha256) ||
+          !Array.isArray(entry.scriptHashes) || !entry.scriptHashes.every(h=>typeof h==='string' && /^sha256-[A-Za-z0-9+/]{43}=$/.test(h))) {
         res.writeHead(404).end();return;
       }
       const bytes = await readFile(join(directory,entry.sha256+'.html'));

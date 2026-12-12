@@ -6,15 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:telosnex_inappwebview/telosnex_inappwebview.dart';
 
-bool _hasScope(Object? v) => switch (v) {
-  Map() => v.entries.any(
-    (e) =>
-        const {'org_id', 'tenant_id', 'orgId', 'tenantId'}.contains(e.key) ||
-        _hasScope(e.value),
-  ),
-  List() => v.any(_hasScope),
-  _ => false,
-};
+import '../extensions/af_webview_sep1865_slot.dart'
+    show AfWebViewBridgeValidator;
 
 /// Only the mounted extension's main document may use this per-view bridge.
 Map<String, Object?>? slotReply(
@@ -23,21 +16,33 @@ Map<String, Object?>? slotReply(
   JavaScriptHandlerFunctionData call,
   void Function(bool backwards) exitFocus,
 ) {
-  if (!call.isMainFrame ||
+  if (document.scheme != 'aifina-ext' ||
+      document.host.isEmpty ||
+      document.hasPort ||
+      nonce.isEmpty ||
+      !call.isMainFrame ||
       call.requestUrl.removeFragment() != document ||
+      (call.requestUrl.hasFragment && call.requestUrl.fragment != nonce) ||
       call.origin.scheme != document.scheme ||
       call.origin.host != document.host ||
+      call.origin.hasPort ||
+      call.origin.userInfo.isNotEmpty ||
+      call.origin.hasQuery ||
+      call.origin.hasFragment ||
+      (call.origin.path.isNotEmpty && call.origin.path != '/') ||
       call.args.length != 1)
     return null;
   final msg = call.args.single;
   if (msg is! Map || msg['nonce'] != nonce || msg['jsonrpc'] != '2.0')
     return null;
+  final id = msg['id'];
+  if (id != null && id is! String && id is! int) return null;
   final reply = <String, Object?>{
     'jsonrpc': '2.0',
     'id': msg['id'],
     'nonce': nonce,
   };
-  if (_hasScope(msg)) {
+  if (AfWebViewBridgeValidator.hasForbiddenTenantKey(msg)) {
     reply['error'] = {'code': -32602, 'message': 'Scope is host-owned'};
   } else if (msg['method'] == 'ui/initialize') {
     reply['result'] = {'protocolVersion': '2026-01-26'};
@@ -67,6 +72,9 @@ class AfWebViewSlot extends StatefulWidget {
 }
 
 class _SlotState extends State<AfWebViewSlot> {
+  bool _served = false;
+  bool _initialized = false;
+  bool _failed = false;
   late final nonce = base64UrlEncode(
     List.generate(24, (_) => _random.nextInt(256)),
   );
@@ -84,6 +92,8 @@ class _SlotState extends State<AfWebViewSlot> {
   );
   @override
   void dispose() {
+    _initialized = false;
+    _served = false;
     _focus.dispose();
     super.dispose();
   }
@@ -91,12 +101,16 @@ class _SlotState extends State<AfWebViewSlot> {
   @override
   Widget build(BuildContext context) {
     final resource = Uri.tryParse(widget.resource);
-    if (!RegExp(r'^ext_[0-7][0-9A-HJKMNP-TV-Z]{25}$')
+    if (_failed ||
+        !RegExp(r'^ext_[0-7][0-9A-HJKMNP-TV-Z]{25}$')
             .hasMatch(widget.extension) ||
         resource == null ||
-        !RegExp(r'^(ui|aifina-ext)://[a-z0-9._/-]+$')
+        !RegExp(r'^(ui|axioma-ext|aifina-ext)://[a-z0-9._/-]+$')
             .hasMatch(widget.resource) ||
-        resource.pathSegments.any((s) => s == '..' || s == '.') ||
+        widget.resource
+            .split('/')
+            .skip(2)
+            .any((s) => s.isEmpty || s == '..' || s == '.') ||
         // Admit the bundled WPE backend only in a bubblewrap-confined Flatpak.
         (Platform.isLinux &&
             (!File('/.flatpak-info').existsSync() ||
@@ -135,6 +149,10 @@ class _SlotState extends State<AfWebViewSlot> {
           ),
           initialSettings: InAppWebViewSettings(
             incognito: true,
+            cacheEnabled: false,
+            domStorageEnabled: false,
+            allowFileAccessFromFileURLs: false,
+            supportMultipleWindows: true,
             allowFileAccess: false,
             allowContentAccess: false,
             allowUniversalAccessFromFileURLs: false,
@@ -145,16 +163,29 @@ class _SlotState extends State<AfWebViewSlot> {
             useShouldOverrideUrlLoading: true,
             resourceCustomSchemes: ['aifina-ext'],
           ),
+          onCreateWindow: (_, _) async => false,
           shouldOverrideUrlLoading: (_, action) async =>
-              action.isForMainFrame &&
-                  action.request.url?.removeFragment() == document
+              mounted &&
+                  !_served &&
+                  action.isForMainFrame &&
+                  action.request.url?.uriValue ==
+                      document.replace(fragment: nonce)
               ? NavigationActionPolicy.ALLOW
               : NavigationActionPolicy.CANCEL,
           onLoadResourceWithCustomScheme: (_, request) async {
-            if (request.url.removeFragment() != document) return null;
-            final source = await rootBundle.loadString(
-              'assets/extensions/${widget.extension}/$path',
-            );
+            if (!mounted || _served || request.url.removeFragment() != document)
+              return null;
+            _served = true;
+            final String source;
+            try {
+              source = await rootBundle.loadString(
+                'assets/extensions/${widget.extension}/$path',
+              );
+            } on FlutterError {
+              if (mounted) setState(() => _failed = true);
+              return null;
+            }
+            if (!mounted) return null;
             const policy =
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'\">";
             return CustomSchemeResponse(
@@ -165,15 +196,22 @@ class _SlotState extends State<AfWebViewSlot> {
           },
           onWebViewCreated: (controller) => controller.addJavaScriptHandler(
             handlerName: 'afAppBridge',
-            callback: (JavaScriptHandlerFunctionData call) =>
-                slotReply(document, nonce, call, (backwards) {
-                  _focus.requestFocus();
-                  if (backwards) {
-                    _focus.previousFocus();
-                  } else {
-                    _focus.nextFocus();
-                  }
-                }),
+            callback: (JavaScriptHandlerFunctionData call) {
+              if (!mounted || !_served || _failed) return null;
+              final reply = slotReply(document, nonce, call, (backwards) {
+                if (!_initialized) return;
+                if (backwards) {
+                  _focus.previousFocus();
+                } else {
+                  _focus.nextFocus();
+                }
+              });
+              if (reply?.containsKey('result') ?? false) {
+                if (_initialized || reply?['id'] == null) return null;
+                _initialized = true;
+              }
+              return reply;
+            },
           ),
         ),
       ),

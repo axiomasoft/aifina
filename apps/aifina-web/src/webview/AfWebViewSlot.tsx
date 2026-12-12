@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useLayoutEffect, useRef, useState} from 'react';
 import type {UiNodeBase} from '../transport/apiClient';
 
 function object(v:unknown): v is Record<string,unknown> {
@@ -18,19 +18,40 @@ function hasScope(value:unknown):boolean {
   return false;
 }
 
+function exitFocus(frame:HTMLIFrameElement,backwards:boolean) {
+  if(document.activeElement!==frame) return;
+  const stops=Array.from(document.querySelectorAll<HTMLElement>(
+    'a[href],button,input,select,textarea,iframe,[tabindex],[contenteditable="true"]'
+  )).filter(el=>el.tabIndex>=0 && !el.matches(':disabled,input[type=hidden]') &&
+    !el.closest('[hidden],[inert]'));
+  const step=backwards ? -1 : 1;
+  for(let i=stops.indexOf(frame)+step; i>=0 && i<stops.length; i+=step) {
+    stops[i]?.focus();
+    if(document.activeElement!==frame) break;
+  }
+}
+
 // The proxy serves signed extension resources with a restrictive CSP. Sandboxed
 // documents have an opaque origin, so also bind each request to its WindowProxy and nonce.
 export function AfWebViewSlot({node,proxyOrigin}: {node:UiNodeBase;proxyOrigin?:string|undefined}) {
+  return <MountedSlot key={JSON.stringify([node.id,node.extensionId,node.resourceUri,proxyOrigin])}
+    node={node} proxyOrigin={proxyOrigin}/>;
+}
+
+function MountedSlot({node,proxyOrigin}:{node:UiNodeBase;proxyOrigin?:string|undefined}) {
+  const loaded=useRef(false);
+  const [revoked,revoke]=useState(false);
   const frame=useRef<HTMLIFrameElement>(null);
   const [nonce]=useState(()=>crypto.randomUUID());
   const resource=node.resourceUri ?? '';
   const extension=node.extensionId ?? '';
   const proxy=URL.canParse(proxyOrigin ?? '') ? new URL(proxyOrigin!) : null;
-  const valid=proxy?.protocol==='https:' && proxy.origin!==location.origin &&
+  const valid=!revoked && proxy?.protocol==='https:' && proxy.origin===proxyOrigin && proxy.origin!==location.origin &&
     /^ext_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(extension) &&
-    /^(ui|aifina-ext):\/\/[a-z0-9._/-]+$/.test(resource) && !resource.split('/').includes('..');
-  useEffect(()=>{
+    /^(ui|axioma-ext|aifina-ext):\/\/[a-z0-9._/-]+$/.test(resource) && resource.split('/').slice(2).every(s=>s && s!=='.' && s!=='..');
+  useLayoutEffect(()=>{
     if (!valid) return;
+    let initialized=false;
     function receive(event:MessageEvent<unknown>) {
       const guest=frame.current?.contentWindow;
       if (!guest || event.source!==guest || event.origin!=='null' || !object(event.data)) return;
@@ -40,9 +61,10 @@ export function AfWebViewSlot({node,proxyOrigin}: {node:UiNodeBase;proxyOrigin?:
         if(typeof msg.id==='string' || Number.isSafeInteger(msg.id)) guest.postMessage({jsonrpc:'2.0',id:msg.id,...value},'*');
       };
       if(hasScope(msg)){reply({error:{code:-32602,message:'Scope is host-owned'}});return;}
-      if(msg.method==='ui/initialize'){reply({result:{protocolVersion:'2026-01-26'}});return;}
-      if(msg.method==='aifina/notifications/focus-exit' && object(msg.params)){
-        if(msg.params.direction==='forward' || msg.params.direction==='backward') frame.current?.parentElement?.focus();
+      if(msg.method==='ui/initialize' && !initialized && (typeof msg.id==='string' || Number.isSafeInteger(msg.id))){initialized=true;reply({result:{protocolVersion:'2026-01-26'}});return;}
+      if(initialized && msg.method==='aifina/notifications/focus-exit' && object(msg.params)){
+        if(frame.current && (msg.params.direction==='forward' || msg.params.direction==='backward'))
+          exitFocus(frame.current,msg.params.direction==='backward');
         return;
       }
       reply({error:{code:-32601,message:'Method unavailable'}});
@@ -54,7 +76,7 @@ export function AfWebViewSlot({node,proxyOrigin}: {node:UiNodeBase;proxyOrigin?:
   const src=new URL('/extensions/'+extension,proxy.origin);
   src.searchParams.set('resource',resource);
   src.hash=nonce;
-  return <div tabIndex={-1}><iframe ref={frame} title={node.label ?? extension} src={src.href}
+  return <iframe tabIndex={0} onLoad={()=>{if(loaded.current) revoke(true); loaded.current=true;}} ref={frame} title={node.label ?? extension} src={src.href}
     sandbox="allow-scripts" referrerPolicy="no-referrer" height={Math.min(2400,Math.max(120,node.minHeightPx ?? 120))}
-    {...{csp:"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'"}}/></div>;
+    />;
 }
