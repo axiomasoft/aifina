@@ -15,6 +15,8 @@ use axioma_content_watch::{
 };
 use sha2::{Digest, Sha256};
 
+mod readers;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const HOST_OFFICIAL: &str = "official.example.org";
@@ -142,112 +144,6 @@ fn verify_default<'a>(
 }
 
 #[test]
-fn verifier_request_and_single_field_holds() -> TestResult {
-    let pub_date = BusinessDate::new(2026, 3, 10)?;
-    let day_before = BusinessDate::new(2026, 3, 9)?;
-    let source = base_source(pub_date);
-    let allow = [HOST_OFFICIAL.to_owned()];
-    let markers = ["except".to_owned()];
-    let edit = base_change(pub_date);
-
-    let req = source
-        .verifier_request(&allow)
-        .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(source.verifier_request(&allow), Ok(req.clone()));
-    let parsed: serde_json::Value = serde_json::from_slice(&req)?;
-    assert_eq!(parsed.as_object().map(serde_json::Map::len), Some(3));
-    assert_eq!(parsed["host"], HOST_OFFICIAL);
-
-    let bad_host = VerifierInput {
-        host: "mirror.example.org",
-        ..source
-    };
-    assert_eq!(bad_host.verifier_request(&allow), Err(Hold::Source));
-    assert_eq!(
-        VerifierInput {
-            text: " \t\n",
-            ..source
-        }
-        .verifier_request(&allow),
-        Err(Hold::Source)
-    );
-
-    assert_eq!(verify_default(&bad_host, &edit).unwrap_err(), Hold::Source);
-    for (p1, p2) in [
-        ("prov-a", "prov-a"),
-        ("Prov-a", "prov-b"),
-        ("prov_a", "prov-b"),
-        ("", "prov-b"),
-    ] {
-        let res = verify_change(&source, &allow, &markers, p1, &edit, p2, &edit, pair(0, 1));
-        assert_eq!(res.unwrap_err(), Hold::Provider);
-    }
-
-    let alt = NormChange {
-        replacement: "6/100",
-        ..edit
-    };
-    let res = verify_change(
-        &source,
-        &allow,
-        &markers,
-        "prov-a",
-        &edit,
-        "prov-b",
-        &alt,
-        pair(0, 1),
-    );
-    assert_eq!(res.unwrap_err(), Hold::Disagreement);
-
-    let bad_region = NormChange {
-        region: Some("  "),
-        ..edit
-    };
-    let bad_quote = NormChange {
-        verbatim_quote: "Regional rate 5/100 applied",
-        ..edit
-    };
-    let retro_burden = NormChange {
-        effective_on: day_before,
-        worsens_position: true,
-        ..edit
-    };
-    for (mutated, expected) in [
-        (bad_region, Hold::Disagreement),
-        (bad_quote, Hold::Quote),
-        (retro_burden, Hold::RetroactiveBurden),
-    ] {
-        assert_eq!(verify_default(&source, &mutated).unwrap_err(), expected);
-    }
-    let same_day = NormChange {
-        effective_on: pub_date,
-        worsens_position: true,
-        ..edit
-    };
-    let retro_ok = NormChange {
-        effective_on: day_before,
-        worsens_position: false,
-        ..edit
-    };
-    assert!(verify_default(&source, &same_day).is_ok());
-    assert!(verify_default(&source, &retro_ok).is_ok());
-
-    let ex_err = |m: &[String], e: &NormChange<'_>, ex| {
-        verify_change(&source, &allow, m, "prov-a", e, "prov-b", e, ex).unwrap_err()
-    };
-    assert_eq!(ex_err(&markers, &edit, None), Hold::ExclusionPair);
-    let flag_ex = NormChange {
-        require_exclusion_pair_test: true,
-        ..edit
-    };
-    assert_eq!(ex_err(&[], &flag_ex, None), Hold::ExclusionPair);
-    for bad in [pair(0, 0), pair(500, 1), pair(0, 500)] {
-        assert_eq!(ex_err(&markers, &edit, bad), Hold::ExclusionPair);
-    }
-    Ok(())
-}
-
-#[test]
 fn polygon_500_coverage_and_zero_foreign_leakage() -> TestResult {
     let pop = build_population();
     let ids: BTreeSet<u16> = pop.iter().map(|p| p.profile).collect();
@@ -279,14 +175,20 @@ fn polygon_500_coverage_and_zero_foreign_leakage() -> TestResult {
     assert_eq!(pairs_rb.len(), REGIMES.len() * BANDS.len());
     assert_eq!(pairs_rm.len(), REGIMES.len() * MOVES.len());
     assert_eq!(pairs_bm.len(), BANDS.len() * MOVES.len());
-    assert!(
-        pop.iter()
-            .any(|p| p.covered && p.regime == "REG_SIMP" && p.move_kind == "RELOCATED")
-    );
-    assert!(
-        pop.iter()
-            .any(|p| p.covered && p.regime == "REG_STD" && p.move_kind == "QUARANTINED")
-    );
+    let triples: BTreeSet<_> = pop
+        .iter()
+        .filter(|p| p.covered)
+        .map(|p| (p.regime, p.region.as_str(), p.move_kind))
+        .collect();
+    for target in [
+        ("REG_SIMP", "R01", "RELOCATED"),
+        ("REG_STD", "R01", "QUARANTINED"),
+        ("REG_AUTO", "R02", "RELOCATED"),
+        ("REG_PAT", "R15", "QUARANTINED"),
+    ] {
+        assert!(triples.contains(&target), "missing triple {target:?}");
+    }
+    assert_eq!(triples.len(), REGIMES.len() * REGIONS_COVERED * MOVES.len());
 
     let pub_date = BusinessDate::new(2026, 3, 10)?;
     let (source, edit) = (base_source(pub_date), base_change(pub_date));
