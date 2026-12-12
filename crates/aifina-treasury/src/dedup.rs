@@ -1,14 +1,31 @@
 //! Account-scoped 5-level statement deduplication delegating to [`axioma_banking::dedup`].
+mod occurrences;
 pub mod poll;
 
 use aifina_core::{BusinessDate, JcsError, JournalEntryId, PrefixedUlid};
 use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
-use axioma_banking::{
-    dedup::{NormalizedStatementRow, StatementDedup},
-    domain::NormalizedStatementEntry,
-};
+use axioma_banking::{dedup::NormalizedStatementRow, domain::NormalizedStatementEntry};
 
 pub use axioma_banking::dedup::{DedupError, StatementScope};
+
+/// Position trust policy for an incremental bank statement poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IncrementalPositionMode {
+    /// Feed does not guarantee absolute per-fingerprint occurrence ordinals.
+    Unconfirmed,
+    /// Feed explicitly guarantees each entry's `occurrence_seq` is its absolute ordinal.
+    ConfirmedProviderOrdinal,
+}
+
+/// Merged statement rows plus the resolved row ID for each input entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementMergeOutcome {
+    /// Complete updated set of statement rows across all scopes in `prior`.
+    pub rows: Vec<StatementRow>,
+    /// Resolved `StatementRow::id` for each entry in the input batch, in input order.
+    pub resolved_ids: Vec<PrefixedUlid>,
+}
 
 /// Durable statement identity and enrichment state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,10 +47,12 @@ pub struct StatementRow {
 }
 
 impl StatementRow {
-    /// True exactly while a settled row still needs admission to the posting pipeline.
+    /// True exactly while a settled, non-expired row still awaits admission to the posting pipeline.
     #[must_use]
     pub fn needs_posting(&self) -> bool {
-        self.entry.status == Status::PostedSettled && self.journal_entry_id.is_none()
+        !self.expired
+            && self.entry.status == Status::PostedSettled
+            && self.journal_entry_id.is_none()
     }
 }
 
@@ -96,7 +115,7 @@ pub(crate) fn row_to_normalized(row: &StatementRow) -> NormalizedStatementRow {
     }
 }
 
-fn normalized_to_row(row: NormalizedStatementRow) -> StatementRow {
+pub(crate) fn normalized_to_row(row: NormalizedStatementRow) -> StatementRow {
     StatementRow {
         scope: row.scope,
         id: row.id,
@@ -118,22 +137,39 @@ pub fn econ_fp_sha256(
     axioma_banking::dedup::econ_fp_sha256(scope, &raw_to_normalized(entry))
 }
 
-/// Stateless five-level import policy delegating to [`StatementDedup`].
+/// Stateless five-level import policy delegating to [`axioma_banking::dedup::StatementDedup`].
 pub struct StatementDedupEngine;
 
 impl StatementDedupEngine {
-    /// Merge a complete ordered list for one account via [`StatementDedup::merge`].
+    /// Merge a complete ordered list for one account via [`axioma_banking::dedup::StatementDedup::merge`].
     pub fn merge(
         scope: &StatementScope,
         prior: &[StatementRow],
         entries: &[RawBankStatementEntry],
         next_id: impl FnMut() -> PrefixedUlid,
     ) -> Result<Vec<StatementRow>, DedupError> {
-        let prior_norm: Vec<NormalizedStatementRow> = prior.iter().map(row_to_normalized).collect();
-        let entries_norm: Vec<NormalizedStatementEntry> =
-            entries.iter().map(raw_to_normalized).collect();
-        let merged = StatementDedup::merge(scope, &prior_norm, &entries_norm, next_id)?;
-        Ok(merged.into_iter().map(normalized_to_row).collect())
+        Self::merge_complete_with_ids(scope, prior, entries, next_id).map(|out| out.rows)
+    }
+
+    /// Merge a complete ordered snapshot and return each input entry's resolved row ID.
+    pub fn merge_complete_with_ids(
+        scope: &StatementScope,
+        prior: &[StatementRow],
+        entries: &[RawBankStatementEntry],
+        next_id: impl FnMut() -> PrefixedUlid,
+    ) -> Result<StatementMergeOutcome, DedupError> {
+        occurrences::merge_complete(scope, prior, entries, next_id)
+    }
+
+    /// Merge an incremental statement poll, aligning against persisted `prior` occurrences.
+    pub fn merge_incremental(
+        scope: &StatementScope,
+        prior: &[StatementRow],
+        entries: &[RawBankStatementEntry],
+        position_mode: IncrementalPositionMode,
+        next_id: impl FnMut() -> PrefixedUlid,
+    ) -> Result<StatementMergeOutcome, DedupError> {
+        occurrences::merge_incremental(scope, prior, entries, position_mode, next_id)
     }
 
     /// L4 expires holds still outstanding after merging the final settled statement for a day.
@@ -142,6 +178,7 @@ impl StatementDedupEngine {
             &r.scope == scope
                 && r.entry.booking_date == day
                 && r.entry.status == Status::PendingHold
+                && r.journal_entry_id.is_none()
         }) {
             row.expired = true;
         }

@@ -26,4 +26,6 @@ pub use models::{RefreshDecision, RefreshLease};
 pub use oauth_fencing::OAuthRefreshFencingCoordinator;
 
 #[cfg(test)]
+mod statement_incremental_tests;
+#[cfg(test)]
 mod statement_tests;

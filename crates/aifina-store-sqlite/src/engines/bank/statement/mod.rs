@@ -5,7 +5,7 @@ pub mod model;
 pub(super) mod resolution;
 /// Persisted bank statement row codecs and SQL loaders.
 pub use aifina_treasury::adapters::sql::statement_rows as rows;
-use aifina_treasury::dedup::poll;
+use aifina_treasury::dedup::IncrementalPositionMode;
 
 /// Resolve one persisted statement from the current organization's transaction.
 pub async fn statement_row(
@@ -239,6 +239,7 @@ async fn merge(
         if e.booking_date < batch.period.start()
             || e.booking_date > batch.period.end()
             || e.amount.currency != account.currency
+            || e.amount.minor < 0
         {
             return Err(invalid("inconsistent statement"));
         }
@@ -298,27 +299,30 @@ async fn merge(
     }
     pairs.retain(|day, _| *day >= start && *day <= end);
     let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
-    let aligned = (incremental && replay.is_none())
-        .then(|| poll::align(&scope, &prior, &batch.entries))
-        .transpose()
-        .map_err(invalid)?;
-    let mut merged;
+    let mut outcome;
+    let resolved_ids;
     let updated = if replay.is_some() {
+        resolved_ids = &[][..];
         &prior
     } else {
-        merged = StatementDedupEngine::merge(
-            &scope,
-            &prior,
-            aligned
-                .as_ref()
-                .map_or(&batch.entries, |page| &page.entries),
-            || PaymentId::generate().into(),
-        )
+        let next_id = || PaymentId::generate().into();
+        outcome = if incremental {
+            StatementDedupEngine::merge_incremental(
+                &scope,
+                &prior,
+                &batch.entries,
+                IncrementalPositionMode::Unconfirmed,
+                next_id,
+            )
+        } else {
+            StatementDedupEngine::merge_complete_with_ids(&scope, &prior, &batch.entries, next_id)
+        }
         .map_err(invalid)?;
         for day in pairs.keys() {
-            StatementDedupEngine::close_day(&scope, *day, &mut merged);
+            StatementDedupEngine::close_day(&scope, *day, &mut outcome.rows);
         }
-        &merged
+        resolved_ids = outcome.resolved_ids.as_slice();
+        &outcome.rows
     };
     for (day, pair) in pairs {
         balance::reconcile(db, &scope, day, &pair, updated).await?;
@@ -328,61 +332,19 @@ async fn merge(
     }
     let receipt = PaymentId::generate();
     db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
-    for (i, row) in updated.iter().enumerate() {
-        if prior.get(i) != Some(row) {
+    let prior_by_id: BTreeMap<&str, &aifina_treasury::dedup::StatementRow> =
+        prior.iter().map(|r| (r.id.as_str(), r)).collect();
+    for row in updated {
+        if prior_by_id.get(row.id.as_str()) != Some(&row) {
             db.lock(org, row.id.as_str()).await?;
             rows::save(db, row, &receipt).await?;
         }
     }
-    let outgoing = |e: &aifina_ports::RawBankStatementEntry| {
-        e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit
-    };
-    if !batch.entries.iter().any(outgoing) {
-        return Ok(receipt);
-    }
-    let mut identities = BTreeMap::new();
-    for row in updated {
-        let e = &row.entry;
-        if !e.provider_tx_id_mutable && !e.external_entry_id.is_empty() {
-            identities.insert((0, e.external_entry_id.as_str()), &row.id);
+    for (e, tx_id) in batch.entries.iter().zip(resolved_ids) {
+        if e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {
+            crate::engines::bank::treasury_shield::reconcile(db, ctx, id, tx_id.as_str(), e)
+                .await?;
         }
-        if let Some(rail) = &e.sbp_trx_id {
-            identities.insert((1, rail.as_str()), &row.id);
-        }
-        identities.insert((2, row.dedup_slot_key.as_str()), &row.id);
-    }
-    let mut counts = BTreeMap::<String, usize>::new();
-    for (index, e) in batch.entries.iter().enumerate() {
-        let slot = if let Some(page) = &aligned {
-            if !outgoing(e) {
-                continue;
-            }
-            let (fp, seq) = page
-                .occurrence(index)
-                .ok_or_else(|| invalid("missing poll identity"))?;
-            format!("{fp}:{seq}")
-        } else {
-            // Holds and settlements occupy the same sequence in a full statement.
-            let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, e).map_err(invalid)?;
-            let next = counts.entry(fp.clone()).or_default();
-            let position = *next;
-            *next += 1;
-            if !outgoing(e) {
-                continue;
-            }
-            format!("{fp}:{position}")
-        };
-        let key = (!e.provider_tx_id_mutable)
-            .then(|| identities.get(&(0, e.external_entry_id.as_str())))
-            .flatten()
-            .or_else(|| {
-                e.sbp_trx_id
-                    .as_deref()
-                    .and_then(|r| identities.get(&(1, r)))
-            })
-            .or_else(|| identities.get(&(2, slot.as_str())));
-        let tx = key.ok_or_else(|| invalid("missing settled statement identity"))?;
-        crate::engines::bank::treasury_shield::reconcile(db, ctx, id, tx.as_str(), e).await?;
     }
     Ok(receipt)
 }
@@ -413,3 +375,6 @@ pub async fn check_close(
     Ok(())
 }
 pub(crate) use draft::categorize;
+
+#[cfg(test)]
+mod tests;
