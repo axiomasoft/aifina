@@ -75,7 +75,7 @@ pub(super) async fn provision(
         .transpose()
         .map_err(invalid)?;
     let current = windows
-        .get("current")
+        .get("opening")
         .map(|v| v.parse::<i64>())
         .transpose()
         .map_err(invalid)?;
@@ -140,7 +140,7 @@ pub(super) async fn provision(
             .filter(|r| r.valid_from <= date && r.valid_to.is_none_or(|d| d > date)),
     )?;
     db.execute("INSERT INTO tax_regime (id,org_id,created_at,code,name_i18n,payer_kinds,compatible_with,pack_install_id,jurisdiction_id,name,tax_family,accounting_basis,deduction_mode,filing_cadence,valid_from,recorded_at_ms,config_json) VALUES ($1,$2,$3,$4,'{}','[]','[]',$5,$6,$7,$8,$9,$10,$11,$12,$3,json(CAST($13 AS TEXT)))",
-        vec![regime.as_str().into(),org.into(),now.into(),preset.code.as_str().into(),pack.id.as_str().into(),jur.into(),preset.name.as_str().into(),preset.tax_family.as_str().into(),preset.accounting_basis.as_str().into(),preset.deduction_mode.as_str().into(),preset.filing_cadence.as_str().into(),date.to_string().into(),canonicalize_jcs_string(&json!({"openingIncome":mk_money(current.unwrap_or_default(),currency)?})).map_err(invalid)?.into()]).await?;
+        vec![regime.as_str().into(),org.into(),now.into(),preset.code.as_str().into(),pack.id.as_str().into(),jur.into(),preset.name.as_str().into(),preset.tax_family.as_str().into(),preset.accounting_basis.as_str().into(),preset.deduction_mode.as_str().into(),preset.filing_cadence.as_str().into(),date.to_string().into(),canonicalize_jcs_string(&json!({"openingIncome":mk_money(current.unwrap_or_default(),currency)?,"openingStart":date})).map_err(invalid)?.into()]).await?;
     db.execute("INSERT INTO tax_filing_unit (id,tenant_id,org_id,jurisdiction_id,regime_id,reporting_currency,reporting_exponent,coa_profile_ref,effective_from,recorded_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         vec![unit.as_str().into(),ctx.tenant_id.as_str().into(),org.into(),jur.into(),regime.as_str().into(),currency.into(),i64::from(preset.exponent).into(),preset.coa_profile.as_str().into(),date.to_string().into(),now.into()]).await?;
     db.execute("INSERT INTO tax_threshold_state (id,org_id,filing_unit_id,jurisdiction_id,rule_id,window_key,gross_amount_minor,tx_count,threshold_minor,status,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,'BELOW',$9)",
@@ -165,6 +165,7 @@ pub(super) async fn income_windows(
     let bank_date = date.to_string();
     let sql = format!(
         "SELECT CAST(SUM(CASE WHEN d.economic_date<$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS prior,
+            CAST(SUM(CASE WHEN d.economic_date>=$3 AND d.economic_date<$5 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS opening,
             CAST(SUM(CASE WHEN d.economic_date BETWEEN $3 AND $5 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS current,
             CAST(SUM(CASE WHEN d.economic_date>=$3 THEN d.total_minor-d.total_tax_minor END) AS TEXT) AS live
          FROM doc_header d WHERE d.org_id=$1 AND d.currency=$2 AND d.economic_date BETWEEN $4 AND $8

@@ -107,8 +107,9 @@ pub(super) async fn record(
     now: i64,
 ) -> Result<String> {
     let org = ctx.org_id.as_str();
-    let (event_unit, chain) =
-        supersession::resolve_event_unit(db, ctx, &req.filing_unit_id, &req.tax_event_id).await?;
+    let (event_unit, chain) = supersession::on(db)
+        .event_unit(ctx, &req.filing_unit_id, &req.tax_event_id)
+        .await?;
     let unit = &event_unit;
     db.lock(org, unit.as_str()).await?;
     let source = one(

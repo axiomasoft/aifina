@@ -133,3 +133,32 @@ fn signed_rules_match_sealed_statutory_vat_examples() -> Result<()> {
     })?;
     Ok(())
 }
+
+#[path = "../../release/verification.rs"]
+mod verification;
+
+#[test]
+fn release_verification_rejects_tampered_manifest_signature_and_inventory() -> Result<()> {
+    use aifina_pack_ru_pack_builder::*;
+    let (raw, sig) = (BUNDLED_MANIFEST_JCS.as_bytes(), BUNDLED_MANIFEST_SIG);
+    let arch = bundled_archive(None);
+    let ok = |m, s, a| verification::verify_release_archive(RU_PACK_PUBLISHER_PUBKEY_HEX, m, s, a);
+    assert_eq!(ok(raw, sig, &arch)?.len(), 64);
+    assert!(verification::verify_published_component(b"tampered").is_err());
+    let (mut bm, mut bs) = (raw.to_vec(), sig.to_vec());
+    (bm[0], bs[0]) = (bm[0] ^ 0x01, bs[0] ^ 0x80);
+    let (mut bi, mut ex) = (bundled_archive(None), bundled_archive(None));
+    let rules = bi.files.get_mut("rules/rules.json").ok_or("rules")?;
+    let (orig_len, pat) = (rules.len(), b"\"rate_num\": 20");
+    let pos = rules.windows(pat.len()).position(|w| w == pat).ok_or("p")?;
+    rules[pos + pat.len() - 1] = b'1';
+    assert_eq!(rules.len(), orig_len);
+    aifina_core::scan_json_strict(rules)?;
+    ex.files.insert("extra.json".into(), b"{}".to_vec());
+    assert!(ok(&bm, sig, &arch).is_err() && ok(raw, &bs, &arch).is_err());
+    let ie = ok(raw, sig, &bi).expect_err("inv").to_string();
+    let ee = ok(raw, sig, &ex).expect_err("ex").to_string();
+    assert!(ie.contains("invalid inventory entry 'rules/rules.json'"));
+    assert!(ee.contains("undeclared file"));
+    Ok(())
+}

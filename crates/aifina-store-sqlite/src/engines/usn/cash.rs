@@ -16,9 +16,9 @@ pub(super) struct Commit {
     filing_unit_id: TaxId,
     source_doc_id: DocumentId,
     reporting_period: Option<String>,
-    completed_special_quarters: Option<i64>,
-    first_special_election: Option<bool>,
-    exit_window_used: Option<bool>,
+    pub(super) completed_special_quarters: Option<i64>,
+    pub(super) first_special_election: Option<bool>,
+    pub(super) exit_window_used: Option<bool>,
 }
 
 /// Capture evidence supplied by the admitted apply transaction after journal sealing.
@@ -165,14 +165,15 @@ pub(super) async fn commit(
         return Ok(None);
     };
     let date = BusinessDate::parse(field(source, "economic_date")?).map_err(invalid)?;
-    let resolved_unit = supersession::resolve_for_date(db, ctx, unit, date).await?;
+    let resolved_unit = supersession::on(db).for_date(ctx, unit, date).await?;
     let unit = &resolved_unit;
     let pack_row = dated_pack(db, ctx, unit, &date.to_string(), now).await?;
     let Some(initial) = mode(field(&pack_row, "code")?) else {
-        let replayed =
-            supersession::replay_booked(db, ctx, &req.filing_unit_id, source, selected, date, now)
-                .await?;
-        return replayed.as_deref().map(receipt).transpose();
+        let Some(c) = selected else { return Ok(None) };
+        let r = supersession::on(db)
+            .replay(ctx, &req.filing_unit_id, source, c, (date, now))
+            .await?;
+        return r.as_deref().map(receipt).transpose();
     };
     db.lock(org, unit.as_str()).await?;
     let period = open_period(db, ctx, unit, &date.to_string()).await?;
@@ -279,12 +280,7 @@ pub(super) async fn commit(
         "cash_receipt":gross,"prior_year_income":income("prior")?.map(|v|mk_money(v,ccy)).transpose()?,
         "ytd_before_receipt":mk_money(income("current")?.unwrap_or_default(),ccy)?});
     assessment_facts(&settings, &mut batch, ccy)?;
-    supersession::apply_lock_overrides(
-        &mut batch,
-        req.completed_special_quarters,
-        req.first_special_election,
-        req.exit_window_used,
-    );
+    supersession::apply_lock_overrides(&mut batch, &req);
     let pack = Installed::read(&pack_row)?;
     let decisions: Vec<Decision> = pack
         .run(db, host, ctx, now, "RU_USN_THRESHOLD_EVAL", batch)
@@ -317,7 +313,11 @@ pub(super) async fn commit(
         "GENERAL_22" => "vat_advance_22",
         _ => "cash_receipt",
     };
-    if kind != expected && !supersession::refund_allowed(kind, current, gross.minor, vat) {
+    let ref_ok = kind == "cash_refund"
+        && gross.minor < 0
+        && vat <= 0
+        && (current != "EXEMPT_145" || vat == 0);
+    if kind != expected && !ref_ok {
         return Err(invalid("cash document does not match effective VAT mode"));
     }
     let threshold_net = if selected.is_some() {
@@ -361,22 +361,19 @@ pub(super) async fn commit(
     if updated != 1 {
         return Err(invalid("missing or ambiguous threshold window"));
     }
-    let cc = supersession::CommitCtx {
+    let (p0, id) = (income("prior")?, event.aggregate_id.as_str());
+    let cc = supersession::CommitCtx(
         ctx,
         unit,
-        pack_row: &pack_row,
-        pack: &pack,
-        period: &period,
-        settings: &settings,
-        prior: income("prior")?,
-        current,
-        date,
-        event_id: event.aggregate_id.as_str(),
-        entry,
-        ccy,
-        now,
-    };
-    supersession::after_commit(db, host, &cc, decision).await?;
+        &pack_row,
+        &pack,
+        &period,
+        &settings,
+        (p0, current, date, id, entry, ccy, now),
+    );
+    supersession::on(db)
+        .after_commit(host, &cc, decision)
+        .await?;
     canonicalize_jcs_string(&event).map(Some).map_err(invalid)
 }
 
