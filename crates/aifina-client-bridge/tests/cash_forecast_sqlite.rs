@@ -1,9 +1,15 @@
 //! Encrypted native forecast installation, immutable storage and read-only views.
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+#[path = "../../aifina-api/tests/support/forecast_cases.rs"]
+mod forecast_cases;
+#[path = "../../aifina-api/tests/support/forecast_sources.rs"]
+mod forecast_sources;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "cash_forecast_sqlite/statutory.rs"]
+mod statutory;
 use aifina_client_bridge::api::*;
 use aifina_core::{
     BusinessDate, OrgId, PaymentId, WireMoney, canonicalize_jcs_string, jcs_sha256_hex,

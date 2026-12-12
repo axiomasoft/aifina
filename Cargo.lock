@@ -344,6 +344,7 @@ dependencies = [
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-testkit",
+ "aifina-treasury",
  "axioma-banking",
  "axioma-client-bridge",
  "axioma-edo",
