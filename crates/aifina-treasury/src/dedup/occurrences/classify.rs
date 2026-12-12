@@ -115,6 +115,12 @@ pub(super) fn classify_batch(
             check_compat(&ex.entry, e, by_rail)?;
             if let Some(&(prev_src, ref prev_fp)) = seen.get(&p) {
                 check_compat(&entries[prev_src], e, by_rail)?;
+                if confirmed
+                    && prev_fp == fp
+                    && entries[prev_src].occurrence_seq != e.occurrence_seq
+                {
+                    return Err(DedupError::Conflict);
+                }
                 if ex.entry.status == Status::PostedSettled && e.status == Status::PendingHold {
                     disps.push(Disp::Noop(p));
                     continue;
@@ -168,6 +174,8 @@ pub(super) fn classify_batch(
                 } else {
                     return Err(DedupError::Conflict);
                 }
+            } else if confirmed && entries[head].occurrence_seq != e.occurrence_seq {
+                return Err(DedupError::Conflict);
             } else {
                 disps.push(Disp::Alias(head, downgrade));
             }

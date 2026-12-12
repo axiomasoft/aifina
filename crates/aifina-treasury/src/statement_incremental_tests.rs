@@ -6,8 +6,12 @@ use crate::{
     statement_tests::entry,
 };
 use aifina_core::{BusinessDate, CurrencyCode, JournalEntryId, Money, OrgId, PrefixedUlid};
-use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
-use proptest::prelude::*;
+use aifina_ports::{
+    BankStatementEntryStatus::{self as Status, PendingHold, PostedSettled},
+    RawBankStatementEntry,
+    bank::SettledRail,
+};
+use proptest::{prelude::*, test_runner::RngSeed};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Outcome = Result<StatementMergeOutcome, DedupError>;
@@ -53,10 +57,8 @@ impl Harness {
 
 fn stable(id: &str, status: Status, seq: u64) -> RawBankStatementEntry {
     let mut e = entry().expect("entry");
-    e.external_entry_id = id.into();
-    e.provider_tx_id_mutable = false;
-    e.status = status;
-    e.occurrence_seq = seq;
+    (e.external_entry_id, e.provider_tx_id_mutable) = (id.into(), false);
+    (e.status, e.occurrence_seq) = (status, seq);
     e
 }
 
@@ -75,37 +77,40 @@ fn incremental_alignment_preserves_ids_links_and_orders() -> TestResult {
     let step1 = h.inc(&[], &[a.clone(), b.clone()])?;
     assert!(step1.resolved_ids == [step1.rows[0].id.clone(), step1.rows[1].id.clone()]);
     let mut prior = step1.rows;
-    let j_a = JournalEntryId::from_parts(9, 0, 1);
-    let j_b = JournalEntryId::from_parts(9, 0, 2);
+    let (j_a, j_b) = (
+        JournalEntryId::from_parts(9, 0, 1),
+        JournalEntryId::from_parts(9, 0, 2),
+    );
     (prior[0].journal_entry_id, prior[1].journal_entry_id) = (Some(j_a.clone()), Some(j_b.clone()));
 
     (b.rrn, b.purpose) = (Some("000777".into()), "Enriched B".into());
     let step2 = h.inc(&prior, &[b.clone(), c.clone()])?;
     let r = &step2.rows;
-    assert_eq!(r.len(), 3);
+    assert!(r.len() == 3 && (0..3).all(|i| r[i].entry.occurrence_seq == i as u64));
     assert_eq!(step2.resolved_ids, [prior[1].id.clone(), r[2].id.clone()]);
-    assert!((0..3).all(|i| r[i].entry.occurrence_seq == i as u64));
-    assert_eq!(r[0].journal_entry_id.as_ref(), Some(&j_a));
-    assert_eq!(r[1].journal_entry_id.as_ref(), Some(&j_b));
-    assert_eq!(r[1].entry.rrn.as_deref(), Some("000777"));
+    assert!(r[0].journal_entry_id.as_ref() == Some(&j_a));
+    assert!(
+        r[1].journal_entry_id.as_ref() == Some(&j_b) && r[1].entry.rrn.as_deref() == Some("000777")
+    );
 
     let rep_c = h.inc(r, std::slice::from_ref(&c))?;
     assert!(rep_c.rows == *r && rep_c.resolved_ids == [r[2].id.clone()]);
     let full = h.inc(r, &[a.clone(), b.clone(), c])?;
-    assert!(full.rows == *r);
-    assert!(full.resolved_ids == [r[0].id.clone(), r[1].id.clone(), r[2].id.clone()]);
+    assert!(
+        full.rows == *r && full.resolved_ids == [r[0].id.clone(), r[1].id.clone(), r[2].id.clone()]
+    );
 
     a.purpose = "Enriched A".into();
     let rev = h.inc(r, &[b, a])?;
     assert_eq!(rev.resolved_ids, [r[1].id.clone(), r[0].id.clone()]);
-    assert_eq!(rev.rows[0].entry.occurrence_seq, 0);
-    assert_eq!(rev.rows[0].entry.purpose, "Enriched A");
-    assert_eq!(rev.rows[0].journal_entry_id.as_ref(), Some(&j_a));
+    let r0 = &rev.rows[0];
+    assert!(r0.entry.occurrence_seq == 0 && r0.entry.purpose == "Enriched A");
+    assert_eq!(r0.journal_entry_id.as_ref(), Some(&j_a));
 
     let file = h.complete(&rev.rows, &[twin(true), twin(false), twin(true)])?;
-    assert_eq!((file.rows.len(), &file.rows[0].id), (3, &r[0].id));
-    assert_eq!(file.rows[0].entry.external_entry_id, "bank-a");
-    assert_eq!(file.rows[0].journal_entry_id.as_ref(), Some(&j_a));
+    let f0 = &file.rows[0];
+    assert!(file.rows.len() == 3 && f0.id == r[0].id && f0.entry.external_entry_id == "bank-a");
+    assert_eq!(f0.journal_entry_id.as_ref(), Some(&j_a));
     Ok(())
 }
 
@@ -137,46 +142,40 @@ fn twins_two_accounts_confirmed_ordinals_and_cross_date_hold() -> TestResult {
         stable("ord-2", Status::PostedSettled, 2),
     ];
     let conf = h1.run(Mode::ConfirmedProviderOrdinal, &two, &ord)?;
-    assert_eq!(conf.rows.len(), 3);
-    assert_eq!(conf.rows[0].entry.external_entry_id, "000142");
-    assert_eq!(conf.rows[1].entry.external_entry_id, "ord-1");
-    assert_eq!(conf.rows[2].entry.occurrence_seq, 2);
+    assert!(conf.rows.len() == 3 && conf.rows[0].entry.external_entry_id == "000142");
+    assert!(
+        conf.rows[1].entry.external_entry_id == "ord-1" && conf.rows[2].entry.occurrence_seq == 2
+    );
 
-    let d1 = BusinessDate::parse("2026-04-13")?;
-    let d2 = BusinessDate::parse("2026-04-14")?;
-    let mut hold0 = stable("hold-0", Status::PendingHold, 0);
-    hold0.booking_date = d1;
-    hold0.sbp_trx_id = Some("rail-hold-0".into());
+    let (d1, d2) = (
+        BusinessDate::parse("2026-04-13")?,
+        BusinessDate::parse("2026-04-14")?,
+    );
+    let mut hold0 = stable("hold-0", PendingHold, 0);
+    (hold0.booking_date, hold0.sbp_trx_id) = (d1, Some("rail-hold-0".into()));
     hold0.settled_rail = Some(SettledRail::Sbp);
-    let mut hold1 = stable("hold-1", Status::PendingHold, 0);
+    let mut hold1 = stable("hold-1", PendingHold, 0);
     hold1.booking_date = d1;
     let holds = h1.merge(&[], &[hold0.clone(), hold1])?;
-    (hold0.booking_date, hold0.status) = (d2, Status::PostedSettled);
+    (hold0.booking_date, hold0.status) = (d2, PostedSettled);
     let prom = h1.inc(&holds, &[hold0])?;
     assert_eq!((prom.rows.len(), &prom.rows[0].id), (2, &holds[0].id));
-    assert_eq!(prom.rows[0].entry.booking_date, d2);
-    assert_eq!(prom.rows[0].entry.status, Status::PostedSettled);
-    let mut hold2 = stable("hold-2", Status::PendingHold, 0);
+    assert!(prom.rows[0].entry.booking_date == d2 && prom.rows[0].entry.status == PostedSettled);
+    let mut hold2 = stable("hold-2", PendingHold, 0);
     hold2.booking_date = d1;
     let hole = h1.inc(&prom.rows, &[hold2])?;
-    assert_eq!(hole.rows[1].entry.occurrence_seq, 1);
-    assert_eq!(hole.rows[2].entry.occurrence_seq, 2);
+    assert!(hole.rows[1].entry.occurrence_seq == 1 && hole.rows[2].entry.occurrence_seq == 2);
     Ok(())
-}
-
-fn is_conflict(r: Outcome) -> bool {
-    matches!(r, Err(DedupError::Conflict))
-}
-fn is_invalid(r: Outcome) -> bool {
-    matches!(r, Err(DedupError::InvalidEntry))
 }
 
 #[test]
 fn incremental_rejects_conflicts_ambiguous_deltas_and_invalid_states() -> TestResult {
-    let mut h = Harness::new(30);
-    let seed = h.merge(&[], &[stable("base-1", Status::PostedSettled, 0)])?;
+    let is_conflict = |r: Outcome| matches!(r, Err(DedupError::Conflict));
+    let is_invalid = |r: Outcome| matches!(r, Err(DedupError::InvalidEntry));
+    let (mut h, mode) = (Harness::new(30), Mode::ConfirmedProviderOrdinal);
+    let seed = h.merge(&[], &[stable("base-1", PostedSettled, 0)])?;
     let mutate = |f: fn(&mut RawBankStatementEntry)| {
-        let mut e = stable("base-1", Status::PostedSettled, 0);
+        let mut e = stable("base-1", PostedSettled, 0);
         f(&mut e);
         e
     };
@@ -193,32 +192,38 @@ fn incremental_rejects_conflicts_ambiguous_deltas_and_invalid_states() -> TestRe
     ] {
         assert!(is_conflict(h.inc(p, &[b])));
     }
-
-    let bad_seq = stable("base-2", Status::PostedSettled, u64::MAX);
+    let dup = [
+        stable("dup-1", PostedSettled, 0),
+        stable("dup-1", PostedSettled, 1),
+    ];
+    assert!(is_conflict(h.run(mode, &[], &dup)));
     assert!(is_invalid(h.run(
-        Mode::ConfirmedProviderOrdinal,
+        mode,
         &seed,
-        &[bad_seq]
+        &[stable("b2", PostedSettled, u64::MAX)]
     )));
-    let max_seq = stable("base-2", Status::PostedSettled, i64::MAX as u64);
-    let near = h.run(Mode::ConfirmedProviderOrdinal, &[], &[max_seq])?;
+    let near = h.run(mode, &[], &[stable("b2", PostedSettled, i64::MAX as u64)])?;
     assert!(is_invalid(
-        h.inc(&near.rows, &[stable("base-3", Status::PostedSettled, 0)])
+        h.inc(&near.rows, &[stable("b3", PostedSettled, 0)])
     ));
     assert!(is_conflict(h.inc(&[seed[0].clone(), seed[0].clone()], &[])));
-    let mut hold_j = h.merge(&[], &[stable("h", Status::PendingHold, 0)])?;
+    let mut hold_j = h.merge(&[], &[stable("h", PendingHold, 0)])?;
     hold_j[0].journal_entry_id = Some(JournalEntryId::from_parts(5, 0, 1));
     assert!(is_conflict(h.inc(&hold_j, &[])));
-    let mut hold = h.merge(&[], &[stable("h2", Status::PendingHold, 0)])?;
+    let mut hold = h.merge(&[], &[stable("h2", PendingHold, 0)])?;
     Eng::close_day(&h.scope, hold[0].entry.booking_date, &mut hold);
+    let stale = h.inc(&hold, &[stable("h2", PendingHold, 0)])?;
     assert!(hold[0].expired && !hold[0].needs_posting());
-    let stale = h.inc(&hold, &[stable("h2", Status::PendingHold, 0)])?;
     assert!(stale.rows[0].expired && !stale.rows[0].needs_posting());
     Ok(())
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1000))]
+    #![proptest_config(ProptestConfig {
+        cases: 1000,
+        rng_seed: RngSeed::Fixed(0xA1F1_0A43_0000_0126),
+        ..ProptestConfig::default()
+    })]
     #[test]
     fn incremental_alignment_property_preserves_twins_ids_and_links(
         k in 1_usize..=3,

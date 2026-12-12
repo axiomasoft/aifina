@@ -209,16 +209,19 @@ impl GroupCtx<'_> {
             .iter()
             .map(|(&s, &i)| (s, Slot::Retained(i)))
             .collect();
-        let cursor = remaining
-            .last()
-            .map(|&i| self.prior[i].entry.occurrence_seq);
+        let cursor = group.last().map(|&i| self.prior[i].entry.occurrence_seq);
+        let claimed = group
+            .iter()
+            .filter(|i| promoted_to_fp.contains_key(i))
+            .map(|&i| self.prior[i].entry.occurrence_seq)
+            .collect();
         let mut gp = GroupPlan {
             ctx: self,
             remaining: &remaining,
             prior_by_seq: &prior_by_seq,
             promoted_seq: BTreeMap::new(),
             consumed: BTreeSet::new(),
-            claimed: BTreeSet::new(),
+            claimed,
             cursor,
             plan,
         };
