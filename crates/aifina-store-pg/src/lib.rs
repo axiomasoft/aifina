@@ -9,6 +9,19 @@ extern crate self as aifina_store_pg;
 #[cfg(any(test, feature = "test-support"))]
 pub mod metadata_database;
 
+// The shared license fixture resolves the command helper at the test crate root.
+#[cfg(test)]
+use metadata_database as database;
+#[cfg(test)]
+const DB: &str = "settle";
+#[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "Settlement uses only placement and command helpers"
+)]
+#[path = "../../aifina-api/tests/support/journal_host.rs"]
+mod journal_host;
+
 pub mod authority;
 pub mod authz_pg;
 pub mod control_plane;
