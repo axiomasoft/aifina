@@ -1,4 +1,5 @@
 //! Claim the signed effect under the writer fence, then perform network I/O after commit.
+mod reservation;
 use super::{invalid, submission_orchestrator::TOPIC};
 use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{
@@ -75,9 +76,18 @@ pub async fn transition(
 ) -> Result<Claim, ProblemDetails> {
     verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
-    let args = || vec![org.into(), id.as_str().into()];
     db.lock(org, id.as_str()).await?;
-    let rows=db.rows("SELECT d.state,d.operator_name,e.payload_jcs FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=COALESCE(d.submission_id,d.id) WHERE d.org_id=$1 AND d.id=$2 AND e.topic=$3",vec![org.into(),id.as_str().into(),TOPIC.into()]).await?;
+    // A filing uses its submission ID. Prepared archive responses have no submission FK.
+    let event = || vec![org.into(), id.as_str().into(), TOPIC.into()];
+    let rows = db
+        .rows(
+            "SELECT d.state,d.operator_name,e.payload_jcs FROM ru_tks_docflow d
+         JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.id
+         WHERE d.org_id=$1 AND d.id=$2 AND e.topic=$3
+           AND (d.submission_id IS NULL OR d.submission_id=d.id)",
+            event(),
+        )
+        .await?;
     let [row] = rows.as_slice() else {
         return Err(invalid("unknown signed effect"));
     };
@@ -108,16 +118,44 @@ pub async fn transition(
                 .accepted_at_epoch_seconds
                 .checked_mul(1000)
                 .ok_or_else(|| invalid("invalid PDO timestamp"))?;
-            db.execute("UPDATE ru_tks_docflow SET state='DELIVERED_OPERATOR',operator_docflow_id=$3,updated_at_ms=$4 WHERE org_id=$1 AND id=$2 AND state='SENT'",vec![org.into(),id.as_str().into(),pdo.docflow_id.clone().into(),accepted.into()]).await?;
-            db.execute(
-                "UPDATE sys_outbox SET status='SENT' WHERE org_id=$1 AND event_id=$2",
-                args(),
-            )
-            .await?;
+            let flows = db
+                .execute(
+                    "UPDATE ru_tks_docflow
+                 SET state='DELIVERED_OPERATOR',operator_docflow_id=$3,updated_at_ms=$4
+                 WHERE org_id=$1 AND id=$2 AND state='SENT' AND operator_name=$5",
+                    vec![
+                        org.into(),
+                        id.as_str().into(),
+                        pdo.docflow_id.as_str().into(),
+                        accepted.into(),
+                        pdo.operator_name.as_str().into(),
+                    ],
+                )
+                .await?;
+            if flows != 1 {
+                return Err(invalid("expected one reserved docflow"));
+            }
+            let events = db
+                .execute(
+                    "UPDATE sys_outbox SET status='SENT'
+                 WHERE org_id=$1 AND event_id=$2 AND topic=$3 AND status='PENDING'",
+                    event(),
+                )
+                .await?;
+            if events != 1 {
+                return Err(invalid("expected one pending signed event"));
+            }
             crate::engines::archive::submission::acknowledge(db, ctx, id, accepted).await?;
             let receipt = canonicalize_jcs_string(&json!({"pdo":pdo,"custodyRef":custody}))
                 .map_err(invalid)?;
-            db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,'ru.tks.pdo',$3,'SENT',$4,$4)",vec![TaxId::generate().to_string().into(),org.into(),receipt.into(),now.into()]).await?;
+            let inserted = db.execute(
+                "INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms)
+                 VALUES($1,$2,'ru.tks.pdo',$3,'SENT',$4,$4)",
+                vec![TaxId::generate().to_string().into(),org.into(),receipt.into(),now.into()],
+            ).await?;
+            if inserted != 1 {
+                return Err(invalid("expected one PDO event"));
+            }
             Ok(Claim::Complete)
         }
         _ => Err(invalid("invalid TKS delivery transition")),
@@ -140,8 +178,14 @@ pub async fn deliver(
         }
         Claim::Lookup | Claim::Complete => None,
     };
-    let claim = |provider| store.transition(ctx, id, Transition::Claim(provider), now);
-    let Some(response) = submit_or_lookup(&ctx.org_id, id, ops, egress, verified, claim).await?
+    let (provider, endpoint) = ops.selected();
+    let request = verified
+        .map(|payload| endpoint.request(&ctx.org_id, id.as_str(), provider, payload.into_bytes()))
+        .transpose()?;
+    let claim = store
+        .transition(ctx, id, Transition::Claim(provider), now)
+        .await?;
+    let Some(response) = reservation::dispatch(store, ctx, id, egress, now, claim, request).await?
     else {
         return Ok(());
     };
@@ -179,48 +223,6 @@ pub async fn deliver(
         .await?;
     Ok(())
 }
-async fn submit_or_lookup<F>(
-    org: &OrgId,
-    id: &TaxId,
-    ops: &Operators,
-    egress: &dyn EgressPort,
-    verified: Option<String>,
-    claim: impl FnOnce(&'static str) -> F,
-) -> Result<Option<EgressResponse>, ProblemDetails>
-where
-    F: Future<Output = Result<Claim, ProblemDetails>>,
-{
-    let (provider, endpoint) = ops.selected();
-    let request = verified
-        .map(|payload| endpoint.request(org, id.as_str(), provider, payload.into_bytes()))
-        .transpose()?;
-    match claim(provider).await? {
-        Claim::Complete => Ok(None),
-        Claim::Lookup => {
-            let response = egress
-                .lookup_delivery_receipt(org, id.as_str())
-                .await?
-                .ok_or_else(|| {
-                    ProblemDetails::from_code(
-                        "aifina.tks.ack_unresolved",
-                        "delivery quarantined pending original operator acknowledgement",
-                    )
-                    .with_status(409)
-                })?;
-            Ok(Some(response))
-        }
-        Claim::Send(payload) => {
-            let request = request
-                .filter(|request| request.body_bytes.as_deref() == Some(payload.as_bytes()))
-                .ok_or_else(|| invalid("claim differs from verified signed effect"))?;
-            egress
-                .send_signed_or_pinned_request(&request)
-                .await
-                .map(Some)
-        }
-    }
-}
-
 pub(crate) async fn send(
     egress: &dyn EgressPort,
     org: &OrgId,
