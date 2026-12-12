@@ -53,6 +53,7 @@ impl CommandBus for MatrixBus<'_> {
                     "ledger.period.soft_close"
                         | "ledger.month_close.policy.configure"
                         | "ledger.month_close.inputs.set"
+                        | "ledger.month_close.run"
                 )
             {
                 actor.active_role_id = "owner".into();

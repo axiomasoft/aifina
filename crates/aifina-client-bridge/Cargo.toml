@@ -99,3 +99,7 @@ lossy_float_literal = "deny"
 result_large_err = "allow"
 todo = "warn"
 undocumented_unsafe_blocks = "deny"
+
+[[test]]
+name = "settlement_close_native"
+required-features = ["test-hooks"]

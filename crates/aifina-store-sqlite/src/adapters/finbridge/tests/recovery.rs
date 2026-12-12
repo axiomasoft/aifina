@@ -1,4 +1,4 @@
-use super::super::upgrade_tests::{BASELINE, objects};
+use super::super::upgrade_tests::{BASELINE, expected_objects, objects};
 use super::*;
 use crate::migration_cdc::{seed_sqlite_org_authority_and_epoch, verify_sqlite_foreign_keys};
 use rusqlite::Connection;
@@ -95,7 +95,16 @@ async fn exercise(upgrade: bool) -> TestResult {
     fresh.execute_batch(BASELINE)?;
     let cdc = crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
     fresh.execute_batch(cdc)?;
-    let expected = objects(&fresh)?;
+    let created: &[&str] = if upgrade {
+        &[
+            "finbridge_economic_identity",
+            "finbridge_fact_posting_group",
+            "finbridge_quarantine",
+        ]
+    } else {
+        &[]
+    };
+    let expected = expected_objects(&fresh, created)?;
 
     let installed = if upgrade {
         let db = Connection::open_in_memory()?;
@@ -131,7 +140,7 @@ async fn exercise(upgrade: bool) -> TestResult {
             installed::seed(&tx, &owner).await?;
         }
         let snapshot = (
-            installed::data(db, &[])?,
+            installed::data(db, &[], upgrade)?,
             installed::foreign_keys(db, "finbridge_economic_identity")?,
         );
         tx.commit()?;
@@ -143,7 +152,7 @@ async fn exercise(upgrade: bool) -> TestResult {
         let db = tx.conn()?;
         crate::adapters::apply_data_plane_migrations(db)?;
         assert_eq!(objects(db)?, expected);
-        assert_eq!(installed::data(db, &[])?, snapshot);
+        assert_eq!(installed::data(db, &[], false)?, snapshot);
         assert_eq!(
             installed::foreign_keys(db, "finbridge_economic_identity")?,
             original_fks

@@ -7,6 +7,47 @@ pub(super) const BASELINE: &str =
 pub(super) fn objects(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name LIKE 'finbridge_%' AND sql IS NOT NULL ORDER BY name")?.query_map([],|r|r.get(0))?.collect()
 }
+// The released 0003 file predates the SDK's strict ULID check. Only tables
+// created or rebuilt by a forward install get the additional predicate.
+// Keep every other byte of the independent baseline, including FK and CDC SQL.
+pub(super) fn expected_objects(
+    fresh: &Connection,
+    created: &[&str],
+) -> rusqlite::Result<Vec<String>> {
+    let mut expected = objects(fresh)?;
+    assert_eq!(expected.len(), 134);
+    for table in created {
+        let header = format!("CREATE TABLE {table} (");
+        let sql = expected
+            .iter_mut()
+            .find(|sql| sql.starts_with(&header))
+            .unwrap();
+        for column in [
+            "id",
+            "org_id",
+            "tenant_id",
+            "stream_id",
+            "quarantine_id",
+            "posting_group_id",
+            "buyer_party_id",
+            "contract_id",
+            "entry_id",
+            "line_id",
+            "open_item_id",
+            "fx_revaluation_id",
+        ] {
+            let length = format!("length({column}) BETWEEN 30 AND 31");
+            let strict = format!(
+                "{length} AND instr({column}, char(0)) = 0 AND \
+                ({column} GLOB '[a-z][a-z][a-z]_[0-7]*' OR {column} GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') \
+                AND substr({column}, -27, 1) = '_' AND substr({column}, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'"
+            );
+            *sql = sql.replace(&length, &strict);
+        }
+    }
+    Ok(expected)
+}
+
 #[test]
 fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -32,7 +73,24 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
     let fresh = Connection::open_in_memory()?;
     fresh.execute_batch(BASELINE)?;
     fresh.execute_batch(crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
-    let expected = objects(&fresh)?;
+    let expected = expected_objects(
+        &fresh,
+        &[
+            "finbridge_stream",
+            "finbridge_economic_identity",
+            "finbridge_quarantine",
+            "finbridge_delivery",
+            "finbridge_inbox_fact",
+            "finbridge_fact_posting_group",
+            "finbridge_balance",
+            "finbridge_deferred_rev_schedule",
+            "finbridge_installment",
+            "finbridge_schedule_adjustment",
+            "finbridge_recognition",
+            "finbridge_posting_provenance",
+            "finbridge_acc62_recon",
+        ],
+    )?;
     assert!(
         expected
             .iter()
@@ -60,7 +118,20 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
                 db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1 ORDER BY name")?
                     .query_map([table], |row| row.get(0))?.collect()
             };
-            let expected = triggers(&fresh)?;
+            let mut expected = triggers(&fresh)?;
+            // The new temporal guard also rejects a self-referencing successor.
+            for sql in &mut expected {
+                if sql
+                    .starts_with("CREATE TRIGGER trg_sqlite_hr_position_occupancy_supersede_only ")
+                {
+                    *sql = sql
+                        .replace("_supersede_only ", "_supersede_only_v2 ")
+                        .replace(
+                            "OR NEW.superseded_at IS NULL",
+                            "OR NEW.superseded_by_id = OLD.id OR NEW.superseded_at IS NULL",
+                        );
+                }
+            }
             assert!(
                 expected.iter().any(|sql| sql.contains("_cdc_ins")),
                 "{table}"

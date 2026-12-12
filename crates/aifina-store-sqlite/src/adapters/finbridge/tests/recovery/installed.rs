@@ -23,6 +23,7 @@ pub(super) fn baseline(bytes: &[u8], sha256: &str) -> TestResult<String> {
 pub(super) fn data(
     db: &Connection,
     additional_tables: &[&str],
+    expect_journal_upgrade: bool,
 ) -> TestResult<Vec<Vec<Vec<Value>>>> {
     let mut tables = Vec::new();
     for table in [
@@ -42,7 +43,14 @@ pub(super) fn data(
     .into_iter()
     .chain(additional_tables.iter().copied())
     {
-        let mut stmt = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1,2"))?;
+        // The archived journal has no pack, calculation or trace hash. ALTER
+        // appends three nullable columns. Only pad the pre-upgrade expectation.
+        let columns = if table == "fin_journal_entry" && expect_journal_upgrade {
+            "*, NULL AS pinned_pack_sha256, NULL AS calc_wasm_sha256, NULL AS rule_trace_sha256"
+        } else {
+            "*"
+        };
+        let mut stmt = db.prepare(&format!("SELECT {columns} FROM {table} ORDER BY 1,2"))?;
         let width = stmt.column_count();
         tables.push(
             stmt.query_map([], |r| {

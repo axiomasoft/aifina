@@ -65,6 +65,10 @@ pub(super) fn signed(index: usize, amount: &str, edit: impl FnOnce(&mut Value)) 
     validate(&donor(), &with_digest(body)).unwrap()
 }
 
+fn advance_key(a: &SettledAdvance) -> (String, BusinessDate, Option<String>) {
+    (a.doc_no.clone(), a.doc_date, a.source_fact_ref.clone())
+}
+
 pub(super) struct Snapshot {
     pub scope: AccountingScope,
     pub state: PostingState,
@@ -108,7 +112,7 @@ impl Snapshot {
         };
         for a in &d.settled_advance_refs {
             tx.advances
-                .insert(a.document_key(), rule("VAT_22_122", 22, 122));
+                .insert(advance_key(a), rule("VAT_22_122", 22, 122));
         }
         tx
     }
@@ -159,7 +163,7 @@ impl PostingReadPort for Snapshot {
             .cloned())
     }
     fn advance_rule(&self, advance: &SettledAdvance) -> Result<Option<VatRule>, ProjectionError> {
-        Ok(self.advances.get(&advance.document_key()).cloned())
+        Ok(self.advances.get(&advance_key(advance)).cloned())
     }
     fn posting_state(&self, _: &ValidatedFact) -> Result<PostingState, ProjectionError> {
         Ok(self.state.clone())

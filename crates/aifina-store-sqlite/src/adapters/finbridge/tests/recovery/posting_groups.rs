@@ -69,7 +69,7 @@ async fn upgrade(conflict: bool) -> TestResult {
         )
         .await?;
         let result = (
-            installed::data(db, &["finbridge_economic_identity"])?,
+            installed::data(db, &["finbridge_economic_identity"], !conflict)?,
             objects(db)?,
             installed::foreign_keys(db, "")?,
             primary,
@@ -95,7 +95,7 @@ async fn upgrade(conflict: bool) -> TestResult {
         let tx = host.begin_immediate_write().await?;
         assert_eq!(objects(tx.conn()?)?, old_objects);
         assert_eq!(
-            installed::data(tx.conn()?, &["finbridge_economic_identity"])?,
+            installed::data(tx.conn()?, &["finbridge_economic_identity"], false)?,
             original
         );
         verify_sqlite_foreign_keys(tx.conn()?)?;
@@ -105,7 +105,7 @@ async fn upgrade(conflict: bool) -> TestResult {
     let fresh = Connection::open_in_memory()?;
     fresh.execute_batch(BASELINE)?;
     fresh.execute_batch(cdc)?;
-    let expected = objects(&fresh)?;
+    let expected = expected_objects(&fresh, &[GROUP])?;
     let (entry, group, line) = secondary;
     for run in 1..=2 {
         let host = open_books(&path)?;
@@ -114,7 +114,7 @@ async fn upgrade(conflict: bool) -> TestResult {
         crate::adapters::apply_data_plane_migrations(db)?;
         assert_eq!(objects(db)?, expected);
         assert_eq!(
-            installed::data(db, &["finbridge_economic_identity"])?,
+            installed::data(db, &["finbridge_economic_identity"], false)?,
             original
         );
         assert_eq!(installed::foreign_keys(db, "")?, old_fks);
@@ -168,7 +168,7 @@ async fn upgrade(conflict: bool) -> TestResult {
             assert!(db.execute("INSERT OR REPLACE INTO finbridge_fact_posting_group SELECT * FROM finbridge_fact_posting_group WHERE posting_group_id=?1", [&group]).is_err());
             let captured:i64 = db.query_row("SELECT count(*) FROM sys_migration_cdc_log WHERE table_name='finbridge_fact_posting_group'",[],|r|r.get(0))?;
             assert_eq!(captured, 1);
-            original = installed::data(db, &["finbridge_economic_identity"])?;
+            original = installed::data(db, &["finbridge_economic_identity"], false)?;
         }
         assert_eq!(count()?, 3);
         assert!(store.provenance(reference, cursor - 1, 1).await?.is_empty());

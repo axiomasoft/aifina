@@ -3,7 +3,7 @@ use crate::adapters::finbridge::service::SignedCheckpoint;
 use aifina_core::{CurrencyCode, PrefixedUlid};
 
 impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
-    fn checkpoint(&self, ar: i64, cash: i64, exposure: i64) -> Result<SignedCheckpoint> {
+    pub(super) fn checkpoint(&self, ar: i64, cash: i64, exposure: i64) -> Result<SignedCheckpoint> {
         self.currency_checkpoint(CurrencyCode::RUB, ar, cash, exposure)
     }
     fn currency_checkpoint(
@@ -41,7 +41,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             currency,
         })
     }
-    async fn save(
+    pub(super) async fn save(
         &self,
         p: SignedCheckpoint,
     ) -> std::result::Result<Value, aifina_core::ProblemDetails> {
@@ -50,49 +50,6 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             .record_checkpoint(self.bus, &self.ctx, p)
             .await?
             .data)
-    }
-
-    async fn month_close_debt(&self) -> Result {
-        self.setup
-            .month_close(self.db, self.bus, &self.owner)
-            .await?;
-        let q = aifina_ports::QueryRequest {
-            view_key: "fin.month_close_preflight".into(),
-            filters: json!({"bookCode":"RSBU","postingPeriod":"2026-03"}),
-            cursor: None,
-            limit: 1,
-        };
-        let report = self.read.execute(&self.owner, q).await?.data;
-        assert!(
-            report["findings"]
-                .as_array()
-                .ok_or("missing preflight findings")?
-                .iter()
-                .any(|f| f["ruleCode"] == "MC-21"
-                    && f["objectRef"] == "finbridge_quarantine_non_empty")
-        );
-        // The native host provisions a signed license. The PG fixture has no entitlement store.
-        if !D::PG {
-            let mut ctx = self.owner.clone();
-            ctx.correlation_id = CommandReceiptId::generate();
-            let refused = self
-                .bus
-                .dispatch(
-                    &ctx,
-                    CommandEnvelope {
-                        command_key: "ledger.month_close.run".into(),
-                        idempotency_key: "check-open-subledger".into(),
-                        payload: json!({"bookCode":"RSBU","postingPeriod":"2026-03"}),
-                    },
-                )
-                .await
-                .err()
-                .ok_or("expected the signed operation to be refused")?;
-            assert_eq!(refused.code, "aifina.ledger.period_closed", "{refused:?}");
-            assert_eq!(refused.status, 409);
-            assert_eq!(refused.violations[0].code, "finbridge_quarantine_non_empty");
-        }
-        Ok(())
     }
 
     async fn revalue(&mut self, invoice: &str) -> Result {
@@ -106,18 +63,17 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             self.save(proof)
         );
         posted?;
-        if let Err(stale) = racing {
-            assert_eq!(stale.status, 409);
-        }
+        super::controls::race(racing);
         self.version += 1;
         Ok(())
     }
 
     pub(super) async fn checkpoint_close(&mut self) -> Result {
-        let before = self.inspect(json!({"chartOn":"2026-01-01"})).await?;
-        assert_eq!(before["stockVersion"], "2");
-        assert_eq!(before["ready"], false);
-        self.svc.prepare(self.bus, self.read, &self.ctx).await?;
+        self.setup
+            .month_close(self.db, self.bus, &self.owner)
+            .await?;
+        self.without_subscription().await?;
+        self.admit_chart().await?;
         assert_eq!(
             self.inspect(json!({"chartOn":"2026-01-01"})).await?["stockVersion"],
             "3"
@@ -143,31 +99,8 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
                 .status,
             403
         );
-        let close = json!({"periodDate":"2025-12-31","bookCode":"RSBU","expectedEpoch":2,"reason":"year complete"});
         owner(self.bus,&self.owner,"ledger.period.soft_close",json!({"expectedEpoch":1,"periodDate":"2025-12-31","bookCode":"RSBU","reason":"year complete"})).await?;
-        let hard_close = |m: &Self| {
-            let mut ctx = m.owner.clone();
-            ctx.correlation_id = CommandReceiptId::generate();
-            let bus = m.bus;
-            let cmd = CommandEnvelope {
-                command_key: "ledger.period.hard_close".into(),
-                idempotency_key: "close-donor-year".into(),
-                payload: close.clone(),
-            };
-            async move { bus.dispatch(&ctx, cmd).await }
-        };
-        let stale = hard_close(self)
-            .await
-            .err()
-            .ok_or("hard close accepted outstanding debt")?;
-        assert_eq!(
-            (
-                stale.status,
-                stale.code.as_str(),
-                stale.violations[0].code.as_str()
-            ),
-            (409, "aifina.ledger.period_closed", "SUBLEDGER_SYNC_STALE")
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         assert_eq!(
             self.save(self.checkpoint(0, 0, 0)?).await?["outcome"],
             "VERIFIED"
@@ -216,15 +149,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         assert_eq!(debt["delta_6201"], "1");
         assert_eq!(debt["delta_6202"], "2");
         assert_eq!(debt["exposure"], "42");
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "DRIFT_DETECTED"
-        );
+        self.denied_close("DRIFT_DETECTED").await?;
         let mut hint = json!(self.svc.source.envelope("finbridge.accounting.wakeup.v1"));
         hint["cursorSeq"] = json!("10450");
         let key = crate::adapters::finbridge::service::WAKEUP;
@@ -232,15 +157,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             .with_wakeup(owner(self.bus, &self.ctx, key, hint))
             .await?;
         assert_eq!(self.inspect(json!({"currency":"RUB"})).await?["lag"], "49");
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "SUBLEDGER_SYNC_STALE"
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         let invoice = |m: &Self| {
             m.fact(2, |f| {
             f["cursorSeq"] = json!("10450");
@@ -265,65 +182,74 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             self.save(self.checkpoint(8_540_000, 3_900_000, 0)?).await?["outcome"],
             "VERIFIED"
         );
-        let open = hard_close(self)
-            .await
-            .err()
-            .ok_or("hard close accepted outstanding debt")?;
-        assert_eq!(
-            (
-                open.status,
-                open.code.as_str(),
-                open.violations[0].code.as_str()
-            ),
-            (
-                409,
-                "aifina.ledger.period_closed",
-                "finbridge_quarantine_non_empty"
-            )
-        );
-        self.month_close_debt().await?;
-        assert!(open.hint.ok_or("missing close hint")?.contains("Resolve"));
-        self.db.expect(&format!("SELECT lock_status || '/' || lock_epoch FROM fin_period_lock WHERE org_id='{}' AND book_code='RSBU' AND period_id='2025-12'",self.ctx.org_id), &["SOFT_CLOSED/2"]).await?;
+        self.denied_close("finbridge_quarantine_non_empty").await?;
         let stale = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let replay = json!({"opening":opening,"attempt":CommandReceiptId::generate()});
         let (replayed, racing) = tokio::join!(self.command(REPLAY, replay), self.save(stale));
         assert_eq!(replayed?.data["outcome"], "POSTED");
-        if let Err(stale) = racing {
-            assert_eq!(stale.status, 409);
-        }
+        super::controls::race(racing);
         self.version += 1;
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "SUBLEDGER_SYNC_STALE"
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         let mut wrong = self.checkpoint(8_540_000, 3_900_000, 0)?;
         wrong.pin = "ff".repeat(32);
-        assert!(self.save(wrong).await.is_err());
+        let e = self.save(wrong).await.err().ok_or("expected refusal")?;
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (422, "aifina.finbridge.untrusted_source")
+        );
         let mut adjacent = self.checkpoint(8_540_000, 3_900_000, 0)?;
         adjacent.cursor -= 1;
-        assert!(self.save(adjacent).await.is_err());
+        let e = self.save(adjacent).await.err().ok_or("expected refusal")?;
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (422, "aifina.finbridge.signature")
+        );
         let mut bad_digest = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let mut body: Value = serde_json::from_str(&bad_digest.body)?;
         body["openReceivablesMinor"] = json!("0");
         let bad = signed_payload(&self.key, 0, &body);
         bad_digest.body = bad["body"].as_str().ok_or("missing body")?.into();
         bad_digest.signature = bad["signature"].as_str().ok_or("missing signature")?.into();
-        assert!(self.save(bad_digest).await.is_err());
+        let e = self
+            .save(bad_digest)
+            .await
+            .err()
+            .ok_or("expected refusal")?;
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (422, "aifina.finbridge.digest_mismatch")
+        );
         let signed = self.checkpoint(8_540_000, 3_900_000, 0)?;
         let mut raced = self.checkpoint(8_540_000, 3_900_000, 0)?;
         raced.version -= 1;
+        let changed = self.save(raced).await.err().ok_or("expected refusal")?;
         assert_eq!(
-            self.save(raced)
-                .await
-                .err()
-                .ok_or("expected the signed operation to be refused")?
-                .status,
-            409
+            (
+                changed.status,
+                changed.code.as_str(),
+                changed.detail.as_str()
+            ),
+            (
+                409,
+                "aifina.finbridge.storage",
+                "checkpoint snapshot changed"
+            )
+        );
+        let mut foreign = self.ctx.clone();
+        foreign.org_id = aifina_core::OrgId::generate();
+        let err = self
+            .svc
+            .record_checkpoint(
+                self.bus,
+                &foreign,
+                self.checkpoint(8_540_000, 3_900_000, 0)?,
+            )
+            .await
+            .err()
+            .ok_or("foreign checkpoint accepted")?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (403, "aifina.authz.access_denied")
         );
         assert_eq!(self.save(signed).await?["outcome"], "VERIFIED");
         let row = self.inspect(json!({"currency":"RUB"})).await?["checkpoint"].clone();
@@ -331,21 +257,15 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         assert_eq!(row["gl_cash"], "3900000");
         assert_eq!(row["delta_6201"], "0");
         assert_eq!(row["delta_6202"], "0");
-        assert_eq!(
-            self.inspect(json!({"currency":"RUB","cursor":"10401","effectVersion":"1"}))
-                .await?["checkpoint"],
-            debt
-        );
+        let historical = self
+            .inspect(json!({"currency":"RUB","cursor":"10401","effectVersion":"1"}))
+            .await?;
+        let prior = &historical["checkpoint"];
+        assert_eq!(prior["delta_6201"], "1");
+        assert_eq!(prior["delta_6202"], "2");
+        assert_eq!(prior["exposure"], "42");
         self.revalue(&ship).await?;
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "SUBLEDGER_SYNC_STALE"
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         assert_eq!(
             self.save(self.checkpoint(8_540_000, 3_900_000, 0)?).await?["outcome"],
             "VERIFIED"
@@ -370,7 +290,11 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         };
         other.svc.prepare(other.bus, other.read, &other.ctx).await?;
         let rub = other.checkpoint(0, 0, 0)?;
-        assert!(self.save(rub).await.is_err());
+        let e = self.save(rub).await.err().ok_or("expected refusal")?;
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (422, "aifina.finbridge.signature")
+        );
         other.save(other.checkpoint(0, 0, 0)?).await?;
         Arc::get_mut(&mut other.svc)
             .ok_or("service still shared after checkpoint")?
@@ -381,15 +305,7 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
             .insert(CurrencyCode::USD);
         other.svc.prepare(other.bus, other.read, &other.ctx).await?;
 
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "SUBLEDGER_SYNC_STALE"
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         other
             .save(other.currency_checkpoint(CurrencyCode::USD, 0, 0, 0)?)
             .await?;
@@ -425,23 +341,32 @@ impl<D: Database, F: AccountingSetup> Matrix<'_, D, F> {
         };
         let absent = PrefixedUlid::generate("ext")?.to_string();
         self.db.execute(&rename(&id, &absent)).await?;
-        assert_eq!(
-            hard_close(self)
-                .await
-                .err()
-                .ok_or("hard close accepted outstanding debt")?
-                .violations[0]
-                .code,
-            "SUBLEDGER_SYNC_STALE"
-        );
+        self.denied_close("SUBLEDGER_SYNC_STALE").await?;
         self.db.execute(&rename(&absent, &id)).await?;
-        hard_close(self).await?;
+        self.preflight(None).await?;
+        let committed = self.hard_close().await?;
+        assert!(!committed.idempotency_replayed);
+        let retried = self.hard_close().await?;
+        assert!(retried.idempotency_replayed);
+        assert_eq!(retried.cmd_receipt_id, committed.cmd_receipt_id);
         let opaque = self.fact(0, |f| f["specRevision"] = json!("2027-02"));
         self.deliver(&opaque, "QUARANTINED").await?;
-        assert!(
-            self.save(self.checkpoint(8_540_000, 3_900_000, 0)?)
-                .await
-                .is_err()
+        let unknown = self
+            .save(self.checkpoint(8_540_000, 3_900_000, 0)?)
+            .await
+            .err()
+            .ok_or("expected refusal")?;
+        assert_eq!(
+            (
+                unknown.status,
+                unknown.code.as_str(),
+                unknown.detail.as_str()
+            ),
+            (
+                500,
+                "aifina.finbridge.storage",
+                "unverified opening economics"
+            )
         );
         let state = self.inspect(json!({})).await?;
         self.svc.revoke();

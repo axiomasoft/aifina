@@ -366,3 +366,25 @@ impl crate::api::AifinaLocalCore {
             .map_err(problem_from_core)
     }
 }
+
+#[cfg(feature = "test-hooks")]
+impl crate::api::AifinaLocalCore {
+    /// Borrow the encrypted host and the exact application ports for native integration tests.
+    #[doc(hidden)]
+    pub fn settlement_ports(
+        &self,
+    ) -> (
+        &SqliteLifecycleHost,
+        &dyn CommandBus,
+        impl aifina_ports::SemanticQuery + use<>,
+        Result<TenantCtx, ProblemDetailsDto>,
+    ) {
+        let engine = &self.engine;
+        (
+            engine.host.as_ref(),
+            engine.command_bus.as_ref(),
+            crate::adapters::NativeSemanticQuery(engine.host.clone()),
+            engine.local_tenant_context(CommandReceiptId::generate()),
+        )
+    }
+}

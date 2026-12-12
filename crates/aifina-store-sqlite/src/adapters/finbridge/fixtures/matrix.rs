@@ -10,6 +10,10 @@ use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use std::sync::Arc;
+mod annual;
+mod controls;
+mod recovery;
+pub use annual::{Exercise, annual};
 mod checkpoint;
 mod credit;
 mod evidence;
@@ -34,31 +38,12 @@ pub async fn exercise<D: Database, F: AccountingSetup>(
     db: &D,
     bus: &dyn CommandBus,
     read: &dyn SemanticQuery,
-    mut ctx: TenantCtx,
+    ctx: TenantCtx,
     case: Case,
 ) -> Result {
     let signed_at = jiff::Timestamp::now().as_second();
     let original_pack = setup.seed(db, bus, &ctx, case, signed_at).await?;
-    let owner = ctx.clone();
-    ctx.actor_kind = ActorKind::Service;
-    ctx.active_role_id = "chief_accountant".into();
-    let key = SigningKey::from_bytes(&[13; 32]);
-    let mut svc = service(&ctx, &key);
-    Arc::get_mut(&mut svc)
-        .ok_or("new service already shared")?
-        .simplified_tax = case == Case::Usn;
-    let mut m = Matrix {
-        setup,
-        db,
-        bus,
-        read,
-        ctx,
-        owner,
-        key,
-        svc,
-        after: 0,
-        version: 0,
-    };
+    let mut m = bind(setup, db, bus, read, ctx, case)?;
     if case == Case::Checkpoint {
         return m.checkpoint_close().await;
     }
@@ -323,5 +308,35 @@ fn management(account: &str) -> Result<&str> {
         "91.02" => "M.OPEX",
         "007" | "000.OB" | "76.19" => account,
         _ => return Err(format!("missing expected account {account}").into()),
+    })
+}
+
+fn bind<'a, D: Database, F: AccountingSetup>(
+    setup: &'a F,
+    db: &'a D,
+    bus: &'a dyn CommandBus,
+    read: &'a dyn SemanticQuery,
+    mut ctx: TenantCtx,
+    case: Case,
+) -> Result<Matrix<'a, D, F>> {
+    let owner = ctx.clone();
+    ctx.actor_kind = ActorKind::Service;
+    ctx.active_role_id = "chief_accountant".into();
+    let key = SigningKey::from_bytes(&[13; 32]);
+    let mut svc = service(&ctx, &key);
+    Arc::get_mut(&mut svc)
+        .ok_or("new service already shared")?
+        .simplified_tax = case == Case::Usn;
+    Ok(Matrix {
+        setup,
+        db,
+        bus,
+        read,
+        ctx,
+        owner,
+        key,
+        svc,
+        after: 0,
+        version: 0,
     })
 }
