@@ -16,7 +16,13 @@ impl UniversalMessageCutoffPolicy {
     /// The first universal-message-only day is 2027-01-11, inclusive.
     #[must_use]
     pub fn on(date: BusinessDate) -> Self {
-        if date.inner() < Date::constant(2027, 1, 11) {
+        Self::for_mailbox(date, None)
+    }
+
+    pub(super) fn for_mailbox(date: BusinessDate, start: Option<BusinessDate>) -> Self {
+        let default = Date::constant(2027, 1, 11);
+        let cutoff = start.map_or(default, |day| day.inner().min(default));
+        if date.inner() < cutoff {
             Self::DualReceipt
         } else {
             Self::UsOnly

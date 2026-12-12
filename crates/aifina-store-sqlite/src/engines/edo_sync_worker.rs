@@ -30,6 +30,8 @@ pub struct MailboxConfig {
     pub pin: String,
     /// JCS bootstrap cursor used before the first successful commit.
     pub initial_cursor: String,
+    /// Trusted first universal-only business day. Cannot postpone the default cutoff.
+    pub universal_messages_start_date: Option<BusinessDate>,
     /// Local exchange root for offline ZIP mailboxes.
     pub spool: Option<std::path::PathBuf>,
 }
@@ -338,8 +340,9 @@ impl EdoProviderPort for EdoSyncWorker<'_> {
             let dual = matches!(
                 code,
                 UniversalMessageCode::Us1999Receipt | UniversalMessageCode::Us2999Clarify
-            ) && UniversalMessageCutoffPolicy::on(
+            ) && UniversalMessageCutoffPolicy::for_mailbox(
                 BusinessDate::from_utc_ms(self.now.as_millisecond()).map_err(invalid)?,
+                self.config.universal_messages_start_date,
             ) == UniversalMessageCutoffPolicy::DualReceipt;
             let mut body = json!({"BoxId":target.box_id,"MessageId":target.message_id,"UniversalMessages":[{"ParentEntityId":target.entity_id,"UniversalMessageContent":STANDARD.encode(xml)}]});
             if dual {

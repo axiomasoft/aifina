@@ -8,7 +8,7 @@ use aifina_xml_xsd::transcode_cp1251_xml;
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
 
-use crate::engines::upd_503_ukd_502::{encode as encode_cp1251, invalid, validate};
+use crate::engines::upd_503_ukd_502::{encode as encode_cp1251, invalid};
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "UniversalMessageCode")]
@@ -39,6 +39,26 @@ pub struct UniversalMessage {
     /// Optional human-readable information for the recipient.
     #[serde(rename = "Причина", default, skip_serializing_if = "Option::is_none")]
     pub reason_text: Option<String>,
+}
+
+fn validate(
+    validator: &dyn XsdValidator,
+    schema_id: &str,
+    bytes: &[u8],
+) -> Result<(), ProblemDetails> {
+    let report = validator.validate(bytes, schema_id)?;
+    if report.schema_id != schema_id || !report.valid || !report.violations.is_empty() {
+        return Err(invalid(
+            "universal message failed requested schema validation",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+enum Root {
+    #[serde(rename = "УниверсальноеСообщение")]
+    Message(UniversalMessage),
 }
 
 impl UniversalMessage {
@@ -75,7 +95,11 @@ impl UniversalMessage {
             },
             _ => Cow::Borrowed(xml),
         };
-        quick_xml::de::from_str(std::str::from_utf8(&utf8).map_err(invalid)?).map_err(invalid)
+        // Struct deserialization alone ignores the root name under a permissive schema.
+        let Root::Message(message) =
+            quick_xml::de::from_str(std::str::from_utf8(&utf8).map_err(invalid)?)
+                .map_err(invalid)?;
+        Ok(message)
     }
 }
 
@@ -108,28 +132,31 @@ mod tests {
             (Us4003Structured, "4003"),
             (BlrapnBelarus, "BLRAPN"),
         ] {
-            let msg = UniversalMessage {
+            let input = format!(r#"<УниверсальноеСообщение Код="{literal}"/>"#);
+            let received = UniversalMessage::decode(input.as_bytes(), &validator, schema)
+                .expect("unsigned receipt without reason");
+            assert_eq!(received.code, code);
+            assert_eq!(received.reason_text, None);
+            let bytes = UniversalMessage {
                 code,
-                reason_text: Some("Сумма < 5 & уточнение".into()),
-            };
-            let bytes = msg.encode(&validator, schema).expect("valid outbound XML");
+                reason_text: None,
+            }
+            .encode(&validator, schema)
+            .expect("valid outbound XML");
             assert!(std::str::from_utf8(&bytes).is_err());
-            let utf8 = String::from_utf8(transcode_cp1251_xml(&bytes)).expect("transcoded XML");
-            assert!(utf8.contains(&format!("Код=\"{literal}\"")));
-            assert_eq!(
-                UniversalMessage::decode(&bytes, &validator, schema).expect("CP1251"),
-                msg
-            );
-            assert_eq!(
-                UniversalMessage::decode(utf8.as_bytes(), &validator, schema).expect("UTF-8"),
-                msg
-            );
+            let text = String::from_utf8(transcode_cp1251_xml(&bytes)).expect("UTF-8");
+            assert_eq!(text.split_once("?>").expect("declaration").1, input);
         }
         for invalid in [
             r#"<УниверсальноеСообщение Код="4004"/>"#,
             r#"<ДругойКорень Код="1999"/>"#,
         ] {
-            assert!(UniversalMessage::decode(invalid.as_bytes(), &validator, schema).is_err());
+            let error = UniversalMessage::decode(invalid.as_bytes(), &validator, schema)
+                .expect_err("invalid message");
+            assert_eq!(
+                (error.code.as_str(), error.status),
+                ("aifina.validation.invalid_payload", 422)
+            );
         }
     }
 }

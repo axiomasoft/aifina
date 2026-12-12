@@ -160,16 +160,19 @@ pub(crate) fn encode_universal_message_xml(
     kind: TechAckKind,
     payload: &TechAckPayload,
 ) -> Result<Vec<u8>, ProblemDetails> {
+    let configured = policy.wire_code_for(kind)?;
+    let code = payload.wire_code.as_deref().unwrap_or(configured);
+    if code != configured && !(kind == TechAckKind::Rejection && code == "BLRAPN") {
+        return Err(invalid("unexpected acknowledgement wire code"));
+    }
     if let Some(raw) = &payload.body_bytes {
         if raw.is_empty() {
             return Err(invalid("empty acknowledgement XML body"));
         }
-        return Ok(raw.clone());
+        validate_xml(validator, &policy.us_schema_id, raw)?;
+        check_preencoded(raw, code)?;
+        return Ok(raw.to_vec());
     }
-    let code = match payload.wire_code.as_deref() {
-        Some(custom) if !custom.trim().is_empty() => custom,
-        _ => policy.wire_code_for(kind)?,
-    };
     let doc = UniversalMessageXml {
         code,
         reason_text: payload.reason_text.as_deref(),
@@ -183,8 +186,17 @@ pub(crate) fn encode_universal_message_xml(
         ));
     }
     let bytes = encoded.into_owned();
-    let report = validator.validate(&bytes, &policy.us_schema_id)?;
-    if !report.valid {
+    validate_xml(validator, &policy.us_schema_id, &bytes)?;
+    Ok(bytes)
+}
+
+fn validate_xml(
+    validator: &dyn XsdValidator,
+    schema_id: &str,
+    bytes: &[u8],
+) -> Result<(), ProblemDetails> {
+    let report = validator.validate(bytes, schema_id)?;
+    if report.schema_id != schema_id || !report.valid || !report.violations.is_empty() {
         let joined = report
             .violations
             .iter()
@@ -195,5 +207,49 @@ pub(crate) fn encode_universal_message_xml(
             "universal message XSD validation failed: {joined}"
         )));
     }
-    Ok(bytes)
+    Ok(())
 }
+
+// The XSD cannot bind a supplied body to the operation that selected the receipt policy.
+fn check_preencoded(raw: &[u8], expected: &str) -> Result<(), ProblemDetails> {
+    use quick_xml::{Reader, events::Event};
+    use std::borrow::Cow;
+
+    #[derive(Deserialize)]
+    enum Root {
+        #[serde(rename = "УниверсальноеСообщение")]
+        Message {
+            #[serde(rename = "@Код")]
+            code: String,
+        },
+    }
+
+    let mut reader = Reader::from_reader(raw);
+    let encoding = match reader.read_event().map_err(invalid)? {
+        Event::Decl(decl) => decl
+            .encoding()
+            .transpose()
+            .map_err(invalid)?
+            .map(Cow::into_owned),
+        _ => None,
+    };
+    let text = match encoding.as_deref() {
+        Some(e) if e.eq_ignore_ascii_case(b"windows-1251") => WINDOWS_1251
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .ok_or_else(|| invalid("invalid Windows-1251 XML"))?,
+        Some(e) if !e.eq_ignore_ascii_case(b"UTF-8") => {
+            return Err(invalid("unsupported XML encoding"));
+        }
+        _ => Cow::Borrowed(std::str::from_utf8(raw).map_err(invalid)?),
+    };
+    let Root::Message { code } = quick_xml::de::from_str(&text).map_err(invalid)?;
+    if code != expected {
+        return Err(invalid(
+            "acknowledgement XML does not match the requested wire code",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod acknowledgement_tests;
