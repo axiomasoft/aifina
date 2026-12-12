@@ -230,7 +230,7 @@
 
 ### Card W5.12 — Tier A [Hydrogen xHigh]
 
-- [ ] `L219` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.6b §6b.5 — `aifina-studio/src/application/overlay_sandbox.rs`, `AfWebViewSlot.tsx` and `af_webview_slot.dart`. Extend forbidden-patch and PII tests, browser CSP/navigation/Tab matrices and native platform WebView confinement checks.
+- [x] `L219` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.6b §6b.5 — `aifina-studio/src/application/overlay_sandbox.rs`, `AfWebViewSlot.tsx` and `af_webview_slot.dart`. Extend forbidden-patch and PII tests, browser CSP/navigation/Tab matrices and native platform WebView confinement checks. *(closed W5.12b sha=e102247e)*
 
 ## Wave 6: Platform, Assistant Metering, P7.7 & SDK Seams
 

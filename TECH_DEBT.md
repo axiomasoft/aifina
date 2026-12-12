@@ -216,7 +216,7 @@
 - **[PASS-2: CLOSED W5.11b sha=e95421e2] P7.6a (Studio WASM Hooks & AST Patcher Core):** Exercise concurrent HalfOpen circuit probes, multi-worker epoch/resource contention, broader AST/YAML patch operations, and Slice P7.6b PG19/SQLite TX/outbox/API wiring.
 
 - [PASS-2] P7.6b §6b.4 — `aifina-store-sqlite/src/adapters/metadata/posting_hooks.rs` and the PG TenantTx adapter. Exercise F11, epoch retry with the same receipt key, FK/connection integrity, restart/upgrade, concurrent posting and two-tenant FORCE RLS on PG19 and file-backed SQLite3MC. Verify outbound circuit thresholds and recovery under concurrent requests.
-- [PASS-2] P7.6b §6b.5 — `aifina-studio/src/application/overlay_sandbox.rs`, `AfWebViewSlot.tsx` and `af_webview_slot.dart`. Extend forbidden-patch and PII tests, browser CSP/navigation/Tab matrices and native platform WebView confinement checks.
+- [PASS-2: CLOSED W5.12b sha=e102247e] P7.6b §6b.5 — `aifina-studio/src/application/overlay_sandbox.rs`, `AfWebViewSlot.tsx` and `af_webview_slot.dart`. Extend forbidden-patch and PII tests, browser CSP/navigation/Tab matrices and native platform WebView confinement checks.
 
 ## P7.7a · FAST_CORE
 
