@@ -220,7 +220,6 @@ async fn signed_bus_accounting_matrix_usn() -> TestResult {
 }
 
 #[tokio::test]
-#[ignore = "PASS-2 requires PG19 owner/runtime pools"]
 async fn retained_signed_collection_on_postgres_bus() -> TestResult {
     let mut host = Host::fresh("retained").await?;
     host.ctx.actor_kind = ActorKind::Service;
@@ -236,18 +235,27 @@ async fn retained_signed_collection_on_postgres_bus() -> TestResult {
         &host.query,
     )
     .await?;
+    drop(svc);
     let Host {
-        owner,
+        runtime,
         ctx,
         bus,
         query,
         ..
     } = host.reopen().await?;
-    let mut collection = svc
+    let svc = service(&ctx, &key);
+    let facts = [
+        retained::member(&key, 4, false),
+        retained::member(&key, 8, true),
+        retained::member(&key, 19, false),
+    ];
+    let mut collection = json!(retained::page(&svc, &key, 2, &facts));
+    let saved = svc
         .inspect(&query, &ctx, json!({"retained":true}))
         .await?
-        .data["collection"]
-        .clone();
+        .data;
+    assert_eq!(saved["index"], 1);
+    assert_eq!(saved["collection"]["body"], collection["body"]);
     collection["after"] = json!(2);
     let grant = jcs_sha256_hex(&(
         &ctx.actor_id,
@@ -262,23 +270,29 @@ async fn retained_signed_collection_on_postgres_bus() -> TestResult {
         &json!({"aggregateId":ctx.org_id,"outcome":"REFUSED_GL_RANGE","evidence":payload}),
     )?;
     let id = aifina_core::CommandReceiptId::generate();
+    let prologue = crate::TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)?;
+    let mut tx = crate::begin_write_tx(&runtime, &prologue).await?;
     sqlx::query("INSERT INTO cmd_receipt(id,org_id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',201,$6,1,1)")
-        .bind(id.as_str()).bind(ctx.org_id.as_str()).bind(INGEST).bind(slot).bind(hash).bind(result).execute(&owner).await?;
+        .bind(id.as_str()).bind(ctx.org_id.as_str()).bind(INGEST).bind(slot).bind(hash).bind(result).execute(tx.conn()).await?;
+    tx.commit().await?;
     let cached = svc.dispatch(&bus, &ctx, INGEST, payload).await?;
     assert!(cached.idempotency_replayed);
     assert_eq!(cached.cmd_receipt_id, id);
+    assert_eq!(cached.status_code, 201);
+    assert_eq!(cached.data["outcome"], "REFUSED_GL_RANGE");
     let replacement = retained::page(&svc, &key, 4, &[retained::member(&key, 19, false)]);
-    assert_eq!(
-        svc.dispatch(
+    let error = svc
+        .dispatch(
             &bus,
             &ctx,
             INGEST,
-            json!({"kind":"collection","collection":replacement,"index":0})
+            json!({"kind":"collection","collection":replacement,"index":0}),
         )
         .await
-        .unwrap_err()
-        .status,
-        409
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (409, "axioma.idempotency.fingerprint_mismatch")
     );
     Ok(())
 }
