@@ -126,6 +126,24 @@ async fn mcp_catalog_and_annotations_invariants() {
         (status, serde_json::from_slice::<Value>(&bytes).unwrap())
     };
     let snapshot = state.authz.compile_snapshot_for_ctx(&ctx, 1).unwrap();
+    // Give all six facades their abilities, including the two out-of-scope tools.
+    let mut full = snapshot.to_owned();
+    full.effective_mask = aifina_authz::AbilityBitMask::from_keys(&[
+        "treasury.calendar.read",
+        "doc.primary.read",
+        "org.party.read",
+        "inventory.movement.post",
+        "doc.primary.draft",
+    ]);
+    let page = crate::mcp::disclosure::list_live_tools(catalog, &[], &json!({}), &ctx, &full, true)
+        .unwrap();
+    let ids: Vec<_> = page["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["_meta"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["F03", "F01", "F02", "F06"]);
     for sibling in [false, true] {
         let (status, page) = rpc("tools/list", json!({}), sibling).await;
         assert_eq!(status, 200, "{page}");

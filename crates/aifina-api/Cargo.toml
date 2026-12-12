@@ -65,6 +65,8 @@ zeroize = { workspace = true }
 tempfile.workspace = true
 
 [dev-dependencies]
+jsonschema.workspace = true
+proptest.workspace = true
 zip.workspace = true
 aifina-xml-xsd.workspace = true
 rcgen = "0.14"

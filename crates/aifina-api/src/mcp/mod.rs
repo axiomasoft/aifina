@@ -5,7 +5,7 @@
 //! - Startup-validated [`aifina_authz::McpToolRegistry`] omits all 9 `ai_forbidden` tools from `tools/list`.
 //! - Direct `tools/call` for any `ai_forbidden` tool returns `403 aifina.auth.ai_execution_forbidden`
 //!   even with fresh `HumanActorProof` (`Access 01 §3`).
-//! - Arguments are recursively checked by [`BoundaryFreePayloadValidator`].
+//! - Arguments are recursively checked by [`aifina_authz::BoundaryFreePayloadValidator`].
 //! - Every tool call is authorized via live PDP against its registered ability, routed strictly
 //!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
 //!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
@@ -27,7 +27,7 @@ pub(crate) use services::dispatch_versioned;
 
 use std::sync::Arc;
 
-use aifina_authz::{AbacContext, BoundaryFreePayloadValidator};
+use aifina_authz::AbacContext;
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_ports::QueryRequest;
 use axum::body::Body;
@@ -174,7 +174,7 @@ async fn dispatch(
         );
         return jcs_problem_response_with_headers(&prob, None, None);
     }
-    if let Err(prob) = BoundaryFreePayloadValidator::validate_json(&req.params, "") {
+    if let Err(prob) = catalog::context_keys::validate(&req.params, "") {
         return jcs_problem_response_with_headers(&prob, None, None);
     }
 

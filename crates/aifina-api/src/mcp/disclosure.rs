@@ -128,7 +128,7 @@ pub(super) fn list_live_tools(
     sibling: bool,
 ) -> Result<serde_json::Value, aifina_core::ProblemDetails> {
     use super::{budget_problem, pagination::SafePageBuilder};
-    use aifina_core::{ProblemDetails, canonicalize_jcs_bytes};
+    use aifina_core::ProblemDetails;
     use serde_json::json;
     use std::sync::LazyLock;
 
@@ -159,15 +159,6 @@ pub(super) fn list_live_tools(
     };
     let intent = param("query")?.unwrap_or("");
     let cursor = param("cursor")?;
-    let scope = canonicalize_jcs_bytes(&(
-        &ctx.tenant_id,
-        &ctx.org_id,
-        &ctx.session_id,
-        &snapshot.catalog_merkle_root,
-        sibling,
-        intent,
-    ))
-    .map_err(|e| budget_problem(e.into()))?;
     enum Listed<'a> {
         Canonical(&'a str, &'a super::catalog::ToolDefinition<'static>),
         Registered(&'a aifina_authz::McpToolDescriptor),
@@ -219,7 +210,7 @@ pub(super) fn list_live_tools(
             }))
         }
     }).collect::<Result<Vec<_>, ProblemDetails>>()?;
-    let page = SafePageBuilder::new(key, &scope)
+    let page = SafePageBuilder::for_listing(key, ctx, snapshot, sibling, intent)
         .map_err(budget_problem)?
         .build(
             &descriptors,

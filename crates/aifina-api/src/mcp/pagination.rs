@@ -68,6 +68,25 @@ pub struct ToolPage<'a, T> {
 pub struct SafePageBuilder(Hmac<Sha256>);
 
 impl SafePageBuilder {
+    /// Bind continuation to the authenticated session, catalog watermark and selection.
+    pub fn for_listing(
+        key: &[u8; 32],
+        ctx: &aifina_core::TenantCtx,
+        snapshot: &aifina_authz::SubjectSnapshot,
+        sibling: bool,
+        intent: &str,
+    ) -> Result<Self, PageError> {
+        let scope = canonicalize_jcs_bytes(&(
+            &ctx.tenant_id,
+            &ctx.org_id,
+            &ctx.session_id,
+            &snapshot.catalog_merkle_root,
+            sibling,
+            intent,
+        ))?;
+        Self::new(key, &scope)
+    }
+
     /// Domain-separate the MAC by purpose and length-delimited context.
     pub fn new(key: &[u8; 32], scope: &[u8]) -> Result<Self, PageError> {
         let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| PageError::InvalidCursor)?;

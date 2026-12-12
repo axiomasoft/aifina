@@ -141,6 +141,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff 0.2.46",
+ "jsonschema",
+ "proptest",
  "rcgen",
  "reqwest",
  "rmcp",

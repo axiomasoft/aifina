@@ -1,5 +1,6 @@
 //! MCP catalog identities, wire-name encoding and tool descriptor invariants.
 mod arguments;
+pub(super) mod context_keys;
 mod domain_128_tools;
 mod federation_6_tools;
 mod scenario_schema;
@@ -71,14 +72,18 @@ pub fn wire_name(logical: &str) -> Result<String, CatalogError> {
     }) {
         return Err(CatalogError::InvalidName(logical.into()));
     }
-    Ok(logical.replace(
+    let wire = logical.replace(
         '.',
         if logical.starts_with("aifina.") {
             "_"
         } else {
             "__"
         },
-    ))
+    );
+    if wire.len() > 64 {
+        return Err(CatalogError::InvalidName(logical.into()));
+    }
+    Ok(wire)
 }
 
 /// Effect summary shared by the client hints and the authoritative server metadata.
@@ -156,7 +161,7 @@ impl ToolDefinition<'_> {
                 format!("MCP execution is forbidden for {}", self.logical_name),
             ));
         }
-        aifina_authz::BoundaryFreePayloadValidator::validate_json(args, "arguments")?;
+        context_keys::validate(args, "arguments")?;
         let invalid = || {
             ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
@@ -264,7 +269,7 @@ impl<'a> ToolCatalog<'a> {
                 || tool.annotations.read_only_hint && tool.annotations.destructive_hint
                 || tool.arguments.iter().any(|arg| {
                     arg.name.is_empty()
-                        || aifina_authz::BoundaryFreePayloadValidator::is_context_arg(arg.name)
+                        || context_keys::reserved(arg.name)
                         || !fields.insert(arg.name)
                 })
             {
@@ -298,7 +303,9 @@ impl<'a> ToolCatalog<'a> {
                 id: Some(t.id),
                 name,
                 description: t.description,
-                authorized: !t.ai_forbidden() && snapshot.has_effective_ability(t.ability),
+                authorized: t.id.in_scope(false)
+                    && !t.ai_forbidden()
+                    && snapshot.has_effective_ability(t.ability),
                 tool: t,
             }),
             intent,
