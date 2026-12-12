@@ -9,32 +9,47 @@ use aifina_store_sqlite::{
 use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
+#[path = "../../aifina-api/tests/approval_restart/conformance.rs"]
+mod conformance;
+#[path = "../../aifina-api/tests/approval_restart/decision.rs"]
+mod decision;
+
+const EXPECT: [&str; 4] = [
+    "MGMT:debit:26:43:USD",
+    "MGMT:credit:62:43:USD",
+    "RSBU:debit:26:43:USD",
+    "RSBU:credit:62:43:USD",
+];
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
     let signing = SigningKey::from_bytes(&[71; 32]);
     if std::env::var_os("AIFINA_CONFIRMATION_SMOKE_CHILD").is_none() {
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .arg("hitl_primary_commit_and_replay")
-            .env("AIFINA_CONFIRMATION_SMOKE_CHILD", "1")
-            .env("AIFINA_HITL_STATE_KEY_HEX", hex::encode([19; 32]))
-            .env(
-                "AIFINA_HITL_SOURCE_VERIFY_KEY_HEX",
-                hex::encode(signing.verifying_key().as_bytes()),
-            )
-            .env("AIFINA_HITL_AGENT_ACTOR_ID", ActorId::generate().as_str())
-            .status()?;
-        assert!(status.success());
+        for mode in ["signed", "delegated", "direct"] {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["hitl_primary_commit_and_replay", "--nocapture"])
+                .env("AIFINA_CONFIRMATION_SMOKE_CHILD", mode)
+                .env("AIFINA_HITL_STATE_KEY_HEX", hex::encode([19; 32]))
+                .env(
+                    "AIFINA_HITL_SOURCE_VERIFY_KEY_HEX",
+                    hex::encode(signing.verifying_key().as_bytes()),
+                )
+                .env("AIFINA_HITL_AGENT_ACTOR_ID", ActorId::generate().as_str())
+                .status()?;
+            assert!(status.success(), "{mode}");
+        }
         return Ok(());
     }
-    let (_dir, _db, _seal, org, init) = initialize().await?;
+    let (_dir, dir, seal, org, init) = initialize().await?;
     let engine = &init.core.engine;
     let mut ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
     ctx.active_role_id = PersonaId::ChiefAccountant.as_str().into();
     let mut source: Source =
         serde_json::from_str(include_str!("../tests/fixtures/confirmation_source.json"))?;
     source.org_id = org.clone();
+    source.grant_id = aifina_core::PrefixedUlid::generate("grt")?;
     let doc = &source.postings["26"].document_id;
     let tx = engine.host.begin_immediate_write().await?;
     let conn = tx.conn()?;
@@ -61,6 +76,76 @@ async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
             party.as_str()
         ],
     )?;
+    let mode = std::env::var("AIFINA_CONFIRMATION_SMOKE_CHILD")?;
+    if mode != "signed" {
+        let mut agent = decision::person(&ctx);
+        agent.actor_kind = ActorKind::Ai;
+        agent.actor_id = ActorId::parse(&std::env::var("AIFINA_HITL_AGENT_ACTOR_ID")?)?;
+        conn.execute(
+            "INSERT INTO agt_session(org_id,id,actor_id,created_at_ms) VALUES(?1,?2,?3,1)",
+            [org.as_str(), ctx.session_id.as_str(), ctx.actor_id.as_str()],
+        )?;
+        assert_eq!(
+            conn.execute(
+                "UPDATE agt_session SET is_tainted=1 WHERE org_id=?1 AND id=?2 AND is_tainted=0",
+                [org.as_str(), ctx.session_id.as_str()]
+            )?,
+            1
+        );
+        tx.commit()?;
+        decision::exercise(
+            engine.command_bus.as_ref(),
+            &agent,
+            &source,
+            mode == "delegated",
+            Some(&ctx),
+            None,
+        )
+        .await?;
+        if mode == "direct" {
+            conformance::exercise(
+                engine.command_bus.as_ref(),
+                &crate::adapters::NativeSemanticQuery(engine.host.clone()),
+                &ctx,
+                200,
+            )
+            .await?;
+        }
+        crate::api::shutdown_graceful(&init.core, 5000).await?;
+        drop(init);
+        let reopened = crate::api::open_local_core(
+            dir,
+            org.to_string(),
+            "in_memory_test".into(),
+            crate::api::KeystoreUnlockCredential::master_password(
+                "StoreTesting#2026!".into(),
+                false,
+            ),
+            seal,
+        )
+        .await?;
+        let tx = reopened.engine.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        let lines = db
+            .prepare(decision::LINES)?
+            .query_map([org.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(lines, EXPECT);
+        let counts:(i64,i64,i64,i64,i64)=db.query_row("SELECT
+            (SELECT count(*) FROM agt_confirmation_tokens WHERE org_id=?1 AND status='committed' AND revision=1 AND length(token_digest)=32),
+            (SELECT count(*) FROM agt_events WHERE org_id=?1 AND hitl_decision='approve' AND metadata->>'event'='ACTION_COMMITTED' AND metadata NOT LIKE '%mfa_%' AND result NOT LIKE '%proofToken%'),
+            (SELECT used_minor FROM agt_autonomy_grants WHERE org_id=?1),
+            (SELECT is_tainted FROM agt_session WHERE org_id=?1 AND id=?2),
+            (SELECT count(*) FROM agt_events WHERE org_id=?1 AND metadata->>'vector' IS NOT NULL)",
+            [org.as_str(),ctx.session_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+        assert_eq!(
+            counts,
+            (1, 1, 43, 1, if mode == "direct" { 213 } else { 0 })
+        );
+        tx.commit()?;
+        crate::api::shutdown_graceful(&reopened, 5000).await?;
+        return Ok(());
+    }
     tx.commit()?;
     let sig = hex::encode(signing.sign(&canonicalize_jcs_bytes(&source)?).to_bytes());
     let bytes = canonicalize_jcs_bytes(&json!({"source":source,"signature":sig}))?;
@@ -76,7 +161,7 @@ async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
         Ok(serde_json::from_str::<Value>(&raw)?["result"].clone())
     };
     let original = prepare(7).await?;
-    assert_eq!(original["resultType"], "input_required", "{original}");
+    assert_eq!(original["resultType"], "input_required");
     let other = prepare(8).await?;
     let host = engine.mcp_host.get().ok_or("missing host")?;
     let host = host.as_ref().map_err(Clone::clone)?;
@@ -107,11 +192,27 @@ async fn scenario_runner_hitl_primary_commit_and_replay() -> Result<()> {
     assert_eq!(call(reject).await?["result"]["decision"], "reject");
     edit["proofToken"] = json!("step-up");
     attest("step-up", &original["challenge"])?;
-    assert_eq!(call(edit.clone()).await?["status"], 403);
+    let denial = call(edit.clone()).await?;
+    assert_eq!(denial["status"], 403);
+    assert_eq!(denial["code"], "aifina.auth.permission_denied");
     attest("step-up", &pending["result"]["challenge"])?;
     let commit = call(edit.clone()).await?;
     assert_eq!(commit["result"]["revision"], 2, "{commit}");
-    assert_eq!(call(edit).await?, commit);
+    let replay = call(edit).await?;
+    assert_eq!(replay["result"]["revision"], 2);
+    assert_eq!(replay["result"]["decision"], "edit_and_commit");
+    let retry = decision::person(&ctx);
+    decision::grant(&host.authz, &retry)?;
+    host.authz.register_verified_mfa("retry-factor",serde_json::from_value(json!({
+        "actorUserId":retry.actor_id,"sessionId":retry.session_id,"issuedAtEpochSeconds":now,
+        "factorKind":"webauthn_passkey","verified":true,"boundOperation":challenge["result"]["challenge"]}))?);
+    let req = canonicalize_jcs_string(&rpc(
+        10,
+        json!({"confirmation":{"requestState":other["requestState"],"action":"reject","proofToken":"retry-factor"}}),
+    ))?;
+    let terminal: Value = serde_json::from_str(&services.loopback(&retry, &req, now).await?)?;
+    assert_eq!(terminal["status"], 410);
+    assert_eq!(terminal["code"], "aifina.tx2.plan_terminal");
     let tx = engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let streak:i64=db.query_row("SELECT confirmed_count FROM org_categorization_memory WHERE org_id=?1 AND party_id=?2 AND category='26'",[org.as_str(),party.as_str()],|r|r.get(0))?;
