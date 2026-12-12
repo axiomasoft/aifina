@@ -348,3 +348,21 @@ mod migration_ingest;
 
 #[cfg(test)]
 mod onec_import;
+
+impl crate::api::AifinaLocalCore {
+    /// Rust host only. Operator trust roots and egress come from the native composition root.
+    pub async fn poll_tks(
+        &self,
+        operators: &aifina_store_sqlite::engines::tks::delivery::Operators,
+        egress: &dyn aifina_ports::EgressPort,
+    ) -> Result<aifina_ports::TksDocflowDelta, ProblemDetailsDto> {
+        let ctx = self
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        let reads = crate::adapters::NativeSemanticQuery(self.engine.host.clone());
+        operators
+            .poll(&ctx, self.engine.command_bus.as_ref(), &reads, egress, None)
+            .await
+            .map_err(problem_from_core)
+    }
+}

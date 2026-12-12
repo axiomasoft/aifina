@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod delivery;
 pub mod demand_504_builder;
+mod demands;
 pub mod mchd_envelope;
 pub mod operator;
 pub mod submission_orchestrator;

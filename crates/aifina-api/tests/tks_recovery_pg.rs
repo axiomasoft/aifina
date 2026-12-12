@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 mod journal_host;
 #[path = "../../aifina-testkit/tests/support/tks_recovery.rs"]
 mod recovery;
-use recovery::{Case, FAULTS, QUEUED, TestResult};
+use recovery::{Case, FAULTS, QUEUED, TestResult, outage};
 
 const DB: &str = "receipts";
 const FENCED: &str = "axioma.sys.placement_fenced";
@@ -32,18 +32,20 @@ async fn takeover_before_send_and_after_lost_response() -> TestResult {
         .as_ref()
         .map_err(String::as_str)?;
     let bootstrap = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin")).await?;
-    sqlx::query("CREATE DATABASE paused")
-        .execute(&bootstrap)
-        .await?;
+    for sql in [
+        "CREATE DATABASE paused",
+        "CREATE DATABASE bare",
+        "CREATE DATABASE switched",
+        "CREATE DATABASE standby",
+    ] {
+        sqlx::query(AssertSqlSafe(sql.to_owned()))
+            .execute(&bootstrap)
+            .await?;
+    }
     bootstrap.close().await;
-    for (db, accepted) in [("paused", false), (DB, true)] {
+    for db in ["paused", DB, "bare", "switched", "standby"] {
         let case = Case::new()?;
-        with_pg_custody_context(
-            case.ctx.to_owned(),
-            false,
-            Box::pin(run(&case, pg, db, accepted)),
-        )
-        .await?;
+        with_pg_custody_context(case.ctx.to_owned(), false, Box::pin(run(&case, pg, db))).await?;
     }
     Ok(())
 }
@@ -114,7 +116,7 @@ impl Writer {
     }
 }
 
-async fn run(case: &Case, pg: &TestPg19, db: &str, accepted: bool) -> TestResult {
+async fn run(case: &Case, pg: &TestPg19, db: &'static str) -> TestResult {
     let c = &case.ctx;
     let admin = journal_host::initialize_in(pg, &[c], db).await?;
     let (global, rows) = filing(true)?;
@@ -138,6 +140,23 @@ async fn run(case: &Case, pg: &TestPg19, db: &str, accepted: bool) -> TestResult
         .await?;
     assert_eq!(response, QUEUED);
     tx.commit().await?;
+    if !matches!(db, DB | "paused") {
+        let provider = case.outage(&old.store(), db).await?;
+        old.close().await?;
+        admin.close().await;
+        let new = open(1).await?;
+        case.resume(&new.store(), &new.vault, &provider).await?;
+        let mut tx = begin_read_tx(&new.pool, &new.ctx).await?;
+        let actual: String = sqlx::query_scalar(outage::STATE)
+            .bind(ORG)
+            .bind(ID)
+            .fetch_one(tx.conn())
+            .await?;
+        assert_eq!(actual, outage::expected(db));
+        tx.commit().await?;
+        return new.close().await;
+    }
+    let accepted = db == DB;
     let winner = case.race(&old.store()).await?;
     old.verify(false).await?;
     if accepted {

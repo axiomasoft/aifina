@@ -1,22 +1,25 @@
 //! Shared integration contract compiled by the two host binaries only.
-use aifina_authz::TrustedMfaEvidence;
+#[path = "tks_outage.rs"]
+pub(super) mod outage;
+#[path = "tks_approval.rs"]
+mod tks_approval;
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TaxId, TenantCtx,
     TenantId,
 };
 use aifina_ports::{
     BoxFuture, CustodyBlobRef, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse,
-    FileCustodyPort, HumanActorProof, TksPdoReceipt,
+    FileCustodyPort, TksPdoReceipt,
 };
 use aifina_store_sqlite::engines::tks::{
-    approval::{ABILITY, Approval},
+    approval::Approval,
     delivery::{Claim, DeliveryStore, OperatorEndpoint, Operators, Transition, deliver},
 };
 use aifina_testkit::{
     tks_history::{ORG, TENANT},
     tks_receipts::*,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::time::Duration;
 use tokio::{sync::Barrier, time::timeout};
 
@@ -61,6 +64,7 @@ impl Case {
             journal: ReceiptJournal::default(),
             standby: Operators {
                 astral: None,
+                verification_keys: Default::default(),
                 kontur: OperatorEndpoint {
                     uri: "https://standby.test/submit".into(),
                     pin: "7".repeat(64),
@@ -70,31 +74,7 @@ impl Case {
     }
 
     pub(super) fn approved(&self) -> TestResult<(Approval, Value)> {
-        let c = &self.ctx;
-        let now = CLAIM_AT / 1000;
-        let body = json!({"authorityCode":"7701","returnId":"tax_01J0000000000000000000041M","submissionId":ID,"signatureB64":signature()});
-        let proof = HumanActorProof {
-            actor_user_id: c.actor_id.to_owned(),
-            session_id: c.session_id.to_owned(),
-            proof_token: "verified-factor".into(),
-            issued_at_epoch_seconds: now,
-            max_age_seconds: 300,
-        };
-        let evidence = TrustedMfaEvidence {
-            actor_user_id: c.actor_id.to_owned(),
-            session_id: c.session_id.to_owned(),
-            issued_at_epoch_seconds: now,
-            factor_kind: "webauthn_passkey".into(),
-            verified: true,
-            payment_scope: None,
-            bound_operation: Some(ABILITY.into()),
-            bound_account: None,
-            bound_amount_minor: None,
-        };
-        Ok((
-            Approval::verify(c, &body, proof, &evidence, false, now)?,
-            body,
-        ))
+        Ok(tks_approval::approved(&self.ctx, CLAIM_AT / 1000, None)?)
     }
 
     pub(super) async fn race(&self, store: &impl DeliveryStore) -> TestResult<Claim> {
@@ -118,14 +98,8 @@ impl Case {
         Ok(winner)
     }
 
-    pub(super) async fn send(
-        &self,
-        store: &(impl DeliveryStore + Sync),
-        claim: Claim,
-        status: u16,
-        code: &str,
-    ) -> TestResult {
-        let req = EgressRequest {
+    fn request(&self) -> EgressRequest {
+        EgressRequest {
             org_id: self.ctx.org_id.to_owned(),
             connector_key: "ASTRAL_PLATFORM".into(),
             method: EgressHttpMethod::Post,
@@ -134,7 +108,16 @@ impl Case {
             body_bytes: Some(signed().into_bytes()),
             enforce_draft_only_payload_guard: false,
             tls_pin_sha256: Some("8".repeat(64)),
-        };
+        }
+    }
+
+    pub(super) async fn send(
+        &self,
+        store: &(impl DeliveryStore + Sync),
+        claim: Claim,
+        status: u16,
+        code: &str,
+    ) -> TestResult {
         let gateway = Gateway {
             case: self,
             store,
@@ -149,7 +132,7 @@ impl Case {
                 &gateway,
                 CLAIM_AT,
                 claim,
-                Some(req),
+                Some((&self.standby, self.request())),
             ),
         )
         .await?;

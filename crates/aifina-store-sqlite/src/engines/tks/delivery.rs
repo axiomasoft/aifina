@@ -8,6 +8,7 @@ use aifina_ports::{
 };
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -28,12 +29,62 @@ pub struct Operators {
     pub astral: Option<OperatorEndpoint>,
     /// Kontur Extern standby gateway.
     pub kontur: OperatorEndpoint,
+    /// Hex Ed25519 public keys by provider and CALENDAR, from trusted host configuration.
+    #[serde(default, rename = "verificationKeys")]
+    pub verification_keys: BTreeMap<String, String>,
 }
 impl Operators {
     pub(super) fn selected(&self) -> (&'static str, &OperatorEndpoint) {
         self.astral
             .as_ref()
             .map_or(("KONTUR_EXTERN", &self.kontur), |e| ("ASTRAL_PLATFORM", e))
+    }
+}
+/// Evidence is created only after verifying the primary's signed refusal.
+#[derive(Clone)]
+pub struct Refusal {
+    org: OrgId,
+    id: TaxId,
+    digest: String,
+}
+impl Operators {
+    /// Check the operator-level reply, then prepare the exact same request for standby.
+    pub fn standby(
+        &self,
+        ctx: &TenantCtx,
+        id: &TaxId,
+        request: &EgressRequest,
+        reply: &EgressResponse,
+    ) -> Result<Option<(Transition, EgressRequest)>, ProblemDetails> {
+        if reply.status_code != 503 || request.connector_key != "ASTRAL_PLATFORM" {
+            return Ok(None);
+        }
+        let bytes = request
+            .body_bytes
+            .as_deref()
+            .ok_or_else(|| invalid("missing signed payload"))?;
+        let digest = hex::encode(Sha256::digest(bytes));
+        let expected = json!({"orgId":ctx.org_id,"deliveryKey":id,"operatorName":"ASTRAL_PLATFORM",
+            "outcome":"DEFINITIVELY_NOT_ACCEPTED","payloadSha256":digest,"status":503});
+        if !self.astral.as_ref().is_some_and(|e| {
+            request.target_uri == e.uri && request.tls_pin_sha256.as_ref() == Some(&e.pin)
+        }) || request.org_id != ctx.org_id
+            || request.headers.get("Idempotency-Key").map(String::as_str) != Some(id.as_str())
+            || self.authenticate("ASTRAL_PLATFORM", &reply.body_bytes)? != expected
+        {
+            return Err(super::demands::forbidden());
+        }
+        let retry =
+            self.kontur
+                .request(&ctx.org_id, id.as_str(), "KONTUR_EXTERN", bytes.to_vec())?;
+        Ok(Some((
+            Transition::Refused(Refusal {
+                org: ctx.org_id.clone(),
+                id: id.clone(),
+                digest,
+            }),
+            retry,
+        )))
     }
 }
 /// One short transaction on the admitted writer.
@@ -43,6 +94,8 @@ pub enum Transition {
     Inspect,
     /// Reserve a single send. Acquiring an existing reservation permits status lookup only.
     Claim(&'static str),
+    /// Switch the single reservation on definitive primary non-acceptance.
+    Refused(Refusal),
     /// Persist the operator receipt and custody reference.
     Acknowledge(TksPdoReceipt, String),
 }
@@ -97,7 +150,40 @@ pub async fn transition(
             .ok_or_else(|| invalid("invalid stored effect"))
     };
     match (get("state")?, change) {
-        ("DELIVERED_OPERATOR", _) => Ok(Claim::Complete),
+        (
+            "DELIVERED_OPERATOR"
+            | "RECEIVED_FNS"
+            | "ACCEPTED"
+            | "REJECTED"
+            | "CLARIFICATION_REQUESTED",
+            change,
+        ) => {
+            if let Transition::Acknowledge(pdo, _) = change
+                && (pdo.operator_name != get("operator_name")?
+                    || pdo.submission_id != *id.as_prefixed())
+            {
+                return Err(invalid("unrelated late PDO"));
+            }
+            Ok(Claim::Complete)
+        }
+        ("SENT", Transition::Refused(proof)) => {
+            let raw = get("payload_jcs")?;
+            if proof.org != ctx.org_id
+                || proof.id != *id
+                || proof.digest != hex::encode(Sha256::digest(raw.as_bytes()))
+            {
+                return Err(invalid("refusal does not match signed effect"));
+            }
+            let changed=db.execute("UPDATE ru_tks_docflow SET operator_name='KONTUR_EXTERN',updated_at_ms=$3
+                WHERE org_id=$1 AND id=$2 AND state='SENT' AND operator_name='ASTRAL_PLATFORM'
+                AND EXISTS (SELECT 1 FROM sys_outbox WHERE org_id=$1 AND event_id=$2 AND topic=$4 AND status='PENDING' AND payload_jcs=$5)",
+                vec![org.into(),id.as_str().into(),now.into(),TOPIC.into(),raw.into()]).await?;
+            match changed {
+                1 => Ok(Claim::Send(raw.to_owned())),
+                0 if get("operator_name")? == "KONTUR_EXTERN" => Ok(Claim::Lookup),
+                _ => Err(invalid("could not reserve standby")),
+            }
+        }
         ("QUEUED", Transition::Inspect) => Ok(Claim::Send(get("payload_jcs")?.to_owned())),
         ("SENT", Transition::Inspect) => Ok(Claim::Lookup),
         ("SENT", Transition::Claim(_)) => Ok(Claim::Lookup),
@@ -185,7 +271,16 @@ pub async fn deliver(
     let claim = store
         .transition(ctx, id, Transition::Claim(provider), now)
         .await?;
-    let Some(response) = reservation::dispatch(store, ctx, id, egress, now, claim, request).await?
+    let Some(response) = reservation::dispatch(
+        store,
+        ctx,
+        id,
+        egress,
+        now,
+        claim,
+        request.map(|r| (ops, r)),
+    )
+    .await?
     else {
         return Ok(());
     };
@@ -326,4 +421,20 @@ fn verify_signatures(raw: &str, now: i64) -> Result<(), ProblemDetails> {
         check(&m.xml_bytes, m.signature_bytes)?;
     }
     Ok(())
+}
+
+// Polling advances docflow timestamps. The immutable PDO event retains the acceptance time.
+pub(super) async fn pdo(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &str,
+) -> Result<String, ProblemDetails> {
+    let filter: serde_json::Value = serde_json::from_str(filters).map_err(invalid)?;
+    let id: TaxId = serde_json::from_value(filter["submissionId"].to_owned()).map_err(invalid)?;
+    let rows=db.rows("SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='ru.tks.pdo' AND replace(payload_jcs,$2,'')<>payload_jcs",vec![ctx.org_id.as_str().into(),format!(r#""submissionId":"{id}""#).into()]).await?;
+    let [row] = rows.as_slice() else {
+        return Err(invalid("PDO is not yet available"));
+    };
+    let event: serde_json::Value = serde_json::from_str(&row["payload_jcs"]).map_err(invalid)?;
+    canonicalize_jcs_string(&event["pdo"]).map_err(invalid)
 }

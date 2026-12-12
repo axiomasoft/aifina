@@ -112,7 +112,7 @@ pub(crate) async fn submit(
         ))
         .await;
     if response.status().is_success() {
-        super::tks_worker::wake(s, ctx);
+        super::tks_worker::wake(s, ctx, true);
     }
     response
 }
@@ -137,7 +137,12 @@ pub(crate) async fn demands(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    execute_query_view(s, c, "ru.tks.demands", json!({})).await
+    let ctx = c.tenant_ctx.clone();
+    let result = execute_query_view(s.clone(), c, "ru.tks.demands", json!({})).await;
+    if result.status().is_success() {
+        super::tks_worker::wake(s, ctx, false);
+    }
+    result
 }
 #[derive(Deserialize)]
 pub(crate) struct BookFilters {

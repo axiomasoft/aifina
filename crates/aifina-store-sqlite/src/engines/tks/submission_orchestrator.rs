@@ -6,7 +6,7 @@ mod submission_authority;
 use super::{
     approval,
     demand_504_builder::{DemandAnswer, DemandItem, build_answer},
-    invalid,
+    demands, invalid,
     mchd_envelope::MchdFormat,
 };
 use crate::engines::usn::{self, UsnStore};
@@ -33,7 +33,7 @@ pub const TOPIC: &str = "ru.tks.signed_container";
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         SUBMIT => Some(approval::ABILITY),
-        PACKAGE | super::operator::ION => Some("tax.calculation.run"),
+        PACKAGE | demands::RECORD | super::operator::ION => Some("tax.calculation.run"),
         aifina_config_payroll::payroll_statutory::COMPILE => {
             Some(aifina_config_payroll::payroll_statutory::ABILITY)
         }
@@ -43,7 +43,12 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 /// Both stores register the same semantic projections.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     match key {
-        "ru.tks.demands" | "ru.tks.pdo" | "ru.tks.outbox" | "ru.tks.export" | "ru.tks.prepare"
+        "ru.tks.demands"
+        | "ru.tks.pdo"
+        | "ru.tks.outbox"
+        | "ru.tks.export"
+        | "ru.tks.prepare"
+        | demands::CURSOR
         | "ru.tks.ens" => Some("tax.register.read"),
         _ => usn::query_ability(key),
     }
@@ -82,6 +87,7 @@ struct SignedReturn {
     authority_code: String,
     signature_b64: String,
     mchd: Option<Attachment>,
+    response: Option<demands::Response>,
     #[serde(default, rename = "approvalIssuedAt")]
     _approval_issued_at: Option<i64>,
 }
@@ -251,6 +257,10 @@ pub async fn command(
     if key == aifina_config_payroll::payroll_statutory::COMPILE {
         return aifina_config_payroll::payroll_statutory::compile(db, host, ctx, raw, now).await;
     }
+    if key == demands::RECORD {
+        verify_org(db, ctx).await?;
+        return demands::record(db, ctx, raw, now).await;
+    }
     if key != SUBMIT && key != PACKAGE && key != super::operator::ION {
         return usn::command(db, host, ctx, key, raw, idem, now).await;
     }
@@ -277,7 +287,8 @@ pub async fn command(
     if let Some(archive) =
         crate::engines::archive::submission::prepared(db, ctx, &req.return_id).await?
     {
-        if req.authority_code != archive.authority_code
+        if req.response.is_some()
+            || req.authority_code != archive.authority_code
             || req
                 .submission_id
                 .as_ref()
@@ -331,10 +342,17 @@ pub async fn command(
         .form_code
         .strip_prefix("KND")
         .unwrap_or(&snap.form_code);
-    let payload=canonicalize_jcs_string(&json!({"submissionId":id,"formKnd":knd,"authorityCode":req.authority_code,"xmlB64":STANDARD.encode(xml),"signatureB64":req.signature_b64,"mchd":mchd})).map_err(invalid)?;
-    db.execute("INSERT INTO ru_tax_submission_outbox(id,org_id,snapshot_id,fns_authority_code,form_knd,artifact_sha256,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![id.as_str().into(),org.into(),req.return_id.as_str().into(),req.authority_code.into(),knd.into(),snap.content_sha256.into(),now.into()]).await?;
+    let mut body = json!({"submissionId":id,"formKnd":knd,"authorityCode":req.authority_code,"xmlB64":STANDARD.encode(xml),"signatureB64":req.signature_b64,"mchd":mchd});
+    if let Some(response) = &req.response {
+        body["response"] = json!(response);
+    }
+    let payload = canonicalize_jcs_string(&body).map_err(invalid)?;
+    db.execute("INSERT INTO ru_tax_submission_outbox(id,org_id,snapshot_id,fns_authority_code,form_knd,artifact_sha256,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![id.as_str().into(),org.into(),req.return_id.as_str().into(),req.authority_code.as_str().into(),knd.into(),snap.content_sha256.into(),now.into()]).await?;
     db.execute("INSERT INTO ru_tks_docflow(id,org_id,submission_id,operator_name,operator_docflow_id,state,updated_at_ms) VALUES($1,$2,$1,'ASTRAL_PLATFORM',$1,'QUEUED',$3)",vec![id.as_str().into(),org.into(),now.into()]).await?;
     db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,$3,$4,'PENDING',$5,$5)",vec![id.as_str().into(),org.into(),TOPIC.into(),payload.into(),now.into()]).await?;
+    if let Some(response) = req.response {
+        response.link(db, org, &req.authority_code, &id).await?;
+    }
     canonicalize_jcs_string(&json!({"aggregateId":id,"status":"QUEUED"})).map_err(invalid)
 }
 
@@ -399,19 +417,8 @@ pub async fn query(
     }
     verify_org(db, ctx).await?;
     let sql = match key {
-        "ru.tks.pdo" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Filter {
-                submission_id: TaxId,
-            }
-            let f: Filter = serde_json::from_str(filters).map_err(invalid)?;
-            let rows=db.rows("SELECT id,operator_name,operator_docflow_id,CAST(updated_at_ms AS TEXT) AS stamp FROM ru_tks_docflow WHERE org_id=$1 AND id=$2 AND state='DELIVERED_OPERATOR'",vec![ctx.org_id.as_str().into(),f.submission_id.as_str().into()]).await?;
-            let [r] = rows.as_slice() else {
-                return Err(invalid("PDO is not yet available"));
-            };
-            return canonicalize_jcs_string(&json!({"submissionId":f.submission_id,"operatorName":r.get("operator_name"),"docflowId":r.get("operator_docflow_id"),"acceptedAtEpochSeconds":r.get("stamp").ok_or_else(||invalid("missing PDO time"))?.parse::<i64>().map_err(invalid)?/1000})).map_err(invalid);
-        }
+        demands::CURSOR => return demands::cursor(db, ctx, filters).await,
+        "ru.tks.pdo" => return super::delivery::pdo(db, ctx, filters).await,
         "ru.tks.outbox" => {
             "SELECT o.id,o.snapshot_id,o.artifact_sha256,d.state,d.operator_name,d.operator_docflow_id FROM ru_tax_submission_outbox o JOIN ru_tks_docflow d ON d.org_id=o.org_id AND d.submission_id=o.id WHERE o.org_id=$1 UNION ALL SELECT d.id,NULL,NULL,d.state,d.operator_name,d.operator_docflow_id FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.id WHERE d.org_id=$1 AND d.submission_id IS NULL AND e.topic='ru.tks.signed_container' ORDER BY 1"
         }

@@ -23,15 +23,15 @@ use zeroize::Zeroizing;
 mod journal_host;
 #[path = "../../aifina-testkit/tests/support/tks_recovery.rs"]
 mod recovery;
-use recovery::{Case, FAULTS, QUEUED, TestResult};
+use recovery::{Case, FAULTS, QUEUED, TestResult, outage};
 
 const PASSWORD: &str = "StoreTesting#2026!";
 const FENCED: &str = "aifina.sys.placement_fenced";
 
 #[tokio::test]
 async fn takeover_before_send_and_after_lost_response() -> TestResult {
-    for accepted in [false, true] {
-        Box::pin(run(accepted)).await?;
+    for mode in ["paused", "accepted", "bare", "switched", "standby"] {
+        Box::pin(run(mode)).await?;
     }
     Ok(())
 }
@@ -177,7 +177,7 @@ impl Writer {
     }
 }
 
-async fn run(accepted: bool) -> TestResult {
+async fn run(mode: &'static str) -> TestResult {
     let case = Case::new()?;
     let (_root, dir, seal, org, init) =
         journal_host::initialize_for(case.ctx.org_id.to_owned()).await?;
@@ -196,6 +196,20 @@ async fn run(accepted: bool) -> TestResult {
     let open = || Writer::open(path, authority, &key, &bundle);
     let old = open().await?;
     old.queue(&case).await?;
+    if !matches!(mode, "paused" | "accepted") {
+        let provider = case.outage(&old.store(), mode).await?;
+        old.close().await?;
+        let new = open().await?;
+        case.resume(&new.store(), &new.vault, &provider).await?;
+        let tx = new.host.begin_immediate_write().await?;
+        let actual: String = tx
+            .conn()?
+            .query_row(outage::STATE, [org.as_str(), ID], |r| r.get(0))?;
+        assert_eq!(actual, outage::expected(mode));
+        tx.commit()?;
+        return new.close().await;
+    }
+    let accepted = mode == "accepted";
     let winner = case.race(&old.store()).await?;
     old.verify(false).await?;
     let wrong = if accepted {

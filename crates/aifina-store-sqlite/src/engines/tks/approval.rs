@@ -75,6 +75,9 @@ pub fn check(
     payload: &serde_json::Value,
     now: i64,
 ) -> Result<(), ProblemDetails> {
+    if key == super::demands::RECORD {
+        return super::demands::admit(ctx, payload);
+    }
     if key != SUBMIT {
         return Ok(());
     }

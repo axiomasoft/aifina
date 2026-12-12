@@ -172,11 +172,16 @@ impl<S: DeliveryStore + Send + Sync> TaxSubmissionPort for TksOperator<'_, S> {
         cursor: &'a str,
     ) -> BoxFuture<'a, Result<TksDocflowDelta, ProblemDetails>> {
         Box::pin(async move {
-            self.operator_read(
-                org,
-                json!({"operation":"pollDocflowAndDemands","cursorToken":cursor}),
-            )
-            .await
+            self.org(org)?;
+            self.operators
+                .poll(
+                    self.ctx,
+                    self.commands,
+                    self.reads,
+                    self.egress,
+                    Some(cursor),
+                )
+                .await
         })
     }
     fn request_ens_ion_reconciliation<'a>(

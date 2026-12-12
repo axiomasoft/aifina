@@ -46,17 +46,28 @@ impl EgressPort for Gateway {
         self.0.lookup_delivery_receipt(org, key)
     }
 }
-pub(super) fn wake(state: Arc<ApiState>, ctx: TenantCtx) {
+pub(super) fn wake(state: Arc<ApiState>, ctx: TenantCtx, outbound: bool) {
     let Some(path) = std::env::var_os("AIFINA_TKS_OPERATOR_CONFIG") else {
         return;
     };
     tokio::spawn(async move {
-        if let Err(e) = drain(&state, &ctx, PathBuf::from(path)).await {
+        if let Err(e) = aifina_store_pg::with_pg_custody_context(
+            ctx.clone(),
+            false,
+            drain(&state, &ctx, PathBuf::from(path), outbound),
+        )
+        .await
+        {
             tracing::warn!(org=%ctx.org_id,code=%e.code,"TKS delivery pending");
         }
     });
 }
-async fn drain(state: &ApiState, ctx: &TenantCtx, path: PathBuf) -> Result<(), ProblemDetails> {
+async fn drain(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    path: PathBuf,
+    outbound: bool,
+) -> Result<(), ProblemDetails> {
     let fail =
         |_| ProblemDetails::from_code("aifina.tks.config", "operator configuration unavailable");
     let config: Config =
@@ -67,6 +78,23 @@ async fn drain(state: &ApiState, ctx: &TenantCtx, path: PathBuf) -> Result<(), P
         PayrollGateway::open(&config.gateway_config)?,
         config.operators,
     );
+    if !gateway.1.verification_keys.is_empty()
+        && let Err(e) = gateway
+            .1
+            .poll(
+                ctx,
+                state.command_bus.as_ref(),
+                state.semantic_query.as_ref(),
+                &gateway,
+                None,
+            )
+            .await
+    {
+        tracing::warn!(org=%ctx.org_id,code=%e.code,"TKS inbox pending");
+    }
+    if !outbound {
+        return Ok(());
+    }
     let router = state
         .placement_router
         .as_ref()
