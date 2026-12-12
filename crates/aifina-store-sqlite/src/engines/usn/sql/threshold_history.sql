@@ -1,10 +1,9 @@
 SELECT t.window_key, t.filing_unit_id, t.rule_id, r.code, u.reporting_currency,
        CAST(r.config_json AS TEXT) AS config, CAST(t.threshold_minor AS TEXT) AS threshold,
-       (SELECT CAST(b.ytd_income_minor AS TEXT)
+       (SELECT CAST(COALESCE(SUM(b.income_gr4_minor), 0) AS TEXT)
           FROM ru_usn_kudir_entry b
-         WHERE b.org_id=t.org_id AND b.filing_unit_id=u.id AND b.vat_mode IS NOT NULL
-           AND b.operation_date BETWEEN p.period_start AND p.period_end AND b.operation_date<=$3
-         ORDER BY b.operation_date DESC,b.id DESC LIMIT 1) AS gross,
+         WHERE b.org_id=t.org_id AND b.vat_mode IS NOT NULL
+           AND b.tax_year=CAST(substr($3,1,4) AS INTEGER) AND b.operation_date<=$3) AS delta,
        (SELECT CAST(COUNT(*) AS TEXT)
           FROM ru_usn_kudir_entry b
          WHERE b.org_id=t.org_id AND b.filing_unit_id=u.id AND b.vat_mode IS NOT NULL

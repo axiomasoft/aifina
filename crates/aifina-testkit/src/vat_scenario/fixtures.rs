@@ -194,10 +194,34 @@ pub(crate) fn sign_with_rules(
     assets: &[&str],
     rules: Option<Vec<u8>>,
 ) -> Result<Release, String> {
-    let version = "2026.9.1-test.1";
+    sign_release(at_sec, assets, rules, "2026.9.1-test.1", 1, None)
+}
+/// Signs a later-effective RU VAT pack (`2026.9.2-test.2`, TUF v2) adding a `2026-07-01` rule.
+#[cfg(feature = "ru-harness")]
+pub fn build_ru_vat_later_pack(at_sec: i64) -> Result<Release, String> {
+    let r = json!({"rule_code":"ru.vat.22.h2_overlay","valid_from":"2026-07-01","valid_to":null,"rate_num":10,"rate_den":100,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'vat_h2_overlay' && base_minor != 0","minimum":null,"maximum":null,"repartition":{"RU:VAT:S3:L010:TAX":1},"entry_kind":"TAX_OUTPUT","gl_role":"vat_payable","legal_source_ref":"NK_RF:art164:h2_overlay"});
+    sign_release(at_sec, &[], None, "2026.9.2-test.2", 2, Some(r))
+}
+#[cfg(feature = "ru-harness")]
+fn sign_release(
+    at_sec: i64,
+    assets: &[&str],
+    rules: Option<Vec<u8>>,
+    version: &str,
+    v: u32,
+    extra: Option<Value>,
+) -> Result<Release, String> {
     let publisher = SigningKey::from_bytes(&[25; 32]);
     let mut release =
         prepare_release(version, resolve_ru_wasm_bytes()?).map_err(|e| e.to_string())?;
+    let rules = if let Some(rule) = extra {
+        let raw = release.files.get("rules/rules.json").ok_or("missing rules")?;
+        let mut list: Vec<Value> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+        list.push(rule);
+        Some(aifina_core::canonicalize_jcs_bytes(&list).map_err(|e| e.to_string())?)
+    } else {
+        rules
+    };
     if !assets.is_empty() || rules.is_some() {
         if let Some(data) = rules {
             release.files.insert("rules/rules.json".into(), data);
@@ -257,23 +281,23 @@ pub(crate) fn sign_with_rules(
     )?;
     let target = "packs/ru/pack.ru.vat.2026.atcp";
     let del_raw = envelope(
-        json!({"_type":"targets","version":1,"expires":ts(89)?,"targets":{target:{"length":archive.len(),"hashes":{"sha256":digest}}}}),
+        json!({"_type":"targets","version":v,"expires":ts(89)?,"targets":{target:{"length":archive.len(),"hashes":{"sha256":digest}}}}),
         &[("ru-delegation-ops", &ks[3])],
     )?;
     let targets = envelope(
         json!({
-            "_type":"targets","version":1,"expires":ts(89)?,"targets":{},
+            "_type":"targets","version":v,"expires":ts(89)?,"targets":{},
             "delegations":{"keys":{"ru-test-publisher":pub_obj(hex::encode(publisher.verifying_key().to_bytes())),"ru-delegation-ops":pub_obj(hex::encode(ks[3].verifying_key().to_bytes()))},
             "roles":[{"name":"ru-publisher","paths":["packs/ru/*"],"threshold":1,"keyids":["ru-test-publisher","ru-delegation-ops"]}]}
         }),
         &s,
     )?;
     let snapshot = envelope(
-        json!({"_type":"snapshot","version":1,"expires":ts(13)?,"meta":{"targets.json":link(&targets,1),"ru-publisher.json":link(&del_raw,1)}}),
+        json!({"_type":"snapshot","version":v,"expires":ts(13)?,"meta":{"targets.json":link(&targets,v),"ru-publisher.json":link(&del_raw,v)}}),
         &s,
     )?;
     let timestamp = envelope(
-        json!({"_type":"timestamp","version":1,"expires":ts(2)?,"meta":{"snapshot.json":link(&snapshot,1)}}),
+        json!({"_type":"timestamp","version":v,"expires":ts(2)?,"meta":{"snapshot.json":link(&snapshot,v)}}),
         &s,
     )?;
     let export = envelope(json!({"exportedAtUtc":ts(0)?,"targetSha256":digest}), &s)?;

@@ -222,9 +222,11 @@ fn special_election_12q_and_first_exit_lock_matrix() {
                 let ok = q >= 12 || (f && !u && (1..=4).contains(&q));
                 match (ok, eval(cur, "2026-10-01", f, u, q)) {
                     (true, Ok(o)) => {
-                        assert_eq!(o["vat_mode"], strval("GENERAL_22"));
-                        assert_eq!(o["effective_from"], strval("2026-10-01"));
-                        assert_eq!(o["regime_cut"], JVal::Bool(true));
+                        let exp = (strval("GENERAL_22"), strval("2026-10-01"), JVal::Bool(true));
+                        assert_eq!(
+                            (&o["vat_mode"], &o["effective_from"], &o["regime_cut"]),
+                            (&exp.0, &exp.1, &exp.2)
+                        );
                     }
                     (false, Err(e)) => assert_eq!(e.code, LOCK),
                     (a, r) => panic!("allowed={a} q={q}: {r:?}"),
@@ -237,10 +239,8 @@ fn special_election_12q_and_first_exit_lock_matrix() {
         assert_eq!(o["effective_from"], strval(d));
     }
     for d in ["2026-10-02", "2026-11-01", "2026-02-01", "2026-05-15"] {
-        assert_eq!(
-            eval("USN_VAT_5", d, true, false, 2).expect_err("bad").code,
-            LOCK
-        );
+        let err = eval("USN_VAT_5", d, true, false, 2).expect_err("bad");
+        assert_eq!(err.code, LOCK);
     }
 }
 
@@ -254,94 +254,83 @@ fn error_precedence_usn_loss_overrides_12q_lock_and_rate_stepups() {
     let (dn, dd) = (p(y26, "deflator_num"), p(y26, "deflator_den"));
     let sc = |k| i64::try_from((p(pol, k) * dn + dd / 2) / dd).expect("i64");
     let (al, hl) = (sc("asset_base_minor"), sc("hard_base_minor"));
-    let hc = i64::try_from(p(pol, "headcount_limit")).expect("hc");
-    let ph = i64::try_from(p(y26, "prior_hard_minor")).expect("ph");
-    let ex = i64::try_from(p(y26, "exemption_minor")).expect("ex");
-
-    let run = |op: &str, dt: &str, ytd: i64, ast: i64, pr: i64, h: i64, extra: &str| {
-        let p_j = if pr > 0 {
+    let hc = p(pol, "headcount_limit") as i64;
+    let (ph, ex) = (
+        p(y26, "prior_hard_minor") as i64,
+        p(y26, "exemption_minor") as i64,
+    );
+    let run = |op: &str, dt: &str, [ytd, ast, pr, h]: [i64; 4], extra: &str| {
+        let pj = if pr > 0 {
             format!(r#","prior_year_income":{{"minor":"{pr}","currency":"RUB"}}"#)
         } else {
             String::new()
         };
         let req = format!(
-            r#"{{"catalog_attrs":{CATALOG},"operation":"{op}","event_date":"{dt}","cash_receipt":{{"minor":"0","currency":"RUB"}},"ytd_before_receipt":{{"minor":"{ytd}","currency":"RUB"}},"headcount":{h},"residual_assets":{{"minor":"{ast}","currency":"RUB"}}{p_j}{extra}}}"#
+            r#"{{"catalog_attrs":{CATALOG},"operation":"{op}","event_date":"{dt}","cash_receipt":{{"minor":"0","currency":"RUB"}},"ytd_before_receipt":{{"minor":"{ytd}","currency":"RUB"}},"headcount":{h},"residual_assets":{{"minor":"{ast}","currency":"RUB"}}{pj}{extra}}}"#
         );
         let ds = dispatch_procedure(EVAL, &req)?;
         Ok::<_, PackErr>(as_obj(&parse_json(&ds[0].metadata_json)?, "m")?.clone())
     };
     let lk = r#","current_vat_mode":"USN_VAT_5","chosen_vat_mode":"GENERAL_22","first_special_election":true,"exit_window_used":false,"completed_special_quarters":6"#;
-    let e6 = run("ASSESS", "2026-10-01", 0, 0, 0, 1, lk).expect_err("q6");
+    let e6 = run("ASSESS", "2026-10-01", [0, 0, 0, 1], lk).expect_err("q6");
     assert_eq!(e6.code, "aifina.tax.usn_special_vat_lock_12q");
-    let o = run("ASSESS", "2026-10-01", 0, 0, 0, hc + 1, lk).expect("loss");
-    assert_eq!(
-        (&o["vat_mode"], &o["effective_from"]),
-        (&strval("OSNO"), &strval("2026-10-01"))
-    );
+    let o = run("ASSESS", "2026-10-01", [0, 0, 0, hc + 1], lk).expect("loss");
+    assert_eq!(o["vat_mode"], strval("OSNO"));
+    assert_eq!(o["effective_from"], strval("2026-10-01"));
     assert_eq!(
         (&o["lost_usn"], &o["regime_cut"]),
         (&JVal::Bool(true), &JVal::Bool(true))
     );
-
     let base = r#","current_vat_mode":"EXEMPT_145","chosen_vat_mode":"USN_VAT_5""#;
-    let check =
-        |op: &str, dt: &str, ytd: i64, ast: i64, pr: i64, em: &str, ee: &str, lost: bool| {
-            let out = run(op, dt, ytd, ast, pr, 1, base).expect(dt);
-            assert_eq!(out["vat_mode"], strval(em));
-            assert_eq!(out["effective_from"], strval(ee));
-            assert_eq!(out["lost_usn"], JVal::Bool(lost));
-        };
-    check(
-        "ASSESS",
-        "2026-08-19",
-        ex + 1,
-        al,
-        0,
-        "USN_VAT_5",
-        "2026-09-01",
-        false,
-    );
-    check(
-        "ASSESS",
-        "2026-08-19",
-        ex + 1,
-        al + 1,
-        0,
-        "OSNO",
-        "2026-08-01",
-        true,
-    );
-    check(
-        "ASSESS",
-        "2026-12-15",
-        hl + 1,
-        0,
-        0,
-        "OSNO",
-        "2026-12-01",
-        true,
-    );
-    check(
-        "ASSESS",
-        "2026-12-15",
-        ex + 1,
-        0,
-        0,
-        "USN_VAT_5",
-        "2027-01-01",
-        false,
-    );
-    check(
-        "ONBOARD",
-        "2026-01-15",
-        0,
-        0,
-        ph + 1,
-        "OSNO",
-        "2026-01-01",
-        true,
-    );
+    let cases = [
+        (
+            "ASSESS",
+            "2026-08-19",
+            [ex + 1, al, 0, 1],
+            "USN_VAT_5",
+            "2026-09-01",
+            false,
+        ),
+        (
+            "ASSESS",
+            "2026-08-19",
+            [ex + 1, al + 1, 0, 1],
+            "OSNO",
+            "2026-08-01",
+            true,
+        ),
+        (
+            "ASSESS",
+            "2026-12-15",
+            [hl + 1, 0, 0, 1],
+            "OSNO",
+            "2026-12-01",
+            true,
+        ),
+        (
+            "ASSESS",
+            "2026-12-15",
+            [ex + 1, 0, 0, 1],
+            "USN_VAT_5",
+            "2027-01-01",
+            false,
+        ),
+        (
+            "ONBOARD",
+            "2026-01-15",
+            [0, 0, ph + 1, 1],
+            "OSNO",
+            "2026-01-01",
+            true,
+        ),
+    ];
+    for (op, dt, a, em, ee, lost) in cases {
+        let out = run(op, dt, a, base).expect(dt);
+        assert_eq!(out["vat_mode"], strval(em));
+        assert_eq!(out["effective_from"], strval(ee));
+        assert_eq!(out["lost_usn"], JVal::Bool(lost));
+    }
     for yr in ["2028-06-01", "2029-01-01"] {
-        assert!(run("ASSESS", yr, 0, 0, 0, hc + 10, base).is_err());
+        assert!(run("ASSESS", yr, [0, 0, 0, hc + 10], base).is_err());
     }
 }

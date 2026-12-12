@@ -1,16 +1,18 @@
-//! PG19 USN production host restart, fault/rollback, overlay history, and L27 E2E.
+//! PG19 USN production host restart, fault/rollback, real pack overlay history, and L27 E2E.
 #![forbid(unsafe_code)]
-
-use std::sync::OnceLock;
-
-use aifina_core::{TaxId, TenantCtx};
+use aifina_core::TenantCtx;
+use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
     PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     metadata_database as database,
 };
-use aifina_testkit::{TestPg19, document_scenario::Call, usn_scenario, vat_scenario::fixtures};
+use aifina_testkit::{
+    TestPg19, document_scenario::Call, usn_scenario as sc, vat_scenario::fixtures,
+};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
+use std::error::Error;
+use std::sync::OnceLock;
 
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -18,8 +20,10 @@ mod journal_host;
 mod licensed_bus;
 use journal_host::{command, ctx, initialize, open, placement, query};
 
+type Res<T = ()> = Result<T, Box<dyn Error>>;
 const DB: &str = "usn_pg_restart";
 const COA: &str = include_str!("../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
+const Q_OV: &str = "SELECT COUNT(*) FROM tax_pack_install i JOIN tax_rule r ON r.org_id=i.org_id AND r.pack_install_id=i.id WHERE i.org_id=$1 AND i.semver='2026.9.2-test.2' AND i.status='ACTIVE' AND r.rule_code='ru.vat.22.h2_overlay' AND r.valid_from='2026-07-01'";
 const Q_SUP: &str =
     "SELECT effective_to, superseded_by_id FROM tax_filing_unit WHERE org_id=$1 AND id=$2";
 const Q_REV: &str =
@@ -29,17 +33,14 @@ const Q_PART: &str = "SELECT COUNT(*) FROM ru_usn_lot_event WHERE org_id=$1 AND 
 const Q_OB: &str = "SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='ru.usn.osno_catchup_isf' AND status='PENDING'";
 const Q_PROP: &str = "SELECT COUNT(*) FROM tax_amendment_proposal WHERE org_id=$1 AND event_id=$2";
 
-fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
 async fn open_lic(
     pg: &TestPg19,
-    ctxs: &[&TenantCtx],
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
-    let (p, b, r) = open(pg, ctxs).await?;
+    cs: &[&TenantCtx],
+) -> Res<(PgPool, PgCommandBus, PgSemanticQuery)> {
+    let (p, b, r) = open(pg, cs).await?;
     Ok((
         p.clone(),
-        licensed_bus::licensed_bus(b, placement(&p, ctxs))?,
+        licensed_bus::licensed_bus(b, placement(&p, cs))?,
         r,
     ))
 }
@@ -49,131 +50,105 @@ async fn call(
     k: &'static str,
     id: &str,
     p: Value,
-) -> Result<(String, bool), String> {
-    command(b, c, Call::new(k, id, p)).await
+) -> Res<(String, bool)> {
+    Ok(command(b, c, Call::new(k, id, p)).await?)
 }
-async fn q1(p: &PgPool, sql: &'static str, a: &str) -> Result<i64, String> {
-    sqlx::query_scalar(sql)
-        .bind(a)
-        .fetch_one(p)
-        .await
-        .map_err(err)
+async fn q1(p: &PgPool, sql: &'static str, a: &str) -> Res<i64> {
+    Ok(sqlx::query_scalar(sql).bind(a).fetch_one(p).await?)
 }
-async fn q2(p: &PgPool, sql: &'static str, a: &str, b: &str) -> Result<i64, String> {
-    sqlx::query_scalar(sql)
-        .bind(a)
-        .bind(b)
-        .fetch_one(p)
-        .await
-        .map_err(err)
+async fn q2(p: &PgPool, sql: &'static str, a: &str, b: &str) -> Res<i64> {
+    Ok(sqlx::query_scalar(sql).bind(a).bind(b).fetch_one(p).await?)
 }
-async fn raw(p: &PgPool, sql: &str) -> Result<(), String> {
-    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
-        .execute(p)
-        .await
-        .map_err(err)?;
-    Ok(())
+async fn rep_sql(admin: &PgPool, body: String) -> Res {
+    let mut tx = admin.begin().await?;
+    let sql = format!("SET LOCAL session_replication_role = replica;{body}");
+    sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut *tx).await?;
+    Ok(tx.commit().await?)
 }
-async fn rep_sql(admin: &PgPool, body: String) -> Result<(), String> {
-    let mut tx = admin.begin().await.map_err(err)?;
-    let s = format!("SET LOCAL session_replication_role = replica;{body}");
-    sqlx::raw_sql(AssertSqlSafe(s))
-        .execute(&mut *tx)
-        .await
-        .map_err(err)?;
-    tx.commit().await.map_err(err)
-}
-async fn ten_raw(admin: &PgPool, c: &TenantCtx, sql: String) -> Result<(), String> {
-    let p = TenantPrologueCtx::from_tenant_ctx(c, 1, "*", false, false).map_err(err)?;
-    let mut tx = TenantTx::begin(admin, TenantTxPrologue::write(p))
-        .await
-        .map_err(err)?;
-    sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(tx.conn())
-        .await
-        .map_err(err)?;
-    tx.commit().await.map_err(err)
+macro_rules! runner {
+    ($b:expr, $r:expr, $c:expr) => {
+        sc::UsnRunner(
+            async |x: Call| command(&$b, &$c, x).await,
+            async |k: &str, v: Value| query(&$r, &$c, k, v).await,
+        )
+    };
 }
 
 #[tokio::test]
-async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Result<(), String> {
-    static INST: OnceLock<Result<TestPg19, String>> = OnceLock::new();
-    let pg = INST
+async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Res {
+    static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
+    let pg = PG
         .get_or_init(|| TestPg19::start("usn_rst", DB, "metadata_admin"))
         .as_ref()
         .map_err(Clone::clone)?;
     let (c, b) = (ctx(), ctx());
     let (mut pub_c, mut pub_b) = (c.clone(), b.clone());
     (pub_c.active_role_id, pub_b.active_role_id) = ("org_admin".into(), "org_admin".into());
-
     let admin = initialize(pg, &[&c, &b]).await?;
-    aifina_store_pg::adapters::tax::migrate(&admin)
-        .await
-        .map_err(err)?;
-    let rel = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
-    let (seed_c, sources, hard) = usn_scenario::seed_with_hardening(&c.org_id)?;
-    let (seed_b, late_b, bdocs) = usn_scenario::seed_backdated(&b.org_id)?;
+    aifina_store_pg::adapters::tax::migrate(&admin).await?;
+    let now_s = jiff::Timestamp::now().as_second();
+    let rel = fixtures::build_ru_vat_release(now_s)?;
+    let rel2 = fixtures::build_ru_vat_later_pack(now_s)?;
+    let (seed_c, sources, hard) = sc::seed_with_hardening(&c.org_id)?;
+    let (seed_b, late_b, bdocs) = sc::seed_backdated(&b.org_id)?;
+    let pkg2 = sc::regc_package_sql(&rel2)?;
     let vc = fixtures::seed_ru_vat_sql(&c.org_id, &rel, true)?;
     let vb = fixtures::seed_ru_vat_sql(&b.org_id, &rel, true)?;
-    rep_sql(&admin, format!("{vc}{seed_c}{vb}{seed_b}")).await?;
+    rep_sql(&admin, format!("{vc}{pkg2}{seed_c}{vb}{seed_b}")).await?;
 
     let (pool, bus, reads) = open_lic(pg, &[&c, &b]).await?;
     let coa = json!({"profileJcs":COA,"currency":"RUB","effectiveOn":"2024-01-01"});
-    for (who, adm, tag) in [(&c, &pub_c, "c"), (&b, &pub_b, "b")] {
-        licensed_bus::activate_license(&bus, who, 1).await?;
+    for (t, u, pu) in [("c", &c, &pub_c), ("b", &b, &pub_b)] {
+        licensed_bus::activate_license(&bus, u, 1).await?;
         call(
             &bus,
-            who,
+            u,
             "coa.profile.bootstrap",
-            &format!("{tag}-coa"),
+            &format!("{t}-c"),
             coa.clone(),
         )
         .await?;
         call(
             &bus,
-            adm,
+            pu,
             "tax.install_pack",
-            &format!("{tag}-pack"),
+            &format!("{t}-p"),
             rel.request.clone(),
         )
         .await?;
     }
 
-    // 1. Base scenario + L27 supersession & non-exempt USN_VAT_7 refund.
-    usn_scenario::exercise(
-        async |x| command(&bus, &c, x).await,
-        async |k, v| query(&reads, &c, k, v).await,
-        &sources,
-    )
-    .await?;
-    let (u1, u2, ref_ev) = usn_scenario::exercise_l27_refund(
-        async |x| command(&bus, &c, x).await,
-        async |k, v| query(&reads, &c, k, v).await,
-        &hard,
-    )
-    .await?;
+    let mut rc = runner!(bus, reads, c);
+    sc::exercise(&mut rc.0, &mut rc.1, &sources).await?;
+    let (u1, u2, ref_ev) = rc.l27_refund(&hard).await?;
     let oc = c.org_id.as_str();
     let sup: (Option<String>, Option<String>) = sqlx::query_as(Q_SUP)
         .bind(oc)
         .bind(&u1)
         .fetch_one(&admin)
-        .await
-        .map_err(err)?;
+        .await?;
     assert_eq!(
         (sup.0.as_deref(), sup.1.as_deref()),
         (Some("2026-03-01"), Some(u2.as_str()))
     );
 
-    // 2. Fault/rollback after ru_usn_lot_event -> rollback -> retry -> 409 conflict.
-    let fs = &hard.docs[4];
-    let p_fs = json!({"filingUnitId":u1,"sourceDocId":fs.doc});
-    let (ev_f, _) = call(&bus, &c, "tax.commit", "flt-ev", p_fs).await?;
+    let fs = &hard.docs[6];
+    let (ev_f, _) = call(
+        &bus,
+        &c,
+        "tax.commit",
+        "flt-ev",
+        sc::commit_payload(&u1, &fs.doc),
+    )
+    .await?;
     let (rev0, s0) = (
         q2(&admin, Q_REV, oc, hard.root.as_str()).await?,
         q1(&admin, Q_SEALS, oc).await?,
     );
-    raw(&admin, usn_scenario::fault_sql(true, false)).await?;
-    let fb = json!({"filingUnitId":u1,"sourceEntryId":fs.entry,"sourceLineId":fs.line,"taxEventId":ev_f});
+    sqlx::raw_sql(AssertSqlSafe(sc::fault_sql(true, false)?))
+        .execute(&admin)
+        .await?;
+    let fb = sc::lot_payload(&u1, fs, &ev_f);
     assert!(
         call(&bus, &c, "tax.usn.record_lot_event", "flt-r", fb.clone())
             .await
@@ -181,67 +156,54 @@ async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Result<(), Strin
     );
     assert_eq!(q2(&admin, Q_REV, oc, hard.root.as_str()).await?, rev0);
     assert_eq!(q2(&admin, Q_PART, oc, fs.line.as_str()).await?, 0);
-    raw(&admin, usn_scenario::fault_sql(true, true)).await?;
+    sqlx::raw_sql(AssertSqlSafe(sc::fault_sql(true, true)?))
+        .execute(&admin)
+        .await?;
     call(&bus, &c, "tax.usn.record_lot_event", "flt-r", fb).await?;
-    let cf = json!({"filingUnitId":u1,"sourceEntryId":fs.entry,"sourceLineId":sources[1].line,"taxEventId":ev_f});
-    assert!(
-        call(&bus, &c, "tax.usn.record_lot_event", "flt-r", cf)
-            .await
-            .is_err()
-    );
+    let cf_p = json!({"filingUnitId":u1,"sourceEntryId":fs.entry,"sourceLineId":sources[1].line,"taxEventId":ev_f});
+    let cf = Call::new("tax.usn.record_lot_event", "flt-r", cf_p);
+    let cf_e = CommandEnvelope {
+        command_key: cf.key.into(),
+        idempotency_key: cf.idempotency,
+        payload: cf.body,
+    };
+    assert_eq!(bus.dispatch(&c, cf_e).await.expect_err("409").status, 409);
     assert_eq!(q1(&admin, Q_SEALS, oc).await?, s0);
 
-    // 3. Multi-period (2026-Q2) + 12Q/4Q lock exit + OSNO loss & idempotent outbox.
-    ten_raw(&admin, &c, usn_scenario::q2_exit_prep_sql(&c.org_id, &u2)).await?;
-    let osno_ev = usn_scenario::exercise_l27_exit_and_osno(
-        async |x| command(&bus, &c, x).await,
-        async |k, v| query(&reads, &c, k, v).await,
-        &u1,
-        &hard,
-    )
-    .await?;
-    let ob: Vec<String> = sqlx::query_scalar(Q_OB)
-        .bind(oc)
-        .fetch_all(&admin)
-        .await
-        .map_err(err)?;
+    let pr = TenantPrologueCtx::from_tenant_ctx(&c, 1, "*", false, false)?;
+    let mut tx = TenantTx::begin(&admin, TenantTxPrologue::write(pr)).await?;
+    sqlx::raw_sql(AssertSqlSafe(sc::q2_exit_prep_sql(&c.org_id, &u2)))
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let osno_ev = rc.l27_exit_osno(&u1, &hard).await?;
+    let ob: Vec<String> = sqlx::query_scalar(Q_OB).bind(oc).fetch_all(&admin).await?;
     assert_eq!(ob.len(), 1);
-    usn_scenario::assert_catchup_outbox(&ob[0], &osno_ev)?;
+    sc::assert_catchup_outbox(&ob[0], &osno_ev)?;
 
-    // 4. Backdated reassessment on org b.
-    let (bu, be1) =
-        usn_scenario::backdated_start(async |x| command(&bus, &b, x).await, &bdocs).await?;
+    let mut rb = runner!(bus, reads, b);
+    let (bu, be1) = rb.backdated_start(&bdocs).await?;
     rep_sql(&admin, late_b).await?;
-    usn_scenario::backdated_finish(
-        async |x| command(&bus, &b, x).await,
-        async |k, v| query(&reads, &b, k, v).await,
-        &bu,
-        &bdocs,
-    )
-    .await?;
-    assert_eq!(q2(&admin, Q_PROP, b.org_id.as_str(), &be1).await?, 1);
+    rb.backdated_finish(&bu, &bdocs).await?;
+    assert_eq!(q2(&admin, Q_PROP, b.org_id.as_str(), &be1).await?, 2);
 
-    // 5. Pack overlay history invariance + full host restart parity.
-    let pre = usn_scenario::snap_jcs(async |k, v| query(&reads, &c, k, v).await, &u1).await?;
-    let ov = format!(
-        "INSERT INTO tax_pack_install(id,tenant_id,org_id,jurisdiction_id,pack_code,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,module_bytes,pack_bytes,trust_state_jcs) SELECT '{}',tenant_id,org_id,jurisdiction_id,'pack.ru.vat.2026.77','2026.10.0','{}',signature_ed25519,'ACTIVE',installed_at_ms+1000,activated_at_ms+1000,package_id,manifest_jcs,pack_data_jcs,module_bytes,pack_bytes,trust_state_jcs FROM tax_pack_install WHERE org_id='{oc}' AND pack_code='pack.ru.vat.2026' LIMIT 1;",
-        TaxId::generate(),
-        "a".repeat(64)
-    );
-    ten_raw(&admin, &c, ov).await?;
+    let pre = rc.snap_jcs(&u1).await?;
+    call(&bus, &pub_c, "tax.install_pack", "c-ov", rel2.request).await?;
+    assert_eq!(q1(&admin, Q_OV, oc).await?, 1);
     drop((bus, reads));
     pool.close().await;
 
     let (pool2, bus2, reads2) = open_lic(pg, &[&c, &b]).await?;
-    let p_r = json!({"filingUnitId":u1,"sourceDocId":hard.docs[0].doc});
-    assert_eq!(
-        call(&bus2, &c, "tax.commit", "l27-ref-ok", p_r).await?,
-        (ref_ev, true)
-    );
-    assert_eq!(
-        usn_scenario::snap_jcs(async |k, v| query(&reads2, &c, k, v).await, &u1).await?,
-        pre
-    );
+    let rep = call(
+        &bus2,
+        &c,
+        "tax.commit",
+        "l27-ref7-ok",
+        sc::commit_payload(&u1, &hard.docs[0].doc),
+    )
+    .await?;
+    assert_eq!(rep, (ref_ev, true));
+    assert_eq!(runner!(bus2, reads2, c).snap_jcs(&u1).await?, pre);
     drop((bus2, reads2));
     pool2.close().await;
     admin.close().await;

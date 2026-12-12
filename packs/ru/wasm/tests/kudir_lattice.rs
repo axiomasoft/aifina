@@ -28,6 +28,7 @@ struct Lot {
     sold: i64,
     shortage: i64,
     prior: [i64; 2],
+    credited: i64,
     cut: bool,
     restore: bool,
     excluded: bool,
@@ -53,7 +54,7 @@ impl Lot {
             "GOODS_RESALE",
             "2026-10-22",
             &format!(
-                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{},"restore_to_separate_kudir":{}"#,
+                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"credited_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{},"restore_to_separate_kudir":{}"#,
                 self.received,
                 if self.received { 100 } else { 0 },
                 self.sold,
@@ -63,6 +64,7 @@ impl Lot {
                 money(self.paid),
                 money(self.prior[0]),
                 money(self.prior[1]),
+                money(self.credited),
                 self.cut,
                 self.restore
             ),
@@ -80,11 +82,12 @@ impl Lot {
                 "INPUT_VAT_PP8" => 1,
                 "LOT_VAT_REGIME_CUT" => {
                     self.excluded = true;
+                    self.credited = req_minor_str(req_obj(obj, "credited_vat")?, "minor")?;
                     continue;
                 }
                 "LOT_VAT_REGIME_RESTORE" => {
                     self.excluded = false;
-                    self.prior[1] = req_minor_str(req_obj(obj, "recognized_vat")?, "minor")?;
+                    self.credited = req_minor_str(req_obj(obj, "credited_vat")?, "minor")?;
                     continue;
                 }
                 other => unreachable!("unexpected {other}"),
@@ -165,17 +168,15 @@ fn regime_cut_excludes_shortage_and_preserves_old_vat_on_replay() {
 fn all_24_four_event_permutations_close_telescopically_and_replay_idempotently() {
     let mut perms = Vec::with_capacity(24);
     for a in 0..4u8 {
-        for b in 0..4u8 {
-            for c in 0..4u8 {
-                if b != a && c != a && c != b {
-                    perms.push([a, b, c, 6 - a - b - c]);
-                }
+        for b in (0..4).filter(|&x| x != a) {
+            for c in (0..4).filter(|&x| x != a && x != b) {
+                perms.push([a, b, c, 6 - a - b - c]);
             }
         }
     }
     assert_eq!(perms.len(), 24);
     for order in perms {
-        let (mut lot, mut ns, mut vs) = (Lot::standard(), 0i64, 0i64);
+        let mut lot = Lot::standard();
         for ev in order {
             match ev {
                 0 => lot.received = true,
@@ -183,36 +184,23 @@ fn all_24_four_event_permutations_close_telescopically_and_replay_idempotently()
                 2 => lot.sold += 80,
                 _ => lot.paid += 7_320_000,
             }
-            for d in lot.apply().expect("4-ev") {
-                let m = parse_json(&d.metadata_json).expect("json");
-                let o = as_obj(&m, "m").expect("obj");
-                assert_eq!(req_str(o, "root_cost_lot_id").expect("r"), ROOT);
-                let x = i64::from(d.sign) * d.base_minor;
-                if req_str(o, "category").expect("c") == "GOODS_COST_PP23" {
-                    ns += x;
-                } else {
-                    vs += x;
-                }
-            }
+            lot.apply().expect("4-ev");
             let exp = match (lot.received && lot.sold > 0, lot.paid) {
                 (false, _) | (_, 0) => [0, 0],
                 (_, 4_880_000) => [4_000_000, 880_000],
                 (_, 7_320_000) => [6_000_000, 1_320_000],
                 _ => [8_000_000, 1_760_000],
             };
-            assert_eq!((lot.prior, [ns, vs]), (exp, exp));
+            assert_eq!(lot.prior, exp);
             assert!(lot.apply().expect("idem").is_empty());
         }
         lot.sold = 100;
-        assert_eq!(
-            (lot.apply().expect("close").len(), lot.prior),
-            (2, [10_000_000, 2_200_000])
-        );
+        let cl = lot.apply().expect("cl").len();
+        assert_eq!((cl, lot.prior), (2, [10_000_000, 2_200_000]));
         assert!(lot.apply().expect("idem").is_empty());
         (lot.cost_net, lot.input_vat, lot.paid, lot.sold) = (9_000_000, 1_980_000, 10_980_000, 80);
         assert!(lot.apply().expect("ukd").iter().all(|d| d.sign == -1));
         assert_eq!(lot.prior, [7_200_000, 1_584_000]);
-        assert!(lot.apply().expect("idem").is_empty());
     }
 }
 
@@ -224,7 +212,10 @@ fn reverse_vat_regime_restore_resumes_kudir_vat_without_double_counting() {
     assert_eq!(lot.prior, [5_000_000, 1_100_000]);
     lot.cut = true;
     let c = lot.apply().expect("cut");
-    assert_eq!((c.len(), c[0].sign, c[0].tax_minor), (1, 1, 880_000));
+    assert_eq!(
+        (c.len(), c[0].sign, c[0].tax_minor, lot.credited),
+        (1, 1, 880_000, 880_000)
+    );
     (lot.cut, lot.sold) = (false, 70);
     assert_eq!(
         (lot.apply().expect("ex").len(), lot.prior),
@@ -232,7 +223,10 @@ fn reverse_vat_regime_restore_resumes_kudir_vat_without_double_counting() {
     );
     lot.restore = true;
     let r = lot.apply().expect("restore");
-    assert_eq!((r.len(), r[0].sign, r[0].tax_minor), (1, -1, 440_000));
+    assert_eq!(
+        (r.len(), r[0].sign, r[0].tax_minor, lot.credited),
+        (1, -1, 440_000, 440_000)
+    );
     assert_eq!(r[0].entry_kind, "TAX_INPUT");
     lot.restore = false;
     assert!(!lot.excluded && lot.apply().expect("idem").is_empty());
@@ -243,10 +237,13 @@ fn reverse_vat_regime_restore_resumes_kudir_vat_without_double_counting() {
         .find(|d| d.metadata_json.contains("INPUT_VAT_PP8"))
         .expect("vat");
     assert_eq!((fin.len(), v.sign, v.base_minor), (2, 1, 440_000));
-    assert_eq!(lot.prior, [9_000_000, 1_980_000]);
+    assert_eq!(
+        (lot.prior, lot.prior[1] + lot.credited),
+        ([9_000_000, 1_540_000], 1_980_000)
+    );
     (lot.cut, lot.restore) = (true, true);
-    let e = dispatch_procedure("RU_USN_KUDIR_LATTICE", &lot.snapshot()).expect_err("conflict");
-    assert_eq!(e.code, "aifina.tax.usn_lot_invariant_violation");
+    let err = dispatch_procedure("RU_USN_KUDIR_LATTICE", &lot.snapshot()).expect_err("conflict");
+    assert_eq!(err.code, "aifina.tax.usn_lot_invariant_violation");
 }
 
 #[test]

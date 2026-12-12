@@ -1,0 +1,40 @@
+{
+  "hardening_docs": [
+    ["cash_refund", "2026-03-04", -10700, -700, "100000000000"],
+    ["cash_refund", "2026-03-05", -10700, -500, "100000000000"],
+    ["vat_advance_7", "2026-04-01", 10700, 700, "100000000000"],
+    ["cash_refund", "2026-04-02", -12200, -2200, "100000000000"],
+    ["cash_refund", "2026-04-03", -12200, -700, "100000000000"],
+    ["vat_advance_22", "2026-04-15", 29280000000, 5280000000, "100000000000"],
+    ["CUSTOMER_SALE", "2026-03-19", 5000000, 0, "50000000000"],
+    ["SUPPLIER_PAY", "2026-03-10", 6100000, 0, "100000000000"],
+    ["CUSTOMER_SALE", "2026-03-11", 5000000, 0, "50000000000"]
+  ],
+  "backdated_init": [
+    ["cash_receipt", "2026-02-20", 1500000000, 0, "100000000000"],
+    ["cash_receipt", "2026-03-05", 100000, 0, "100000000000"]
+  ],
+  "backdated_late": [
+    ["cash_receipt", "2026-02-10", 600000000, 0, "100000000000"],
+    ["cash_receipt", "2026-02-15", 50000000, 0, "100000000000"],
+    ["cash_refund", "2026-03-06", -10500, -500, "100000000000"],
+    ["cash_refund", "2026-03-07", -10500, -700, "100000000000"]
+  ],
+  "backdated_checks_1": [
+    ["2026-02-15", "600000000", "EXEMPT_145", "BELOW"],
+    ["2026-02-28", "2100000000", "EXEMPT_145", "BREACHED"],
+    ["2026-03-01", "2100000000", "USN_VAT_5", "BELOW"]
+  ],
+  "backdated_checks_2": [
+    ["2026-02-15", "650000000", "EXEMPT_145", "BELOW"],
+    ["2026-02-28", "2150000000", "EXEMPT_145", "BREACHED"],
+    ["2026-03-01", "2150000000", "USN_VAT_5", "BELOW"],
+    ["2026-03-05", "2150100000", "USN_VAT_5", "BELOW"]
+  ],
+  "fault": {
+    "pg_create": "CREATE OR REPLACE FUNCTION public.fn_usn_fault_inject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.operation_date='2026-03-19' THEN RAISE EXCEPTION 'USN_INJECTED_FAULT'; END IF; RETURN NEW; END; $$; DROP TRIGGER IF EXISTS trg_usn_fault_inject ON public.ru_usn_lot_event; CREATE TRIGGER trg_usn_fault_inject AFTER INSERT ON public.ru_usn_lot_event FOR EACH ROW EXECUTE FUNCTION public.fn_usn_fault_inject();",
+    "pg_drop": "DROP TRIGGER IF EXISTS trg_usn_fault_inject ON public.ru_usn_lot_event; DROP FUNCTION IF EXISTS public.fn_usn_fault_inject();",
+    "sqlite_create": "DROP TRIGGER IF EXISTS trg_usn_fault_inject; CREATE TRIGGER trg_usn_fault_inject AFTER INSERT ON ru_usn_lot_event WHEN NEW.operation_date='2026-03-19' BEGIN SELECT RAISE(ABORT,'USN_INJECTED_FAULT'); END;",
+    "sqlite_drop": "DROP TRIGGER IF EXISTS trg_usn_fault_inject;"
+  }
+}

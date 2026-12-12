@@ -4,7 +4,7 @@ INSERT INTO tax_regime (
     deduction_mode, filing_cadence, valid_from, recorded_at_ms, config_json
 )
 VALUES (
-    $1, $2, $3, $4, '{}', '[]', '[]',
-    $5, $6, $7, $8, $9,
-    $10, $11, $12, $3, json(CAST($13 AS TEXT))
+    $1, $2, $13, $3, '{}', '[]', '[]',
+    $4, $5, $6, $7, $8,
+    $9, $10, $11, $13, json(CAST($12 AS TEXT))
 )

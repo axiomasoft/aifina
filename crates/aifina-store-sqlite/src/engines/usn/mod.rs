@@ -215,5 +215,5 @@ async fn dated_pack(
     date: &str,
     now: i64,
 ) -> Result<Row> {
-    one(db,"SELECT i.id AS pack_id,i.pack_data_jcs,i.manifest_jcs,i.content_sha256,r.code,u.reporting_currency FROM tax_filing_unit u JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id JOIN tax_pack_install i ON i.org_id=u.org_id AND i.tenant_id=u.tenant_id AND i.id=r.pack_install_id WHERE u.org_id=$1 AND u.tenant_id=$2 AND u.id=$3 AND u.effective_from<=$4 AND (u.effective_to IS NULL OR u.effective_to>$4) AND u.recorded_at_ms<=$5 AND (u.superseded_at_ms IS NULL OR u.superseded_at_ms>$5)",vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),unit.as_str().into(),date.into(),now.into()]).await
+    one(db,"SELECT i.id AS pack_id,i.pack_data_jcs,i.manifest_jcs,i.content_sha256,r.code,u.reporting_currency FROM tax_filing_unit u JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id JOIN tax_pack_install i ON i.org_id=u.org_id AND i.tenant_id=u.tenant_id AND i.id=r.pack_install_id WHERE u.org_id=$1 AND u.tenant_id=$2 AND u.id=$3 AND u.effective_from<=$4 AND (u.effective_to IS NULL OR u.effective_to>$4) AND u.recorded_at_ms<=$5 AND (u.superseded_at_ms IS NULL OR u.superseded_at_ms>$5 OR u.effective_to IS NOT NULL)",vec![ctx.org_id.as_str().into(),ctx.tenant_id.as_str().into(),unit.as_str().into(),date.into(),now.into()]).await
 }
