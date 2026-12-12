@@ -25,7 +25,12 @@ pub async fn forecast(
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/forecast.rs"]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
+    use super::fixtures::{cash, inputs, query};
     use super::*;
     use super::{
         ar_bayesian_scorer::{ArBayesianCollectionScorer, Receivable},
@@ -35,43 +40,11 @@ mod tests {
         tax_piggy_bank::{OutflowKind, ScheduledOutflow},
     };
     use crate::{payment_calendar::AccountRestriction, payment_request::PaymentRequestState};
-    use aifina_core::{
-        BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, RoundingMode,
-        canonicalize_jcs_bytes,
-    };
+    use aifina_core::{CurrencyCode, OrgId, PrefixedUlid, RoundingMode, canonicalize_jcs_bytes};
     use aifina_ports::QueryRequest;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn cash(n: i64) -> Money {
-        Money {
-            minor: n,
-            currency: CurrencyCode::RUB,
-        }
-    }
-
-    fn query() -> Result<CashGapForecastQuery, Box<dyn Error>> {
-        Ok(CashGapForecastQuery {
-            as_of_day: BusinessDate::new(2026, 6, 5)?,
-            horizon_days: 30,
-            currency: CurrencyCode::RUB,
-        })
-    }
-
-    fn inputs(query: &CashGapForecastQuery) -> ForecastInputs {
-        ForecastInputs {
-            org_id: OrgId::from_parts(1, 0, 1),
-            as_of_day: query.as_of_day,
-            accounts: vec![],
-            ens_credit: cash(0),
-            outflows: vec![],
-            receivables: vec![],
-            acquiring: Default::default(),
-            calendar: Default::default(),
-            cover_options: vec![],
-        }
-    }
 
     #[test]
     fn forecast_liquidity_illusion_and_ens_gap_test() -> TestResult {
