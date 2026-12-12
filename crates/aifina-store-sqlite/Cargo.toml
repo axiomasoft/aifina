@@ -110,6 +110,7 @@ aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 aifina-client-bridge.workspace = true
 aifina-pack-ru-pack-builder.workspace = true
 aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest", "ru-harness"] }
+aifina-xml-xsd = { workspace = true, features = ["ci-shadow-uppsala"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }
 

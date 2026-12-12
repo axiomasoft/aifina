@@ -97,7 +97,7 @@ pub fn render(
             ));
         }
         files.insert("source.sig".into(), sig);
-        main.push_str("\n#pdf.attach(\"source.sig\", relationship: \"source\", mime-type: \"application/pkcs7-signature\")");
+        main.push_str("\n#pdf.attach(\"source.sig\", relationship: \"source\", mime-type: \"application/pkcs7-signature\", description: \"Detached signature\")");
     }
     match &stamp {
         StampMode::BlueEsigStamp(s) => {
@@ -141,6 +141,8 @@ pub fn render(
         AttachedFileRelationship::Source,
     )
 }
+#[cfg(test)]
+mod fidelity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

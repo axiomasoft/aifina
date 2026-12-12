@@ -81,3 +81,6 @@ pub async fn render_saved(
 ) -> Result<RenderedPdfaArtifact, ProblemDetails> {
     render_saved_with(raw, stamp, Some(&RuXmlProvider)).await
 }
+
+#[cfg(test)]
+mod e2e_07_tests;

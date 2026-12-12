@@ -13,6 +13,10 @@ use std::fmt::Write;
 
 mod traceability;
 pub use traceability::agent_title;
+#[cfg(test)]
+mod title_corpus_tests;
+#[cfg(test)]
+mod title_specimens;
 
 const SELLER_SCHEMA: &str = "ON_NSCHFDOPPR_1_997_01_05_03_05";
 pub(super) fn invalid(e: impl ToString) -> ProblemDetails {
