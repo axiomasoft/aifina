@@ -1,3 +1,5 @@
+//! Streaming `1CClientBankExchange 1.03` parser and account normalizer (`ADR-038`).
+
 use super::*;
 
 /// Parses a `1CClientBankExchange 1.03` text file into structured header and document sections.
@@ -168,6 +170,9 @@ pub fn import_client_bank_accounts(
                     .ok_or_else(|| invalid(format!("missing {key}")))
             };
             let number = field("РасчСчет")?;
+            if number.trim().is_empty() {
+                return Err(invalid("empty account"));
+            }
             let Some(&currency) = known.get(number) else {
                 return Ok(AccountImport::UnknownAccountProposal(number.clone()));
             };
@@ -239,4 +244,92 @@ pub fn import_client_bank_accounts(
             }))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn client_bank_extracts_credit_and_debit_counterparties_and_retains_checks() -> TestResult {
+        let mut utf8_bom = UTF8_BOM.to_vec();
+        utf8_bom.extend_from_slice(
+            concat!(
+                "1CClientBankExchange\nВерсияФормата=1.03\nКодировка=Windows\n",
+                "СекцияРасчСчет\nРасчСчет=40702000000000000001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\n",
+                "СекцияРасчСчет\nРасчСчет=40702000000000000099\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\n",
+                "СекцияДокумент=Поручение\nНомер=001\nДата=14.04.2026\nДатаПоступило=14.04.2026\n",
+                "Сумма=100,50\nПлательщик=ООО Покупатель\nПлательщикИНН=007707083893\nПлательщикСчет=40702999999999999999\n",
+                "Получатель=ООО Наша\nПолучательИНН=7700000001\nПолучательСчет=40702000000000000001\n",
+                "НазначениеПлатежа=Оплата по счету 1\nКонецДокумента\n",
+                "СекцияДокумент=Поручение\nНомер=002\nДата=14.04.2026\nДатаСписано=14.04.2026\n",
+                "Сумма=25.00\nПлательщик=ООО Наша\nПлательщикИНН=7700000001\nПлательщикСчет=40702000000000000001\n",
+                "Получатель=ИП Поставщик\nПолучательИНН=012345678901\nПолучательСчет=40702888888888888888\n",
+                "НазначениеПлатежа=Аванс\nКонецДокумента\nКонецФайла\n",
+            )
+            .as_bytes(),
+        );
+        let doc = parse_client_bank_1c(&utf8_bom)?;
+        assert_eq!(doc.encoding, DetectedEncoding::Utf8Bom);
+        assert_eq!(doc.declared_encoding.as_deref(), Some("Windows"));
+        let known = BTreeMap::from([("40702000000000000001".to_owned(), CurrencyCode::RUB)]);
+        let accounts = import_client_bank_accounts(&doc, &known)?;
+        let [
+            AccountImport::Known(batch),
+            AccountImport::UnknownAccountProposal(unknown),
+        ] = accounts.as_slice()
+        else {
+            return Err("expected known + unknown".into());
+        };
+        assert_eq!(unknown, "40702000000000000099");
+        assert_eq!(batch.entries.len(), 2);
+        assert_eq!(batch.entries[0].counterparty_name, "ООО Покупатель");
+        assert_eq!(batch.entries[0].counterparty_inn, "007707083893");
+        assert!(batch.entries[0].is_credit);
+        assert_eq!(batch.entries[1].counterparty_name, "ИП Поставщик");
+        assert_eq!(batch.entries[1].counterparty_inn, "012345678901");
+        assert!(!batch.entries[1].is_credit);
+        Ok(())
+    }
+
+    #[test]
+    fn client_bank_rejects_malformed_account_date_and_amount_cases() -> TestResult {
+        assert_eq!(parse_decimal_to_minor_i64(" 123,45 ")?, 12_345);
+        for bad_amt in ["", "12.345", "abc", "99999999999999999999.00"] {
+            assert!(parse_decimal_to_minor_i64(bad_amt).is_err());
+        }
+
+        for bad_structure in [
+            "ВерсияФормата=1.03\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nСекцияРасчСчет\nКонецРасчСчет",
+            "1CClientBankExchange\nКонецРасчСчет",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nКонецФайла",
+        ] {
+            assert!(parse_client_bank_1c(bad_structure.as_bytes()).is_err());
+        }
+
+        let known = BTreeMap::from([("001".to_owned(), CurrencyCode::RUB)]);
+        let bad_imports = [
+            // Missing / empty account or missing / reversed / invalid dates
+            "1CClientBankExchange\nСекцияРасчСчет\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=32.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=15.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nКонецФайла",
+            // Same-account transfer, negative amount, Money ceiling overflow, bad booking date
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nСекцияДокумент=П\nПлательщикСчет=001\nПолучательСчет=001\nСумма=1.00\nКонецДокумента\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nСекцияДокумент=П\nПлательщикСчет=001\nСумма=-1.00\nКонецДокумента\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nСекцияДокумент=П\nПлательщикСчет=001\nСумма=10000000000000.00\nКонецДокумента\nКонецФайла",
+            "1CClientBankExchange\nСекцияРасчСчет\nРасчСчет=001\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nКонецРасчСчет\nСекцияДокумент=П\nПлательщикСчет=001\nДатаСписано=2026-04-14\nСумма=1.00\nКонецДокумента\nКонецФайла",
+        ];
+        for raw in bad_imports {
+            let doc = parse_client_bank_1c(raw.as_bytes())?;
+            assert!(
+                import_client_bank_accounts(&doc, &known).is_err(),
+                "expected failure for {raw}"
+            );
+        }
+        Ok(())
+    }
 }

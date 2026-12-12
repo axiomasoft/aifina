@@ -1,5 +1,7 @@
 //! ISO 20022 bank statement/notification import and unsigned credit transfer export.
 
+mod party;
+
 use crate::{XmlXsdError, libxml2_ffi::precheck_xml_safety};
 use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, PaymentId};
 use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
@@ -80,6 +82,8 @@ struct Details {
 }
 #[derive(Deserialize)]
 struct Transaction {
+    #[serde(rename = "RltdPties")]
+    parties: Option<party::RelatedParties>,
     #[serde(rename = "RmtInf")]
     remittance: Option<Remittance>,
 }
@@ -125,9 +129,12 @@ impl Entry {
         self,
         exponent: impl Fn(CurrencyCode) -> Option<u8>,
     ) -> Result<RawBankStatementEntry, XmlXsdError> {
+        let is_credit = matches!(self.direction, Direction::Credit);
+        let (counterparty_name, counterparty_inn) =
+            party::extract_counterparty(&self.details, is_credit, party::DEFAULT_TAX_SCHEMES)?;
         let ccy = self.amount.currency;
         let scale = factor(exponent(ccy).ok_or_else(|| invalid("unknown currency exponent"))?)?;
-        let amount = rust_decimal::Decimal::from_str_exact(&self.amount.value)
+        let amount = rust_decimal::Decimal::from_str_exact(self.amount.value.trim())
             .map_err(invalid)?
             .checked_mul(scale.into())
             .ok_or_else(|| invalid("amount overflow"))?;
@@ -141,12 +148,18 @@ impl Entry {
         };
         let date = match self.date.value {
             Booking::Dt(date) => date,
-            Booking::DtTm(raw) => BusinessDate::parse(
-                raw.split_once('T')
-                    .ok_or_else(|| invalid("invalid booking datetime"))?
-                    .0,
-            )
-            .map_err(invalid)?,
+            Booking::DtTm(raw) => {
+                let (d, t) = raw
+                    .split_once('T')
+                    .ok_or_else(|| invalid("invalid booking datetime"))?;
+                if t.is_empty()
+                    || (raw.parse::<jiff::civil::DateTime>().is_err()
+                        && raw.parse::<jiff::Timestamp>().is_err())
+                {
+                    return Err(invalid("invalid booking datetime"));
+                }
+                BusinessDate::parse(d).map_err(invalid)?
+            }
         };
         let lines: Vec<_> = self
             .details
@@ -169,9 +182,9 @@ impl Entry {
             status,
             booking_date: date,
             amount: Money::new(i64::try_from(amount).map_err(invalid)?, ccy).map_err(invalid)?,
-            is_credit: matches!(self.direction, Direction::Credit),
-            counterparty_name: String::new(),
-            counterparty_inn: String::new(),
+            is_credit,
+            counterparty_name,
+            counterparty_inn,
             purpose: if lines.is_empty() {
                 self.purpose
             } else {
@@ -197,7 +210,16 @@ pub fn parse_camt(
             {
                 break ns.as_ref().to_vec();
             }
-            (_, Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => (),
+            (_, Event::Decl(decl)) => {
+                if let Some(enc) = decl.encoding() {
+                    let enc = enc.map_err(invalid)?;
+                    let enc = std::str::from_utf8(enc.as_ref()).map_err(invalid)?;
+                    if !enc.eq_ignore_ascii_case("UTF-8") && !enc.eq_ignore_ascii_case("UTF8") {
+                        return Err(invalid("unsupported XML encoding"));
+                    }
+                }
+            }
+            (_, Event::Comment(_) | Event::PI(_)) => (),
             (_, Event::Text(t)) if t.iter().all(u8::is_ascii_whitespace) => (),
             _ => return Err(invalid("expected ISO Document")),
         }
@@ -223,7 +245,7 @@ pub fn parse_camt(
             let account20 = match account.account.id.value {
                 IdChoice::Iban(id) | IdChoice::Othr { id } => id,
             };
-            if account20.is_empty() {
+            if account20.trim().is_empty() {
                 return Err(invalid("empty account"));
             }
             let entries = account
