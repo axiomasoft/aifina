@@ -32,8 +32,7 @@ pub async fn lock_periods(
     let period = day.to_string();
     let share = if pg { " FOR SHARE" } else { "" };
     let mut rows=db.rows(&format!("SELECT lock_status FROM fin_period_lock WHERE org_id=$1 AND period_id=$2 AND book_code IN ('MGMT','RSBU') ORDER BY book_code{share}"),vec![org.into(),period[..7].into()]).await?;
-    let date = if pg { "CAST($2 AS DATE)" } else { "$2" };
-    rows.extend(db.rows(&format!("SELECT lock_status FROM tax_period_lock WHERE org_id=$1 AND period_start<={date} AND period_end>={date} ORDER BY id{share}"),bind![org,period]).await?);
+    rows.extend(db.rows(&format!("SELECT lock_status FROM tax_period_lock WHERE org_id=$1 AND period_start<=$2 AND period_end>=$2 ORDER BY id{share}"),bind![org,period]).await?);
     if rows
         .iter()
         .any(|r| r.get("lock_status").is_none_or(|s| s != "OPEN"))

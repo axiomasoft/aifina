@@ -1,17 +1,11 @@
-//! Recover an authenticated pending request and exercise the real decision route.
+//! Prepare signed documents through MCP and verify durable posting after restart.
 use super::{Test, decision, journal_host, write};
-use aifina_api::mcp::catalog::ToolCatalog;
-use aifina_ports::Proposal;
-use aifina_store_sqlite::adapters::hitl::{denied, invalid};
-use serde::{Deserialize, Serialize};
-type Result<T, E = aifina_core::ProblemDetails> = std::result::Result<T, E>;
-#[path = "../../src/mcp/hitl/codec.rs"]
-mod codec;
 use aifina_api::{
     ApiConfig, ApiState,
     mcp::{McpJsonRpcRequest, dispatch_stateless_mcp},
 };
 use aifina_core::{ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, with_pg_custody_context,
 };
@@ -22,11 +16,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
-use std::sync::atomic::{AtomicUsize, Ordering};
-struct Observed(PgCommandBus, AtomicUsize);
+struct Observed(PgCommandBus, Mutex<Vec<(CommandReceiptId, bool)>>);
 impl CommandBus for Observed {
     fn dispatch<'a>(
         &'a self,
@@ -35,10 +28,10 @@ impl CommandBus for Observed {
     ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
             let reply = self.0.dispatch(ctx, cmd).await?;
-            assert_eq!(
-                reply.idempotency_replayed,
-                self.1.fetch_add(1, Ordering::Relaxed) == 1
-            );
+            self.1
+                .lock()
+                .await
+                .push((reply.cmd_receipt_id.clone(), reply.idempotency_replayed));
             Ok(reply)
         })
     }
@@ -49,6 +42,7 @@ const SOURCE: &str =
 const DRAFT: &str =
     include_str!("../../../aifina-client-bridge/tests/fixtures/confirmation_draft.json");
 const DOC: &str = "doc_01J00000000000000000000023";
+const APPROVAL_DOC: &str = "doc_01J00000000000000000000024";
 const CHILD: &str = "AIFINA_SIGNED_POSTING_CHILD";
 pub(super) fn spawn_signed_host() -> Test<bool> {
     if std::env::var_os(CHILD).is_some() {
@@ -79,10 +73,11 @@ async fn call(
     confirmation: Value,
     expect: (u16, &str),
 ) -> Test<Value> {
+    let id = CommandReceiptId::generate();
     let request = McpJsonRpcRequest {
         jsonrpc: "2.0".into(),
         method: "tools/call".into(),
-        id: Some(json!(7)),
+        id: Some(json!(id)),
         params: json!({"name":TOOL,"arguments":args,"_meta":{"confirmation":confirmation}}),
     };
     let ctx = TenantCtx {
@@ -114,13 +109,13 @@ async fn call(
         assert_eq!(wire["code"], expect.1);
         assert!(wire["type"].is_string());
     } else {
-        assert_eq!(wire["id"], 7);
+        assert_eq!(wire["id"], id.as_str());
         assert_eq!(wire["result"]["resultType"], expect.1);
     }
     Ok(wire["result"].take())
 }
 
-async fn signed(pool: &PgPool, state: &ApiState, agent: &TenantCtx, source: &Source) -> Test {
+async fn signed(state: &ApiState, agent: &TenantCtx, source: &Source) -> Test {
     let key = SigningKey::from_bytes(&[71; 32]);
     let sig = hex::encode(key.sign(&canonicalize_jcs_bytes(source)?).to_bytes());
     let bytes = canonicalize_jcs_bytes(&json!({"source":source,"signature":sig}))?;
@@ -135,78 +130,51 @@ async fn signed(pool: &PgPool, state: &ApiState, agent: &TenantCtx, source: &Sou
     let args = json!({"doc_id":DOC,"accounting_date":"2026-03-15","cost_account":"26","expected_gross_minor":"43",
         "expected_vat_minor":"0","vat_rate_code":"VAT_0","expected_revision":1,"vaulter_blob_ref":blob.blob_ref});
     decision::grant(&state.authz, agent)?;
-    let (proposal, _) = decision::proposal(agent, source)?;
-    let tool = ToolCatalog::canonical()?.get(TOOL).ok_or("posting tool")?;
-    let aad = canonicalize_jcs_bytes(&(
-        &agent.tenant_id,
-        &agent.org_id,
-        agent.policy_epoch,
-        agent.staff_epoch,
-        source.engagement_epoch,
-        source.placement_epoch,
-        TOOL,
-        tool.descriptor()?,
-        &args,
-    ))?;
-    let pending = codec::State {
-        proposal,
-        expires: jiff::Timestamp::now().as_millisecond() + 300_000,
-        persona: agent.active_role_id.clone(),
-    };
-    let codec = codec::Codec::load()?;
-    let (sealed, digest) = codec.seal(&pending, &aad)?;
-    let err = codec
-        .open(&sealed, b"unrelated request")
-        .err()
-        .ok_or("wrong context")?;
-    assert_eq!(
-        (err.status, err.code.as_str()),
-        (403, "aifina.auth.permission_denied")
-    );
-    seed_pending(pool, agent, &pending.proposal, digest, pending.expires).await?;
-    let reject = json!({"requestState":sealed,"action":"reject"});
-    let human = decision::person(agent);
-    decision::grant(&state.authz, &human)?;
-    let challenge = call(
-        state,
-        &human,
-        &args,
-        reject.clone(),
-        (200, "input_required"),
-    )
-    .await?;
-    assert_eq!(
-        challenge["proposal"]["preview"]["after"],
-        json!({"currency":"USD","minor":"43"})
-    );
-    let mut meta = reject;
-    meta["proofToken"] = json!("missing-factor");
-    call(
-        state,
-        &human,
-        &args,
-        meta.clone(),
-        (403, "aifina.auth.permission_denied"),
-    )
-    .await?;
-    for (actor, status, code) in [
-        (&human, 200, "completed"),
-        (&human, 200, "completed"),
-        (&decision::person(agent), 410, "aifina.tx2.plan_terminal"),
-    ] {
-        if status == 410 {
-            decision::grant(&state.authz, actor)?
-        }
-        let proof = PrefixedUlid::generate("mfa")?;
-        state.authz.register_verified_mfa(proof.as_str(),serde_json::from_value(json!({
-            "actorUserId":actor.actor_id,"sessionId":actor.session_id,"issuedAtEpochSeconds":jiff::Timestamp::now().as_second(),
-            "factorKind":"webauthn_passkey","verified":true,"boundOperation":challenge["challenge"]
-        }))?);
-        meta["proofToken"] = json!(proof);
-        let reply = call(state, actor, &args, meta.clone(), (status, code)).await?;
-        if status == 200 {
-            assert_eq!(reply["decision"], "reject");
+    for action in ["reject", "approve"] {
+        let prepared = call(state, agent, &args, json!({}), (200, "input_required")).await?;
+        assert!(prepared["requestState"].is_string());
+        assert_eq!(
+            prepared["proposal"]["preview"]["after"],
+            json!({"currency":"USD","minor":"43"})
+        );
+        let human = decision::person(agent);
+        decision::grant(&state.authz, &human)?;
+        let mut meta = json!({"requestState":prepared["requestState"],"action":action});
+        let denied = (403, "aifina.auth.permission_denied");
+        let mut changed = args.clone();
+        changed["cost_account"] = json!("44.01");
+        call(state, &human, &changed, meta.clone(), denied).await?;
+        let challenge = call(state, &human, &args, meta.clone(), (200, "input_required")).await?;
+        assert_eq!(challenge["proposal"], prepared["proposal"]);
+        meta["proofToken"] = json!("missing-factor");
+        call(state, &human, &args, meta.clone(), denied).await?;
+        let attest = |actor: &TenantCtx| -> Test<Value> {
+            let proof = PrefixedUlid::generate("mfa")?;
+            state.authz.register_verified_mfa(proof.as_str(),serde_json::from_value(json!({
+                "actorUserId":actor.actor_id,"sessionId":actor.session_id,"issuedAtEpochSeconds":jiff::Timestamp::now().as_second(),
+                "factorKind":"webauthn_passkey","verified":true,"boundOperation":challenge["challenge"]
+            }))?);
+            Ok(json!(proof))
+        };
+        meta["proofToken"] = attest(&human)?;
+        for _ in 0..2 {
+            let reply = call(state, &human, &args, meta.clone(), (200, "completed")).await?;
+            assert_eq!(reply["decision"], action);
             assert_eq!(reply["revision"], 1);
+            assert_eq!(reply["planId"], prepared["proposal"]["planId"]);
+        }
+        if action == "reject" {
+            let retry = decision::person(agent);
+            decision::grant(&state.authz, &retry)?;
+            meta["proofToken"] = attest(&retry)?;
+            call(
+                state,
+                &retry,
+                &args,
+                meta,
+                (410, "aifina.tx2.plan_terminal"),
+            )
+            .await?;
         }
     }
     Ok(())
@@ -220,39 +188,29 @@ pub(super) async fn exercise(
     delegated: bool,
 ) -> Test {
     let org = c.org_id.as_str();
-    let agent = TenantCtx {
-        actor_kind: ActorKind::Ai,
-        ..decision::person(c)
-    };
-    let mut source: Source = serde_json::from_str(SOURCE)?;
-    source.org_id = c.org_id.clone();
-    source.grant_id = PrefixedUlid::generate("grt")?;
     let mut tx = write(admin, c).await?;
     let accounts = cash_and_receivable_accounts(org, "USD").replace("'51'", "'26'");
     sqlx::raw_sql(AssertSqlSafe(accounts))
         .execute(tx.conn())
         .await?;
-    sqlx::query(
-        "INSERT INTO agt_autonomy_grants(id,tenant_id,org_id,issuer_identity_id,cap_minor,currency)
-        VALUES($1,$2,$3,$4,100,'USD')",
-    )
-    .bind(source.grant_id.as_str())
-    .bind(c.tenant_id.as_str())
-    .bind(org)
-    .bind(agent.actor_id.as_str())
-    .execute(tx.conn())
-    .await?;
-    tx.commit().await?;
-    let draft: Vec<(&str, Value)> = serde_json::from_str(DRAFT)?;
-    for (key, body) in draft {
-        let ctx = decision::person(c);
-        journal_host::command(bus, &ctx, Call::new(key, key, body)).await?;
+    if delegated {
+        // The direct approver was already tainted before the first pool restart.
+        assert_eq!(
+            sqlx::query("UPDATE agt_session SET is_tainted=true WHERE org_id=$1 AND id=$2")
+                .bind(org)
+                .bind(c.session_id.as_str())
+                .execute(tx.conn())
+                .await?
+                .rows_affected(),
+            1
+        );
     }
+    tx.commit().await?;
     let router = journal_host::placement(pool, &[c]);
     let limit = Arc::new(PerOrgTokenBucket::new());
     let observed = Arc::new(Observed(
         PgCommandBus::new(router.clone(), limit.clone()),
-        AtomicUsize::new(0),
+        Mutex::default(),
     ));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
@@ -262,97 +220,121 @@ pub(super) async fn exercise(
         Arc::new(PgSemanticQuery::new(router)),
         CancellationToken::new(),
     );
-    signed(pool, &state, &agent, &source).await?;
-    assert_eq!(observed.1.load(Ordering::Relaxed), 2);
-    let (proposal, digest) = decision::proposal(&agent, &source)?;
-    seed_pending(
-        pool,
-        &agent,
-        &proposal,
-        digest,
-        jiff::Timestamp::now().as_millisecond() + 300_000,
-    )
-    .await?;
-    decision::exercise(
-        bus,
-        &agent,
-        &source,
-        delegated,
-        (!delegated).then_some(c),
-        Some((proposal, digest)),
-    )
-    .await?;
+    // Separate drafts and grants keep the MCP and Tier 2 commits independent.
+    for doc in [DOC, APPROVAL_DOC] {
+        let agent = TenantCtx {
+            actor_kind: ActorKind::Ai,
+            ..decision::person(c)
+        };
+        let mut source: Source = serde_json::from_str(SOURCE)?;
+        source.org_id = c.org_id.clone();
+        source.grant_id = PrefixedUlid::generate("grt")?;
+        for group in source.postings.values_mut() {
+            group.document_id = Some(aifina_core::DocumentId::parse(doc)?);
+        }
+        let mut tx = write(admin, c).await?;
+        sqlx::query(
+            "INSERT INTO agt_autonomy_grants(id,tenant_id,org_id,issuer_identity_id,cap_minor,currency)
+            VALUES($1,$2,$3,$4,100,'USD')",
+        )
+        .bind(source.grant_id.as_str())
+        .bind(c.tenant_id.as_str())
+        .bind(org)
+        .bind(agent.actor_id.as_str())
+        .execute(tx.conn())
+        .await?;
+        tx.commit().await?;
+        let draft: Vec<(&str, Value)> = serde_json::from_str(DRAFT)?;
+        for (key, mut body) in draft {
+            if key == "register.period.open" {
+                if doc != DOC {
+                    continue;
+                }
+            } else {
+                body["docId"] = json!(doc);
+                if key == "doc.draft.patch_lines" {
+                    body["addedLines"][0]["id"] = json!(PrefixedUlid::generate("lin")?);
+                }
+            }
+            journal_host::command(
+                bus,
+                &decision::person(c),
+                Call::new(key, &format!("{doc}-{key}"), body),
+            )
+            .await?;
+        }
+        if doc == DOC {
+            signed(&state, &agent, &source).await?;
+        } else {
+            decision::exercise(observed.as_ref(), &agent, &source, delegated, Some(c), None)
+                .await?;
+        }
+    }
+    let receipts = observed.1.lock().await;
+    assert_eq!(receipts.len(), 9);
+    for [prepare, decision, replay] in receipts.as_chunks::<3>().0 {
+        assert!(!prepare.1 && !decision.1 && replay.1);
+        assert_ne!(prepare.0, decision.0);
+        assert_eq!(decision.0, replay.0);
+    }
     Ok(())
 }
 
 pub(super) async fn effects(pool: &PgPool, reads: &PgSemanticQuery, c: &TenantCtx) -> Test {
-    let header = journal_host::query(reads, c, "doc.header", json!({"docId":DOC})).await?;
-    assert_eq!(header["status"], "DRAFT");
-    assert_eq!(header["total"], json!({"minor":"43","currency":"USD"}));
     let mut tx = write(pool, c).await?;
-    let rows = sqlx::query_scalar::<_, String>(decision::LINES)
+    let rows = sqlx::query_as::<_, (String, String)>(decision::LINES)
         .bind(c.org_id.as_str())
         .fetch_all(tx.conn())
         .await?;
-    assert!(rows.is_empty());
-    let events=sqlx::query_scalar::<_,String>("SELECT t.status||':'||t.revision||':'||e.hitl_decision||':'||(e.metadata::jsonb->>'event')
-        FROM agt_confirmation_tokens t LEFT JOIN agt_events e ON (e.org_id,e.run_id,e.confirmation_id)=(t.org_id,t.run_id,t.id)
+    assert_eq!(rows.len(), 8);
+    for doc in [DOC, APPROVAL_DOC] {
+        let header = journal_host::query(reads, c, "doc.header", json!({"docId":doc})).await?;
+        assert_eq!(header["status"], "POSTED");
+        assert_eq!(header["total"], json!({"minor":"43","currency":"USD"}));
+        let lines: Vec<_> = rows
+            .iter()
+            .filter(|(_, id)| id == doc)
+            .map(|(line, _)| line.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "MGMT:debit:26:43:USD",
+                "MGMT:credit:62:43:USD",
+                "RSBU:debit:26:43:USD",
+                "RSBU:credit:62:43:USD",
+            ]
+        );
+    }
+    let events=sqlx::query_scalar::<_,String>("SELECT (r.result_json::jsonb->>'aggregateId')||':'||t.status||':'||t.revision||':'||e.hitl_decision||':'||(e.metadata::jsonb->>'event')
+        FROM agt_confirmation_tokens t JOIN agt_events e ON (e.org_id,e.run_id,e.confirmation_id)=(t.org_id,t.run_id,t.id)
         JOIN cmd_receipt r ON r.org_id=e.org_id AND r.id=(e.metadata::jsonb->>'cmdReceiptId') AND r.status='COMPLETED'
-        WHERE t.org_id=$1 AND length(t.token_digest)=32 AND e.metadata NOT LIKE '%mfa_%' AND e.result NOT LIKE '%proofToken%' ORDER BY 1")
+        WHERE t.org_id=$1 AND length(t.token_digest)=32 AND r.result_json::jsonb->'toolResult'=e.result::jsonb
+            AND e.result::jsonb->>'planId'=t.plan_id AND e.result::jsonb->>'decision'=e.hitl_decision ORDER BY 1")
         .bind(c.org_id.as_str()).fetch_all(tx.conn()).await?;
     assert_eq!(
         events,
         [
-            "rejected:1:reject:ACTION_REJECTED",
-            "rejected:1:reject:ACTION_REJECTED"
+            format!("{DOC}:committed:1:approve:ACTION_COMMITTED"),
+            format!("{DOC}:rejected:1:reject:ACTION_REJECTED"),
+            format!("{APPROVAL_DOC}:committed:1:approve:ACTION_COMMITTED"),
         ]
     );
+    let totals:(i64,i64,i64,i64)=sqlx::query_as("SELECT
+        (SELECT count(*) FROM agt_confirmation_tokens WHERE org_id=$1),
+        (SELECT count(*) FROM agt_events WHERE org_id=$1 AND confirmation_id IS NOT NULL),
+        (SELECT count(*) FROM cmd_receipt WHERE org_id=$1 AND command_type='agent.confirm_primary' AND status='COMPLETED'),
+        (SELECT count(*) FROM agt_events e WHERE org_id=$1 AND e::text ~ 'mfa_|proofToken|missing-factor') +
+        (SELECT count(*) FROM cmd_receipt r WHERE org_id=$1 AND r::text ~ 'mfa_|proofToken|missing-factor')")
+        .bind(c.org_id.as_str()).fetch_one(tx.conn()).await?;
+    assert_eq!(totals, (3, 3, 6, 0));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT used_minor FROM agt_autonomy_grants WHERE org_id=$1")
             .bind(c.org_id.as_str())
-            .fetch_one(tx.conn())
+            .fetch_all(tx.conn())
             .await?,
-        0
+        [43, 43]
     );
-    tx.commit().await?;
-    Ok(())
-}
-
-// Fixture for an already pending decision. Only the authenticated digest
-// and frozen proposal hash belong in the persisted token row.
-async fn seed_pending(
-    pool: &PgPool,
-    agent: &TenantCtx,
-    proposal: &Proposal,
-    digest: [u8; 32],
-    expires: i64,
-) -> Test {
-    use aifina_core::jcs_sha256_hex;
-    use aifina_store_sqlite::adapters::agent_events::{RUN, SESSION};
-    let id = proposal.plan_id.as_str();
-    let org = agent.org_id.as_str();
-    let actor = agent.actor_id.as_str();
-    let session = agent.session_id.as_str();
-    let now = jiff::Timestamp::now().as_millisecond();
-    let mut tx = write(pool, agent).await?;
-    sqlx::query(SESSION)
-        .bind(org)
-        .bind(session)
-        .bind(actor)
-        .bind(now)
-        .execute(tx.conn())
-        .await?;
-    sqlx::query(RUN)
-        .bind(org)
-        .bind(id)
-        .bind(session)
-        .bind(now)
-        .bind(actor)
-        .execute(tx.conn())
-        .await?;
-    sqlx::query("INSERT INTO agt_confirmation_tokens(org_id,id,run_id,plan_id,revision,initiator_actor_id,plan_sha256,token_digest,expires_at_ms)
-        VALUES($1,$2,$2,$2,1,$3,$4,$5,$6)").bind(org).bind(id).bind(actor)
-        .bind(hex::decode(jcs_sha256_hex(proposal)?)?).bind(digest.as_slice()).bind(expires).execute(tx.conn()).await?;
     tx.commit().await?;
     Ok(())
 }

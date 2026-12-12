@@ -15,10 +15,11 @@ use serde_json::json;
 use std::sync::Arc;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-pub(super) const LINES:&str="SELECT l.book_code||':'||l.side||':'||a.code||':'||l.amount_minor||':'||l.currency
+pub(super) const LINES:&str="SELECT l.book_code||':'||l.side||':'||a.code||':'||l.amount_minor||':'||l.currency, j.document_id
         FROM fin_journal_line l JOIN fin_account_version a ON (a.org_id,a.id)=(l.org_id,l.account_version_id)
         JOIN fin_entry_seal s ON (s.org_id,s.entry_id)=(l.org_id,l.entry_id)
-        WHERE l.org_id=$1 ORDER BY l.book_code,l.line_no";
+        JOIN fin_journal_entry j ON (j.org_id,j.id)=(s.org_id,s.entry_id)
+        WHERE l.org_id=$1 ORDER BY j.document_id,l.book_code,l.line_no";
 const APPROVE: &str = "authz.approval.decide";
 const POST: &str = "doc.primary.post";
 const DENIED: &str = "aifina.auth.permission_denied";
@@ -167,7 +168,7 @@ pub(super) async fn exercise(
     .err()
     .ok_or("second hop")?;
     assert_eq!((err.status, err.code.as_str()), (403, DENIED));
-    let reject = pending.is_some();
+    let prepare_required = pending.is_none();
     let (proposal, token_digest) = match pending {
         Some(stored) => stored,
         None => proposal(agent, source)?,
@@ -183,7 +184,7 @@ pub(super) async fn exercise(
         choice: None,
         response: r#"{"resultType":"input_required"}"#.into(),
     };
-    if !reject {
+    if prepare_required {
         let runtime = AuthzRuntime::default();
         grant(&runtime, agent)?;
         let prepare = action(Arc::new(move |ctx, ms| {
@@ -196,21 +197,12 @@ pub(super) async fn exercise(
             .await?;
         assert_eq!(result, json!({"resultType":"input_required"}));
     }
-    let decision = if reject { "reject" } else { "approve" };
     let approval = |c: &TenantCtx, case: Case| -> Test<Action> {
         let mut a = action(policy(c, delegated, case, secs)?);
-        let choice = if reject {
-            HitlDecision::Reject
-        } else {
-            HitlDecision::Approve
-        };
+        let choice = HitlDecision::Approve;
         let mut operation = a.challenge(&choice)?;
         if case == WrongOperation {
-            operation = a.challenge(&if reject {
-                HitlDecision::Approve
-            } else {
-                HitlDecision::Reject
-            })?
+            operation = a.challenge(&HitlDecision::Reject)?
         }
         if case == Revision {
             a.proposal.revision = 2;
@@ -235,7 +227,7 @@ pub(super) async fn exercise(
         )?;
         a.choice = Some((choice, proof, evidence));
         a.response = canonicalize_jcs_string(
-            &json!({"decision":decision,"revision":1,"resultType":"completed","planId":proposal.plan_id}),
+            &json!({"decision":"approve","revision":1,"resultType":"completed","planId":proposal.plan_id}),
         )?;
         Ok(a)
     };
@@ -284,33 +276,28 @@ pub(super) async fn exercise(
     for _ in 0..2 {
         c.correlation_id = CommandReceiptId::generate();
         let reply = approval(&c, Valid)?.dispatch(bus, &c, key.clone()).await?;
-        assert_eq!(reply["decision"], decision);
+        assert_eq!(reply["decision"], "approve");
+        assert_eq!(reply["planId"], proposal.plan_id.as_str());
         assert_eq!(reply["revision"], 1);
         assert_eq!(reply["resultType"], "completed");
-    }
-    if reject {
-        c.correlation_id = CommandReceiptId::generate();
-        let err = approval(&c, Valid)?
-            .dispatch(bus, &c, CommandReceiptId::generate().to_string())
-            .await
-            .err()
-            .ok_or("spent token accepted")?;
-        assert_eq!(
-            (err.status, err.code.as_str()),
-            (410, "aifina.tx2.plan_terminal")
-        );
     }
     Ok(())
 }
 
-pub(super) fn proposal(agent: &TenantCtx, source: &Source) -> Test<(Proposal, [u8; 32])> {
+fn proposal(agent: &TenantCtx, source: &Source) -> Test<(Proposal, [u8; 32])> {
     let proposal = Proposal {
         plan_id: PrefixedUlid::generate("pln")?,
         org_id: agent.org_id.clone(),
         initiator_actor_id: agent.actor_id.clone(),
         source_session_id: agent.session_id.clone(),
         ability_key: POST.into(),
-        target_id: PrefixedUlid::parse("doc_01J00000000000000000000023")?,
+        target_id: PrefixedUlid::parse(
+            source.postings["26"]
+                .document_id
+                .as_ref()
+                .ok_or("document")?
+                .as_str(),
+        )?,
         revision: 1,
         preview: StructuredDiffPreview {
             before: Money::zero(source.gross.currency),
