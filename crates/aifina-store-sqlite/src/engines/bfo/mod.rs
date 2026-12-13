@@ -32,7 +32,7 @@ static MAPPING: LazyLock<Result<Mapping, ProblemDetails>> = LazyLock::new(|| {
         Ok::<_, ProblemDetails>(bytes)
     };
     let mut m: Mapping =
-        serde_json::from_slice(&parse("forms/fns/0710099_511/mapping.json")?).map_err(invalid)?;
+        serde_json::from_slice(&parse("forms/fns/0710099_511/profile.json")?).map_err(invalid)?;
     let rules: Vec<String> =
         serde_json::from_slice(&parse("forms/fns/0710099_511/ks_girbo_511.json")?)
             .map_err(invalid)?;

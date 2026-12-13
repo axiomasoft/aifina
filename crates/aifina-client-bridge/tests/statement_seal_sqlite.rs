@@ -259,6 +259,7 @@ fn reproducible_signed_pack() -> TestRes {
             1_800_000_000,
             &[
                 "forms/fns/0710099_511/mapping.json",
+                "forms/fns/0710099_511/profile.json",
                 "forms/fns/0710099_511/ks_girbo_511.json",
                 "forms/fns/0710099_511/schema.zip",
                 "templates/typst/bfo_0710099_159n.typ",
