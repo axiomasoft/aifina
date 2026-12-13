@@ -23,6 +23,7 @@ export class DealInvoices extends HTMLElement {
   #generation = 0;
   #read = 0;
   #org = '';
+  #admitted = false;
   #busy = false;
   #rows = new Map<string, Invoice>();
   #pending: {fields: FormFields; key: string} | undefined;
@@ -56,12 +57,13 @@ export class DealInvoices extends HTMLElement {
   connectedCallback() { this.reset(); }
   disconnectedCallback() { this.reset(); }
   attributeChangedCallback() { this.reset(); }
-  private reset() {
+  private reset(load = true) {
     ++this.#generation;
-    this.#org = ''; this.#busy = false; this.#pending = undefined;
+    if (load) this.#org = '';
+    this.#admitted = false; this.#busy = false; this.#pending = undefined;
     this.#created.clear(); this.#rows.clear(); this.#list.replaceChildren(); this.#notice.textContent = '';
     this.#create.disabled = true;
-    if (this.isConnected && this.dealUuid && this.#provider) void this.refresh();
+    if (load && this.isConnected && this.dealUuid && this.#provider) void this.refresh();
   }
   private get client() {
     if (!this.#provider) throw new Error('Sibling token provider required');
@@ -77,7 +79,7 @@ export class DealInvoices extends HTMLElement {
     this.dispatchEvent(new CustomEvent('aifina:' + name, {detail, bubbles:true, composed:true}));
   }
   private navigate(target: string) {
-    if (this.#org) this.emit('open-full-ledger',{route:target,orgId:this.#org});
+    if (this.#admitted) this.emit('open-full-ledger',{route:target,orgId:this.#org});
   }
 
   private render(rows: Map<string, Invoice>) {
@@ -85,7 +87,7 @@ export class DealInvoices extends HTMLElement {
       const item = document.createElement('li');
       item.textContent = [r.kind, r.number, r.status, formatMoneyDto(r.totalGross),
         'НДС ' + formatMoneyDto(r.vat), 'Оплачено ' + formatMoneyDto(r.paid)].filter(Boolean).join(' · ');
-      if (r.vaulterRef && /^vault:\/\/sha256\/[a-f0-9]{64}$/.test(r.vaulterRef)) {
+      if (r.vaulterRef) {
         const pdf = document.createElement('a');
         pdf.textContent = 'PDF'; pdf.href = r.vaulterRef;
         item.append(' ', pdf);
@@ -102,21 +104,27 @@ export class DealInvoices extends HTMLElement {
       const rows = new Map<string, Invoice>();
       const seen = new Set<string>();
       let cursor: string | null = null;
-      let org = '';
+      let org = this.#org;
       do {
         const response = await this.client.request(this.path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
         const page: Register = await response.json();
         if (!current()) return;
-        if (page.data.dealUuid !== this.dealUuid || (org && page.data.orgId !== org)) throw new Error('Deal scope mismatch');
+        if (page.data.dealUuid !== this.dealUuid || typeof page.data.orgId !== 'string' ||
+            !page.data.orgId || (org && page.data.orgId !== org)) {
+          this.reset(false);
+          this.#notice.textContent = 'Deal scope mismatch';
+          return;
+        }
         org = page.data.orgId;
         for (const item of page.data.invoices) rows.set(item.invoiceId, {...item,
+          vaulterRef:typeof item.vaulterRef === 'string' && /^vault:\/\/sha256\/[a-f0-9]{64}$/.test(item.vaulterRef) ? item.vaulterRef : null,
           totalGross:parseMoneyDto(item.totalGross), vat:parseMoneyDto(item.vat), paid:parseMoneyDto(item.paid)});
         cursor = page.meta.nextCursor;
         if (cursor && seen.has(cursor)) throw new Error('Repeated invoice cursor');
         if (cursor) seen.add(cursor);
       } while (cursor);
       const previous = this.#rows;
-      this.#rows = rows; this.#org = org; this.render(rows); this.#create.disabled = this.#busy;
+      this.#rows = rows; this.#org = org; this.#admitted = true; this.render(rows); this.#create.disabled = this.#busy;
       for (const r of rows.values()) {
         if (!current()) return;
         const old = previous.get(r.invoiceId);
@@ -130,7 +138,7 @@ export class DealInvoices extends HTMLElement {
   }
 
   private async issue() {
-    if (this.#busy || !this.#org) return;
+    if (this.#busy || !this.#admitted) return;
     if (!this.confirmInvoice && !this.#pending) {
       this.navigate(route + '/new?dealUuid=' + encodeURIComponent(this.dealUuid)); return;
     }

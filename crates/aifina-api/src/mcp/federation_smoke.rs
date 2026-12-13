@@ -25,6 +25,9 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
         canonicalize_jcs_bytes(&descriptors)?,
         include_bytes!("../../../../contracts/seams/sibling_pinned_mcp_tools.jcs.json").as_slice()
     );
+    if let Some(path) = std::env::var_os("AIFINA_EXTERNAL_MCP_PIN") {
+        assert_eq!(std::fs::read(path)?, canonicalize_jcs_bytes(&descriptors)?);
+    }
     for d in &descriptors {
         let schema = &d["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
@@ -41,41 +44,69 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
             assert!(schema["properties"].get(k).is_none());
         }
     }
+    for auditor in [true, false] {
+        exercise(&descriptors, auditor).await?;
+    }
+    Ok(())
+}
+
+async fn exercise(descriptors: &[Value], auditor: bool) -> Result<(), Error> {
     let now = 1_800_000_000;
     let mut s = ApiState::new(Default::default(), Default::default());
     let (_dir, host) = sibling_host::configure(&mut s).await?;
-    let mut placements: Vec<Placement> =
-        serde_json::from_str(include_str!("../../tests/fixtures/sibling/placements.json"))?;
-    let p = &mut placements[0];
-    let actor = &mut p.principals[0];
-    actor.persona = PersonaId::ExternalAuditor.as_str().into();
-    actor.role = "auditor".into();
-    s.authz.grant_role(
-        UserRoleAssignment {
-            id: "sibling-auditor".into(),
-            org_id: p.org_id.clone(),
-            user_id: actor.actor_id.to_string(),
-            role_id: PersonaId::ExternalAuditor.builtin_role_key().into(),
-            valid_from_secs: now - 60,
-            valid_to_secs: Some(now + 60),
-            granted_by: "owner".into(),
-            grant_reason: "review".into(),
-        },
-        SodGovernanceMode::SoloFasttrack,
-    )?;
-    s.configure_sibling_sqlite(host.clone(), placements).await?;
+    let tx = host.begin_immediate_write().await?;
+    tx.conn()?.execute_batch("INSERT INTO party_party(id,org_id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path)
+ VALUES('pty_01J00000000000000000000001','org_01J00000000000000000000001',1,'legal_entity','Buyer','buyer','{}',TRUE,FALSE,'/');")?;
+    tx.commit()?;
+    if auditor {
+        let mut placements: Vec<Placement> =
+            serde_json::from_str(include_str!("../../tests/fixtures/sibling/placements.json"))?;
+        let p = &mut placements[0];
+        let actor = &mut p.principals[0];
+        actor.persona = PersonaId::ExternalAuditor.as_str().into();
+        actor.role = "auditor".into();
+        s.authz.grant_role(
+            UserRoleAssignment {
+                id: "sibling-auditor".into(),
+                org_id: p.org_id.clone(),
+                user_id: actor.actor_id.to_string(),
+                role_id: PersonaId::ExternalAuditor.builtin_role_key().into(),
+                valid_from_secs: now - 60,
+                valid_to_secs: Some(now + 60),
+                granted_by: "owner".into(),
+                grant_reason: "review".into(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )?;
+        s.configure_sibling_sqlite(host.clone(), placements).await?;
+    }
+    s.authz.with_lock(|auth| {
+        auth.direction_scopes.insert(
+            (
+                "org_01J00000000000000000000001".into(),
+                "usr_01J00000000000000000000001".into(),
+            ),
+            vec!["dir_00000000000000000000000006".into()],
+        );
+        Ok(())
+    })?;
     s.set_clock_override_epoch_secs(Some(now));
     s.sibling_verifying_keys = sibling_test_token(now, now + 45, |_| {}).1;
     let app = build_router(Arc::new(s));
     let rpc = async |method: &str, name: &str, args: Value| -> Result<(u16, Value), Error> {
         let (token, _) = sibling_test_token(now, now + 45, |c| {
             c["jti"] = json!(aifina_core::SessionId::generate());
-            c["active_role_id"] = json!("auditor")
+            c["active_role_id"] = json!(if auditor {
+                "auditor"
+            } else {
+                "role_chief_accountant"
+            })
         });
         let body =
             json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"name":name,"arguments":args}});
         let req = Request::post("/mcp/v1")
             .header("X-Sibling-Token", token)
+            .header("Idempotency-Key", "closing-request-01")
             .header("MCP-Protocol-Version", stateless_handler::CURRENT)
             .header("Mcp-Method", method)
             .header("Mcp-Name", name)
@@ -90,44 +121,98 @@ async fn sibling_disclosure_and_dispatch() -> Result<(), Error> {
     let (status, page) = rpc("tools/list", "-", json!({})).await?;
     assert_eq!(status, 200, "{page}");
     let list = page["result"]["tools"].as_array().ok_or("missing tools")?;
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), if auditor { 3 } else { 4 }, "{list:?}");
+    assert_eq!(list.contains(&descriptors[5]), !auditor);
+    for unavailable in &descriptors[3..5] {
+        assert!(!list.contains(unavailable));
+    }
     for d in &descriptors[..3] {
         assert!(list.contains(d));
     }
     let args = json!({"dealUuid":"01963a80-7c10-7000-8000-0000000000da"});
-    let (status, out) = rpc(
-        "tools/call",
-        descriptors[0]["name"].as_str().unwrap(),
-        args.clone(),
-    )
-    .await?;
-    assert_eq!(status, 200, "{out}");
-    let result: Value = serde_json::from_str(
-        out["result"]["content"][0]["text"]
-            .as_str()
-            .ok_or("missing settlement")?,
-    )?;
-    assert_eq!(result, json!({"invoices":[],"paymentEvents":[]}));
-    for n in [
-        descriptors[3]["name"].as_str().unwrap(),
-        descriptors[4]["name"].as_str().unwrap(),
-        descriptors[5]["name"].as_str().unwrap(),
-        "aifina.query",
+    let party = "pty_01J00000000000000000000001";
+    let name = |i: usize| descriptors[i]["name"].as_str().expect("pinned name");
+    let call = async |i: usize, args: Value| -> Result<Value, Error> {
+        let (status, out) = rpc("tools/call", name(i), args).await?;
+        assert_eq!(status, 200, "tool={} auditor={auditor} {out}", name(i));
+        Ok(serde_json::from_str(
+            out["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("missing result")?,
+        )?)
+    };
+    for (i, input, expected) in [
+        (0, args.clone(), json!({"invoices":[],"paymentEvents":[]})),
+        (1, json!({"party_id":party}), json!({"documents":[]})),
+        (
+            2,
+            json!({"party_id":party}),
+            json!({"partyId":party,"disposition":"Incomplete"}),
+        ),
     ] {
+        assert_eq!(call(i, input).await?, expected);
+    }
+    for (i, input) in [
+        (
+            0,
+            json!({"dealUuid":"01963a80-7c10-7000-8000-0000000000db"}),
+        ),
+        (1, json!({"party_id":"pty_01J00000000000000000000002"})),
+    ] {
+        let (status, p) = rpc("tools/call", name(i), input).await?;
+        assert_eq!(status, 404, "{p}");
+        assert_eq!(p["status"], 404);
+        assert_eq!(p["code"], "aifina.resource.not_found");
+    }
+    for i in 0..6 {
+        let (status, p) = rpc("tools/call", name(i), json!({"trusted":true})).await?;
+        assert_eq!(
+            (status, &p["code"]),
+            (403, &json!("aifina.auth.permission_denied")),
+            "{p}"
+        );
+    }
+    for n in [name(3), name(4), "aifina.query"]
+        .into_iter()
+        .chain(auditor.then(|| name(5)))
+    {
         let (status, p) = rpc("tools/call", n, args.clone()).await?;
         assert_eq!(status, 403, "{p}");
+        assert_eq!(p["status"], 403);
+        assert_eq!(p["code"], "aifina.auth.permission_denied", "{p}");
         assert!(p["hint"].is_string());
     }
     assert_eq!(
         rpc("tools/call", "undeclared", json!({})).await?.1["error"]["code"],
         -32601
     );
+    let mut draft = None;
+    if !auditor {
+        for _ in 0..2 {
+            let r = call(5, args.clone()).await?;
+            assert_eq!(r["status"], "executed");
+            let id = aifina_core::DocumentId::parse(r["draftId"].as_str().ok_or("missing draft")?)?;
+            if let Some(first) = &draft {
+                assert_eq!(first, &id);
+            }
+            draft = Some(id);
+        }
+    }
     let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
     assert_eq!(
-        tx.conn()?
-            .query_row("SELECT count(*) FROM doc_draft_entry", [], |r| r
-                .get::<_, i64>(0))?,
+        db.query_row("SELECT count(*) FROM fin_journal_entry", [], |r| r
+            .get::<_, i64>(0))?,
         0
     );
+    let rows = db
+        .prepare("SELECT id,status,revision FROM doc_draft_entry")?
+        .query_map([], |r| r.try_into())?
+        .collect::<rusqlite::Result<Vec<(String, String, i64)>>>()?;
+    let expected: Vec<_> = draft
+        .into_iter()
+        .map(|id| (id.to_string(), "PENDING_CHIEF_ACCOUNTANT".into(), 1))
+        .collect();
+    assert_eq!(rows, expected);
     Ok(())
 }
