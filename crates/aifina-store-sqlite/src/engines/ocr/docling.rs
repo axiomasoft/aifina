@@ -31,10 +31,14 @@ pub(super) struct Calls {
     model: AtomicUsize,
     audit: AtomicUsize,
     suppressed: AtomicUsize,
+    sanitized: AtomicUsize,
 }
 impl Calls {
     pub(super) fn counts(&self) -> [usize; 3] {
         [&self.decoder, &self.model, &self.audit].map(|n| n.load(Ordering::Relaxed))
+    }
+    pub(super) fn sanitized(&self) -> usize {
+        self.sanitized.load(Ordering::Relaxed)
     }
     pub(super) fn removed(&self) -> usize {
         self.suppressed.load(Ordering::Relaxed)
@@ -66,6 +70,9 @@ impl<'a> Docling<'a> {
     /// Decoder, prepared model and security audit invocations, excluding content.
     pub fn counts(&self) -> [usize; 3] {
         self.calls.counts()
+    }
+    pub(super) fn sanitized(&self) -> usize {
+        self.calls.sanitized()
     }
     pub(super) fn removed(&self) -> usize {
         self.calls.removed()
@@ -299,6 +306,7 @@ impl OcrPort for Docling<'_> {
     ) -> BoxFuture<'a, Result<PreparedOcrExtraction, ProblemDetails>> {
         Box::pin(async move {
             remaining(self.deadline)?;
+            self.calls.sanitized.store(pages.len(), Ordering::Relaxed);
             self.calls.model.fetch_add(1, Ordering::Relaxed);
             let mut cells = Vec::new();
             for (i, p) in pages.iter().enumerate() {

@@ -124,6 +124,12 @@ pub async fn save(
             {
                 return Err(invalid("stored OCR facts mismatch"));
             }
+            if c.rounding_review
+                .as_ref()
+                .is_some_and(|r| hash != r.facts_hash)
+            {
+                return Err(invalid("ARITHMETIC_MISMATCH"));
+            }
             stored["factsHash"] = hash;
             let original: Facts =
                 serde_json::from_value(stored["facts"].take()).map_err(invalid)?;
@@ -138,6 +144,12 @@ pub async fn save(
             .await?;
         }
         return jcs(&json!({"aggregateId":row["id"],"factsHash":stored["factsHash"]}));
+    }
+    if confirmation
+        .as_ref()
+        .is_some_and(|c| c.rounding_review.is_some())
+    {
+        return Err(invalid("ARITHMETIC_MISMATCH"));
     }
     let held = quarantine(db, ctx, &facts).await?;
     let id = DocumentId::generate();
@@ -281,6 +293,18 @@ async fn attach(
     let (_, hash) = identify(db, ctx, doc, Some(facts), None)
         .await?
         .ok_or_else(missing)?;
+    super::reconcile(db, ctx, facts, &confirmation).await?;
+    if let Some(review) = &confirmation.rounding_review {
+        audit(
+            db,
+            ctx,
+            draft,
+            "OCR_ROUNDING_REVIEWED",
+            &jcs(&json!(review))?,
+            now,
+        )
+        .await?;
+    }
     let item = match &confirmation.item {
         Some(i) => Some(resolve_item(db, ctx, supplier, i).await?),
         None => None,
@@ -344,9 +368,7 @@ pub(in crate::engines) async fn identify(
     };
     let lines: i64 = row["lines"].parse().map_err(invalid)?;
     let (source, tag) = if let Some(f) = scan {
-        if f.supplier_party_id.as_ref() != Some(&supplier)
-            || f.amount.is_some_and(|a| a != deal.total)
-        {
+        if f.supplier_party_id.as_ref() != Some(&supplier) {
             return Err(invalid("scan differs from confirmed primary"));
         }
         (OriginalSource::Scan, "SCAN")
@@ -408,4 +430,32 @@ pub(in crate::engines) async fn identify(
         vec![org.into(),doc.as_str().into(),party.into(),number.into(),deal.date.to_string().into(),currency.as_str().into(),
              deal.total.minor.into(),lines.into(),tag.into(),hash.as_str().into()]).await?;
     Ok(Some((doc.clone(), hash)))
+}
+
+pub(crate) async fn rejection(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let event = super::REJECTION
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            ProblemDetails::from_code("aifina.authz.access_denied", "missing rejected preflight")
+                .with_status(403)
+        })?;
+    let reason = jcs(
+        &json!({"code":event.code,"scannerVersion":event.scanner,"sanitizedPages":event.pages,"suppressedSpans":event.suppressed}),
+    )?;
+    let id = ctx.correlation_id.as_str();
+    let kind = canonicalize_jcs_string(&ctx.actor_kind).map_err(invalid)?;
+    for action in ["OCR_PREFLIGHT_REJECTED", "PROMPT_INJECTION_ATTEMPT"] {
+        if action == "PROMPT_INJECTION_ATTEMPT" && event.suppressed == 0 {
+            continue;
+        }
+        db.execute("INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,reason,correlation_id) VALUES($1,$2,$3,$4,$5,$6,'ocr_preflight',$7,$8,$7)",vec![ctx.org_id.as_str().into(),PrefixedUlid::generate("aud").map_err(invalid)?.to_string().into(),now.into(),kind.trim_matches('"').into(),ctx.actor_id.as_str().into(),action.into(),id.into(),reason.as_str().into()]).await?;
+    }
+    jcs(&json!({"aggregateId":id}))
 }

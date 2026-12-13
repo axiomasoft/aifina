@@ -15,6 +15,7 @@ pub mod license;
 pub mod journal_scenario;
 pub mod number_scenario;
 pub mod ocr_attachment_scenario;
+pub mod ocr_evidence_scenario;
 pub mod ocr_intake_scenario;
 mod register_scenario;
 pub mod report_delivery_scenario;

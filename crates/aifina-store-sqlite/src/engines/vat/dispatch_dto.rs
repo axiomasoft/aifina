@@ -229,6 +229,14 @@ pub trait RuVatDispatchPort:
         source: &CommittedTaxSource,
         batches: &[aifina_core::PaymentId],
     ) -> Result<(), ProblemDetails>;
+    /// Require the verified electronic original for indexed primary purchases.
+    async fn require_purchase_original(
+        &mut self,
+        doc: &DocumentId,
+        seller: &PartyId,
+        number: &str,
+        accepted: BusinessDate,
+    ) -> Result<(), ProblemDetails>;
     /// Stored capital purchase class for this invoice source, when commissioned.
     async fn asset_purchase_class(
         &mut self,

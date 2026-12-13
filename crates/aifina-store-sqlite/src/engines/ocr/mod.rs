@@ -40,6 +40,15 @@ struct Intake {
 struct Confirmation {
     document_id: DocumentId,
     item: Option<PrintedItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rounding_review: Option<RoundingReview>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RoundingReview {
+    facts_hash: String,
+    adjustment: Money,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +82,10 @@ pub struct Facts {
     bic: Option<String>,
     evidence: Evidence,
     suppressed_spans: usize,
+    #[serde(default)]
+    scanner_version: [u32; 3],
+    #[serde(default)]
+    sanitized_pages: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmation: Option<Confirmation>,
 }
@@ -153,7 +166,8 @@ async fn verified(
                 && s.bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         })
-        .ok_or_else(|| invalid("invalid custody reference"))?;
+        .ok_or_else(|| invalid("invalid custody reference"))?
+        .to_owned();
     let path = receipt_dir
         .join(ctx.tenant_id.as_str())
         .join(ctx.org_id.as_str())
@@ -171,30 +185,51 @@ async fn verified(
     {
         return Err(invalid("a CLEAN ClamAV receipt is required"));
     }
-    let bytes = aifina_docs::ocr::xpia_orchestrator::read_clean_blob(
-        custody,
-        &ctx.org_id,
-        &intake.blob_ref,
-        receipt.size_bytes,
-    )
-    .await
-    .map_err(|error| {
-        // A short range and a truncated digest both mean an invalid scanner receipt.
-        if error.status == 400 && error.code == "aifina.validation.invalid_payload" {
-            error.with_status(422)
-        } else {
-            error
+    let scanner = receipt.version;
+    let worker = calls.clone();
+    let result = async {
+        let bytes = aifina_docs::ocr::xpia_orchestrator::read_clean_blob(
+            custody,
+            &ctx.org_id,
+            &intake.blob_ref,
+            receipt.size_bytes,
+        )
+        .await
+        .map_err(|error| {
+            // A short range and a truncated digest both mean an invalid scanner receipt.
+            if error.status == 400 && error.code == "aifina.validation.invalid_payload" {
+                error.with_status(422)
+            } else {
+                error
+            }
+        })?;
+        if hex::encode(Sha256::digest(bytes.data())) != digest {
+            return Err(invalid("custody digest differs from scan receipt"));
         }
-    })?;
-    if hex::encode(Sha256::digest(bytes.data())) != digest {
-        return Err(invalid("custody digest differs from scan receipt"));
+        let org = ctx.org_id.clone();
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(extract(org, intake, receipt, bytes, worker))
+        })
+        .await
+        .map_err(|_| unavailable("OCR processing interrupted"))?
     }
-    let org = ctx.org_id.clone();
-    tokio::task::spawn_blocking(move || {
-        tokio::runtime::Handle::current().block_on(extract(org, intake, receipt, bytes, calls))
-    })
-    .await
-    .map_err(|_| unavailable("OCR processing interrupted"))?
+    .await;
+    if let Err(e) = &result {
+        let _ = REJECTION.try_with(|slot| {
+            slot.set(Some(Rejection {
+                code: match e.code.as_str() {
+                    "aifina.parser.tabular_bomb_rejected" => "aifina.parser.tabular_bomb_rejected",
+                    _ if e.status == 413 => "DOCUMENT_QUOTA_EXCEEDED",
+                    _ if e.status == 503 => "EXTRACTOR_UNAVAILABLE",
+                    _ => "INVALID_SOURCE",
+                },
+                scanner,
+                suppressed: calls.removed(),
+                pages: calls.sanitized(),
+            }))
+        });
+    }
+    result
 }
 async fn extract(
     org: aifina_core::OrgId,
@@ -259,6 +294,8 @@ async fn extract(
         bic,
         evidence,
         suppressed_spans: runtime.removed(),
+        scanner_version: receipt.version,
+        sanitized_pages: runtime.sanitized(),
         confirmation: intake.confirmation,
     })
 }
@@ -307,4 +344,116 @@ fn qr_fields(qr: &str) -> Result<(i64, Option<String>, Option<String>), ProblemD
         account.map(str::to_owned),
         bic.map(str::to_owned),
     ))
+}
+
+/// Internal command, accepted only in the dynamic scope of a failed preflight.
+pub(crate) const REJECT: &str = "docs.ocr_rejected";
+
+#[derive(Clone, Copy, Default)]
+struct Rejection {
+    code: &'static str,
+    scanner: [u32; 3],
+    suppressed: usize,
+    pages: usize,
+}
+
+tokio::task_local! {
+    static REJECTION: std::cell::Cell<Option<Rejection>>;
+}
+
+/// Run intake to completion, then commit only minimal rejection evidence under a
+/// separate lease. No input bytes, parser diagnostics or account numbers are copied.
+pub async fn audited<T>(
+    bus: &dyn aifina_ports::CommandBus,
+    ctx: &TenantCtx,
+    work: impl Future<Output = T>,
+) -> Result<T, ProblemDetails> {
+    REJECTION
+        .scope(std::cell::Cell::new(None), async {
+            let result = work.await;
+            if REJECTION.with(std::cell::Cell::get).is_some() {
+                bus.dispatch(
+                    ctx,
+                    aifina_ports::CommandEnvelope {
+                        command_key: REJECT.into(),
+                        idempotency_key: format!("ocr-rejected-{}", ctx.correlation_id),
+                        payload: serde_json::json!({"correlationId":ctx.correlation_id}),
+                    },
+                )
+                .await?;
+            }
+            Ok(result)
+        })
+        .await
+}
+
+async fn reconcile(
+    db: &mut impl aifina_tax::ports::TaxStorePort,
+    ctx: &TenantCtx,
+    facts: &Facts,
+    confirmation: &Confirmation,
+) -> Result<(), ProblemDetails> {
+    use aifina_docs::ocr::arithmetic_integrity::{ArithmeticIntegrityChecker, InvoiceOrigin};
+    let page = aifina_docs::storage::query(
+        db,
+        ctx,
+        aifina_docs::commands::GET,
+        Some(confirmation.document_id.as_str()),
+    )
+    .await?;
+    let doc: aifina_docs::model::PrimaryDocument =
+        serde_json::from_value(page.data).map_err(invalid)?;
+    let mismatch = || invalid("ARITHMETIC_MISMATCH");
+    ArithmeticIntegrityChecker::check(&doc, InvoiceOrigin::Current).map_err(|e| {
+        if e.detail.starts_with("INV-DOC-01") {
+            mismatch()
+        } else {
+            e
+        }
+    })?;
+    let gross = doc.header.totals.gross;
+    match (&confirmation.rounding_review, facts.amount) {
+        (None, Some(a)) if a != gross => Err(mismatch()),
+        (None, _) => Ok(()),
+        (Some(review), Some(a))
+            if ctx.actor_kind == aifina_core::ActorKind::Human
+                && review.adjustment.minor.unsigned_abs() == 1
+                && a.checked_add(review.adjustment) == Ok(gross) =>
+        {
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
+}
+
+// Only confirmed links may constrain a supplier's payments. A raw upload
+// cannot freeze a party, and a later signature does not verify bank details.
+pub(crate) async fn check_destination(
+    db: &mut impl aifina_tax::ports::TaxStorePort,
+    ctx: &TenantCtx,
+    party: &str,
+    account: &str,
+) -> Result<(), ProblemDetails> {
+    let rows = db
+        .rows(
+            "SELECT CAST(d.proposed_fields AS TEXT) AS fields
+      FROM doc_primary_dedup_idx i JOIN doc_attachment a ON a.org_id=i.org_id AND a.document_id=i.id
+      JOIN doc_draft_entry d ON d.org_id=a.org_id AND d.id=a.draft_id
+      WHERE i.org_id=$1 AND i.supplier_party_id=$2 AND d.source='OCR'
+      AND d.bec_quarantine_flag=TRUE AND d.status='DRAFT'",
+            vec![ctx.org_id.as_str().into(), party.into()],
+        )
+        .await?;
+    for row in rows {
+        let projection: serde_json::Value =
+            serde_json::from_str(&row["fields"]).map_err(invalid)?;
+        if projection["facts"]["payeeAccount"] == account {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.bec_account_quarantined",
+                "BEC_BANK_ACCOUNT_MISMATCH",
+            )
+            .with_status(409));
+        }
+    }
+    Ok(())
 }

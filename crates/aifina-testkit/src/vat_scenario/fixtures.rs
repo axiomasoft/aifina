@@ -186,11 +186,22 @@ pub fn build_ru_vat_release(at_sec: i64) -> Result<Release, String> {
 /// Sign the release candidate with the specified runtime form assets in its inventory.
 #[cfg(feature = "ru-harness")]
 pub fn signed_release(at_sec: i64, assets: &[&str]) -> Result<Release, String> {
+    sign_with_rules(at_sec, assets, None)
+}
+#[cfg(feature = "ru-harness")]
+pub(crate) fn sign_with_rules(
+    at_sec: i64,
+    assets: &[&str],
+    rules: Option<Vec<u8>>,
+) -> Result<Release, String> {
     let version = "2026.9.1-test.1";
     let publisher = SigningKey::from_bytes(&[25; 32]);
     let mut release =
         prepare_release(version, resolve_ru_wasm_bytes()?).map_err(|e| e.to_string())?;
-    if !assets.is_empty() {
+    if !assets.is_empty() || rules.is_some() {
+        if let Some(data) = rules {
+            release.files.insert("rules/rules.json".into(), data);
+        }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/ru/atcp");
         for &path in assets {
             let bytes = std::fs::read(root.join(path)).map_err(|e| e.to_string())?;

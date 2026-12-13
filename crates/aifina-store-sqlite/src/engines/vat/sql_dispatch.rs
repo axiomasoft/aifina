@@ -65,6 +65,45 @@ impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
         Ok(())
     }
 
+    async fn require_purchase_original(
+        &mut self,
+        doc: &DocumentId,
+        seller: &PartyId,
+        number: &str,
+        accepted: aifina_core::BusinessDate,
+    ) -> Result<(), ProblemDetails> {
+        // Only incoming signature validation promotes an artifact to MCHD_VERIFIED.
+        // Receiving the operator message alone already marks the deal EDO.
+        let blocked = self
+            .fetch_opt(
+                "SELECT i.id FROM doc_primary_dedup_idx i
+          WHERE i.org_id=$1 AND i.id=$2 AND NOT EXISTS (
+            SELECT 1 FROM doc_edo_envelope e JOIN doc_edo_artifact a USING(org_id,id)
+            JOIN doc_primary_header h ON h.org_id=e.org_id AND h.id=e.document_id
+            WHERE e.org_id=i.org_id AND e.document_id=i.id AND i.original_source='EDO'
+            AND i.supplier_party_id=$3 AND i.document_number=$4 AND h.accepted_on=$5
+            AND a.edo_state='MCHD_VERIFIED' AND a.custody_refs_jcs<>'[]')",
+                Args::default()
+                    .ts(&[
+                        self.0.org_id().as_str(),
+                        doc.as_str(),
+                        seller.as_str(),
+                        number,
+                        &accepted.to_string(),
+                    ])
+                    .0,
+            )
+            .await?;
+        if blocked.is_some() {
+            return Err(err_pd(
+                409,
+                "aifina.ocr.original_required",
+                "verified original and matching acceptance required",
+            ));
+        }
+        Ok(())
+    }
+
     async fn asset_purchase_class(
         &mut self,
         doc: &DocumentId,

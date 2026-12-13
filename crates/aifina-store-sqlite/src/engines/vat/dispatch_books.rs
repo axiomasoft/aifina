@@ -87,17 +87,27 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
     })?;
 
     let req_acc = cmd.title_transfer_date.max(cmd.physical_receipt_date);
-    let doc = existing
-        .as_ref()
-        .map(|(_, _, s)| &s.source_doc_id)
-        .or_else(|| cmd.new_invoice.as_ref().map(|i| &i.source_doc_id))
-        .ok_or_else(|| {
-            err(
+    let (doc, seller, number) = match (&existing, &cmd.new_invoice) {
+        (Some((invoice, _, src)), _) => (
+            &src.source_doc_id,
+            &invoice.counterparty_id,
+            &invoice.number,
+        ),
+        (_, Some(invoice)) => (
+            &invoice.source_doc_id,
+            &invoice.seller_party_id,
+            &invoice.number,
+        ),
+        _ => {
+            return Err(err(
                 422,
                 "aifina.validation.invalid_payload",
                 "missing invoice source",
-            )
-        })?;
+            ));
+        }
+    };
+    repo.require_purchase_original(doc, seller, number, req_acc)
+        .await?;
     let asset_class = repo.asset_purchase_class(doc).await?;
     let (inv, cap, src, origin) = if let Some((i, c, src)) = existing {
         let orig = add_years_inclusive(c.window_expires_on, -win_years)?;

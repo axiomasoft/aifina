@@ -194,14 +194,21 @@ pub(crate) async fn intake(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    dispatch_idempotent_command(
-        s,
-        c,
-        aifina_store_sqlite::engines::ocr::INTAKE,
-        StatusCode::CREATED,
-        |_| json!({}),
+    let ctx = c.tenant_ctx.clone();
+    let bus = s.command_bus.clone();
+    aifina_store_sqlite::engines::ocr::audited(
+        bus.as_ref(),
+        &ctx,
+        dispatch_idempotent_command(
+            s,
+            c,
+            aifina_store_sqlite::engines::ocr::INTAKE,
+            StatusCode::CREATED,
+            |_| json!({}),
+        ),
     )
     .await
+    .unwrap_or_else(|e| jcs_problem_response(&e))
 }
 #[utoipa::path(get,path="/api/v1/docs/ocr/drafts/{docId}",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Organization-scoped OCR draft and confirmation facts")))]
 pub(crate) async fn draft(

@@ -44,8 +44,12 @@ impl SqliteLocalCommandBus {
                 Ok((prepared, Some(data)))
             }
             ocr::INTAKE => {
-                let facts =
-                    ocr::prepare(self.cas.as_ref(), &ocr::receipt_root()?, ctx, payload).await?;
+                let facts = ocr::audited(
+                    self,
+                    ctx,
+                    ocr::prepare(self.cas.as_ref(), &ocr::receipt_root()?, ctx, payload),
+                )
+                .await??;
                 let data = serde_json::to_value(facts).map_err(|e| {
                     ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
                 })?;

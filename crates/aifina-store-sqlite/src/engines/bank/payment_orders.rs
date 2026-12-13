@@ -180,6 +180,8 @@ pub async fn create(
     {
         return Err(invalid("payer account routing mismatch"));
     }
+    crate::engines::ocr::check_destination(db, ctx, c.payee_party_id.as_str(), &o.payee_account20)
+        .await?;
     let b = form.budget.as_ref();
     let sql = "INSERT INTO bnk_payment_order_58n (
         org_id,id,account_id,payee_party_id,order_kind,document_number,document_date,amount_minor,
@@ -306,6 +308,13 @@ pub(crate) async fn enqueue(
     if form.jcs != row["order_jcs"] || form.order.order_id.as_str() != id {
         return Err(invalid("stored order mismatch"));
     }
+    crate::engines::ocr::check_destination(
+        db,
+        ctx,
+        &row["payee_party_id"],
+        &form.order.payee_account20,
+    )
+    .await?;
     let payee = row["payee_party_id"].parse().map_err(storage::invalid)?;
     crate::engines::bank::payment_preflight::check(
         &approval.registry_dir,

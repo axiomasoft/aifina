@@ -55,7 +55,7 @@ enum Route {
 }
 
 fn resolve(key: &str) -> Option<(Route, &'static str)> {
-    (key == ocr::INTAKE)
+    matches!(key, ocr::INTAKE | ocr::REJECT)
         .then_some((Route::Ocr, "doc.primary.draft"))
         .or_else(|| seller_reports::ability(key).map(|a| (Route::Seller, a)))
         .or_else(|| stock::command_ability(key).map(|a| (Route::Stock, a)))
@@ -141,6 +141,7 @@ pub async fn command_in_tx(
         Route::Filing => return Ok(Dispatch::Filing(raw)),
         Route::Assets => assets_repo::command(tx, ctx, key, &raw, now).await?,
         Route::Archive => archive::command(tx, ctx, key, &raw, now, !local).await?,
+        Route::Ocr if key == ocr::REJECT => ocr::storage::rejection(tx, ctx, now).await?,
         Route::Ocr => ocr::storage::save(tx, ctx, &raw, now).await?,
         Route::Primary => return Ok(Dispatch::Primary(raw)),
         Route::Signature => return Ok(Dispatch::Signature),
