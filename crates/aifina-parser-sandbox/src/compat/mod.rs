@@ -26,7 +26,7 @@ pub fn register_legacy_bank_statement_worker(
         Arc::new(FnWorkerHandler(
             |params: &serde_json::Value, body: &[u8]| {
                 let catalog: BankFileCatalog =
-                    serde_json::from_value(params.clone()).map_err(|e| {
+                    serde::Deserialize::deserialize(params).map_err(|e| {
                         ProblemDetails::from_code(
                             "aifina.bank.invalid_statement",
                             format!("invalid BankFileCatalog params: {e}"),
