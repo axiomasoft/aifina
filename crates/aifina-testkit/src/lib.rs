@@ -14,6 +14,7 @@ mod register_scenario;
 
 #[cfg(feature = "migration-archive")]
 pub mod extractor_archive;
+pub mod journal_compaction_scenario;
 pub mod journal_fixture;
 pub mod journal_grid;
 pub mod journal_history;

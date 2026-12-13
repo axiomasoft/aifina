@@ -129,3 +129,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "categorization_memory"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "journal_compaction_sqlite"
+required-features = ["test-hooks"]
