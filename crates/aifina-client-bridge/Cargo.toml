@@ -138,3 +138,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "statement_seal_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "rollup_snapshot_sqlite"
+required-features = ["test-hooks"]
