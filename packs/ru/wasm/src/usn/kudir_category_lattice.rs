@@ -64,7 +64,8 @@ impl GoodsLot {
                 && (lot.qty == 0
                     || lot.paid > lot.net + lot.vat
                     || lot.sold > lot.qty - lot.written_off))
-            || (!lot.received && (lot.recognized_net != 0 || lot.recognized_vat != 0))
+            || (!lot.received
+                && (lot.recognized_net != 0 || lot.recognized_vat != 0 || lot.deducted != 0))
         {
             return Err(invariant());
         }
@@ -80,13 +81,13 @@ impl GoodsLot {
         Ok(self.vat - ctx.share(self.vat, self.sold + self.written_off, self.qty)?)
     }
 
-    fn targets(&self, ctx: &Context<'_>) -> Result<(i64, i64), PackErr> {
+    fn targets(&self, ctx: &Context<'_>) -> Result<(i64, i64, i64), PackErr> {
         let gross = self.net + self.vat;
         if !self.received || gross == 0 {
-            return Ok((0, 0));
+            return Ok((0, 0, 0));
         }
         if self.paid == gross && self.sold == self.qty {
-            return Ok((self.net, self.vat - self.deducted));
+            return Ok((self.net, self.vat - self.deducted, 0));
         }
         let (num, den) = if i128::from(self.paid) * i128::from(self.qty)
             <= i128::from(self.sold) * i128::from(gross)
@@ -97,12 +98,14 @@ impl GoodsLot {
         };
         // VAT already credited on sales during the excluded interval must
         // never reappear in the book when recognition resumes.
-        let mut vat = ctx.share(self.vat, num, den)?;
-        if self.deducted > 0 {
-            let sold_vat = ctx.share(self.vat, self.sold, self.qty)?;
-            vat = vat.min((sold_vat - self.deducted).max(0));
+        let net = ctx.share(self.net, num, den)?;
+        let vat = ctx.share(self.vat, num, den)?;
+        if self.deducted == 0 {
+            return Ok((net, vat, 0));
         }
-        Ok((ctx.share(self.net, num, den)?, vat))
+        // Returns can reduce sold VAT below the retained credit. Restore the excess once.
+        let remaining = ctx.share(self.vat, self.sold, self.qty)? - self.deducted;
+        Ok((net, vat.min(remaining.max(0)), (-remaining).max(0)))
     }
 }
 
@@ -138,7 +141,7 @@ fn goods<'a>(
     out: &mut Vec<DeltaOut>,
 ) -> Result<(), PackErr> {
     let lot = GoodsLot::read(book.ctx, row)?;
-    let (net, vat) = lot.targets(book.ctx)?;
+    let (net, vat, excess) = lot.targets(book.ctx)?;
     let separate = match req_str(row, "vat_kudir_mode")? {
         "SEPARATE_KUDIR_LINE" => true,
         "EXCLUDED_DEDUCTIBLE_22" => false,
@@ -158,7 +161,7 @@ fn goods<'a>(
     }
     let cut = separate && (cut || automatic == Some(true));
     let restore = !separate && (restore || automatic == Some(false));
-    if !cut && !restore {
+    if !(cut || restore || separate && excess > 0) {
         return Ok(());
     }
     if !transitions.insert(book.root) {
@@ -190,8 +193,10 @@ fn goods<'a>(
         )
     };
     let (amount, balance, recognized) = if cut {
-        let transfer = stock.min(lot.vat - vat - lot.deducted);
+        let transfer = (stock - excess).max(0).min(lot.vat - vat - lot.deducted);
         (transfer, lot.deducted + transfer, vat)
+    } else if separate {
+        (excess, lot.deducted - excess, vat)
     } else {
         let restored = stock.min(lot.deducted);
         (restored, lot.deducted - restored, lot.recognized_vat)

@@ -1,6 +1,12 @@
 SELECT t.window_key, t.filing_unit_id, t.rule_id, r.code, u.reporting_currency,
-       u.effective_from AS unit_start,
+       COALESCE(r.config_json->>'openingStart',u.effective_from) AS opening_start,
        CAST(r.config_json AS TEXT) AS config, CAST(t.threshold_minor AS TEXT) AS threshold,
+       -- Opening income ends before registration. Include booked movements across successors.
+       (SELECT CAST(COALESCE(SUM(b.income_gr4_minor),0) AS TEXT)
+          FROM ru_usn_kudir_entry b
+         WHERE b.org_id=t.org_id AND b.vat_mode IS NOT NULL AND b.tax_year=$4
+           AND b.currency_code=u.reporting_currency
+           AND b.operation_date BETWEEN COALESCE(r.config_json->>'openingStart',u.effective_from) AND $3) AS delta,
        (SELECT CAST(COUNT(*) AS TEXT)
           FROM ru_usn_kudir_entry b
          WHERE b.org_id=t.org_id AND b.filing_unit_id=u.id AND b.vat_mode IS NOT NULL

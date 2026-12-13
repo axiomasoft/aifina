@@ -72,7 +72,7 @@ async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Res {
     aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let now = jiff::Timestamp::now().as_second();
     let rel = fixtures::build_ru_vat_release(now)?;
-    let rel2 = fixtures::build_ru_vat_later_pack(now)?;
+    let rel2 = sc::build_ru_vat_later_pack(now)?;
     let (seed_c, sources, hard) = sc::seed_with_hardening(&c.org_id)?;
     let (seed_b, late_b, bdocs) = sc::seed_backdated(&b.org_id)?;
     let pkg2 = sc::regc_package_sql(&rel2)?;

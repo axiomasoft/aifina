@@ -28,6 +28,7 @@ pub(super) async fn historical(
                 ctx.org_id.as_str().into(),
                 ctx.tenant_id.as_str().into(),
                 date.to_string().into(),
+                i64::from(date.inner().year()).into(),
             ],
         )
         .await?;
@@ -44,12 +45,12 @@ pub(super) async fn historical(
         let Some(&row) = scoped.get(&(unit, window, rule)) else {
             return Ok(None);
         };
-        cash_window(row)
+        cash_window(row, date)
     })
     .await
 }
 
-fn cash_window(row: &Row) -> Result<Option<CashWindow<'_>>> {
+fn cash_window(row: &Row, date: BusinessDate) -> Result<Option<CashWindow<'_>>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Config {
@@ -59,14 +60,15 @@ fn cash_window(row: &Row) -> Result<Option<CashWindow<'_>>> {
     let Some(opening) = config.opening_income else {
         return Ok(None);
     };
-    let minor = row
-        .get("gross")
-        .map_or(Ok(opening.minor), |s| s.parse().map_err(invalid))?;
-    let gross = mk_money(minor, field(row, "reporting_currency")?)?;
+    let start = BusinessDate::parse(field(row, "opening_start")?).map_err(invalid)?;
+    let mut gross = mk_money(number(row, "delta")?, field(row, "reporting_currency")?)?;
     if opening.currency != gross.currency {
         return Err(invalid(
             "opening income currency differs from reporting currency",
         ));
+    }
+    if start.inner().year() == date.inner().year() {
+        gross = gross.checked_add(opening).map_err(invalid)?;
     }
     Ok(Some(CashWindow {
         filing_unit_id: field(row, "filing_unit_id")?,
@@ -74,7 +76,7 @@ fn cash_window(row: &Row) -> Result<Option<CashWindow<'_>>> {
         rule_id: field(row, "rule_id")?,
         gross,
         tx_count: number(row, "count")?,
-        status: if minor > number(row, "threshold")? {
+        status: if gross.minor > number(row, "threshold")? {
             "BREACHED"
         } else {
             "BELOW"
@@ -82,6 +84,7 @@ fn cash_window(row: &Row) -> Result<Option<CashWindow<'_>>> {
         vat_mode: row
             .get("vat_mode")
             .map(String::as_str)
-            .or_else(|| mode(row.get("code")?)),
+            .or_else(|| mode(row.get("code")?))
+            .or_else(|| (row.get("code")? == "ru_osno_vat_22").then_some("OSNO")),
     }))
 }

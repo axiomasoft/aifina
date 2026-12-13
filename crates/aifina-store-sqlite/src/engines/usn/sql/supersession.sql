@@ -26,5 +26,3 @@ SELECT id FROM tax_period_lock WHERE org_id=$1 AND filing_unit_id=$2 AND period_
 SELECT id FROM tax_amendment_proposal WHERE org_id=$1 AND event_id=$2 AND proposed_snapshot_hash=$3 LIMIT 1
 -- @pin
 INSERT INTO tax_amendment_proposal (id,org_id,event_id,period_lock_id,pack_sha256,rule_snapshot_hash,proposed_snapshot_hash,recorded_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
--- @hd
-SELECT CAST(COALESCE(SUM(income_gr4_minor),0) AS TEXT) AS delta FROM ru_usn_kudir_entry WHERE org_id=$1 AND vat_mode IS NOT NULL AND operation_date>=$2 AND operation_date<=$3 AND tax_year=$4

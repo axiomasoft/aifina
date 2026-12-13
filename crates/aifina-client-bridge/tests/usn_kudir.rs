@@ -98,7 +98,7 @@ async fn posted_cash_and_lot_sources_feed_the_scoped_book_and_survive_encrypted_
     let (store, org_b) = (root.path().join("store"), OrgId::generate());
     let now = jiff::Timestamp::now().as_second();
     let rel = fixtures::build_ru_vat_release(now)?;
-    let rel2 = fixtures::build_ru_vat_later_pack(now)?;
+    let rel2 = sc::build_ru_vat_later_pack(now)?;
     let (seed, sources, hard) = sc::seed_with_hardening(&org)?;
     let (seed_b, late_b, bdocs) = sc::seed_backdated(&org_b)?;
     let pkg2 = sc::regc_package_sql(&rel2)?;

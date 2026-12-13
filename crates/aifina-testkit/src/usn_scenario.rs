@@ -380,3 +380,14 @@ impl<W: AsyncFnMut(Call) -> R<(String, bool)>, Q: AsyncFnMut(&str, Value) -> R<V
         Ok((bu, be1))
     }
 }
+
+/// Sign the later-effective RU pack with a July rule and TUF revision 2.
+#[cfg(feature = "ru-harness")]
+pub fn build_ru_vat_later_pack(at: i64) -> R<crate::tax_bundle::Release> {
+    let base = aifina_pack_ru_pack_builder::release_candidate::classified_rules().map_err(s_err)?;
+    let mut rules: Vec<Value> = serde_json::from_slice(&base).map_err(s_err)?;
+    let r = json!({"rule_code":"ru.vat.22.h2_overlay","valid_from":"2026-07-01","valid_to":null,"rate_num":10,"rate_den":100,"rounding_mode":"HALF_UP","condition_cel":"doc_type == 'vat_h2_overlay' && base_minor != 0","minimum":null,"maximum":null,"repartition":{"RU:VAT:S3:L010:TAX":1},"entry_kind":"TAX_OUTPUT","gl_role":"vat_payable","legal_source_ref":"NK_RF:art164:h2_overlay"});
+    rules.push(r);
+    let bytes = aifina_core::canonicalize_jcs_bytes(&rules).map_err(s_err)?;
+    crate::vat_scenario::fixtures::sign_release(at, &[], Some(bytes), "2026.9.2-test.2", 2)
+}

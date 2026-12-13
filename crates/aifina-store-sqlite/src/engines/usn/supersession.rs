@@ -63,13 +63,6 @@ impl<D: TaxStorePort> Store<'_, D> {
     async fn ex(&mut self, k: &str, a: &[&str], n: &[i64]) -> Result<()> {
         self.0.execute(sq(k)?, sv(a, n)).await.map(|_| ())
     }
-    pub(super) async fn hist_delta(&mut self, o: &str, s: &str, d: Dt) -> Result<i64> {
-        let (ds, y) = (d.to_string(), i64::from(d.inner().year()));
-        number(
-            &one(self.0, sq("hd")?, sv(&[o, s, &ds], &[y])).await?,
-            "delta",
-        )
-    }
     async fn lin(&mut self, c: T<'_>, s: I<'_>) -> Result<Vec<Row>> {
         let p = sv(&[c.org_id.as_str(), c.tenant_id.as_str(), s.as_str()], &[]);
         self.0.rows(include_str!("sql/unit_lineage.sql"), p).await

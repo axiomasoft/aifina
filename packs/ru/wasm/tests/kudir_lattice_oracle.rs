@@ -43,17 +43,17 @@ impl Sim {
         let [q0, s, sh0, n0, v0, p, rn, rv, pb] = self.3;
         let (q, n, v) = if self.1 { (q0, n0, v0) } else { (0, 0, 0) };
         let req = format!(
-            r#"{{"catalog_attrs":{CAT},"rows":[{{"category":"GOODS_RESALE","root_cost_lot_id":"{}","event_date":"2026-10-22","is_received_in_stock":{},"qty_rec_micro":"{q}","sold_qty_cum_micro":"{s}","written_off_qty_micro":"{sh0}","cost_net":{{"minor":"{n}","currency":"RUB"}},"input_vat":{{"minor":"{v}","currency":"RUB"}},"paid_cum":{{"minor":"{p}","currency":"RUB"}},"recognized_net":{{"minor":"{rn}","currency":"RUB"}},"recognized_vat":{{"minor":"{rv}","currency":"RUB"}},"credited_vat":{{"minor":"{pb}","currency":"RUB"}},"vat_kudir_mode":"{mode}","cut_to_full_credit":{cut},"restore_to_separate_kudir":{restore}}}]}}"#,
+            r#"{{"catalog_attrs":{CAT},"rows":[{{"category":"GOODS_RESALE","root_cost_lot_id":"{}","event_date":"2026-10-22","is_received_in_stock":{},"qty_rec_micro":"{q}","sold_qty_cum_micro":"{s}","written_off_qty_micro":"{sh0}","cost_net":{{"minor":"{n}","currency":"RUB"}},"input_vat":{{"minor":"{v}","currency":"RUB"}},"paid_cum":{{"minor":"{p}","currency":"RUB"}},"recognized_net":{{"minor":"{rn}","currency":"RUB"}},"recognized_vat":{{"minor":"{rv}","currency":"RUB"}},"deducted_vat":{{"minor":"{pb}","currency":"RUB"}},"vat_kudir_mode":"{mode}","cut_to_full_credit":{cut},"restore_to_kudir_vat":{restore}}}]}}"#,
             self.0, self.1
         );
         let ((en, ev, ex), sep) = (self.oracle()?, !self.2);
-        let ush = if self.1 { sh(v0, q0 - s - sh0, q0)? } else { 0 };
+        let ush = if self.1 { v0 - sh(v0, s + sh0, q0)? } else { 0 };
         let exp_r = if restore && !sep { ush.min(pb) } else { ex };
         for d in dispatch_procedure("RU_USN_KUDIR_LATTICE", &req).map_err(e)? {
             let m = parse_json(&d.metadata_json).map_err(e)?;
             let o: &JObj = as_obj(&m, "m").map_err(e)?;
             assert_eq!(req_str(o, "root_cost_lot_id").map_err(e)?, self.0);
-            let cr = |o| req_minor_str(req_obj(o, "credited_vat").map_err(e)?, "minor").map_err(e);
+            let cr = |o| req_minor_str(req_obj(o, "deducted_vat").map_err(e)?, "minor").map_err(e);
             match req_str(o, "category").map_err(e)? {
                 "GOODS_COST_PP23" => self.3[6] += i64::from(d.sign) * d.base_minor,
                 "INPUT_VAT_PP8" if sep => self.3[7] += i64::from(d.sign) * d.base_minor,
@@ -63,7 +63,11 @@ impl Sim {
                     let cap = v0.saturating_sub(ev + self.3[8]).max(0);
                     let exp = if is_cut { c0.min(cap) } else { exp_r };
                     let sgn = if is_cut { 1 } else { -1 };
-                    assert_eq!((d.sign, d.tax_minor), (sgn, exp));
+                    assert_eq!((d.sign, d.tax_minor), (1, exp));
+                    assert_eq!(
+                        d.entry_kind,
+                        if is_cut { "TAX_INPUT" } else { "TAX_OUTPUT" }
+                    );
                     (self.3[8], self.2) = (self.3[8] + i64::from(sgn) * d.tax_minor, is_cut);
                     assert_eq!(cr(o)?, self.3[8]);
                 }
@@ -94,6 +98,9 @@ fn partial_payment_cut_restore_and_post_restore_return_conserve_vat() -> Result<
     go(220, 2, 0, [200, 0, 20])?;
     go(1100, 5, 0, [500, 30, 20])?;
     go(1100, 10, 0, [1000, 80, 20])?;
+    go(1100, 0, 0, [0, 0, 0])?;
+    go(1100, 0, 0, [0, 0, 0])?;
+    go(1100, 10, 0, [1000, 100, 0])?;
     assert_eq!(s.3[7] + s.3[8], 100);
     Ok(())
 }

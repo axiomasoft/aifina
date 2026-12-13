@@ -42,7 +42,7 @@ impl Lot {
             "GOODS_RESALE",
             "2026-10-22",
             &format!(
-                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"credited_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{},"restore_to_separate_kudir":{}"#,
+                r#""is_received_in_stock":{},"qty_rec_micro":"{}","sold_qty_cum_micro":"{}","written_off_qty_micro":"{}","cost_net":{},"input_vat":{},"paid_cum":{},"recognized_net":{},"recognized_vat":{},"deducted_vat":{},"vat_kudir_mode":"{mode}","cut_to_full_credit":{},"restore_to_kudir_vat":{}"#,
                 self.received,
                 if self.received { 100 } else { 0 },
                 self.sold,
@@ -70,7 +70,7 @@ impl Lot {
                 "INPUT_VAT_PP8" => 1,
                 c @ ("LOT_VAT_REGIME_CUT" | "LOT_VAT_REGIME_RESTORE") => {
                     self.excluded = c == "LOT_VAT_REGIME_CUT";
-                    self.credited = req_minor_str(req_obj(obj, "credited_vat")?, "minor")?;
+                    self.credited = req_minor_str(req_obj(obj, "deducted_vat")?, "minor")?;
                     continue;
                 }
                 other => unreachable!("unexpected {other}"),
@@ -197,8 +197,8 @@ fn reverse_vat_regime_restore_resumes_kudir_vat_without_double_counting() {
     assert!(lot.apply().expect("ex").len() == 1 && lot.prior == [7_000_000, 1_100_000]);
     lot.restore = true;
     let r = lot.apply().expect("restore");
-    assert!(r.len() == 1 && r[0].sign == -1 && r[0].tax_minor == 440_000);
-    assert!(lot.credited == 440_000 && r[0].entry_kind == "TAX_INPUT");
+    assert!(r.len() == 1 && r[0].sign == 1 && r[0].tax_minor == 440_000);
+    assert!(lot.credited == 440_000 && r[0].entry_kind == "TAX_OUTPUT");
     lot.restore = false;
     assert!(!lot.excluded && lot.apply().expect("idem").is_empty());
     lot.sold = 90;
