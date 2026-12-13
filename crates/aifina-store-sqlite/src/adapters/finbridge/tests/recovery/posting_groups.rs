@@ -18,7 +18,6 @@ async fn upgrade(conflict: bool) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("receipts.db");
     let owner = ctx();
-    let cdc = crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
     let ddl = installed::baseline(
         include_bytes!("../../../../../sql/finbridge/tests/installed_receipts.zip"),
         "ebe339703729345defe3f43c23c4bddc4e45383a2dfe67f0e2fc13bc181f696a",
@@ -104,7 +103,7 @@ async fn upgrade(conflict: bool) -> TestResult {
 
     let fresh = Connection::open_in_memory()?;
     fresh.execute_batch(BASELINE)?;
-    fresh.execute_batch(cdc)?;
+    crate::adapters::schema_upgrade::install_baseline_cdc(&fresh)?;
     let expected = expected_objects(&fresh, &[GROUP])?;
     let (entry, group, line) = secondary;
     for run in 1..=2 {

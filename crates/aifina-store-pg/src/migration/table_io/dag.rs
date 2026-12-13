@@ -154,6 +154,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "inv_rnpt_report_entry",
     // Primary documents and signed EDO envelopes depend on the document header and HR vault.
     "doc_primary_header",
+    "doc_primary_cash",
     "doc_primary_line",
     "doc_supplier_item_map",
     "doc_primary_dedup_idx",

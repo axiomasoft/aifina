@@ -30,41 +30,42 @@ pub async fn command<T: PrimaryTransaction>(
     let id = if key == storage::POST {
         let post: storage::Post = serde_json::from_str(v).map_err(invalid)?;
         aifina_tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
-        let (date, _) = storage::lock(tx, &post.doc_id, post.expected_draft_revision).await?;
+        let (date, currency) =
+            storage::lock(tx, &post.doc_id, post.expected_draft_revision).await?;
         let doc = storage::load(&mut tx.data(), ctx, &post.doc_id).await?;
+        if date != doc.header.economic_date || currency != doc.header.totals.gross.currency {
+            return Err(invalid("ledger date or currency mismatch"));
+        }
         let moves = storage::movements(&mut tx.data(), ctx, &doc, &post).await?;
-        tx.post_with_hooks(
-            &post.doc_id,
-            date,
-            doc.header.totals.gross.currency,
-            None,
-            idempotency,
-        )
-        .await?;
+        tx.post_with_hooks(&post.doc_id, date, currency, None, idempotency)
+            .await?;
         let node = tx.writer_node()?;
         storage::post(tx, &post, date, &node, idempotency, moves).await?;
         post.doc_id
     } else {
         let (doc, draft) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
-        if let Some((d, data)) = draft {
-            tx.create(&d).await?;
+        let agreement = if let Some(new) = draft {
+            tx.create(&new.ledger).await?;
             tx.data()
                 .execute(
                     "UPDATE doc_header SET ext=$3 WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
                     vec![
                         ctx.org_id.as_str().into(),
-                        d.doc_id.as_str().into(),
-                        data.into(),
+                        new.ledger.doc_id.as_str().into(),
+                        new.snapshot.into(),
                     ],
                 )
                 .await?;
-        }
+            new.agreement
+        } else {
+            None
+        };
         let h = &doc.header;
         let (date, currency) = storage::lock(tx, &h.id, 0).await?;
         if date != h.economic_date || currency != h.totals.net.currency {
             return Err(invalid("ledger date or currency mismatch"));
         }
-        storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES).await?;
+        storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES, agreement).await?;
         tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
             .await?;
         h.id.clone()

@@ -8,10 +8,10 @@ pub(crate) struct Post {
     pub doc_id: DocumentId,
     /// Compare-and-swap revision after the initial save.
     pub expected_draft_revision: i64,
-    /// Scoped inventory resource for every source line.
-    resources: BTreeMap<PrefixedUlid, Resource>,
+    /// Scoped stock or cash resource for every source line.
+    pub(super) resources: BTreeMap<PrefixedUlid, Resource>,
 }
-/// Resolve dimensions against organization-owned inventory and value accepted quantities.
+/// Value accepted quantities at net for stock and gross for cash settlement.
 pub(crate) async fn movements(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -21,14 +21,20 @@ pub(crate) async fn movements(
     if post.resources.len() != doc.lines.len() {
         return Err(invalid("resource required for every line"));
     }
-    let dimensions = post.resources.iter().map(|(line, r)| {
-        Ok([
-            line.as_str().into(),
-            ctx.org_id.as_str().into(),
-            r.warehouse_id.as_str().into(),
-            r.item_variant_id.as_str().into(),
-        ])
-    });
+    let currency = doc.header.totals.net.currency;
+    let cash = cash::prior(db, ctx, post, currency).await?;
+    let dimensions = post
+        .resources
+        .iter()
+        .filter(|(_, r)| r.scope_kind == ScopeKind::StockSku)
+        .map(|(line, r)| {
+            Ok([
+                line.as_str().into(),
+                ctx.org_id.as_str().into(),
+                r.warehouse_id.as_str().into(),
+                r.item_variant_id.as_str().into(),
+            ])
+        });
     let mut known = std::collections::BTreeSet::new();
     for batch in value_batches(dimensions) {
         let (values, args) = batch?;
@@ -45,23 +51,20 @@ pub(crate) async fn movements(
             .resources
             .get(&l.id)
             .ok_or_else(|| invalid("missing line dimension"))?;
-        if resource.scope_kind != ScopeKind::StockSku {
-            return Err(invalid("stock dimension required"));
-        }
-        if !known.contains(l.id.as_str()) {
+        if cash.is_none() && !known.contains(l.id.as_str()) {
             return Err(hidden());
         }
         let quantity = l.accepted_qty_scaled_11.unwrap_or(l.qty_scaled_11);
         if quantity.raw() != 0 {
-            let amount = l
-                .amounts_for(
-                    quantity,
-                    doc.header.totals.net.currency,
-                    doc.header.minor_exponent,
-                )
-                .map_err(invalid)?
-                .net
-                .minor;
+            let amounts = l
+                .amounts_for(quantity, currency, doc.header.minor_exponent)
+                .map_err(invalid)?;
+            let amount = if cash.is_some() {
+                amounts.gross
+            } else {
+                amounts.net
+            }
+            .minor;
             lines.push(PostingLine {
                 resource: resource.clone(),
                 quantity,
@@ -69,10 +72,14 @@ pub(crate) async fn movements(
             });
         }
     }
-    crate::posting::PrimaryDocRecorder {
-        prior_cash: Money::zero(doc.header.totals.net.currency),
+    let moves = crate::posting::PrimaryDocRecorder {
+        prior_cash: cash.unwrap_or(Money::zero(currency)),
     }
-    .prepare(lines)
+    .prepare(lines)?;
+    if cash.is_some() {
+        cash::record(db, ctx, post, &moves).await?;
+    }
+    Ok(moves)
 }
 /// Lock the ledger header and the open period before loading posting data.
 pub(crate) async fn lock(

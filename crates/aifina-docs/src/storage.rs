@@ -1,4 +1,5 @@
 //! Normalized primary graph on the caller's admitted data-plane transaction.
+mod cash;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
@@ -65,9 +66,16 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     direction_id: PrefixedUlid,
+    agreement_id: Option<PrefixedUlid>,
     document: PrimaryDocument,
     #[serde(default)]
     render_data: Value,
+}
+
+pub(crate) struct NewDraft {
+    pub ledger: Draft,
+    pub snapshot: String,
+    pub agreement: Option<PrefixedUlid>,
 }
 
 /// Resolve the ledger draft and validate its visibility before persisting children.
@@ -76,7 +84,7 @@ pub(crate) async fn prepare(
     ctx: &TenantCtx,
     key: &str,
     v: &str,
-) -> Result<(PrimaryDocument, Option<(Draft, String)>), ProblemDetails> {
+) -> Result<(PrimaryDocument, Option<NewDraft>), ProblemDetails> {
     verify_org(db, ctx).await?;
     if key != CREATE {
         return Ok((serde_json::from_str(v).map_err(invalid)?, None));
@@ -101,7 +109,14 @@ pub(crate) async fn prepare(
         direction_id: c.direction_id,
     };
     let snapshot = aifina_core::canonicalize_jcs_string(&c.render_data).map_err(invalid)?;
-    Ok((c.document, Some((draft, snapshot))))
+    Ok((
+        c.document,
+        Some(NewDraft {
+            ledger: draft,
+            snapshot,
+            agreement: c.agreement_id,
+        }),
+    ))
 }
 
 fn visible(ctx: &TenantCtx, dir: &str) -> bool {
@@ -131,6 +146,7 @@ pub(crate) async fn save(
     ctx: &TenantCtx,
     d: &PrimaryDocument,
     pg: bool,
+    agreement: Option<PrefixedUlid>,
 ) -> Result<(), ProblemDetails> {
     validate_document(d)?;
     let h = &d.header;
@@ -146,6 +162,9 @@ pub(crate) async fn save(
         vec![org.into(),id.into(),tag(h.kind)?.into(),h.economic_date.to_string().into(),h.doc_signed_on.to_string().into(),h.edo_received_on.map(|x|x.to_string()).unwrap_or_default().into(),h.accepted_on.map(|x|x.to_string()).unwrap_or_default().into(),accepted.into(),cur.into(),i64::from(h.minor_exponent).into(),h.totals.net.minor.into(),h.totals.vat.minor.into(),h.totals.gross.minor.into()]).await?;
     if inserted != 1 {
         return Err(invalid("currency catalog exponent mismatch"));
+    }
+    if let Some(agreement) = agreement {
+        cash::bind(db, org, id, agreement.as_str(), cur).await?;
     }
     let lines = d.lines.iter().enumerate().map(|(i, l)| {
         Ok([
