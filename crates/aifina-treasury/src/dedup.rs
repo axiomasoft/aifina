@@ -1,4 +1,6 @@
 //! Account-scoped 5-level statement deduplication delegating to [`axioma_banking::dedup`].
+pub mod poll;
+
 use aifina_core::{BusinessDate, JcsError, JournalEntryId, PrefixedUlid};
 use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry, bank::SettledRail};
 use axioma_banking::{

@@ -145,3 +145,40 @@ fn statement_smoke_categorizer_taint_and_schema() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn overlapping_poll_preserves_stable_slots_and_rejects_ambiguous_deltas() -> TestResult {
+    use crate::dedup::{DedupError, poll};
+    let scope = StatementScope {
+        org: OrgId::generate(),
+        account: PrefixedUlid::generate("acc")?,
+    };
+    let mut first = entry()?;
+    first.provider_tx_id_mutable = false;
+    let mut second = first.clone();
+    second.external_entry_id = "000143".into();
+    let prior = StatementDedupEngine::merge(&scope, &[], &[first.clone(), second.clone()], || {
+        JournalEntryId::generate().into()
+    })?;
+    let partial = poll::align(&scope, &prior, std::slice::from_ref(&second))?;
+    assert_eq!(partial.entries.len(), 2);
+    assert_eq!(
+        partial.occurrence(0),
+        Some((prior[1].econ_fp_sha256.as_str(), 1))
+    );
+    assert_eq!(partial.occurrence(1), None);
+    let backwards = poll::align(&scope, &prior, &[second.clone(), first])?;
+    assert_eq!(
+        backwards.occurrence(1),
+        Some((prior[0].econ_fp_sha256.as_str(), 0))
+    );
+    assert!(matches!(
+        poll::align(&scope, &prior, &[second.clone(), second]),
+        Err(DedupError::InvalidEntry)
+    ));
+    assert!(matches!(
+        poll::align(&scope, &prior, &[entry()?]),
+        Err(DedupError::Conflict)
+    ));
+    Ok(())
+}

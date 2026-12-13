@@ -2,7 +2,7 @@
 mod balance;
 mod draft;
 pub mod model;
-mod poll;
+use aifina_treasury::dedup::poll;
 /// Persisted bank statement row codecs and SQL loaders.
 pub mod rows;
 
@@ -299,7 +299,8 @@ async fn merge(
     let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
     let aligned = (incremental && replay.is_none())
         .then(|| poll::align(&scope, &prior, &batch.entries))
-        .transpose()?;
+        .transpose()
+        .map_err(invalid)?;
     let mut merged;
     let updated = if replay.is_some() {
         &prior
@@ -332,6 +333,12 @@ async fn merge(
             rows::save(db, row, &receipt).await?;
         }
     }
+    let outgoing = |e: &aifina_ports::RawBankStatementEntry| {
+        e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit
+    };
+    if !batch.entries.iter().any(outgoing) {
+        return Ok(receipt);
+    }
     let mut identities = BTreeMap::new();
     for row in updated {
         let e = &row.entry;
@@ -345,16 +352,25 @@ async fn merge(
     }
     let mut counts = BTreeMap::<String, usize>::new();
     for (index, e) in batch.entries.iter().enumerate() {
-        let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, e).map_err(invalid)?;
-        let seq = if let Some(page) = &aligned {
-            page.positions[index]
+        let slot = if let Some(page) = &aligned {
+            if !outgoing(e) {
+                continue;
+            }
+            let (fp, seq) = page
+                .occurrence(index)
+                .ok_or_else(|| invalid("missing poll identity"))?;
+            format!("{fp}:{seq}")
         } else {
+            // Holds and settlements occupy the same sequence in a full statement.
+            let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, e).map_err(invalid)?;
             let next = counts.entry(fp.clone()).or_default();
             let position = *next;
             *next += 1;
-            position
+            if !outgoing(e) {
+                continue;
+            }
+            format!("{fp}:{position}")
         };
-        let slot = format!("{fp}:{seq}");
         let key = (!e.provider_tx_id_mutable)
             .then(|| identities.get(&(0, e.external_entry_id.as_str())))
             .flatten()
@@ -364,10 +380,8 @@ async fn merge(
                     .and_then(|r| identities.get(&(1, r)))
             })
             .or_else(|| identities.get(&(2, slot.as_str())));
-        if e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {
-            let tx = key.ok_or_else(|| invalid("missing settled statement identity"))?;
-            crate::engines::bank::treasury_shield::reconcile(db, ctx, id, tx.as_str(), e).await?;
-        }
+        let tx = key.ok_or_else(|| invalid("missing settled statement identity"))?;
+        crate::engines::bank::treasury_shield::reconcile(db, ctx, id, tx.as_str(), e).await?;
     }
     Ok(receipt)
 }

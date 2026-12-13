@@ -1,19 +1,33 @@
 //! Reconstruct complete occurrence groups for the SDK when a poll overlaps an older page.
-use super::*;
+use super::{DedupError, StatementRow, StatementScope, econ_fp_sha256};
 use aifina_ports::RawBankStatementEntry as Entry;
-use aifina_treasury::dedup::{StatementRow, econ_fp_sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Alignment {
-    pub(super) entries: Vec<Entry>,
-    /// Absolute slot of each original page element, for instruction reconciliation.
-    pub(super) positions: Vec<usize>,
+/// Complete economic groups and their original page to slot mapping.
+pub struct Alignment {
+    /// Entries suitable for merging against the previous snapshot.
+    pub entries: Vec<Entry>,
+    positions: Vec<usize>,
+    fingerprints: Vec<String>,
 }
 
-pub(super) fn align(
+impl Alignment {
+    /// Account-scoped fingerprint and absolute occurrence of an input element.
+    #[must_use]
+    pub fn occurrence(&self, index: usize) -> Option<(&str, usize)> {
+        Some((
+            self.fingerprints.get(index)?.as_str(),
+            *self.positions.get(index)?,
+        ))
+    }
+}
+
+/// Align an incremental page without replacing stable entries omitted by the bank.
+pub fn align(
     scope: &StatementScope,
     prior: &[StatementRow],
     page: &[Entry],
-) -> Result<Alignment, ProblemDetails> {
+) -> Result<Alignment, DedupError> {
     let stable = |e: &Entry| !e.provider_tx_id_mutable && !e.external_entry_id.trim().is_empty();
     let mut rrns = BTreeMap::new();
     let mut provider = BTreeMap::new();
@@ -39,31 +53,37 @@ pub(super) fn align(
             .or_default()
             .push(e);
     }
-    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    let mut fingerprints = Vec::with_capacity(page.len());
     let mut page_ids = BTreeSet::new();
     let mut page_rails = BTreeSet::new();
-    for (index, entry) in page.iter().enumerate() {
+    for entry in page {
         if (stable(entry) && !page_ids.insert(&entry.external_entry_id))
             || entry
                 .sbp_trx_id
                 .as_ref()
                 .is_some_and(|key| key.trim().is_empty() || !page_rails.insert(key))
         {
-            return Err(invalid("invalid or duplicate poll identity"));
+            return Err(DedupError::InvalidEntry);
         }
-        let fp = econ_fp_sha256(scope, entry).map_err(invalid)?;
-        incoming.entry(fp).or_default().push((index, entry));
+        fingerprints.push(econ_fp_sha256(scope, entry)?);
     }
-    let mut result = Vec::new();
+    let mut incoming = BTreeMap::<_, Vec<_>>::new();
+    for (index, (fp, entry)) in fingerprints.iter().zip(page).enumerate() {
+        incoming
+            .entry(fp.as_str())
+            .or_default()
+            .push((index, entry));
+    }
+    let mut result = Vec::with_capacity(page.len());
     let mut positions = vec![0; page.len()];
     for (fp, entries) in incoming {
-        let mut slots = groups.remove(fp.as_str()).unwrap_or_default();
+        let mut slots = groups.remove(fp).unwrap_or_default();
         slots.sort_by_key(|e| e.occurrence_seq);
 
         let mut free = BTreeSet::new();
         for (i, e) in slots.iter().enumerate() {
             if usize::try_from(e.occurrence_seq) != Ok(i) {
-                return Err(invalid("noncontiguous occurrence"));
+                return Err(DedupError::InvalidEntry);
             }
             if !stable(e) && e.sbp_trx_id.is_none() {
                 free.insert(i);
@@ -80,12 +100,13 @@ pub(super) fn align(
                     entry
                         .rrn
                         .as_ref()
-                        .and_then(|k| rrns.get(&(fp.as_str(), k))?.as_ref())
+                        .and_then(|k| rrns.get(&(fp, k))?.as_ref())
                 });
             if let Some(row) = existing.filter(|row| row.econ_fp_sha256 == fp) {
-                let i = usize::try_from(row.entry.occurrence_seq).map_err(invalid)?;
+                let i = usize::try_from(row.entry.occurrence_seq)
+                    .map_err(|_| DedupError::InvalidEntry)?;
                 if !seen.insert(i) {
-                    return Err(invalid("duplicate poll identity"));
+                    return Err(DedupError::Conflict);
                 }
                 positions[index] = i;
                 free.remove(&i);
@@ -101,7 +122,7 @@ pub(super) fn align(
                 positions[index] = i;
                 slots[i] = entry;
             } else if !stable(entry) && entry.sbp_trx_id.is_none() && omitted_stable {
-                return Err(invalid("ambiguous poll occurrence"));
+                return Err(DedupError::Conflict);
             } else {
                 positions[index] = slots.len();
                 slots.push(entry);
@@ -112,5 +133,6 @@ pub(super) fn align(
     Ok(Alignment {
         entries: result,
         positions,
+        fingerprints,
     })
 }
