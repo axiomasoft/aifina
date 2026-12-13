@@ -301,18 +301,11 @@ impl AccountDeterminationMatrix {
         &self,
         query: &AccountDeterminationQuery,
     ) -> Result<AccountDeterminationMatch, AccountDeterminationError> {
-        let matched: Vec<(&AccountDeterminationRule, u8)> = self
+        let mut matched: Vec<(&AccountDeterminationRule, u8)> = self
             .rules
             .iter()
             .filter_map(|rule| rule.matches(query).map(|spec| (rule, spec)))
             .collect();
-
-        if matched.is_empty() {
-            return Err(AccountDeterminationError::NoMatchingRule {
-                event: query.event.clone(),
-                account_role: query.account_role.clone(),
-            });
-        }
 
         // Suppress any matched rule overridden (directly or transitively) by another matched rule.
         let mut suppressed = BTreeSet::new();
@@ -327,12 +320,8 @@ impl AccountDeterminationMatrix {
             }
         }
 
-        let mut active: Vec<(&AccountDeterminationRule, u8)> = matched
-            .into_iter()
-            .filter(|(rule, _)| !suppressed.contains(rule.rule_id.as_str()))
-            .collect();
-
-        active.sort_by(|(l_rule, l_spec), (r_rule, r_spec)| {
+        matched.retain(|(rule, _)| !suppressed.contains(rule.rule_id.as_str()));
+        matched.sort_unstable_by(|(l_rule, l_spec), (r_rule, r_spec)| {
             r_rule
                 .priority
                 .cmp(&l_rule.priority)
@@ -340,8 +329,14 @@ impl AccountDeterminationMatrix {
                 .then_with(|| l_rule.rule_id.cmp(&r_rule.rule_id))
         });
 
-        let (winner, winner_spec) = active[0];
-        for (other, other_spec) in active.iter().skip(1) {
+        let (&(winner, winner_spec), rest) =
+            matched
+                .split_first()
+                .ok_or_else(|| AccountDeterminationError::NoMatchingRule {
+                    event: query.event.clone(),
+                    account_role: query.account_role.clone(),
+                })?;
+        for (other, other_spec) in rest {
             if other.priority == winner.priority
                 && *other_spec == winner_spec
                 && other.account_code != winner.account_code

@@ -251,37 +251,36 @@ impl BalancedPostingBatch {
         audit_stamp: PackAuditStamp,
     ) -> Result<Self, BalancedPostingError> {
         let mut legs = Vec::with_capacity(pairs.len().saturating_mul(2));
+        // Only the role varies across the batch. Resolve it at first use to
+        // preserve debit-before-credit and first-error ordering.
+        let mut accounts = BTreeMap::new();
         for pair in pairs {
-            let debit_match = matrix.resolve(&AccountDeterminationQuery {
-                event: event.to_owned(),
-                account_role: pair.debit_role.clone(),
-                valuation_class: valuation_class.to_owned(),
-                tax_regime: tax_regime.to_owned(),
-                counterparty_class: counterparty_class.to_owned(),
-            })?;
-            let credit_match = matrix.resolve(&AccountDeterminationQuery {
-                event: event.to_owned(),
-                account_role: pair.credit_role.clone(),
-                valuation_class: valuation_class.to_owned(),
-                tax_regime: tax_regime.to_owned(),
-                counterparty_class: counterparty_class.to_owned(),
-            })?;
-            legs.push(DeclarativePostingLeg {
-                account_code: debit_match.account_code,
-                account_role: pair.debit_role.clone(),
-                side: PostingSide::Debit,
-                amount: pair.amount,
-                tax_grid_tags: pair.tax_grid_tags.clone(),
-                rule_id: pair.rule_id.clone(),
-            });
-            legs.push(DeclarativePostingLeg {
-                account_code: credit_match.account_code,
-                account_role: pair.credit_role.clone(),
-                side: PostingSide::Credit,
-                amount: pair.amount,
-                tax_grid_tags: pair.tax_grid_tags.clone(),
-                rule_id: pair.rule_id.clone(),
-            });
+            for (role, side) in [
+                (&pair.debit_role, PostingSide::Debit),
+                (&pair.credit_role, PostingSide::Credit),
+            ] {
+                let code = match accounts.entry(role.as_str()) {
+                    std::collections::btree_map::Entry::Occupied(hit) => hit.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        let matched = matrix.resolve(&AccountDeterminationQuery {
+                            event: event.to_owned(),
+                            account_role: role.clone(),
+                            valuation_class: valuation_class.to_owned(),
+                            tax_regime: tax_regime.to_owned(),
+                            counterparty_class: counterparty_class.to_owned(),
+                        })?;
+                        slot.insert(matched.account_code)
+                    }
+                };
+                legs.push(DeclarativePostingLeg {
+                    account_code: code.clone(),
+                    account_role: role.clone(),
+                    side,
+                    amount: pair.amount,
+                    tax_grid_tags: pair.tax_grid_tags.clone(),
+                    rule_id: pair.rule_id.clone(),
+                });
+            }
         }
         Self::verify_and_stamp(legs, audit_stamp)
     }
@@ -317,131 +316,4 @@ fn validate_sha256_hex(field: &'static str, value: &str) -> Result<(), BalancedP
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::account_determination::AccountDeterminationRule;
-
-    fn stamp() -> PackAuditStamp {
-        PackAuditStamp {
-            pinned_pack_sha256: "a".repeat(64),
-            calc_wasm_sha256: Some("b".repeat(64)),
-            rule_trace_sha256: "c".repeat(64),
-        }
-    }
-
-    #[test]
-    fn enforces_debit_equals_credit_per_currency_and_stamps_pack()
-    -> Result<(), BalancedPostingError> {
-        let usd = CurrencyCode::USD;
-        let eur = CurrencyCode::EUR;
-        let balanced = BalancedPostingBatch::verify_and_stamp(
-            vec![
-                DeclarativePostingLeg {
-                    account_code: "1200".to_owned(),
-                    account_role: "AR".to_owned(),
-                    side: PostingSide::Debit,
-                    amount: Money::new(11_500, usd).map_err(|_| BalancedPostingError::Overflow)?,
-                    tax_grid_tags: vec!["+SALES_GROSS".to_owned()],
-                    rule_id: "sales.std".to_owned(),
-                },
-                DeclarativePostingLeg {
-                    account_code: "4000".to_owned(),
-                    account_role: "REVENUE".to_owned(),
-                    side: PostingSide::Credit,
-                    amount: Money::new(10_000, usd).map_err(|_| BalancedPostingError::Overflow)?,
-                    tax_grid_tags: vec!["+SALES_NET".to_owned()],
-                    rule_id: "sales.std".to_owned(),
-                },
-                DeclarativePostingLeg {
-                    account_code: "2200".to_owned(),
-                    account_role: "OUTPUT_TAX".to_owned(),
-                    side: PostingSide::Credit,
-                    amount: Money::new(1_500, usd).map_err(|_| BalancedPostingError::Overflow)?,
-                    tax_grid_tags: vec!["+TAX_OUT".to_owned()],
-                    rule_id: "sales.std".to_owned(),
-                },
-            ],
-            stamp(),
-        )?;
-        assert_eq!(balanced.totals_by_currency().get(&usd), Some(&11_500));
-        assert_eq!(balanced.audit_stamp().pinned_pack_sha256.len(), 64);
-
-        let unbalanced = BalancedPostingBatch::verify_and_stamp(
-            vec![
-                DeclarativePostingLeg {
-                    account_code: "1200".to_owned(),
-                    account_role: "AR".to_owned(),
-                    side: PostingSide::Debit,
-                    amount: Money::new(10_000, usd).map_err(|_| BalancedPostingError::Overflow)?,
-                    tax_grid_tags: vec![],
-                    rule_id: "sales.bad".to_owned(),
-                },
-                DeclarativePostingLeg {
-                    account_code: "4000".to_owned(),
-                    account_role: "REVENUE".to_owned(),
-                    side: PostingSide::Credit,
-                    amount: Money::new(10_000, eur).map_err(|_| BalancedPostingError::Overflow)?,
-                    tax_grid_tags: vec![],
-                    rule_id: "sales.bad".to_owned(),
-                },
-            ],
-            stamp(),
-        );
-        assert!(matches!(
-            unbalanced,
-            Err(BalancedPostingError::UnbalancedCurrency { .. })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn resolves_semantic_pairs_through_account_determination() -> Result<(), BalancedPostingError> {
-        let matrix = AccountDeterminationMatrix::compile(vec![
-            AccountDeterminationRule {
-                rule_id: "ar.default".to_owned(),
-                priority: 10,
-                overrides: None,
-                event: "SALES_INVOICE".to_owned(),
-                account_role: "AR_CUSTOMER".to_owned(),
-                valuation_class: "*".to_owned(),
-                tax_regime: "*".to_owned(),
-                counterparty_class: "*".to_owned(),
-                account_code: "1200".to_owned(),
-                legal_ref: None,
-            },
-            AccountDeterminationRule {
-                rule_id: "rev.default".to_owned(),
-                priority: 10,
-                overrides: None,
-                event: "SALES_INVOICE".to_owned(),
-                account_role: "REVENUE_MERCHANDISE".to_owned(),
-                valuation_class: "MERCHANDISE".to_owned(),
-                tax_regime: "STANDARD".to_owned(),
-                counterparty_class: "DOMESTIC".to_owned(),
-                account_code: "4010".to_owned(),
-                legal_ref: None,
-            },
-        ])?;
-
-        let batch = BalancedPostingBatch::from_semantic_pairs(
-            &matrix,
-            "SALES_INVOICE",
-            "MERCHANDISE",
-            "STANDARD",
-            "DOMESTIC",
-            &[SemanticPostingPair {
-                debit_role: "AR_CUSTOMER".to_owned(),
-                credit_role: "REVENUE_MERCHANDISE".to_owned(),
-                amount: Money::new(50_000, CurrencyCode::USD)
-                    .map_err(|_| BalancedPostingError::Overflow)?,
-                tax_grid_tags: vec!["+SALES_GROSS".to_owned()],
-                rule_id: "sales.goods".to_owned(),
-            }],
-            stamp(),
-        )?;
-        assert_eq!(batch.legs().len(), 2);
-        assert_eq!(batch.legs()[0].account_code, "1200");
-        assert_eq!(batch.legs()[1].account_code, "4010");
-        Ok(())
-    }
-}
+mod tests;
