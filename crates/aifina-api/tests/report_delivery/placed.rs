@@ -91,26 +91,38 @@ async fn placed_journal_and_export() -> Check {
         let mut state = state_for(owner.org_id.clone())?;
         state.semantic_query = q;
         let app = build_router(Arc::new(state));
-        let req = Request::post("/api/v1/reports/export/xlsx")
-            .header("Authorization", "Bearer reader")
-            .header("Content-Type", "application/json")
-            .header("Idempotency-Key", "placed-delivery-001")
-            .body(Body::from(canonicalize_jcs_bytes(&card())?))?;
-        let r = app.oneshot(req).await?;
+        let r = export(app, "placed-delivery-001", None).await?;
         let (head, body) = r.into_parts();
         let data = body.collect().await?.to_bytes();
         assert_eq!(head.status, 200, "{}", String::from_utf8_lossy(&data));
         assert_eq!(head.headers["x-pinned-watermark"], "2");
-        use std::io::{Cursor, Read};
-        let mut book = zip::ZipArchive::new(Cursor::new(data))?;
-        let mut xml = String::new();
-        book.by_name("xl/worksheets/sheet1.xml")?
-            .read_to_string(&mut xml)?;
-        assert_eq!(xml.matches("<row ").count(), 5);
-        for amount in ["0.04", "0.05", "0.07"] {
-            assert!(xml.contains(&format!("<v>{amount}</v>")));
-        }
+        workbook(&data)?;
         pool.close().await;
     }
     Ok(())
+}
+
+pub(super) async fn export(app: axum::Router, key: &str, range: Option<&str>) -> Check<Response> {
+    let mut req = Request::post("/api/v1/reports/export/xlsx")
+        .header("Authorization", "Bearer reader")
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", key);
+    if let Some(range) = range {
+        req = req.header("Range", range);
+    }
+    let req = req.body(Body::from(canonicalize_jcs_bytes(&card())?))?;
+    Ok(app.oneshot(req).await?)
+}
+
+pub(super) fn workbook(data: &[u8]) -> Check<String> {
+    use std::io::{Cursor, Read};
+    let mut book = zip::ZipArchive::new(Cursor::new(data))?;
+    let mut xml = String::new();
+    book.by_name("xl/worksheets/sheet1.xml")?
+        .read_to_string(&mut xml)?;
+    assert_eq!(xml.matches("<row ").count(), 5);
+    for (amount, count) in [("0.04", 1), ("0.05", 1), ("0.07", 2)] {
+        assert_eq!(xml.matches(&format!("<v>{amount}</v>")).count(), count);
+    }
+    Ok(xml)
 }

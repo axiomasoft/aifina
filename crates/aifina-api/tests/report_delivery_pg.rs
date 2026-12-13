@@ -16,8 +16,27 @@ use std::sync::{
 use tower::ServiceExt;
 #[path = "report_delivery/custody.rs"]
 mod custody;
+#[path = "report_delivery/live.rs"]
+mod live;
 #[path = "report_delivery/placed.rs"]
 mod placed;
+
+use aifina_testkit::TestPg19;
+use std::sync::OnceLock;
+const DB: &str = "report_delivery";
+static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
+
+#[tokio::test]
+async fn durable_report_delivery() -> Check {
+    if let Some(input) = std::env::var_os(live::CHILD) {
+        return live::interrupt(input).await;
+    }
+    let pg = INSTANCE
+        .get_or_init(|| TestPg19::start("report-delivery", DB, "metadata_admin"))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    live::verify_delivery(pg).await
+}
 
 #[derive(Default)]
 struct Pages {
@@ -100,7 +119,11 @@ fn host(pages: Arc<Pages>) -> Check<(Arc<ApiState>, axum::Router)> {
 fn state_for(org: aifina_core::OrgId) -> Check<ApiState> {
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     state.default_org_id = org;
-    let actor_id = ActorId::generate();
+    authorize(&state, ActorId::generate(), SessionId::generate())?;
+    Ok(state)
+}
+
+fn authorize(state: &ApiState, actor_id: ActorId, session_id: SessionId) -> Check {
     state.authz.grant_role(
         aifina_authz::UserRoleAssignment {
             id: "asn_report".into(),
@@ -121,7 +144,7 @@ fn state_for(org: aifina_core::OrgId) -> Check<ApiState> {
             tenant_id: state.default_tenant_id.clone(),
             actor_id,
             actor_kind: ActorKind::Human,
-            session_id: SessionId::generate(),
+            session_id,
             active_role_id: "chief_accountant".into(),
             policy_epoch: 1,
             staff_epoch: 1,
@@ -129,7 +152,7 @@ fn state_for(org: aifina_core::OrgId) -> Check<ApiState> {
             read_sensitive: true,
         },
     );
-    Ok(state)
+    Ok(())
 }
 
 async fn post(app: &axum::Router, mode: &str, range: Option<&str>) -> Result<Response, String> {
@@ -251,7 +274,7 @@ async fn cancelled_reader_can_retry() -> Check {
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), pages.entered.notified()).await?;
     worker.abort();
-    assert!(worker.await.expect_err("interrupted").is_cancelled());
+    assert!(matches!(worker.await, Err(e) if e.is_cancelled()));
     state.set_clock_override_epoch_secs(Some(1_800_000_031));
     let retry = post(&app, "pause", None).await?;
     assert_eq!(retry.status(), 200);

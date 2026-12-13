@@ -71,7 +71,7 @@ async fn cancelled_after_put_does_not_duplicate_custody() -> super::Check {
     )
     .await?;
     worker.abort();
-    assert!(worker.await.expect_err("interrupted").is_cancelled());
+    assert!(matches!(worker.await, Err(e) if e.is_cancelled()));
     state.set_clock_override_epoch_secs(Some(1_800_000_031));
     super::problem(
         super::post(&app, "interrupt", None).await?,
