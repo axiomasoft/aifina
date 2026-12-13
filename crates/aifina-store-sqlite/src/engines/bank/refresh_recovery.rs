@@ -9,15 +9,23 @@ use aifina_treasury::{
     OAuthRefreshFencingCoordinator as Coordinator, RefreshDecision, RefreshLease, sync_worker::*,
 };
 
+pub(super) enum ClaimMode {
+    Interactive,
+    Inspect,
+    Sweep,
+}
+
 /// Atomically reserve a provider slot and the job or credential generation.
 pub(super) async fn claim(
     db: &mut impl statement::StatementStore,
     ctx: &TenantCtx,
     key: String,
     now: i64,
+    mode: ClaimMode,
 ) -> Result<Progress, ProblemDetails> {
     let org = ctx.org_id.as_str();
-    let lookup = super::proxyma::status_only();
+    let lookup = matches!(mode, ClaimMode::Inspect);
+    let sweep = matches!(mode, ClaimMode::Sweep);
     let Some(owner) = optional_row(
         db,
         "SELECT connection_id FROM bnk_sync_job WHERE org_id=$1 AND request_key=$2",
@@ -32,14 +40,17 @@ pub(super) async fn claim(
         .ok_or_else(|| invalid("connection"))?;
     db.lock_entity(org, id).await?;
     let rows = db.rows(
-        "SELECT j.id,j.connection_id,j.job_kind,j.request_jcs,c.provider_code,c.proxyma_secret_ref,
+        "SELECT j.id,j.connection_id,j.job_kind,j.request_jcs,j.state,c.provider_code,c.proxyma_secret_ref,
+          CAST(j.dispatch_fence AS TEXT) AS attempt, CAST(j.dispatch_until_ms AS TEXT) AS deadline,
           CAST(c.token_generation AS TEXT) AS generation,CAST(c.fencing_token_seq AS TEXT) AS fence,
           CAST(c.expires_at_ms AS TEXT) AS expires, CAST(c.refresh_pending AS TEXT) AS pending
          FROM bnk_sync_job j JOIN bnk_connection c ON c.org_id=j.org_id AND c.id=j.connection_id
          WHERE j.org_id=$1 AND j.request_key=$2 AND j.connection_id=$3 AND
-          ((NOT $4 AND j.state='QUEUED') OR ($4 AND j.state='DISPATCHING' AND j.job_kind='DRAFT'))
+          ((NOT $4 AND j.state='QUEUED' AND (NOT $6 OR j.job_kind<>'DRAFT' OR c.refresh_pending=1))
+           OR ($4 AND j.state='DISPATCHING' AND j.job_kind='DRAFT' AND j.dispatch_until_ms > $5)
+           OR ($6 AND j.state='DISPATCHING' AND j.dispatch_until_ms <= $5))
           AND (c.refresh_pending=0 OR (NOT $4 AND c.refresh_job_id=j.id AND c.refresh_lease_until_ms <= $5))",
-        vec![org.into(),key.into(),id.as_str().into(),Param::Bool(lookup),now.into()]).await?;
+        vec![org.into(),key.into(),id.as_str().into(),Param::Bool(lookup),now.into(),Param::Bool(sweep)]).await?;
     let Some(r) = rows.first() else {
         return Ok(Progress::Idle);
     };
@@ -61,19 +72,29 @@ pub(super) async fn claim(
         .to_owned()
         .try_into()
         .map_err(invalid)?;
-    let ready = |operation, lease| {
+    let attempt = s("attempt")?.parse::<i64>().map_err(invalid)?;
+    let ready = |operation, lease, dispatch_fence| {
         Ok(Progress::Ready(Box::new(Reservation {
             job: job.to_owned(),
             connection: connection.to_owned(),
             provider: provider.into(),
             credential,
+            dispatch_fence,
             lease,
             operation,
         })))
     };
+    let stale = s("state")? == "DISPATCHING";
+    let kind = s("job_kind")?;
+    let raw = s("request_jcs")?;
+    // Interactive replay is a read of the current attempt, never a new upload.
     if lookup {
-        let operation = payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?;
-        return ready(operation, lease);
+        return ready(Operation::DraftStatus(raw.into()), lease, attempt);
+    }
+    let pending = s("pending")? == "1";
+    if kind == "DRAFT" && !stale && !pending && attempt > 0 && s("deadline")? != "0" {
+        // Only a new, proof-gated command can release an explicitly unused draft.
+        return Ok(Progress::Idle);
     }
     // GCRA with burst one. Both the slot and the lease commit before network I/O.
     let interval = match profile {
@@ -100,11 +121,25 @@ pub(super) async fn claim(
         return Ok(Progress::WaitUntil(next));
     }
     let expires = s("expires")?.parse().map_err(invalid)?;
-    let recovery = s("pending")? == "1";
-    let op = if recovery
+    if stale && kind != "STATEMENT" {
+        let op = if kind == "QR" {
+            Operation::QrStatus(serde_json::from_str(raw).map_err(invalid)?)
+        } else {
+            Operation::DraftStatus(raw.into())
+        };
+        let next = super::job_recovery::reserve(db, org, &job, attempt, now).await?;
+        return ready(op, lease, next);
+    }
+    if pending
         || Coordinator::after_lease(lease, lease.expected_generation, expires, now, None)
             == RefreshDecision::Refresh
     {
+        if stale && db.execute(
+            "UPDATE bnk_sync_job SET state='QUEUED' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING'
+             AND dispatch_fence=$3 AND dispatch_until_ms <= $4 AND job_kind='STATEMENT'",
+            vec![org.into(),job.as_str().into(),attempt.into(),now.into()]).await? != 1 {
+            return Ok(Progress::Idle);
+        }
         generation
             .checked_add(1)
             .ok_or_else(|| invalid("generation"))?;
@@ -116,49 +151,29 @@ pub(super) async fn claim(
              AND refresh_pending=$8 AND (refresh_pending=0 OR (refresh_job_id=$5 AND refresh_lease_until_ms <= $9))
              AND EXISTS (SELECT 1 FROM bnk_sync_job WHERE org_id=$1 AND connection_id=$2 AND id=$5 AND state='QUEUED')",
             vec![org.into(),connection.as_str().into(),generation.into(),fence.into(),job.as_str().into(),
-                 until.into(), successor.into(), i64::from(recovery).into(), now.into()]).await?;
+                 until.into(), successor.into(), i64::from(pending).into(), now.into()]).await?;
         if n == 0 {
             return Ok(Progress::Idle);
         }
         lease.fencing_token_seq = successor.try_into().map_err(invalid)?;
-        if recovery {
-            Operation::RefreshStatus
-        } else {
-            Operation::Refresh
-        }
-    } else {
-        let n = db
-            .execute(
-                "UPDATE bnk_sync_job SET state='DISPATCHING'
-             WHERE org_id=$1 AND id=$2 AND state='QUEUED' AND connection_id=$3
-             AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3
-                 AND token_generation=$4 AND fencing_token_seq=$5 AND refresh_pending=0)",
-                vec![
-                    org.into(),
-                    job.as_str().into(),
-                    connection.as_str().into(),
-                    generation.into(),
-                    fence.into(),
-                ],
-            )
-            .await?;
-        if n == 0 {
-            return Ok(Progress::Idle);
-        }
-        if s("job_kind")? == "DRAFT" {
-            payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?
-        } else if s("job_kind")? == "QR" {
-            Operation::Qr(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
-        } else {
-            let raw = s("request_jcs")?;
-            if raw.starts_with('{') {
-                Operation::Poll(serde_json::from_str(raw).map_err(invalid)?)
+        return ready(
+            if pending {
+                Operation::RefreshStatus
             } else {
-                Operation::Statement(serde_json::from_str(raw).map_err(invalid)?)
-            }
-        }
+                Operation::Refresh
+            },
+            lease,
+            attempt,
+        );
+    }
+    let op = match kind {
+        "DRAFT" => payment_orders::operation(db, ctx, &job, raw).await?,
+        "QR" => Operation::Qr(serde_json::from_str(raw).map_err(invalid)?),
+        _ if raw.starts_with('{') => Operation::Poll(serde_json::from_str(raw).map_err(invalid)?),
+        _ => Operation::Statement(serde_json::from_str(raw).map_err(invalid)?),
     };
-    ready(op, lease)
+    let next = super::job_recovery::reserve(db, org, &job, attempt, now).await?;
+    ready(op, lease, next)
 }
 
 pub(super) fn numbers(w: &Reservation) -> Result<(i64, i64), ProblemDetails> {
@@ -186,10 +201,10 @@ pub(super) async fn current(
         "SELECT j.request_key,CAST(c.token_generation AS TEXT) AS generation,CAST(c.fencing_token_seq AS TEXT) AS fence
          FROM bnk_connection c JOIN bnk_sync_job j ON j.org_id=c.org_id AND j.connection_id=c.id
          WHERE c.org_id=$1 AND c.id=$2 AND j.id=$3 AND c.provider_code=$4 AND c.proxyma_secret_ref=$5
-         AND ((NOT $6 AND c.refresh_pending=0 AND j.state='DISPATCHING') OR
+         AND j.dispatch_fence=$8 AND ((NOT $6 AND c.refresh_pending=0 AND j.state='DISPATCHING' AND j.dispatch_until_ms>$7) OR
               ($6 AND j.state='QUEUED' AND c.refresh_pending=1 AND c.refresh_job_id=j.id AND c.refresh_lease_until_ms>$7))",
         vec![org.into(),w.connection.as_str().into(),w.job.as_str().into(),w.provider.as_str().into(),
-             w.credential.as_str().into(),Param::Bool(refresh),now.into()]).await? else {
+             w.credential.as_str().into(),Param::Bool(refresh),now.into(),w.dispatch_fence.into()]).await? else {
         return Ok(None);
     };
     let value = |name| {
@@ -226,12 +241,13 @@ pub(super) async fn unauthorized(
     }
     if db
         .execute(
-            "UPDATE bnk_sync_job SET state='QUEUED'
-         WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING'",
+            "UPDATE bnk_sync_job SET state='QUEUED', dispatch_until_ms=0
+         WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING' AND dispatch_fence=$4",
             vec![
                 org.into(),
                 w.job.as_str().into(),
                 w.connection.as_str().into(),
+                w.dispatch_fence.into(),
             ],
         )
         .await?
@@ -240,7 +256,7 @@ pub(super) async fn unauthorized(
         return Err(invalid("dispatch"));
     }
     // A busy provider slot commits only the invalidation and requeue.
-    claim(db, ctx, key, now).await
+    claim(db, ctx, key, now, ClaimMode::Interactive).await
 }
 
 pub(super) async fn finish(

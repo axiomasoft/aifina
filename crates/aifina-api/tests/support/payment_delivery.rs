@@ -174,6 +174,7 @@ pub(super) fn movement<'a>(rows: &'a Value, external: &str) -> Check<&'a str> {
 #[derive(Default)]
 pub(super) struct Gateway {
     pub(super) duplicate: std::sync::OnceLock<tokio::sync::Barrier>,
+    pub(super) polls: std::sync::Mutex<Vec<String>>,
     pub(super) uploads: AtomicUsize,
     pub(super) accepted: AtomicUsize,
     pub(super) lookups: AtomicUsize,
@@ -210,8 +211,22 @@ impl EgressPort for Gateway {
             assert_eq!(body["provider"], "tochka");
             let receipt = json!({"bankDraftId":"external-42","bankSignoffUrl":"https://bank.test/drafts/42","bankStatus":"CREATED","uploadedAtEpochSeconds":1776124800});
             let reply = if body["operation"] == "statement.fetch" {
+                self.polls
+                    .lock()
+                    .map_err(|_| error())?
+                    .push(r.headers["Idempotency-Key"].to_owned());
                 let entries=["hold","unmatched","external-42"].map(|id|json!({"externalEntryId":id,"bookingDate":"2026-04-14","amount":{"minor":"1250050","currency":"RUB"},"isCredit":false,"counterpartyInn":"7727406020","counterpartyName":"Treasury","purpose":if id=="hold"{"pending"}else{"ЕНП"},"occurrenceSeq":0,"status":if id=="hold"{"PENDING_HOLD"}else{"POSTED_SETTLED"}}));
                 json!({"account20":ACCOUNT,"period":{"start":"2026-04-14","end":"2026-04-14"},"entries":entries})
+            } else if body["operation"] == "draft.status" && body["data"].get("fence").is_some() {
+                self.lookups.fetch_add(1, SeqCst);
+                assert_eq!(r.headers["Idempotency-Key"], format!("{ENP}-status-2"));
+                assert!(body.get("secretRef").is_none());
+                assert_eq!(
+                    body["data"],
+                    json!({"jobId":ENP,"orgId":r.org_id,"requestKey":ENP,"fence":2})
+                );
+                json!({"jobId":ENP,"orgId":r.org_id,"connectionId":CONN,"provider":"tochka",
+                    "fence":2,"outcome":{"status":"draft","receipt":receipt}})
             } else {
                 assert_eq!(r.headers["Idempotency-Key"], ENP);
                 assert_eq!(body["data"]["orderId"], ENP);

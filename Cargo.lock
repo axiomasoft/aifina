@@ -711,6 +711,8 @@ dependencies = [
  "aifina-core",
  "aifina-ports",
  "axioma-banking",
+ "base64 0.23.1",
+ "ed25519-dalek",
  "jiff 0.2.46",
  "serde",
  "serde_json",

@@ -116,6 +116,18 @@ async fn populated_predecessors_preserve_pending_and_links() -> Check {
                 db.query_row(catalog::PRIOR, [c.org_id.as_str()], |r| r.get::<_, i64>(0))?,
                 i64::from(pending)
             );
+            if pending {
+                for sql in [
+                    "UPDATE bnk_sync_job SET dispatch_fence=-1",
+                    "UPDATE bnk_sync_job SET dispatch_until_ms=-1",
+                ] {
+                    let err = db.execute(sql, []).err().ok_or("invalid dispatch lease")?;
+                    assert_eq!(
+                        err.sqlite_error().map(|e| e.extended_code),
+                        Some(ffi::SQLITE_CONSTRAINT_CHECK)
+                    );
+                }
+            }
             for sql in bank_lease::BAD_STATE {
                 let err = db.execute(sql, []).expect_err("invalid lease");
                 assert_eq!(

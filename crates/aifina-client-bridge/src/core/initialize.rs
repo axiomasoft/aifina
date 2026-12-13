@@ -367,6 +367,7 @@ impl LocalCoreEngine {
         rollback.disarm();
         Ok(InitializedLocalEngine {
             engine: Self {
+                bank_worker: Default::default(),
                 mcp_host: Default::default(),
                 org_id,
                 dek,

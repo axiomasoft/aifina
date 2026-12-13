@@ -184,3 +184,59 @@ pub(crate) fn reconcile_replay(state: &Arc<ApiState>, ctx: &TenantCtx, key: &str
         }
     });
 }
+
+/// Start once on the first fully scoped admission. No proof is inherited by this task.
+pub(crate) fn activate(state: &Arc<ApiState>, ctx: &TenantCtx) {
+    if state.bank.is_none() || state.placement_router.is_none() || ctx.visible_direction_ids != "*"
+    {
+        return;
+    }
+    let key = (ctx.tenant_id.to_string(), ctx.org_id.to_string());
+    if !state
+        .bank_workers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key)
+    {
+        return;
+    }
+    let shutdown = state.bank_shutdown.clone();
+    let weak = Arc::downgrade(state);
+    let ctx = ctx.to_owned();
+    tokio::spawn(async move {
+        let clock = || jiff::Timestamp::now().as_millisecond();
+        let mut cursor = None;
+        let mut timer = tokio::time::interval(std::time::Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled()=>break,
+                _ = timer.tick()=>{}
+            }
+            let Some(state) = weak.upgrade() else { break };
+            let Some(bank) = &state.bank else { break };
+            if state
+                .verify_authority_boot_admission(&ctx, 0, None, clock())
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let transport = WriterTransport(&state, bank.transport.as_ref());
+            let tick = aifina_treasury::sync_worker::sweep(
+                bank.store.as_ref(),
+                &transport,
+                &ctx,
+                &mut cursor,
+                clock,
+            );
+            tokio::select! {
+                () = shutdown.cancelled()=>break,
+                result = tick=>if let Err(e)=result {
+                    tracing::warn!(org=%ctx.org_id,code=%e.code,"bank job remains unresolved");
+                }
+            }
+        }
+    });
+}

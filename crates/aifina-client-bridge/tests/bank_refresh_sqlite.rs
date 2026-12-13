@@ -173,6 +173,16 @@ async fn state(s: &SqliteBankStore, c: &TenantCtx, job: &str) -> Check<schedule:
     Ok(result)
 }
 
+async fn recovered(store: &SqliteBankStore, c: &TenantCtx, job: &str) -> Check {
+    let tx = store.0.begin_immediate_write().await?;
+    let n: i64 = tx
+        .conn()?
+        .query_row(schedule::RECOVERED, [c.org_id.as_str(), job], |r| r.get(0))?;
+    assert_eq!(n, 1);
+    tx.commit()?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn sixteen_contenders_ambiguous_exchange_handover_and_encrypted_restore() -> Check {
     let (_root, dir, seal, org, init) = initialize().await?;
@@ -212,6 +222,7 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_encrypted_restore() 
     )
     .await?;
     schedule::reconcile(&next, &c, &g, false, async || state(&next, &c, job).await).await?;
+    recovered(&next, &c, job).await?;
     next.0.suspend_or_shutdown(true).await?;
     drop((next, old));
     let restored = fixture.open("snapshot.db").await?;
@@ -229,6 +240,7 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_encrypted_restore() 
         state(&promoted, &c, job).await
     })
     .await?;
+    recovered(&promoted, &c, job).await?;
     promoted.0.suspend_or_shutdown(true).await?;
     Ok(())
 }

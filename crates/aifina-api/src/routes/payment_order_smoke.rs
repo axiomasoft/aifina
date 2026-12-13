@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 #[tokio::test]
 async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error> {
-    let f = setup_for(true).await?;
+    let f = setup_schema(true, true).await?;
     let id = PaymentId::generate();
     let payee = PartyId::generate();
     let form = PaymentRules::bundled()?.build_enp(PaymentHeader {
@@ -21,7 +21,6 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
         priority: 5,
     })?;
     let tx = f.host.begin_immediate_write().await?;
-    install_journal_tables(tx.conn()?)?;
     tx.conn()?.execute(
         "UPDATE bnk_account SET account_20=?1,bik_9=?2 WHERE org_id=?3 AND id=?4",
         [
@@ -39,7 +38,19 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
     let (status, bytes) = call(&f.app, &path, None, "").await?;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let data = &serde_json::from_slice::<Value>(&bytes)?["data"];
-    assert_eq!(data["form"], payload["form"]);
+    assert_eq!(
+        data["form"],
+        json!({
+            "101":"01","102":"0","103":"770701001","104":"18201061201010000510",
+            "105":"0","106":"0","107":"0","108":"0","109":"0","15":"40102810445370000059",
+            "22":"0","24":"ЕНП","amount":{"minor":"1250050","currency":"RUB"},
+            "documentDate":"2026-12-08","documentNumber":"42","kind":"BUDGET_ENP_58N",
+            "orderId":id,"payeeAccount20":"03100643000000018500","payeeBik9":"017003983",
+            "payeeInn":"7727406020","payeeName":"Казначейство России (ФНС России)",
+            "payerAccount20":"40702810200000000001","payerBic":"044525225",
+            "priority58n":5,"purpose":"ЕНП","vatCode":"NONE"
+        })
+    );
     assert_eq!(data["status"], "DRAFT");
     let ctx = f.local.1.get().expect("query tenant");
     let mut other = ctx.clone();
@@ -73,29 +84,24 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
     let body = json!({"humanProofToken":token});
     let key = "unsigned-payment-key";
     let forged = json!({"humanProofToken":format!("{token}invalid")});
-    assert_eq!(
-        call_with_key(&f.app, &push, Some(&forged), "", key)
-            .await?
-            .0,
-        403
-    );
+    let denied = |(status, raw): (u16, Vec<u8>)| -> Result<(), Error> {
+        let p: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(status, 403, "{p}");
+        assert_eq!(p["status"], 403);
+        assert_eq!(p["code"], "aifina.auth.ai_execution_forbidden");
+        assert_eq!(p["type"], "urn:axioma:problem:auth:ai-execution-forbidden");
+        Ok(())
+    };
+    denied(call_with_key(&f.app, &push, Some(&forged), "", key).await?)?;
     let other_path = format!(
         "/api/v1/bank/payment-orders/{}/push-draft",
         PaymentId::generate()
     );
-    assert_eq!(
-        call_with_key(&f.app, &other_path, Some(&body), "", key)
-            .await?
-            .0,
-        403
-    );
+    denied(call_with_key(&f.app, &other_path, Some(&body), "", key).await?)?;
     f.state
         .authz
         .set_session_ai_delegated(ctx.session_id.as_str(), true);
-    assert_eq!(
-        call_with_key(&f.app, &push, Some(&body), "", key).await?.0,
-        403
-    );
+    denied(call_with_key(&f.app, &push, Some(&body), "", key).await?)?;
     f.state
         .authz
         .set_session_ai_delegated(ctx.session_id.as_str(), false);
@@ -116,7 +122,10 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
                 .body(Body::from(canonicalize_jcs_bytes(&body)?))?,
         )
         .await?;
-    assert_eq!(r.status(), 403);
+    denied((
+        r.status().as_u16(),
+        r.into_body().collect().await?.to_bytes().to_vec(),
+    ))?;
     assert_eq!(f.gateway.0.load(Ordering::SeqCst), 0);
     let dest = json!({"account":form.order.payee_account20,"bic":form.order.payee_bik9});
     let dir = f
@@ -136,10 +145,15 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
     let ack = call_with_key(&f.app, &push, Some(&body), "", key).await?;
     assert_eq!(ack.0, 202, "{}", String::from_utf8_lossy(&ack.1));
     wait_for(&f.host,"SELECT count(*) FROM bnk_payment_order_58n WHERE state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK' AND external_draft_id='external-17' AND bank_signoff_url='https://bank.test/drafts/17'").await?;
-    assert_eq!(
-        ack,
-        call_with_key(&f.app, &push, Some(&body), "", key).await?
-    );
+    let repeated = call_with_key(&f.app, &push, Some(&body), "", key).await?;
+    for (status, raw) in [&ack, &repeated] {
+        assert_eq!(*status, 202);
+        assert_eq!(
+            serde_json::from_slice::<Value>(raw)?["data"]["status"],
+            "QUEUED"
+        );
+    }
+    assert_eq!(ack.1, repeated.1);
     assert_eq!(f.gateway.0.load(Ordering::SeqCst), 1);
     let tx = f.host.begin_immediate_write().await?;
     assert_eq!(

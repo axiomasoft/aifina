@@ -10,6 +10,7 @@ pub mod sber_gost;
 pub mod tbank;
 pub mod tochka;
 pub mod vtb_cbr_fapi;
+pub mod webhook_ingress;
 
 #[cfg(test)]
 mod boundary_tests;

@@ -81,6 +81,12 @@ pub(super) async fn scope(pool: &PgPool, c: &TenantCtx, peers: [&TenantCtx; 2]) 
         }
         rejected(pool, c, check, None, "23514").await?;
     }
+    for sql in [
+        "UPDATE bnk_sync_job SET dispatch_fence=-1",
+        "UPDATE bnk_sync_job SET dispatch_until_ms=-1",
+    ] {
+        rejected(pool, c, sql, None, "23514").await?;
+    }
     for peer in peers {
         for sql in catalog::INSERTS {
             rejected(pool, peer, sql, Some(c.org_id.as_str()), "42501").await?;

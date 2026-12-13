@@ -243,6 +243,14 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_database_restore() -
             state(&pool, &c, job).await
         })
         .await?;
+        let mut tx = role_tx(&pool, &c, "axioma_app", false).await?;
+        let n: i64 = sqlx::query_scalar(schedule::RECOVERED)
+            .bind(c.org_id.as_str())
+            .bind(job)
+            .fetch_one(tx.conn())
+            .await?;
+        assert_eq!(n, 1);
+        tx.commit().await?;
         drop((reads, next));
         pool.close().await;
         admin.close().await;

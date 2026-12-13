@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS public.bnk_sync_job (
     request_key TEXT COLLATE "C" NOT NULL,
     request_jcs TEXT COLLATE "C" NOT NULL,
     state TEXT COLLATE "C" NOT NULL CHECK (state IN ('QUEUED','DISPATCHING','DONE')),
+    dispatch_fence BIGINT NOT NULL DEFAULT 0 CHECK (dispatch_fence >= 0),
+    dispatch_until_ms BIGINT NOT NULL DEFAULT 0 CHECK (dispatch_until_ms >= 0),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, connection_id) REFERENCES bnk_connection (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT

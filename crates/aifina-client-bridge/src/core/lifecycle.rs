@@ -45,6 +45,9 @@ impl LocalCoreEngine {
         &self,
         _timeout: Duration,
     ) -> Result<ShutdownReport, ProblemDetailsDto> {
+        if let Some(worker) = self.bank_worker.get() {
+            worker.abort();
+        }
         let report = self.host.suspend_or_shutdown(true).await.map_err(|e| {
             ProblemDetailsDto::from_parts(
                 500,

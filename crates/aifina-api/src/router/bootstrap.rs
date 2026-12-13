@@ -44,7 +44,10 @@ impl ApiState {
     #[must_use]
     pub fn new(config: ApiConfig, shutdown_token: CancellationToken) -> Self {
         aifina_core::ensure_product_catalog_registered();
-        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let ws_hub = Arc::new(WsIntentHub::new(
+            config.ws_ring_capacity,
+            shutdown_token.clone(),
+        ));
         let authz = AuthzRuntime::default();
         let clock_override = Arc::new(AtomicI64::new(-1));
         let clock_fn = make_clock_fn(Arc::clone(&clock_override));
@@ -70,6 +73,8 @@ impl ApiState {
             assistant: None,
             finbridge: Vec::new(),
             bank: None,
+            bank_workers: Default::default(),
+            bank_shutdown: shutdown_token,
             edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
             bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
             submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),
@@ -170,7 +175,10 @@ impl ApiState {
         shutdown_token: CancellationToken,
     ) -> Self {
         aifina_core::ensure_product_catalog_registered();
-        let ws_hub = Arc::new(WsIntentHub::new(config.ws_ring_capacity, shutdown_token));
+        let ws_hub = Arc::new(WsIntentHub::new(
+            config.ws_ring_capacity,
+            shutdown_token.clone(),
+        ));
         let authz = AuthzRuntime::default();
         let clock_override = Arc::new(AtomicI64::new(-1));
         let clock_fn = make_clock_fn(Arc::clone(&clock_override));
@@ -236,6 +244,8 @@ impl ApiState {
             assistant: None,
             finbridge: Vec::new(),
             bank: None,
+            bank_workers: Default::default(),
+            bank_shutdown: shutdown_token,
             edo_registry: Arc::new(axioma_edo::EdoOperatorRegistry::with_builtins()),
             bank_registry: Arc::new(axioma_banking::BankProviderRegistry::new()),
             submission_registry: Arc::new(axioma_submission::SubmissionGatewayRegistry::new()),

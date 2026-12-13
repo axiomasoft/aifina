@@ -83,6 +83,8 @@ pub struct Reservation {
     pub credential: SecretRef,
     /// Current credential generation and fence.
     pub lease: RefreshLease,
+    /// Job attempt, independent of the connection's refresh generation.
+    pub dispatch_fence: i64,
     /// Selected operation.
     pub operation: Operation,
 }
@@ -96,6 +98,10 @@ pub enum Operation {
     RefreshStatus,
     /// Register a QR for a previously validated account.
     Qr(QrRequest),
+    /// Read the journal without registering another QR.
+    QrStatus(QrRequest),
+    /// Read the journal without uploading the saved form.
+    DraftStatus(String),
     /// Retrieve the statement identified by the signed notification.
     Statement(String),
     /// Pull an account statement for a verified booking interval.
@@ -138,6 +144,12 @@ pub struct QrRequest {
 pub enum Transition {
     /// Reserve pending work by its tenant-scoped command key.
     Claim(String),
+    /// Bounded keyset page for a single authorized organization.
+    Scan(Option<PaymentId>),
+    /// Reserve queued work or take over a stale dispatch.
+    Recover(String),
+    /// Inspect an existing draft attempt on interactive replay.
+    InspectDraft(String),
     /// Recheck authority and the reservation immediately before egress.
     Admit(Box<Reservation>),
     /// Record the result against the committed reservation.
@@ -146,6 +158,8 @@ pub enum Transition {
 
 /// Result after commit.
 pub enum Progress {
+    /// Stable job IDs and their original request keys.
+    Page(Vec<(PaymentId, String)>),
     /// No eligible work, or a stale acknowledgement.
     Idle,
     /// Reservation committed and safe to dispatch.
@@ -170,6 +184,8 @@ pub trait BankWorkStore: Send + Sync {
 /// External reply decoded at the provider boundary.
 #[derive(Clone)]
 pub enum Reply {
+    /// Journal fenced all previous draft attempts without accepting one.
+    UnusedDraft,
     /// Provider acknowledgement of an unsigned upload.
     Draft(aifina_ports::BankDraftUploadReceipt),
     /// Credential exchange completed.
@@ -214,9 +230,18 @@ pub async fn process_with_clock(
     key: &str,
     clock: impl Fn() -> i64,
 ) -> Result<Progress, ProblemDetails> {
-    let mut progress = store
-        .apply(ctx, Transition::Claim(key.into()), clock())
-        .await?;
+    run(store, gateway, ctx, Transition::Claim(key.into()), clock).await
+}
+
+/// Execute one committed reservation, with writer revalidation before I/O.
+async fn run(
+    store: &dyn BankWorkStore,
+    gateway: &dyn BankTransport,
+    ctx: &TenantCtx,
+    claim: Transition,
+    clock: impl Fn() -> i64,
+) -> Result<Progress, ProblemDetails> {
+    let mut progress = store.apply(ctx, claim, clock()).await?;
     // Only a current non-refresh 401 can produce a second reservation.
     while let Progress::Ready(work) = progress {
         let admitted = store.apply(ctx, Transition::Admit(work), clock()).await?;
@@ -230,3 +255,35 @@ pub async fn process_with_clock(
     }
     Ok(progress)
 }
+
+/// Process one bounded page. A failed operation must not starve later keys.
+/// Keep the cursor between ticks and wrap after the final page.
+pub async fn sweep(
+    store: &dyn BankWorkStore,
+    gateway: &dyn BankTransport,
+    ctx: &TenantCtx,
+    cursor: &mut Option<PaymentId>,
+    clock: impl Fn() -> i64,
+) -> Result<(), ProblemDetails> {
+    let Progress::Page(page) = store
+        .apply(ctx, Transition::Scan(cursor.clone()), clock())
+        .await?
+    else {
+        return Ok(());
+    };
+    *cursor = if page.len() == PAGE_SIZE {
+        page.last().map(|(id, _)| id.to_owned())
+    } else {
+        None
+    };
+    let mut failure = None;
+    for (_, key) in page {
+        if let Err(e) = run(store, gateway, ctx, Transition::Recover(key), &clock).await {
+            failure.get_or_insert(e);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+/// Maximum work considered per worker tick.
+pub const PAGE_SIZE: usize = 32;

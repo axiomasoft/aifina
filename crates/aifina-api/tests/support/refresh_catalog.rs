@@ -76,6 +76,7 @@ pub(super) fn legacy(pg: bool, pending: bool) -> String {
                 .lines()
                 .skip_while(|l| !l.contains("bnk_sync_job"))
                 .take_while(|l| !l.contains("bnk_statement_import"))
+                .filter(|l| !l.trim_start().starts_with("dispatch_"))
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
@@ -95,5 +96,5 @@ pub(super) fn rows(org: &str, pending: bool) -> String {
 }
 pub(super) const PRIOR: &str = "SELECT count(*) FROM bnk_sync_job j JOIN bnk_provider_quota p ON p.org_id=j.org_id
     WHERE j.org_id=$1 AND j.id='pay_01J00000000000000000000055' AND j.connection_id='pay_01J00000000000000000000052'
-    AND j.job_kind='QR' AND j.state='QUEUED' AND j.request_key='prior' AND j.request_jcs='{}'
+    AND j.dispatch_fence=0 AND j.dispatch_until_ms=0 AND j.job_kind='QR' AND j.state='QUEUED' AND j.request_key='prior' AND j.request_jcs='{}'
     AND p.id='pay_01J00000000000000000000056' AND p.provider_code='tochka' AND p.next_ms=1777";

@@ -219,26 +219,70 @@ impl LocalCoreEngine {
                 self.host.clone(),
                 self.authority.clone(),
             );
-            if replay && envelope.command_type == aifina_store_sqlite::engines::bank::storage::DRAFT
-            {
-                aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
+            let result = async {
+                if replay
+                    && envelope.command_type == aifina_store_sqlite::engines::bank::storage::DRAFT
+                {
+                    aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
+                        &store,
+                        &proxy,
+                        ctx,
+                        &envelope.idempotency_key,
+                        jiff::Timestamp::now().as_millisecond(),
+                    )
+                    .await?;
+                }
+                aifina_store_sqlite::engines::bank::proxyma::deliver(
                     &store,
-                    &proxy,
+                    proxy.as_ref(),
                     ctx,
                     &envelope.idempotency_key,
-                    jiff::Timestamp::now().as_millisecond(),
                 )
-                .await?;
+                .await
             }
-            aifina_store_sqlite::engines::bank::proxyma::deliver(
-                &store,
-                proxy.as_ref(),
-                ctx,
-                &envelope.idempotency_key,
-            )
-            .await?;
+            .await;
+            self.activate_bank(ctx.to_owned(), proxy);
+            result?;
         }
 
         Ok(())
+    }
+}
+
+impl LocalCoreEngine {
+    pub(super) fn activate_bank(
+        &self,
+        ctx: aifina_core::TenantCtx,
+        proxy: std::sync::Arc<aifina_store_sqlite::engines::bank::proxyma::Proxyma>,
+    ) {
+        use std::sync::Arc;
+        self.bank_worker.get_or_init(|| {
+            let host = Arc::downgrade(&self.host);
+            let authority = Arc::downgrade(&self.authority);
+            tokio::spawn(async move {
+                let mut cursor = None;
+                let mut timer = tokio::time::interval(std::time::Duration::from_secs(5));
+                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    timer.tick().await;
+                    let (Some(host), Some(authority)) = (host.upgrade(), authority.upgrade())
+                    else {
+                        break;
+                    };
+                    let store = aifina_store_sqlite::treasury::SqliteBankStore(host, authority);
+                    if let Err(e) = aifina_treasury::sync_worker::sweep(
+                        &store,
+                        proxy.as_ref(),
+                        &ctx,
+                        &mut cursor,
+                        || jiff::Timestamp::now().as_millisecond(),
+                    )
+                    .await
+                    {
+                        tracing::warn!(org=%ctx.org_id,code=%e.code,"bank job remains unresolved");
+                    }
+                }
+            })
+        });
     }
 }

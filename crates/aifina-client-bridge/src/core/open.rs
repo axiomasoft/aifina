@@ -345,7 +345,8 @@ impl LocalCoreEngine {
             entitlement_store,
         ));
 
-        Ok(Self {
+        let engine = Self {
+            bank_worker: Default::default(),
             mcp_host: Default::default(),
             org_id,
             dek,
@@ -354,6 +355,15 @@ impl LocalCoreEngine {
             session_keys: command_bus.migration_keyring.clone(),
             command_bus,
             cas,
-        })
+        };
+        if !engine.host.is_read_only()
+            && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(Arc::clone)
+        {
+            engine.activate_bank(
+                engine.local_tenant_context(aifina_core::CommandReceiptId::generate())?,
+                proxy,
+            );
+        }
+        Ok(engine)
     }
 }

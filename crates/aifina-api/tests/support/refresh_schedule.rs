@@ -12,6 +12,15 @@ use tokio::{
     task::JoinSet,
 };
 
+#[path = "job_recovery.rs"]
+mod jobs;
+
+pub(super) const RECOVERED: &str = "SELECT count(*) FROM bnk_sync_job j JOIN bnk_sbp_qr q
+ ON j.org_id=q.org_id AND j.id=q.id WHERE j.org_id=$1 AND j.id=$2
+ AND j.request_key='metadata-contract-refresh' AND j.state='DONE' AND j.dispatch_fence=5 AND j.dispatch_until_ms=360000
+ AND q.qrc_id='Q18' AND q.payload_url='https://qr.nspk.ru/Q18' AND q.amount_minor=215 AND q.currency_code='USD'
+ AND q.expires_at_ms=900000 AND q.account_id='pay_01J00000000000000000000053'";
+
 pub(super) const KEY: &str = "metadata-contract-refresh";
 const S1: &str = "sec_01J00000000000000000000001";
 const S2: &str = "sec_01J00000000000000000000002";
@@ -418,17 +427,12 @@ pub(super) async fn reconcile(
             (6, 5, 7),
         )
     };
-    assert!(matches!(process(s, g, c, KEY, at).await?, Progress::Idle));
-    assert!(matches!(
-        process(s, g, c, KEY, at + 14999).await?,
-        Progress::Idle
-    ));
+    for now in [at, at + 14999] {
+        sweep(s, g, c, &mut None, || now).await?;
+    }
     assert_eq!(state().await?, until);
-    assert!(matches!(
-        process(s, g, c, KEY, at + 15000).await?,
-        Progress::Applied
-    ));
+    sweep(s, g, c, &mut None, || at + 15000).await?;
     assert_eq!(state().await?, final_state);
     g.counts(counts);
-    Ok(())
+    jobs::run(s, c, &g.job).await
 }
