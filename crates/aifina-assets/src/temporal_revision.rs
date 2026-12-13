@@ -1,7 +1,10 @@
 //! L04 NoTemporalUpdate. Supersede the old row and append the returned effective slices.
 use crate::{
+    capex_and_commissioning::{CapitalCostSource, CipCostItem},
     commands::{EffectiveChange, JournalEffect, ReviseAsset, TaxDestination, Valuation, post},
-    model::{AssetClass, AssetDisposedEvent, AssetError, AssetRevision, OverlapViolation},
+    model::{
+        AssetClass, AssetDisposedEvent, AssetError, AssetRevision, BookEstimate, OverlapViolation,
+    },
 };
 use aifina_core::{Money, RoundingMode, apply_rational_rate};
 
@@ -99,11 +102,7 @@ pub fn supersede(old: &AssetRevision, command: ReviseAsset) -> Result<RevisionSp
             if recoverable.minor < 0 {
                 return Err(AssetError::Invalid("negative recoverable amount"));
             }
-            let contra = match old.class {
-                AssetClass::Fixed | AssetClass::LeasePpa01_03 => "02.04",
-                AssetClass::Intangible => "05.04",
-            };
-            post(&mut effects, "91.02", contra, loss);
+            post(&mut effects, "91.02", impairment_account(old.class), loss);
             if loss.minor > 0 {
                 recoverable
             } else {
@@ -121,6 +120,97 @@ pub fn supersede(old: &AssetRevision, command: ReviseAsset) -> Result<RevisionSp
         successor,
         effects,
     })
+}
+
+fn impairment_account(class: AssetClass) -> &'static str {
+    match class {
+        AssetClass::Fixed | AssetClass::LeasePpa01_03 => "02.04",
+        AssetClass::Intangible => "05.04",
+    }
+}
+
+fn revise_estimate(
+    old: &AssetRevision,
+    change: EffectiveChange,
+    estimate: BookEstimate,
+) -> Result<RevisionSplit, AssetError> {
+    supersede(
+        old,
+        ReviseAsset {
+            change,
+            estimate,
+            valuation: Valuation::Unchanged,
+        },
+    )
+}
+
+/// Transfer an already capitalized investment into the prospective book schedule.
+/// The caller owns consumption of the cost row and the separate tax election.
+pub fn modernize(
+    old: &AssetRevision,
+    change: EffectiveChange,
+    estimate: BookEstimate,
+    cost: &CipCostItem,
+) -> Result<RevisionSplit, AssetError> {
+    let mut split = revise_estimate(old, change, estimate)?;
+    if cost.key != old.key || old.class == AssetClass::LeasePpa01_03 {
+        return Err(AssetError::Invalid("unowned or ineligible investment"));
+    }
+    let investment = cost.capitalize(old.class, CapitalCostSource::Supplier)?;
+    split.successor.opening = split.successor.opening.checked_add(investment.amount)?;
+    post(
+        &mut split.effects,
+        old.class.account(),
+        investment.debit,
+        investment.amount,
+    );
+    Ok(split)
+}
+
+impl RevisionSplit {
+    /// Reverse a write-down on its immediate successor. The ceiling is the amount
+    /// that would remain under the same consumption pattern without the loss.
+    /// Use the outgoing production total at impairment to verify the original loss.
+    pub fn reverse_impairment(
+        &self,
+        change: EffectiveChange,
+        estimate: BookEstimate,
+        recoverable: Money,
+        units_at_impairment: i128,
+    ) -> Result<Self, AssetError> {
+        let current = &self.successor;
+        let mut split = revise_estimate(current, change, estimate)?;
+        let contra = impairment_account(current.class);
+        let [loss] = self.effects.as_slice() else {
+            return Err(AssetError::Invalid("expected an impairment"));
+        };
+        if self.history.key != current.key
+            || self.history.class != current.class
+            || self.history.valid.valid_to != Some(current.valid.valid_from)
+            || (loss.debit, loss.credit) != ("91.02", contra)
+            || loss.amount.minor <= 0
+            || recoverable.minor < 0
+        {
+            return Err(AssetError::Invalid("invalid impairment reversal"));
+        }
+        self.history.validate()?;
+        let (before_loss, _) = self
+            .history
+            .balances_before(current.valid.valid_from, units_at_impairment)?;
+        if current.opening.checked_add(loss.amount)? != before_loss {
+            return Err(AssetError::Invalid("loss differs from impairment history"));
+        }
+        let mut unimpaired = current.clone();
+        unimpaired.opening = before_loss;
+        let (ceiling, _) = unimpaired.balances_before(change.effective_on, change.prior_units)?;
+        let carrying = split.successor.opening;
+        let recovery = recoverable.checked_sub(carrying)?;
+        let limit = ceiling.checked_sub(carrying)?;
+        let gain = Money::new(recovery.minor.min(limit.minor).max(0), carrying.currency)?;
+        split.successor.opening = carrying.checked_add(gain)?;
+        post(&mut split.effects, contra, "91.01", gain);
+        Ok(split)
+    }
 }
 
 /// End depreciation at disposal. Append only the retained history and publish the fact atomically.
