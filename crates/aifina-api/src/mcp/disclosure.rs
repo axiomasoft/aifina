@@ -54,14 +54,19 @@ impl ProgressiveDisclosureRouter {
         limit: usize,
     ) -> Vec<&'a T> {
         let intent = Centroid::from_text(intent);
+        let unranked = intent == Centroid::default();
         let mut ranked: Vec<_> = candidates
             .into_iter()
             .filter(|c| c.authorized && !c.id.is_some_and(ToolId::ai_forbidden))
             .map(|c| {
-                let score = intent.score(&Centroid::from_text(&format!(
-                    "{} {}",
-                    c.name, c.description
-                )));
+                let score = if unranked {
+                    0
+                } else {
+                    intent.score(&Centroid::from_text(&format!(
+                        "{} {}",
+                        c.name, c.description
+                    )))
+                };
                 (c.id.is_some_and(ToolId::is_anchor), score, c)
             })
             .collect();
@@ -130,7 +135,7 @@ pub(super) fn list_live_tools(
     use super::{budget_problem, pagination::SafePageBuilder};
     use aifina_core::ProblemDetails;
     use serde_json::json;
-    use std::sync::LazyLock;
+    use std::{borrow::Cow, sync::LazyLock};
 
     // Stateless requests share no cursor storage. Only the server-side signing secret is retained.
     static KEY: LazyLock<Result<[u8; 32], getrandom::Error>> = LazyLock::new(|| {
@@ -160,12 +165,12 @@ pub(super) fn list_live_tools(
     let intent = param("query")?.unwrap_or("");
     let cursor = param("cursor")?;
     enum Listed<'a> {
-        Canonical(&'a str, &'a super::catalog::ToolDefinition<'static>),
+        Canonical(&'a str, &'a super::catalog::CatalogEntry<'static>),
         Registered(&'a aifina_authz::McpToolDescriptor),
     }
     let canonical = catalog
-        .iter()
-        .filter(|(_, t)| t.id.in_scope(sibling))
+        .entries()
+        .filter(|(_, t)| t.definition.id.in_scope(sibling))
         .map(|(n, t)| Listed::Canonical(n, t));
     let registered = legacy
         .iter()
@@ -176,9 +181,10 @@ pub(super) fn list_live_tools(
         entries.iter().map(|tool| match tool {
             Listed::Canonical(name, t) => Candidate {
                 name,
-                description: t.description,
-                id: Some(t.id),
-                authorized: !t.ai_forbidden() && snapshot.has_effective_ability(t.ability),
+                description: t.definition.description,
+                id: Some(t.definition.id),
+                authorized: !t.definition.ai_forbidden()
+                    && snapshot.has_effective_ability(t.definition.ability),
                 tool,
             },
             Listed::Registered(t) => Candidate {
@@ -193,7 +199,7 @@ pub(super) fn list_live_tools(
         15,
     );
     let descriptors = selected.into_iter().map(|entry| match entry {
-        Listed::Canonical(_,tool) => tool.wire_descriptor()
+        Listed::Canonical(_,tool) => tool.descriptor().map(Cow::Borrowed)
             .map_err(|e| ProblemDetails::from_code("aifina.internal.unexpected", e.to_string())),
         Listed::Registered(t) => {
             let read_only = aifina_authz::lookup_ability(&t.ability_key)
@@ -202,12 +208,12 @@ pub(super) fn list_live_tools(
                 read_only_hint: read_only, destructive_hint: !read_only, idempotent_hint: read_only,
                 open_world_hint: !matches!(t.name.as_str(), "aifina.query" | "aifina.payroll.summary"),
             };
-            Ok(json!({
+            Ok(Cow::Owned(json!({
                 "name":t.name, "description":t.description, "inputSchema":t.input_schema,
                 "aiForbidden":false, "annotations":annotations,
                 "_meta":{"ability":t.ability_key,"ai_forbidden":false,"annotations":annotations},
                 "x-provenance":"aifina-authz/McpToolRegistry",
-            }))
+            })))
         }
     }).collect::<Result<Vec<_>, ProblemDetails>>()?;
     let page = SafePageBuilder::for_listing(key, ctx, snapshot, sibling, intent)

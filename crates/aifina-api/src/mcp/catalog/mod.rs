@@ -226,8 +226,23 @@ impl ToolDefinition<'_> {
     }
 }
 
+// The descriptor and pin depend only on this immutable declaration. User grants,
+// intent and pagination stay outside the catalog.
+pub(super) struct CatalogEntry<'a> {
+    pub(super) definition: ToolDefinition<'a>,
+    descriptor: std::sync::OnceLock<Result<Value, CatalogError>>,
+}
+
+impl CatalogEntry<'_> {
+    pub(super) fn descriptor(&self) -> Result<&Value, &CatalogError> {
+        self.descriptor
+            .get_or_init(|| self.definition.wire_descriptor())
+            .as_ref()
+    }
+}
+
 /// Collision-checked catalog indexed by the exact published wire name.
-pub struct ToolCatalog<'a>(BTreeMap<String, ToolDefinition<'a>>);
+pub struct ToolCatalog<'a>(BTreeMap<String, CatalogEntry<'a>>);
 
 impl ToolCatalog<'static> {
     /// Load the validated S03.04 catalog once for both MCP entry points.
@@ -275,7 +290,16 @@ impl<'a> ToolCatalog<'a> {
             {
                 return Err(CatalogError::InvalidDescriptor(name));
             }
-            if tools.insert(name.clone(), tool).is_some() {
+            if tools
+                .insert(
+                    name.clone(),
+                    CatalogEntry {
+                        definition: tool,
+                        descriptor: Default::default(),
+                    },
+                )
+                .is_some()
+            {
                 return Err(CatalogError::DuplicateName(name));
             }
         }
@@ -287,6 +311,10 @@ impl<'a> ToolCatalog<'a> {
 
     /// Iterate over the registered declarations.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ToolDefinition<'a>)> {
+        self.entries().map(|(key, entry)| (key, &entry.definition))
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &CatalogEntry<'a>)> {
         self.0.iter().map(|(key, value)| (key.as_str(), value))
     }
 
@@ -315,7 +343,7 @@ impl<'a> ToolCatalog<'a> {
 
     /// Resolve a wire identity at the call boundary.
     pub fn get(&self, name: &str) -> Option<&ToolDefinition<'a>> {
-        self.0.get(name)
+        self.0.get(name).map(|entry| &entry.definition)
     }
 }
 

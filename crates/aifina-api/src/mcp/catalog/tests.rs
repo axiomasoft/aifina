@@ -207,3 +207,17 @@ async fn mcp_catalog_and_annotations_invariants() {
     .await;
     assert_eq!(status, 403);
 }
+
+#[test]
+fn canonical_descriptors_and_pins_are_stable_across_listings() {
+    let catalog = ToolCatalog::canonical().unwrap();
+    let mut count = 0;
+    for (name, entry) in catalog.entries() {
+        let wire = entry.descriptor().unwrap();
+        assert_eq!(wire["name"], name);
+        assert_eq!(wire, &entry.definition.wire_descriptor().unwrap());
+        assert!(std::ptr::eq(wire, entry.descriptor().unwrap()));
+        count += 1;
+    }
+    assert_eq!(count, 134);
+}
