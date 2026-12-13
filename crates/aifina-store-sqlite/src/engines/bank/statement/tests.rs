@@ -9,6 +9,7 @@ use aifina_ports::{
     bank::SettledRail,
 };
 use aifina_treasury::dedup::{StatementDedupEngine, StatementRow, StatementScope};
+use proptest::{prelude::*, test_runner::RngSeed};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::json;
 
@@ -34,16 +35,13 @@ struct Fixture {
 type DbRes<T> = Result<T, ProblemDetails>;
 struct Db<'a>(SqlTx<'a>, &'a Fixture);
 
-impl<'a> Db<'a> {
+impl Db<'_> {
     async fn load(&mut self, acc: &PrefixedUlid) -> DbRes<Vec<StatementRow>> {
         let args = vec![self.1.ctx.org_id.as_str().into(), acc.as_str().into()];
         rows::load(&mut self.0, &self.1.ctx, "AND account_id=$2", args).await
     }
     async fn poll(&mut self, a: &str, p: DateRange, e: Vec<Raw>) -> DbRes<String> {
         import_poll(&mut self.0, &self.1.ctx, &self.1.cid, &batch(a, p, e)).await
-    }
-    async fn merge(&mut self, acc: &Account, b: &RawBankStatementBatch) -> DbRes<PaymentId> {
-        merge(&mut self.0, &self.1.ctx, acc, b, None, false).await
     }
 }
 
@@ -136,7 +134,7 @@ async fn check_chain(
     num: &str,
     range: DateRange,
     split: bool,
-) -> Result<Account, Err> {
+) -> TestResult {
     let (d2, d3) = (BusinessDate::parse(DAY2)?, BusinessDate::parse(DAY3)?);
     let acc = Account {
         id: ulid("pay", n)?,
@@ -148,8 +146,7 @@ async fn check_chain(
     let mut h1 = entry("h1", false, Status::PendingHold, true)?;
     (h0.sbp_trx_id, h0.settled_rail, h1.booking_date) =
         (Some(format!("rail-{n}")), Some(SettledRail::Sbp), d2);
-    db.merge(&acc, &batch(num, range, vec![h0.clone(), h1.clone()]))
-        .await?;
+    db.poll(num, range, vec![h0.clone(), h1.clone()]).await?;
     let seeded = db.load(&acc.id).await?;
     let (mut s0, mut s1) = (h0.clone(), h1);
     (s0.booking_date, s0.status, s1.booking_date, s1.status) =
@@ -159,22 +156,24 @@ async fn check_chain(
     } else {
         vec![s0.clone(), s1.clone()]
     };
-    let b = batch(num, range, seq);
-    db.merge(&acc, &b).await?;
+    db.poll(num, range, seq.clone()).await?;
     let after = db.load(&acc.id).await?;
     assert_eq!(after.len(), 2);
     for (id, d, s) in [(&seeded[0].id, d2, 1), (&seeded[1].id, d3, 0)] {
-        let r = after.iter().find(|x| &x.id == id).expect("row");
+        let r = after
+            .iter()
+            .find(|x| &x.id == id)
+            .ok_or("missing promoted row")?;
         assert!(
             r.entry.booking_date == d
                 && r.entry.status == Status::PostedSettled
                 && r.entry.occurrence_seq == s
         );
     }
-    db.merge(&acc, &b).await?;
-    db.merge(&acc, &batch(num, range, vec![s1, s0, h0])).await?;
+    db.poll(num, range, seq).await?;
+    db.poll(num, range, vec![s1, s0, h0]).await?;
     assert_eq!(db.load(&acc.id).await?, after);
-    Ok(acc)
+    Ok(())
 }
 
 #[tokio::test]
@@ -187,7 +186,7 @@ async fn rows_roundtrip_expired_hold_and_strict_validation() -> TestResult {
         account: f.account.id.clone(),
     };
     let (mut seq, h) = (50_u64, entry("h-1", false, Status::PendingHold, false)?);
-    let mut rows = StatementDedupEngine::merge(&scope, &[], &[h], &mut || {
+    let mut rows = StatementDedupEngine::merge(&scope, &[], &[h], || {
         seq += 1;
         PaymentId::from_parts(2, 0, seq).into()
     })?;
@@ -283,19 +282,84 @@ async fn merge_complete_close_day_twins_and_cross_date_hold_promotion() -> TestR
     let mut db = Db(SqlTx(&sql_tx), &f);
     let z = WireMoney::new(0, CurrencyCode::RUB);
     let b1 = batch(ACC[0], day1, vec![t1.clone(), t2, hs.clone()]);
-    merge(&mut db.0, &f.ctx, &f.account, &b1, Some(&[z, z]), true).await?;
+    let pairs = [(d1, [z, z])].into();
+    merge(&mut db.0, &f.ctx, &f.account, &b1, pairs, None, false).await?;
     let closed = db.load(&f.account.id).await?;
     assert!(closed.len() == 3 && closed.iter().all(|r| r.expired && !r.needs_posting()));
     db.poll(ACC[0], day1, vec![hs]).await?;
     assert_eq!(db.load(&f.account.id).await?, closed);
-    let acc2 = check_chain(&mut db, 2, ACC[1], range, false).await?;
-    let _acc3 = check_chain(&mut db, 3, ACC[2], range, true).await?;
+    check_chain(&mut db, 2, ACC[1], range, false).await?;
+    check_chain(&mut db, 3, ACC[2], range, true).await?;
     t1.booking_date = d2;
-    assert!(
-        db.merge(&acc2, &batch(ACC[1], range, vec![t1]))
-            .await
-            .is_err()
-    );
+    assert!(db.poll(ACC[1], range, vec![t1]).await.is_err());
     sql_tx.commit()?;
     Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 1000,
+        rng_seed: RngSeed::Fixed(0xA1F1_0A43_0000_0126),
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn incremental_alignment_property_preserves_twins_ids_and_links(
+        k in 1_usize..=3,
+        steps in proptest::collection::vec(0_u8..8, 1..8),
+    ) {
+        use aifina_treasury::dedup::IncrementalPositionMode::Unconfirmed;
+        let scope = |n| StatementScope { org: OrgId::from_parts(1, 0, 1), account: ulid("pay", n).expect("account") };
+        let (s1, s2) = (scope(101), scope(102));
+        let seq = std::cell::Cell::new(0);
+        let next = || {
+            seq.set(seq.get() + 1);
+            PaymentId::from_parts(1, 0, seq.get()).into()
+        };
+        let inc = |scope: &StatementScope, rows: &[StatementRow], entries: &[Raw]| {
+            StatementDedupEngine::merge_incremental(scope, rows, entries, Unconfirmed, next)
+        };
+        let settled = |id: &str, mutable| entry(id, mutable, Status::PostedSettled, true).expect("entry");
+        let mut exp: Vec<_> = (0..k).map(|i| settled(&format!("id-{i}"), false)).collect();
+        let s2_twins: Vec<_> = (0..k).map(|i| settled(if i % 2 == 0 { "000142" } else { "142" }, true)).collect();
+        let mut rows = inc(&s1, &[], &exp[..k.min(2)]).expect("init").rows;
+        rows = StatementDedupEngine::merge(&s2, &rows, &s2_twins, next).expect("s2");
+        let journal = JournalEntryId::from_parts(8, 0, 1);
+        rows[0].journal_entry_id = Some(journal.clone());
+
+        for op in steps {
+            let n1 = rows.iter().filter(|r| r.scope == s1).count();
+            match op {
+                0 => {
+                    let st = usize::from(n1 > 1 && k > 1);
+                    let out = inc(&s1, &rows, &exp[st..k]).expect("tail");
+                    prop_assert_eq!(out.resolved_ids.len(), k - st);
+                    rows = out.rows;
+                }
+                1 => {
+                    let rev: Vec<_> = exp[..n1].iter().rev().cloned().collect();
+                    rows = inc(&s1, &rows, &rev).expect("rev").rows;
+                }
+                2 => {
+                    let mut muts = s2_twins[..n1].to_vec();
+                    for (m, e) in muts.iter_mut().zip(exp.iter_mut()) {
+                        (m.purpose, e.purpose) = ("File".into(), "File".into());
+                    }
+                    rows = StatementDedupEngine::merge_complete_with_ids(&s1, &rows, &muts, next).expect("file").rows;
+                }
+                3 => prop_assert_eq!(&inc(&s1, &rows, std::slice::from_ref(&exp[n1 - 1])).expect("rep").rows, &rows),
+                4 => prop_assert!(inc(&s1, &rows, &[settled("000142", true)]).is_err()),
+                5 => {
+                    let mut bad = exp[0].clone();
+                    bad.amount = Money::new(bad.amount.minor + 1, CurrencyCode::RUB).expect("m");
+                    prop_assert!(inc(&s1, &rows, &[bad]).is_err());
+                }
+                6 => rows = inc(&s2, &rows, &exp[..k]).expect("s2").rows,
+                _ => prop_assert_eq!(&inc(&s1, &rows, &exp[..n1]).expect("full").rows, &rows),
+            }
+            let r1: Vec<_> = rows.iter().filter(|r| r.scope == s1).collect();
+            let s2_len = rows.iter().filter(|r| r.scope == s2).count();
+            prop_assert!(r1.len() <= k && s2_len == k && r1[0].journal_entry_id.as_ref() == Some(&journal));
+            prop_assert!(r1.iter().enumerate().all(|(i, r)| r.entry.occurrence_seq == i as u64));
+        }
+    }
 }

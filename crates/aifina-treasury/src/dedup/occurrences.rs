@@ -45,18 +45,8 @@ pub(super) fn merge_incremental(
     prior: &[StatementRow],
     entries: &[RawBankStatementEntry],
     mode: IncrementalPositionMode,
-    mut next_id: impl FnMut() -> PrefixedUlid,
-) -> Result<StatementMergeOutcome, DedupError> {
-    merge_incremental_dyn(scope, prior, entries, mode, None, &mut next_id)
-}
-
-fn merge_incremental_dyn(
-    scope: &StatementScope,
-    prior: &[StatementRow],
-    entries: &[RawBankStatementEntry],
-    mode: IncrementalPositionMode,
     persisted: Option<&Slots>,
-    next_id: &mut dyn FnMut() -> PrefixedUlid,
+    next_id: &mut impl FnMut() -> PrefixedUlid,
 ) -> Result<StatementMergeOutcome, DedupError> {
     let mut index = validate_prior(scope, prior)?;
     validate_entries(entries)?;
@@ -86,7 +76,7 @@ fn merge_incremental_dyn(
         for split in splits.into_iter().chain(std::iter::once(entries.len())) {
             if split > start {
                 let s = &entries[start..split];
-                let sub = merge_incremental_dyn(scope, &rows, s, mode, slots, next_id)?;
+                let sub = merge_incremental(scope, &rows, s, mode, slots, next_id)?;
                 rows = sub.rows;
                 resolved_ids.extend(sub.resolved_ids);
                 start = split;
@@ -118,7 +108,7 @@ fn merge_incremental_dyn(
     for fp in target_fps {
         let group = index.groups.get(&fp).map(Vec::as_slice).unwrap_or(&[]);
         let res = persisted.and_then(|s| s.get(&fp));
-        ctx.apply_group(&fp, group, res, &promoted_to_fp, &mut || next_id())?;
+        ctx.apply_group(&fp, group, res, &promoted_to_fp, next_id)?;
     }
     for (idx, disp) in disps.iter().enumerate() {
         if let Disp::Alias(head, _) = disp {

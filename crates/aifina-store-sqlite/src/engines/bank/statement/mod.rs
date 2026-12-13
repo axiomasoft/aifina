@@ -300,10 +300,8 @@ async fn merge(
     pairs.retain(|day, _| *day >= start && *day <= end);
     let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
     let mut outcome;
-    let resolved_ids;
-    let updated = if replay.is_some() {
-        resolved_ids = &[][..];
-        &prior
+    let (updated, resolved_ids) = if replay.is_some() {
+        (&prior, &[][..])
     } else {
         let next_id = || PaymentId::generate().into();
         outcome = if incremental {
@@ -321,8 +319,7 @@ async fn merge(
         for day in pairs.keys() {
             StatementDedupEngine::close_day(&scope, *day, &mut outcome.rows);
         }
-        resolved_ids = outcome.resolved_ids.as_slice();
-        &outcome.rows
+        (&outcome.rows, outcome.resolved_ids.as_slice())
     };
     for (day, pair) in pairs {
         balance::reconcile(db, &scope, day, &pair, updated).await?;
@@ -332,10 +329,9 @@ async fn merge(
     }
     let receipt = PaymentId::generate();
     db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
-    let prior_by_id: BTreeMap<&str, &aifina_treasury::dedup::StatementRow> =
-        prior.iter().map(|r| (r.id.as_str(), r)).collect();
+    let prior_by_id: BTreeMap<_, _> = prior.iter().map(|r| (&r.id, r)).collect();
     for row in updated {
-        if prior_by_id.get(row.id.as_str()) != Some(&row) {
+        if prior_by_id.get(&row.id) != Some(&row) {
             db.lock(org, row.id.as_str()).await?;
             rows::save(db, row, &receipt).await?;
         }

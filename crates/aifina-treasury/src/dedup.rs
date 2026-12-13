@@ -167,9 +167,9 @@ impl StatementDedupEngine {
         prior: &[StatementRow],
         entries: &[RawBankStatementEntry],
         position_mode: IncrementalPositionMode,
-        next_id: impl FnMut() -> PrefixedUlid,
+        mut next_id: impl FnMut() -> PrefixedUlid,
     ) -> Result<StatementMergeOutcome, DedupError> {
-        occurrences::merge_incremental(scope, prior, entries, position_mode, next_id)
+        occurrences::merge_incremental(scope, prior, entries, position_mode, None, &mut next_id)
     }
 
     /// L4 expires holds still outstanding after merging the final settled statement for a day.

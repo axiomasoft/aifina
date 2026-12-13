@@ -11,7 +11,6 @@ use aifina_ports::{
     RawBankStatementEntry,
     bank::SettledRail,
 };
-use proptest::{prelude::*, test_runner::RngSeed};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Outcome = Result<StatementMergeOutcome, DedupError>;
@@ -181,6 +180,27 @@ fn twins_two_accounts_confirmed_ordinals_and_cross_date_hold() -> TestResult {
 }
 
 #[test]
+fn confirmed_hold_ordinals_must_agree_before_alias_or_noop() -> TestResult {
+    use DedupError::Conflict;
+    let (mut h, m) = (Harness::new(30), Mode::ConfirmedProviderOrdinal);
+    let posted = dated("A", PostedSettled, "2026-04-14", 0);
+    let settled = h.run(m, &[], std::slice::from_ref(&posted))?.rows;
+    let mut hold = dated("A", PendingHold, "2026-04-13", 0);
+    for by_rail in [false, true] {
+        hold.sbp_trx_id = by_rail.then(|| "X".into());
+        let mut other = hold.clone();
+        other.provider_tx_id_mutable = by_rail;
+        other.occurrence_seq = 1;
+        let batch = [posted.clone(), hold.clone(), other];
+        assert!(matches!(h.run(m, &[], &batch), Err(Conflict)));
+        assert!(matches!(h.run(m, &settled, &batch[1..]), Err(Conflict)));
+        let replay = [hold.clone(), hold.clone()];
+        assert_eq!(h.run(m, &settled, &replay)?.rows, settled);
+    }
+    Ok(())
+}
+
+#[test]
 fn incremental_rejects_conflicts_ambiguous_deltas_and_invalid_states() -> TestResult {
     let is_conflict = |r: Outcome| matches!(r, Err(DedupError::Conflict));
     let is_invalid = |r: Outcome| matches!(r, Err(DedupError::InvalidEntry));
@@ -203,18 +223,11 @@ fn incremental_rejects_conflicts_ambiguous_deltas_and_invalid_states() -> TestRe
     ] {
         assert!(is_conflict(h.inc(p, &[b])));
     }
-    let s_d2 = dated("dg-1", PostedSettled, "2026-04-14", 0);
-    let hd0 = dated("dg-1", PendingHold, "2026-04-13", 0);
-    let hd1 = dated("dg-1", PendingHold, "2026-04-13", 1);
     let dup = [
         stable("dup-1", PostedSettled, 0),
         stable("dup-1", PostedSettled, 1),
     ];
-    let dg = [s_d2.clone(), hd0.clone(), hd1.clone()];
-    assert!(is_conflict(h.run(m, &[], &dup)) && is_conflict(h.run(m, &[], &dg)));
-    let settled = h.run(m, &[], &[s_d2])?.rows;
-    assert!(is_conflict(h.run(m, &settled, &[hd0.clone(), hd1])));
-    assert_eq!(h.run(m, &settled, &[hd0.clone(), hd0])?.rows, settled);
+    assert!(is_conflict(h.run(m, &[], &dup)));
     let b_max = [stable("b2", PostedSettled, u64::MAX)];
     assert!(is_invalid(h.run(m, &seed, &b_max)));
     let near = h.run(m, &[], &[stable("b2", PostedSettled, i64::MAX as u64)])?;
@@ -232,61 +245,4 @@ fn incremental_rejects_conflicts_ambiguous_deltas_and_invalid_states() -> TestRe
         assert!(r.expired && !r.needs_posting());
     }
     Ok(())
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 1000,
-        rng_seed: RngSeed::Fixed(0xA1F1_0A43_0000_0126),
-        ..ProptestConfig::default()
-    })]
-    #[test]
-    fn incremental_alignment_property_preserves_twins_ids_and_links(
-        k in 1_usize..=3,
-        steps in proptest::collection::vec(0_u8..8, 1..8),
-    ) {
-        let (mut h1, mut h2) = (Harness::new(101), Harness::new(102));
-        let mut exp: Vec<_> = (0..k).map(|i| stable(&format!("id-{i}"), Status::PostedSettled, 0)).collect();
-        let s2_twins: Vec<_> = (0..k).map(|i| twin(i % 2 == 0)).collect();
-        let mut rows = h1.inc(&[], &exp[..k.min(2)]).expect("init").rows;
-        rows = h2.merge(&rows, &s2_twins).expect("s2");
-        let journal = JournalEntryId::from_parts(8, 0, 1);
-        rows[0].journal_entry_id = Some(journal.clone());
-
-        for op in steps {
-            let n1 = rows.iter().filter(|r| r.scope == h1.scope).count();
-            match op {
-                0 => {
-                    let st = usize::from(n1 > 1 && k > 1);
-                    let out = h1.inc(&rows, &exp[st..k]).expect("tail");
-                    prop_assert_eq!(out.resolved_ids.len(), k - st);
-                    rows = out.rows;
-                }
-                1 => {
-                    let rev: Vec<_> = exp[..n1].iter().rev().cloned().collect();
-                    rows = h1.inc(&rows, &rev).expect("rev").rows;
-                }
-                2 => {
-                    let mut muts = s2_twins[..n1].to_vec();
-                    for (m, e) in muts.iter_mut().zip(exp.iter_mut()) {
-                        (m.purpose, e.purpose) = ("File".into(), "File".into());
-                    }
-                    rows = h1.complete(&rows, &muts).expect("file").rows;
-                }
-                3 => prop_assert_eq!(&h1.inc(&rows, std::slice::from_ref(&exp[n1 - 1])).expect("rep").rows, &rows),
-                4 => prop_assert!(h1.inc(&rows, &[entry().expect("e")]).is_err()),
-                5 => {
-                    let mut bad = exp[0].clone();
-                    bad.amount = Money::new(bad.amount.minor + 1, CurrencyCode::EUR).expect("m");
-                    prop_assert!(h1.inc(&rows, &[bad]).is_err());
-                }
-                6 => rows = h2.inc(&rows, &exp[..k]).expect("s2").rows,
-                _ => prop_assert_eq!(&h1.inc(&rows, &exp[..n1]).expect("full").rows, &rows),
-            }
-            let r1: Vec<_> = rows.iter().filter(|r| r.scope == h1.scope).collect();
-            let s2_len = rows.iter().filter(|r| r.scope == h2.scope).count();
-            prop_assert!(r1.len() <= k && s2_len == k && r1[0].journal_entry_id.as_ref() == Some(&journal));
-            prop_assert!(r1.iter().enumerate().all(|(i, r)| r.entry.occurrence_seq == i as u64));
-        }
-    }
 }

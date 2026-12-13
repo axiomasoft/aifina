@@ -95,42 +95,47 @@ pub(super) fn classify_batch(
     fps: &[String],
     mode: IncrementalPositionMode,
 ) -> Result<Classified, DedupError> {
-    let (mut disps, mut seen) = (
-        Vec::with_capacity(entries.len()),
-        BTreeMap::<usize, (usize, String)>::new(),
-    );
-    let (mut promoted_to_fp, mut splits) = (BTreeMap::<usize, String>::new(), BTreeSet::new());
-    let (mut b_prov, mut b_rail, mut seen_ord) = (
-        BTreeMap::new(),
-        BTreeMap::new(),
-        BTreeMap::<(bool, usize, &str), u64>::new(),
-    );
+    let mut disps = Vec::with_capacity(entries.len());
+    let mut seen = BTreeMap::<usize, usize>::new();
+    let (mut promoted_to_fp, mut splits) = (BTreeMap::new(), BTreeSet::new());
+    let (mut b_prov, mut b_rail) = (BTreeMap::new(), BTreeMap::new());
+    let (mut provider_ord, mut rail_ord) = (BTreeMap::new(), BTreeMap::new());
+    let mut seen_ord = BTreeMap::new();
     let confirmed = mode == IncrementalPositionMode::ConfirmedProviderOrdinal;
     for (src, e) in entries.iter().enumerate() {
-        let fp = &fps[src];
-        if let Some((p, by_rail)) = match_pair(e, &index.by_provider, &index.by_rail)? {
-            let ex = &prior[p];
-            check_compat(&ex.entry, e, by_rail)?;
-            if confirmed {
-                seen_ord
-                    .entry((true, p, ex.econ_fp_sha256.as_str()))
-                    .or_insert(ex.entry.occurrence_seq);
-                if seen_ord
-                    .insert((true, p, fp.as_str()), e.occurrence_seq)
-                    .is_some_and(|prev| prev != e.occurrence_seq)
+        let (fp, seq) = (&fps[src], e.occurrence_seq);
+        let provider = stable_provider_id(e);
+        let rail = non_empty_ref(&e.sbp_trx_id);
+        // Even a discarded hold can introduce a stable identifier.
+        if confirmed {
+            for (id, ordinals) in [(provider, &mut provider_ord), (rail, &mut rail_ord)] {
+                if let Some(id) = id
+                    && *ordinals.entry((id, fp)).or_insert(seq) != seq
                 {
                     return Err(DedupError::Conflict);
                 }
             }
-            if let Some(&(prev_src, _)) = seen.get(&p) {
+        }
+        if let Some((p, by_rail)) = match_pair(e, &index.by_provider, &index.by_rail)? {
+            let ex = &prior[p];
+            check_compat(&ex.entry, e, by_rail)?;
+            if confirmed {
+                let key = (true, p, &ex.econ_fp_sha256);
+                seen_ord.entry(key).or_insert(ex.entry.occurrence_seq);
+                if *seen_ord.entry((true, p, fp)).or_insert(seq) != seq {
+                    return Err(DedupError::Conflict);
+                }
+            }
+            let previous = seen.get(&p).copied();
+            if let Some(prev_src) = previous {
                 check_compat(&entries[prev_src], e, by_rail)?;
             }
             if ex.entry.status == Status::PostedSettled && e.status == Status::PendingHold {
                 disps.push(Disp::Noop(p));
                 continue;
             }
-            if let Some(&(prev_src, ref prev_fp)) = seen.get(&p)
-                && prev_fp != fp
+            if let Some(prev_src) = previous
+                && &fps[prev_src] != fp
             {
                 if !(entries[prev_src].status == Status::PendingHold
                     && e.status == Status::PostedSettled)
@@ -149,17 +154,13 @@ pub(super) fn classify_batch(
                 }
                 promoted_to_fp.insert(p, fp.clone());
             }
-            seen.insert(p, (src, fp.clone()));
+            seen.insert(p, src);
             disps.push(Disp::Matched(p, fp.clone(), promoted));
             continue;
         }
         if let Some((head, by_rail)) = match_pair(e, &b_prov, &b_rail)? {
             check_compat(&entries[head], e, by_rail)?;
-            if confirmed
-                && seen_ord
-                    .insert((false, head, fp.as_str()), e.occurrence_seq)
-                    .is_some_and(|prev| prev != e.occurrence_seq)
-            {
+            if confirmed && *seen_ord.entry((false, head, fp)).or_insert(seq) != seq {
                 return Err(DedupError::Conflict);
             }
             let (h_st, same_fp) = (entries[head].status, fps[head] == *fp);
@@ -175,12 +176,12 @@ pub(super) fn classify_batch(
             continue;
         }
         if confirmed {
-            seen_ord.insert((false, src, fp.as_str()), e.occurrence_seq);
+            seen_ord.insert((false, src, fp), seq);
         }
-        if let Some(k) = stable_provider_id(e) {
+        if let Some(k) = provider {
             b_prov.insert(k.to_owned(), src);
         }
-        if let Some(k) = non_empty_ref(&e.sbp_trx_id) {
+        if let Some(k) = rail {
             b_rail.insert(k.to_owned(), src);
         }
         disps.push(Disp::Unmatched(fp.clone()));
