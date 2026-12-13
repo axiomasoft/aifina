@@ -58,7 +58,7 @@
 - [ ] `L72` (Tier B [Neon Medium]): - [PASS-2] P4.6a · `crates/aifina-reghub/src/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters.
 - [x] `L76` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/regcloud_tables.rs` & `aifina-tax/src/domain/amendment.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation and superseded bitemporal/currency-mismatch matrices. *(closed W3.1b sha=317482aa)*
 - [x] `L80` (Tier B [Neon High]): - [PASS-2] P4.6b §6b.4 · `crates/aifina-tax/src/adapters/amendments.rs:1`. Verify PostgreSQL 19 and SQLite3MC upgrades, restart and response-loss replay, composite FKs, role isolation, concurrent imports and rollback against populated installations. *(closed W3.1b sha=317482aa)*
-- [ ] `L81` (Tier B [Neon Medium]): - [PASS-2] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores.
+- [ ] `L81` (Tier B [Neon Medium]): - [PASS-2] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores. *(dev-hardened W3.1c sha=3a2dd05e)*
 
 ### Card W3.2 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 

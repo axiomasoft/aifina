@@ -78,7 +78,7 @@
 ### P4.6b Law Watch installation and publisher
 
 - [PASS-2: CLOSED W3.1b sha=317482aa] P4.6b §6b.4 · `crates/aifina-rs/crates/aifina-tax/src/adapters/amendments.rs:1`. Verify PostgreSQL 19 and SQLite3MC upgrades, restart and response-loss replay, composite FKs, role isolation, concurrent imports and rollback against populated installations.
-- [PASS-2] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores.
+- [PASS-2: DEV-HARDENED W3.1c sha=3a2dd05e] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores.
 
 ### P4.6b (RegCloud / Law Watch Dual-DB Wiring & Worker) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2: CLOSED W3.2a sha=d098d85b]` `crates/aifina-rs/crates/aifina-api/src/routes/tax_regcontent.rs`: run PG19 + SQLite3MC populated upgrade/restart/FK, `axioma_app` Paired FORCE RLS negative isolation, concurrent `apply-bundle`, and lost-response replay matrices.
