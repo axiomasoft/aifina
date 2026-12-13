@@ -27,6 +27,72 @@ pub struct Approval {
 tokio::task_local! {
     /// Authenticated evidence retained in memory across the short commit and dispatch.
     pub static DRAFT_APPROVAL: Option<Approval>;
+    static STATUS_ONLY: ();
+}
+
+pub(super) fn status_only() -> bool {
+    STATUS_ONLY.try_with(|_| ()).is_ok()
+}
+
+/// Resolve a lost draft ACK by its original key. Never send the payment again.
+/// A missing, ambiguous or mismatched answer leaves the reservation untouched.
+pub async fn reconcile_draft(
+    store: &dyn BankWorkStore,
+    proxy: &Proxyma,
+    ctx: &TenantCtx,
+    key: &str,
+    now: i64,
+) -> Result<Progress, ProblemDetails> {
+    let claim = STATUS_ONLY
+        .scope((), store.apply(ctx, Transition::Claim(key.into()), now))
+        .await?;
+    let Progress::Ready(work) = claim else {
+        return Ok(claim);
+    };
+    let Operation::Draft { .. } = work.operation else {
+        return Err(upstream());
+    };
+    let c = Connector {
+        proxy,
+        ctx,
+        work: &work,
+        evidence: None,
+        now,
+    };
+    c.draft_url()?;
+    let response = c
+        .call("draft.status", &serde_json::json!({"orderId":work.job}))
+        .await?;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Confirmation {
+        order_id: aifina_core::PaymentId,
+        connection_id: aifina_core::PaymentId,
+        receipt: BankDraftUploadReceipt,
+    }
+    let ack: Confirmation = decode(&response)?;
+    if ack.order_id != work.job || ack.connection_id != work.connection {
+        return Err(upstream());
+    }
+    validate_receipt(&ack.receipt)?;
+    store
+        .apply(
+            ctx,
+            Transition::Complete(work, Reply::Draft(ack.receipt)),
+            now,
+        )
+        .await
+}
+
+pub(super) fn validate_receipt(receipt: &BankDraftUploadReceipt) -> Result<(), ProblemDetails> {
+    let url = https_url(&receipt.bank_signoff_url)?;
+    if url.query().is_some()
+        || receipt.bank_draft_id.trim().is_empty()
+        || !matches!(receipt.bank_status.as_str(), "for-sign" | "CREATED")
+    {
+        return Err(upstream());
+    }
+    Ok(())
 }
 pub(crate) fn approval(
     ctx: &TenantCtx,
@@ -118,6 +184,12 @@ fn upstream() -> ProblemDetails {
     ProblemDetails::from_code("aifina.bank.upstream", "unconfirmed bank response").with_status(502)
 }
 fn https_url(raw: &str) -> Result<url::Url, ProblemDetails> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err(upstream());
+    }
     let url = url::Url::parse(raw).map_err(|_| upstream())?;
     if url.scheme() != "https"
         || url.host().is_none()
@@ -163,6 +235,16 @@ pub struct Connector<'a> {
     pub now: i64,
 }
 impl Connector<'_> {
+    fn draft_url(&self) -> Result<url::Url, ProblemDetails> {
+        let url = https_url(&self.proxy.endpoint)?;
+        if url.query().is_some()
+            || self.proxy.pin.len() != 64
+            || !self.proxy.pin.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(upstream());
+        }
+        Ok(url)
+    }
     fn profile(&self) -> Result<BankProfile, ProblemDetails> {
         crate::engines::bank::router()
             .select(&self.work.provider)
@@ -315,10 +397,7 @@ impl BankConnectorPort for Connector<'_> {
                 return Err(upstream());
             }
             let status = self.profile()?.draft_status();
-            let url = https_url(&self.proxy.endpoint)?;
-            if url.query().is_some() {
-                return Err(upstream());
-            }
+            let url = self.draft_url()?;
             let bytes =
                 aifina_treasury::payments::draft_only_enforcer::DraftOnlyEgressEnforcer::prepare(
                     url.path(),
@@ -334,12 +413,7 @@ impl BankConnectorPort for Connector<'_> {
                 return Err(upstream());
             }
             let receipt: BankDraftUploadReceipt = decode(&self.call("draft.upload", &data).await?)?;
-            https_url(&receipt.bank_signoff_url)?;
-            if receipt.bank_draft_id.trim().is_empty()
-                || !matches!(receipt.bank_status.as_str(), "for-sign" | "CREATED")
-            {
-                return Err(upstream());
-            }
+            validate_receipt(&receipt)?;
             Ok(receipt)
         })
     }

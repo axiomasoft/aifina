@@ -177,7 +177,7 @@ impl LocalCoreEngine {
             }
             .map_err(problem_from_core)?;
 
-            self.deliver_after_commit(&ctx, &envelope)
+            self.deliver_after_commit(&ctx, &envelope, receipt.idempotency_replayed)
                 .await
                 .map_err(problem_from_core)?;
             Ok::<_, ProblemDetailsDto>(receipt)
@@ -201,6 +201,7 @@ impl LocalCoreEngine {
         &self,
         ctx: &aifina_core::TenantCtx,
         envelope: &CommandEnvelopeDto,
+        replay: bool,
     ) -> Result<(), ProblemDetails> {
         if aifina_store_sqlite::engines::edo_commands::command_ability(&envelope.command_type)
             .is_some()
@@ -218,6 +219,17 @@ impl LocalCoreEngine {
                 self.host.clone(),
                 self.authority.clone(),
             );
+            if replay && envelope.command_type == aifina_store_sqlite::engines::bank::storage::DRAFT
+            {
+                aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
+                    &store,
+                    &proxy,
+                    ctx,
+                    &envelope.idempotency_key,
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+                .await?;
+            }
             aifina_store_sqlite::engines::bank::proxyma::deliver(
                 &store,
                 proxy.as_ref(),

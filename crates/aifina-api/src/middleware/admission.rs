@@ -227,7 +227,6 @@ pub(super) async fn execute_barriers_2_to_9(
     if let Some(fields) = parsed_body.as_object_mut() {
         fields.remove("humanProofToken");
     }
-
     let human_actor_proof = if is_ai_forbidden_route(&method, &path) {
         let delegated_by_ai = state
             .authz
@@ -266,6 +265,7 @@ pub(super) async fn execute_barriers_2_to_9(
             &path,
             token,
             now_secs,
+            &mut parsed_body,
         ) else {
             let prob = ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",

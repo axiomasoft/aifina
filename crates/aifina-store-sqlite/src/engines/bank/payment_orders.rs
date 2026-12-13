@@ -287,6 +287,22 @@ pub(crate) async fn enqueue(
     admit(db, ctx, account, &row["payee_party_id"], &mut saved, None).await?;
     let form = Form::load(db, ctx, &saved).await?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;
+    let fields: Value = serde_json::from_str(raw).map_err(storage::invalid)?;
+    if fields
+        .get("amount")
+        .is_some_and(|v| v != &json!(form.order.amount))
+        || ["bankAccount", "payeeAccount20"].iter().any(|k| {
+            fields
+                .get(k)
+                .is_some_and(|v| v != &form.order.payee_account20)
+        })
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.ai_execution_forbidden",
+            "draft approval differs from saved order",
+        )
+        .with_status(403));
+    }
     if form.jcs != row["order_jcs"] || form.order.order_id.as_str() != id {
         return Err(invalid("stored order mismatch"));
     }
@@ -354,13 +370,29 @@ pub(crate) async fn operation(
 pub(crate) async fn complete(
     db: &mut impl TaxStorePort,
     org: &str,
-    id: &PaymentId,
+    work: &aifina_treasury::sync_worker::Reservation,
     receipt: &BankDraftUploadReceipt,
 ) -> Result<u64, ProblemDetails> {
+    proxyma::validate_receipt(receipt)?;
     PaymentOrderState::Validated.acknowledge(receipt)?;
-    let finish = "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND job_kind='DRAFT' AND state='DISPATCHING'";
+    let id = &work.job;
+    let Operation::Draft { form_jcs, order } = &work.operation else {
+        return Err(conflict());
+    };
+    if order.order_id.as_str() != id.as_str() {
+        return Err(conflict());
+    }
+    let finish = "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND job_kind='DRAFT' AND state='DISPATCHING' AND connection_id=$3 AND request_jcs=$4";
     let n = db
-        .execute(finish, vec![org.into(), id.as_str().into()])
+        .execute(
+            finish,
+            vec![
+                org.into(),
+                id.as_str().into(),
+                work.connection.as_str().into(),
+                form_jcs.as_str().into(),
+            ],
+        )
         .await?;
     if n == 1 {
         let export = "UPDATE bnk_payment_order_58n SET state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK', external_draft_id=$3, bank_signoff_url=$4

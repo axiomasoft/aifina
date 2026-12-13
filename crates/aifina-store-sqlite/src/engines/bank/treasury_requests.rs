@@ -114,12 +114,50 @@ pub(super) async fn command(
     } else {
         PaymentRules::active(db, ctx).await
     };
-    aifina_treasury::adapters::sql::treasury_requests::command(
+    let result = aifina_treasury::adapters::sql::treasury_requests::command(
         &mut Host(db, rules),
         ctx,
         key,
         raw,
         now,
     )
-    .await
+    .await?;
+    // The treasury service now holds the request and statement locks. Refuse
+    // an unrelated debit before committing the allocation and budget changes.
+    if key == SETTLE {
+        use aifina_treasury::treasury_commands::TreasuryCommand;
+        let TreasuryCommand::Settle {
+            id: request,
+            statement_id: id,
+        } = serde_json::from_str(raw).map_err(invalid)?
+        else {
+            return Err(invalid("settlement"));
+        };
+        let rows = db.rows(
+                "SELECT o.id FROM bnk_payment_order_58n o
+                 JOIN trs_payment_request p ON p.org_id=o.org_id AND p.id=o.id
+                 JOIN bnk_statement_tx t ON t.org_id=o.org_id AND t.id=$3 AND t.account_id=o.account_id
+                 WHERE o.org_id=$1 AND o.id=$2 AND p.payer_account_id=o.account_id AND p.payee_id=o.payee_party_id
+                   AND p.payee_account=o.payee_account AND p.currency_code=o.currency_code AND p.amount_minor=o.amount_minor
+                   AND o.state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK'
+                     AND t.provider_tx_id IN (o.id,o.external_draft_id) AND NOT t.provider_tx_id_mutable
+                     AND t.booking_date>=o.document_date AND NOT EXISTS (
+                       SELECT 1 FROM bnk_payment_order_58n x WHERE x.org_id=o.org_id AND x.account_id=o.account_id
+                       AND x.id<>o.id AND t.provider_tx_id IN (x.id,x.external_draft_id))
+                     AND NOT EXISTS (
+                       SELECT 1 FROM bnk_statement_tx d WHERE d.org_id=o.org_id AND d.account_id=o.account_id
+                       AND d.id<>t.id AND d.provider_tx_id IN (o.id,o.external_draft_id)
+                       AND NOT d.is_credit AND d.status='POSTED_SETTLED')",
+                vec![ctx.org_id.as_str().into(),request.as_str().into(),id.as_str().into()],
+            ).await?;
+        if rows.len() != 1 {
+            return Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "Unmatched payment statement",
+            )
+            .with_status(422));
+        }
+        super::treasury_shield::admitted(db, ctx, id.as_str()).await?;
+    }
+    Ok(result)
 }

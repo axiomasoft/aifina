@@ -19,6 +19,8 @@ pub(super) fn isolated(test: &str) -> TestResult<bool> {
         let status = std::process::Command::new(std::env::current_exe()?)
             .env("TKS_TEST_ENROLLMENT", &path)
             .env("AIFINA_TKS_HUMAN_KEYS", &path)
+            .env("AIFINA_BANK_HUMAN_KEYS", &path)
+            .env("AIFINA_BANK_PREFLIGHT_DIR", dir.path())
             .arg("--exact")
             .arg(test)
             .status()?;
@@ -28,6 +30,17 @@ pub(super) fn isolated(test: &str) -> TestResult<bool> {
     Ok(false)
 }
 pub(super) fn approved(org: &OrgId, body: Value) -> TestResult<CommandEnvelopeDto> {
+    approved_call(
+        org,
+        Call::new("ru.tks.submit", "approved", body),
+        "tax.declaration.sign_submit",
+    )
+}
+pub(super) fn approved_call(
+    org: &OrgId,
+    call: Call,
+    ability: &str,
+) -> TestResult<CommandEnvelopeDto> {
     let suffix = org.as_str().strip_prefix("org_").ok_or("org")?;
     let actor = format!("usr_{suffix}");
     let session = format!("ses_{suffix}");
@@ -41,13 +54,12 @@ pub(super) fn approved(org: &OrgId, body: Value) -> TestResult<CommandEnvelopeDt
             "orgId":org,"actorId":actor,"keyId":"fixture","publicKeyB64":STANDARD.encode(pair.public_key().as_ref())
         }]))?,
     )?;
-    let mut env = envelope(org, Call::new("ru.tks.submit", "approved", body.to_owned()))?;
+    let body = &call.body;
+    let mut env = envelope(org, call.to_owned())?;
     let challenge = "chg_01J00000000000000000000001";
-    let msg = canonicalize_jcs_bytes(
-        &json!({"ability":"tax.declaration.sign_submit","orgId":org,"actorId":actor,
+    let msg = canonicalize_jcs_bytes(&json!({"ability":ability,"orgId":org,"actorId":actor,
         "sessionId":session,"commandId":env.cmd_id,"idempotencyKey":env.idempotency_key,
-        "challengeId":challenge,"payload":body}),
-    )?;
+        "challengeId":challenge,"payload":body}))?;
     env.actor_proof = Some(HumanActorProofDto {
         challenge_id: challenge.into(),
         key_id: "fixture".into(),

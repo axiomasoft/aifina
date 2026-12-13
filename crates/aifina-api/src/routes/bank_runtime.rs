@@ -27,7 +27,7 @@ pub(crate) struct BankRuntime {
     pub(super) keys: TrustedKeyRing,
     pub(super) invalid_webhook_signatures: AtomicU64,
     pub(super) store: Arc<dyn BankWorkStore>,
-    pub(super) transport: Arc<dyn BankTransport>,
+    pub(super) transport: Arc<Proxyma>,
 }
 impl BankRuntime {
     pub(crate) fn open(path: &Path, store: PgBankStore) -> Result<Arc<Self>, ProblemDetails> {
@@ -134,4 +134,53 @@ impl BankTransport for WriterTransport<'_> {
             self.1.exchange(ctx, w, now).await
         })
     }
+}
+
+impl ApiState {
+    /// Configure an embedded PG host with a pinned draft gateway and enrolled issuers.
+    pub fn configure_payment_gateway(
+        &mut self,
+        proxy: Proxyma,
+        preflight_dir: PathBuf,
+        payment_mfa_keys: TrustedKeyRing,
+    ) -> Result<(), ProblemDetails> {
+        let router = self.placement_router.clone().ok_or_else(unavailable)?;
+        self.bank = Some(Arc::new(BankRuntime {
+            preflight_dir,
+            payment_mfa_keys,
+            keys: self
+                .bank
+                .as_ref()
+                .map_or_else(TrustedKeyRing::empty, |b| b.keys.clone()),
+            invalid_webhook_signatures: AtomicU64::new(0),
+            store: Arc::new(PgBankStore(router, self.admission_control.clone())),
+            transport: Arc::new(proxy),
+        }));
+        Ok(())
+    }
+}
+
+pub(crate) fn reconcile_replay(state: &Arc<ApiState>, ctx: &TenantCtx, key: &str) {
+    let Some(bank) = state.bank.clone() else {
+        return;
+    };
+    let (state, ctx, key) = (state.clone(), ctx.clone(), key.to_owned());
+    tokio::spawn(async move {
+        let now = jiff::Timestamp::now().as_millisecond();
+        if state
+            .verify_authority_boot_admission(&ctx, 0, None, now)
+            .await
+            .is_ok()
+            && let Err(e) = aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
+                bank.store.as_ref(),
+                &bank.transport,
+                &ctx,
+                &key,
+                now,
+            )
+            .await
+        {
+            tracing::warn!(org=%ctx.org_id,code=%e.code,"draft acknowledgement unresolved");
+        }
+    });
 }

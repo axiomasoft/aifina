@@ -253,8 +253,9 @@ async fn claim(
     now: i64,
 ) -> Result<Progress, ProblemDetails> {
     let org = ctx.org_id.as_str();
-    let args: Vec<Param> = vec![org.into(), key.into()];
-    let rows=db.rows("SELECT j.id,j.connection_id,j.job_kind,j.request_jcs,c.provider_code,c.proxyma_secret_ref, CAST(c.token_generation AS TEXT) AS generation,CAST(c.fencing_token_seq AS TEXT) AS fence,CAST(c.expires_at_ms AS TEXT) AS expires FROM bnk_sync_job j JOIN bnk_connection c ON c.org_id=j.org_id AND c.id=j.connection_id WHERE j.org_id=$1 AND j.request_key=$2 AND j.state='QUEUED' AND c.refresh_pending=0",args).await?;
+    let lookup = super::proxyma::status_only();
+    let args: Vec<Param> = vec![org.into(), key.into(), Param::Bool(lookup)];
+    let rows=db.rows("SELECT j.id,j.connection_id,j.job_kind,j.request_jcs,c.provider_code,c.proxyma_secret_ref, CAST(c.token_generation AS TEXT) AS generation,CAST(c.fencing_token_seq AS TEXT) AS fence,CAST(c.expires_at_ms AS TEXT) AS expires FROM bnk_sync_job j JOIN bnk_connection c ON c.org_id=j.org_id AND c.id=j.connection_id WHERE j.org_id=$1 AND j.request_key=$2 AND ((NOT $3 AND j.state='QUEUED') OR ($3 AND j.state='DISPATCHING' AND j.job_kind='DRAFT')) AND c.refresh_pending=0",args).await?;
     let Some(r) = rows.first() else {
         return Ok(Progress::Idle);
     };
@@ -272,6 +273,24 @@ async fn claim(
     };
     let connection = s("connection_id")?.parse::<PaymentId>().map_err(invalid)?;
     let job = s("id")?.parse::<PaymentId>().map_err(invalid)?;
+    let credential = s("proxyma_secret_ref")?
+        .to_owned()
+        .try_into()
+        .map_err(invalid)?;
+    let ready = |operation, lease| {
+        Ok(Progress::Ready(Box::new(Reservation {
+            job: job.to_owned(),
+            connection: connection.to_owned(),
+            provider: provider.into(),
+            credential,
+            lease,
+            operation,
+        })))
+    };
+    if lookup {
+        let operation = payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?;
+        return ready(operation, lease);
+    }
     // GCRA with burst one. Both the slot and the lease commit before network I/O.
     let interval = match profile {
         crate::engines::bank::BankProfile::VtbCbrFapi => 500,
@@ -311,17 +330,7 @@ async fn claim(
             }
         }
     };
-    Ok(Progress::Ready(Box::new(Reservation {
-        job,
-        connection,
-        provider: provider.into(),
-        credential: s("proxyma_secret_ref")?
-            .to_owned()
-            .try_into()
-            .map_err(invalid)?,
-        lease,
-        operation: op,
-    })))
+    ready(op, lease)
 }
 
 /// Perform a worker transition under the caller's short writer-fenced transaction.
@@ -376,7 +385,7 @@ pub async fn transition(
         Transition::Complete(w, Reply::Draft(draft))
             if matches!(w.operation, Operation::Draft { .. }) =>
         {
-            payment_orders::complete(db, org, &w.job, &draft).await?
+            payment_orders::complete(db, org, &w, &draft).await?
         }
         Transition::Complete(w, Reply::Ticket(t)) => {
             let Operation::Qr(q) = w.operation else {

@@ -128,14 +128,15 @@ pub(crate) fn lookup_proof(
     path: &str,
     token: &str,
     now: i64,
+    body: &mut serde_json::Value,
 ) -> Option<aifina_ports::HumanActorProof> {
-    let proof = state.lookup_human_actor_proof(token).or_else(|| {
-        if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
-            issuer_proof(state, ctx, token, now)
-        } else {
-            None
-        }
-    })?;
+    // TrustedMfaEvidence retains only minor units. Bind the signed currency on
+    // every request, including a replay with a previously seen token.
+    let proof = if path.ends_with("/push-draft") || path.ends_with("/push-unsigned") {
+        issuer_proof(state, ctx, token, now, body)?
+    } else {
+        state.lookup_human_actor_proof(token)?
+    };
     (proof.is_valid_at(now)
         && proof.session_id == ctx.session_id
         && proof.actor_user_id == ctx.actor_id)
@@ -148,6 +149,7 @@ fn issuer_proof(
     ctx: &aifina_core::TenantCtx,
     token: &str,
     now: i64,
+    body: &mut serde_json::Value,
 ) -> Option<aifina_ports::HumanActorProof> {
     use aifina_core::{ActorId, Money, OrgId, SessionId, canonicalize_jcs_bytes};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -198,6 +200,20 @@ fn issuer_proof(
     if !proof.is_valid_at(now) {
         return None;
     }
+    bind_fields(
+        body.as_object_mut()?,
+        [
+            ("amount", json!(claims.amount)),
+            ("bankAccount", json!(claims.payee_account20)),
+        ],
+        || {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "payment binding mismatch",
+            )
+        },
+    )
+    .ok()?;
     state
         .register_payment_proof(
             proof.clone(),

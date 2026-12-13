@@ -15,6 +15,13 @@ pub(super) async fn dispatch(
     let method = request.method();
     let path = request.uri().path();
     // --- BARRIER 6: IdempotencyReplayProbeLayer (STRICTLY BEFORE Barrier 7!) ---
+    let reconcile = |status_u16, idemp_key: &str| {
+        if status_u16 == 202
+            && route_ability_for_human_proof(path) == Some("bank.draft.push_unsigned")
+        {
+            crate::routes::bank_runtime::reconcile_replay(&state, tenant_ctx, idemp_key);
+        }
+    };
     let mutating = is_mutating_idempotent_route(method, path);
     let mut local_receipt = None;
     let mut idemp_tuple_info: Option<(String, String, String)> = None;
@@ -131,6 +138,7 @@ pub(super) async fn dispatch(
                     let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
                     let stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, stored_str);
+                    reconcile(status_u16, &idemp_key);
                     return build_replayed_response(
                         &state,
                         tenant_ctx,
@@ -324,6 +332,7 @@ pub(super) async fn dispatch(
                 }) => {
                     let status_u16 = u16::try_from(status_code).unwrap_or(200);
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, cached_response_jcs);
+                    reconcile(status_u16, &idemp_key);
                     return build_replayed_response(
                         &state,
                         tenant_ctx,
