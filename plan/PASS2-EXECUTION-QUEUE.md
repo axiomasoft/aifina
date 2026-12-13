@@ -210,7 +210,7 @@
 - [x] `L203` (Tier B [Neon Medium]): - **[PASS-2] P7.3a (AxDataGrid 100k Core):** Bind concrete zstd/BLAKE3 host codecs, wire SemanticQuery/CommandBus/UiSchemaProvider transport adapters, expand TSV/schema boundary matrices, and run 100k-row UI benchmarks. *(closed W5.9b sha=97443977)*
 - [ ] `L205` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.3b · `apps/aifina-client/lib/src/grid/ax_data_grid.dart:1` and `apps/aifina-web/src/grid/AfDataGrid.tsx:1` · §6b.3. Profile 150k/1M rows with random seeks, bounded caches, scroll scaling, full pivot/keyboard, IME and reordered failures. *(dev-hardened W5.9b sha=97443977)*
 - [x] `L206` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.3b · `crates/aifina-studio/src/adapters/grid_window.rs:1` · §6b.4. Compare PG19 and encrypted SQLite across restart, upgrade and concurrent writers, including sealed projections and RLS. *(closed W5.9b sha=97443977)*
-- [ ] `L207` (Tier A [Hydrogen xHigh]): - **[PASS-2] P7.4a (Dual Persona AXF Core):** Defer multi-outflow near-term ENP partial-credit boundary matrix and live UiSchemaProvider/SemanticQuery adapter + thin-renderer E2E wiring to PASS-2.
+- [x] `L207` (Tier A [Hydrogen xHigh]): - **[PASS-2] P7.4a (Dual Persona AXF Core):** Defer multi-outflow near-term ENP partial-credit boundary matrix and live UiSchemaProvider/SemanticQuery adapter + thin-renderer E2E wiring to PASS-2. *(closed W5.9c sha=404227d2)*
 
 ### Card W5.10 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium]
 
