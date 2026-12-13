@@ -1,18 +1,17 @@
 //! PostgreSQL 19 [`VatSqlDriver`] backing [`aifina_store_sqlite::engines::vat::sql_repo::SqlRuVatRepo`].
 
-use std::collections::BTreeMap;
-
+use crate::tenant_tx::dual_db_sql::{bind_sql_params, decode_pg_rows};
 use aifina_core::{
     CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx,
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_store_sqlite::engines::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
 use aifina_store_sqlite::engines::vat::dispatch_dto::VatGlPosting;
-use aifina_store_sqlite::engines::vat::row_codec::{SqlCell, SqlParam, SqlRow};
+use aifina_store_sqlite::engines::vat::row_codec::{SqlParam, SqlRow};
 use aifina_store_sqlite::engines::vat::sql_repo::VatSqlDriver;
 use aifina_tax::adapters::records::TaxContext;
 use aifina_tax::ports::TaxStorePort;
-use sqlx::{Column, PgConnection, Postgres, Row, TypeInfo, ValueRef, postgres::PgArguments};
+use sqlx::PgConnection;
 
 use crate::adapters::coa::PgCoaRepository;
 use crate::adapters::journal::Repository as PgJournalRepo;
@@ -48,24 +47,6 @@ impl<'a> PgVatDriver<'a> {
     }
 }
 
-fn bind_all<'q>(
-    mut q: sqlx::query::Query<'q, Postgres, PgArguments>,
-    args: Vec<SqlParam>,
-) -> sqlx::query::Query<'q, Postgres, PgArguments> {
-    for p in args {
-        q = match p {
-            SqlParam::Text(s) => q.bind(s),
-            SqlParam::OptText(s) => q.bind(s),
-            SqlParam::Int(v) => q.bind(v),
-            SqlParam::OptInt(v) => q.bind(v),
-            SqlParam::Bool(v) => q.bind(v),
-            SqlParam::Bytes(b) => q.bind(b),
-            SqlParam::Json(s) => q.bind(s),
-        };
-    }
-    q
-}
-
 impl VatSqlDriver for PgVatDriver<'_> {
     fn org_id(&self) -> &OrgId {
         &self.org
@@ -86,11 +67,13 @@ impl VatSqlDriver for PgVatDriver<'_> {
         sql: &'static str,
         args: Vec<SqlParam>,
     ) -> Result<u64, ProblemDetails> {
-        Ok(bind_all(sqlx::query(sql), args)
-            .execute(&mut *self.conn)
-            .await
-            .map_err(db_err)?
-            .rows_affected())
+        Ok(
+            sqlx::query_with(sql, bind_sql_params(args).map_err(db_err)?)
+                .execute(&mut *self.conn)
+                .await
+                .map_err(db_err)?
+                .rows_affected(),
+        )
     }
 
     async fn fetch_all(
@@ -98,30 +81,11 @@ impl VatSqlDriver for PgVatDriver<'_> {
         sql: &'static str,
         args: Vec<SqlParam>,
     ) -> Result<Vec<SqlRow>, ProblemDetails> {
-        let rows = bind_all(sqlx::query(sql), args)
+        let rows = sqlx::query_with(sql, bind_sql_params(args).map_err(db_err)?)
             .fetch_all(&mut *self.conn)
             .await
             .map_err(db_err)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut map = BTreeMap::new();
-            for (idx, col) in row.columns().iter().enumerate() {
-                if row.try_get_raw(idx).map_err(db_err)?.is_null() {
-                    continue;
-                }
-                let cell = match col.type_info().name() {
-                    "BOOL" => SqlCell::Bool(row.try_get(idx).map_err(db_err)?),
-                    "INT2" => SqlCell::Int(i64::from(row.try_get::<i16, _>(idx).map_err(db_err)?)),
-                    "INT4" => SqlCell::Int(i64::from(row.try_get::<i32, _>(idx).map_err(db_err)?)),
-                    "INT8" => SqlCell::Int(row.try_get(idx).map_err(db_err)?),
-                    "BYTEA" => SqlCell::Blob(row.try_get(idx).map_err(db_err)?),
-                    _ => SqlCell::Text(row.try_get(idx).map_err(db_err)?),
-                };
-                map.insert(col.name().to_owned(), cell);
-            }
-            out.push(SqlRow(map));
-        }
-        Ok(out)
+        decode_pg_rows(rows).map_err(db_err)
     }
 
     async fn commit_tax_event_id(

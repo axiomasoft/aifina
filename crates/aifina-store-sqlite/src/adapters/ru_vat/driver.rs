@@ -1,18 +1,17 @@
 //! SQLite 3.54+ STRICT [`VatSqlDriver`] backing [`crate::engines::vat::sql_repo::SqlRuVatRepo`].
 
-use std::collections::BTreeMap;
-
 use crate::engines::vat::codec::{map_db_error as db_err, resolve_vat_posting_group};
 use crate::engines::vat::dispatch_dto::VatGlPosting;
-use crate::engines::vat::row_codec::{SqlCell, SqlParam, SqlRow};
+use crate::engines::vat::row_codec::{SqlParam, SqlRow};
 use crate::engines::vat::sql_repo::VatSqlDriver;
+use crate::standalone_db_opener::dual_db_sql::{decode_sqlite_rows, prepare_sql_params};
 use aifina_core::{
     CurrencyCode, DocumentId, JournalEntryId, OrgId, ProblemDetails, TaxId, TenantCtx,
 };
 use aifina_ledger::application::posting_pipeline::PostingPipeline;
 use aifina_tax::adapters::records::TaxContext;
 use aifina_tax::ports::TaxStorePort;
-use rusqlite::{Connection, params_from_iter, types::Value as SqliteValue, types::ValueRef};
+use rusqlite::Connection;
 
 use crate::adapters::coa::SqliteCoaRepository;
 use crate::adapters::journal::Repository as SqliteJournalRepo;
@@ -48,20 +47,6 @@ fn translate_sql(sql: &str) -> String {
     sql.replace("::text", "")
         .replace("::bigint", "")
         .replace(" FOR UPDATE", "")
-        .replace('$', "?")
-}
-
-fn to_val(p: SqlParam) -> SqliteValue {
-    match p {
-        SqlParam::Text(s) | SqlParam::Json(s) => SqliteValue::Text(s),
-        SqlParam::OptText(Some(s)) => SqliteValue::Text(s),
-        SqlParam::OptText(None) => SqliteValue::Null,
-        SqlParam::Int(v) => SqliteValue::Integer(v),
-        SqlParam::OptInt(Some(v)) => SqliteValue::Integer(v),
-        SqlParam::OptInt(None) => SqliteValue::Null,
-        SqlParam::Bool(v) => SqliteValue::Integer(i64::from(v)),
-        SqlParam::Bytes(b) => SqliteValue::Blob(b),
-    }
 }
 
 impl VatSqlDriver for SqliteVatDriver<'_> {
@@ -85,9 +70,8 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
         args: Vec<SqlParam>,
     ) -> Result<u64, ProblemDetails> {
         let q = translate_sql(sql);
-        let n = self
-            .conn
-            .execute(&q, params_from_iter(args.into_iter().map(to_val)))
+        let n = prepare_sql_params(self.conn, &q, &args)
+            .and_then(|mut stmt| stmt.raw_execute())
             .map_err(db_err)?;
         u64::try_from(n).map_err(db_err)
     }
@@ -98,39 +82,8 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
         args: Vec<SqlParam>,
     ) -> Result<Vec<SqlRow>, ProblemDetails> {
         let q = translate_sql(sql);
-        let mut stmt = self.conn.prepare(&q).map_err(db_err)?;
-        let cols: Vec<String> = stmt.column_names().map(str::to_owned).collect();
-        let mut rows = stmt
-            .query(params_from_iter(args.into_iter().map(to_val)))
-            .map_err(db_err)?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(db_err)? {
-            let mut map = BTreeMap::new();
-            for (idx, name) in cols.iter().enumerate() {
-                match row.get_ref(idx).map_err(db_err)? {
-                    ValueRef::Null => {}
-                    ValueRef::Integer(v) => {
-                        map.insert(name.clone(), SqlCell::Int(v));
-                    }
-                    ValueRef::Text(b) => {
-                        map.insert(
-                            name.clone(),
-                            SqlCell::Text(std::str::from_utf8(b).map_err(db_err)?.to_owned()),
-                        );
-                    }
-                    ValueRef::Blob(b) => {
-                        map.insert(name.clone(), SqlCell::Blob(b.to_vec()));
-                    }
-                    other => {
-                        return Err(db_err(format!(
-                            "unexpected sqlite cell `{name}`: {other:?}"
-                        )));
-                    }
-                }
-            }
-            out.push(SqlRow(map));
-        }
-        Ok(out)
+        let mut stmt = prepare_sql_params(self.conn, &q, &args).map_err(db_err)?;
+        decode_sqlite_rows(&mut stmt).map_err(db_err)
     }
 
     async fn commit_tax_event_id(
@@ -181,4 +134,20 @@ impl VatSqlDriver for SqliteVatDriver<'_> {
                 .clone(),
         )
     }
+}
+
+#[tokio::test]
+async fn vat_driver_binds_reordered_parameters_and_decodes_nullable_cells()
+-> Result<(), Box<dyn std::error::Error>> {
+    let conn = Connection::open_in_memory()?;
+    let mut driver = SqliteVatDriver::read_org(&conn, OrgId::generate().as_str())?;
+    let rows = driver.fetch_all("SELECT $2::text AS label, $1::bigint AS amount, $2 AS repeated, NULL AS absent, '$1' AS literal FOR UPDATE",
+        vec![42_i64.into(),"invoice".into()]).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].i("amount")?, 42);
+    assert_eq!(rows[0].text("label")?, "invoice");
+    assert_eq!(rows[0].text("repeated")?, "invoice");
+    assert_eq!(rows[0].text("literal")?, "$1");
+    assert_eq!(rows[0].os("absent")?, None);
+    Ok(())
 }
