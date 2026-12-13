@@ -16,6 +16,7 @@ pub mod journal_scenario;
 pub mod number_scenario;
 pub mod ocr_attachment_scenario;
 mod register_scenario;
+pub mod report_delivery_scenario;
 pub mod rollup_snapshot_scenario;
 
 #[cfg(feature = "migration-archive")]

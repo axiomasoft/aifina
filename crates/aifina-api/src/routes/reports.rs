@@ -60,58 +60,11 @@ pub(crate) async fn pdf(
 ) -> Response {
     export(s, c, h, true).await
 }
+#[path = "report_stream.rs"]
+mod report_stream;
 async fn export(s: Arc<ApiState>, c: PipelineRequestContext, h: HeaderMap, pdf: bool) -> Response {
-    let result = async {
-        let title = c.parsed_body["sheetTitle"]
-            .as_str()
-            .unwrap_or("Report")
-            .to_owned();
-        let (watermark, rows) = if c.parsed_body.get("viewKey").is_some() || pdf {
-            let q = request(&c.parsed_body)?;
-            let mut page = s.semantic_query.execute(&c.tenant_ctx, q).await?;
-            if page.next_cursor.is_some() {
-                return Err(invalid("export exceeds requested page size"));
-            }
-            let pin = page.data["pinnedWatermark"]
-                .as_str()
-                .ok_or_else(|| invalid("missing report watermark"))?
-                .to_owned();
-            let rows = page
-                .data
-                .get_mut("rows")
-                .and_then(serde_json::Value::as_array_mut)
-                .map(std::mem::take)
-                .ok_or_else(|| invalid("missing report rows"))?;
-            (pin, rows)
-        } else {
-            // A sheet-title-only request creates an empty workbook, as permitted by the original DTO.
-            ("0".to_owned(), Vec::new())
-        };
-        tokio::task::spawn_blocking(move || {
-            aifina_render::skd_pivot_xlsx::render_report(&title, &watermark, &rows, pdf)
-                .map(|bytes| (bytes, watermark))
-        })
-        .await
-        .map_err(invalid)?
-        .map_err(invalid)
-    }
-    .await;
-    match result {
-        Ok((bytes, pin)) => {
-            serve_pinned_artifact(
-                s,
-                h,
-                c,
-                bytes,
-                if pdf {
-                    "application/pdf"
-                } else {
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                },
-                pin,
-            )
-            .await
-        }
+    match report_stream::produce(&s, &c, pdf).await {
+        Ok((file, mime, pin)) => crate::router::export::serve_file(s, h, c, file, mime, pin).await,
         Err(e) => jcs_problem_response(&e),
     }
 }

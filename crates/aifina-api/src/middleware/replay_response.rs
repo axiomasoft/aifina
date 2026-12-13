@@ -43,6 +43,16 @@ pub(super) async fn build_replayed_response(
                 .unwrap_or_else(|_| Response::new(Body::empty()))
         }
         StoredReceiptOutcome::StreamingArtifact(desc) => {
+            if !desc.continuation.is_empty() {
+                return crate::router::export::replay_chunks(
+                    state,
+                    ctx,
+                    held_shared_pod_permit,
+                    req_headers,
+                    desc,
+                    commit_wal_lsn,
+                );
+            }
             let range_hdr = req_headers.get(RANGE).and_then(|v| v.to_str().ok());
             if let Some(rh) = range_hdr {
                 if let Some((start, end)) = parse_single_byte_range(rh, desc.content_length) {

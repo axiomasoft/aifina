@@ -1,4 +1,4 @@
-//! Small pinned report exports. Data is passed to Typst as input, never as source.
+//! Pinned report exports. Data is passed to Typst as input, never as source.
 use crate::{
     DocKind, PdfaProfile, RenderError, RenderTypstPdfaRequest, StampMode, TypstTemplateBundle,
     XlsxCell,
@@ -8,15 +8,31 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn columns(rows: &[Value]) -> Vec<(&str, Option<aifina_core::CurrencyCode>)> {
-    rows.iter()
-        .filter_map(Value::as_object)
-        .flat_map(|r| r.iter())
-        .filter(|(k, _)| !k.ends_with("Token"))
-        .map(|(k, v)| (k.as_str(), Money::deserialize(v).ok().map(|m| m.currency)))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+type Column<'a> = (&'a str, Option<aifina_core::CurrencyCode>);
+
+fn columns(rows: &[Value]) -> Result<Vec<Column<'_>>, RenderError> {
+    let mut cols = BTreeSet::new();
+    for row in rows {
+        let fields = row
+            .as_object()
+            .ok_or_else(|| RenderError::InvalidJcsInput("expected report row".into()))?;
+        for (key, value) in fields {
+            if key.ends_with("Token") {
+                continue;
+            }
+            let currency = if value.get("minor").is_some() {
+                Some(
+                    Money::deserialize(value)
+                        .map_err(|e| RenderError::InvalidJcsInput(e.to_string()))?
+                        .currency,
+                )
+            } else {
+                None
+            };
+            cols.insert((key.as_str(), currency));
+        }
+    }
+    Ok(cols.into_iter().collect())
 }
 fn cell(value: &Value, c: Option<aifina_core::CurrencyCode>) -> XlsxCell {
     if let Some(currency) = c {
@@ -33,6 +49,46 @@ fn cell(value: &Value, c: Option<aifina_core::CurrencyCode>) -> XlsxCell {
         },
     }
 }
+/// Write a paginated report with a single schema. Reject later fields or currencies
+/// that would otherwise be silently dropped from the first page's columns.
+pub fn write_report_pages(
+    title: &str,
+    first: Vec<Value>,
+    pages: impl Iterator<Item = Vec<Value>>,
+    sink: impl std::io::Write + Send,
+) -> Result<(), RenderError> {
+    let cols = columns(&first)?;
+    let mut drift = false;
+    let checked = pages.take_while(|page| {
+        drift = !columns(page).is_ok_and(|fields| fields.iter().all(|field| cols.contains(field)));
+        !drift
+    });
+    let cells = |row: &Value| cols.iter().map(|(key, c)| cell(&row[*key], *c)).collect();
+    let rows = first
+        .iter()
+        .map(cells)
+        .chain(checked.flatten().map(|row| cells(&row)));
+    crate::xlsx_writer::write_xlsx_rows(
+        title,
+        &headers(&cols),
+        rows,
+        Some(&std::env::temp_dir()),
+        sink,
+    )?;
+    if drift {
+        return Err(RenderError::InvalidJcsInput(
+            "report columns changed".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn headers(cols: &[Column<'_>]) -> Vec<String> {
+    cols.iter()
+        .map(|(k, c)| c.map_or_else(|| (*k).to_owned(), |c| format!("{k} ({})", c.as_str())))
+        .collect()
+}
+
 /// Encode an authorized page to a constant-memory worksheet or archival PDF.
 pub fn render_report(
     title: &str,
@@ -40,11 +96,8 @@ pub fn render_report(
     rows: &[Value],
     pdf: bool,
 ) -> Result<Vec<u8>, RenderError> {
-    let cols = columns(rows);
-    let headers: Vec<_> = cols
-        .iter()
-        .map(|(k, c)| c.map_or_else(|| (*k).to_owned(), |c| format!("{k} ({})", c.as_str())))
-        .collect();
+    let cols = columns(rows)?;
+    let headers = headers(&cols);
     let cells = rows.iter().map(|r| {
         cols.iter()
             .map(|(k, c)| cell(&r[*k], *c))
@@ -137,13 +190,13 @@ mod tests {
 }
 
 #[test]
-fn currency_columns_are_ordered_and_ignore_drilldown_tokens() {
+fn currency_columns_are_ordered_and_ignore_drilldown_tokens() -> Result<(), RenderError> {
     let rows = [
         json!({"sum":{"minor":"12","currency":"USD"}, "rowToken":"ignored"}),
         json!({"sum":{"minor":"7","currency":"EUR"},"name":"x"}),
         json!({"name":"y"}),
     ];
-    let columns = columns(&rows);
+    let columns = columns(&rows)?;
     let labels: Vec<_> = columns
         .iter()
         .map(|(k, c)| (*k, c.map(|v| v.as_str().to_string())))
@@ -167,4 +220,5 @@ fn currency_columns_are_ordered_and_ignore_drilldown_tokens() {
         cell(&json!({"minor":12,"currency":"USD"}), usd),
         XlsxCell::Empty
     ));
+    Ok(())
 }

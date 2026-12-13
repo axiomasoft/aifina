@@ -8,7 +8,7 @@ mod command_dispatch;
 mod defaults;
 mod domain_routers;
 mod endpoints;
-mod export;
+pub(crate) mod export;
 pub(crate) mod forecast;
 pub(crate) mod payments;
 pub(crate) use payments::handle_push_payment_draft;

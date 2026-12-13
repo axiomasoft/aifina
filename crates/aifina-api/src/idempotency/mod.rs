@@ -28,6 +28,9 @@ pub const IN_PROGRESS_RETRY_AFTER_SECONDS: u64 = 2;
 pub struct StreamingArtifactDescriptor {
     /// Content-addressed custody reference (`vault://sha256/...`).
     pub blob_ref: CustodyBlobRef,
+    /// Ordered continuation blobs for file exports after the first 1 MiB.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuation: Vec<CustodyBlobRef>,
     /// SHA-256 hex digest of artifact bytes.
     pub sha256: String,
     /// Exact byte length of stored artifact.

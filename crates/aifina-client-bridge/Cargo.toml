@@ -149,10 +149,15 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "primary_posting_sqlite"
+required-features = ["test-hooks"]
 
 [[test]]
 name = "signature_claims_sqlite"
 
 [[test]]
 name = "ocr_attachment_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "report_delivery_sqlite"
 required-features = ["test-hooks"]

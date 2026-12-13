@@ -210,6 +210,7 @@ where
             }
             let body_bytes = axum::body::Bytes::from(acc);
             let path = parts.uri.path().to_owned();
+            let mut first_export = super::is_export_route(&path);
             let started_at = Instant::now();
             let mut preserved_claim: Option<ActiveIdempotencyClaim> = None;
             let mut last_ctx: Option<(TenantCtx, bool)> = None;
@@ -233,18 +234,22 @@ where
                         .insert(PreservedFencedClaim(claim.clone()));
                 }
 
-                // Strictly bound handler execution by remaining retry budget!
-                let resp =
-                    match tokio::time::timeout(rem_for_attempt, inner.clone().oneshot(cloned_req))
-                        .await
-                    {
+                // The pipeline enforces the request deadline while the first export
+                // renders. A slow render alone is not a placement cutover. Any
+                // actual fence still uses the original wall-clock retry budget.
+                let attempt = inner.clone().oneshot(cloned_req);
+                let resp = if std::mem::take(&mut first_export) {
+                    attempt.await?
+                } else {
+                    match tokio::time::timeout(rem_for_attempt, attempt).await {
                         Ok(Ok(r)) => r,
                         Ok(Err(never)) => match never {},
                         Err(_) => {
                             spawn_best_effort_lease_release(state, preserved_claim, last_ctx);
                             return Ok(cutover_aborted_503(&last_org_id, total_deadline, path));
                         }
-                    };
+                    }
+                };
 
                 let Some(hint) = resp.extensions().get::<FencedRetryableHint>().cloned() else {
                     return Ok(resp);
