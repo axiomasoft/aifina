@@ -65,16 +65,49 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 
 /// Translate a durable decision after its state and receipt have committed.
 pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
-    if key == crate::engines::bank::treasury_requests::APPROVE {
-        let v: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
-        if v["status"] == "BEC_HOLD" {
-            return Err(aifina_core::problem_from_code(
-                "aifina.bank.bec_account_quarantined",
-                "Beneficiary requires independent confirmation",
-            ));
-        }
+    if key != super::treasury_requests::APPROVE {
+        return aifina_tax::adapters::dispatch::check_receipt(key, raw);
     }
-    aifina_tax::adapters::dispatch::check_receipt(key, raw)
+    check_receipt_value(key, &serde_json::from_str(raw).map_err(invalid)?)
+}
+
+/// Classify a receipt borrowed from the transaction envelope without encoding it again.
+pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), ProblemDetails> {
+    if key == super::treasury_requests::APPROVE && value["status"] == "BEC_HOLD" {
+        return Err(aifina_core::problem_from_code(
+            "aifina.bank.bec_account_quarantined",
+            "Beneficiary requires independent confirmation",
+        ));
+    }
+    aifina_tax::adapters::dispatch::check_receipt_value(key, value)
+}
+
+#[test]
+fn decoded_receipts_preserve_refusals_and_raw_decode_errors() {
+    for (key, raw) in [
+        (
+            super::treasury_requests::APPROVE,
+            r#"{"status":"BEC_HOLD"}"#,
+        ),
+        ("tax.install_pack", r#"{"outcome":"GoldenRefused"}"#),
+        ("tax.compile_return", r#"{"outcome":"CriticalRefused"}"#),
+    ] {
+        let value = serde_json::from_str(raw).unwrap();
+        let refusal = check_receipt_value(key, &value);
+        assert!(refusal.is_err());
+        assert_eq!(refusal, check_receipt(key, raw));
+        assert!(check_receipt_value(key, &serde_json::Value::Null).is_ok());
+    }
+    assert_eq!(
+        check_receipt(super::treasury_requests::APPROVE, "{")
+            .unwrap_err()
+            .code,
+        "aifina.bank.invalid_request"
+    );
+    assert_eq!(
+        check_receipt("tax.install_pack", "{").unwrap_err().code,
+        "aifina.tax.invalid_context"
+    );
 }
 
 pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {

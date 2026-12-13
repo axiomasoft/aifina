@@ -18,6 +18,17 @@ use aifina_store_sqlite::adapters::metadata::pre_enrich;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Fingerprint<'a> {
+    command_key: &'a str,
+    org_id: &'a str,
+    payload: &'a Value,
+}
+
+#[cfg(test)]
+mod fingerprint_tests;
+
 impl CommandBus for PgCommandBus {
     fn dispatch<'a>(
         &'a self,
@@ -133,11 +144,11 @@ impl CommandBus for PgCommandBus {
                     format!("failed to canonicalize command payload as RFC 8785 JCS: {e}"),
                 )
             })?;
-            let fingerprint_val = json!({
-                "commandKey": &cmd.command_key,
-                "orgId": ctx.org_id.as_str(),
-                "payload": &cmd.payload,
-            });
+            let fingerprint_val = Fingerprint {
+                command_key: &cmd.command_key,
+                org_id: ctx.org_id.as_str(),
+                payload: &cmd.payload,
+            };
             let payload_sha256 = jcs_sha256_hex(&fingerprint_val).map_err(|e| {
                 ProblemDetails::from_code(
                     "aifina.validation.invalid_payload",

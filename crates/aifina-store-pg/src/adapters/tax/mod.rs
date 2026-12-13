@@ -102,7 +102,7 @@ pub(crate) fn response(
         let v: Value =
             serde_json::from_str(&raw).map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
         let data = v.get("data").unwrap_or(&v);
-        if let Err(problem) = check_receipt(key, &data.to_string()) {
+        if let Err(problem) = bank::check_receipt_value(key, data) {
             let body = canonicalize_jcs_string(&problem)
                 .map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
             return Ok((i32::from(problem.status), body));
