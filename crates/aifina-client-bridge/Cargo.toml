@@ -166,3 +166,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "report_delivery_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "signing_devices"
+required-features = ["test-hooks"]

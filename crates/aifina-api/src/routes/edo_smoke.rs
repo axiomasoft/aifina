@@ -166,26 +166,63 @@ async fn edo_mailbox_custody_and_quarantine() -> Result<(), Error> {
 
 #[tokio::test]
 async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
+    use crate::routes::ukep::device::Devices;
     use aifina_store_sqlite::engines::ukep::Runtime;
-    let mut f = setup_for(true).await?;
+    use aifina_testkit::signature_claims_scenario::{DIGEST, ORIGINAL, Services, VAULT};
+    const ORIGIN: &str = "https://sign.test";
+    let mut f = setup_schema(true, true).await?;
     let session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
     let now = jiff::Timestamp::now().as_second();
-    let proof = HumanActorProof {
-        actor_user_id: session.actor_id.clone(),
-        session_id: session.session_id.clone(),
-        proof_token: "signing-approval".into(),
-        issued_at_epoch_seconds: now,
-        max_age_seconds: 60,
-    };
-    let config = json!({"signers":[{"actorId":session.actor_id,"orgId":f.org,"principalInn":"7700000001","certThumbprint":"ab".repeat(32),"vaultId":aifina_core::PrefixedUlid::generate("pii")?,"requiresMandate":false}],"mandateDir":f._dir.path(),"libcadesPath":"","skziProduct":"fixture","skziVersion":"1","tsaUrl":"","cprrUrl":"https://registry.test/check","cprrPin":"12".repeat(32)});
+    let device = SigningKey::from_bytes(&[29; 32]);
+    let other = SigningKey::from_bytes(&[30; 32]);
+    let key = |k: &SigningKey| URL_SAFE_NO_PAD.encode(k.verifying_key().as_bytes());
+    let enrollment = |origin: &str, k: &SigningKey| json!({"origin":origin,"actorId":session.actor_id,"orgId":f.org,"deviceKey":key(k)});
+    let issuer = SigningKey::from_bytes(&[17; 32]);
+    let devices = Devices::new(
+        issuer.clone(),
+        serde_json::from_value(json!([
+            enrollment(ORIGIN, &device),
+            enrollment(ORIGIN, &other),
+            enrollment("https://second.test", &device)
+        ]))?,
+    )?;
+    let config = json!({"signers":[{"actorId":session.actor_id,"orgId":f.org,"principalInn":"7700000001","certThumbprint":"ab".repeat(32),"vaultId":VAULT,"requiresMandate":false}],"mandateDir":f._dir.path(),"libcadesPath":"","skziProduct":"fixture","skziVersion":"1","tsaUrl":"","cprrUrl":"https://registry.test/check","cprrPin":"12".repeat(32)});
+    let services = Arc::new(Services::default());
     let runtime = Runtime::new(
         serde_json::from_value(config)?,
-        SigningKey::from_bytes(&[17; 32]),
-        Arc::new(Operator::default()),
-        Arc::new(aifina_xml_xsd::Libxml2XsdValidator::new()),
-    )?;
-    f.state.register_human_actor_proof(proof);
-    f.state.register_bearer_session("operator", session);
+        issuer.clone(),
+        services.clone(),
+        services.clone(),
+    )?
+    .with_provider(services);
+    for token in ["operator", "second"] {
+        let mut current = session.clone();
+        if token == "second" {
+            current.session_id = SessionId::generate();
+        }
+        f.state.register_human_actor_proof(HumanActorProof {
+            actor_user_id: current.actor_id.clone(),
+            session_id: current.session_id.clone(),
+            proof_token: token.into(),
+            issued_at_epoch_seconds: now,
+            max_age_seconds: 300,
+        });
+        f.state.authz.register_verified_mfa(
+            token,
+            aifina_authz::TrustedMfaEvidence {
+                actor_user_id: current.actor_id.clone(),
+                session_id: current.session_id.clone(),
+                factor_kind: "webauthn_passkey".into(),
+                verified: true,
+                issued_at_epoch_seconds: now,
+                payment_scope: None,
+                bound_operation: Some("edo.document.sign_ukep".into()),
+                bound_amount_minor: None,
+                bound_account: None,
+            },
+        );
+        f.state.register_bearer_session(token, current);
+    }
     let cas = Arc::new(LocalVaultCasAdapter::new(
         f._dir.path().join("cas"),
         Zeroizing::new([2; 32]),
@@ -193,7 +230,7 @@ async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
     let blob = cas
         .put_immutable_blob(
             &f.org,
-            b"\xcf\xee\xe4",
+            ORIGINAL,
             "application/octet-stream",
             "original-title",
         )
@@ -201,36 +238,194 @@ async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
         .blob_ref;
     let id = aifina_core::DocumentId::generate();
     let tx = f.host.begin_immediate_write().await?;
+    tx.conn()?.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",(f.org.as_str(),VAULT,"aa".repeat(32)))?;
     tx.conn()?.execute("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party','message','entity')",(f.org.as_str(),id.as_str()))?;
     tx.conn()?.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",(f.org.as_str(),id.as_str(),aifina_core::canonicalize_jcs_string(&[blob])?))?;
     tx.commit()?;
     f.app = Router::new();
     let state = Arc::get_mut(&mut f.state).ok_or("state shared")?;
+    state.signing_devices = Some(devices);
     state.ukep = Some(Arc::new(runtime));
     state.custody = cas;
     f.app = build_router(f.state.clone());
     let root = format!("/api/v1/edo/envelopes/{id}");
-    let path = format!("{root}/prepare-sign");
-    let (status, _) = call(
-        &f.app,
-        &format!("{root}/submit-signature"),
-        Some(&json!({})),
-        "",
+    let post = async |req: axum::http::request::Builder,
+                      body: &Value,
+                      status: u16,
+                      code: &str|
+           -> Result<Value, Error> {
+        let req = req
+            .header("content-type", "application/json")
+            .body(Body::from(canonicalize_jcs_bytes(body)?))?;
+        let response = f.app.clone().oneshot(req).await?;
+        let actual = response.status().as_u16();
+        let reply: Value =
+            serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
+        assert_eq!(actual, status, "{reply}");
+        if status != 200 {
+            assert_eq!(reply["code"], code, "{reply}");
+            assert_eq!(reply["status"], status);
+            assert!(!reply.to_string().contains("synthetic-pin"));
+        }
+        Ok(reply["data"].clone())
+    };
+    let request = |action: &str, tag: &str, origin: &str, k: &SigningKey, token: &str| {
+        Request::post(format!("{root}/{action}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("idempotency-key", format!("signing-device-{tag}"))
+            .header("origin", origin)
+            .header("x-signing-device", key(k))
+    };
+    let prepare = |origin: &str| {
+        request("prepare-sign", "prepare", origin, &device, "operator")
+            .header("x-human-actor-proof", "operator")
+    };
+    let empty = json!({});
+    const DENY: &str = "aifina.authz.access_denied";
+    const PROOF: &str = "aifina.auth.ai_execution_forbidden";
+    post(
+        request("submit-signature", "missing", ORIGIN, &device, "operator"),
+        &empty,
+        403,
+        PROOF,
     )
     .await?;
-    assert_eq!(status, 403);
-    let (status, bytes) = call_with_key(
-        &f.app,
-        &path,
-        Some(&json!({"humanProofToken":"signing-approval"})),
-        "",
-        "signing-prepare-http-001",
+    post(
+        request("prepare-sign", "mixed", ORIGIN, &device, "second")
+            .header("x-human-actor-proof", "operator"),
+        &empty,
+        403,
+        PROOF,
     )
     .await?;
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
-    let body: Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(body["data"]["payloadB64"], "z+7k");
-    assert_eq!(body["data"]["challenge"]["ttlSeconds"], 60);
+    let prepared = post(prepare(ORIGIN), &empty, 200, "").await?;
+    for origin in [
+        "null",
+        "http://sign.test",
+        "https://sign.test.evil",
+        "https://sign.test/",
+        "https://sign.test:444",
+    ] {
+        post(prepare(origin), &empty, 403, DENY).await?;
+    }
+    post(prepare(ORIGIN).header("origin", ORIGIN), &empty, 403, DENY).await?;
+    assert_eq!(prepared["payloadB64"], "z+7k7+jx/A0K");
+    let challenge = &prepared["challenge"];
+    assert_eq!(challenge["ttlSeconds"], 60);
+    let intent = prepared["signingIntent"].as_str().ok_or("intent")?;
+    let (input, sig) = intent.rsplit_once('.').ok_or("compact JWS")?;
+    issuer.verifying_key().verify_strict(
+        input.as_bytes(),
+        &ed25519_dalek::Signature::from_slice(&URL_SAFE_NO_PAD.decode(sig)?)?,
+    )?;
+    let claims = |token: &str| -> Result<Value, Error> {
+        Ok(serde_json::from_slice(
+            &URL_SAFE_NO_PAD.decode(token.split('.').nth(1).ok_or("claims")?)?,
+        )?)
+    };
+    let outer = claims(intent)?;
+    assert_eq!(outer["origin"], ORIGIN);
+    assert_eq!(outer["session"], session.session_id.as_str());
+    assert_eq!(outer["purpose"], "edo.document.sign_ukep");
+    assert_eq!(outer["device"], key(&device));
+    let inner = claims(outer["challenge"]["jwsCompact"].as_str().ok_or("custody")?)?;
+    assert_eq!(inner["streebog256"], DIGEST);
+    assert_eq!(
+        inner["exp"].as_i64(),
+        Some(inner["iat"].as_i64().ok_or("iat")? + 60)
+    );
+    assert_eq!(outer["exp"], inner["exp"]);
+    let signature = json!({"cmsBytes":[98,101,115],"certThumbprintStribog":"ab".repeat(32),"signedAtEpochSeconds":now});
+    let body = json!({"challenge":challenge,"signature":signature});
+    let approval = URL_SAFE_NO_PAD.encode(
+        device
+            .sign(&canonicalize_jcs_bytes(
+                &json!({"intent":intent,"signature":signature}),
+            )?)
+            .to_bytes(),
+    );
+    let submit = |tag: &str, origin: &str, k: &SigningKey, token: &str| {
+        request("submit-signature", tag, origin, k, token)
+            .header("x-human-actor-proof", token)
+            .header("x-signing-intent", intent)
+    };
+    let approved = |tag: &str| {
+        submit(tag, ORIGIN, &device, "operator").header("x-signing-approval", &approval)
+    };
+    for req in [
+        submit("origin", "https://second.test", &device, "operator"),
+        submit("device", ORIGIN, &other, "operator"),
+        submit("session", ORIGIN, &device, "second"),
+    ] {
+        post(
+            req.header("x-signing-approval", &approval),
+            &body,
+            403,
+            DENY,
+        )
+        .await?;
+    }
+    post(
+        submit("removed", ORIGIN, &device, "operator"),
+        &body,
+        403,
+        DENY,
+    )
+    .await?;
+    post(
+        submit("invalid", ORIGIN, &device, "operator")
+            .header("x-signing-approval", URL_SAFE_NO_PAD.encode([0; 64])),
+        &body,
+        403,
+        DENY,
+    )
+    .await?;
+    for (field, changed) in [
+        ("challengeId", json!("chl_01J00000000000000000000001")),
+        ("issuedAtEpochSeconds", json!(now - 60)),
+        ("ttlSeconds", json!(61)),
+        ("jwsCompact", json!("changed")),
+        ("pin", json!("synthetic-pin")),
+    ] {
+        let mut altered = body.clone();
+        altered["challenge"][field] = changed;
+        post(approved(field), &altered, 403, DENY).await?;
+    }
+    let digest_only = inner["streebog256"].as_str().ok_or("digest")?;
+    let fields = challenge["jwsCompact"]
+        .as_str()
+        .ok_or("inner")?
+        .split('.')
+        .collect::<Vec<_>>();
+    let payload = String::from_utf8(URL_SAFE_NO_PAD.decode(fields[1])?)?
+        .replace(digest_only, &"00".repeat(32));
+    let mut wrong = body.clone();
+    wrong["challenge"]["jwsCompact"] = json!(format!(
+        "{}.{}.{}",
+        fields[0],
+        URL_SAFE_NO_PAD.encode(payload),
+        fields[2]
+    ));
+    post(approved("digest"), &wrong, 403, DENY).await?;
+    let mut wrong = body.clone();
+    wrong["signature"]["cmsBytes"] = json!([98, 101, 116]);
+    post(approved("bytes"), &wrong, 403, DENY).await?;
+    let expiry = inner["iat"].as_i64().ok_or("iat")? + 60;
+    f.state.set_clock_override_epoch_secs(Some(expiry));
+    post(approved("expired"), &body, 403, DENY).await?;
+    f.state.set_clock_override_epoch_secs(Some(expiry - 1));
+    let result = post(approved("valid"), &body, 200, "").await?;
+    f.state.set_clock_override_epoch_secs(Some(expiry));
+    let replay = post(approved("valid"), &body, 200, "").await?;
+    assert_eq!(replay["status"], "CADES_X_LONG_TYPE1");
+    f.state.set_clock_override_epoch_secs(None);
+    assert_eq!(result["status"], "CADES_X_LONG_TYPE1");
+    assert_eq!(result["aggregateId"], id.as_str());
+    post(approved("reused"), &body, 409, "aifina.edo.conflict").await?;
+    let tx = f.host.begin_immediate_write().await?;
+    let row:(i64,String,String)=tx.conn()?.query_row("SELECT count(*),lower(hex(payload_streebog256)),hex(cms_der) FROM doc_ukep_signature WHERE org_id=?1 AND envelope_id=?2 GROUP BY payload_streebog256,cms_der",(f.org.as_str(),id.as_str()),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    assert_eq!(row, (1, DIGEST.into(), "786C6F6E67".into()));
+    tx.commit()?;
     assert_eq!(call(&f.app, "/api/v1/edo/mchd", None, "").await?.0, 200);
     Ok(())
 }

@@ -18,6 +18,7 @@ pub(super) fn isolated(test: &str) -> TestResult<bool> {
         let path = dir.path().join("enrollment.json");
         let status = std::process::Command::new(std::env::current_exe()?)
             .env("TKS_TEST_ENROLLMENT", &path)
+            .env("AIFINA_UKEP_HUMAN_KEYS", &path)
             .env("AIFINA_TKS_HUMAN_KEYS", &path)
             .env("AIFINA_BANK_HUMAN_KEYS", &path)
             .env("AIFINA_BANK_PREFLIGHT_DIR", dir.path())

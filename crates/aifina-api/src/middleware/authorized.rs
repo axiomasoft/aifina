@@ -77,6 +77,15 @@ pub(super) async fn dispatch(
 
         let command_key = format!("{} {}", method.as_str(), route_template);
         let mut route_params = extract_route_params(&route_template, path);
+        if let Err(problem) = crate::routes::ukep::device::admit(
+            &state,
+            &ctx,
+            &route_template,
+            request.headers(),
+            &mut route_params,
+        ) {
+            return jcs_problem_response(&problem);
+        }
         if let Some(subject) = &sibling {
             route_params.insert("externalSystem".into(), subject.external_system.clone());
         }

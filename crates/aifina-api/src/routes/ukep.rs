@@ -1,4 +1,5 @@
 //! Interactive signing routes on the authenticated EDO command bus.
+pub(crate) mod device;
 use crate::{
     adapters::payroll_egress::PayrollGateway,
     middleware::PipelineRequestContext,
@@ -33,26 +34,36 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(VALIDATE, post(validate))
         .route(MANDATES, get(mandates))
 }
-#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/prepare-sign",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body=Object,responses((status=200,description="Original payloadB64 and 60-second signing challenge"),(status=403,description="Interactive approval required")))]
+#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/prepare-sign",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header),("Origin"=String,Header),("X-Signing-Device"=String,Header,description="Enrolled Ed25519 public key, base64url without padding")),request_body=Object,responses((status=200,description="Original payloadB64, 60-second signing challenge and signingIntent JWS"),(status=403,description="Interactive approval required")))]
 pub(crate) async fn prepare(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
-    run(s, c, ukep::PREPARE).await
+    run(s, c, ukep::PREPARE, Some(headers)).await
 }
-#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature", operation_id="edo_envelope_submit_signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
+#[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature", operation_id="edo_envelope_submit_signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header),("Origin"=String,Header),("X-Signing-Device"=String,Header,description="Enrolled Ed25519 public key, base64url without padding"),("X-Signing-Intent"=String,Header,description="Compact signingIntent returned by prepare-sign"),("X-Signing-Approval"=String,Header,description="Device Ed25519 signature over JCS {intent,signature}, base64url without padding")),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
 pub(crate) async fn submit(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    run(s, c, ukep::SUBMIT).await
+    // The device JWS is authenticated before replay. A completed receipt
+    // remains retrievable, but only a live intent may initiate new work.
+    let now = crate::middleware::current_epoch_secs(&s);
+    let age = c.parsed_body["challenge"]["issuedAtEpochSeconds"]
+        .as_i64()
+        .and_then(|issued| now.checked_sub(issued));
+    if age.is_none_or(|seconds| !(0..60).contains(&seconds)) {
+        return jcs_problem_response(&device::denied());
+    }
+    run(s, c, ukep::SUBMIT, None).await
 }
 #[utoipa::path(post,path="/api/v1/edo/mchd/validate",tag="edo",params(("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="envelopeId of the incoming signed document"),responses((status=200,description="Verified or held with one US 2007 delivery"),(status=503,description="Registry unavailable, retry pending")))]
 pub(crate) async fn validate(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    run(s, c, ukep::VALIDATE).await
+    run(s, c, ukep::VALIDATE, None).await
 }
 #[utoipa::path(get,path="/api/v1/edo/mchd",tag="edo",responses((status=200,description="Organization mandate display. ACTIVE expires after 300 seconds.")))]
 pub(crate) async fn mandates(
@@ -61,7 +72,12 @@ pub(crate) async fn mandates(
 ) -> Response {
     super::personas::execute_query_view(s, c, ukep::MANDATES, json!({})).await
 }
-async fn run(s: Arc<ApiState>, c: PipelineRequestContext, key: &str) -> Response {
+async fn run(
+    s: Arc<ApiState>,
+    c: PipelineRequestContext,
+    key: &str,
+    headers: Option<axum::http::HeaderMap>,
+) -> Response {
     let Some(runtime) = s.ukep.as_ref() else {
         return jcs_problem_response(&ukep::unavailable());
     };
@@ -91,7 +107,18 @@ async fn run(s: Arc<ApiState>, c: PipelineRequestContext, key: &str) -> Response
     } else {
         StatusCode::OK
     };
-    let data = json!(p.receipt());
+    let mut data = json!(p.receipt());
+    if let Some(headers) = headers {
+        let intent = s
+            .signing_devices
+            .as_ref()
+            .ok_or_else(ukep::unavailable)
+            .and_then(|devices| devices.issue(&c.tenant_ctx, &headers, &data));
+        match intent {
+            Ok(jws) => data["signingIntent"] = json!(jws),
+            Err(e) => return jcs_problem_response(&e),
+        }
+    }
     let hold = (data["status"] == "IN_HOLD_MCHD_2007").then(|| {
         format!(
             "mchd-2007-{}",
@@ -127,11 +154,13 @@ async fn run(s: Arc<ApiState>, c: PipelineRequestContext, key: &str) -> Response
     }
     result
 }
-pub(crate) fn open(path: &Path) -> Result<Arc<Runtime>, ProblemDetails> {
+pub(crate) fn open(path: &Path, state: &mut ApiState) -> Result<(), ProblemDetails> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Config {
         settings: ukep::Settings,
+        #[serde(default)]
+        signing_devices: Vec<device::Enrollment>,
         challenge_key_file: PathBuf,
         gateway_config: PathBuf,
         schema_dir: PathBuf,
@@ -156,11 +185,13 @@ pub(crate) fn open(path: &Path) -> Result<Arc<Runtime>, ProblemDetails> {
         .map_err(|_| ukep::unavailable())?;
     let validator = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(schemas));
     let gateway = PayrollGateway::open(&dir.join(cfg.gateway_config))?;
-    Runtime::new(
+    let devices = device::Devices::new(key.clone(), cfg.signing_devices)?;
+    state.ukep = Some(Arc::new(Runtime::new(
         cfg.settings,
         key,
         Arc::new(super::bank_runtime::Gateway(gateway)),
         Arc::new(validator),
-    )
-    .map(Arc::new)
+    )?));
+    state.signing_devices = Some(devices);
+    Ok(())
 }

@@ -23,8 +23,21 @@ impl LocalCoreEngine {
         let Some(ability) = ukep::command_ability(&env.command_type) else {
             return dispatch.await;
         };
-        let factors =
-            super::tks_approval::verify_factor(ctx, env, body, ability, "AIFINA_UKEP_HUMAN_KEYS")?;
+        let approve = || {
+            super::tks_approval::verify_factor(ctx, env, body, ability, "AIFINA_UKEP_HUMAN_KEYS")
+        };
+        let factors = approve()?;
+        if env.command_type == ukep::SUBMIT {
+            // The hardware approval covers the exact challenge and detached bytes.
+            // Never forward extra provider fields to custody or the command journal.
+            let issued = body["challenge"]["issuedAtEpochSeconds"].as_i64();
+            if issued.is_none_or(|t| factors.0.issued_at_epoch_seconds < t)
+                || body["challenge"].as_object().is_none_or(|m| m.len() != 4)
+                || body["signature"].as_object().is_none_or(|m| m.len() != 3)
+            {
+                return Err(aifina_store_sqlite::adapters::ru_tks::approval::forbidden());
+            }
+        }
         let runtime = crate::UKEP_CONNECTOR
             .try_with(std::sync::Arc::clone)
             .map_err(|_| ukep::unavailable())?;
@@ -38,6 +51,10 @@ impl LocalCoreEngine {
                 true,
             )
             .await?;
+        // A provider can withdraw enrollment while remote checks are pending.
+        if env.command_type == ukep::SUBMIT {
+            approve()?;
+        }
         let receipt = verified.run(dispatch).await?;
         match receipt.data["status"].as_str() {
             Some("IN_PENDING_CPRR_RETRY") => Err(ukep::unavailable()),

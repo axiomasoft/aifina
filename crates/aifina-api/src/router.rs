@@ -125,6 +125,7 @@ type AuthorityDrDepsTuple = (
 pub struct ApiState {
     /// Online subscriptions bound by the composition root. Empty on the default host.
     pub finbridge: Vec<Arc<crate::workers::finbridge::Subscription>>,
+    pub(crate) signing_devices: Option<crate::routes::ukep::device::Devices>,
     pub(crate) ukep: Option<Arc<aifina_store_sqlite::engines::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,

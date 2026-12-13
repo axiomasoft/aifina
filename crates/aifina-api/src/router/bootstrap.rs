@@ -69,6 +69,7 @@ impl ApiState {
         ));
         Self {
             edo: None,
+            signing_devices: None,
             ukep: None,
             assistant: None,
             finbridge: Vec::new(),
@@ -240,6 +241,7 @@ impl ApiState {
         );
         Self {
             edo: None,
+            signing_devices: None,
             ukep: None,
             assistant: None,
             finbridge: Vec::new(),

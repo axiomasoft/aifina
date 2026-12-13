@@ -279,9 +279,9 @@ impl ApiState {
             true,
             shutdown_token.clone(),
         );
-        state.ukep = std::env::var_os("AIFINA_UKEP_CONFIG")
-            .map(|path| crate::routes::ukep::open(std::path::Path::new(&path)))
-            .transpose()?;
+        if let Some(path) = std::env::var_os("AIFINA_UKEP_CONFIG") {
+            crate::routes::ukep::open(std::path::Path::new(&path), &mut state)?;
+        }
         state.configure_sibling_pg(&cp_pool).await?;
         state.edo = edo;
         state.bank = bank;
