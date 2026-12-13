@@ -4,29 +4,23 @@ use crate::{
     XlsxCell,
 };
 use aifina_core::Money;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn columns(rows: &[Value]) -> Vec<(String, Option<aifina_core::CurrencyCode>)> {
+fn columns(rows: &[Value]) -> Vec<(&str, Option<aifina_core::CurrencyCode>)> {
     rows.iter()
         .filter_map(Value::as_object)
         .flat_map(|r| r.iter())
         .filter(|(k, _)| !k.ends_with("Token"))
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                serde_json::from_value::<Money>(v.clone())
-                    .ok()
-                    .map(|m| m.currency),
-            )
-        })
+        .map(|(k, v)| (k.as_str(), Money::deserialize(v).ok().map(|m| m.currency)))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 fn cell(value: &Value, c: Option<aifina_core::CurrencyCode>) -> XlsxCell {
     if let Some(currency) = c {
-        return serde_json::from_value::<Money>(value.clone())
+        return Money::deserialize(value)
             .ok()
             .filter(|m| m.currency == currency)
             .map_or(XlsxCell::Empty, |m| XlsxCell::MoneyMinor { minor: m.minor });
@@ -49,11 +43,11 @@ pub fn render_report(
     let cols = columns(rows);
     let headers: Vec<_> = cols
         .iter()
-        .map(|(k, c)| c.map_or_else(|| k.clone(), |c| format!("{k} ({})", c.as_str())))
+        .map(|(k, c)| c.map_or_else(|| (*k).to_owned(), |c| format!("{k} ({})", c.as_str())))
         .collect();
     let cells = rows.iter().map(|r| {
         cols.iter()
-            .map(|(k, c)| cell(&r[k], *c))
+            .map(|(k, c)| cell(&r[*k], *c))
             .collect::<Vec<_>>()
     });
     if !pdf {
@@ -140,4 +134,37 @@ mod tests {
         assert!(render_report("Ledger", "4", &data, true)?.starts_with(b"%PDF-"));
         Ok(())
     }
+}
+
+#[test]
+fn currency_columns_are_ordered_and_ignore_drilldown_tokens() {
+    let rows = [
+        json!({"sum":{"minor":"12","currency":"USD"}, "rowToken":"ignored"}),
+        json!({"sum":{"minor":"7","currency":"EUR"},"name":"x"}),
+        json!({"name":"y"}),
+    ];
+    let columns = columns(&rows);
+    let labels: Vec<_> = columns
+        .iter()
+        .map(|(k, c)| (*k, c.map(|v| v.as_str().to_string())))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("name", None),
+            ("sum", Some("EUR".into())),
+            ("sum", Some("USD".into()))
+        ]
+    );
+    let usd = columns[2].1;
+    assert!(matches!(
+        cell(&rows[0]["sum"], usd),
+        XlsxCell::MoneyMinor { minor: 12 }
+    ));
+    assert!(matches!(cell(&rows[1]["sum"], usd), XlsxCell::Empty));
+    assert!(matches!(cell(&rows[2]["sum"], usd), XlsxCell::Empty));
+    assert!(matches!(
+        cell(&json!({"minor":12,"currency":"USD"}), usd),
+        XlsxCell::Empty
+    ));
 }
