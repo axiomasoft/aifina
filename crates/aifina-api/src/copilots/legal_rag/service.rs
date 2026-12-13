@@ -63,3 +63,5 @@ pub fn configured(
         signer,
     })))
 }
+
+pub use aifina_store_pg::adapters::legal_evidence::seal;

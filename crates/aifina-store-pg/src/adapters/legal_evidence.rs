@@ -43,7 +43,28 @@ pub(crate) async fn write(
     req: &str,
     c: Option<&aifina_store_sqlite::engines::art54_1_ru_registries::dossier::Completed>,
 ) -> Result<String, PgStoreError> {
+    if k == legal_evidence::IMPORT {
+        // Global immutable keys can overlap even across distinct packs and organizations.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('legal.sources.import'))")
+            .execute(tx.conn())
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    }
     legal_evidence::write(&mut Transaction(tx.conn()), ctx, k, payload, req, c, false)
         .await
-        .map_err(PgStoreError::Metadata)
+        .map_err(|error| {
+            if k == legal_evidence::IMPORT && error.code == "aifina.tax.conflict" {
+                PgStoreError::Metadata(
+                    ProblemDetails::from_code(
+                        "aifina.idempotency.payload_mismatch",
+                        "Immutable legal source differs",
+                    )
+                    .with_status(409),
+                )
+            } else {
+                PgStoreError::Metadata(error)
+            }
+        })
 }
+
+pub mod seal;

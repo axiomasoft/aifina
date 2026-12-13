@@ -29,7 +29,8 @@ fn forward_sql() -> Result<String, SchemaGenError> {
     sql.push_str(crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL);
     Ok(sql)
 }
-pub(crate) async fn install(pool: &PgPool) -> Result<(), PgStoreError> {
+/// Install or upgrade FinBridge storage using a direct administrative pool.
+pub async fn install(pool: &PgPool) -> Result<(), PgStoreError> {
     let sql = forward_sql().map_err(|e| PgStoreError::Backend(e.to_string()))?;
     let backend = |e: sqlx::Error| PgStoreError::Backend(e.to_string());
     let mut tx = pool.begin().await.map_err(backend)?;

@@ -32,19 +32,67 @@ impl LocalCommand<'_> {
             now_ms,
         } = *self;
         pre_enrich::prepare(ctx, true, &cmd.command_key, &cmd.idempotency_key, payload).await?;
-        let diligence = legal_evidence::prepare(
-            &crate::adapters::NativeSemanticQuery(bus.host.clone()),
-            bus.cas.as_ref(),
-            ctx,
-            cmd,
-            payload,
-            || {
-                service::configured(crate::adapters::current_local_egress())?
-                    .ok_or_else(service::unavailable)
-            },
-            now_ms,
-        )
-        .await?;
+        use aifina_store_sqlite::rusqlite::{OptionalExtension, params};
+        use service::seal;
+        let diligence = if cmd.command_key == legal_evidence::REFRESH {
+            let request = aifina_ports::CommandEnvelope {
+                command_key: cmd.command_key.clone(),
+                idempotency_key: cmd.idempotency_key.clone(),
+                payload: payload.clone(),
+            };
+            seal::prepare(
+                &crate::adapters::NativeSemanticQuery(bus.host.clone()),
+                bus.cas.as_ref(),
+                ctx,
+                &request,
+                || {
+                    service::configured(crate::adapters::current_local_egress())?
+                        .ok_or_else(service::unavailable)
+                },
+                now_ms,
+                |id, record| async move {
+                    let tx = bus
+                        .host
+                        .begin_immediate_write()
+                        .await
+                        .map_err(write_problem)?;
+                    let db = tx.conn().map_err(write_problem)?;
+                    let org = ctx.org_id.as_str();
+                    let pin = record.is_some();
+                    if let Some((check, row)) = record {
+                        let kind = aifina_core::canonicalize_jcs_string(&ctx.actor_kind)
+                            .map_err(write_problem)?;
+                        db.execute(
+                            seal::PIN,
+                            params![
+                                org,
+                                id,
+                                now_ms,
+                                kind.trim_matches('"'),
+                                ctx.actor_id.as_str(),
+                                check,
+                                row,
+                                ctx.correlation_id.as_str()
+                            ],
+                        )
+                        .map_err(write_problem)?;
+                    }
+                    let row = db
+                        .query_row(seal::LOAD, params![org, id], |r| r.get(0))
+                        .optional()
+                        .map_err(write_problem)?;
+                    if pin {
+                        bus.commit_with_seal(tx)?;
+                    } else {
+                        tx.commit().map_err(write_problem)?;
+                    }
+                    Ok(row)
+                },
+            )
+            .await?
+        } else {
+            None
+        };
         let payroll = crate::adapters::pre_tx_prepare_payroll(
             &bus.host,
             bus.entitlement_store.as_deref(),

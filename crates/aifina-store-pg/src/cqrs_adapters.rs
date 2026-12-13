@@ -4,6 +4,7 @@
 
 mod authority;
 mod command;
+mod diligence;
 #[path = "adapters/hitl.rs"]
 mod hitl;
 mod mutation;

@@ -100,6 +100,9 @@ pub(crate) async fn write(
 ) -> Result<String, crate::PgStoreError> {
     authorize(ctx, key).map_err(crate::PgStoreError::Metadata)?;
     verify_principal(tx, ctx).map_err(crate::PgStoreError::Metadata)?;
+    admit_storage(tx)
+        .await
+        .map_err(crate::PgStoreError::Metadata)?;
     let raw = aifina_core::canonicalize_jcs_string(body)
         .map_err(|e| crate::PgStoreError::Backend(e.to_string()))?;
     FinBridgeStore::bind(Transaction(tx.conn()), ctx)

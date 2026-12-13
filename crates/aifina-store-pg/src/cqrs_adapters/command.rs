@@ -215,31 +215,7 @@ impl CommandBus for PgCommandBus {
                 None
             };
             let diligence = if cmd.command_key == legal_evidence::REFRESH {
-                let read = super::PgSemanticQuery::new(self.router.clone());
-                let custody =
-                    crate::PgFileCustody::new(self.router.clone(), self.admission.clone());
-                crate::with_pg_custody_context(
-                    ctx.clone(),
-                    self.pre_admitted_shared,
-                    legal_evidence::prepare(
-                        &read,
-                        &custody,
-                        ctx,
-                        &cmd,
-                        &cmd.payload,
-                        || {
-                            self.registry.clone().ok_or_else(|| {
-                                ProblemDetails::from_code(
-                                    "aifina.infra.upstream_unavailable",
-                                    "Registry unavailable",
-                                )
-                                .with_status(503)
-                            })
-                        },
-                        now_ms,
-                    ),
-                )
-                .await?
+                self.diligence(ctx, &cmd, now_ms).await?
             } else {
                 None
             };
@@ -252,7 +228,12 @@ impl CommandBus for PgCommandBus {
                     current_pg_sandbox_mode(),
                 )
                 .into_owned(),
-                payload_jcs: safe_event_jcs,
+                payload_jcs: if legal_evidence::command_ability(&cmd.command_key).is_some() {
+                    canonicalize_jcs_string(&json!({"requestDigest":payload_sha256}))
+                        .map_err(aifina_tax::adapters::storage::failure)?
+                } else {
+                    safe_event_jcs
+                },
                 occurred_at_utc_ms: now_ms,
             };
             let is_metadata = crate::adapters::metadata::command_ability(

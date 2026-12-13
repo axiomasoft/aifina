@@ -4,13 +4,9 @@ use crate::{
     api::{dispatch_command, query_metadata},
 };
 use aifina_core::{
-    CommandReceiptId, DocumentId, OrgId, PartyId, PrefixedUlid, ProblemDetails,
-    canonicalize_jcs_bytes, canonicalize_jcs_string,
+    CommandReceiptId, OrgId, PartyId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-use aifina_ports::{
-    BoxFuture, CustodyBlobRef, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
-    QueryRequest, SemanticQuery,
-};
+use aifina_ports::{CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::{adapters::legal_evidence::*, rusqlite::params};
 use aifina_testkit::document_scenario::Call;
 use axum::{
@@ -21,13 +17,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Cursor, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::sync::{Arc, atomic::Ordering};
 use tower::ServiceExt;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -35,83 +25,13 @@ const SEARCH_TOOL: &str = "aifina_skd_close_search_legal_rag_r0";
 const CHECK_TOOL: &str = "aifina_edo_check_counterparty_54_1";
 const CRM_TOOL: &str = "aifina_federation_check_counterparty_compliance_54_1";
 
-struct Gateway(AtomicUsize);
-impl EgressPort for Gateway {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        req: &'a EgressRequest,
-    ) -> BoxFuture<'a, std::result::Result<EgressResponse, ProblemDetails>> {
-        Box::pin(async move {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            let request: Value =
-                serde_json::from_slice(req.body_bytes.as_deref().unwrap_or_default())
-                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
-            let d = json!({"org":request["org"],"party":request["party"],"observed_on":"2026-03-15","fresh_through":"2026-04-15","age_months":48,"staff":3,"changes":{},"risk":"Low","block":"None","status":{"terminated":false,"in_liquidation":false,"under_observation":false,"bankrupt":false,"disqualified":false,"invalid_id":false,"unreliable_particulars_days":0},"debt":{"minor":"0","currency":"RUB"},"bad_supplier":false});
-            Ok(EgressResponse {
-                status_code: if request["asOf"] == "2026-03-16" {
-                    503
-                } else {
-                    200
-                },
-                headers: Default::default(),
-                body_bytes: canonicalize_jcs_bytes(&d)
-                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?,
-            })
-        })
-    }
-}
-fn archive() -> Result<(Vec<u8>, String, String)> {
-    let sk = SigningKey::from_bytes(&[71; 32]);
-    let key = hex::encode(sk.verifying_key().as_bytes());
-    let norm = PrefixedUlid::generate("norm")?;
-    let docs = [DocumentId::generate(), DocumentId::generate()];
-    let periods = [
-        json!({"valid_from":"2026-01-01","valid_to":"2026-03-01","published_at":"2026-01-01"}),
-        json!({"valid_from":"2026-03-01","valid_to":null,"published_at":"2026-03-10"}),
-    ];
-    let ids = docs
-        .each_ref()
-        .map(|d| json!({"revision":d,"norm_id":norm}));
-    let texts = ["Clause 17", "Clause 23"];
-    let file = canonicalize_jcs_bytes(&json!({
-        "revisions":([0,1].map(|i|json!({"revision":docs[i],"source_ref":"Gazette","signing_key_ref":key,"sha256":Sha256::digest(texts[i]).to_vec(),"period":periods[i],"text":texts[i]}))),
-        "norms":([0,1].map(|i|json!({"key":ids[i],"period":periods[i],"start":0,"end":9,"verbatim":texts[i]}))),
-        "headings":([0,1].map(|i|json!({"key":ids[i],"period":periods[i],"heading":"Rules"}))),
-        "edges":[{"from":ids[0],"to":ids[1],"period":periods[1]}]}))?;
-    let digest = hex::encode(Sha256::digest(&file));
-    let manifest = canonicalize_jcs_bytes(
-        &json!({"contentPackVersion":2,"files":[{"path":"legal.json","size_bytes":file.len(),"sha256":digest}]}),
-    )?;
-    let signature = sk.sign(&manifest).to_bytes();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in [
-        ("legal.json", file.as_slice()),
-        ("manifest.jcs.json", &manifest),
-        ("manifest.jcs.sig", &signature),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(bytes)?;
-    }
-    Ok((zip.finish()?.into_inner(), digest, key))
-}
+#[path = "../../tests/support/legal_publisher.rs"]
+mod legal_publisher;
+use legal_publisher::{Gateway, REGISTER, packages};
 #[tokio::test]
 async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
     if std::env::var_os("AIFINA_DILIGENCE_SMOKE_CHILD").is_none() {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("config.json");
-        std::fs::write(dir.path().join("signer"), [29; 32])?;
-        std::fs::write(
-            &path,
-            canonicalize_jcs_bytes(
-                &json!({"registry":{"uri":"https://registry.example/check","pin":"f".repeat(64),"threshold":{"minor":"100000","currency":"RUB"}},"gateway_config":"gateway","signing_key":"signer"}),
-            )?,
-        )?;
-        let status = std::process::Command::new(std::env::current_exe()?)
-            .arg("legal_evidence_native_command_custody_and_tools")
-            .env("AIFINA_DILIGENCE_SMOKE_CHILD", "1")
-            .env("AIFINA_DILIGENCE_CONFIG", path)
-            .status()?;
-        assert!(status.success());
+        legal_publisher::configured_child("legal_evidence_native_command_custody_and_tools")?;
         return Ok(());
     }
     let (_dir, _db, _seal, org, init) = initialize().await?;
@@ -119,16 +39,16 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
     let ctx = engine.local_tenant_context(CommandReceiptId::generate())?;
     let party = PartyId::generate();
     let foreign = OrgId::generate();
-    let (bytes, digest, pubkey) = archive()?;
+    let [pack, _] = packages()?;
     let tx = engine.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     for o in [&org, &foreign] {
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",params![o.as_str(),ctx.tenant_id.as_str()])?;
     }
     db.execute("INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES(?1,?2,1,'org','Company','company','{}',1,0,'/')",[org.as_str(),party.as_str()])?;
-    db.execute("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) VALUES(?1,1,'1','stable','global',2,?2,?3,'legal_evidence')",params![PrefixedUlid::generate("pkg")?.as_str(),canonicalize_jcs_string(&json!({"legalVerifyKeyHex":pubkey,"legalEvidenceSha256":digest}))?,hex::encode(Sha256::digest(&bytes))])?;
+    db.execute(REGISTER, params![pack.id, pack.metadata, pack.hash])?;
     tx.commit()?;
-    let gateway = Arc::new(Gateway(AtomicUsize::new(0)));
+    let gateway = Arc::new(Gateway::default());
     let send = async |k: &'static str, tag: &str, v: Value| {
         with_local_egress_port(
             gateway.clone(),
@@ -139,12 +59,7 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
         )
         .await
     };
-    send(
-        IMPORT,
-        "signed-law",
-        json!({"archive_base64":STANDARD.encode(bytes)}),
-    )
-    .await?;
+    send(IMPORT, "signed-law", pack.payload).await?;
     let tool = async |name: &str, args: Value| -> Result<Value> {
         let req = json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":name,"arguments":args}});
         let reply: Value = serde_json::from_str(
@@ -188,7 +103,7 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
             .status,
         503
     );
-    assert_eq!(gateway.0.load(Ordering::Relaxed), 2);
+    assert_eq!(gateway.calls.load(Ordering::Relaxed), 2);
     let args = json!({"party_id":party});
     let full = tool(CHECK_TOOL, args.clone()).await?;
     let crm = tool(CRM_TOOL, args.clone()).await?;

@@ -12,6 +12,7 @@ pub use aifina_store_sqlite::adapters::finbridge::{
     StreamProgress,
 };
 use aifina_tax::ports::TaxStorePort;
+pub use migration::install as install_storage;
 
 /// Use the existing eight-GUC transaction for every FinBridge read and write.
 pub async fn storage<'a>(
@@ -31,7 +32,27 @@ pub async fn storage<'a>(
         )
         .with_status(403));
     }
+    admit_storage(tx).await?;
     FinBridgeStore::bind(super::tax::transaction::Transaction(tx.conn()), ctx).await
+}
+
+// The installer refreshes CDC triggers on tables already used by the tenant
+// prologue. Waiting for its DDL here can deadlock with that trigger refresh.
+async fn admit_storage(tx: &mut TenantTx<'_>) -> Result<(), ProblemDetails> {
+    let ready: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock_shared(hashtext('finbridge_storage_install'))",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .map_err(aifina_tax::adapters::storage::failure)?;
+    if !ready {
+        return Err(
+            ProblemDetails::from_code("INFRA_RETRYABLE", "Storage upgrade in progress")
+                .with_status(503)
+                .with_retryable(true),
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn authorize(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {

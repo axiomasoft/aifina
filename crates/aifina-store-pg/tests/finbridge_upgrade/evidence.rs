@@ -72,7 +72,7 @@ pub(super) fn initial() -> StreamProgress {
 }
 
 impl Host {
-    pub(super) async fn history(&self) -> TestResult {
+    pub(super) async fn history(&self, expected: StreamProgress) -> TestResult {
         let mut tx = self.write().await?;
         let payloads: Vec<(i64, String)> = sqlx::query_as(
             "SELECT cursor_seq,encode(sha256(convert_to(payload_jcs,'UTF8')),'hex')
@@ -123,7 +123,7 @@ impl Host {
                 assert_eq!(hex::encode(Sha256::digest(&delivery[field])), expected);
             }
         }
-        assert_eq!(store.progress(STREAM).await?, Some(initial()));
+        assert_eq!(store.progress(STREAM).await?, Some(expected));
         let checkpoint = store
             .reconciliation(STREAM, CurrencyCode::RUB, 10406, 6)
             .await?
