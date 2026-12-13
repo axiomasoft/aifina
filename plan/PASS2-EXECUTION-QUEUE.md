@@ -92,11 +92,11 @@
 
 ### Card W4.2 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L114` (Tier B [Neon Medium]): - [PASS-2] P5.1b · `crates/aifina-store-pg/src/treasury/mod.rs:1` and SQLite counterpart — populated upgrade/restart, QR and receipt durability, foreign-key inspection and cross-organization reads/writes under live application roles.
+- [x] `L114` (Tier B [Neon Medium]): - [PASS-2] P5.1b · `crates/aifina-store-pg/src/treasury/mod.rs:1` and SQLite counterpart — populated upgrade/restart, QR and receipt durability, foreign-key inspection and cross-organization reads/writes under live application roles. *(closed W4.2c sha=ce8dd6be)*
 - [x] `L115` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.1b · `packs/ru/connector/bank/src/webhook_verifier.rs:1` — exercise six provider wire fixtures, provider-native JWT/JWS, source-network and mTLS checks at Proxyma, signing-key rotation and end-to-end redelivery. *(closed W4.2a sha=58dd3929)*
 - [ ] `L118` (Tier B [Neon Medium]): - `[PASS-2]` `packs/ru/connector/bank/src/{webhook_verifier.rs,storage.rs}`: add provider-native webhook verifiers (RS256/CIDR/SHA1/GOST JWS), restart sweeper for stuck `refresh_pending`/`DISPATCHING` jobs, and positive draft E2E. *(dev-hardened W4.2b sha=9d2fc514)*
-- [ ] `L119` (Tier B [Neon Medium]): - `[PASS-2]` `packs/ru/connector/bank/src/storage.rs`: run 16-task × 1,000 proptest OAuth refresh-fencing race, lease TTL expiry, writer-handover/PITR lost-ACK, and full 6-bank + CBR FAPI wire/429 matrices.
-- [ ] `L120` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-store-pg/src/treasury/mod.rs`: run live TestPg19 `axioma_app` Paired FORCE RLS cross-org isolation, populated upgrade/restart/FK E2E.
+- [x] `L119` (Tier B [Neon Medium]): - `[PASS-2]` `packs/ru/connector/bank/src/storage.rs`: run 16-task × 1,000 proptest OAuth refresh-fencing race, lease TTL expiry, writer-handover/PITR lost-ACK, and full 6-bank + CBR FAPI wire/429 matrices. *(closed W4.2c sha=ce8dd6be)*
+- [x] `L120` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-store-pg/src/treasury/mod.rs`: run live TestPg19 `axioma_app` Paired FORCE RLS cross-org isolation, populated upgrade/restart/FK E2E. *(closed W4.2c sha=ce8dd6be)*
 
 ### Card W4.3 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
