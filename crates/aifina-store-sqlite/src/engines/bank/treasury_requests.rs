@@ -133,6 +133,8 @@ pub(super) async fn command(
         else {
             return Err(invalid("settlement"));
         };
+        // A prior partial debit already allocated to this request is not a
+        // competing match. Reject any other unsettled attribution as ambiguous.
         let rows = db.rows(
                 "SELECT o.id FROM bnk_payment_order_58n o
                  JOIN trs_payment_request p ON p.org_id=o.org_id AND p.id=o.id
@@ -147,7 +149,8 @@ pub(super) async fn command(
                      AND NOT EXISTS (
                        SELECT 1 FROM bnk_statement_tx d WHERE d.org_id=o.org_id AND d.account_id=o.account_id
                        AND d.id<>t.id AND d.provider_tx_id IN (o.id,o.external_draft_id)
-                       AND NOT d.is_credit AND d.status='POSTED_SETTLED')",
+                       AND NOT d.is_credit AND d.status='POSTED_SETTLED'
+                       AND replace(p.settled_rows_jcs, '\"' || d.id || '\":', '')=p.settled_rows_jcs)",
                 vec![ctx.org_id.as_str().into(),request.as_str().into(),id.as_str().into()],
             ).await?;
         if rows.len() != 1 {

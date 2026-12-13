@@ -144,6 +144,9 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         crate::finbridge_tables::append_history_guards(t, out, true);
         crate::stock_tables::guard_origin(t, out, true);
         out.push_str(crate::agent_tables::guards(t.name, true));
+        if t.name == "trs_payment_instruction" {
+            out.push_str(include_str!("treasury_visibility.sql"));
+        }
         if t.name == "kk_legal_cross_ref_edges" {
             out.push_str(&crate::legal_tables::pg_installer());
         }

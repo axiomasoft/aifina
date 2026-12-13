@@ -110,10 +110,12 @@ pub(super) async fn manage(
         line.limit.minor.into(),
         policy.into(),
     ];
+    // The primary key is the only unique key. Naming its columns as an
+    // arbiter requires SELECT visibility on PG before the scope exists.
     let created = db
         .execute(
             "INSERT INTO trs_bdds_limit(org_id,id,currency_code,limit_minor,reserved_minor,consumed_minor,policy)
-             VALUES ($1,$2,$3,$4,0,0,$5) ON CONFLICT(org_id,id) DO NOTHING",
+             VALUES ($1,$2,$3,$4,0,0,$5) ON CONFLICT DO NOTHING",
             args,
         )
         .await?;
