@@ -16,6 +16,7 @@ pub mod advance_unallocation;
 pub mod advance_vat_76_coordinator;
 /// Pure VAT codec, invariant validation, and rate-code derivation.
 pub mod codec;
+mod export_penalty;
 /// KKT FFD 1.2 receipt and UPD reconciler.
 pub mod fiscal_reconciler;
 /// Pure rounded-zero advance capture validator and net/VAT/gross calculator.
@@ -64,6 +65,7 @@ pub fn dispatch_procedure(
     batch_snapshot_jcs: &str,
 ) -> Result<Vec<DeltaOut>, PackErr> {
     match procedure_code {
+        "ru.vat.export_penalty" => export_penalty::run(batch_snapshot_jcs),
         "ru.vat.art170_5pct" | "RU_VAT_SEPARATE_5PCT" => {
             separate_5pct_ppm::run_procedure(batch_snapshot_jcs)
         }

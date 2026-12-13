@@ -1,4 +1,5 @@
 //! Dual-track EAEU compliance routing, 180-day 0% VAT lifecycle, and report projection.
+mod expiry;
 use super::*;
 use crate::engines::eaeu::{EaeuCompliancePolicy, classify_line, queue_status_code};
 use aifina_config_marketplaces::compliance::{
@@ -37,6 +38,9 @@ pub(super) async fn dispatch(
     p: &Value,
     now: i64,
 ) -> Result<String> {
+    if p.get("orgId").is_some_and(|id| id != ctx.org_id.as_str()) {
+        return Err(invalid("foreign organization").with_status(403));
+    }
     match canonical_command(key) {
         CONFIRM_0VAT => confirm_0vat(db, ctx, p).await,
         SWEEP_180D => sweep_180d(db, ctx, p, now).await,
@@ -181,6 +185,9 @@ pub(super) async fn route_report_lines(
         cls.push((id.as_str(), l, classify_line(&pol, l, wb_rt, &cal)?));
     }
     verify_track_disjointness(cls.iter().map(|(id, _, c)| (*id, &c.routed)))?;
+    for (id, _, _) in &cls {
+        db.lock(org, id).await?;
+    }
     let ccy: CurrencyCode = field(h, "currency")?;
     let def_reg = opt_s(p, "sellerTaxRegime").unwrap_or("OSNO");
     let def_rc = opt_s(p, "fallbackVatRateCode");
@@ -221,13 +228,20 @@ pub(super) async fn route_report_lines(
         );
         let mut qa = bind![org, qid.as_str(), lid, cc, tr, tn, hw, wv];
         qa.extend(bind![nd, bd, sd, id_, sla, vd, st, now]);
-        db.execute(qsql, qa).await?;
+        if db.execute(qsql, qa).await? == 0 {
+            let winner = one(db, "SELECT compliance_track FROM mkt_eaeu_customs_stat_queue WHERE org_id=$1 AND report_line_id=$2", bind![org, lid]).await?;
+            if winner["compliance_track"] != tr {
+                return Err(invalid("incompatible compliance track change").with_status(409));
+            }
+            continue;
+        }
         if c.requires_165nk_tracker {
             let ship = l
                 .economic_date
                 .or(l.sale_economic_date)
                 .ok_or_else(|| invalid("date"))?;
-            let bm = l.buyer_paid.map_or(l.net_for_pay.minor, |m| m.minor);
+            l.check_currency(ccy)?;
+            let bm = l.buyer_paid.unwrap_or(l.net_for_pay).minor;
             let reg = l.tax_regime_at_sale.as_deref().unwrap_or(def_reg);
             let rc = fallback_code(&pol, l, reg, def_rc)?;
             let base = Money::new(bm, ccy).map_err(invalid)?;
@@ -236,8 +250,21 @@ pub(super) async fn route_report_lines(
             let (s1, s2) = (ship.to_string(), zt.confirm_due_on.to_string());
             let mut sa = bind![org, sid.as_str(), qid.as_str(), lid, s1, s2];
             sa.extend(bind![reg, rc, bm, ccy.as_str(), now]);
-            db.execute(ssql, sa).await?;
+            changed(db.execute(ssql, sa).await?)?;
         }
+    }
+    Ok(())
+}
+
+fn changed(rows: u64) -> Result<()> {
+    require(rows == 1, "compliance state changed").map_err(|e| e.with_status(409))
+}
+
+fn cabinet(p: &Value, row: &Row) -> Result<()> {
+    if p.get("cabinetId")
+        .is_some_and(|id| id != row["seller_cabinet_id"].as_str())
+    {
+        return Err(invalid("foreign cabinet").with_status(403));
     }
     Ok(())
 }
@@ -245,49 +272,84 @@ pub(super) async fn route_report_lines(
 async fn return_cancel(db: &mut impl SellerWriter, ctx: &TenantCtx, p: &Value) -> Result<String> {
     let (org, qid) = (ctx.org_id.as_str(), req_id(p, "queueId")?);
     db.lock(org, qid.as_str()).await?;
-    let s =
-        "SELECT status,fts_reg_number FROM mkt_eaeu_customs_stat_queue WHERE org_id=$1 AND id=$2";
+    let s = "SELECT q.status,q.fts_reg_number,l.seller_cabinet_id FROM mkt_eaeu_customs_stat_queue q JOIN mkt_seller_report_line l ON l.org_id=q.org_id AND l.id=q.report_line_id WHERE q.org_id=$1 AND q.id=$2";
     let q = one(db, s, bind![org, qid.as_str()]).await?;
-    let prev = q
-        .get("fts_reg_number")
-        .map(String::as_str)
-        .or_else(|| opt_s(p, "previousFtsRegNo"));
+    cabinet(p, &q)?;
+    let prev = q.get("fts_reg_number").map(String::as_str);
+    if opt_s(p, "previousFtsRegNo").is_some_and(|v| Some(v) != prev) {
+        return Err(invalid("registration mismatch").with_status(409));
+    }
     let (ns, sup) = cancel_on_return(parse_status(&q["status"])?, prev)?;
     let nc = queue_status_code(ns);
-    let u = "UPDATE mkt_eaeu_customs_stat_queue SET status=$3,supersedes_fts_reg_no=$4 WHERE org_id=$1 AND id=$2";
-    let (qs, sp) = (qid.as_str(), sup.as_str());
-    db.execute(u, bind![org, qs, nc, sp]).await?;
+    let u = "UPDATE mkt_eaeu_customs_stat_queue SET status=$3,supersedes_fts_reg_no=$4 WHERE org_id=$1 AND id=$2 AND status=$5";
+    changed(
+        db.execute(
+            u,
+            bind![org, qid.as_str(), nc, sup.as_str(), q["status"].as_str()],
+        )
+        .await?,
+    )?;
     jcs(&json!({"aggregateId":qid,"queueId":qid,"status":nc,"supersedesFtsRegNo":sup}))
+}
+
+async fn locked(db: &mut impl SellerWriter, org: &str, id: &str) -> Result<Row> {
+    db.lock(org, id).await?;
+    one(db,"SELECT s.id,s.queue_id,s.shipment_date,s.confirm_due_on,s.seller_tax_regime,s.fallback_vat_rate_code,CAST(s.export_base_minor AS TEXT) AS base,s.currency,s.status,l.seller_cabinet_id,q.status AS queue_status
+        FROM mkt_eaeu_import_statement_165nk s JOIN mkt_eaeu_customs_stat_queue q ON q.org_id=s.org_id AND q.id=s.queue_id AND q.report_line_id=s.report_line_id
+        JOIN mkt_seller_report_line l ON l.org_id=s.org_id AND l.id=s.report_line_id
+        WHERE s.org_id=$1 AND s.id=$2",bind![org,id]).await
 }
 
 async fn confirm_0vat(db: &mut impl SellerWriter, ctx: &TenantCtx, p: &Value) -> Result<String> {
     let org = ctx.org_id.as_str();
-    let (col, id) = if opt_s(p, "statementId").is_some() {
-        ("id", req_id(p, "statementId")?)
+    let id = if p.get("statementId").is_some() {
+        req_id(p, "statementId")?
     } else {
-        ("queue_id", req_id(p, "queueId")?)
+        let qid = req_id(p, "queueId")?;
+        field(
+            &one(
+                db,
+                "SELECT id FROM mkt_eaeu_import_statement_165nk WHERE org_id=$1 AND queue_id=$2",
+                bind![org, qid.as_str()],
+            )
+            .await?,
+            "id",
+        )?
     };
+    let r = locked(db, org, id.as_str()).await?;
+    cabinet(p, &r)?;
+    if p.get("queueId")
+        .is_some_and(|id| id != r["queue_id"].as_str())
+        || r["status"] != "PENDING_180D"
+        || !matches!(r["queue_status"].as_str(), "PENDING" | "SUBMITTED")
+    {
+        return Err(invalid("statement mismatch or already decided").with_status(409));
+    }
     let on = parse_date(p, "confirmedOn")?;
     let lref = opt_s(p, "fnsStatementListRef").ok_or_else(|| invalid("fnsStatementListRef"))?;
-    db.lock(org, id.as_str()).await?;
-    let sql = format!(
-        "SELECT id,queue_id,shipment_date,fallback_vat_rate_code,CAST(export_base_minor AS TEXT) AS base,currency,status FROM mkt_eaeu_import_statement_165nk WHERE org_id=$1 AND {col}=$2"
-    );
-    let r = one(db, &sql, bind![org, id.as_str()]).await?;
     let (pol, _) = load_policy(db, ctx, None).await?;
     let mut tr = tracker_from_row(&r, &pol)?;
-    tr.status = parse_status(&r["status"])?;
+    require(
+        tr.confirm_due_on.to_string() == r["confirm_due_on"],
+        "changed confirmation window",
+    )?;
     tr.confirm(on, lref)?;
     let d = on.inner();
-    let qtr = opt_s(p, "vatSection4Quarter")
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{}-Q{}", d.year(), (d.month() - 1) / 3 + 1));
-    let u1 = "UPDATE mkt_eaeu_import_statement_165nk SET status='CONFIRMED_0VAT',fns_statement_list_ref=$3,confirmed_on=$4,vat_section4_quarter=$5 WHERE org_id=$1 AND id=$2";
+    let qtr = format!("{}-Q{}", d.year(), (d.month() - 1) / 3 + 1);
+    require(
+        p.get("vatSection4Quarter")
+            .is_none_or(|v| v == qtr.as_str()),
+        "wrong VAT quarter",
+    )
+    .map_err(|e| e.with_status(422))?;
+    let u1 = "UPDATE mkt_eaeu_import_statement_165nk SET status='CONFIRMED_0VAT',fns_statement_list_ref=$3,confirmed_on=$4,vat_section4_quarter=$5 WHERE org_id=$1 AND id=$2 AND status='PENDING_180D'";
     let (rid, qid_s, on_s) = (r["id"].as_str(), r["queue_id"].as_str(), on.to_string());
-    db.execute(u1, bind![org, rid, lref, on_s, qtr.as_str()])
-        .await?;
+    changed(
+        db.execute(u1, bind![org, rid, lref, on_s, qtr.as_str()])
+            .await?,
+    )?;
     let u2 = "UPDATE mkt_eaeu_customs_stat_queue SET status='CONFIRMED_0VAT' WHERE org_id=$1 AND id=$2 AND status IN ('PENDING','SUBMITTED')";
-    db.execute(u2, bind![org, qid_s]).await?;
+    changed(db.execute(u2, bind![org, qid_s]).await?)?;
     jcs(
         &json!({"aggregateId":rid,"statementId":rid,"queueId":qid_s,"status":"CONFIRMED_0VAT","fnsStatementListRef":lref,"confirmedOn":on,"vatSection4Quarter":qtr}),
     )
@@ -302,21 +364,43 @@ async fn sweep_180d(
     let as_of = parse_date(p, "asOf")?;
     let org = ctx.org_id.as_str();
     db.lock(org, SWEEP_180D).await?;
-    let (pol, _) = load_policy(db, ctx, None).await?;
+    let mut calculator = None;
     let q_org = "SELECT name FROM core_organization WHERE id=$1";
     let name = one(db, q_org, bind![org]).await?["name"].clone();
-    let s = "SELECT id,queue_id,shipment_date,seller_tax_regime,fallback_vat_rate_code,CAST(export_base_minor AS TEXT) AS base,currency FROM mkt_eaeu_import_statement_165nk WHERE org_id=$1 AND status='PENDING_180D' AND confirm_due_on<$2 ORDER BY id";
+    let s = "SELECT id FROM mkt_eaeu_import_statement_165nk WHERE org_id=$1 AND status='PENDING_180D' AND confirm_due_on<$2 ORDER BY id";
     let firm = opt_s(p, "partnerFirmId")
         .map(str::to_owned)
         .unwrap_or_else(|| ctx.tenant_id.to_string());
-    let mut exp = Vec::new();
-    let u1 = "UPDATE mkt_eaeu_import_statement_165nk SET status='EXPIRED_RECALC_22VAT',recalc_vat_minor=$3,recalc_penalty_minor=0,recalc_account_code=$4,radar_signal_event_id=$5 WHERE org_id=$1 AND id=$2 AND status='PENDING_180D'";
+    let mut decisions = Vec::new();
+    let u1 = "UPDATE mkt_eaeu_import_statement_165nk SET status='EXPIRED_RECALC_22VAT',recalc_vat_minor=$3,recalc_penalty_minor=$6,recalc_account_code=$4,radar_signal_event_id=$5 WHERE org_id=$1 AND id=$2 AND status='PENDING_180D'";
     let u2 = "UPDATE mkt_eaeu_customs_stat_queue SET status='EXPIRED_RECALC_22VAT' WHERE org_id=$1 AND id=$2 AND status IN ('PENDING','SUBMITTED')";
-    for r in db.rows(s, bind![org, as_of.to_string()]).await? {
-        let mut tr = tracker_from_row(&r, &pol)?;
+    for candidate in db.rows(s, bind![org, as_of.to_string()]).await? {
+        let r = locked(db, org, &candidate["id"]).await?;
+        if r["status"] != "PENDING_180D"
+            || !matches!(r["queue_status"].as_str(), "PENDING" | "SUBMITTED")
+        {
+            continue;
+        }
+        cabinet(p, &r)?;
+        let calc = match &mut calculator {
+            Some(c) => c,
+            None => calculator.insert(expiry::Calculator::load(db, ctx, now).await?),
+        };
+        let pol = &calc.policy;
+        let mut tr = tracker_from_row(&r, pol)?;
+        require(
+            tr.confirm_due_on.to_string() == r["confirm_due_on"],
+            "changed confirmation window",
+        )?;
         let Some((_, tax, role)) = tr.evaluate_expiry(as_of, &pol.windows)? else {
             continue;
         };
+        let (penalty, digest, segments) = calc.calculate(&r["shipment_date"], as_of, tax)?;
+        decisions.push((r, tax, role, penalty, digest, segments));
+    }
+    // Validate every snapshot before writing. Transaction locks cover both passes.
+    let mut exp = Vec::with_capacity(decisions.len());
+    for (r, tax, role, penalty, digest, segments) in decisions {
         let eid = PrefixedUlid::generate("evt").map_err(invalid)?;
         let sig: OrgRadarSignalV1 = serde_json::from_value(json!({"partnerFirmId":firm,"orgId":org,"orgDisplayName":name,"taxRegimeCode":r["seller_tax_regime"],"sourceHlc":format!("{now:020}:{eid}"),"signalSeq":now.max(0),"ensFreeSaldoMinor":0,"authorityDemandMinWorkdays":null,"bankStatementLagDays":0,"unpostedEdoOcrCount":0,"payrollNextEnsDueOn":null,"turnoverThresholdBps":0,"monthCloseStep":11,"precloseLight":PrecloseLight::Red,"mtdUhoCount":0,"urgencyScore":100})).map_err(invalid)?;
         sig.validate().map_err(invalid)?;
@@ -327,10 +411,13 @@ async fn sweep_180d(
             eid.as_str(),
             role.as_str(),
         );
+        changed(
+            db.execute(u1, bind![org, rid, tax.minor, rl, es, penalty.minor])
+                .await?,
+        )?;
+        changed(db.execute(u2, bind![org, qid_s]).await?)?;
         enqueue_outbox(db, (org, es, "org.radar.signal.v1"), &body, now).await?;
-        db.execute(u1, bind![org, rid, tax.minor, rl, es]).await?;
-        db.execute(u2, bind![org, qid_s]).await?;
-        exp.push(json!({"statementId":rid,"queueId":qid_s,"status":"EXPIRED_RECALC_22VAT","recalcVat":WireMoney::from(tax),"recalcAccountCode":role,"radarSignalEventId":eid}));
+        exp.push(json!({"statementId":rid,"queueId":qid_s,"status":"EXPIRED_RECALC_22VAT","recalcVat":WireMoney::from(tax),"recalcPenalty":WireMoney::from(penalty),"ruleDigest":digest,"segmentTotals":segments,"recalcAccountCode":role,"radarSignalEventId":eid}));
     }
     jcs(&json!({"aggregateId":ctx.org_id,"asOf":as_of,"expiredCount":exp.len(),"expired":exp}))
 }

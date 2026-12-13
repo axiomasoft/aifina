@@ -9,6 +9,21 @@ use rusqlite::params;
 #[path = "../../../tests/support/eaeu.rs"]
 mod fixture;
 use fixture::{Fx, Test};
+#[path = "../../../../aifina-api/tests/export_compliance_restart/signed.rs"]
+mod signed;
+
+fn install(f: &Fx, pack: &signed::Signed, module: &[u8]) -> Test {
+    let pid = PrefixedUlid::generate("tax")?;
+    let package = PrefixedUlid::generate("pkg")?;
+    f.db.execute("INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) VALUES(?1,2,'2026.10.0','stable','ru',2,?2,?3,'federal_base')", params![package.as_str(),pack.publisher,pack.digest])?;
+    f.db.execute(
+        "UPDATE tax_pack_install SET status='SUPERSEDED' WHERE status='ACTIVE'",
+        [],
+    )?;
+    f.db.execute("INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs,module_bytes)
+        SELECT ?1,i.tenant_id,i.org_id,?1,i.jurisdiction_id,'2026.10.0',?2,?3,'ACTIVE',2,2,?8,?4,?5,?6,'{}',?7 FROM tax_pack_install i LIMIT 1",params![pid.as_str(),pack.digest,pack.signature,pack.manifest,pack.data,pack.bytes,module,package.as_str()])?;
+    Ok(())
+}
 
 #[test]
 fn dual_track_post_and_fk_idempotency() -> Test {
@@ -67,6 +82,17 @@ fn dual_track_post_and_fk_idempotency() -> Test {
     let bid = b2b["id"].as_str().ok_or("bid")?;
     let sub = f.cmd("sellers.eaeu.submit_statform", json!({"queueIds":[bid],"reportingMonth":"2026-05","declarantInn":"7707083893","declarantName":"OOO EAEU Seller","ftsRegNumber":"FTS-2026-0042","humanProof":proof,"mfaEvidence":ev}))?;
     assert_eq!(sub["status"], "SUBMITTED");
+    let mismatch = f
+        .cmd(
+            "sellers.eaeu.return_cancel",
+            json!({"queueId":bid,"previousFtsRegNo":"foreign"}),
+        )
+        .err()
+        .ok_or("forged registration")?;
+    assert_eq!(
+        (mismatch.status, mismatch.code.as_str()),
+        (409, "aifina.validation.invalid_payload")
+    );
     let can = f.cmd("sellers.eaeu.return_cancel", json!({"queueId":bid}))?;
     assert!(
         can["status"] == "PENDING_CANCELLATION_ON_RETURN"
@@ -112,6 +138,37 @@ fn vat_zero_180d_expiry_and_human_proof_submit() -> Test {
     assert!(conf["status"] == "CONFIRMED_0VAT" && conf["vatSection4Quarter"] == "2026-Q4");
     let d180 = f.cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-11-11"}))?;
     assert_eq!(d180["expiredCount"], 0);
+    let _guard = super::tax_tests::SELLER_HOST.blocking_lock();
+    let unpriced = signed::release(None)?;
+    install(&f, &unpriced, &unpriced.module)?;
+    let missing = f
+        .cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-11-12"}))
+        .err()
+        .ok_or("unpriced expiry accepted")?;
+    assert_eq!(
+        (missing.status, missing.code.as_str()),
+        (422, "aifina.validation.invalid_payload")
+    );
+    assert_eq!(missing.detail, "missing signed export penalty schedule");
+    assert!(f.outbox("org.radar.signal.v1")?.is_empty());
+    let rule = signed::schedule();
+    let pack = signed::release(Some(rule.clone()))?;
+    install(&f, &pack, &[0])?;
+    let bad = f
+        .cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-11-12"}))
+        .err()
+        .ok_or("bad digest")?;
+    assert_eq!(
+        (bad.status, bad.code.as_str(), bad.detail.as_str()),
+        (
+            422,
+            "aifina.validation.invalid_payload",
+            "installed component digest mismatch"
+        )
+    );
+    assert!(f.outbox("org.radar.signal.v1")?.is_empty());
+    assert_eq!(f.db.query_row("SELECT COUNT(*) FROM mkt_eaeu_import_statement_165nk WHERE status='PENDING_180D' AND recalc_penalty_minor IS NULL",[],|r|r.get::<_,i64>(0))?,2);
+    install(&f, &pack, &pack.module)?;
     let d181 = f.cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-11-12"}))?;
     let exp = d181["expired"].as_array().ok_or("exp")?;
     let mut mins: Vec<&str> = exp
@@ -125,6 +182,18 @@ fn vat_zero_180d_expiry_and_human_proof_submit() -> Test {
             .all(|e| e["status"] == "EXPIRED_RECALC_22VAT" && e["recalcAccountCode"] == "68.22")
     );
 
+    for (vat, penalty) in [("440000", "44"), ("50001", "5")] {
+        let row = exp
+            .iter()
+            .find(|r| r["recalcVat"]["minor"] == vat)
+            .ok_or("VAT")?;
+        assert_eq!(
+            row["recalcPenalty"],
+            json!({"minor":penalty,"currency":"RUB"})
+        );
+        assert_eq!(row["segmentTotals"], json!([penalty]));
+        assert_eq!(row["ruleDigest"], jcs_sha256_hex(&rule)?);
+    }
     let radars = f.outbox("org.radar.signal.v1")?;
     assert_eq!(radars.len(), 2);
     for raw in radars {
@@ -132,6 +201,17 @@ fn vat_zero_180d_expiry_and_human_proof_submit() -> Test {
         assert_eq!(sig.preclose_light, PrecloseLight::Red);
         sig.validate()?;
     }
+
+    f.seed("split",&[("split","EAEU_DIRECT_EXPORT",2_000_000,"2026-05-15",json!({"destinationCountry":"KZ","commodityCode":"6109100001","grossWeightMg":300000,"direction":"EXPORT","vatRateCode":"OSNO_22"}))])?;
+    f.cmd(POST, json!({"cabinetId":f.cab,"externalReportId":"split"}))?;
+    let split = f.cmd("sellers.eaeu.sweep_180d", json!({"asOf":"2026-12-12"}))?;
+    assert_eq!(split["expiredCount"], 1);
+    let accrued = &split["expired"][0];
+    assert_eq!(accrued["segmentTotals"], json!(["44", "2552", "0"]));
+    assert_eq!(
+        accrued["recalcPenalty"],
+        json!({"minor":"2596","currency":"RUB"})
+    );
 
     for (k, p) in [
         (
