@@ -146,7 +146,7 @@
 - [x] `L163` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.1a — `crates/aifina-schema-gen/src/primary_doc_tables.rs:28`. На существующих базах проверить обновление, перезапуск, составные внешние ключи SQLite и изоляцию двух организаций под ролью axioma_app в PG19. *(closed W5.1a sha=b057913b)*
 - [x] `L164` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P6.1a (Primary Docs Core + Schema):** Exercise live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/reopen/composite-FK suites, idempotent command replay/concurrency, posted-doc mutation locks, and agreement-level cumulative cash-limit locking once P6.1b storage adapters land. *(closed W5.1a sha=b057913b)*
 - [x] `L165` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.1b §6b.3 — `crates/aifina-docs/src/transaction.rs:20`. Verify populated PG19/SQLite3MC upgrades, reopen and foreign keys, Paired FORCE RLS, concurrent posting and lost-response replay against identical document and movement hashes. *(closed W5.1a sha=b057913b)*
-- [ ] `L166` (Tier A [Hydrogen xHigh]): - [PASS-2] P6.1b §6b.4 — `packs/ru/transport-gov/src/upd_503_ukd_502.rs:1`. Run E2E-07 (11а/7а and РНПТ), title goldens, shadow uppsala, XXE/archive rejection, signed pack reproducibility, veraPDF A-2u/A-3u, extraction of source XML and detached signatures, byte determinism and latency.
+- [ ] `L166` (Tier A [Hydrogen xHigh]): - [PASS-2] P6.1b §6b.4 — `packs/ru/transport-gov/src/upd_503_ukd_502.rs:1`. Run E2E-07 (11а/7а and РНПТ), title goldens, shadow uppsala, XXE/archive rejection, signed pack reproducibility, veraPDF A-2u/A-3u, extraction of source XML and detached signatures, byte determinism and latency. *(dev-hardened W5.1b sha=8f62e84b)*
 
 ### Card W5.2 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
