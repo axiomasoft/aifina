@@ -198,7 +198,7 @@
 
 ### Card W5.8 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
-- [ ] `L197` (Tier B [Neon High]): - [PASS-2] P7.1b — `aifina-store-pg/src/adapters/journal/analytics.rs:1` and the SQLite journal adapter. Run §6b.4 populated upgrades, FK inspection, backdating, concurrent/out-of-order commits, crash replay, XOR reconciliation and dual-engine canonical parity.
+- [x] `L197` (Tier B [Neon High]): - [PASS-2] P7.1b — `aifina-store-pg/src/adapters/journal/analytics.rs:1` and the SQLite journal adapter. Run §6b.4 populated upgrades, FK inspection, backdating, concurrent/out-of-order commits, crash replay, XOR reconciliation and dual-engine canonical parity. *(closed W5.8a sha=dc7aaa2c)*
 - [ ] `L198` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.1b — `aifina-store-pg/sql/universal_journal/05_projections.sql:1`. Run §6b.5 live tenant/direction RLS, overlapping-scope disclosure, failed audit commit, standby timeout/primary fallback and EXPLAIN limits under the runtime role. Record the 10M-row cold/warm p95 protocol.
 - [ ] `L199` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.2a — `crates/aifina-analytics/src/reports/mod.rs:1` and `aifina-schema-gen/src/analytics_tables.rs:1`. Verify the report adapters against populated SQLite3MC/PG19, including live RLS, report-to-journal drilldown across permission changes, concurrent posting and watermark replay.
 - [ ] `L200` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P7.2a (Statutory & Mgmt Reports Core):** Wire SemanticQuery storage adapters and verify populated PG19/SQLite3MC live FORCE RLS, permission-change drilldown, concurrent posting, and watermark replay.
