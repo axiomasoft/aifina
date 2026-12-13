@@ -240,8 +240,16 @@ async fn unsigned_procurement_command_is_denied_on_the_native_writer() -> Result
     assert_eq!(tax::command_ability(key), Some("doc.primary.post"));
     let error = command(tx.conn()?, &ctx, key, json!({})).expect_err("signed admission required");
     assert_eq!(
-        (error.status, error.code.as_str()),
-        (403, "aifina.auth.permission_denied")
+        (
+            error.status,
+            error.code.as_str(),
+            error.problem_type.as_str()
+        ),
+        (
+            403,
+            "axioma.auth.permission_denied",
+            "urn:axioma:problem:auth:permission-denied"
+        )
     );
     Ok(())
 }

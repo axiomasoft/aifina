@@ -243,8 +243,12 @@ mod sibling_replay_smoke {
         attempt(&mut first, 1000)?;
         let err = attempt(&mut second, 60_999).unwrap_err();
         assert_eq!(
-            (err.status, err.code.as_str()),
-            (401, "aifina.auth.sibling_token_replayed")
+            (err.status, err.code.as_str(), err.problem_type.as_str()),
+            (
+                401,
+                "axioma.auth.sibling_token_replayed",
+                "urn:axioma:problem:auth:sibling-token-replayed"
+            )
         );
         attempt(&mut second, 61_000)?;
         Ok(())
