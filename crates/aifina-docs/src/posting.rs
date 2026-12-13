@@ -153,7 +153,7 @@ impl PrimaryDocRecorder {
     pub fn check_cash_limit(prior: Money, payment: Money) -> Result<(), ProblemDetails> {
         let total = prior.checked_add(payment).map_err(invalid)?;
         if prior.minor < 0 || payment.minor < 0 || total.minor > 10_000_000 {
-            return Err(invalid("cash payment exceeds the agreement limit"));
+            return Err(invalid("cash payment exceeds the agreement limit").with_status(422));
         }
         Ok(())
     }
@@ -166,19 +166,24 @@ impl DocumentPostingContributor for PrimaryDocRecorder {
 
     fn prepare(&self, lines: Vec<PostingLine>) -> Result<Vec<Movement>, ProblemDetails> {
         // Count magnitudes so splitting a payment or offsetting with a return cannot bypass the ceiling.
-        let cash = lines
-            .iter()
-            .filter(|l| l.resource.scope_kind == ScopeKind::CashDesk50)
-            .try_fold(0_u64, |sum, l| sum.checked_add(l.amount.unsigned_abs()))
-            .ok_or_else(|| invalid("cash amount overflow"))?;
+        let cash = cash_magnitude(
+            lines
+                .iter()
+                .filter(|l| l.resource.scope_kind == ScopeKind::CashDesk50)
+                .map(|l| l.amount),
+        )?;
         if cash != 0 {
-            let payment = Money::new(
-                i64::try_from(cash).map_err(invalid)?,
-                self.prior_cash.currency,
-            )
-            .map_err(invalid)?;
+            let payment = Money::new(cash, self.prior_cash.currency).map_err(invalid)?;
             Self::check_cash_limit(self.prior_cash, payment)?;
         }
         RegisterMovementContributor.prepare(lines)
     }
+}
+
+pub(crate) fn cash_magnitude(
+    mut amounts: impl Iterator<Item = i64>,
+) -> Result<i64, ProblemDetails> {
+    amounts
+        .try_fold(0_i64, |sum, n| sum.checked_add(n.checked_abs()?))
+        .ok_or_else(|| invalid("cash amount overflow"))
 }

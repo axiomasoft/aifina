@@ -10,6 +10,7 @@ use crate::{
 };
 
 const HEADER: &str = "doc_primary_header";
+const CASH: &str = "doc_primary_cash";
 const LINE: &str = "doc_primary_line";
 const ADVANCE: &str = "doc_advance_invoice_link";
 const DEDUP: &str = "doc_primary_dedup_idx";
@@ -66,6 +67,20 @@ pub(crate) fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant { allow_delete: true };
     vec![
         tbl(HEADER, header, policy, vec![]),
+        tbl(
+            CASH,
+            vec![
+                req("agreement_id", Id),
+                opt("paid_minor", Minor).with_check("paid_minor > 0"),
+            ],
+            MutabilityPolicy::MutableTenant {
+                allow_delete: false,
+            },
+            vec![ix(
+                "doc_primary_cash_agreement_idx",
+                vec!["org_id", "agreement_id"],
+            )],
+        ),
         crate::rls_manifest::tables::parties_and_documents::supplier_item_map(),
         tbl(
             DEDUP,
@@ -148,6 +163,10 @@ pub(crate) fn append_constraints(table: &str, ddl: &mut String) {
     let parent = match table {
         "doc_supplier_item_map" | DEDUP => {
             "FOREIGN KEY (org_id, supplier_party_id) REFERENCES party_party (org_id, id)"
+        }
+        CASH => {
+            "FOREIGN KEY (org_id, id) REFERENCES doc_primary_header (org_id, id),
+    FOREIGN KEY (org_id, agreement_id) REFERENCES cat_contract (org_id, id)"
         }
         HEADER => "FOREIGN KEY (org_id, id) REFERENCES doc_header (org_id, id)",
         LINE | ADVANCE => {

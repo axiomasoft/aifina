@@ -31,6 +31,7 @@ pub mod payroll_egress;
 pub mod period_scenario;
 #[cfg(feature = "wasm-guest")]
 pub mod posting_guest;
+pub mod primary_posting_scenario;
 pub mod regcloud;
 pub mod regcloud_import;
 pub mod settlement_scenario;

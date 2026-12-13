@@ -1,5 +1,6 @@
 //! Normalized primary graph on the caller's admitted data-plane transaction.
 pub mod batch;
+mod cash;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
@@ -65,9 +66,16 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
     direction_id: PrefixedUlid,
+    agreement_id: Option<PrefixedUlid>,
     document: PrimaryDocument,
     #[serde(default)]
     render_data: Value,
+}
+
+pub(crate) struct NewDraft {
+    pub ledger: Draft,
+    pub snapshot: String,
+    pub agreement: Option<PrefixedUlid>,
 }
 
 /// Resolve the ledger draft and validate its visibility before persisting children.
@@ -76,7 +84,7 @@ pub(crate) async fn prepare(
     ctx: &TenantCtx,
     key: &str,
     v: &str,
-) -> Result<(PrimaryDocument, Option<(Draft, String)>), ProblemDetails> {
+) -> Result<(PrimaryDocument, Option<NewDraft>), ProblemDetails> {
     verify_org(db, ctx).await?;
     if key != CREATE {
         return Ok((serde_json::from_str(v).map_err(invalid)?, None));
@@ -101,7 +109,14 @@ pub(crate) async fn prepare(
         direction_id: c.direction_id,
     };
     let snapshot = aifina_core::canonicalize_jcs_string(&c.render_data).map_err(invalid)?;
-    Ok((c.document, Some((draft, snapshot))))
+    Ok((
+        c.document,
+        Some(NewDraft {
+            ledger: draft,
+            snapshot,
+            agreement: c.agreement_id,
+        }),
+    ))
 }
 
 fn visible(ctx: &TenantCtx, dir: &str) -> bool {
@@ -131,6 +146,7 @@ pub(crate) async fn save(
     ctx: &TenantCtx,
     d: &PrimaryDocument,
     pg: bool,
+    agreement: Option<PrefixedUlid>,
 ) -> Result<(), ProblemDetails> {
     validate_document(d)?;
     let h = &d.header;
@@ -146,6 +162,9 @@ pub(crate) async fn save(
         vec![org.into(),id.into(),tag(h.kind)?.into(),h.economic_date.to_string().into(),h.doc_signed_on.to_string().into(),h.edo_received_on.map(|x|x.to_string()).unwrap_or_default().into(),h.accepted_on.map(|x|x.to_string()).unwrap_or_default().into(),accepted.into(),cur.into(),i64::from(h.minor_exponent).into(),h.totals.net.minor.into(),h.totals.vat.minor.into(),h.totals.gross.minor.into()]).await?;
     if inserted != 1 {
         return Err(invalid("currency catalog exponent mismatch"));
+    }
+    if let Some(agreement) = agreement {
+        cash::bind(db, org, id, agreement.as_str(), cur).await?;
     }
     let lines = d.lines.iter().enumerate().map(|(i, l)| {
         Ok([
@@ -350,10 +369,10 @@ pub(crate) struct Post {
     pub doc_id: DocumentId,
     /// Compare-and-swap revision after the initial save.
     pub expected_draft_revision: i64,
-    /// Scoped inventory resource for every source line.
+    /// Scoped stock or cash resource for every source line.
     resources: BTreeMap<PrefixedUlid, Resource>,
 }
-/// Resolve dimensions against organization-owned inventory and value accepted quantities.
+/// Value accepted quantities at net for stock and gross for cash settlement.
 pub(crate) async fn movements(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -363,14 +382,20 @@ pub(crate) async fn movements(
     if post.resources.len() != doc.lines.len() {
         return Err(invalid("resource required for every line"));
     }
-    let dimensions = post.resources.iter().map(|(line, r)| {
-        Ok([
-            line.as_str().into(),
-            ctx.org_id.as_str().into(),
-            r.warehouse_id.as_str().into(),
-            r.item_variant_id.as_str().into(),
-        ])
-    });
+    let currency = doc.header.totals.net.currency;
+    let cash = cash::prior(db, ctx, post, currency).await?;
+    let dimensions = post
+        .resources
+        .iter()
+        .filter(|(_, r)| r.scope_kind == ScopeKind::StockSku)
+        .map(|(line, r)| {
+            Ok([
+                line.as_str().into(),
+                ctx.org_id.as_str().into(),
+                r.warehouse_id.as_str().into(),
+                r.item_variant_id.as_str().into(),
+            ])
+        });
     let mut known = std::collections::BTreeSet::new();
     for batch in value_batches(dimensions) {
         let (values, args) = batch?;
@@ -387,23 +412,20 @@ pub(crate) async fn movements(
             .resources
             .get(&l.id)
             .ok_or_else(|| invalid("missing line dimension"))?;
-        if resource.scope_kind != ScopeKind::StockSku {
-            return Err(invalid("stock dimension required"));
-        }
-        if !known.contains(l.id.as_str()) {
+        if cash.is_none() && !known.contains(l.id.as_str()) {
             return Err(hidden());
         }
         let quantity = l.accepted_qty_scaled_11.unwrap_or(l.qty_scaled_11);
         if quantity.raw() != 0 {
-            let amount = l
-                .amounts_for(
-                    quantity,
-                    doc.header.totals.net.currency,
-                    doc.header.minor_exponent,
-                )
-                .map_err(invalid)?
-                .net
-                .minor;
+            let amounts = l
+                .amounts_for(quantity, currency, doc.header.minor_exponent)
+                .map_err(invalid)?;
+            let amount = if cash.is_some() {
+                amounts.gross
+            } else {
+                amounts.net
+            }
+            .minor;
             lines.push(PostingLine {
                 resource: resource.clone(),
                 quantity,
@@ -411,10 +433,14 @@ pub(crate) async fn movements(
             });
         }
     }
-    crate::posting::PrimaryDocRecorder {
-        prior_cash: Money::zero(doc.header.totals.net.currency),
+    let moves = crate::posting::PrimaryDocRecorder {
+        prior_cash: cash.unwrap_or(Money::zero(currency)),
     }
-    .prepare(lines)
+    .prepare(lines)?;
+    if cash.is_some() {
+        cash::record(db, ctx, post, &moves).await?;
+    }
+    Ok(moves)
 }
 /// Lock the ledger header and the open period before loading posting data.
 pub(crate) async fn lock(
