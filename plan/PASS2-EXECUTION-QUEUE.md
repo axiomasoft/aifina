@@ -264,7 +264,7 @@
 - [x] `L244` (Tier B [Neon Medium]): - [PASS-2] P8.3a — `crates/aifina-api/src/copilots/sagas/accounting_saga_orchestrator.rs:1`. Exercise crash recovery around the pivot, partial compensation, grant revocation and day-end digest projection through the production CQRS adapters. *(closed W6.4b sha=186be499)*
 - [x] `L245` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P8.3a (Scenario Runner Sagas & Tier-3 Bank Autopilot Core):** Defer PG19/SQLite3MC populated schema upgrades, live axioma_app RLS/FK enforcement, concurrent receipt replay, and CQRS saga crash-recovery around pivot to PASS-2. *(closed W6.4b sha=186be499)*
 - [x] `L246` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.3b §6b.4, `crates/aifina-store-sqlite/src/adapters/scenario/mod.rs:1`. Reopen PG19 and encrypted SQLite across commit, pivot and lost ACK. Race execute/resume and competing period closures. Verify cross-period and batch red storno against sealed balances. *(closed W6.4b sha=186be499)*
-- [ ] `L247` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.3b §6b.5, `crates/aifina-schema-gen/src/scenario_tables.rs:1`. Verify populated upgrades, SQLite foreign_key_list, live axioma_app read/write isolation and identical tenant-local RRF order, including PG halfvec(512) and SQLite int16 embedding retrieval.
+- [x] `L247` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.3b §6b.5, `crates/aifina-schema-gen/src/scenario_tables.rs:1`. Verify populated upgrades, SQLite foreign_key_list, live axioma_app read/write isolation and identical tenant-local RRF order, including PG halfvec(512) and SQLite int16 embedding retrieval. *(closed W6.4c sha=bcfaf9e3)*
 
 ### Card W6.5 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
