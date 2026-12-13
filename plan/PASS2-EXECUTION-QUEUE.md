@@ -162,7 +162,7 @@
 - [ ] `L173` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P6.3a (Split GOST UKEP & MChD 003 Core):** Exercise certified SKZI/TSP/OCSP, MFA & CPRR registry adapters, durable one-time replay claims/queue recovery across restart, and live PG19 FORCE RLS + SQLite3MC populated upgrades. *(dev-hardened W5.3a sha=abb97c82)*
 - [x] `L174` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.3b §6b.4 — `packs/ru/transport-gov/src/ukep/mod.rs:1`. Exercise populated PG19 and SQLite3MC upgrades and reopening, composite FKs, cross-tenant read/write denial, concurrent challenge claims, and enhancement queue recovery after interruption. *(closed W5.3a sha=abb97c82)*
 - [ ] `L175` (Tier A [Hydrogen xHigh]): - [PASS-2] P6.3b §6b.5 — `crates/aifina-client-bridge/src/core/ukep.rs:1`. Verify PKCS#11/NFC/DSS and nmcades/loopback on target devices, Origin/JWS binding, PIN isolation and zeroization, Flutter/strict TS and licensed E2E-15 with live CPRR, TSP and OCSP. *(dev-hardened W5.3b sha=506c4201)*
-- [ ] `L176` (Tier B [Neon High]): - [PASS-2] P6.4a — `crates/aifina-docs/src/ocr/xpia_orchestrator.rs:70`. Exercise the production malware-verdict, QR/PDF decoder, Docling and audit adapters with mixed-page documents and quota failures. Verify catalog lookups and concurrent EDO attachment through the storage adapters.
+- [ ] `L176` (Tier B [Neon High]): - [PASS-2] P6.4a — `crates/aifina-docs/src/ocr/xpia_orchestrator.rs:70`. Exercise the production malware-verdict, QR/PDF decoder, Docling and audit adapters with mixed-page documents and quota failures. Verify catalog lookups and concurrent EDO attachment through the storage adapters. *(dev-hardened W5.3c sha=7fb7a792)*
 
 ### Card W5.4 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
