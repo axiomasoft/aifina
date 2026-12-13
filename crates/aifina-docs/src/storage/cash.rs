@@ -43,8 +43,11 @@ pub(super) async fn prior(
     } else {
         ScopeKind::CashDesk50
     };
-    if post.resources.values().any(|r| r.scope_kind != scope) {
-        return Err(invalid("resources must match the draft's agreement scope").with_status(422));
+    if let Some((line, _)) = post.resources.iter().find(|(_, r)| r.scope_kind != scope) {
+        return Err(crate::workbench::dimension_error(
+            line,
+            "resources must match the draft's agreement scope",
+        ));
     }
     let Some(link) = links.first() else {
         return Ok(None);

@@ -90,6 +90,14 @@ impl CommandBus for SqliteLocalCommandBus {
             if let Some(receipt) =
                 receipts::replay(&tx, ctx, &cmd, &receipt_payload_jcs, expected_version)?
             {
+                if cmd.command_key == aifina_docs::storage::POST {
+                    aifina_docs::workbench::verify_post_replay(
+                        &ctx.org_id,
+                        &cmd.idempotency_key,
+                        &payload_jcs,
+                        &receipt,
+                    )?;
+                }
                 return Ok(receipt);
             }
             let (tx, license_epoch) = self

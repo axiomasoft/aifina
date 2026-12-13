@@ -49,6 +49,7 @@ pub mod tks_receipts;
 pub mod usn_scenario;
 pub mod vat_advance;
 pub mod vat_scenario;
+pub mod workbench_receipts_scenario;
 
 #[cfg(feature = "finbridge")]
 pub mod finbridge;

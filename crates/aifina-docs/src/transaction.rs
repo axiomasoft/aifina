@@ -36,12 +36,15 @@ pub async fn command<T: PrimaryTransaction>(
         if date != doc.header.economic_date || currency != doc.header.totals.gross.currency {
             return Err(invalid("ledger date or currency mismatch"));
         }
-        let moves = storage::movements(&mut tx.data(), ctx, &doc, &post).await?;
+        let binding = crate::workbench::PostBinding::new(&ctx.org_id, idempotency, v, &post)?;
+        let moves = storage::movements(&mut tx.data(), ctx, &doc, &post)
+            .await
+            .map_err(|error| binding.field_error(error))?;
         tx.post_with_hooks(&post.doc_id, date, currency, None, idempotency)
             .await?;
         let node = tx.writer_node()?;
         storage::post(tx, &post, date, &node, idempotency, moves).await?;
-        post.doc_id
+        return canonicalize_jcs_string(&binding).map_err(invalid);
     } else {
         let (doc, draft) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
         let agreement = if let Some(new) = draft {

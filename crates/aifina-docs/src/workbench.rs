@@ -1,9 +1,14 @@
-//! Keyset page of visible primary drafts from the same tenant snapshot as the line details.
+//! Visible primary drafts and receipt reconciliation for the chief workbench.
 use crate::invalid;
-use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
-use aifina_ports::QueryPage;
+use aifina_core::{
+    CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx,
+    canonicalize_jcs_string, jcs_sha256_hex, scan_json_strict,
+};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryPage};
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
@@ -66,11 +71,14 @@ pub(crate) async fn page(
             .iter()
             .map(|l| json!({"id":l.id,"amount":l.totals.gross}))
             .collect();
-        items.push(json!({"id":id,"orgId":ctx.org_id,"date":get("economic_date")?,
+        let cmd = CommandReceiptId::generate();
+        items.push(
+            json!({"id":id,"orgId":ctx.org_id,"date":get("economic_date")?,
           "number":number,
           "ocrBoxes":ext["ocr_bbox_json"].as_array().cloned().unwrap_or_default(),
           "lines":lines,"resources":ext["resources"].as_object().cloned().unwrap_or_default(),
-          "revision":revision,"cmdId":CommandReceiptId::generate(),"idempotencyKey":format!("post-{id}-{revision}")}));
+          "revision":revision,"cmdId":cmd,"idempotencyKey":format!("post-{cmd}")}),
+        );
     }
     Ok(QueryPage {
         data: json!({"items":items}),
@@ -137,4 +145,255 @@ pub(crate) async fn preview(
         data: json!({"items":items}),
         next_cursor: None,
     })
+}
+
+pub(crate) fn dimension_error(line: &PrefixedUlid, message: &str) -> ProblemDetails {
+    invalid(message)
+        .with_status(422)
+        .with_violations(vec![ProblemViolation {
+            field: format!("/resources/{line}"),
+            code: "invalid_dimension".into(),
+            message: message.into(),
+        }])
+}
+
+// Both hosts persist this result inside the posting transaction. Never echo the
+// idempotency key or infer the command from the currently focused document.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PostBinding {
+    aggregate_id: DocumentId,
+    org_id: OrgId,
+    revision: i64,
+    request_digest: String,
+}
+impl PostBinding {
+    pub(crate) fn new(
+        org: &OrgId,
+        key: &str,
+        body_jcs: &str,
+        post: &crate::storage::Post,
+    ) -> Result<Self, ProblemDetails> {
+        Ok(Self {
+            aggregate_id: post.doc_id.clone(),
+            org_id: org.clone(),
+            revision: post.expected_draft_revision,
+            request_digest: jcs_sha256_hex(&(crate::storage::POST, org, key, body_jcs))
+                .map_err(invalid)?,
+        })
+    }
+
+    fn matches(&self, receipt: &CommandReceipt) -> bool {
+        Self::deserialize(&receipt.data).is_ok_and(|actual| actual == *self)
+    }
+
+    fn instance(&self) -> String {
+        format!("urn:sha256:{}", self.request_digest)
+    }
+
+    pub(crate) fn field_error(&self, problem: ProblemDetails) -> ProblemDetails {
+        if problem.status == 422 && !problem.violations.is_empty() {
+            problem.with_instance(self.instance()).with_retryable(false)
+        } else {
+            problem
+        }
+    }
+}
+
+/// Check a persisted primary posting before the native bridge projects away its
+/// request binding. Older receipts have only the aggregate and the host has
+/// already verified the full payload, version, organization and key.
+pub fn verify_post_replay(
+    org: &OrgId,
+    key: &str,
+    payload_jcs: &str,
+    receipt: &CommandReceipt,
+) -> Result<(), ProblemDetails> {
+    let post: crate::storage::Post = serde_json::from_str(payload_jcs).map_err(invalid)?;
+    let legacy = receipt.data.get("requestDigest").is_none() && !key.starts_with("post-cmd_");
+    if receipt.data["aggregateId"] != post.doc_id.as_str()
+        || (!legacy && !PostBinding::new(org, key, payload_jcs, &post)?.matches(receipt))
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.idempotency.payload_mismatch",
+            "Stored posting receipt does not match the requested draft",
+        )
+        .with_status(409));
+    }
+    Ok(())
+}
+
+/// Frozen editor state, including the OCR boxes and the selected line dimensions.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edit {
+    draft: Value,
+    /// Active OCR box in the draft snapshot.
+    pub ocr_index: Option<u32>,
+    /// Selection anchor and extent in the focused field.
+    pub selection: [u32; 2],
+}
+
+impl Edit {
+    /// Capture after the last edit and before optimistic navigation.
+    pub fn capture(draft: Value, ocr_index: Option<u32>, selection: [u32; 2]) -> Self {
+        Self {
+            draft,
+            ocr_index,
+            selection,
+        }
+    }
+
+    /// The original page item with edits and a fresh attempt identity after rejection.
+    pub fn draft(&self) -> &Value {
+        &self.draft
+    }
+
+    fn request(&self, org: &OrgId) -> Result<(PostBinding, CommandEnvelope), ProblemDetails> {
+        let d = &self.draft;
+        if d["orgId"] != org.as_str() {
+            return Err(
+                ProblemDetails::from_code("aifina.auth.org_mismatch", "Foreign draft")
+                    .with_status(403),
+            );
+        }
+        let cmd =
+            CommandReceiptId::parse(d["cmdId"].as_str().unwrap_or_default()).map_err(invalid)?;
+        let key = format!("post-{cmd}");
+        if d["idempotencyKey"] != key {
+            return Err(invalid("wrong workbench key"));
+        }
+        let payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
+        let body = canonicalize_jcs_string(&payload).map_err(invalid)?;
+        let post = serde_json::from_str(&body).map_err(invalid)?;
+        let binding = PostBinding::new(org, &key, &body, &post)?;
+        Ok((
+            binding,
+            CommandEnvelope {
+                command_key: crate::storage::POST.into(),
+                idempotency_key: key,
+                payload,
+            },
+        ))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Pending {
+    binding: PostBinding,
+    edit: Edit,
+}
+
+/// Pending work is independent of page eviction, focus and delivery order.
+/// Save the checkpoint in scoped client storage before sending any command.
+#[derive(Debug)]
+pub struct PendingPosts {
+    org: OrgId,
+    pending: BTreeMap<DocumentId, Pending>,
+    // Completed drafts disappear from the server page on reload. Retain their
+    // receipt IDs only for this session, to suppress clicks from stale page loads.
+    posted: BTreeMap<DocumentId, CommandReceiptId>,
+}
+
+impl PendingPosts {
+    /// One queue belongs to one authenticated organization.
+    pub fn new(org: &OrgId) -> Self {
+        Self {
+            org: org.clone(),
+            pending: BTreeMap::new(),
+            posted: BTreeMap::new(),
+        }
+    }
+
+    /// Only a new submission advances the ring. Retry and duplicate clicks never advance it.
+    pub fn submit(&mut self, edit: Edit) -> Result<bool, ProblemDetails> {
+        let (binding, _) = edit.request(&self.org)?;
+        if self.posted.contains_key(&binding.aggregate_id) {
+            return Ok(false);
+        }
+        let std::collections::btree_map::Entry::Vacant(slot) =
+            self.pending.entry(binding.aggregate_id.clone())
+        else {
+            return Ok(false);
+        };
+        slot.insert(Pending { binding, edit });
+        Ok(true)
+    }
+
+    /// Serialize outstanding attempts including the untouched draft and cursor.
+    pub fn checkpoint(&self) -> Result<String, ProblemDetails> {
+        canonicalize_jcs_string(&self.pending).map_err(invalid)
+    }
+
+    /// Reject mismatched scope, revision, request or document before offering a replay.
+    pub fn resume(org: &OrgId, raw: &str) -> Result<Self, ProblemDetails> {
+        scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+        let posts = Self {
+            pending: serde_json::from_str(raw).map_err(invalid)?,
+            ..Self::new(org)
+        };
+        for (id, p) in &posts.pending {
+            let (check, _) = p.edit.request(org)?;
+            if check != p.binding || id != &check.aggregate_id {
+                return Err(invalid("invalid pending post"));
+            }
+        }
+        Ok(posts)
+    }
+
+    /// Every outstanding document stays read-only until reconciliation.
+    pub fn pending(&self) -> impl Iterator<Item = &DocumentId> {
+        self.pending.keys()
+    }
+
+    /// Only a matching receipt makes POSTED visible for this document.
+    pub fn posted(&self, id: &DocumentId) -> Option<&CommandReceiptId> {
+        self.posted.get(id)
+    }
+
+    /// Initial send and all retries use the same immutable snapshot.
+    pub fn command(&self, id: &DocumentId) -> Result<CommandEnvelope, ProblemDetails> {
+        let p = self
+            .pending
+            .get(id)
+            .ok_or_else(|| invalid("no pending post"))?;
+        Ok(p.edit.request(&self.org)?.1)
+    }
+
+    /// A valid transport response alone cannot confirm a different command.
+    pub fn acknowledge(&mut self, id: &DocumentId, receipt: &CommandReceipt) -> bool {
+        if !matches!(receipt.status_code, 200 | 201) {
+            return false;
+        }
+        let Some(p) = self.pending.get(id) else {
+            return false;
+        };
+        if !p.binding.matches(receipt) {
+            return false;
+        }
+        self.pending.remove(id);
+        self.posted
+            .insert(id.clone(), receipt.cmd_receipt_id.clone());
+        true
+    }
+
+    /// Only a definitive, matching field rejection releases the editor. A transport
+    /// failure, timeout or in-progress response leaves the original command intact.
+    pub fn reject(&mut self, id: &DocumentId, problem: &ProblemDetails) -> Option<Edit> {
+        let p = self.pending.get(id)?;
+        if problem.status != 422
+            || problem.code != "aifina.validation.invalid_payload"
+            || problem.retryable
+            || problem.same_key
+            || problem.violations.is_empty()
+            || problem.instance.as_ref()? != &p.binding.instance()
+        {
+            return None;
+        }
+        let mut edit = self.pending.remove(id)?.edit;
+        let cmd = CommandReceiptId::generate();
+        edit.draft["cmdId"] = json!(cmd);
+        edit.draft["idempotencyKey"] = json!(format!("post-{cmd}"));
+        Some(edit)
+    }
 }

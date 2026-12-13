@@ -18,8 +18,18 @@ pub(crate) async fn movements(
     doc: &PrimaryDocument,
     post: &Post,
 ) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    if let Some(line) = doc
+        .lines
+        .iter()
+        .find(|line| !post.resources.contains_key(&line.id))
+    {
+        return Err(crate::workbench::dimension_error(
+            &line.id,
+            "resource required for every line",
+        ));
+    }
     if post.resources.len() != doc.lines.len() {
-        return Err(invalid("resource required for every line"));
+        return Err(invalid("unexpected line dimension").with_status(422));
     }
     let currency = doc.header.totals.net.currency;
     let cash = cash::prior(db, ctx, post, currency).await?;

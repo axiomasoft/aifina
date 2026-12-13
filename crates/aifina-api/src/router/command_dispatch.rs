@@ -355,7 +355,8 @@ where
             .with_status(503),
         );
     }
-    let frozen_jcs = if aifina_migration::opening::command(logical_cmd)
+    let frozen_jcs = if logical_cmd == aifina_docs::storage::POST
+        || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
             logical_cmd,
