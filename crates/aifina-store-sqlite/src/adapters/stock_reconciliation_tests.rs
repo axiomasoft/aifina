@@ -1,5 +1,5 @@
 //! Exercise the local production writer and its journal and reconciliation registers.
-use super::tax;
+use super::{journal_host, tax};
 use aifina_config_trade::{stocktake, unbilled::*};
 use aifina_core::*;
 use aifina_testkit::period_scenario::tax_pack_seed::*;
@@ -139,9 +139,6 @@ impl Warehouse {
     }
 }
 
-#[macro_use]
-#[path = "../../../aifina-client-bridge/tests/support/journal_host.rs"]
-mod journal_host;
 #[tokio::test]
 async fn receipt_covers_short_once() -> Result {
     use crate::{standalone_db_opener::*, three_slot_keystore::ThreeSlotKeystoreFile};

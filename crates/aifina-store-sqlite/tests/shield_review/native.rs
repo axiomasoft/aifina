@@ -1,16 +1,10 @@
 //! Reuse the standalone payment fixture inside the actual encrypted bridge store.
 use super::*;
+use crate::adapters::journal_host;
 use crate::three_slot_keystore::ThreeSlotKeystoreFile;
 use aifina_client_bridge::api::*;
 use aifina_testkit::document_scenario::Call;
 
-#[path = "../../../aifina-client-bridge/tests/support/journal_host.rs"]
-#[expect(
-    dead_code,
-    unused_macros,
-    reason = "Initialize with a fixed organization and use the full receipt DTO"
-)]
-mod journal_host;
 const PASSWORD: &str = "StoreTesting#2026!";
 const KEY: &str = "bank.statement.resolve_shield_incident";
 

@@ -14,6 +14,10 @@ pub mod holding;
 #[cfg(test)]
 mod holding_smoke;
 pub mod journal;
+#[cfg(test)]
+#[macro_use]
+#[path = "../../../aifina-client-bridge/tests/support/journal_host.rs"]
+mod journal_host;
 mod lease;
 pub mod metadata;
 pub mod migration_ingest;
