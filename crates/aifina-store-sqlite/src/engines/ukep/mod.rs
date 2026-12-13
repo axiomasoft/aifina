@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 mod mandate;
+mod recovery;
 mod runtime;
 pub(crate) use mandate::RegistryCheck;
 pub use runtime::{Factors, Runtime, Settings};
@@ -17,6 +18,9 @@ pub use runtime::{Factors, Runtime, Settings};
 pub const PREPARE: &str = "edo.signature.prepare";
 /// Commit a verified detached signature.
 pub const SUBMIT: &str = "edo.document.sign_ukep";
+/// Complete one due, previously signed offline BES by envelopeId and signatureId.
+/// Retry a transient provider failure using the same body and idempotency key.
+pub const ENHANCE: &str = "edo.signature.enhance";
 /// Validate the incoming signature and its mandate.
 pub const VALIDATE: &str = "edo.mchd.validate";
 /// Read organization-local mandate status for display.
@@ -29,13 +33,16 @@ const SOURCE: &str = "edo.envelope.signing_source";
 /// Capability required by direct and transport dispatch.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
-        PREPARE | SUBMIT => Some(SUBMIT),
+        PREPARE | SUBMIT | ENHANCE => Some(SUBMIT),
         VALIDATE => Some("edo.mchd.manage"),
         _ => None,
     }
 }
 /// Capability required by a semantic view.
 pub fn query_ability(key: &str) -> Option<&'static str> {
+    if key == recovery::WORK {
+        return Some(SUBMIT);
+    }
     matches!(key, SOURCE | SIGNATURES | MANDATES | CHALLENGE).then_some("edo.envelope.read")
 }
 fn denied() -> ProblemDetails {
@@ -97,6 +104,7 @@ pub async fn query(
     let org = ctx.org_id.as_str();
     let envelope_id = || serde_json::from_value(filters["envelopeId"].clone()).map_err(invalid);
     let data = match key {
+        recovery::WORK => recovery::read(db, ctx, filters, now).await?,
         SOURCE => serde_json::to_value(source(db, ctx, &envelope_id()?).await?).map_err(invalid)?,
         CHALLENGE => {
             let env: DocumentId = envelope_id()?;
@@ -151,12 +159,17 @@ pub async fn query(
     })
 }
 
+enum Claim {
+    New(OneTimeSignChallenge),
+    Recovery(Box<recovery::Work>),
+}
 enum Action {
     Prepare(OneTimeSignChallenge, Vec<u8>),
+    Replay,
     Signature {
         principal: String,
         requires_mandate: bool,
-        challenge: PrefixedUlid,
+        claim: Claim,
         vault: PrefixedUlid,
         digest: [u8; 32],
         cms: Vec<u8>,
@@ -171,6 +184,7 @@ pub struct Prepared {
     envelope_id: DocumentId,
     source: Source,
     body_hash: [u8; 32],
+    binding: Option<String>,
     expires: i64,
     action: Action,
     mandate: Option<RegistryCheck>,
@@ -191,6 +205,13 @@ impl Prepared {
     /// Execute the writer with the verified facts available only to this request.
     pub async fn run<F: std::future::Future>(self, work: F) -> F::Output {
         VERIFIED.scope(Arc::new(self), work).await
+    }
+    fn challenge_jcs(&self, c: &OneTimeSignChallenge) -> Result<String, ProblemDetails> {
+        let mut stored = serde_json::to_value(c).map_err(invalid)?;
+        if let Some(binding) = &self.binding {
+            stored["signerBinding"] = json!(binding);
+        }
+        jcs(&stored)
     }
     /// True when the receipt must report a committed retry.
     pub fn pending(&self) -> bool {
@@ -216,6 +237,7 @@ impl Prepared {
                     "CADES_BES_STAGED_OFFLINE"
                 })
             }
+            Action::Replay => {}
             Action::Validate => r.status = self.mandate.as_ref().map(RegistryCheck::state),
         }
         r
@@ -259,6 +281,9 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     let p = verified(ctx, key, body, now)?;
     scope(db, ctx).await?;
+    if matches!(p.action, Action::Replay) {
+        return Err(conflict());
+    }
     let id = p.envelope_id.as_str();
     let org = ctx.org_id.as_str();
     db.lock(org, id).await?;
@@ -266,7 +291,7 @@ pub async fn command(
         return Err(conflict());
     }
     if let Action::Prepare(c, _) = &p.action {
-        db.execute("INSERT INTO doc_ukep_challenge(org_id,id,envelope_id,actor_id,session_id,challenge_jcs,payload_ref) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![org.into(),c.challenge_id.as_str().into(),id.into(),ctx.actor_id.as_str().into(),ctx.session_id.as_str().into(),jcs(c)?.into(),p.source.artifacts[0].0.as_str().into()]).await?;
+        db.execute("INSERT INTO doc_ukep_challenge(org_id,id,envelope_id,actor_id,session_id,challenge_jcs,payload_ref) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![org.into(),c.challenge_id.as_str().into(),id.into(),ctx.actor_id.as_str().into(),ctx.session_id.as_str().into(),p.challenge_jcs(c)?.into(),p.source.artifacts[0].0.as_str().into()]).await?;
     }
     if let (Action::Validate, Some(check)) = (&p.action, &p.mandate) {
         db.execute(
@@ -281,15 +306,13 @@ pub async fn command(
     if let Action::Signature {
         principal,
         requires_mandate,
-        challenge,
+        claim,
         vault,
         digest,
         cms,
         time,
     } = &p.action
     {
-        if db.rows("SELECT id FROM doc_ukep_challenge WHERE org_id=$1 AND id=$2 AND envelope_id=$3 AND actor_id=$4 AND session_id=$5 AND payload_ref=$6",vec![org.into(),challenge.as_str().into(),id.into(),ctx.actor_id.as_str().into(),ctx.session_id.as_str().into(),p.source.artifacts[0].0.as_str().into()]).await?.is_empty(){return Err(conflict())}
-        let signature = DocumentId::generate();
         let level = if time.is_some() {
             "CADES_X_LONG_TYPE1"
         } else {
@@ -307,7 +330,44 @@ pub async fn command(
         if let Some(request) = p.mandate.as_ref().and_then(RegistryCheck::request_id) {
             inspection["mandateRequestId"] = json!(request);
         }
-        let n=db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,mchd_id,payload_streebog256,cms_der,cades_level,t_sig_ms,inspection_jcs) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,-1),$12) ON CONFLICT(org_id,challenge_id) DO NOTHING",vec![org.into(),signature.as_str().into(),id.into(),ctx.actor_id.as_str().into(),challenge.as_str().into(),vault.as_str().into(),mandate.into(),Param::Bytes(digest.to_vec()),Param::Bytes(cms.clone()),level.into(),time.unwrap_or(-1).into(),jcs(&inspection)?.into()]).await?;
+        let challenge = match claim {
+            Claim::New(c) => c,
+            Claim::Recovery(work) => {
+                work.complete(
+                    db,
+                    &p,
+                    now,
+                    cms,
+                    time.ok_or_else(conflict)?,
+                    &jcs(&inspection)?,
+                )
+                .await?;
+                return jcs(&p.receipt());
+            }
+        };
+        if time.is_none() {
+            inspection["signerBinding"] = json!(p.binding);
+        }
+        let matching = db
+            .rows(
+                "SELECT id FROM doc_ukep_challenge WHERE org_id=$1 AND id=$2 AND envelope_id=$3
+             AND actor_id=$4 AND session_id=$5 AND payload_ref=$6 AND challenge_jcs=$7",
+                vec![
+                    org.into(),
+                    challenge.challenge_id.as_str().into(),
+                    id.into(),
+                    ctx.actor_id.as_str().into(),
+                    ctx.session_id.as_str().into(),
+                    p.source.artifacts[0].0.as_str().into(),
+                    p.challenge_jcs(challenge)?.into(),
+                ],
+            )
+            .await?;
+        if matching.is_empty() {
+            return Err(conflict());
+        }
+        let signature = DocumentId::generate();
+        let n=db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,mchd_id,payload_streebog256,cms_der,cades_level,t_sig_ms,inspection_jcs) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,NULLIF($11,-1),$12) ON CONFLICT(org_id,challenge_id) DO NOTHING",vec![org.into(),signature.as_str().into(),id.into(),ctx.actor_id.as_str().into(),challenge.challenge_id.as_str().into(),vault.as_str().into(),mandate.into(),Param::Bytes(digest.to_vec()),Param::Bytes(cms.clone()),level.into(),time.unwrap_or(-1).into(),jcs(&inspection)?.into()]).await?;
         if n != 1 {
             return Err(conflict());
         }
