@@ -273,16 +273,16 @@ Exercise interrupted Control Plane and pod settlement on PostgreSQL 19 with conc
 
 ### P9.2a sibling admission
 
-- [PASS-2] P9.2a §6a.4 — `aifina-store-pg/src/adapters/flexcrm.rs` and `aifina-store-sqlite/src/adapters/flexcrm.rs`. Exercise replica contention, expiry cleanup under load, store outages, populated upgrades and encrypted host restart.
+- [PASS-2: CLOSED W7.1b sha=d57f6488] P9.2a §6a.4 — `aifina-store-pg/src/adapters/flexcrm.rs` and `aifina-store-sqlite/src/adapters/flexcrm.rs`. Exercise replica contention, expiry cleanup under load, store outages, populated upgrades and encrypted host restart.
 - [PASS-2: CLOSED W7.1a sha=8e8f18db] P9.2a §6a.1–2 — `aifina-bridges/src/flexcrm/sibling.rs`. Extend signed boundary coverage across both transports, including key rotation, identity aliases and ambiguous or revoked grants.
 
 ### P9.2b deal invoices
 
-- [PASS-2] P9.2b §P2.1, §P2.3 — `aifina-store-sqlite/src/adapters/flexcrm/deals.rs` and `apps/aifina-web/src/embed/dealInvoices.ts`. Exercise PG19 cross-replica receipt replay, direction grants, signed outbox delivery after restart, and cursor recovery. Verify PDF/QR navigation with FlexCRM and Vaulter, browser/WebView isolation and cold/warm TTI.
+- [PASS-2: DEV-HARDENED W7.1b sha=d57f6488] P9.2b §P2.1, §P2.3 — `aifina-store-sqlite/src/adapters/flexcrm/deals.rs` and `apps/aifina-web/src/embed/dealInvoices.ts`. Exercise PG19 cross-replica receipt replay, direction grants, signed outbox delivery after restart, and cursor recovery. Verify PDF/QR navigation with FlexCRM and Vaulter, browser/WebView isolation and cold/warm TTI.
 
 ## FlexCRM saga and federation
 
-- [PASS-2] P9.3b §6.1–6.3 — `aifina-store-pg/src/adapters/scenario.rs:36`. Exercise concurrent delivery, rollback, posted-entry reversal, placement isolation and restart on PG19 and SQLite3MC. Verify key rotation, temporal aliases and missed-webhook recovery with the PHP runner.
+- [PASS-2: DEV-HARDENED W7.1b sha=d57f6488] P9.3b §6.1–6.3 — `aifina-store-pg/src/adapters/scenario.rs:36`. Exercise concurrent delivery, rollback, posted-entry reversal, placement isolation and restart on PG19 and SQLite3MC. Verify key rotation, temporal aliases and missed-webhook recovery with the PHP runner.
 - [PASS-2] P9.3b §6.4 — `aifina-api/src/mcp/federation.rs:30`. Verify external pin consumption, QR/PDF delivery and the УПД flow. Activate F04/F05 after the stock provider ships.
 
 ### FlexCRM attendance and payroll

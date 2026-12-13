@@ -302,10 +302,10 @@
 
 ### Card W7.1 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L276` (Tier B [Neon Medium]): - [PASS-2] P9.2a §6a.4 — `aifina-store-pg/src/adapters/flexcrm.rs` and `aifina-store-sqlite/src/adapters/flexcrm.rs`. Exercise replica contention, expiry cleanup under load, store outages, populated upgrades and encrypted host restart.
+- [x] `L276` (Tier B [Neon Medium]): - [PASS-2] P9.2a §6a.4 — `aifina-store-pg/src/adapters/flexcrm.rs` and `aifina-store-sqlite/src/adapters/flexcrm.rs`. Exercise replica contention, expiry cleanup under load, store outages, populated upgrades and encrypted host restart. *(closed W7.1b sha=d57f6488)*
 - [x] `L277` (Tier A [Hydrogen xHigh]): - [PASS-2] P9.2a §6a.1–2 — `aifina-bridges/src/flexcrm/sibling.rs`. Extend signed boundary coverage across both transports, including key rotation, identity aliases and ambiguous or revoked grants. *(closed W7.1a sha=8e8f18db)*
-- [ ] `L281` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P9.2b §P2.1, §P2.3 — `aifina-store-sqlite/src/adapters/flexcrm/deals.rs` and `apps/aifina-web/src/embed/dealInvoices.ts`. Exercise PG19 cross-replica receipt replay, direction grants, signed outbox delivery after restart, and cursor recovery. Verify PDF/QR navigation with FlexCRM and Vaulter, browser/WebView isolation and cold/warm TTI.
-- [ ] `L285` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P9.3b §6.1–6.3 — `aifina-store-pg/src/adapters/scenario.rs:36`. Exercise concurrent delivery, rollback, posted-entry reversal, placement isolation and restart on PG19 and SQLite3MC. Verify key rotation, temporal aliases and missed-webhook recovery with the PHP runner.
+- [ ] `L281` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P9.2b §P2.1, §P2.3 — `aifina-store-sqlite/src/adapters/flexcrm/deals.rs` and `apps/aifina-web/src/embed/dealInvoices.ts`. Exercise PG19 cross-replica receipt replay, direction grants, signed outbox delivery after restart, and cursor recovery. Verify PDF/QR navigation with FlexCRM and Vaulter, browser/WebView isolation and cold/warm TTI. *(dev-hardened W7.1b sha=d57f6488)*
+- [ ] `L285` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P9.3b §6.1–6.3 — `aifina-store-pg/src/adapters/scenario.rs:36`. Exercise concurrent delivery, rollback, posted-entry reversal, placement isolation and restart on PG19 and SQLite3MC. Verify key rotation, temporal aliases and missed-webhook recovery with the PHP runner. *(dev-hardened W7.1b sha=d57f6488)*
 - [ ] `L286` (Tier B [Neon Medium]): - [PASS-2] P9.3b §6.4 — `aifina-api/src/mcp/federation.rs:30`. Verify external pin consumption, QR/PDF delivery and the УПД flow. Activate F04/F05 after the stock provider ships.
 
 ### Card W7.2 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
