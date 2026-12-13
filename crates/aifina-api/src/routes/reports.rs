@@ -12,12 +12,13 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use serde::Deserialize;
 use std::sync::Arc;
 fn invalid(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.analytics.invalid_report", e.to_string()).with_status(422)
 }
 fn request(body: &serde_json::Value) -> Result<QueryRequest, ProblemDetails> {
-    let q: QueryRequest = serde_json::from_value(body.clone()).map_err(invalid)?;
+    let q: QueryRequest = QueryRequest::deserialize(body).map_err(invalid)?;
     if !aifina_store_pg::adapters::reports::registered(&q.view_key) {
         return Err(invalid("unknown report view"));
     }
@@ -67,7 +68,7 @@ async fn export(s: Arc<ApiState>, c: PipelineRequestContext, h: HeaderMap, pdf: 
             .to_owned();
         let (watermark, rows) = if c.parsed_body.get("viewKey").is_some() || pdf {
             let q = request(&c.parsed_body)?;
-            let page = s.semantic_query.execute(&c.tenant_ctx, q).await?;
+            let mut page = s.semantic_query.execute(&c.tenant_ctx, q).await?;
             if page.next_cursor.is_some() {
                 return Err(invalid("export exceeds requested page size"));
             }
@@ -75,25 +76,24 @@ async fn export(s: Arc<ApiState>, c: PipelineRequestContext, h: HeaderMap, pdf: 
                 .as_str()
                 .ok_or_else(|| invalid("missing report watermark"))?
                 .to_owned();
-            (
-                pin,
-                page.data["rows"]
-                    .as_array()
-                    .ok_or_else(|| invalid("missing report rows"))?
-                    .clone(),
-            )
+            let rows = page
+                .data
+                .get_mut("rows")
+                .and_then(serde_json::Value::as_array_mut)
+                .map(std::mem::take)
+                .ok_or_else(|| invalid("missing report rows"))?;
+            (pin, rows)
         } else {
             // A sheet-title-only request creates an empty workbook, as permitted by the original DTO.
             ("0".to_owned(), Vec::new())
         };
-        let pin = watermark.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            aifina_render::skd_pivot_xlsx::render_report(&title, &pin, &rows, pdf)
+        tokio::task::spawn_blocking(move || {
+            aifina_render::skd_pivot_xlsx::render_report(&title, &watermark, &rows, pdf)
+                .map(|bytes| (bytes, watermark))
         })
         .await
         .map_err(invalid)?
-        .map_err(invalid)?;
-        Ok((bytes, watermark))
+        .map_err(invalid)
     }
     .await;
     match result {
@@ -127,14 +127,14 @@ pub(crate) async fn reconciliation(
         if q.view_key != "reports.reconciliation" {
             return Err(invalid("settlement report required"));
         }
-        let period = serde_json::from_value(q.filters["period"].clone()).map_err(invalid)?;
-        let title = serde_json::from_value(c.parsed_body["title"].clone()).map_err(invalid)?;
+        let period = Deserialize::deserialize(&q.filters["period"]).map_err(invalid)?;
+        let title = Deserialize::deserialize(&c.parsed_body["title"]).map_err(invalid)?;
         let page = s.semantic_query.execute(&c.tenant_ctx, q).await?;
         let pin = page.data["pinnedWatermark"]
             .as_str()
             .ok_or_else(|| invalid("missing watermark"))?
             .to_owned();
-        let lines: Vec<_> = serde_json::from_value(page.data["rows"].clone()).map_err(invalid)?;
+        let lines: Vec<_> = Vec::deserialize(&page.data["rows"]).map_err(invalid)?;
         let bytes = tokio::task::spawn_blocking(move || {
             aifina_store_sqlite::engines::reports::reconciliation_act_501::render(
                 &title, period, &lines,
