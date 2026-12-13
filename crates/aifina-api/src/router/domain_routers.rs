@@ -83,7 +83,9 @@ pub(super) fn ledger_and_docs_router() -> OpenApiRouter<Arc<ApiState>> {
             )
             .route(
                 "/api/v1/analytics/grid-window",
-                post(crate::routes::analytics::grid_window),
+                post(crate::routes::analytics::grid_window).layer(axum::Extension(Arc::new(
+                    crate::routes::analytics::GridSessions::default(),
+                ))),
             )
             .route(
                 "/api/v1/analytics/query",

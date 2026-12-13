@@ -232,12 +232,12 @@ pub struct AifinaLocalCore {
 /// Opaque handle for an active virtualized `AxDataGrid` keyset cursor session.
 pub struct GridSession {
     pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
-    pub(crate) state: std::sync::Mutex<Option<crate::grid_session::GridState>>,
+    pub(crate) state: aifina_studio::adapters::WindowSession,
 }
 
 /// Opaque handle for a transient direct-entry form.
 pub struct FormSession {
-    pub(crate) state: std::sync::Mutex<Option<aifina_studio::adapters::form_edit::DraftForm>>,
+    pub(crate) state: std::sync::Mutex<crate::grid_session::DraftState>,
 }
 
 /// Selector for which of the 3 independent keystore slots unlocks the standalone database.

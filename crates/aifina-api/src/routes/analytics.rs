@@ -3,6 +3,7 @@ use crate::{middleware::PipelineRequestContext, router::ApiState, wire::jcs_prob
 use aifina_core::ProblemDetails;
 use aifina_ports::QueryRequest;
 use aifina_store_pg::adapters::journal::analytics::VIEW;
+use aifina_studio::adapters::WindowSession;
 use axum::{
     extract::{Extension, State},
     http::HeaderMap,
@@ -49,14 +50,61 @@ pub(crate) async fn query(
     }
 }
 
+type GridOwner = (
+    aifina_core::TenantId,
+    aifina_core::OrgId,
+    aifina_core::ActorId,
+    aifina_core::SessionId,
+);
+
+/// Bounded per-router cursor history. An evicted session must start at page one.
+#[derive(Default)]
+pub(crate) struct GridSessions(
+    std::sync::Mutex<std::collections::VecDeque<(GridOwner, Arc<WindowSession>)>>,
+);
+
+impl GridSessions {
+    fn session(&self, c: &aifina_core::TenantCtx) -> Result<Arc<WindowSession>, ProblemDetails> {
+        let owner = (
+            c.tenant_id.clone(),
+            c.org_id.clone(),
+            c.actor_id.clone(),
+            c.session_id.clone(),
+        );
+        let mut grids = self.0.lock().map_err(|_| {
+            ProblemDetails::from_code("aifina.studio.invalid_session", "grid lock poisoned")
+                .with_status(500)
+        })?;
+        let session = grids
+            .iter()
+            .position(|(key, _)| key == &owner)
+            .and_then(|i| grids.remove(i))
+            .map(|(_, s)| s)
+            .unwrap_or_default();
+        if grids.len() >= 1024 {
+            let idle = grids
+                .iter()
+                .position(|(_, s)| Arc::strong_count(s) == 1)
+                .ok_or_else(|| {
+                    ProblemDetails::from_code("aifina.studio.grid_busy", "too many active grids")
+                        .with_status(503)
+                })?;
+            grids.remove(idle);
+        }
+        grids.push_back((owner, session.clone()));
+        Ok(session)
+    }
+}
+
 #[utoipa::path(post,path="/api/v1/analytics/grid-window",tag="analytics",
     request_body(content=Object,description="queryEpoch, account filters, optional composite cursor and limit (80–200)"),
     responses((status=200,description="Canonical grid window with pinned footer"),(status=403,description="Report scope denied"),(status=422,description="Invalid window")))]
 pub(crate) async fn grid_window(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    Extension(grids): Extension<Arc<GridSessions>>,
 ) -> Response {
-    use aifina_studio::adapters::grid_window::{WindowRequest, fetch_window};
+    use aifina_studio::adapters::grid_window::WindowRequest;
     let request: WindowRequest = match serde_json::from_value(c.parsed_body.clone()) {
         Ok(request) => request,
         Err(e) => {
@@ -66,7 +114,14 @@ pub(crate) async fn grid_window(
             );
         }
     };
-    match fetch_window(s.semantic_query.as_ref(), &c.tenant_ctx, &request).await {
+    let session = match grids.session(&c.tenant_ctx) {
+        Ok(session) => session,
+        Err(e) => return jcs_problem_response(&e),
+    };
+    match session
+        .fetch(s.semantic_query.as_ref(), &c.tenant_ctx, request)
+        .await
+    {
         Ok(window) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &window, &[]),
         Err(e) => jcs_problem_response(&e),
     }
@@ -91,13 +146,16 @@ pub(crate) async fn form_preview(Extension(c): Extension<PipelineRequestContext>
 
 /// Serve the shared built-in screen through the authenticated pipeline.
 #[utoipa::path(get,path="/api/v1/ui/screens/ledger.manual_memo",tag="studio",responses((status=200,description="Managed form schema")))]
-pub(crate) async fn account_screen() -> Response {
-    match serde_json::from_str::<serde_json::Value>(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA) {
-        Ok(schema) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &schema, &[]),
-        Err(e) => jcs_problem_response(
-            &ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string())
-                .with_status(500),
-        ),
+pub(crate) async fn account_screen(Extension(c): Extension<PipelineRequestContext>) -> Response {
+    use aifina_ports::UiSchemaProvider;
+    match aifina_studio::adapters::AccountCard
+        .get_ui_schema(&c.tenant_ctx, "ledger.manual_memo")
+        .await
+    {
+        Ok(doc) => {
+            crate::wire::jcs_json_response(axum::http::StatusCode::OK, &doc.schema_json, &[])
+        }
+        Err(e) => jcs_problem_response(&e),
     }
 }
 

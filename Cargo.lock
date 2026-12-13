@@ -1174,6 +1174,7 @@ dependencies = [
  "arc-swap",
  "axioma-studio",
  "base64 0.23.1",
+ "blake3",
  "cel",
  "ed25519-dalek",
  "hex",
@@ -1187,6 +1188,7 @@ dependencies = [
  "sha2 0.10.9",
  "syn 2.0.119",
  "tokio",
+ "zstd",
 ]
 
 [[package]]

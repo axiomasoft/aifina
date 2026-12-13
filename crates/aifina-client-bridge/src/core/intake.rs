@@ -59,7 +59,6 @@ impl SqliteLocalCommandBus {
 pub(super) fn built_in_screen(id: &str) -> Option<&'static str> {
     match id {
         "migration.wizard" => Some(aifina_migration::opening::WIZARD),
-        "ledger.manual_memo" => Some(aifina_studio::adapters::ACCOUNT_CARD_SCHEMA),
         _ => None,
     }
 }

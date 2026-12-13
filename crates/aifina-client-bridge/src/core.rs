@@ -330,16 +330,18 @@ mod ukep_smoke;
 impl LocalCoreEngine {
     pub(crate) async fn grid_window(
         &self,
-        request: &aifina_studio::adapters::grid_window::WindowRequest,
+        session: &aifina_studio::adapters::WindowSession,
+        request: aifina_studio::adapters::grid_window::WindowRequest,
     ) -> Result<aifina_studio::domain::grid_window::GridWindowDto, ProblemDetailsDto> {
         let ctx = self.local_tenant_context(aifina_core::CommandReceiptId::generate())?;
-        aifina_studio::adapters::grid_window::fetch_window(
-            &crate::adapters::NativeSemanticQuery(self.host.clone()),
-            &ctx,
-            request,
-        )
-        .await
-        .map_err(problem_from_core)
+        session
+            .fetch(
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                &ctx,
+                request,
+            )
+            .await
+            .map_err(problem_from_core)
     }
 }
 

@@ -61,6 +61,15 @@ impl LocalCoreEngine {
         if let Some(screen) = self.persona_screen(schema_id).await? {
             return Ok(screen);
         }
+        if schema_id == "ledger.manual_memo" {
+            use aifina_ports::UiSchemaProvider;
+            let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+            let doc = aifina_studio::adapters::AccountCard
+                .get_ui_schema(&ctx, schema_id)
+                .await
+                .map_err(problem_from_core)?;
+            return canonicalize_jcs_string(&doc.schema_json).map_err(crate::grid_session::invalid);
+        }
         if let Some(schema) = super::intake::built_in_screen(schema_id) {
             let doc: serde_json::Value =
                 serde_json::from_str(schema).map_err(crate::grid_session::invalid)?;
