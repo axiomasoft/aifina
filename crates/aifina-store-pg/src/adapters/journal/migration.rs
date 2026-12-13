@@ -63,7 +63,7 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
     }
     // The deploy role owns these FORCE RLS relations but has no cross-tenant read policy.
     // Exclusive DDL locks keep the temporary owner visibility private until FORCE is restored.
-    let migration_tables = [
+    let mut migration_tables = vec![
         "fin_posting_group",
         "fin_journal_entry",
         "fin_journal_line",
@@ -80,7 +80,21 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
         "rpt_rollup_analytic_month",
         "rpt_rollup_corr_month",
     ];
-    for table in migration_tables {
+    // Filed-period recovery also reads tax evidence when present. Preserve the
+    // original FORCE setting on older catalogs without all three sources.
+    for table in ["tax_period_lock", "tax_filing_unit", "tax_regime"] {
+        let forced: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass($1) AND relforcerowsecurity)",
+        )
+        .bind(format!("public.{table}"))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(backend)?;
+        if forced {
+            migration_tables.push(table);
+        }
+    }
+    for table in &migration_tables {
         sqlx::raw_sql(AssertSqlSafe(format!(
             "ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY"
         )))

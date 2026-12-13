@@ -35,6 +35,14 @@ impl TestDatabase {
         name: &'static str,
         with_control_plane: bool,
     ) -> Result<(Self, PgPool), String> {
+        Self::with_baseline(name, with_control_plane, PG19_SDK_BASELINE_TABLES_RLS_SQL).await
+    }
+
+    pub(crate) async fn with_baseline(
+        name: &'static str,
+        with_control_plane: bool,
+        baseline: &str,
+    ) -> Result<(Self, PgPool), String> {
         let server = SERVER
             .get_or_init(|| TestPg19::start("api", "postgres", ADMIN_PASSWORD))
             .as_ref()
@@ -75,11 +83,8 @@ impl TestDatabase {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        for ddl in [
-            PG19_SDK_BASELINE_TABLES_RLS_SQL,
-            DATA_PLANE_IDEMPOTENCY_DDL_SQL,
-        ] {
-            sqlx::raw_sql(ddl)
+        for ddl in [baseline, DATA_PLANE_IDEMPOTENCY_DDL_SQL] {
+            sqlx::raw_sql(AssertSqlSafe(ddl))
                 .execute(&pool)
                 .await
                 .map_err(|e| e.to_string())?;
