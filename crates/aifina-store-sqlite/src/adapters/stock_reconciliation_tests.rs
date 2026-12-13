@@ -119,10 +119,19 @@ impl Warehouse {
     fn write(&self, key: &str, v: Value) -> Result<Value> {
         let mut ctx = self.ctx.clone();
         ctx.correlation_id = CommandReceiptId::generate();
-        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let nested = !self.db.is_autocommit();
+        self.db.execute_batch(if nested {
+            "SAVEPOINT write_stock"
+        } else {
+            "BEGIN IMMEDIATE"
+        })?;
         let r = tax::command(&self.db, &ctx, key, &v, ctx.correlation_id.as_str(), NOW);
-        self.db
-            .execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+        self.db.execute_batch(match (nested, r.is_ok()) {
+            (true, true) => "RELEASE write_stock",
+            (true, false) => "ROLLBACK TO write_stock; RELEASE write_stock",
+            (false, true) => "COMMIT",
+            (false, false) => "ROLLBACK",
+        })?;
         Ok(serde_json::from_str(&r?)?)
     }
     fn move_units(&self, date: &str, qty: i64, cost: Option<i64>) -> Result<Value> {
@@ -145,7 +154,7 @@ async fn receipt_covers_short_once() -> Result {
     use aifina_client_bridge::api::*;
     use aifina_testkit::{document_scenario::Call, license};
     use journal_host::envelope;
-    let (root, _, _, org, init) = journal_host::initialize().await?;
+    let (root, dir, seal, org, init) = journal_host::initialize().await?;
     let signer = license::test_signing_key();
     let license = license::signed_license_until(&signer, 2, "2029-12-31T23:59:59Z")?;
     let mut grant: Value = serde_json::from_str(&license)?;
@@ -194,9 +203,29 @@ async fn receipt_covers_short_once() -> Result {
     post(Call::new(sale.0, "short", sale.1)).await?;
     let receipt = Call::new(receipt.0, "cover", receipt.1);
     let first = dispatch_command(&core, envelope(&org, receipt.clone())?).await?;
-    let repeated = dispatch_command(&core, envelope(&org, receipt)?).await?;
+    shutdown_graceful(&core, 5000).await?;
+    let core = open_local_core(
+        dir,
+        org.to_string(),
+        "in_memory_empty_test".into(),
+        KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+        seal,
+    )
+    .await?;
+    let repeated = dispatch_command(&core, envelope(&org, receipt.clone())?).await?;
+    let mut conflicting = receipt;
+    conflicting.body["cost"] = money(331);
+    let p = dispatch_command(&core, envelope(&org, conflicting)?)
+        .await
+        .err()
+        .ok_or("replaced cover")?;
+    assert_eq!(
+        (p.status, p.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
     assert!(repeated.idempotency_replayed);
     assert_eq!(first.cmd_receipt_id, repeated.cmd_receipt_id);
+    shutdown_graceful(&core, 5000).await?;
     w.db = open(true)?.0;
     let facts:(i64,i64,i64,i64,i64,i64)=w.db.query_row("SELECT COUNT(*),c.actual_minor,c.released_minor,l.remaining_cost_minor,l.remaining_qty_micro,(SELECT COUNT(*) FROM inv_stock_movement WHERE org_id=?1) FROM inv_short_position_cover c JOIN inv_cost_lot_state l ON l.org_id=c.org_id AND l.id=c.cost_lot_id AND l.root_lot_id=c.root_lot_id JOIN inv_short_position s ON s.org_id=c.org_id AND s.id=c.short_position_id AND s.status='COVERED' WHERE c.org_id=?1",[org.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
     assert_eq!(facts, (1, 220, 200, 110, 1_000_000, 2));
@@ -209,7 +238,6 @@ async fn receipt_covers_short_once() -> Result {
         assert_eq!(w.balance(role)?, expected);
     }
     assert_eq!(w.scalar("SELECT (SELECT count(*) FROM ru_vat_purchase_book WHERE org_id=?1)+(SELECT count(*) FROM ru_usn_kudir_entry WHERE org_id=?1)")?,0);
-    shutdown_graceful(&core, 5000).await?;
     Ok(())
 }
 #[test]
@@ -222,7 +250,8 @@ fn stocktake_during_movements() -> Result {
     for (m, user) in [(&member, &w.ctx.actor_id), (&id("mem")?, &other)] {
         w.db.execute("INSERT INTO core_membership(org_id,id,created_at,user_id,role) VALUES(?1,?2,1,?3,'owner')",(org.as_str(),m,user.as_str()))?;
     }
-    w.move_units(date, 20, Some(2000))?;
+    install_cost_policy(&w)?;
+    let root = w.move_units(date, 20, Some(2000))?;
     let sheet=w.write("inventory.stocktake.open",json!({"warehouseId":w.base["warehouseId"],"itemVariantId":w.base["itemVariantId"],"custody":"OWN","commission":{"members":[member],"method":"FIFO","accountId":w.base["accountId"]}}))?;
     let sheet = json!({"stocktakeId":sheet["aggregateId"]});
     for _ in 0..3 {
@@ -231,7 +260,9 @@ fn stocktake_during_movements() -> Result {
     w.move_units(date, 2, Some(200))?;
     let mut scan = sheet.clone();
     scan["rawQtyMicro"] = json!("18000000");
-    w.write(stocktake::RECORD, scan)?;
+    w.write(stocktake::RECORD, scan.clone())?;
+    scan["rawQtyMicro"] = json!("19000000");
+    refused(w.write(stocktake::RECORD, scan), 409)?;
     w.move_units(date, 1, None)?;
     let refusal = w
         .write(stocktake::APPROVE, sheet.clone())
@@ -252,6 +283,16 @@ fn stocktake_during_movements() -> Result {
         json!({"stocktakeId":sheet["stocktakeId"],"bookQtyMicro":"20000000","rawQtyMicro":"18000000","adjustedQtyMicro":"19000000","varianceQtyMicro":"-1000000","status":"CLOSED"})
     );
     assert_eq!((w.balance(WRITE_OFF.0)?, w.balance(INPUT_TAX.0)?), (100, 0));
+    // Four units sold, one written off, fifteen still on the original layer.
+    let (doc, line) = w.document("LANDED_COST_DELTA", "2027-01-20", 20, 200, 0)?;
+    w.write(
+        "inventory.adjust_cost",
+        json!({"documentId":doc,"lineId":line,"lotId":root["lotIds"][0]}),
+    )?;
+    for (terminal, total) in [("SOLD_AT_PERIOD", 40), ("WRITE_OFF", 10), ("STOCK", 150)] {
+        assert_eq!(w.scalar(&format!("SELECT sum(delta_minor) FROM inv_cost_adjustment_allocation WHERE org_id=?1 AND terminal_type='{terminal}'"))?,total);
+    }
+    assert_eq!((w.balance(WRITE_OFF.0)?, w.balance(INPUT_TAX.0)?), (110, 0));
     Ok(())
 }
 
@@ -268,27 +309,19 @@ fn invoice_trueup_by_sale_period() -> Result {
     w.move_units("2026-03-01", 3, None)?;
     let date = "2026-04-01";
     let (doc, line) = w.document(INVOICE, date, 4, 4400, 880)?;
-    let audit = id("sig")?;
-    w.db.execute_batch(&seed_tax_pack_sql())?;
-    let policy = json!({"materiality":money(100000),"simplified":true,"vatReceiptCutoffDay":25,"vatDeductionYears":3,"art54ClaimYears":3,"packSha256":TEST_PACK_SHA256,"ruleSnapshotHash":TEST_POLICY_SNAPSHOT_HASH,
-        "roles":{"operatingExpenseCode":SOLD.0,"operatingIncomeCode":"90.01.1","pnlExpenseCode":"91.02","pnlIncomeCode":"91.01","equityExpenseCode":"84.01","equityIncomeCode":"84.01","vatInputCode":INPUT_TAX.0,"vatOutputCode":"68.02","payableCode":PAYABLE.0,"receivableCode":"62.01","mgmtExpenseCode":SOLD.1,"mgmtIncomeCode":"M.REV","mgmtPayableCode":PAYABLE.1,"mgmtReceivableCode":"M.AR","mgmtVatInputCode":INPUT_TAX.1,"mgmtVatOutputCode":"M.VAT_PAY"}});
-    w.db.execute("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES(?1,?2,'2020-01-01',1,?3)",params![org,id("pol")?,policy.to_string()])?;
-    for year in [2024, 2026] {
-        w.db.execute("INSERT INTO tax_payer_state(org_id,id,created_at,metric_key,period_year,as_of,value_minor,raw_decimal,source_watermark,rebuilt_at) VALUES(?1,?2,1,'PROFIT_TAX_BASE',?3,?4,10000,'RUB',1,1)",params![org,id("tax")?,year,format!("{year}-01-01")])?;
-    }
+    install_cost_policy(&w)?;
     for state in ["SOFT_CLOSED", "HARD_CLOSED", "BFO_APPROVED_SEALED"] {
         w.db.execute("UPDATE fin_period_lock SET lock_status=?2,lock_epoch=lock_epoch+1 WHERE org_id=?1 AND book_code='RSBU' AND period_id='2024-11'",[org,state])?;
     }
-    w.db.execute("INSERT OR IGNORE INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES(?1,'RUB','643',2,'HALF_UP','HALF_UP',1)",[id("cur")?])?;
-    w.db.execute("INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,accepted_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor) VALUES(?1,?2,?3,?4,?4,?4,'RUB',2,4400,880,5280)",params![org,doc,INVOICE,date])?;
-    w.db.execute("INSERT INTO doc_primary_line(org_id,id,document_id,line_no,qty_scaled_11,price_scaled_11,rate_num,rate_den,rounding_mode,net_minor,vat_minor,gross_minor) VALUES(?1,?2,?3,1,'400000000000','1100000000000',20,100,'HALF_UP',4400,880,5280)",params![org,line,doc])?;
-    w.db.execute("INSERT INTO doc_edo_envelope(org_id,id,document_id,operator_code,box_id,counterparty_participant_id) VALUES(?1,?2,?3,'operator','box','party')",(org,&audit,&doc))?;
-    w.db.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",params![org,audit,"0".repeat(64)])?;
-    w.db.execute("INSERT INTO doc_ukep_challenge(org_id,id,envelope_id,actor_id,session_id,challenge_jcs,payload_ref) VALUES(?1,?2,?2,?3,?4,'{}','payload')",params![org,audit,w.ctx.actor_id.as_str(),w.ctx.session_id.as_str()])?;
-    w.db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,payload_streebog256,cms_der,cades_level,inspection_jcs) VALUES(?1,?2,?2,?3,?2,?2,zeroblob(32),X'01','CADES_BES','{}')",params![org,audit,w.ctx.actor_id.as_str()])?;
+    evidence(&w, INVOICE, &doc, &line, 4400, 880)?;
     let match_line = json!({"documentId":doc,"lineId":line,"lotId":receipt["lotIds"][0]});
     w.write("inventory.match_invoice", match_line.clone())?;
-    assert!(w.write("inventory.match_invoice", match_line).is_err());
+    refused(w.write("inventory.match_invoice", match_line), 409)?;
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM inv_cost_adjustment_allocation WHERE org_id=?1")?,
+        2
+    );
+    assert_eq!(w.scalar("SELECT count(*) FROM fin_tax_amended_delta WHERE org_id=?1 AND err_year_tax_rate_bps=2000 AND tax_delta_minor=-20 AND source_line_no>0 AND currency='RUB'")?,1);
     assert_eq!(
         (
             w.balance(UNBILLED.0)?,
@@ -303,3 +336,40 @@ fn invoice_trueup_by_sale_period() -> Result {
     assert_eq!(w.scalar("SELECT COUNT(*) FROM inv_cost_adjustment_allocation a JOIN fin_journal_line l ON l.org_id=a.org_id AND l.entry_id=a.posting_entry_id AND l.line_no=a.posting_line_no WHERE a.org_id=?1 AND a.delta_minor=300 AND a.amendment_id IS NULL AND l.nu_amount_minor=300")?,1);
     Ok(())
 }
+
+fn refused(r: Result<Value>, status: u16) -> Result {
+    let e = r.expect_err("rejected stock action");
+    let p = e.downcast_ref::<ProblemDetails>().ok_or("problem")?;
+    assert_eq!(
+        (p.status, p.code.as_str()),
+        (status, "aifina.validation.invalid_payload")
+    );
+    Ok(())
+}
+fn install_cost_policy(w: &Warehouse) -> Result {
+    let org = w.ctx.org_id.as_str();
+    w.db.execute_batch(&seed_tax_pack_sql())?;
+    let policy = json!({"materiality":money(100000),"simplified":true,"vatReceiptCutoffDay":25,"vatDeductionYears":3,"art54ClaimYears":3,"packSha256":TEST_PACK_SHA256,"ruleSnapshotHash":TEST_POLICY_SNAPSHOT_HASH,
+        "roles":{"operatingExpenseCode":SOLD.0,"operatingIncomeCode":"90.01.1","pnlExpenseCode":"91.02","pnlIncomeCode":"91.01","equityExpenseCode":"84.01","equityIncomeCode":"84.01","vatInputCode":INPUT_TAX.0,"vatOutputCode":"68.02","payableCode":PAYABLE.0,"receivableCode":"62.01","mgmtExpenseCode":SOLD.1,"mgmtIncomeCode":"M.REV","mgmtPayableCode":PAYABLE.1,"mgmtReceivableCode":"M.AR","mgmtVatInputCode":INPUT_TAX.1,"mgmtVatOutputCode":"M.VAT_PAY"}});
+    w.db.execute("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES(?1,?2,'2020-01-01',1,?3)",params![org,id("pol")?,policy.to_string()])?;
+    for year in [2024, 2026] {
+        w.db.execute("INSERT INTO tax_payer_state(org_id,id,created_at,metric_key,period_year,as_of,value_minor,raw_decimal,source_watermark,rebuilt_at) VALUES(?1,?2,1,'PROFIT_TAX_BASE',?3,?4,10000,'RUB',1,1)",params![org,id("tax")?,year,format!("{year}-01-01")])?;
+    }
+    Ok(())
+}
+fn evidence(w: &Warehouse, kind: &str, doc: &str, line: &str, net: i64, vat: i64) -> Result {
+    let date = "2026-04-01";
+    let org = w.ctx.org_id.as_str();
+    let audit = id("sig")?;
+    w.db.execute("INSERT OR IGNORE INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES(?1,'RUB','643',2,'HALF_UP','HALF_UP',1)",[id("cur")?])?;
+    w.db.execute("INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,accepted_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor) VALUES(?1,?2,?3,?4,?4,?4,'RUB',2,?5,?6,?5+?6)",params![org,doc,kind,date,net,vat])?;
+    w.db.execute("INSERT INTO doc_primary_line(org_id,id,document_id,line_no,qty_scaled_11,price_scaled_11,rate_num,rate_den,rounding_mode,net_minor,vat_minor,gross_minor) VALUES(?1,?2,?3,1,'400000000000','1100000000000',20,100,'HALF_UP',?4,?5,?4+?5)",params![org,line,doc,net,vat])?;
+    w.db.execute("INSERT INTO doc_edo_envelope(org_id,id,document_id,operator_code,box_id,counterparty_participant_id) VALUES(?1,?2,?3,'operator','box','party')",(org,&audit,doc))?;
+    w.db.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",params![org,audit,jcs_sha256_hex(&audit)?])?;
+    w.db.execute("INSERT INTO doc_ukep_challenge(org_id,id,envelope_id,actor_id,session_id,challenge_jcs,payload_ref) VALUES(?1,?2,?2,?3,?4,'{}','payload')",params![org,audit,w.ctx.actor_id.as_str(),w.ctx.session_id.as_str()])?;
+    w.db.execute("INSERT INTO doc_ukep_signature(org_id,id,envelope_id,actor_id,challenge_id,signer_vault_id,payload_streebog256,cms_der,cades_level,inspection_jcs) VALUES(?1,?2,?2,?3,?2,?2,zeroblob(32),X'01','CADES_BES','{}')",params![org,audit,w.ctx.actor_id.as_str()])?;
+    Ok(())
+}
+
+#[path = "../../tests/stock_reconciliation/lineage.rs"]
+mod lineage;

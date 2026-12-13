@@ -1,0 +1,191 @@
+//! Deterministic stock inputs and expected business rows for competing-writer tests.
+use super::*;
+const KITCHEN: &str = "/api/v1/seams/catering/kitchen-consumption";
+const WH: &str = "cst_00000000000000000000000001";
+const EXPECT: [(&str, i64, i64); 2] = [("FIFO", 100, 500), ("AVCO", 150, 450)];
+fn sku(method: &str) -> &'static str {
+    if method == "FIFO" {
+        "sku_00000000000000000000000001"
+    } else {
+        "sku_00000000000000000000000002"
+    }
+}
+async fn prepare(
+    h: &Host,
+    method: &str,
+    tag: u32,
+    n: i64,
+    amount: Option<i64>,
+) -> Test<(&'static str, Value)> {
+    let doc = format!("doc_{tag:026}");
+    let key = if amount.is_some() {
+        "inventory.receive"
+    } else {
+        "inventory.issue"
+    };
+    let variant = sku(method);
+    let account = h
+        .one("SELECT id FROM fin_account WHERE code='10.01' AND book_scope='RSBU'")
+        .await?;
+    let net = amount.unwrap_or_default();
+    h.fixture(&format!("INSERT INTO doc_header(org_id,id,created_at,doc_type,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,draft_revision)
+        VALUES('{ORG}','{doc}',1,'{key}',1,'2026-04-12','DRAFT','RUB',{net},0,'UI','{{}}',1);
+        INSERT INTO doc_line(org_id,id,document_id,line_no,created_at,product_ref,qty_scaled11,price_minor,amount_minor,tax_amount_minor,ext)
+        VALUES('{ORG}','lin_{tag:026}','{doc}',1,1,'{variant}','{n}00000000000',{net},{net},0,'{{}}');
+        UPDATE doc_header SET number=id,status='POSTED',posted_at=1,posted_by='{ACTOR}' WHERE org_id='{ORG}' AND id='{doc}';")).await?;
+    Ok((key, body(method, tag, n, amount, &account)))
+}
+async fn movement(h: &Host, method: &str, tag: u32, n: i64, amount: Option<i64>) -> Test<Value> {
+    let (key, v) = prepare(h, method, tag, n, amount).await?;
+    h.send(key, &format!("warehouse-{tag}"), v).await
+}
+fn body(method: &str, tag: u32, n: i64, amount: Option<i64>, account: &str) -> Value {
+    let doc = format!("doc_{tag:026}");
+    let variant = sku(method);
+    let mut v = json!({"warehouseId":WH,"accountId":account,"itemVariantId":variant,"custody":"OWN","method":method,"basisId":doc,"qtyMicro":format!("{n}000000")});
+    if let Some(cost) = amount {
+        v["cost"] = seed::money(cost);
+        v["acquisitionDate"] = json!("2026-04-12");
+    }
+    v
+}
+pub(super) async fn replay(h: &Host) -> Test {
+    let Some(server) = &h.server else {
+        return Ok(());
+    };
+    let c = context()?;
+    let account = h
+        .one("SELECT id FROM fin_account WHERE code='10.01' AND book_scope='RSBU'")
+        .await?;
+    let bus = pg::PgCommandBus::new(server.placement(&c), Arc::new(pg::PerOrgTokenBucket::new()));
+    let call = |cost| CommandEnvelope {
+        command_key: "inventory.receive".into(),
+        idempotency_key: "warehouse-624".into(),
+        payload: body("FIFO", 624, 2, Some(cost), &account),
+    };
+    let receipt = bus.dispatch(&c, call(180)).await?;
+    assert!(receipt.idempotency_replayed);
+    let id = receipt.cmd_receipt_id;
+    h.count(
+        &format!(
+            "cmd_receipt WHERE id='{id}' AND idempotency_key='warehouse-624' AND status='COMPLETED'"
+        ),
+        1,
+    )
+    .await?;
+    let p = bus
+        .dispatch(&c, call(181))
+        .await
+        .err()
+        .ok_or("changed cover accepted")?;
+    assert_eq!(
+        (p.status, p.code.as_str()),
+        (409, "axioma.idempotency.fingerprint_mismatch")
+    );
+    Ok(())
+}
+pub(super) async fn exercise(h: &Host, app: &Router, shift: &Value) -> Test {
+    for (i, (method, cost, _)) in EXPECT.into_iter().enumerate() {
+        let variant = sku(method);
+        let tag = 600 + u32::try_from(i)? * 10;
+        let item = format!("cst_{tag:026}");
+        h.fixture(&format!("INSERT INTO cst_record(org_id,id,entity_key,data_json,created_at,updated_at,is_sandbox)
+        VALUES('{ORG}','{item}','item','{{}}',1,1,FALSE),('{ORG}','{variant}','item_variant','{{\"itemId\":\"{item}\"}}',1,1,FALSE)")).await?;
+        movement(h, method, tag, 2, Some(200)).await?;
+        movement(h, method, tag + 1, 2, Some(400)).await?;
+        let issue = movement(h, method, tag + 2, 1, None).await?;
+        let reference = issue["aggregateId"].as_str().ok_or("movement")?;
+        let actual=h.one(&format!("SELECT CAST(sum(cost_minor) AS TEXT) FROM inv_cost_consumption WHERE org_id='{ORG}' AND movement_id='{reference}'")).await?;
+        assert_eq!(actual, cost.to_string(), "{method}");
+        let doc = json!({"schema":"resto.kitchen_consumption.v1","economicDate":"2026-04-12","shiftPartId":shift["data"]["parts"][0]["reportId"],"externalDocRef":method,"warehouseId":WH,"lines":[{"itemId":item,"qtyMicro":"1000000"}]});
+        let v = custody(&*h.vault, &ORG.parse()?, doc).await?;
+        let mut policy:Value=serde_json::from_str(&h.one("SELECT policy_jcs FROM fin_statutory_policy_version ORDER BY valid_from DESC,recorded_at DESC LIMIT 1").await?)?;
+        policy["catering"]["kitchenValuations"]
+            [v["originalDocRef"].as_str().ok_or("reference")?] = json!({"cost":{"minor":actual,"currency":"RUB"},"purchased":false,"valuationRef":reference});
+        h.fixture(&format!("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES('{ORG}','pol_{tag:026}','2026-04-12',{tag},'{}')",canonicalize_jcs_string(&policy)?)).await?;
+        for retry in 0..2 {
+            let r = h
+                .post(
+                    app,
+                    KITCHEN,
+                    &v,
+                    &format!("consumption-{i}-{retry}"),
+                    200,
+                    "",
+                )
+                .await?;
+            assert_eq!(r["data"]["status"], "POSTED");
+        }
+    }
+    check(h, false).await?;
+    h.fixture(&format!("UPDATE core_organization SET settings='{{\"inventory\":{{\"orderBased\":true,\"shortUnitCost\":{{\"minor\":\"100\",\"currency\":\"RUB\"}}}}}}' WHERE id='{ORG}'")).await?;
+    let barrier = tokio::sync::Barrier::new(2);
+    let race = async |tag, qty, amount| {
+        barrier.wait().await;
+        movement(h, "FIFO", tag, qty, amount).await
+    };
+    let (a, b) = tokio::join!(race(621, 4, None), race(622, 2, None));
+    a?;
+    b?;
+    assert_eq!(h.one("SELECT sum(open_qty_micro)||'/'||sum(open_provisional_minor) FROM inv_short_position WHERE status='OPEN'").await?,"3000000/300");
+    let (key, one) = prepare(h, "FIFO", 623, 1, Some(110)).await?;
+    let (_, two) = prepare(h, "FIFO", 624, 2, Some(180)).await?;
+    let remove = h.fail_insert("inv_short_position_cover").await?;
+    let seals = h
+        .one("SELECT CAST(count(*) AS TEXT) FROM fin_entry_seal")
+        .await?;
+    let error = h
+        .dispatch(context()?, key, "warehouse-623", one.clone())
+        .await
+        .err()
+        .ok_or("failed cover committed")?;
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (500, "aifina.tax.storage_error")
+    );
+    h.count("inv_short_position_cover", 0).await?;
+    h.count(
+        "inv_stock_movement WHERE basis_id='doc_00000000000000000000000623'",
+        0,
+    )
+    .await?;
+    assert_eq!(
+        h.one("SELECT CAST(count(*) AS TEXT) FROM fin_entry_seal")
+            .await?,
+        seals
+    );
+    h.fixture(&remove).await?;
+    let cover = async |idem: &str, v| {
+        barrier.wait().await;
+        h.send(key, idem, v).await
+    };
+    let (a, b) = tokio::join!(cover("warehouse-623", one), cover("warehouse-624", two));
+    a?;
+    b?;
+    covers(h).await
+}
+pub(super) async fn covers(h: &Host) -> Test {
+    h.count("inv_short_position WHERE status='OPEN'", 0).await?;
+    assert_eq!(h.one("SELECT sum(qty_micro)||'/'||sum(actual_minor)||'/'||sum(released_minor)||'/'||sum(delta_minor) FROM inv_short_position_cover c JOIN fin_entry_seal e ON e.org_id=c.org_id AND e.entry_id=c.posting_entry_id").await?,"3000000/290/300/-10");
+    h.count("ru_vat_purchase_book", 0).await?;
+    h.count("ru_usn_kudir_entry WHERE expense_gr5_minor>0", 0)
+        .await
+}
+pub(super) async fn check(h: &Host, after: bool) -> Test {
+    for (method, cost, remaining) in EXPECT {
+        let variant = sku(method);
+        let expected = if after && method == "FIFO" {
+            "0/0".into()
+        } else {
+            format!("3000000/{remaining}")
+        };
+        assert_eq!(h.one(&format!("SELECT sum(remaining_qty_micro)||'/'||sum(remaining_cost_minor) FROM inv_cost_lot_state WHERE item_variant_id='{variant}' AND method='{method}'")).await?,expected);
+        for (dr, cr) in [("20.01", "10.01"), ("90.02.1", "20.01")] {
+            h.count(&format!("resto_kitchen_consumption_doc k JOIN inv_stock_movement m ON m.id=k.valuation_ref AND m.org_id=k.org_id
+              JOIN fin_entry_seal s ON s.entry_id=k.journal_id AND s.org_id=k.org_id JOIN fin_journal_corr_pair p ON p.org_id=k.org_id AND p.entry_id=s.entry_id
+              JOIN fin_account_version d ON d.id=p.debit_account_ver_id AND d.org_id=p.org_id JOIN fin_account_version c ON c.id=p.credit_account_ver_id AND c.org_id=p.org_id
+              WHERE k.external_doc_ref='{method}' AND m.item_variant_id='{variant}' AND m.qty_micro=-1000000 AND k.cost_minor={cost} AND k.currency='RUB' AND d.code='{dr}' AND c.code='{cr}' AND p.base_amount_minor={cost} AND p.book_code='RSBU'"),1).await?;
+        }
+    }
+    Ok(())
+}
