@@ -29,9 +29,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         }
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
-        crate::engines::bank::acquiring::RECONCILE | statement::CATEGORIZE => {
-            Some("bank.statement.post")
-        }
+        crate::engines::bank::acquiring::RECONCILE
+        | statement::CATEGORIZE
+        | statement::resolution::COMMAND => Some("bank.statement.post"),
         statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
         _ => crate::engines::bank::treasury_requests::command_ability(key),
     }
@@ -198,6 +198,9 @@ pub async fn enqueue(
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
+        statement::resolution::COMMAND => {
+            return statement::resolution::resolve(db, ctx, raw, now).await;
+        }
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
         statement::SYNC => {
             #[derive(serde::Deserialize)]

@@ -27,9 +27,6 @@ async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx)
         DeviceProfile::Desktop,
         0,
     )?;
-    let mut ctx: TenantCtx = serde_json::from_value(
-        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":ActorId::generate(),"actorKind":"human","sessionId":aifina_core::SessionId::generate(),"activeRoleId":"standalone_owner","policyEpoch":1,"staffEpoch":1,"correlationId":aifina_core::CommandReceiptId::generate(),"visibleDirectionIds":"*","readSensitive":true}),
-    )?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     for t in aifina_schema_gen::baseline_table_specs() {
@@ -40,6 +37,18 @@ async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx)
     tax::migrate(db)?;
     db.execute_batch("CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,active_lineage_id TEXT NOT NULL) STRICT;
         INSERT INTO _aifina_authority_state VALUES(1,'MAIN');")?;
+    let ctx = seed(db, &dir).await?;
+    tx.commit()?;
+    Ok((dir, host, ctx))
+}
+
+#[path = "../../tests/shield_review/native.rs"]
+mod native;
+
+async fn seed(db: &Connection, dir: &tempfile::TempDir) -> Result<TenantCtx, Error> {
+    let mut ctx: TenantCtx = serde_json::from_value(
+        json!({"tenantId":"ten_01J00000000000000000000001","orgId":ORG,"actorId":ActorId::generate(),"actorKind":"human","sessionId":aifina_core::SessionId::generate(),"activeRoleId":"standalone_owner","policyEpoch":1,"staffEpoch":1,"correlationId":aifina_core::CommandReceiptId::generate(),"visibleDirectionIds":"*","readSensitive":true}),
+    )?;
     db.execute_batch(include_str!(
         "../../../aifina-api/tests/fixtures/sibling/identities.sql"
     ))?;
@@ -73,7 +82,7 @@ async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx)
         db.execute("INSERT INTO cat_contract(org_id,id,created_at,party_id,contract_number,contract_date,currency,is_active,igk_code) VALUES(?1,?2,1,?3,?2,'2026-01-01','RUB',1,?4)",(ORG,&contract,PARTY,IGK))?;
         db.execute("INSERT INTO ext_identity_link(org_id,id,external_system,entity_kind,external_id,internal_id,created_at) VALUES(?1,?2,'PROCUREMENT','contract',?3,?4,1)",(ORG,&link,&uuid,&contract))?;
         db.execute("INSERT INTO procurement_contract(org_id,id,tenant_id,external_uuid,local_contract_id,regime,mode,role,registry_number,igk_code,account_id,contract_total_minor,advance_target_minor,bid_security_minor,allowlist_jcs,effective_on,updated_at_ms,status) VALUES(?1,?2,?3,?4,?5,'275FZ','SPECIAL_55_IGK_275FZ',?6,'1',?7,?8,1220000000,366000000,122000000,?9,'2026-01-01',1,'ACTIVE_EXECUTION')",(ORG,&link,ctx.tenant_id.as_str(),uuid,contract,role,IGK,id("pay",1),grants.to_string()))?;
-        db.execute("INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,?2,?2,1,'/',0,'CF_OP','FULL')",(ORG,id("art",i)))?;
+        db.execute("INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,?2,?2,1,'/',0,'CF_OP','DEDUCTIBLE_100')",(ORG,id("art",i)))?;
         command(
             db,
             &ctx,
@@ -92,8 +101,7 @@ async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost, TenantCtx)
             command(db, &ctx, requests::APPROVE, json!({"id":id("pay",11)}))
         })
         .await?;
-    tx.commit()?;
-    Ok((dir, host, ctx))
+    Ok(ctx)
 }
 fn payment(n: u8, to: &str) -> Value {
     let amount = json!({"minor":"100","currency":"RUB"});
@@ -113,7 +121,7 @@ fn command(
 }
 #[tokio::test]
 async fn procurement_payment_fields_and_free_cash() -> Result<(), Error> {
-    let (_dir, host, ctx) = fixture().await?;
+    let (dir, host, ctx) = fixture().await?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let forecast = json!({"asOfDay":"2026-04-13","currency":"RUB","horizonDays":30});
@@ -144,6 +152,63 @@ async fn procurement_payment_fields_and_free_cash() -> Result<(), Error> {
         (e.status, e.code.as_str()),
         (422, "aifina.treasury.earmarked_igk_violation")
     );
+    assert!(e.hint.is_some());
+    let refused = |v| {
+        let e = command(db, &ctx, requests::CREATE, v).expect_err("shield");
+        assert_eq!(
+            (e.status, e.code.as_str()),
+            (422, "aifina.treasury.earmarked_igk_violation")
+        );
+        assert!(e.hint.is_some());
+    };
+    for field in ["22", "24", "payerBic", "purpose"] {
+        let mut bad = payment(1, PAYEE);
+        bad["form"][field] = json!("ИГК 00000000000000000002 Other");
+        refused(bad);
+    }
+    let operating = "40702810200000000030";
+    let authorize = |status, profit| {
+        db.execute("UPDATE procurement_contract SET status=?1,confirmed_profit_minor=?2,accepted_on=?3 WHERE org_id=?4 AND local_contract_id=?5",(status,profit,DAY,ORG,id("cnt",1)))
+    };
+    authorize("EIS_ACCEPTED", 99)?;
+    refused(payment(2, operating));
+    authorize("EIS_ACCEPTED", 100)?;
+    refused(payment(2, PAYEE));
+    assert_eq!(scalar("SELECT count(*) FROM trs_payment_request")?, 1);
+    assert_eq!(
+        scalar("SELECT sum(reserved_minor) FROM trs_bdds_limit")?,
+        100
+    );
+    let path = dir.path().join(ORG).join(PARTY).join(format!("{DAY}.json"));
+    let create = async |to: &str, i: u8| -> Result<(), Error> {
+        let mut evidence: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        for key in ["owned", "registered"] {
+            evidence[key]["account"] = json!(to);
+        }
+        std::fs::write(&path, aifina_core::canonicalize_jcs_bytes(&evidence)?)?;
+        let mut input = payment(2, to);
+        input["id"] = json!(id("pay", 10 + i));
+        input["form"]["orderId"] = json!(id("pay", 10 + i));
+        requests::PREFLIGHT_DIR
+            .scope(dir.path().into(), async {
+                command(db, &ctx, requests::CREATE, input)
+            })
+            .await?;
+        Ok(())
+    };
+    create(operating, 2).await?;
+    for (i, code) in [(3, "APPROVED_SUBCONTRACT"), (4, "TAXES_ON_CONTRACT")] {
+        let grant = json!([{"articleId":id("art",2),"code":code,"recipientSpecialAccount":PAYEE,"recipientBik":"044525225"}]);
+        db.execute("UPDATE procurement_contract SET allowlist_jcs=?1 WHERE org_id=?2 AND local_contract_id=?3",(aifina_core::canonicalize_jcs_string(&grant)?,ORG,id("cnt",1)))?;
+        if i == 3 {
+            refused(payment(2, "40702810200000000027"));
+        }
+        create(PAYEE, i).await?;
+    }
+    assert_eq!(
+        scalar("SELECT count(*) FROM trs_payment_request WHERE state='DRAFT'")?,
+        3
+    );
     assert_eq!(scalar("SELECT count(*) FROM bnk_sync_job")?, 0);
     tx.commit()?;
     Ok(())
@@ -151,6 +216,8 @@ async fn procurement_payment_fields_and_free_cash() -> Result<(), Error> {
 #[tokio::test]
 async fn procurement_statement_holds_close() -> Result<(), Error> {
     let (_dir, host, ctx) = fixture().await?;
+    let resolve = "bank.statement.resolve_shield_incident";
+    assert_eq!(tax::command_ability(resolve), Some("bank.statement.post"));
     let period = json!({"start":DAY,"end":DAY});
     let batch = json!({"account20":PAYER,"period":period,"entries":[{"externalEntryId":"external-fee","status":"POSTED_SETTLED","bookingDate":DAY,"amount":{"minor":"100","currency":"RUB"},"isCredit":false,"counterpartyInn":"7707083893","counterpartyName":"Bank","purpose":"Altered purpose","occurrenceSeq":0}]});
     for n in [1, 2] {
@@ -185,6 +252,20 @@ async fn procurement_statement_holds_close() -> Result<(), Error> {
         .await
         .expect_err("Tier 3 admission");
     assert_eq!(e.status, 422);
+    let incident_id: String = db.query_row(
+        "SELECT id FROM treasury_shield_incident WHERE statement_tx_id=?1",
+        [&row],
+        |r| r.get(0),
+    )?;
+    let e=command(db,&ctx,resolve,json!({"incidentId":incident_id,"statementTxId":row,"evidenceRef":id("pay",11),"reason":"unverified correction"})).expect_err("purpose still differs");
+    assert_eq!(
+        (e.status, e.code.as_str(), e.detail.as_str()),
+        (
+            422,
+            "aifina.treasury.earmarked_igk_violation",
+            "PAYMENT_PURPOSE_MUTATION"
+        )
+    );
     let e = metadata::dispatch(
         db,
         &ctx,

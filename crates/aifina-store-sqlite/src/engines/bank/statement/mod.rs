@@ -2,6 +2,7 @@
 mod balance;
 mod draft;
 pub mod model;
+pub(super) mod resolution;
 /// Persisted bank statement row codecs and SQL loaders.
 pub use aifina_treasury::adapters::sql::statement_rows as rows;
 use aifina_treasury::dedup::poll;

@@ -309,24 +309,34 @@ pub async fn order(
     Ok(())
 }
 
-/// Reconcile a settled bank statement debit against approved orders and record violations.
-pub async fn reconcile(
+/// Check the same debit for import or review. Review requires a specific protected order.
+pub async fn check_debit(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     bank_ledger_account: &str,
     account: &str,
     tx: &str,
     e: &RawBankStatementEntry,
+    evidence: Option<&PaymentId>,
 ) -> Result<(), ProblemDetails> {
     let org = ctx.org_id.as_str();
     let orders = query_text_rows(
         db,
-        "SELECT payee_party_id,order_jcs FROM bnk_payment_order_58n o WHERE org_id=$1 AND account_id=$2 AND (external_draft_id=$3 OR id=$3) AND state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK' AND NOT EXISTS(SELECT 1 FROM bnk_statement_tx t WHERE t.org_id=o.org_id AND t.account_id=o.account_id AND t.id<>$4 AND t.provider_tx_id IN (o.id,o.external_draft_id) AND NOT t.is_credit AND t.status='POSTED_SETTLED')",
+        "SELECT id,payee_party_id,order_jcs FROM bnk_payment_order_58n o WHERE org_id=$1 AND account_id=$2 AND (external_draft_id=$3 OR id=$3) AND state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK' AND NOT EXISTS(SELECT 1 FROM bnk_statement_tx t WHERE t.org_id=o.org_id AND t.account_id=o.account_id AND t.id<>$4 AND t.provider_tx_id IN (o.id,o.external_draft_id) AND NOT t.is_credit AND t.status='POSTED_SETTLED')",
         vec![org.into(), account.into(), e.external_entry_id.as_str().into(), tx.into()],
     )
     .await?;
-    let result = if let [o] = orders.as_slice() {
-        let mut form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
+    if let [o] = orders.as_slice() {
+        let mut form: Value = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
+        if let Some(id) = evidence
+            && (o["id"] != id.as_str()
+                || form["orderId"] != id.as_str()
+                || e.provider_tx_id_mutable
+                || e.external_entry_id.is_empty()
+                || e.status != aifina_ports::BankStatementEntryStatus::PostedSettled)
+        {
+            return Err(denied(UNMATCHED));
+        }
         let payee = &o["payee_party_id"];
         order(
             db,
@@ -338,6 +348,8 @@ pub async fn reconcile(
             Some(e),
         )
         .await
+    } else if evidence.is_some() {
+        Err(denied(UNMATCHED))
     } else {
         let i = Instruction {
             account,
@@ -348,7 +360,20 @@ pub async fn reconcile(
         check(db, ctx, bank_ledger_account, i, None, Some(e))
             .await
             .map(|_| ())
-    };
+    }
+}
+
+/// Reconcile a settled bank statement debit against approved orders and record violations.
+pub async fn reconcile(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    bank_ledger_account: &str,
+    account: &str,
+    tx: &str,
+    e: &RawBankStatementEntry,
+) -> Result<(), ProblemDetails> {
+    let org = ctx.org_id.as_str();
+    let result = check_debit(db, ctx, bank_ledger_account, account, tx, e, None).await;
     if let Err(error) = result {
         if error.code != "aifina.treasury.earmarked_igk_violation" {
             return Err(error);
@@ -358,7 +383,7 @@ pub async fn reconcile(
             ..Default::default()
         };
         if let Category::Violation(category) = L2RuleEngine::categorize(e, &facts) {
-            db.execute(
+            let inserted = db.execute(
                 "INSERT INTO treasury_shield_incident(org_id,id,statement_tx_id,reason,category,status) VALUES($1,$2,$3,$4,$5,'OPEN') ON CONFLICT(org_id,statement_tx_id) DO NOTHING",
                 vec![
                     org.into(),
@@ -369,6 +394,19 @@ pub async fn reconcile(
                 ],
             )
             .await?;
+            // A new contradictory debit must not inherit a past review.
+            if inserted == 0
+                && !db
+                    .query_rows(
+                        "SELECT id FROM treasury_shield_incident
+                 WHERE org_id=$1 AND statement_tx_id=$2 AND status='RESOLVED'",
+                        vec![org.into(), tx.into()],
+                    )
+                    .await?
+                    .is_empty()
+            {
+                return Err(denied(UNMATCHED));
+            }
         }
     }
     Ok(())
