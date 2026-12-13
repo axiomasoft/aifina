@@ -17,10 +17,17 @@ fn weighted_sum(bytes: &[u8], weights: &[u32]) -> u32 {
 }
 
 fn account_key(bic: &str, account: &str, correspondent: bool) -> bool {
+    // Only the checksum sees the clearing digit. Keep the original account for routing.
+    let Ok(mut projected) = <[u8; 20]>::try_from(account.as_bytes()) else {
+        return false;
+    };
+    if let Some(index) = b"ABCEHKMPTX".iter().position(|&b| b == projected[5]) {
+        projected[5] = b'0' + index as u8;
+    }
     if !digits(bic, 9)
-        || !digits(account, 20)
+        || !projected.iter().all(u8::is_ascii_digit)
         || bic.bytes().all(|b| b == b'0')
-        || account.bytes().all(|b| b == b'0')
+        || projected.iter().all(|&b| b == b'0')
     {
         return false;
     }
@@ -31,7 +38,7 @@ fn account_key(bic: &str, account: &str, correspondent: bool) -> bool {
         [code[6], code[7], code[8]]
     };
     let weights = [7, 1, 3];
-    let sum = weighted_sum(&prefix, &weights) + weighted_sum(account.as_bytes(), &weights);
+    let sum = weighted_sum(&prefix, &weights) + weighted_sum(&projected, &weights);
     sum.is_multiple_of(10)
 }
 

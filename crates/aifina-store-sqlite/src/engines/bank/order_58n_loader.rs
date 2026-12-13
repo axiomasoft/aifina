@@ -1,5 +1,7 @@
 //! Typed payment rules from the canonical catalog supplied by the content pack.
-use aifina_core::{CurrencyCode, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict};
+use aifina_core::{
+    BusinessDate, CurrencyCode, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::engines::bank::bic_key_515::{
@@ -76,6 +78,10 @@ struct SocialFund {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaymentRules {
+    #[serde(rename = "validFrom")]
+    pub(crate) valid_from: BusinessDate,
+    #[serde(rename = "validTo")]
+    pub(crate) valid_to: Option<BusinessDate>,
     pub(crate) currency: CurrencyCode,
     pub(crate) enp: Enp,
     sfr: SocialFund,
@@ -87,14 +93,20 @@ impl PaymentRules {
     /// Decode the catalog entry from an already authenticated pack.
     pub fn from_catalog(bytes: &[u8]) -> Result<Self, ProblemDetails> {
         scan_json_strict(bytes).map_err(|e| invalid(&e.to_string()))?;
-        let value: serde_json::Value =
+        let mut value: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|e| invalid(&e.to_string()))?;
         if canonicalize_jcs_bytes(&value).map_err(|e| invalid(&e.to_string()))? != bytes {
             return Err(invalid("noncanonical payment catalog"));
         }
+        // Older catalogs predate explicit intervals and cover the initial 58n release.
+        if let Some(obj) = value.as_object_mut() {
+            obj.entry("validFrom")
+                .or_insert_with(|| "2026-04-01".into());
+        }
         let rules: Self = serde_json::from_value(value).map_err(|e| invalid(&e.to_string()))?;
         let ufk = &rules.enp.ufk;
-        if !valid_correspondent_account(&ufk.bic, &ufk.bank_account)
+        if rules.valid_to.is_some_and(|end| end <= rules.valid_from)
+            || !valid_correspondent_account(&ufk.bic, &ufk.bank_account)
             || !digits(&ufk.account, 20)
             || !valid_inn(&ufk.inn)
             || !digits(&ufk.kpp, 9)

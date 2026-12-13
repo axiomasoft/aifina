@@ -83,7 +83,9 @@ impl PaymentRules {
     pub fn validate_enp(&self, draft: &BudgetPaymentOrder) -> Result<(), ProblemDetails> {
         let order = &draft.order;
         let ufk = &self.enp.ufk;
-        if order.order_id.prefix() != PaymentId::PREFIX
+        if order.document_date < self.valid_from
+            || self.valid_to.is_some_and(|end| order.document_date >= end)
+            || order.order_id.prefix() != PaymentId::PREFIX
             || order.document_number.trim().is_empty()
             || order.vat_code.trim().is_empty()
             || !(1..=5).contains(&order.priority_58n)

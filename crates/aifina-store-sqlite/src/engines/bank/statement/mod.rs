@@ -2,6 +2,7 @@
 mod balance;
 mod draft;
 pub mod model;
+mod poll;
 /// Persisted bank statement row codecs and SQL loaders.
 pub mod rows;
 
@@ -196,7 +197,7 @@ pub(crate) async fn import_file(
             .ok_or_else(|| invalid("unknown account"))?;
         let pairs = evidence.remove(&number).unwrap_or_default();
         let envelope = source.as_deref().filter(|_| envelopes.contains(&number));
-        imports.push(merge(db, ctx, account, &batch, pairs, envelope).await?);
+        imports.push(merge(db, ctx, account, &batch, pairs, envelope, false).await?);
     }
     encode(
         &serde_json::json!({"aggregateId":cmd.connection_id,"imports":imports,"unknownAccounts":file.unknown_accounts}),
@@ -213,7 +214,7 @@ pub(crate) async fn import_poll(
     let account = catalog
         .get(&batch.account20)
         .ok_or_else(|| invalid("provider returned a foreign account"))?;
-    encode(&merge(db, ctx, account, batch, DailyPairs::new(), None).await?)
+    encode(&merge(db, ctx, account, batch, DailyPairs::new(), None, true).await?)
 }
 
 type DailyPairs = BTreeMap<BusinessDate, [WireMoney; 2]>;
@@ -225,6 +226,7 @@ async fn merge(
     batch: &RawBankStatementBatch,
     evidence: DailyPairs,
     envelope: Option<&str>,
+    incremental: bool,
 ) -> Result<PaymentId, ProblemDetails> {
     let org = ctx.org_id.as_str();
     let id = account.id.as_str();
@@ -293,13 +295,21 @@ async fn merge(
     }
     pairs.retain(|day, _| *day >= start && *day <= end);
     let prior = rows::load(db, ctx, "AND account_id=$2", vec![org.into(), id.into()]).await?;
+    let aligned = (incremental && replay.is_none())
+        .then(|| poll::align(&scope, &prior, &batch.entries))
+        .transpose()?;
     let mut merged;
     let updated = if replay.is_some() {
         &prior
     } else {
-        merged = StatementDedupEngine::merge(&scope, &prior, &batch.entries, || {
-            PaymentId::generate().into()
-        })
+        merged = StatementDedupEngine::merge(
+            &scope,
+            &prior,
+            aligned
+                .as_ref()
+                .map_or(&batch.entries, |page| &page.entries),
+            || PaymentId::generate().into(),
+        )
         .map_err(invalid)?;
         for day in pairs.keys() {
             StatementDedupEngine::close_day(&scope, *day, &mut merged);
@@ -331,12 +341,18 @@ async fn merge(
         }
         identities.insert((2, row.dedup_slot_key.as_str()), &row.id);
     }
-    let mut counts = BTreeMap::<String, u64>::new();
-    for e in &batch.entries {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for (index, e) in batch.entries.iter().enumerate() {
         let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, e).map_err(invalid)?;
-        let seq = counts.entry(fp.clone()).or_default();
+        let seq = if let Some(page) = &aligned {
+            page.positions[index]
+        } else {
+            let next = counts.entry(fp.clone()).or_default();
+            let position = *next;
+            *next += 1;
+            position
+        };
         let slot = format!("{fp}:{seq}");
-        *seq += 1;
         let key = (!e.provider_tx_id_mutable)
             .then(|| identities.get(&(0, e.external_entry_id.as_str())))
             .flatten()

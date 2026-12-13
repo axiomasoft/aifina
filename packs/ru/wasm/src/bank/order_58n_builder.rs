@@ -102,12 +102,18 @@ impl PaymentRules {
     /// Revalidate an edited form before using its bank projection.
     pub fn validate_enp(&self, draft: &BudgetPaymentOrder) -> Result<(), PackErr> {
         let ufk = &self.enp.ufk;
-        if !draft.order_id.starts_with("pay_")
+        crate::osno::parse_iso_date(&draft.document_date_iso)?;
+        if draft.document_date_iso.as_str() < self.valid_from.as_str()
+            || self
+                .valid_to
+                .as_ref()
+                .is_some_and(|end| &draft.document_date_iso >= end)
+            || !draft.order_id.starts_with("pay_")
             || draft.document_number.trim().is_empty()
             || draft.vat_code.trim().is_empty()
             || !(1..=5).contains(&draft.priority_58n)
             || draft.currency != self.currency
-            || draft.amount_minor <= 0
+            || !(1..=crate::math::MAX_GL_MINOR).contains(&draft.amount_minor)
         {
             return Err(PackErr::invalid("invalid order header or amount"));
         }
@@ -136,7 +142,7 @@ impl PaymentRules {
 
     /// Format the withheld amount in field 24 with exactly two minor-unit digits.
     pub fn vzs(&self, withheld_minor: i64, currency: &str) -> Result<String, PackErr> {
-        if currency != self.currency || withheld_minor <= 0 {
+        if currency != self.currency || !(1..=crate::math::MAX_GL_MINOR).contains(&withheld_minor) {
             return Err(PackErr::invalid("invalid withheld amount"));
         }
         Ok(format!(
@@ -171,7 +177,7 @@ impl PaymentRules {
             .ok()
             .and_then(|v| v.checked_mul(100))
             .and_then(|v| v.checked_add(minor.parse().ok()?))
-            .filter(|n| *n > 0)
+            .filter(|n| (1..=crate::math::MAX_GL_MINOR).contains(n))
             .ok_or_else(|| PackErr::invalid("invalid withheld amount"))?;
         Ok(Some(total))
     }

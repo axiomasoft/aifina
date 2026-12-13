@@ -78,11 +78,17 @@ impl CommandBus for SqliteLocalCommandBus {
             )?;
             let prepared = command.prepare(self, &payload_jcs, host_secret).await?;
 
-            let tx = self.host.begin_immediate_write().await.map_err(|e| {
+            let mut tx = self.host.begin_immediate_write().await.map_err(|e| {
                 ProblemDetails::from_code("aifina.runtime.shutting_down", e.to_string())
                     .with_status(503)
                     .with_hint("Retry with the same Idempotency-Key once core is active.")
             })?;
+            // A stored bank receipt must not outlive the verified tenant binding.
+            if aifina_store_sqlite::engines::bank::storage::command_ability(&cmd.command_key)
+                .is_some()
+            {
+                aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
+            }
             if let Some(receipt) =
                 receipts::replay(&tx, ctx, &cmd, &receipt_payload_jcs, expected_version)?
             {

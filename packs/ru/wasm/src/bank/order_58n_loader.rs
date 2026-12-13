@@ -66,6 +66,10 @@ pub struct EnpTemplate {
 /// Active 58n payment rules loaded from `catalogs/payment_58n_rules.json`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentRules {
+    /// Inclusive first day of this catalog.
+    pub valid_from: String,
+    /// Exclusive end of this catalog, if superseded.
+    pub valid_to: Option<String>,
     /// Currency code (`RUB`).
     pub currency: String,
     /// ENP template.
@@ -136,7 +140,18 @@ impl PaymentRules {
         {
             return Err(PackErr::invalid("invalid payment catalog requisites"));
         }
+        let valid_from = crate::json::opt_str(root, "validFrom")?.unwrap_or("2026-04-01");
+        let valid_to = crate::json::opt_str(root, "validTo")?;
+        crate::osno::parse_iso_date(valid_from)?;
+        if let Some(end) = valid_to {
+            crate::osno::parse_iso_date(end)?;
+            if end <= valid_from {
+                return Err(PackErr::invalid("empty payment catalog interval"));
+            }
+        }
         Ok(Self {
+            valid_from: valid_from.into(),
+            valid_to: valid_to.map(String::from),
             currency: req_str(root, "currency")?.to_string(),
             enp: EnpTemplate {
                 kind: req_str(enp_obj, "kind")?.to_string(),
