@@ -83,9 +83,10 @@ impl CommandBus for SqliteLocalCommandBus {
                     .with_status(503)
                     .with_hint("Retry with the same Idempotency-Key once core is active.")
             })?;
-            // A stored bank receipt must not outlive the verified tenant binding.
+            // A stored bank or scenario receipt must not outlive the verified tenant binding.
             if aifina_store_sqlite::engines::bank::storage::command_ability(&cmd.command_key)
                 .is_some()
+                || aifina_store_sqlite::adapters::scenario::command(&cmd.command_key)
             {
                 aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
             }

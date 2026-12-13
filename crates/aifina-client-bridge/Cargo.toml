@@ -116,4 +116,6 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "agent_evidence_native"
+
+name = "scenario_native_restart"
 required-features = ["test-hooks"]
