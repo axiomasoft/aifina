@@ -14,6 +14,7 @@ default = ["storage-safety-gate"]
 storage-safety-gate = []
 finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
 sibling-test-fixtures = []
+posting-test-fixtures = []
 
 [dependencies]
 aifina-pack-ru-wasm.workspace = true

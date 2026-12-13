@@ -79,7 +79,7 @@ aifina-testkit = { workspace = true, features = ["ru-harness", "migration-archiv
 aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
-aifina-store-sqlite = { workspace = true, features = ["sibling-test-fixtures", "finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "sibling-test-fixtures", "finbridge-test-fixtures"] }
 rusqlite = { workspace = true }
 sqlx = { workspace = true }
 tokio-tungstenite = { workspace = true }

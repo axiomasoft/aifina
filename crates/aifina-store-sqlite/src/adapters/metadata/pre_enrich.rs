@@ -33,7 +33,92 @@ struct App {
     extension_id: ExtensionId,
     url: String,
 }
-type Circuits = BTreeMap<(String, String, ExtensionId), Arc<tokio::sync::Mutex<CircuitBreaker>>>;
+#[cfg(feature = "posting-test-fixtures")]
+tokio::task_local! { static FIXTURE: (String, reqwest::Certificate, Instant); }
+
+/// Run the production HTTPS path with a task-scoped registry, trust root and clock.
+#[cfg(feature = "posting-test-fixtures")]
+pub async fn with_test_app<T>(
+    registry: String,
+    root: reqwest::Certificate,
+    now: Instant,
+    f: impl Future<Output = T>,
+) -> T {
+    FIXTURE.scope((registry, root, now), f).await
+}
+
+/// Read a command-local snapshot without exposing the task-local storage.
+#[cfg(feature = "posting-test-fixtures")]
+pub fn test_fact(extension: &ExtensionId) -> Option<String> {
+    facts(extension).and_then(|v| aifina_core::canonicalize_jcs_string(&v).ok())
+}
+
+fn now() -> Instant {
+    #[cfg(feature = "posting-test-fixtures")]
+    if let Ok(at) = FIXTURE.try_with(|f| f.2) {
+        return at;
+    }
+    Instant::now()
+}
+
+#[derive(Default)]
+struct Circuit {
+    breaker: CircuitBreaker,
+    generation: u64,
+    probing: bool,
+}
+type Circuits = BTreeMap<(String, String, ExtensionId), Arc<Mutex<Circuit>>>;
+
+// Never hold the registry or a tenant lock over network I/O. Ignore late
+// completions from a previous closed window, including after recovery.
+struct Admission {
+    circuit: Arc<Mutex<Circuit>>,
+    generation: u64,
+    trial: bool,
+}
+impl Admission {
+    fn enter(circuit: Arc<Mutex<Circuit>>) -> Result<Self, ProblemDetails> {
+        let mut state = circuit.lock().map_err(retry)?;
+        let phase = state.breaker.state(now());
+        if phase == CircuitState::Open || state.probing {
+            return Err(retry("App enrichment circuit open"));
+        }
+        let generation = state.generation;
+        let trial = phase == CircuitState::HalfOpen;
+        state.probing = trial;
+        drop(state);
+        Ok(Self {
+            circuit,
+            generation,
+            trial,
+        })
+    }
+
+    fn finish(mut self, failed: bool) -> Result<(), ProblemDetails> {
+        let mut state = self.circuit.lock().map_err(retry)?;
+        if state.generation == self.generation {
+            let at = now();
+            state.breaker.observe(at, failed);
+            state.probing = false;
+            self.trial = false;
+            if state.breaker.state(at) == CircuitState::Open {
+                state.generation = state.generation.wrapping_add(1);
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Admission {
+    fn drop(&mut self) {
+        // Cancellation cannot strand a trial or authorize an immediate second probe.
+        if self.trial
+            && let Ok(mut state) = self.circuit.lock()
+        {
+            state.breaker.observe(now(), true);
+            state.probing = false;
+        }
+    }
+}
 static CIRCUITS: LazyLock<Mutex<Circuits>> = LazyLock::new(Default::default);
 fn retry(detail: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("INFRA_RETRYABLE", detail.to_string())
@@ -48,7 +133,13 @@ impl App {
         id: &DocumentId,
         key: &str,
     ) -> Result<Value, ProblemDetails> {
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        #[cfg(feature = "posting-test-fixtures")]
+        let builder = match FIXTURE.try_with(|f| f.1.clone()) {
+            Ok(root) => builder.no_proxy().add_root_certificate(root),
+            Err(_) => builder,
+        };
+        let client = builder
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3))
@@ -100,7 +191,14 @@ pub async fn prepare(
     ) {
         return Ok(());
     }
-    let config = match std::env::var("AIFINA_STUDIO_PRE_ENRICH_APPS") {
+    let registry = || std::env::var("AIFINA_STUDIO_PRE_ENRICH_APPS");
+    #[cfg(feature = "posting-test-fixtures")]
+    let registry = || {
+        FIXTURE
+            .try_with(|f| Ok(f.0.clone()))
+            .unwrap_or_else(|_| registry())
+    };
+    let config = match registry() {
         Ok(s) => s,
         Err(std::env::VarError::NotPresent) => return Ok(()),
         Err(e) => return Err(invalid(e)),
@@ -129,12 +227,9 @@ pub async fn prepare(
             ))
             .or_default()
             .clone();
-        let mut breaker = circuit.lock().await;
-        if breaker.state(Instant::now()) == CircuitState::Open {
-            return Err(retry("App enrichment circuit open"));
-        }
+        let admission = Admission::enter(circuit)?;
         let result = app.call(ctx, &id, key).await;
-        breaker.observe(Instant::now(), result.is_err());
+        admission.finish(result.is_err())?;
         facts.insert(app.extension_id.to_string(), result?);
     }
     FACTS

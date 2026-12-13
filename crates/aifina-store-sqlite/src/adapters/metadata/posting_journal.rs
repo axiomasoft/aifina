@@ -8,7 +8,7 @@ use aifina_ledger::domain::{
     coa::{LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
-use aifina_studio::hooks::lifecycle_runner::PostingLine;
+use aifina_studio::hooks::lifecycle_runner::{HookFailure, PostingLine};
 use aifina_tax::ports::TaxStorePort;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -91,9 +91,10 @@ pub(super) async fn augment(
                 (d, 0) if d > 0 => (LegSide::Debit, line.debit, &mut dr),
                 (0, c) if c > 0 => (LegSide::Credit, line.credit, &mut cr),
                 _ => {
-                    return Err(invalid(
-                        "Each posting leg needs exactly one positive amount",
-                    ));
+                    return Err(HookFailure::Domain(
+                        "Each posting leg needs exactly one positive amount".into(),
+                    )
+                    .problem());
                 }
             };
             if amount.currency != currency {

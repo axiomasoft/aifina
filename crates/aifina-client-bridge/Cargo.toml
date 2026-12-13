@@ -69,7 +69,7 @@ zeroize = { workspace = true }
 proptest.workspace = true
 aifina-org.workspace = true
 tracing-subscriber.workspace = true
-aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
+aifina-store-sqlite = { workspace = true, features = ["posting-test-fixtures", "finbridge-test-fixtures"] }
 axum.workspace = true
 tower.workspace = true
 lopdf.workspace = true
@@ -194,4 +194,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "persona_cash_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "posting_recovery_sqlite"
 required-features = ["test-hooks"]

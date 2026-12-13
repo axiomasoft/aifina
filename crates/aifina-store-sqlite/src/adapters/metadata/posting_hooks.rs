@@ -118,6 +118,35 @@ fn prepare(
     Ok((order, guests))
 }
 
+#[cfg(feature = "posting-test-fixtures")]
+tokio::task_local! { static TRACE: (bool, std::cell::RefCell<Vec<&'static str>>); }
+
+/// Observe completed savepoint statements. Optionally lose the savepoint
+/// immediately before cleanup so the actual database rejects RELEASE.
+#[cfg(feature = "posting-test-fixtures")]
+pub async fn trace_savepoint<T>(lose: bool, f: impl Future<Output = T>) -> (T, Vec<&'static str>) {
+    TRACE
+        .scope((lose, Default::default()), async {
+            let result = f.await;
+            (result, TRACE.with(|t| t.1.take()))
+        })
+        .await
+}
+
+async fn savepoint(
+    tx: &mut impl PrimaryTransaction,
+    sql: &'static str,
+) -> Result<(), ProblemDetails> {
+    #[cfg(feature = "posting-test-fixtures")]
+    if sql == "RELEASE SAVEPOINT sp_module_hook" && TRACE.try_with(|t| t.0).unwrap_or(false) {
+        tx.data().execute(sql, vec![]).await?;
+    }
+    tx.data().execute(sql, vec![]).await?;
+    #[cfg(feature = "posting-test-fixtures")]
+    let _ = TRACE.try_with(|t| t.1.borrow_mut().push(sql));
+    Ok(())
+}
+
 /// Execute both exports under a real savepoint and seal the combined journal before release.
 /// The caller has already locked the draft and admitted its period.
 #[expect(
@@ -160,9 +189,7 @@ pub async fn post<T: PrimaryTransaction>(
         }
         return Ok(());
     }
-    tx.data()
-        .execute("SAVEPOINT sp_module_hook", vec![])
-        .await?;
+    savepoint(tx, "SAVEPOINT sp_module_hook").await?;
     let result = async {
         let mut lines: Vec<PostingLine> = Vec::new();
         for hook in order {
@@ -205,12 +232,8 @@ pub async fn post<T: PrimaryTransaction>(
     }
     .await;
     if result.is_err() {
-        tx.data()
-            .execute("ROLLBACK TO SAVEPOINT sp_module_hook", vec![])
-            .await?;
+        savepoint(tx, "ROLLBACK TO SAVEPOINT sp_module_hook").await?;
     }
-    tx.data()
-        .execute("RELEASE SAVEPOINT sp_module_hook", vec![])
-        .await?;
+    savepoint(tx, "RELEASE SAVEPOINT sp_module_hook").await?;
     result
 }
