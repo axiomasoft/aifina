@@ -1,0 +1,135 @@
+//! Wire requests use the binding for the verified key and never enter bearer resolution.
+use super::*;
+
+pub(super) async fn sibling(
+    state: &ApiState,
+    parts: &mut axum::http::request::Parts,
+    correlation_id: CommandReceiptId,
+) -> Result<TenantCtx, ProblemDetails> {
+    let sibling_hv = parts.headers.get("X-Sibling-Token").ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "missing mandatory X-Sibling-Token header for Sibling seam",
+        )
+    })?;
+    let token = sibling_hv.to_str().map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "invalid UTF-8 in X-Sibling-Token",
+        )
+    })?;
+    use aifina_bridges::sibling::{SiblingAdmission, verify};
+    let now_ms = state.clock_override_epoch_secs().map_or_else(
+        || jiff::Timestamp::now().as_millisecond(),
+        |s| s.saturating_mul(1000),
+    );
+    let launch = verify(
+        token,
+        &state.sibling_verifying_keys,
+        &state.sibling.policy,
+        now_ms.div_euclid(1000),
+    )?;
+    let (mut ctx, subject) = state.admit(launch, now_ms, correlation_id).await?;
+    ctx.visible_direction_ids = state
+        .authz
+        .compile_snapshot_for_ctx(&ctx, now_ms.div_euclid(1000))?
+        .direction_scope
+        .join(",");
+    parts.extensions.insert(subject);
+    Ok(ctx)
+}
+
+pub(super) async fn authenticate(
+    state: &ApiState,
+    parts: &mut axum::http::request::Parts,
+    path: &str,
+    raw_body: &[u8],
+    correlation_id: CommandReceiptId,
+    now_secs: i64,
+) -> Result<TenantCtx, ProblemDetails> {
+    let headers = &parts.headers;
+    let catering = path.starts_with(crate::routes::catering::PREFIX);
+    let procurement = parts.method == Method::POST && path == crate::routes::procurement::PATH;
+    if procurement
+        || catering
+        || (parts.method == Method::POST && path == crate::routes::attendance::PATH)
+    {
+        let host = if procurement {
+            &state.sibling.procurement.bindings
+        } else if catering {
+            &state.sibling.catering.bindings
+        } else {
+            &state.sibling.attendance
+        };
+        let kid = verify_axioma_wire_signature(
+            headers,
+            parts.method.as_str(),
+            parts.uri.path_and_query().map_or(path, |q| q.as_str()),
+            raw_body,
+            &host.keys,
+            &state.jti_replay_store,
+            now_secs,
+        )?;
+        let (ctx, system) = host.context(state, &kid, correlation_id, now_secs)?;
+        if procurement {
+            parts.extensions.insert(crate::routes::procurement::admit(
+                state, &ctx, &kid, system, raw_body, now_secs,
+            )?);
+            return Ok(ctx);
+        }
+        if catering {
+            parts.extensions.insert(
+                crate::production::catering::admit(state, &ctx, kid, path, raw_body, now_secs)
+                    .await?,
+            );
+            return Ok(ctx);
+        }
+        parts.extensions.insert(
+            aifina_store_sqlite::adapters::sibling::attendance::Admission::signed(
+                &ctx, system, raw_body,
+            )?,
+        );
+        return Ok(ctx);
+    }
+    if path.starts_with("/api/v1/seams/sibling/") {
+        return sibling(state, parts, correlation_id).await;
+    }
+    // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
+    let target = match parts.uri.query() {
+        None => std::borrow::Cow::Borrowed(path),
+        Some(query) => std::borrow::Cow::Owned(format!("{path}?{query}")),
+    };
+    let kid = verify_axioma_wire_signature(
+        headers,
+        parts.method.as_str(),
+        &target,
+        raw_body,
+        &state.wire_verifying_keys,
+        &state.jti_replay_store,
+        now_secs,
+    )?;
+    if path == crate::workers::finbridge::PATH {
+        let ctx =
+            crate::workers::finbridge::authenticate(state, parts, raw_body, &kid, correlation_id)?;
+        return Ok(ctx);
+    }
+    let Some(binding) = state.wire_key_bindings.get(&kid) else {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.unauthenticated",
+            "wire signature kid is not bound to an organization",
+        ));
+    };
+    Ok(TenantCtx {
+        tenant_id: binding.tenant_id.clone(),
+        org_id: binding.org_id.clone(),
+        actor_id: aifina_core::ActorId::from_parts(1_700_000_000_000, 0, 99),
+        actor_kind: ActorKind::Service,
+        session_id: aifina_core::SessionId::from_parts(1_700_000_000_000, 0, 99),
+        active_role_id: format!("wire_seam:{kid}"),
+        policy_epoch: state.current_policy_epoch(&binding.org_id),
+        staff_epoch: 1,
+        correlation_id,
+        visible_direction_ids: String::new(),
+        read_sensitive: false,
+    })
+}
