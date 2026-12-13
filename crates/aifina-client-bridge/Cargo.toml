@@ -151,13 +151,13 @@ required-features = ["test-hooks"]
 name = "primary_posting_sqlite"
 required-features = ["test-hooks"]
 
-
 [[test]]
 name = "workbench_receipts_sqlite"
 required-features = ["test-hooks"]
 
 [[test]]
 name = "signature_claims_sqlite"
+required-features = ["test-hooks"]
 
 [[test]]
 name = "ocr_attachment_sqlite"
