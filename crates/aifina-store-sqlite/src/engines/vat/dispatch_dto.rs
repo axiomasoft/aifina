@@ -76,6 +76,7 @@ pub(crate) struct RegisterReceivedInvoiceInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClaimPurchaseBookCommand {
+    pub(crate) acquiring_batch_ids: Option<Vec<aifina_core::PaymentId>>,
     pub(crate) filing_unit_id: TaxId,
     pub(crate) vat_invoice_id: Option<TaxId>,
     pub(crate) new_invoice: Option<RegisterReceivedInvoiceInput>,
@@ -221,6 +222,13 @@ pub trait RuVatDispatchPort:
     + crate::engines::vat::settlement_pins::VatSettlementPort
     + super::gross_clearing::GrossSettlementPort
 {
+    /// Reserve the exact acquiring fees underlying a received consolidated invoice.
+    async fn bind_fee_batches(
+        &mut self,
+        invoice: &RuVatInvoice,
+        source: &CommittedTaxSource,
+        batches: &[aifina_core::PaymentId],
+    ) -> Result<(), ProblemDetails>;
     /// Stored capital purchase class for this invoice source, when commissioned.
     async fn asset_purchase_class(
         &mut self,

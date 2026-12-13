@@ -18,6 +18,53 @@ use crate::engines::vat::row_codec::{adv_from_row, cap_from_row, invoice_from_ro
 use crate::engines::vat::sql_repo::{Args, SqlRuVatRepo, VatSqlDriver};
 
 impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
+    async fn bind_fee_batches(
+        &mut self,
+        invoice: &RuVatInvoice,
+        source: &CommittedTaxSource,
+        batches: &[aifina_core::PaymentId],
+    ) -> Result<(), ProblemDetails> {
+        let invalid = || {
+            err_pd(
+                422,
+                "aifina.bank.invalid_acquiring_fee",
+                "missing, consumed or incompatible bank invoice",
+            )
+        };
+        let org = invoice.org_id.as_str();
+        let mut gross = Money::zero(invoice.gross.currency);
+        let mut tax = Money::zero(invoice.vat.currency);
+        let ids = batches.iter().collect::<std::collections::BTreeSet<_>>();
+        if ids.is_empty() || ids.len() != batches.len() || &invoice.org_id != self.0.org_id() {
+            return Err(invalid());
+        }
+        for id in &ids {
+            let row=self.fetch_opt("SELECT b.fee_gross_minor,b.fee_vat_minor FROM bnk_acquiring_batch b
+                JOIN tax_filing_unit u ON u.org_id=b.org_id AND u.id=$3
+                JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id AND r.deduction_mode IN ('FULL_CREDIT','PROPORTIONAL_CREDIT')
+                JOIN doc_header h ON h.org_id=b.org_id AND h.id=$4 AND h.status='POSTED' AND h.party_id=$5 AND h.currency=$6
+                WHERE b.org_id=$1 AND b.id=$2 AND b.status='RECONCILED' AND b.currency_code=$6 AND b.fee_upd_invoice_id IS NULL
+                AND b.fee_vat_minor>0 AND b.fee_gross_minor=(SELECT SUM(s.fee_gross_minor) FROM bnk_acquiring_slip s
+                    JOIN doc_header d ON d.org_id=s.org_id AND d.id=s.fee_document_id AND d.status='POSTED' AND d.party_id=$5
+                    WHERE s.org_id=b.org_id AND s.batch_id=b.id AND s.filing_unit_id=$3 AND d.currency=$6 AND substr(d.economic_date,1,7)=$7)
+                AND NOT EXISTS(SELECT 1 FROM bnk_acquiring_batch used WHERE used.org_id=b.org_id AND used.fee_upd_invoice_id=$8)",
+                Args::default().ts(&[org,id.as_str(),source.filing_unit_id.as_str(),source.source_doc_id.as_str(),invoice.counterparty_id.as_str(),invoice.gross.currency.as_str(),&invoice.invoice_date.to_string()[..7],invoice.id.as_str()]).0).await?.ok_or_else(invalid)?;
+            for (sum, key) in [(&mut gross, "fee_gross_minor"), (&mut tax, "fee_vat_minor")] {
+                *sum = sum
+                    .checked_add(Money::new(row.i(key)?, sum.currency).map_err(db_err)?)
+                    .map_err(db_err)?;
+            }
+        }
+        if gross != invoice.gross || tax != invoice.vat {
+            return Err(invalid());
+        }
+        for id in ids {
+            if self.0.exec("UPDATE bnk_acquiring_batch SET fee_upd_invoice_id=$3 WHERE org_id=$1 AND id=$2 AND fee_upd_invoice_id IS NULL",
+                Args::default().ts(&[org,id.as_str(),invoice.id.as_str()]).0).await?!=1 {return Err(invalid());}
+        }
+        Ok(())
+    }
+
     async fn asset_purchase_class(
         &mut self,
         doc: &DocumentId,

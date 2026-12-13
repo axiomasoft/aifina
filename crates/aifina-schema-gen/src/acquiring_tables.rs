@@ -16,6 +16,19 @@ const FINAL_CONSTRAINTS: [&str; 3] = [
     "CHECK (gross_minor - refunds_minor - chargebacks_minor + representments_minor - reserve_hold_minor + reserve_release_minor + carry_in_minor - carry_out_minor - fee_gross_minor = net_minor)",
 ];
 
+const SLIP_LINKS: [&str; 3] = [
+    "FOREIGN KEY (org_id, receipt_id) REFERENCES bnk_acquiring_receipt (org_id, id)",
+    "FOREIGN KEY (org_id, fee_document_id) REFERENCES doc_header (org_id, id)",
+    "FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id)",
+];
+
+const EVIDENCE_CHECKS: [&str; 4] = [
+    "CHECK (carry_out_minor >= 0 OR net_minor = 0)",
+    "CHECK (channel_kind <> 'SBP_NSPK_EXEMPT' OR fee_vat_minor = 0)",
+    "CHECK (refunds_minor <= 999999999999999 AND chargebacks_minor <= 999999999999999 AND representments_minor <= 999999999999999 AND reserve_hold_minor <= 999999999999999 AND reserve_release_minor <= 999999999999999 AND carry_in_minor BETWEEN -999999999999999 AND 999999999999999 AND carry_out_minor BETWEEN -999999999999999 AND 999999999999999)",
+    "FOREIGN KEY (org_id, fee_upd_invoice_id) REFERENCES ru_vat_invoice (org_id, id)",
+];
+
 pub(super) fn tables() -> [TableSpec; 3] {
     let policy = MutabilityPolicy::MutableTenant {
         allow_delete: false,
@@ -39,7 +52,10 @@ pub(super) fn tables() -> [TableSpec; 3] {
         ),
         currency,
     ];
-    batch.extend(amounts.clone());
+    let mut batch_amounts = amounts.clone();
+    batch_amounts[0] =
+        req("gross_minor", Minor).with_check("gross_minor BETWEEN 0 AND 999999999999999");
+    batch.extend(batch_amounts);
     for name in [
         "refunds_minor",
         "chargebacks_minor",
@@ -52,6 +68,14 @@ pub(super) fn tables() -> [TableSpec; 3] {
         batch.push(req(name, Minor).with_default("0", "0"));
     }
     batch.extend([opt("fee_entry_id", Id), opt("registry_hash", Text)]);
+    batch.extend([
+        opt("channel_kind", Text).with_check(
+            "channel_kind IN ('CARD','SBP_NSPK_EXEMPT','SBP_PSP','BNPL','DIGITAL','MIXED')",
+        ),
+        opt("fee_upd_invoice_id", Id),
+        opt("carry_from_id", Id),
+    ]);
+    let evidence = opt("evidence_jcs", crate::LogicalType::SignedJcsText);
     let mut slip = vec![
         req("batch_id", Id),
         req("provider_slip_id", Text).with_check("length(trim(provider_slip_id)) > 0"),
@@ -63,15 +87,24 @@ pub(super) fn tables() -> [TableSpec; 3] {
         opt("shift_ref", Text),
     ];
     slip.extend(amounts);
+    slip.extend([
+        evidence.clone(),
+        opt("fee_document_id", Id),
+        opt("filing_unit_id", Id),
+        opt("receipt_id", Id),
+    ]);
     [
         tbl(
             BATCH,
             batch,
             policy,
-            vec![uq(
-                "bnk_acquiring_settlement_uq",
-                vec!["org_id", "settlement_tx_id"],
-            )],
+            vec![
+                uq(
+                    "bnk_acquiring_settlement_uq",
+                    vec!["org_id", "settlement_tx_id"],
+                ),
+                uq("bnk_acquiring_carry_uq", vec!["org_id", "carry_from_id"]),
+            ],
         ),
         tbl(
             "bnk_acquiring_receipt",
@@ -82,8 +115,9 @@ pub(super) fn tables() -> [TableSpec; 3] {
                 req("currency_code", Text),
                 req("gross_minor", Minor).with_check("gross_minor > 0"),
                 req("expected_minor", Minor).with_check("expected_minor BETWEEN 0 AND gross_minor"),
-                req("network_id", Text),
+                opt("network_id", Text),
                 opt("batch_id", Id),
+                evidence,
             ],
             policy,
             vec![uq(
@@ -95,10 +129,17 @@ pub(super) fn tables() -> [TableSpec; 3] {
             SLIP,
             slip,
             policy,
-            vec![uq(
-                "bnk_acquiring_batch_slip_uq",
-                vec!["org_id", "batch_id", "provider_slip_id"],
-            )],
+            vec![
+                uq(
+                    "bnk_acquiring_batch_slip_uq",
+                    vec!["org_id", "batch_id", "provider_slip_id"],
+                ),
+                uq("bnk_acquiring_claim_uq", vec!["org_id", "receipt_id"]),
+                uq(
+                    "bnk_acquiring_fee_doc_uq",
+                    vec!["org_id", "fee_document_id"],
+                ),
+            ],
         ),
     ]
 }
@@ -121,8 +162,13 @@ pub(super) fn append_constraints(name: &str, ddl: &mut String) -> bool {
         )),
         _ => return false,
     }
-    if name == BATCH {
-        for constraint in FINAL_CONSTRAINTS {
+    if name == SLIP {
+        for link in SLIP_LINKS {
+            ddl.push_str(",\n    ");
+            ddl.push_str(link);
+        }
+    } else {
+        for constraint in FINAL_CONSTRAINTS.into_iter().chain(EVIDENCE_CHECKS) {
             ddl.push_str(",\n    ");
             ddl.push_str(constraint);
         }
@@ -139,6 +185,7 @@ pub(super) fn pg_upgrade() -> String {
         .columns
         .iter()
         .skip_while(|c| c.name != "refunds_minor")
+        .take_while(|c| c.name != "channel_kind")
     {
         clauses.push(format!(
             "ADD COLUMN {}",
@@ -146,6 +193,30 @@ pub(super) fn pg_upgrade() -> String {
         ));
     }
     clauses.extend(FINAL_CONSTRAINTS.map(|c| format!("ADD {c}")));
+    let mut extension = String::new();
+    for (table, first) in tables()
+        .iter()
+        .zip(["channel_kind", "evidence_jcs", "evidence_jcs"])
+    {
+        let name = table.name;
+        let mut changes = table
+            .columns
+            .iter()
+            .skip_while(|c| c.name != first)
+            .map(|c| format!("ADD COLUMN {}", crate::DualDbDdlCompiler::pg19_column(c)))
+            .collect::<Vec<_>>();
+        if name == BATCH {
+            changes.push("DROP CONSTRAINT IF EXISTS bnk_acquiring_batch_gross_minor_check, ADD CHECK (gross_minor BETWEEN 0 AND 999999999999999)".into());
+            changes.extend(EVIDENCE_CHECKS.map(|c| format!("ADD {c}")));
+        } else if name == SLIP {
+            changes.extend(SLIP_LINKS.map(|c| format!("ADD {c}")));
+        } else {
+            changes.push("ALTER COLUMN network_id DROP NOT NULL".into());
+        }
+        extension.push_str(&format!("IF to_regclass('public.{name}') IS NOT NULL AND NOT EXISTS
+            (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='{name}' AND column_name='{first}') THEN
+            ALTER TABLE public.{name} {}; END IF;",changes.join(", ")));
+    }
     format!("DO $upgrade$ DECLARE c record; BEGIN
       IF to_regclass('public.bnk_acquiring_batch') IS NOT NULL AND NOT EXISTS
         (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='bnk_acquiring_batch' AND column_name='refunds_minor') THEN
@@ -154,7 +225,7 @@ pub(super) fn pg_upgrade() -> String {
           (pg_get_constraintdef(oid) LIKE '%gross_minor =%' AND pg_get_constraintdef(oid) LIKE '%net_minor + fee_gross_minor%'))
         LOOP EXECUTE format('ALTER TABLE public.bnk_acquiring_batch DROP CONSTRAINT %I', c.conname); END LOOP;
         ALTER TABLE public.bnk_acquiring_batch {};
-      END IF; END $upgrade$;",clauses.join(", "))
+      END IF; {extension} END $upgrade$;",clauses.join(", "))
 }
 
 #[cfg(test)]

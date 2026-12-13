@@ -76,7 +76,7 @@ pub fn compute_settlement(
     if slip.currency != "RUB" {
         return Err(PackErr::invalid("expected ruble settlement"));
     }
-    if slip.gross_minor < 0 || slip.fee_minor < 0 {
+    if slip.gross_minor <= 0 || slip.fee_minor < 0 || (slip.is_sbp && quote.is_some()) {
         return Err(PackErr::invalid(
             "acquiring gross and fee must be non-negative",
         ));
@@ -142,6 +142,173 @@ pub fn compute_settlement(
             withheld_fee_minor: slip.fee_minor,
         },
     })
+}
+
+use crate::json::{
+    JObj, JVal, as_obj, jcs_obj, opt_str, parse_json, req_bool, req_i64, req_minor_str, req_str,
+};
+use crate::osno::{money_field, mul_div, opt_money_field, wire_money};
+
+fn quote(date: &str, policy: &JObj, basis: i64) -> Result<FeeTaxQuote, PackErr> {
+    let num = req_i64(policy, "rate_num")?;
+    if basis <= 0
+        || num <= 0
+        || req_str(policy, "gl_role")? != "vat_input_goods"
+        || req_str(policy, "entry_kind")? != "TAX_INPUT"
+        || req_str(policy, "valid_from")? > date
+        || opt_str(policy, "valid_to")?.is_some_and(|end| date >= end)
+    {
+        return Err(PackErr::invalid("inactive fee rule"));
+    }
+    let rounding = crate::math::parse_rounding_mode(req_str(policy, "rounding_mode")?)?;
+    let tax_minor = mul_div(
+        basis,
+        num,
+        req_i64(policy, "rate_den")?,
+        rounding,
+        "fee tax",
+    )?;
+    Ok(FeeTaxQuote {
+        basis_minor: basis,
+        legs: alloc::vec![FeeTaxLeg {
+            base_minor: basis,
+            tax_minor
+        }],
+    })
+}
+
+pub(crate) fn evaluate(date: &str, snapshot: &str, facts: &JObj) -> Result<String, PackErr> {
+    let currency = "RUB";
+    if opt_str(facts, "method")? == Some("BUSINESS_CARD") {
+        // Only the authenticated host snapshot can supply the closing document.
+        let raw = parse_json(snapshot)?;
+        let policy = as_obj(&raw, "card evidence")?;
+        let amount = money_field(facts, "gross", currency)?;
+        if amount <= 0 {
+            return Err(PackErr::invalid("card amount"));
+        }
+        let approved = match opt_str(policy, "documentKind")? {
+            Some("AO_1") => req_bool(policy, "approved")? && req_bool(policy, "receiptValidated")?,
+            Some("UPD_503") => req_bool(policy, "accepted")?,
+            _ => false,
+        };
+        let expense = if approved
+            && req_str(policy, "paymentId")? == req_str(facts, "paymentId")?
+            && !req_str(policy, "paymentId")?.is_empty()
+            && money_field(policy, "gross", currency)? == amount
+            && req_str(policy, "recognizedOn")? == date
+        {
+            amount
+        } else {
+            0
+        };
+        return Ok(jcs_obj(&[
+            ("kudir_income", wire_money(0, currency)),
+            ("expense", wire_money(expense, currency)),
+            ("accountable", wire_money(amount, currency)),
+            ("debit", JVal::Str("71.01".into())),
+            ("credit", JVal::Str("55.04".into())),
+        ]));
+    }
+    let (gross_minor, basis, is_sbp) = if let Some(method) = opt_str(facts, "method")? {
+        let exempt = match method {
+            "SBP" => true,
+            "CARD" | "BNPL" | "SBP_PSP" => false,
+            _ => return Err(PackErr::invalid("unknown channel")),
+        };
+        (
+            money_field(facts, "gross", currency)?,
+            money_field(facts, "fee_exclusive", currency)?,
+            exempt,
+        )
+    } else {
+        let fee = req_minor_str(facts, "feeMinor")?;
+        let exempt = req_bool(facts, "isSbp")?;
+        if req_str(facts, "currency")? != currency {
+            return Err(PackErr::invalid("currency"));
+        }
+        (
+            req_minor_str(facts, "grossMinor")?,
+            if exempt || fee == 0 {
+                fee
+            } else {
+                money_field(facts, "fee_exclusive", currency)?
+            },
+            exempt,
+        )
+    };
+    let mut no_credit = false;
+    let q = if !is_sbp && basis > 0 {
+        let raw = parse_json(snapshot)?;
+        let rule = as_obj(&raw, "fee rule")?;
+        no_credit = match opt_str(rule, "deduction_mode")? {
+            None | Some("FULL_CREDIT" | "PROPORTIONAL_CREDIT") => false,
+            Some("NO_CREDIT") => true,
+            _ => return Err(PackErr::invalid("unknown deduction mode")),
+        };
+        Some(quote(date, rule, basis)?)
+    } else {
+        None
+    };
+    let tax = q.as_ref().map_or(0, |q| q.legs[0].tax_minor);
+    let fee_minor = basis
+        .checked_add(tax)
+        .ok_or_else(|| PackErr::invalid("fee overflow"))?;
+    if facts.contains_key("feeMinor") && req_minor_str(facts, "feeMinor")? != fee_minor {
+        return Err(PackErr::invalid("fee mismatch"));
+    }
+    let slip = AcquiringSlipInput {
+        gross_minor,
+        fee_minor,
+        currency: currency.into(),
+        is_sbp,
+    };
+    let mut out = compute_settlement(date, &slip, q.as_ref())?;
+    if no_credit {
+        out.entries.retain(|p| p.debit != "19.04");
+        if let Some(expense) = out.entries.iter_mut().find(|p| p.debit == "91.02") {
+            expense.amount_minor = fee_minor;
+        }
+    }
+    let bnpl_pending = if opt_str(facts, "method")? == Some("BNPL") {
+        let raw = parse_json(snapshot)?;
+        let policy = as_obj(&raw, "operator invoice")?;
+        !matches!(policy.get("operatorUpdSigned"), Some(JVal::Bool(true)))
+    } else {
+        false
+    };
+    let debit = |code| {
+        out.entries
+            .iter()
+            .find(|p| p.debit == code)
+            .map_or(0, |p| p.amount_minor)
+    };
+    let refund = opt_money_field(facts, "refund", currency)?;
+    let output = opt_money_field(facts, "output_vat", currency)?;
+    if refund < 0 || output < 0 || output > gross_minor {
+        return Err(PackErr::invalid("invalid cash adjustments"));
+    }
+    let income = out
+        .cash_basis
+        .gross_income_minor
+        .checked_sub(output)
+        .and_then(|n| n.checked_sub(refund))
+        .ok_or_else(|| PackErr::invalid("income overflow"))?;
+    Ok(jcs_obj(&[
+        (
+            "entryCount",
+            JVal::Int(i64::try_from(out.entries.len()).map_err(|_| PackErr::invalid("entries"))?),
+        ),
+        ("bank_receipt", wire_money(debit("51"), currency)),
+        ("input_vat", wire_money(debit("19.04"), currency)),
+        ("kudir_income", wire_money(income, currency)),
+        ("expense", wire_money(debit("91.02"), currency)),
+        (
+            "kudir_expense",
+            wire_money(if bnpl_pending { 0 } else { debit("91.02") }, currency),
+        ),
+        ("refund_storno", wire_money(-refund, currency)),
+    ]))
 }
 
 #[cfg(test)]

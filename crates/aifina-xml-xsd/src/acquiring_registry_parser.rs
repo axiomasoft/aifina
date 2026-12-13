@@ -6,7 +6,7 @@ use crate::{
 use aifina_core::{BusinessDate, Money, ProblemDetails};
 use aifina_ports::{
     AcquiringSlip, AcquiringSlipRegistry, SandboxQuota,
-    tabular::{AcquiringFormat, ParsedAcquiringRegistry},
+    tabular::{AcquiringFormat, Channel, ParsedAcquiringRegistry, SlipEvidence},
 };
 use std::collections::BTreeMap;
 
@@ -42,15 +42,19 @@ pub fn parse(
     let mut slips = Vec::new();
     let mut date = None;
     let mut references = BTreeMap::new();
+    let mut evidence_v2 = BTreeMap::new();
+    let mut width = 0;
     let mut cells = 0;
     let mut row = |fields: &[&str]| -> Result<(), ProblemDetails> {
         let header = cells == 0;
         cells += fields.len();
-        if cells > max_cells || fields.len() != HEADER.len() {
+        if cells > max_cells || (!header && fields.len() != width) {
             return Err(invalid("register dimensions"));
         }
         if header {
-            return if fields == HEADER {
+            width = fields.len();
+            return if fields == HEADER || fields.strip_prefix(&HEADER) == Some(&["evidence_v2"][..])
+            {
                 Ok(())
             } else {
                 Err(invalid("unexpected register header"))
@@ -59,7 +63,7 @@ pub fn parse(
         let day = BusinessDate::parse(fields[0]).map_err(invalid)?;
         if date.replace(day).is_some_and(|d| d != day)
             || fields[1].trim().is_empty()
-            || fields[2].trim().is_empty()
+            || (width == HEADER.len() && fields[2].trim().is_empty())
             || references
                 .insert(fields[1].to_owned(), fields[2].to_owned())
                 .is_some()
@@ -79,12 +83,23 @@ pub fn parse(
         if gross.minor <= 0 || !(0..=gross.minor).contains(&fee.minor) {
             return Err(invalid("invalid fee or gross"));
         }
+        let is_sbp = fields[6].parse().map_err(invalid)?;
+        if let Some(raw) = fields.get(7) {
+            let item: SlipEvidence = serde_json::from_str(raw).map_err(invalid)?;
+            if !item.valid(fields[2])
+                || item.operation_date > day
+                || is_sbp != (item.channel == Channel::SbpNspkExempt)
+            {
+                return Err(invalid("invalid extended evidence"));
+            }
+            evidence_v2.insert(fields[1].to_owned(), item);
+        }
         slips.push(AcquiringSlip {
             slip_id: fields[1].into(),
             gross_amount: gross,
             fee_amount: fee,
             vat_rate_nano: 0,
-            is_sbp: fields[6].parse().map_err(invalid)?,
+            is_sbp,
         });
         Ok(())
     };
@@ -121,6 +136,9 @@ pub fn parse(
         for record in &sheet.rows {
             let mut fields = Vec::new();
             for cell in &record.cells {
+                if cell.col == 3 && fields.len() == 2 {
+                    fields.push(String::new());
+                }
                 if cell.col != fields.len() {
                     return Err(invalid("missing register cell"));
                 }
@@ -143,6 +161,7 @@ pub fn parse(
             slips,
         },
         network_ids: references,
+        evidence_v2,
     })
 }
 

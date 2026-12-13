@@ -218,23 +218,10 @@ pub fn evaluate_localization_batch(
                 crate::json::jcs_obj(&[("marker", JVal::Str(marker))]),
             )
         }
-        "ru.bank.acquiring_5703.settle" => {
-            let slip = bank::ru_acquiring_5703::AcquiringSlipInput {
-                gross_minor: crate::json::req_minor_str(obj, "grossMinor")?,
-                fee_minor: crate::json::req_minor_str(obj, "feeMinor")?,
-                currency: crate::json::req_str(obj, "currency")?.into(),
-                is_sbp: crate::json::req_bool(obj, "isSbp")?,
-            };
-            let out =
-                bank::ru_acquiring_5703::compute_settlement(&req.effective_date, &slip, None)?;
-            (
-                "acquiring_5703".into(),
-                crate::json::jcs_obj(&[(
-                    "entryCount",
-                    JVal::Int(i64::try_from(out.entries.len()).unwrap_or(0)),
-                )]),
-            )
-        }
+        "ru.bank.acquiring_5703.settle" => (
+            "acquiring_5703".into(),
+            bank::ru_acquiring_5703::evaluate(&req.effective_date, &req.policy_snapshot_json, obj)?,
+        ),
         "ru.eaeu.statform.emit" => {
             let policy = eaeu::EaeuCompliancePolicy::from_jcs(&req.policy_snapshot_json)?;
             let country = crate::json::req_str(obj, "countryCode")?.into();

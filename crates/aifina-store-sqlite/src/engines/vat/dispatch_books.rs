@@ -176,7 +176,27 @@ pub(crate) async fn handle_purchase_claim<R: RuVatDispatchPort>(
         || cap.no_partial_split
         || inv.no_partial_split
         || cmd.origin_kind == DeductionOriginKind::FixedOrIntangibleAsset;
-    let cr_acc = if is_asset
+    let cr_acc = if let Some(batches) = &cmd.acquiring_batch_ids {
+        if batches.is_empty()
+            || asset_class.is_some()
+            || cmd.kvo_code != "01"
+            || cmd.origin_kind != DeductionOriginKind::StandardPurchase
+            || cmd.claim_vat != inv.vat
+            || cap.cum_deducted.minor != 0
+            || inv.direction != RuVatInvoiceDirection::Received
+            || inv.invoice_kind != crate::engines::ports::RuVatInvoiceKind::ShipmentUpd1
+            || src.gross != inv.gross
+            || src.vat != inv.vat
+        {
+            return Err(err(
+                422,
+                "aifina.bank.invalid_acquiring_fee",
+                "expected one complete bank invoice",
+            ));
+        }
+        repo.bind_fee_batches(&inv, &src, batches).await?;
+        "19.04".to_owned()
+    } else if is_asset
         && asset_class
             .as_deref()
             .map_or(cmd.is_nma, |class| class == "INTANGIBLE")

@@ -5346,7 +5346,7 @@ CREATE TABLE IF NOT EXISTS public.bnk_acquiring_batch (
     journal_entry_id TEXT COLLATE "C" CHECK ((journal_entry_id IS NULL OR (journal_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     status TEXT COLLATE "C" NOT NULL CHECK (status IN ('REGISTERED','RECONCILED','SUBSET_SUM_PROVISIONAL','DISCREPANCY_HOLD')),
     currency_code TEXT COLLATE "C" NOT NULL CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
-    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    gross_minor BIGINT NOT NULL CHECK (gross_minor BETWEEN 0 AND 999999999999999),
     net_minor BIGINT NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
     fee_gross_minor BIGINT NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
     fee_net_minor BIGINT NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
@@ -5360,6 +5360,9 @@ CREATE TABLE IF NOT EXISTS public.bnk_acquiring_batch (
     carry_out_minor BIGINT NOT NULL DEFAULT 0,
     fee_entry_id TEXT COLLATE "C" CHECK ((fee_entry_id IS NULL OR (fee_entry_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     registry_hash TEXT COLLATE "C",
+    channel_kind TEXT COLLATE "C" CHECK (channel_kind IN ('CARD','SBP_NSPK_EXEMPT','SBP_PSP','BNPL','DIGITAL','MIXED')),
+    fee_upd_invoice_id TEXT COLLATE "C" CHECK ((fee_upd_invoice_id IS NULL OR (fee_upd_invoice_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    carry_from_id TEXT COLLATE "C" CHECK ((carry_from_id IS NULL OR (carry_from_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT,
@@ -5368,10 +5371,15 @@ CREATE TABLE IF NOT EXISTS public.bnk_acquiring_batch (
     FOREIGN KEY (org_id, fee_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK (refunds_minor >= 0 AND chargebacks_minor >= 0 AND representments_minor >= 0 AND reserve_hold_minor >= 0 AND reserve_release_minor >= 0),
     CHECK (gross_minor - refunds_minor - chargebacks_minor + representments_minor - reserve_hold_minor + reserve_release_minor + carry_in_minor - carry_out_minor - fee_gross_minor = net_minor),
+    CHECK (carry_out_minor >= 0 OR net_minor = 0),
+    CHECK (channel_kind <> 'SBP_NSPK_EXEMPT' OR fee_vat_minor = 0),
+    CHECK (refunds_minor <= 999999999999999 AND chargebacks_minor <= 999999999999999 AND representments_minor <= 999999999999999 AND reserve_hold_minor <= 999999999999999 AND reserve_release_minor <= 999999999999999 AND carry_in_minor BETWEEN -999999999999999 AND 999999999999999 AND carry_out_minor BETWEEN -999999999999999 AND 999999999999999),
+    FOREIGN KEY (org_id, fee_upd_invoice_id) REFERENCES ru_vat_invoice (org_id, id),
     CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_settlement_uq ON public.bnk_acquiring_batch (org_id, settlement_tx_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_carry_uq ON public.bnk_acquiring_batch (org_id, carry_from_id);
 CALL axioma.install_paired_force_rls('public', 'bnk_acquiring_batch', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_acquiring_batch_trunc ON public.bnk_acquiring_batch;
 CREATE TRIGGER trg_worm_bnk_acquiring_batch_trunc BEFORE TRUNCATE ON public.bnk_acquiring_batch FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
@@ -5386,8 +5394,9 @@ CREATE TABLE IF NOT EXISTS public.bnk_acquiring_receipt (
     currency_code TEXT COLLATE "C" NOT NULL,
     gross_minor BIGINT NOT NULL CHECK (gross_minor > 0),
     expected_minor BIGINT NOT NULL CHECK (expected_minor BETWEEN 0 AND gross_minor),
-    network_id TEXT COLLATE "C" NOT NULL,
+    network_id TEXT COLLATE "C",
     batch_id TEXT COLLATE "C" CHECK ((batch_id IS NULL OR (batch_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    evidence_jcs TEXT COLLATE "C" CHECK ((evidence_jcs IS NULL OR ((evidence_jcs::jsonb IS NOT NULL)))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id),
     FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id),
@@ -5415,14 +5424,23 @@ CREATE TABLE IF NOT EXISTS public.bnk_acquiring_slip (
     fee_gross_minor BIGINT NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
     fee_net_minor BIGINT NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
     fee_vat_minor BIGINT NOT NULL CHECK (fee_vat_minor BETWEEN 0 AND 999999999999999),
+    evidence_jcs TEXT COLLATE "C" CHECK ((evidence_jcs IS NULL OR ((evidence_jcs::jsonb IS NOT NULL)))),
+    fee_document_id TEXT COLLATE "C" CHECK ((fee_document_id IS NULL OR (fee_document_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    filing_unit_id TEXT COLLATE "C" CHECK ((filing_unit_id IS NULL OR (filing_unit_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    receipt_id TEXT COLLATE "C" CHECK ((receipt_id IS NULL OR (receipt_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id) ON DELETE RESTRICT,
     CHECK (NOT is_sbp OR fee_vat_minor = 0),
     CHECK (gross_minor = net_minor + fee_gross_minor),
+    FOREIGN KEY (org_id, receipt_id) REFERENCES bnk_acquiring_receipt (org_id, id),
+    FOREIGN KEY (org_id, fee_document_id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
     CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_batch_slip_uq ON public.bnk_acquiring_slip (org_id, batch_id, provider_slip_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_claim_uq ON public.bnk_acquiring_slip (org_id, receipt_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_fee_doc_uq ON public.bnk_acquiring_slip (org_id, fee_document_id);
 CALL axioma.install_paired_force_rls('public', 'bnk_acquiring_slip', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_acquiring_slip_trunc ON public.bnk_acquiring_slip;
 CREATE TRIGGER trg_worm_bnk_acquiring_slip_trunc BEFORE TRUNCATE ON public.bnk_acquiring_slip FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();

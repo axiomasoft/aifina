@@ -185,15 +185,15 @@ CREATE TABLE IF NOT EXISTS bnk_payment_order_58n (
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND instr(id, char(0)) = 0 AND (id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(id, -27, 1) = '_' AND substr(id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31 AND instr(org_id, char(0)) = 0 AND (org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(org_id, -27, 1) = '_' AND substr(org_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31 AND instr(account_id, char(0)) = 0 AND (account_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR account_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(account_id, -27, 1) = '_' AND substr(account_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
     settlement_date TEXT NOT NULL COLLATE BINARY CHECK (length(settlement_date) = 10 AND date(settlement_date, '+0 days') IS settlement_date),
-    settlement_tx_id TEXT COLLATE BINARY CHECK ((settlement_tx_id IS NULL OR (length(settlement_tx_id) BETWEEN 30 AND 31))),
-    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    settlement_tx_id TEXT COLLATE BINARY CHECK ((settlement_tx_id IS NULL OR (length(settlement_tx_id) BETWEEN 30 AND 31 AND instr(settlement_tx_id, char(0)) = 0 AND (settlement_tx_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR settlement_tx_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(settlement_tx_id, -27, 1) = '_' AND substr(settlement_tx_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31 AND instr(journal_entry_id, char(0)) = 0 AND (journal_entry_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR journal_entry_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(journal_entry_id, -27, 1) = '_' AND substr(journal_entry_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
     status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('REGISTERED','RECONCILED','SUBSET_SUM_PROVISIONAL','DISCREPANCY_HOLD')),
     currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
-    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 0 AND 999999999999999),
     net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
     fee_gross_minor INTEGER NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
     fee_net_minor INTEGER NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
@@ -205,8 +205,11 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (
     reserve_release_minor INTEGER NOT NULL DEFAULT 0,
     carry_in_minor INTEGER NOT NULL DEFAULT 0,
     carry_out_minor INTEGER NOT NULL DEFAULT 0,
-    fee_entry_id TEXT COLLATE BINARY CHECK ((fee_entry_id IS NULL OR (length(fee_entry_id) BETWEEN 30 AND 31))),
+    fee_entry_id TEXT COLLATE BINARY CHECK ((fee_entry_id IS NULL OR (length(fee_entry_id) BETWEEN 30 AND 31 AND instr(fee_entry_id, char(0)) = 0 AND (fee_entry_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR fee_entry_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(fee_entry_id, -27, 1) = '_' AND substr(fee_entry_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
     registry_hash TEXT COLLATE BINARY,
+    channel_kind TEXT COLLATE BINARY CHECK (channel_kind IN ('CARD','SBP_NSPK_EXEMPT','SBP_PSP','BNPL','DIGITAL','MIXED')),
+    fee_upd_invoice_id TEXT COLLATE BINARY CHECK ((fee_upd_invoice_id IS NULL OR (length(fee_upd_invoice_id) BETWEEN 30 AND 31 AND instr(fee_upd_invoice_id, char(0)) = 0 AND (fee_upd_invoice_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR fee_upd_invoice_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(fee_upd_invoice_id, -27, 1) = '_' AND substr(fee_upd_invoice_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    carry_from_id TEXT COLLATE BINARY CHECK ((carry_from_id IS NULL OR (length(carry_from_id) BETWEEN 30 AND 31 AND instr(carry_from_id, char(0)) = 0 AND (carry_from_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR carry_from_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(carry_from_id, -27, 1) = '_' AND substr(carry_from_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT,
@@ -215,21 +218,27 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (
     FOREIGN KEY (org_id, fee_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
     CHECK (refunds_minor >= 0 AND chargebacks_minor >= 0 AND representments_minor >= 0 AND reserve_hold_minor >= 0 AND reserve_release_minor >= 0),
     CHECK (gross_minor - refunds_minor - chargebacks_minor + representments_minor - reserve_hold_minor + reserve_release_minor + carry_in_minor - carry_out_minor - fee_gross_minor = net_minor),
+    CHECK (carry_out_minor >= 0 OR net_minor = 0),
+    CHECK (channel_kind <> 'SBP_NSPK_EXEMPT' OR fee_vat_minor = 0),
+    CHECK (refunds_minor <= 999999999999999 AND chargebacks_minor <= 999999999999999 AND representments_minor <= 999999999999999 AND reserve_hold_minor <= 999999999999999 AND reserve_release_minor <= 999999999999999 AND carry_in_minor BETWEEN -999999999999999 AND 999999999999999 AND carry_out_minor BETWEEN -999999999999999 AND 999999999999999),
+    FOREIGN KEY (org_id, fee_upd_invoice_id) REFERENCES ru_vat_invoice (org_id, id),
     CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_settlement_uq ON bnk_acquiring_batch (org_id, settlement_tx_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_carry_uq ON bnk_acquiring_batch (org_id, carry_from_id);
 CREATE TABLE IF NOT EXISTS bnk_acquiring_receipt (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
-    shift_id TEXT NOT NULL COLLATE BINARY CHECK (length(shift_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND instr(id, char(0)) = 0 AND (id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(id, -27, 1) = '_' AND substr(id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31 AND instr(org_id, char(0)) = 0 AND (org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(org_id, -27, 1) = '_' AND substr(org_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31 AND instr(account_id, char(0)) = 0 AND (account_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR account_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(account_id, -27, 1) = '_' AND substr(account_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    shift_id TEXT NOT NULL COLLATE BINARY CHECK (length(shift_id) BETWEEN 30 AND 31 AND instr(shift_id, char(0)) = 0 AND (shift_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR shift_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(shift_id, -27, 1) = '_' AND substr(shift_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
     closed_on TEXT NOT NULL COLLATE BINARY CHECK (length(closed_on) = 10 AND date(closed_on, '+0 days') IS closed_on),
     currency_code TEXT NOT NULL COLLATE BINARY,
     gross_minor INTEGER NOT NULL CHECK (gross_minor > 0),
     expected_minor INTEGER NOT NULL CHECK (expected_minor BETWEEN 0 AND gross_minor),
-    network_id TEXT NOT NULL COLLATE BINARY,
-    batch_id TEXT COLLATE BINARY CHECK ((batch_id IS NULL OR (length(batch_id) BETWEEN 30 AND 31))),
+    network_id TEXT COLLATE BINARY,
+    batch_id TEXT COLLATE BINARY CHECK ((batch_id IS NULL OR (length(batch_id) BETWEEN 30 AND 31 AND instr(batch_id, char(0)) = 0 AND (batch_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR batch_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(batch_id, -27, 1) = '_' AND substr(batch_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    evidence_jcs TEXT CHECK ((evidence_jcs IS NULL OR (json_valid(evidence_jcs) = 1))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id),
     FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id),
@@ -237,9 +246,9 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_receipt (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_receipt_ref_uq ON bnk_acquiring_receipt (org_id, account_id, network_id);
 CREATE TABLE IF NOT EXISTS bnk_acquiring_slip (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND instr(id, char(0)) = 0 AND (id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(id, -27, 1) = '_' AND substr(id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31 AND instr(org_id, char(0)) = 0 AND (org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(org_id, -27, 1) = '_' AND substr(org_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31 AND instr(batch_id, char(0)) = 0 AND (batch_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR batch_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(batch_id, -27, 1) = '_' AND substr(batch_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
     provider_slip_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(provider_slip_id)) > 0),
     is_sbp INTEGER NOT NULL CHECK (is_sbp IN (0, 1)),
     network_id TEXT COLLATE BINARY,
@@ -252,14 +261,23 @@ CREATE TABLE IF NOT EXISTS bnk_acquiring_slip (
     fee_gross_minor INTEGER NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
     fee_net_minor INTEGER NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
     fee_vat_minor INTEGER NOT NULL CHECK (fee_vat_minor BETWEEN 0 AND 999999999999999),
+    evidence_jcs TEXT CHECK ((evidence_jcs IS NULL OR (json_valid(evidence_jcs) = 1))),
+    fee_document_id TEXT COLLATE BINARY CHECK ((fee_document_id IS NULL OR (length(fee_document_id) BETWEEN 30 AND 31 AND instr(fee_document_id, char(0)) = 0 AND (fee_document_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR fee_document_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(fee_document_id, -27, 1) = '_' AND substr(fee_document_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    filing_unit_id TEXT COLLATE BINARY CHECK ((filing_unit_id IS NULL OR (length(filing_unit_id) BETWEEN 30 AND 31 AND instr(filing_unit_id, char(0)) = 0 AND (filing_unit_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR filing_unit_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(filing_unit_id, -27, 1) = '_' AND substr(filing_unit_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    receipt_id TEXT COLLATE BINARY CHECK ((receipt_id IS NULL OR (length(receipt_id) BETWEEN 30 AND 31 AND instr(receipt_id, char(0)) = 0 AND (receipt_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR receipt_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(receipt_id, -27, 1) = '_' AND substr(receipt_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id) ON DELETE RESTRICT,
     CHECK (NOT is_sbp OR fee_vat_minor = 0),
     CHECK (gross_minor = net_minor + fee_gross_minor),
+    FOREIGN KEY (org_id, receipt_id) REFERENCES bnk_acquiring_receipt (org_id, id),
+    FOREIGN KEY (org_id, fee_document_id) REFERENCES doc_header (org_id, id),
+    FOREIGN KEY (org_id, filing_unit_id) REFERENCES tax_filing_unit (org_id, id),
     CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_batch_slip_uq ON bnk_acquiring_slip (org_id, batch_id, provider_slip_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_claim_uq ON bnk_acquiring_slip (org_id, receipt_id);
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_fee_doc_uq ON bnk_acquiring_slip (org_id, fee_document_id);
 CREATE TABLE IF NOT EXISTS trs_bdds_limit (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
