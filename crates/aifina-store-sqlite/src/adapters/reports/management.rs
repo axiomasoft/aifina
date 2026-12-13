@@ -106,15 +106,18 @@ pub(super) fn statement(
         "reports.bridge" => {
             let profit = |book| profits.get(&book).copied().unwrap_or(0);
             let bridge = profit_bridge(
-                money(profit(BookScope::Mgmt) + profit(BookScope::MgmtElim))?,
+                // Consolidation-only emissions are validated as groups but
+                // excluded from both sides of the standalone profit bridge.
+                money(profit(BookScope::Mgmt))?,
                 money(profit(BookScope::Rsbu))?,
                 &bridge.into_values().collect::<Vec<_>>(),
             )
             .map_err(invalid)?;
+            let residual = money(i128::from(bridge.unexplained_residual_minor))?;
             return Ok(bridge
                 .differences
                 .into_iter()
-                .map(|(code, amount)| json!({"code":code,"amount":amount,"residual":zero}))
+                .map(|(code, amount)| json!({"code":code,"amount":amount,"residual":residual}))
                 .collect());
         }
         "reports.balance" => {
@@ -137,6 +140,7 @@ pub(super) fn statement(
         }
         "reports.cashflow" => {
             let (mut operating, mut investing, mut financing) = (0_i128, 0_i128, 0_i128);
+            let mut noncash = 0_i128;
             for pair in pairs.iter().filter(|r| r.occurred_on >= p.f.period.start()) {
                 let dr = role(&pair.debit)?;
                 let cr = role(&pair.credit)?;
@@ -145,7 +149,14 @@ pub(super) fn statement(
                     (Cash, Cash) => continue,
                     (Cash, r) => (r, n),
                     (r, Cash) => (r, -n),
-                    _ => continue,
+                    _ => {
+                        // Only the noncash portion of capital movements adjusts
+                        // profit (e.g. unpaid equipment and depreciation). Paid
+                        // purchases and financing already enter both methods.
+                        let capital = |r| matches!(r, Investing | Financing | Equity);
+                        noncash += n * (i128::from(capital(cr)) - i128::from(capital(dr)));
+                        continue;
+                    }
                 };
                 *match opposite {
                     Investing => &mut investing,
@@ -158,7 +169,7 @@ pub(super) fn statement(
                     opening: money(op(Cash))?,
                     closing: money(op(Cash) + mv(Cash))?,
                     net_income: pnl.net_income,
-                    noncash_adjustments: money(mv(Depreciation))?,
+                    noncash_adjustments: money(noncash)?,
                     working_capital_adjustment: money(-mv(WorkingAsset) - mv(WorkingLiability))?,
                 },
                 [money(operating)?],

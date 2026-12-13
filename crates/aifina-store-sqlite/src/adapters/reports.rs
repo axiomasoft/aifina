@@ -96,14 +96,41 @@ fn session_key(ctx: &TenantCtx) -> Result<[u8; 32], ProblemDetails> {
         .as_ref()
         .map_err(backend)?;
     let mut key = blake3::Hasher::new_keyed(secret);
-    key.update(ctx.org_id.as_str().as_bytes());
-    key.update(ctx.session_id.as_str().as_bytes());
+    // A session may outlive a role assignment or a narrowing of its grants.
+    key.update(
+        &aifina_core::canonicalize_jcs_bytes(&(
+            &ctx.tenant_id,
+            &ctx.org_id,
+            &ctx.session_id,
+            &ctx.active_role_id,
+            ctx.policy_epoch.to_string(),
+            ctx.staff_epoch.to_string(),
+            &ctx.visible_direction_ids,
+            ctx.read_sensitive,
+        ))
+        .map_err(backend)?,
+    );
     Ok(*key.finalize().as_bytes())
 }
 impl Report {
     /// Validate scope, pagination and signed membership against the current principal.
     pub fn compile(ctx: &TenantCtx, q: QueryRequest) -> Result<Self, ProblemDetails> {
-        let f: Filters = serde_json::from_value(q.filters.clone()).map_err(invalid)?;
+        let drill = q.view_key == "reports.drilldown";
+        let f: Filters = serde_json::from_value(q.filters.clone())
+            .map_err(|e| if drill { denied() } else { invalid(e) })?;
+        let token = if drill {
+            let scope = scope(ctx, &f, f.account_id.as_ref().ok_or_else(denied)?, f.period);
+            Some(
+                DrilldownToken::verify(
+                    f.token.as_deref().ok_or_else(denied)?,
+                    &scope,
+                    &session_key(ctx)?,
+                )
+                .map_err(|_| denied())?,
+            )
+        } else {
+            None
+        };
         if !registered(&q.view_key) || f.book_code == BookScope::Shared {
             return Err(invalid("unknown report or book"));
         }
@@ -124,19 +151,6 @@ impl Report {
         } else if f.scenario.is_some() || !f.postings.is_empty() {
             return Err(invalid("scenario inputs require a copilot view"));
         }
-        let token = if q.view_key == "reports.drilldown" {
-            let scope = scope(ctx, &f, f.account_id.as_ref().ok_or_else(denied)?, f.period);
-            Some(
-                DrilldownToken::verify(
-                    f.token.as_deref().ok_or_else(denied)?,
-                    &scope,
-                    &session_key(ctx)?,
-                )
-                .map_err(|_| denied())?,
-            )
-        } else {
-            None
-        };
         let plan = SemanticQueryPlan::compile(
             &q,
             Metric::Simple,

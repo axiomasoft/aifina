@@ -20,6 +20,7 @@ pub mod ocr_evidence_scenario;
 pub mod ocr_intake_scenario;
 mod register_scenario;
 pub mod report_delivery_scenario;
+pub mod report_drilldown_scenario;
 pub mod rollup_snapshot_scenario;
 
 #[cfg(feature = "migration-archive")]

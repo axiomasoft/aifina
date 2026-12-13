@@ -204,3 +204,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "archive_upgrade_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "report_drilldown_sqlite"
+required-features = ["test-hooks"]
