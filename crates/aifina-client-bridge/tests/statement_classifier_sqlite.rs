@@ -1,39 +1,25 @@
 //! Native statement commands, model faults and encrypted restart.
+#[path = "support/bank_writer.rs"]
+mod bank_writer;
 #[path = "../../aifina-api/tests/support/classifier_cases.rs"]
 mod classifier_cases;
 #[path = "../../aifina-api/tests/support/classifier_sources.rs"]
 mod classifier_sources;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+use bank_writer::inspect as writer;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
 use aifina_client_bridge::api::*;
 use aifina_core::{OrgId, TenantId, canonicalize_jcs_string};
-use aifina_store_sqlite::{
-    engines::bank::statement::{CATEGORIZE, TRANSACTIONS},
-    rusqlite::{Connection, Transaction, TransactionBehavior},
-};
+use aifina_store_sqlite::engines::bank::statement::{CATEGORIZE, TRANSACTIONS};
 use aifina_testkit::document_scenario::Call;
 use classifier_cases::*;
 use classifier_sources::*;
-use encrypted_connection::with_encrypted_conn;
 use journal_host::*;
 use serde_json::{Value, json};
-use std::path::Path;
 const PASSWORD: &str = "StoreTesting#2026!";
-
-fn writer(dir: &str, f: impl FnOnce(&Connection) -> Check) -> Check {
-    Ok(with_encrypted_conn(Path::new(dir), |db| {
-        let run = || -> Check {
-            let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-            f(&tx)?;
-            tx.commit()?;
-            Ok(())
-        };
-        run().map_err(|e| e.to_string())
-    })?)
-}
 
 fn categorize(org: &OrgId, n: u8) -> Check<CommandEnvelopeDto> {
     Ok(envelope(

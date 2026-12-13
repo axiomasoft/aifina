@@ -3,8 +3,11 @@
 mod bank_catalog;
 #[path = "../../aifina-api/tests/support/bank_day.rs"]
 mod bank_day;
+#[path = "support/bank_writer.rs"]
+mod bank_writer;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+use bank_writer::inspect;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -12,30 +15,14 @@ use aifina_client_bridge::{BANK_CONNECTOR, api::*};
 use aifina_core::{OrgId, TenantId, canonicalize_jcs_string};
 use aifina_store_sqlite::{
     engines::bank::{payment_orders::VIEW, statement::TRANSACTIONS},
-    rusqlite::{Connection, Transaction, TransactionBehavior, ffi},
+    rusqlite::{Connection, TransactionBehavior, ffi},
 };
 use aifina_testkit::document_scenario::Call;
 use bank_catalog::*;
 use bank_day::*;
 use journal_host::*;
 use serde_json::{Value, json};
-use std::path::Path;
 const PASSWORD: &str = "StoreTesting#2026!";
-
-fn inspect(dir: &str, work: impl FnOnce(&Connection) -> Check) -> Check {
-    Ok(encrypted_connection::with_encrypted_conn(
-        Path::new(dir),
-        |db| {
-            let run = || -> Check {
-                let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-                work(&tx)?;
-                tx.commit()?;
-                Ok(())
-            };
-            run().map_err(|e| e.to_string())
-        },
-    )?)
-}
 
 fn catalog(db: &Connection) -> Check {
     assert_eq!(

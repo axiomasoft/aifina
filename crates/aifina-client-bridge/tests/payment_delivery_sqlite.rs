@@ -6,10 +6,13 @@ mod bank_catalog;
 #[expect(dead_code, reason = "Only the saved order and bank seed are needed")]
 #[path = "../../aifina-api/tests/support/bank_day.rs"]
 mod bank_day;
+#[path = "support/bank_writer.rs"]
+mod bank_writer;
 #[path = "../../aifina-api/tests/support/payment_delivery.rs"]
 mod delivery;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
+use bank_writer::inspect;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
@@ -30,7 +33,7 @@ use aifina_core::{OrgId, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_stri
 use aifina_store_sqlite::{
     adapters::tax,
     engines::bank::{payment_orders::VIEW, statement::TRANSACTIONS, storage::DRAFT},
-    rusqlite::{Connection, Transaction, TransactionBehavior, ffi},
+    rusqlite::{Connection, TransactionBehavior, ffi},
 };
 use aifina_testkit::document_scenario::Call;
 use bank_day::{Check, ENP, order};
@@ -43,21 +46,6 @@ use std::{
 };
 type TestResult<T = ()> = Check<T>;
 const PASSWORD: &str = "StoreTesting#2026!";
-
-fn inspect<T>(dir: &str, f: impl FnOnce(&Connection) -> Check<T>) -> Check<T> {
-    Ok(encrypted_connection::with_encrypted_conn(
-        Path::new(dir),
-        |db| {
-            let run = || -> Check<T> {
-                let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-                let result = f(&tx)?;
-                tx.commit()?;
-                Ok(result)
-            };
-            run().map_err(|e| e.to_string())
-        },
-    )?)
-}
 
 fn catalog(db: &Connection) -> Check {
     assert_eq!(
