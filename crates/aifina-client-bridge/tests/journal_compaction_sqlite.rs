@@ -87,13 +87,45 @@ fn encrypted_populated_upgrade() -> Check {
     adapters::apply_data_plane_migrations(&fresh)?;
     fresh.execute_batch("COMMIT")?;
     let clean = integrity(&fresh)?;
+    let assert_fenced = |db: &Connection| -> Check {
+        let err = journal::apply_journal_migration(db)
+            .err()
+            .ok_or("backfilled fenced history")?;
+        let expected =
+            format!("AXIOMA_PLACEMENT_FENCED: org {LEGACY} write_fence_state is MOVED_READ_ONLY");
+        assert!(err.to_string().contains(&expected), "{err}");
+        Ok(())
+    };
     {
         let (db, _lock) = open("history.db")?;
         db.execute_batch(&journal_history::predecessor_schema(false)?)?;
         db.execute_batch("BEGIN IMMEDIATE")?;
         adapters::coa::apply_coa_dimensions_migration(&db)?;
         db.execute_batch(&journal_history::history(false))?;
+        db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+            VALUES(?1,1,'Company','ZZ','USD','LEGAL_ENTITY',7,'MOVED_READ_ONLY','{}')",[LEGACY])?;
         db.execute_batch("COMMIT")?;
+
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        assert_fenced(&db)?;
+        db.execute_batch("ROLLBACK")?;
+        assert!(!db.table_exists(None, "rpt_bucket_delta")?);
+        assert!(
+            !db.prepare(
+                "SELECT 1 FROM pragma_table_info('fin_journal_entry') WHERE name='posting_group_id'"
+            )?
+            .exists([])?
+        );
+        let old: (String, i64) = db.query_row(
+            "SELECT payload,sequence FROM fin_posting_group WHERE org_id=?1 AND id=?2",
+            [LEGACY, journal_history::GROUP],
+            |r| r.try_into(),
+        )?;
+        assert_eq!(old, ("{}".to_owned(), 37));
+        db.execute(
+            "UPDATE core_organization SET write_fence_state='ACTIVE' WHERE id=?1",
+            [LEGACY],
+        )?;
     }
     let mut before = None;
     for _ in 0..2 {
@@ -126,15 +158,15 @@ fn encrypted_populated_upgrade() -> Check {
     let (mut db, _lock) = open("history.db")?;
     let tx = db
         .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
-    tx.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
-            VALUES(?1,1,'Company','ZZ','USD','LEGAL_ENTITY',7,'ACTIVE','{}')",[LEGACY])?;
     analytics::compact_placed(&tx, LEGACY, 7)?;
     assert_eq!(counts(&tx, LEGACY)?, (37, 2, 2, 1));
     drop(tx);
     let tx = db
         .transaction_with_behavior(aifina_store_sqlite::rusqlite::TransactionBehavior::Immediate)?;
-    tx.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
-            VALUES(?1,1,'Company','ZZ','USD','LEGAL_ENTITY',7,'MOVED_READ_ONLY','{}')",[LEGACY])?;
+    tx.execute(
+        "UPDATE core_organization SET write_fence_state='MOVED_READ_ONLY' WHERE id=?1",
+        [LEGACY],
+    )?;
     let err = analytics::compact_placed(&tx, LEGACY, 7)
         .err()
         .ok_or("compacted fenced placement")?;
@@ -143,6 +175,11 @@ fn encrypted_populated_upgrade() -> Check {
         (409, "aifina.routing.placement_fenced")
     );
     assert_eq!(counts(&tx, LEGACY)?, (37, 2, 2, 0));
+    // A complete journal needs no writes. Missing deltas alone require admission.
+    journal::apply_journal_migration(&tx)?;
+    tx.execute_batch("DROP TABLE rpt_bucket_delta")?;
+    assert_fenced(&tx)?;
+    tx.rollback()?;
     Ok(())
 }
 

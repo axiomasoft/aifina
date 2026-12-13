@@ -111,6 +111,7 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch(&DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?)
             .map_err(backend)?;
     }
+    check_backfill_admission(conn)?;
     if legacy_filing {
         conn.execute_batch(include_str!("../../../sql/periods/01_lock_projection.sql"))
             .map_err(backend)?;
@@ -151,4 +152,40 @@ pub fn apply_journal_migration(conn: &Connection) -> Result<(), SqliteOpenError>
     }
     conn.execute_batch(universal_journal_tables::SQLITE_GUARDS)
         .map_err(backend)
+}
+
+// The predecessor columns and delta table now exist. Check only organizations whose
+// history needs recovery or backfill while the caller still holds the writer lock.
+fn check_backfill_admission(conn: &Connection) -> Result<(), SqliteOpenError> {
+    if !conn
+        .table_exists(None, "core_organization")
+        .map_err(backend)?
+    {
+        return Ok(());
+    }
+    let fenced: Option<(String, String)> = conn
+        .query_row(
+            "SELECT o.id, o.write_fence_state FROM core_organization o
+             WHERE o.write_fence_state <> 'ACTIVE' AND (
+                 EXISTS (SELECT 1 FROM fin_posting_group g
+                         WHERE g.org_id = o.id AND g.recon_bridge_code IS NULL)
+              OR EXISTS (SELECT 1 FROM fin_journal_entry e
+                         WHERE e.org_id = o.id AND e.posting_group_id IS NULL)
+              OR EXISTS (SELECT 1 FROM fin_journal_line l
+                         JOIN fin_entry_seal s ON s.org_id = l.org_id AND s.entry_id = l.entry_id
+                         WHERE l.org_id = o.id AND NOT EXISTS (
+                             SELECT 1 FROM rpt_bucket_delta d
+                             WHERE d.org_id = l.org_id AND d.source_id = l.id))
+             ) LIMIT 1",
+            [],
+            |r| r.try_into(),
+        )
+        .optional()
+        .map_err(backend)?;
+    if let Some((org, state)) = fenced {
+        return Err(backend(format!(
+            "AXIOMA_PLACEMENT_FENCED: org {org} write_fence_state is {state}"
+        )));
+    }
+    Ok(())
 }

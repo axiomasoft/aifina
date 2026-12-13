@@ -61,17 +61,6 @@ pub(super) async fn upgrade(server: &TestPg19, clean: &PgPool) -> Check {
         .execute(tx.conn())
         .await?;
     tx.commit().await?;
-    // Match apply_dp_ddl: the SDK baseline installs the projection before
-    // write-admission triggers are attached. Only its delta DDL is compatible
-    // with the pre-journal header here (no posting_group_id yet).
-    let delta = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(
-        &aifina_schema_gen::analytics_tables::bucket_delta(),
-    )?;
-    assert!(pg::PG19_SDK_BASELINE_TABLES_RLS_SQL.contains(&delta));
-    sqlx::raw_sql(AssertSqlSafe(delta)).execute(&admin).await?;
-    sqlx::raw_sql(pg::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL)
-        .execute(&admin)
-        .await?;
     seed("MOVED_READ_ONLY").await?;
     let err = pg::apply_journal_migration(&admin)
         .await
@@ -80,12 +69,10 @@ pub(super) async fn upgrade(server: &TestPg19, clean: &PgPool) -> Check {
     assert!(err.to_string().contains("AXIOMA_PLACEMENT_FENCED"), "{err}");
     let (pool, _, _) = open_in(server, &[&owner], "journal_backfill").await?;
     let mut tx = begin_read_tx(&pool, &prologue(&owner)?).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM rpt_bucket_delta WHERE org_id=$1")
-            .bind(LEGACY)
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.rpt_bucket_delta') IS NULL")
             .fetch_one(tx.conn())
-            .await?,
-        0
+            .await?
     );
     let old: (String, i64) =
         sqlx::query_as("SELECT payload,sequence FROM fin_posting_group WHERE org_id=$1")
@@ -94,6 +81,7 @@ pub(super) async fn upgrade(server: &TestPg19, clean: &PgPool) -> Check {
             .await?;
     assert_eq!(old, ("{}".to_owned(), 37));
     assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='fin_journal_entry'::regclass AND attname='posting_group_id')").fetch_one(tx.conn()).await?);
+    // Migration errors retain the message only. Verify SQLSTATE at the admission function.
     let err = sqlx::query("SELECT axioma.assert_write_admission($1)")
         .bind(LEGACY)
         .execute(tx.conn())
