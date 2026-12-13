@@ -152,4 +152,7 @@ name = "primary_posting_sqlite"
 
 [[test]]
 name = "signature_claims_sqlite"
+
+[[test]]
+name = "ocr_attachment_sqlite"
 required-features = ["test-hooks"]

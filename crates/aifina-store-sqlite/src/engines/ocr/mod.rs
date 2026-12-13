@@ -3,7 +3,7 @@ mod docling;
 pub mod storage;
 
 use aifina_authz::bank_memo::UntrustedData;
-use aifina_core::{Money, PartyId, ProblemDetails, TenantCtx};
+use aifina_core::{DocumentId, Money, PartyId, ProblemDetails, TenantCtx};
 use aifina_docs::ocr::xpia_orchestrator::{StagedDocument, extract_clean_document};
 use aifina_ports::{
     CustodyBlobRef, FileCustodyPort, OcrExtractionRequest, TabularInputFormat, TabularParserPort,
@@ -27,6 +27,24 @@ fn unavailable(detail: &str) -> ProblemDetails {
 struct Intake {
     blob_ref: CustodyBlobRef,
     supplier_party_id: Option<PartyId>,
+    confirmation: Option<Confirmation>,
+}
+
+// The caller may identify a saved primary, never supply its economic terms or channel.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Confirmation {
+    document_id: DocumentId,
+    item: Option<PrintedItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrintedItem {
+    sku: Option<String>,
+    gtin: Option<String>,
+    raw_name: String,
+    okei_group: String,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +68,8 @@ pub struct Facts {
     bic: Option<String>,
     evidence: Evidence,
     suppressed_spans: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmation: Option<Confirmation>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,7 +88,7 @@ pub fn receipt_root() -> Result<PathBuf, ProblemDetails> {
 }
 
 /// Verify the immutable source before passing its tainted bytes to isolated extractors.
-/// The untrusted command can name only a vault digest and an optional supplier.
+/// Confirmation references an existing primary in the authenticated organization.
 pub async fn prepare(
     custody: &dyn FileCustodyPort,
     receipt_dir: &Path,
@@ -180,6 +200,7 @@ async fn extract(
         bic,
         evidence,
         suppressed_spans: runtime.removed(),
+        confirmation: intake.confirmation,
     })
 }
 

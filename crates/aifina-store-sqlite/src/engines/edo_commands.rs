@@ -247,13 +247,47 @@ pub async fn transition(
         )
         .with_status(409));
     }
-    for event in events {
+    for mut event in events {
+        if event.state == "IN_RECEIVED_RAW"
+            && !event.custody_refs.is_empty()
+            && let Some(document) = &event.document_id
+        {
+            let previous = db
+                .rows(
+                    "SELECT document_id FROM doc_edo_envelope WHERE org_id=$1 AND operator_code=$2
+                 AND box_id=$3 AND message_id=$4 AND entity_id=$5",
+                    vec![
+                        org.into(),
+                        operator.into(),
+                        box_id.into(),
+                        event.message_id.as_str().into(),
+                        event.entity_id.as_str().into(),
+                    ],
+                )
+                .await?;
+            let linked = previous
+                .first()
+                .and_then(|r| r.get("document_id"))
+                .map(String::as_str);
+            if let Some((target, _)) =
+                super::ocr::storage::identify(db, ctx, document, None, linked).await?
+            {
+                event.document_id = Some(target);
+            }
+        }
         let env = DocumentId::generate();
-        let saved=db.rows("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8) ON CONFLICT(org_id,operator_code,box_id,message_id,entity_id) DO UPDATE SET entity_id=excluded.entity_id RETURNING id",vec![org.into(),env.as_str().into(),operator.into(),box_id.into(),event.document_id.as_ref().map(DocumentId::as_str).unwrap_or_default().into(),event.participant.into(),event.message_id.into(),event.entity_id.into()]).await?;
+        let saved=db.rows("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8) ON CONFLICT(org_id,operator_code,box_id,message_id,entity_id) DO UPDATE SET entity_id=excluded.entity_id RETURNING id,document_id",vec![org.into(),env.as_str().into(),operator.into(),box_id.into(),event.document_id.as_ref().map(DocumentId::as_str).unwrap_or_default().into(),event.participant.into(),event.message_id.into(),event.entity_id.into()]).await?;
+        let saved = saved.first().ok_or_else(|| invalid("missing envelope"))?;
         let id = saved
-            .first()
-            .and_then(|r| r.get("id"))
+            .get("id")
             .ok_or_else(|| invalid("missing envelope identity"))?;
+        if event
+            .document_id
+            .as_ref()
+            .is_some_and(|doc| saved.get("document_id").map(String::as_str) != Some(doc.as_str()))
+        {
+            return Err(invalid("mailbox entity already bound to another document"));
+        }
         let previous = db
             .rows(
                 "SELECT custody_refs_jcs FROM doc_edo_artifact WHERE org_id=$1 AND id=$2",
