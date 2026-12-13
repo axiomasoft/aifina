@@ -47,35 +47,15 @@ pub struct Attachment<'a> {
 impl Inventory<'_> {
     /// Encode the envelope exactly once, refusing unrepresentable characters.
     fn encode(&self, xsd: &dyn XsdValidator) -> Result<Vec<u8>, ProblemDetails> {
-        if !self
-            .file_id
-            .strip_prefix("ON_DOCNPNO_")
-            .is_some_and(|tail| {
-                !tail.is_empty()
-                    && tail
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            })
-        {
-            return Err(invalid("invalid ON_DOCNPNO file identity"));
+        let (_, bytes) = aifina_pack_ru_wasm::edo::on_docnpno_503_knd1184076::Inventory {
+            file_id: self.file_id,
+            date_iso: &self.date.to_string(),
+            document_elements: self.document_elements,
         }
-        let date = self.date.inner();
-        let xml = format!(
-            r#"<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="{}" ВерсПрог="AiFina" ВерсФорм="5.03"><Документ КНД="1184002" ДатаДок="{:02}.{:02}.{:04}">{}</Документ></Файл>"#,
-            self.file_id,
-            date.day(),
-            date.month(),
-            date.year(),
-            self.document_elements
-        );
-        let (bytes, _, lossy) = encoding_rs::WINDOWS_1251.encode(&xml);
-        if lossy {
-            return Err(invalid(
-                "inventory contains characters outside Windows-1251",
-            ));
-        }
+        .encode_cp1251()
+        .map_err(|e| invalid(e.detail))?;
         validate(xsd, SCHEMA_ID, &bytes)?;
-        Ok(bytes.into_owned())
+        Ok(bytes)
     }
 }
 
@@ -87,6 +67,27 @@ pub fn build_container(
     previously_submitted: &BTreeSet<[u8; 32]>,
     xsd: &dyn XsdValidator,
 ) -> Result<Vec<u8>, ProblemDetails> {
+    build_container_with_limit(
+        inventory,
+        attachments,
+        previously_submitted,
+        xsd,
+        MAX_PACKAGE_BYTES,
+    )
+}
+
+/// Maximum transport size including both ZIP directories.
+pub const MAX_PACKAGE_BYTES: u64 = 10 << 30;
+
+/// Apply the receiving operator's tighter serialized limit, including ZIP overhead.
+pub fn build_container_with_limit(
+    inventory: &Inventory<'_>,
+    attachments: &[Attachment<'_>],
+    previously_submitted: &BTreeSet<[u8; 32]>,
+    xsd: &dyn XsdValidator,
+    limit: u64,
+) -> Result<Vec<u8>, ProblemDetails> {
+    let limit = limit.min(MAX_PACKAGE_BYTES);
     if attachments.is_empty() {
         return Err(invalid("empty document production"));
     }
@@ -95,6 +96,7 @@ pub fn build_container(
     let mut names = BTreeSet::from([filename.to_lowercase()]);
     let mut files = BTreeMap::new();
     let mut digests = BTreeSet::new();
+    let mut remaining = limit;
     for file in attachments {
         let digest: [u8; 32] = Sha256::digest(file.original).into();
         if previously_submitted.contains(&digest) || !digests.insert(digest) {
@@ -116,6 +118,11 @@ pub fn build_container(
             return Err(invalid("electronic original requires a detached signature"));
         }
         let mut add = |name: String, data| {
+            let len = u64::try_from(<[u8]>::len(data)).map_err(invalid)?;
+            remaining = remaining
+                .checked_sub(len)
+                .filter(|_| len <= 8 << 30)
+                .ok_or_else(|| invalid("attachment exceeds transport limit"))?;
             validate_filename(&name)?;
             if !names.insert(name.to_lowercase()) {
                 return Err(invalid("ambiguous archive filename"));
@@ -139,10 +146,15 @@ pub fn build_container(
         .compression_method(CompressionMethod::Stored)
         .last_modified_time(DateTime::default());
     for (name, bytes) in files {
-        zip.start_file(name, options).map_err(invalid)?;
+        zip.start_file(name, options.large_file(bytes.len() >= u32::MAX as usize))
+            .map_err(invalid)?;
         zip.write_all(bytes).map_err(invalid)?;
     }
-    Ok(zip.finish().map_err(invalid)?.into_inner())
+    let package = zip.finish().map_err(invalid)?.into_inner();
+    if u64::try_from(package.len()).map_err(invalid)? > limit {
+        return Err(invalid("serialized package exceeds transport limit"));
+    }
+    Ok(package)
 }
 
 #[cfg(test)]

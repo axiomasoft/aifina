@@ -15,15 +15,12 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 /// Start a hosted router using the requested production command handler and active personas.
-pub(super) async fn open_http_host(
+pub(super) async fn open_http_host<B: aifina_ports::CommandBus + 'static>(
     pg: &TestPg19,
     db: &str,
     ctx: &TenantCtx,
     router_fn: impl FnOnce(&PgPool, &[&TenantCtx]) -> Arc<aifina_store_pg::PlacementRouter>,
-    configure_bus: impl FnOnce(
-        PgCommandBus,
-        Arc<aifina_store_pg::PlacementRouter>,
-    ) -> Result<PgCommandBus, String>,
+    configure_bus: impl FnOnce(PgCommandBus, Arc<aifina_store_pg::PlacementRouter>) -> Result<B, String>,
     roles: &[(&str, &str)],
     configure_state: impl FnOnce(&ApiState),
 ) -> Result<(PgPool, Router), String> {

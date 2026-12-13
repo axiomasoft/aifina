@@ -83,20 +83,14 @@ pub(crate) async fn pull(
             for attachment in array(event, "Вложение")? {
                 let entity = field(attachment, "Идентификатор")?;
                 let mut refs = vec![];
-                for file in std::iter::once(attachment)
-                    .chain(attachment["Подпись"].as_array().into_iter().flatten())
-                {
-                    if let Some(link) = file
-                        .pointer("/Файл/Ссылка")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        let bytes = success(w.request(w.url(link, &[])?, None).await?)?;
-                        refs.push(w.put(&bytes, "application/octet-stream", entity).await?);
-                    }
-                }
-                if refs.is_empty() {
-                    return Err(upstream("attachment has no downloadable content"));
+                let signatures = match attachment.get("Подпись") {
+                    None => &[][..],
+                    Some(_) => array(attachment, "Подпись")?.as_slice(),
+                };
+                for file in std::iter::once(attachment).chain(signatures) {
+                    let link = field(&file["Файл"], "Ссылка")?;
+                    let bytes = success(w.request(w.url(link, &[])?, None).await?)?;
+                    refs.push(w.put(&bytes, "application/octet-stream", entity).await?);
                 }
                 events.push(w.event(
                     event_id,

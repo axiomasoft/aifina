@@ -142,3 +142,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "rollup_snapshot_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "edo_delivery_sqlite"
+required-features = ["test-hooks"]

@@ -54,6 +54,7 @@ pub(crate) async fn pull(
         let mut zip = ZipArchive::new(std::io::Cursor::new(&raw)).map_err(upstream)?;
         let meta = zip.by_name("envelope.json").map_err(upstream)?;
         let manifest = bounded(meta, 1024 * 1024)?;
+        aifina_core::scan_json_strict(&manifest).map_err(upstream)?;
         let v: Value = serde_json::from_slice(&manifest).map_err(upstream)?;
         let id = field(&v, "operationId")?;
         let blob = w.put(&raw, "application/zip", id).await?;
