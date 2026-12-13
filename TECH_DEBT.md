@@ -131,10 +131,10 @@
 - [PASS-2] P5.2b — `packs/ru/connector/bank/src/statement/model.rs:1`. Exercise deployed classifier compatibility, malformed replies, timeout and changing approvals across transports. [PASS-2: DEV-HARDENED W4.4b — live AIFINA_BANK_MODEL_ADDR release-ops open]
 
 ### P5.2b (Bank Statement Import Dual-DB Wiring & Categorizer) — [PASS-1: CORE] Deferred [PASS-2] Notes
-- `[PASS-2]` `packs/ru/connector/bank/src/statement/mod.rs:146`: run live PG19 Paired FORCE RLS 2-org isolation, PG19/SQLite3MC restart/upgrade/FK, full E2E-13 (88510000 minor), concurrent poll/import/lost-ACK, and partial-poll `occurrence_seq` suites.
+- `[PASS-2: CLOSED W4.4c sha=221fd9bb]` `packs/ru/connector/bank/src/statement/mod.rs:146`: run live PG19 Paired FORCE RLS 2-org isolation, PG19/SQLite3MC restart/upgrade/FK, full E2E-13 (88510000 minor), concurrent poll/import/lost-ACK, and partial-poll `occurrence_seq` suites.
 - `[PASS-2: CLOSED W4.4b sha=6c69114c]` `crates/aifina-rs/crates/aifina-parser-sandbox/src/bank_statement_worker.rs:52` & `packs/ru/connector/bank/src/statement/draft.rs:83`: extend closed-day balance extraction to multi-day 1C and CAMT OPBD/CLBD, plus full `RuleFacts` priority 10–50 pack wiring and classifier fault/timeout matrix.
 
-- [PASS-2] P5.3a — `packs/ru/connector/bank/src/order_58n_builder.rs:180` (payment smoke test) and `crates/aifina-rs/crates/aifina-schema-gen/src/payment_order_table.rs:61` (DDL smoke test). Extend checksum, withholding and edited-order boundary coverage and verify live tenant isolation and upgrade/restart behavior when the store and transport adapters land.
+- [PASS-2: CLOSED W4.4c sha=221fd9bb] P5.3a — `packs/ru/connector/bank/src/order_58n_builder.rs:180` (payment smoke test) and `crates/aifina-rs/crates/aifina-schema-gen/src/payment_order_table.rs:61` (DDL smoke test). Extend checksum, withholding and edited-order boundary coverage and verify live tenant isolation and upgrade/restart behavior when the store and transport adapters land.
 
 ### P5.3a (Payment Orders 58n, Draft-Only Enforcer, Payee Preflight & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/connector/bank/src/order_58n_builder.rs:83`: expand non-ENP/SFR custom 102/105/22 overrides, field-24 length/multi-marker prefix boundaries, and SQL digit-regex checks.
