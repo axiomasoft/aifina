@@ -75,7 +75,7 @@ rcgen = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 aifina-pack-ru-pack-builder.workspace = true
 aifina-pack-ru-transport-gov.workspace = true
-aifina-testkit = { workspace = true, features = ["ru-harness", "finbridge", "migration-archive"] }
+aifina-testkit = { workspace = true, features = ["ru-harness", "migration-archive"] }
 aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-ci = { workspace = true }
 aifina-schema-gen = { workspace = true }
