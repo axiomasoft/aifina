@@ -7,10 +7,11 @@ use aifina_core::TenantCtx;
 use aifina_store_pg::PgPool;
 use aifina_testkit::{
     TestPg19,
-    document_scenario::Call,
-    settlement_scenario::fx::{FxScenarioState, fx_pay, fx_policy_call},
+    settlement_scenario::fx::{
+        FxScenarioState, assert_money as assert_money_eq, fx_policy_call, target_pay,
+    },
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::Barrier;
 
 use super::{command, open, query};
@@ -43,32 +44,6 @@ async fn counts(admin: &PgPool, org_id: &str) -> Result<PgCounts, String> {
         sys_outbox: q("SELECT COUNT(*) FROM public.sys_outbox WHERE org_id = $1").await?,
         sync_outbox: q("SELECT COUNT(*) FROM public.sync_outbox WHERE org_id = $1").await?,
     })
-}
-
-fn target_pay(fx: &FxScenarioState, idem: &str, day: &str, amt: i64) -> Call {
-    let mut call = fx_pay(
-        idem,
-        "AR",
-        &fx.atomicity_party,
-        &fx.atomicity_contract,
-        &fx.dir,
-        &fx.art,
-        day,
-        amt,
-        "USD",
-        "MONETARY_SPOT",
-        None,
-        false,
-    );
-    call.body["targetInvoiceId"] = Value::String(fx.atomicity_item_id.clone());
-    call
-}
-
-fn assert_money_eq(v: &Value, minor: &str, ccy: &str) -> Result<(), String> {
-    if v["minor"].as_str() != Some(minor) || v["currency"].as_str() != Some(ccy) {
-        return Err(format!("expected {minor} {ccy}, got {v}"));
-    }
-    Ok(())
 }
 
 /// Verifies:

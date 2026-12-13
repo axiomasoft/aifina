@@ -9,9 +9,8 @@ use aifina_client_bridge::api::{
 };
 use aifina_core::{OrgId, canonicalize_jcs_string};
 use aifina_store_sqlite::rusqlite::params;
-use aifina_testkit::{
-    document_scenario::Call,
-    settlement_scenario::fx::{FxScenarioState, fx_pay, fx_policy_call},
+use aifina_testkit::settlement_scenario::fx::{
+    FxScenarioState, assert_money as assert_money_eq, fx_policy_call, target_pay,
 };
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
@@ -43,25 +42,6 @@ fn counts(store_dir: &Path, org_id: &str, password: &str) -> Result<SqliteCounts
         receipts: q("SELECT COUNT(*) FROM local_cmd_receipt WHERE org_id = ?1")?,
         outbox: q("SELECT COUNT(*) FROM sync_outbox WHERE org_id = ?1")?,
     })
-}
-
-fn target_pay(fx: &FxScenarioState, idem: &str, day: &str, amt: i64) -> Call {
-    let mut call = fx_pay(
-        idem,
-        "AR",
-        &fx.atomicity_party,
-        &fx.atomicity_contract,
-        &fx.dir,
-        &fx.art,
-        day,
-        amt,
-        "USD",
-        "MONETARY_SPOT",
-        None,
-        false,
-    );
-    call.body["targetInvoiceId"] = Value::String(fx.atomicity_item_id.clone());
-    call
 }
 
 macro_rules! open_core {
@@ -104,13 +84,6 @@ macro_rules! run_query {
         }
         .await
     };
-}
-
-fn assert_money_eq(v: &Value, minor: &str, ccy: &str) -> Result<(), String> {
-    if v["minor"].as_str() != Some(minor) || v["currency"].as_str() != Some(ccy) {
-        return Err(format!("expected {minor} {ccy}, got {v}"));
-    }
-    Ok(())
 }
 
 /// Verifies on encrypted standalone SQLite:

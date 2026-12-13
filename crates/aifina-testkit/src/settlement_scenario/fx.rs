@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use crate::document_scenario::Call;
 
-use super::checks::{assert_money, find_open_item, id, vat_basis};
+pub use super::checks::assert_money;
+use super::checks::{find_open_item, id, vat_basis};
 use super::fx_helpers::{STAGE2_RUNS, fx_inv, seed_fx_party_contract};
 pub use super::fx_helpers::{
     fx_pay, fx_policy_call, legacy_p34_open_item_sqlite_ddl, seed_fx_reference_sql,
@@ -56,6 +57,26 @@ pub struct FxScenarioState {
     pub sample_fact_id: String,
     /// First `fin_contract_fx_rule` ID for direct RLS guards.
     pub sample_rule_id: String,
+}
+
+/// Payment targeting the shared invoice used by the FX atomicity scenarios.
+pub fn target_pay(fx: &FxScenarioState, idem: &str, day: &str, amt: i64) -> Call {
+    let mut call = fx_pay(
+        idem,
+        "AR",
+        &fx.atomicity_party,
+        &fx.atomicity_contract,
+        &fx.dir,
+        &fx.art,
+        day,
+        amt,
+        "USD",
+        "MONETARY_SPOT",
+        None,
+        false,
+    );
+    call.body["targetInvoiceId"] = Value::String(fx.atomicity_item_id.clone());
+    call
 }
 
 /// Runs FX Part 1 BEFORE host restart: missing-policy fail, OSNO policy pin, `FX-363FZ-005` AR/AP

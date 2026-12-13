@@ -145,11 +145,8 @@ pub(super) fn find_open_item<'a>(
         .ok_or_else(|| format!("missing open item kind={kind} orig={orig_minor} in {items:?}"))
 }
 
-pub(super) fn assert_money(
-    v: &Value,
-    expected_minor: &str,
-    expected_ccy: &str,
-) -> Result<(), String> {
+/// Require the exact decimal minor-unit string and currency in a wire amount.
+pub fn assert_money(v: &Value, expected_minor: &str, expected_ccy: &str) -> Result<(), String> {
     if v["minor"].as_str() != Some(expected_minor) || v["currency"].as_str() != Some(expected_ccy) {
         return Err(format!("expected {expected_minor} {expected_ccy}, got {v}"));
     }
