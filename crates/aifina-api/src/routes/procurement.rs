@@ -2,7 +2,7 @@
 use super::attendance;
 use crate::{
     ApiState,
-    idempotency::validate_idempotency_key,
+    idempotency::unique_key,
     middleware::{PipelineRequestContext, current_epoch_secs},
     wire::{jcs_json_response, jcs_problem_response},
 };
@@ -116,11 +116,7 @@ pub(crate) async fn import(
     h: HeaderMap,
 ) -> Response {
     let result = async {
-        let mut keys = h.get_all("Idempotency-Key").iter();
-        let key = validate_idempotency_key(keys.next().and_then(|v| v.to_str().ok()))?;
-        if keys.next().is_some() {
-            return Err(invalid("ambiguous idempotency key"));
-        }
+        let key = unique_key(&h, || invalid("ambiguous idempotency key"))?;
         let cmd = CommandEnvelope {
             command_key: COMMAND.into(),
             idempotency_key: key.into(),

@@ -1,7 +1,7 @@
 //! Signed wire seam routes for construction KS-2/KS-3 packages and M-15 tolling reports.
 
 use crate::{
-    ApiState, idempotency::validate_idempotency_key, middleware::PipelineRequestContext,
+    ApiState, idempotency::unique_key, middleware::PipelineRequestContext,
     router::dispatch_idempotent_command, wire::jcs_problem_response,
 };
 use aifina_bridges::{
@@ -30,11 +30,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
 }
 
 fn raw_jcs(headers: &HeaderMap, pctx: &PipelineRequestContext) -> Result<Vec<u8>, ProblemDetails> {
-    let mut keys = headers.get_all("Idempotency-Key").iter();
-    validate_idempotency_key(keys.next().and_then(|v| v.to_str().ok()))?;
-    if keys.next().is_some() {
-        return Err(invalid("ambiguous Idempotency-Key header"));
-    }
+    unique_key(headers, || invalid("ambiguous Idempotency-Key header"))?;
     canonicalize_jcs_bytes(&pctx.parsed_body).map_err(invalid)
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use axum::http::HeaderMap;
 
 /// Validates `Idempotency-Key` strictly against `^[\x21-\x7E]{16,128}$`.
 pub fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, ProblemDetails> {
@@ -65,4 +66,44 @@ pub fn canonicalize_query_map(raw_query: Option<&str>) -> BTreeMap<String, Vec<S
         vals.sort();
     }
     map
+}
+
+// Compatibility path for handlers whose caller may omit the key.
+pub(crate) fn key_or_receipt(headers: &HeaderMap) -> String {
+    headers
+        .get("Idempotency-Key")
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| CommandReceiptId::generate().as_str().to_owned())
+}
+
+pub(crate) fn unique_key(
+    headers: &HeaderMap,
+    ambiguous: impl FnOnce() -> ProblemDetails,
+) -> Result<&str, ProblemDetails> {
+    let mut keys = headers.get_all("Idempotency-Key").iter();
+    let key = validate_idempotency_key(keys.next().and_then(|v| v.to_str().ok()))?;
+    if keys.next().is_some() {
+        return Err(ambiguous());
+    }
+    Ok(key)
+}
+
+#[test]
+fn duplicate_keys_and_invalid_first_value_keep_their_error_precedence() {
+    let mut h = HeaderMap::new();
+    let ambiguous = || ProblemDetails::from_code("aifina.validation.invalid_payload", "duplicate");
+    h.append("Idempotency-Key", "short".parse().unwrap());
+    h.append("idempotency-key", "abcdefghijklmnop".parse().unwrap());
+    assert_eq!(
+        unique_key(&h, ambiguous).unwrap_err().code,
+        "aifina.idempotency.key_missing"
+    );
+    assert_eq!(key_or_receipt(&h), "short");
+    h.insert("idempotency-key", "abcdefghijklmnop".parse().unwrap());
+    assert_eq!(unique_key(&h, ambiguous).unwrap(), "abcdefghijklmnop");
+    h.append("Idempotency-Key", "abcdefghijklmnop".parse().unwrap());
+    assert_eq!(unique_key(&h, ambiguous).unwrap_err(), ambiguous());
 }

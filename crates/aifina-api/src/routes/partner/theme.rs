@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aifina_core::{ActorKind, CommandReceiptId, ProblemDetails};
+use aifina_core::{ActorKind, ProblemDetails};
 use aifina_partners::PartnerError;
 use aifina_partners::oklch_brand_compiler::OklchBrandCompiler;
 use aifina_ports::CommandEnvelope;
@@ -207,14 +207,7 @@ async fn handle_put_whitelabel_theme(
         Err(e) => return jcs_problem_response(&e.to_problem_details()),
     };
 
-    let idemp_key = headers
-        .get("Idempotency-Key")
-        .or_else(|| headers.get("idempotency-key"))
-        .and_then(|h| h.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| CommandReceiptId::generate().as_str().to_owned());
+    let idemp_key = crate::idempotency::key_or_receipt(&headers);
 
     let _receipt = match state
         .command_bus
