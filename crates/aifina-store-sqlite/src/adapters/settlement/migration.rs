@@ -42,6 +42,12 @@ pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), Sqlite
     conn.authorizer(Some(|ctx: AuthContext<'_>| {
         let migrating = IN_SETTLEMENT_MIGRATION.with(Cell::get);
         match ctx.action {
+            AuthAction::Insert { .. }
+                if ctx.accessor.is_none()
+                    && crate::encrypted_vacuum_backup::snapshot_destination(ctx.database_name) =>
+            {
+                Authorization::Allow
+            }
             AuthAction::Insert { table_name }
             | AuthAction::Update { table_name, .. }
             | AuthAction::Delete { table_name }

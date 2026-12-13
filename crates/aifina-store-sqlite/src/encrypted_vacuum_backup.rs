@@ -29,6 +29,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static RESTORE_STAGING_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+thread_local! {
+    static COPYING_SNAPSHOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// SQLite 3.54 copies rows to a private vacuum_<16 hex digits> schema.
+/// Only the synchronous VACUUM below may authorize these destination inserts.
+pub(crate) fn snapshot_destination(database: Option<&str>) -> bool {
+    COPYING_SNAPSHOT.get()
+        && database
+            .and_then(|name| name.strip_prefix("vacuum_"))
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 struct StagingDirGuard {
     path: PathBuf,
     armed: bool,
@@ -366,9 +379,19 @@ pub fn create_encrypted_vacuum_snapshot(
         "VACUUM main INTO '{scheme}{uri_path}?cipher=chacha20&key=raw:hex:{}';",
         hex_bak.as_str()
     ));
-    live_conn
-        .execute_batch(&sql)
-        .map_err(|e| BackupError::Io(e.to_string()))?;
+    {
+        struct SnapshotScope;
+        impl Drop for SnapshotScope {
+            fn drop(&mut self) {
+                COPYING_SNAPSHOT.set(false);
+            }
+        }
+        COPYING_SNAPSHOT.set(true);
+        let _scope = SnapshotScope;
+        live_conn
+            .execute_batch(&sql)
+            .map_err(|e| BackupError::Io(e.to_string()))?;
+    }
     drop(sql);
     drop(hex_bak);
 

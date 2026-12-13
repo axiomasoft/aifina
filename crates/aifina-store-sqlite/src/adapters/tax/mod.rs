@@ -23,6 +23,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
     sql.push_str(include_str!("../../../sql/sys_outbox.sql"));
+    sql.push_str(include_str!(concat!(env!("OUT_DIR"), "/custody_blob.sql")));
     sql.push_str(
         &aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,

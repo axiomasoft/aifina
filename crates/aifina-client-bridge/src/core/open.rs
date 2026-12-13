@@ -326,8 +326,9 @@ impl LocalCoreEngine {
                     e.to_string(),
                 ))
             })?;
-            aifina_store_sqlite::adapters::archive::restore_files(conn, &cas, &base_dir)
-                .map_err(problem_from_core)?;
+            let restore =
+                aifina_store_sqlite::adapters::archive::restore_files(conn, &cas, &base_dir)
+                    .map_err(problem_from_core)?;
             tx_lic.commit().map_err(|e| {
                 ProblemDetailsDto::from_parts(
                     500,
@@ -338,6 +339,7 @@ impl LocalCoreEngine {
                     None,
                 )
             })?;
+            restore.acknowledge().map_err(problem_from_core)?;
         }
 
         let entitlement_store = load_sqlite_entitlement_store(&base_dir)?;

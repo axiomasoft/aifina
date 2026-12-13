@@ -64,6 +64,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    // Archive custody is also required on standalone installs without CDC.
+    let custody = base_sql
+        .split_inclusive(';')
+        .map(str::trim)
+        .find(|stmt| stmt.starts_with("CREATE TABLE IF NOT EXISTS custody_blob ("))
+        .ok_or("missing native custody_blob DDL")?;
+    fs::write(out_dir.join("custody_blob.sql"), custody)?;
     ranges.push(']');
     fs::write(out_dir.join("sqlite_cdc.sql"), full)?;
     fs::write(out_dir.join("sqlite_cdc_ranges.rs"), ranges)?;

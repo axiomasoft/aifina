@@ -27,19 +27,20 @@ pub enum RetentionRule {
 
 impl RetentionRule {
     /// Last protected day. Event-based rules remain open until the triggering
-    /// event (asset exit or last use of loss) has occurred.
+    /// event (asset exit or last use of loss) has occurred. Later settlement
+    /// or termination extends the corresponding reporting-year floor.
     pub fn horizon(
         self,
         period_end: BusinessDate,
         event: Option<BusinessDate>,
     ) -> Result<Option<BusinessDate>, ProblemDetails> {
         let (base, years) = match self {
-            Self::FiveYears => (Some(period_end), 5),
+            Self::FiveYears => (Some(event.unwrap_or(period_end)), 5),
             Self::SixYears => (Some(period_end), 6),
             Self::Fa5yPostExit => (event, 5),
             Self::LossCarry15y => (event, 15),
-            Self::FiftyYears => (Some(period_end), 50),
-            Self::SeventyFiveYears => (Some(period_end), 75),
+            Self::FiftyYears => (Some(event.unwrap_or(period_end)), 50),
+            Self::SeventyFiveYears => (Some(event.unwrap_or(period_end)), 75),
             Self::OpenHold => return Ok(None),
         };
         base.map(|date| {
