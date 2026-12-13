@@ -86,7 +86,13 @@
    - Негативные тесты строго через production-entrypoint с проверкой точных HTTP/RFC-9457/SQLSTATE кодов ошибок.
    - Новые PASS-2 матрицы выносить в отдельные `tests/<clean_domain_name>.rs` (`<= 480` LOC) и гонять только таргетные тест-бинари (не компилировать весь пакет).
    - Предкоммитный self-review `git diff` по каждому пункту `§6-PASS2`; `TECH_DEBT.md` закрывает супервизор через `merge-slice.sh` / `sync-tech-debt.py`.
+   - **Обязательный `--lib` smoke для schema/store:** при любом изменении `aifina-schema-gen`, `aifina-store-pg` или `aifina-store-sqlite` (таблицы, миграции, триггеры, CDC) Stage 1 обязан прогнать `cargo test -p <touched_schema_or_store_crates> --lib` (2–4 сек) до коммита — мгновенно ловит пропуски в `MIGRATION_TABLE_DAG` и `install_cdc_if_enabled` без 10-минутного R2 (`W5.1a`).
    - `Hydrogen xHigh` отключён для Stage 1 по 2-Strike Auto-Fallback (`W4.3a`, `W4.3b`); при `CODEX_CYBER_FILTER` (`W6.7a`, `W6.4a`) сразу переключаться на `neon-high`.
+6. **OOM-изоляция, Review-Pipelining и адаптивный `effort` (Retro #4):**
+   - **Жёсткая cgroup-изоляция каждого воркера (`run-slice.sh`):** каждый `codex exec` запускается строго внутри `systemd-run --user --scope -p MemoryHigh=7G -p MemoryMax=9G nice -n 15 ionice -c 3`, чтобы `systemd-oomd` при пике памяти мог притормозить/завершить только 1 воркер, а не весь терминал/сессию супервизора. Запрещено монтировать in-RAM `tmpfs`/`/dev/shm` под многомиллионные PG19-фикстуры.
+   - **Review-Pipelining (0 простоя слота во время Stage 2):** `:ro` Stage 2 ревью (`neon-high`/`codex-high`) не запускает `cargo`, поэтому сразу после передачи среза на ревью (и `disk-guard.sh --prune-slot`) можно мгновенно запускать следующий срез на свободном кэш-слоте (соблюдая потолок активных сборок: `<= 2` при параллельном внешнем рефакторинге, `<= 3` в обычном режиме) — убирает ~5–8 мин простоя на каждом срезе (`+15–20%` к темпу).
+   - **Адаптивный `effort`:** для лёгких non-PG19 / single-domain срезов (`<= 1350 LOC`) использовать `run-slice.sh --effort medium` (ускоряет Stage 1 в ~1.4–1.5× под защитой полного Stage 2 ревью); для всех R2 ревью использовать `effort=low` (`~2 мин` вместо `7 мин`).
+   - **Тихое окно для NVMe/fsync-бенчмарков:** срезы со строгим физическим latency-SLA на диске (например 10M-строчный `W5.8b` или `fsync`-SLA `W6.3c`) паркуются после прохождения функциональных тестов и прогоняются сольно на тихом NVMe без конкурирующих сборок.
 
 Начинай прямо сейчас с **Wave 0** (preflight + сверка `TECH_DEBT.md` с `HEAD`).
 ```
