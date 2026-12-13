@@ -19,8 +19,8 @@ mod transport;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, PgStoreError, metadata_database as database,
-    with_pg_pre_commit_guard,
+    PgCommandBus, PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
+    metadata_database as database, with_pg_pre_commit_guard, with_pg_tx_hook,
 };
 use aifina_store_sqlite::engines::bank::treasury_requests::{
     AUTHORIZATION, BINDING, CALENDAR, LIMITS, PREFLIGHT_DIR,
@@ -32,7 +32,10 @@ use role_tx::role_tx;
 use scenario::*;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use transport::post;
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DB: &str = "treasury_commitments";
@@ -99,14 +102,55 @@ async fn rollback(
     sqlx::raw_sql("DROP TRIGGER reject_audit ON sys_audit_record; DROP FUNCTION fail_audit()")
         .execute(admin)
         .await?;
-    with_pg_pre_commit_guard(
-        Arc::new(|| Box::pin(async { Err(PgStoreError::Backend("precommit".into())) })),
-        post(app, AUDIT, 503, "axioma.infra.upstream_unavailable", false),
-    )
-    .await?;
+    let staged = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&staged);
+    let hook: PgTx2Hook = Arc::new(move |tx| {
+        let staged = Arc::clone(&observed);
+        Box::pin(async move {
+            let (state, reserved, audits, instructions, orders): (String, i64, i64, i64, i64) =
+                sqlx::query_as(
+                    "SELECT r.state, l.reserved_minor,
+                        (SELECT count(*) FROM sys_audit_record WHERE object_id=$1
+                            AND action='authz.sod.advisory_bypass' AND object_type='trs_payment_request'),
+                        (SELECT count(*) FROM trs_payment_instruction WHERE id=$1),
+                        (SELECT count(*) FROM bnk_payment_order_58n WHERE id=$1)
+                     FROM trs_payment_request r JOIN trs_bdds_limit l
+                       ON l.org_id=r.org_id AND l.id=r.limit_id
+                     WHERE r.id=$1 AND l.id=$2",
+                )
+                .bind(pay(AUDIT))
+                .bind(EXTRA)
+                .fetch_one(tx.conn())
+                .await
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+            assert_eq!(state, "APPROVED_IN_CALENDAR");
+            assert_eq!(reserved, 100);
+            assert_eq!((audits, instructions, orders), (1, 1, 1));
+            staged.store(true, Ordering::Release);
+            Ok(())
+        })
+    });
+    // TX1 must commit its lease. Reject TX2 only after the receipt CAS succeeds.
+    let rejected = Arc::new(AtomicBool::new(false));
+    let mark_rejected = Arc::clone(&rejected);
+    let ready = Arc::clone(&staged);
+    let guard: PgPreCommitGuard = Arc::new(move || {
+        if ready.load(Ordering::Acquire) {
+            mark_rejected.store(true, Ordering::Release);
+            Box::pin(async { Err(PgStoreError::Backend("precommit".into())) })
+        } else {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    });
+    let attempt = post(app, AUDIT, 503, "axioma.infra.upstream_unavailable", false);
+    let guarded = with_pg_pre_commit_guard(Arc::clone(&guard), with_pg_tx_hook(hook, attempt));
+    transport::APPROVAL_FAULT.scope(guard, guarded).await?;
+    assert!(staged.load(Ordering::Acquire));
+    assert!(rejected.load(Ordering::Acquire));
     unchanged().await?;
-    let (status, replayed, _) = transport::submit(app, AUDIT).await?;
-    assert_eq!(status, 200);
+    let (status, replayed, raw) = transport::submit(app, AUDIT).await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    drop(raw);
     assert!(!replayed);
     let mut tx = role_tx(pool, c, ROLE, false).await?;
     let id=sqlx::query_scalar("SELECT id FROM cmd_receipt WHERE idempotency_key='metadata-contract-approve-41' AND status='COMPLETED' AND status_code=200").fetch_one(tx.conn()).await?;

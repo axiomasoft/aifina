@@ -7,6 +7,40 @@ use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
+tokio::task_local! {
+    pub(super) static APPROVAL_FAULT: PgPreCommitGuard;
+}
+
+// AuthzCommandBus scopes its own guard over TX2, shadowing the HTTP caller's guard.
+// Run the real authorization check first, then inject the same fault inside that scope.
+struct ApprovalBus(PgCommandBus);
+
+impl CommandBus for ApprovalBus {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> aifina_ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        let dispatch = self.0.dispatch(ctx, cmd);
+        let Ok(fault) = APPROVAL_FAULT.try_with(Arc::clone) else {
+            return dispatch;
+        };
+        let Some(authorize) = aifina_store_pg::current_pg_pre_commit_guard() else {
+            return dispatch;
+        };
+        let guard: PgPreCommitGuard = Arc::new(move || {
+            let check = authorize();
+            let fault = Arc::clone(&fault);
+            Box::pin(async move {
+                let mut locks = check.await?;
+                locks.extend(fault().await?);
+                Ok(locks)
+            })
+        });
+        Box::pin(with_pg_pre_commit_guard(guard, dispatch))
+    }
+}
+
 pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)> {
     let mut configured = Err("no session".to_owned());
     let host = open_http_host(
@@ -14,7 +48,7 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)
         DB,
         c,
         placement,
-        licensed_bus,
+        |bus, router| licensed_bus(bus, router).map(ApprovalBus),
         &[("finance", "cfo")],
         |state| {
             let setup = || -> Check {
