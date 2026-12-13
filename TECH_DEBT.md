@@ -103,12 +103,12 @@
 
 ### P5.1a — Bank connectors and treasury
 
-- [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14` — verify populated upgrades, cross-tenant enforcement and restart on PostgreSQL 19 and SQLite3MC when the store adapters land in P5.1b.
-- [PASS-2] P5.1a · `crates/aifina-rs/crates/aifina-treasury/src/oauth_fencing.rs:4` and `packs/ru/connector/bank/src/lib.rs:1` — exercise refresh races with persisted leases/CAS and check provider wire fixtures, webhook verification and egress through the production adapters in P5.1b.
+- [PASS-2: CLOSED W4.1b sha=b6104935] P5.1a · `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14` — verify populated upgrades, cross-tenant enforcement and restart on PostgreSQL 19 and SQLite3MC when the store adapters land in P5.1b.
+- [PASS-2: CLOSED W4.1b sha=b6104935] P5.1a · `crates/aifina-rs/crates/aifina-treasury/src/oauth_fencing.rs:4` and `packs/ru/connector/bank/src/lib.rs:1` — exercise refresh races with persisted leases/CAS and check provider wire fixtures, webhook verification and egress through the production adapters in P5.1b.
 
 ### P5.1a (Bank Connectors, Treasury OAuth Fencing & Schema) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2: CLOSED W4.1a]` `packs/ru/transport-bank/src/{provider_fixtures.rs,boundary_tests.rs}` & `crates/aifina-store-sqlite/src/engines/bank/profile_conformance_tests.rs`: six distinct redacted wire-fixture decoders (`tochka`, `tbank`, `alfa`, `modulbank`, `sber_gost`, `vtb_cbr_fapi`), cross-profile & raw-body rejection, Tochka 32/36 rail matrix, T-Bank Moscow `[22:00,03:00)`, Alfa `0/1/2`, Modulbank statuses, Sber 32-hex `RqUID` + unsigned `CREATED`, VTB/CBR FAPI PKCE S256 (`42/43/128/129`, RFC vector), NSPK QR (`now-1/now/now+1`, checked ms overflow), and active store decoder parity + zero-egress refusal verified by W4.1a scoped card gate.
-- `[PASS-2]` `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14`: verify checked-in PG19/SQLite3MC upgrade migrations, live `axioma_app` Paired FORCE RLS isolation, restart/FK checks, and persisted CAS refresh-lease races.
+- `[PASS-2: CLOSED W4.1b sha=b6104935]` `crates/aifina-rs/crates/aifina-schema-gen/src/bank_tables.rs:14`: verify checked-in PG19/SQLite3MC upgrade migrations, live `axioma_app` Paired FORCE RLS isolation, restart/FK checks, and persisted CAS refresh-lease races.
 
 - [PASS-2] P5.1b · `packs/ru/connector/bank/src/storage.rs:144` — run the 16-contender refresh matrix, expired leases, delayed acknowledgements, writer handover and PITR. Verify gateway-side reconciliation of an ambiguous single-use exchange before releasing the pending generation.
 - [PASS-2] P5.1b · `crates/aifina-rs/crates/aifina-store-pg/src/treasury/mod.rs:1` and SQLite counterpart — populated upgrade/restart, QR and receipt durability, foreign-key inspection and cross-organization reads/writes under live application roles.
