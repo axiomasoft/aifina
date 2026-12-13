@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {brotliDecompressSync} from 'node:zlib';
 import {preview} from 'vite';
@@ -117,10 +119,10 @@ try {
   const url = server.resolvedUrls.local[0];
   const cold = [], warm = [];
   for(let i=0;i<20;i++){
-    const dir = await mkdtemp('.chrome-');
+    const dir = await mkdtemp(join(tmpdir(), '.chrome-'));
     try {
       const {stdout} = await run(chrome,['--headless','--disable-background-networking','--no-first-run',
-        '--user-data-dir='+process.cwd()+'/'+dir,'--dump-dom',url],{timeout:15000});
+        '--user-data-dir='+dir,'--dump-dom',url],{timeout:15000});
       const match = stdout.match(/<main>(\[.*\])<\/main>/);
       assert.ok(match,stdout);
       const [a,b] = JSON.parse(match[1]);
