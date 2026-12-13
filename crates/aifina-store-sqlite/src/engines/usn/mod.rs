@@ -4,6 +4,7 @@ mod book;
 mod cash;
 mod lot;
 mod onboarding;
+mod thresholds;
 mod vat_cut;
 pub use cash::{SelectedCash, commit_selected_cash};
 pub use vat_cut::UsnStore;
@@ -174,20 +175,17 @@ pub async fn query(
     filters: &str,
     now: i64,
 ) -> Result<String> {
-    if key == BOOK {
-        dispatch::verify_org(db, ctx).await?;
-        book::read(db, ctx, parse(filters)?).await
-    } else {
-        let raw = dispatch::query(db, ctx, key, filters, now).await?;
-        if key == "tax.evaluate_thresholds" {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct AsOf {
-                as_of_date: aifina_core::BusinessDate,
-            }
-            return cash::historical(db, ctx, parse::<AsOf>(filters)?.as_of_date, &raw).await;
+    match key {
+        BOOK => {
+            dispatch::verify_org(db, ctx).await?;
+            book::read(db, ctx, parse(filters)?).await
         }
-        Ok(raw)
+        "tax.evaluate_thresholds" => {
+            dispatch::verify_org(db, ctx).await?;
+            let date = aifina_tax::adapters::thresholds::as_of(filters)?;
+            thresholds::historical(db, ctx, date).await
+        }
+        _ => dispatch::query(db, ctx, key, filters, now).await,
     }
 }
 

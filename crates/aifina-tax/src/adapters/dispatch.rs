@@ -1,7 +1,7 @@
 //! Typed command and query selection shared by both production transports.
 use super::{events, install, provision, records, returns, storage::missing, thresholds};
 pub use crate::ports::contracts::InstallRequest;
-use crate::ports::contracts::{AsOf, Reverse};
+use crate::ports::contracts::Reverse;
 use crate::{
     domain::pack::Archive,
     ports::{CountryTaxPackRunner, TaxStorePort},
@@ -201,7 +201,7 @@ pub async fn query(
             canonicalize_jcs_string(&rows)
         }
         "tax.evaluate_thresholds" => canonicalize_jcs_string(
-            &thresholds::evaluate(db, ctx, parse::<AsOf>(payload)?.as_of_date).await?,
+            &thresholds::evaluate(db, ctx, thresholds::as_of(payload)?).await?,
         ),
         _ => return Err(missing("unknown tax view")),
     }

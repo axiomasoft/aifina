@@ -77,3 +77,56 @@ async fn legacy_singleton_retains_bank_date_threshold() -> TestResult {
     assert_eq!(case.effects()?, booked);
     Ok(())
 }
+
+#[tokio::test]
+async fn net_history_precedes_money_conversion_of_oversized_turnover() -> TestResult {
+    let _host = PACK_TEST.lock().await;
+    let case = Case::new(false, false).await?;
+    let doc = DocumentId::generate();
+    case.db.execute("INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision)
+        VALUES(?1,?2,1,'vat_advance_22','APR1',1,'2026-04-01','POSTED','RUB',122,22,'manual','{}',1,'operator',1)",
+        params![doc.as_str(), case.ctx.org_id.as_str()])?;
+    let entry = JournalEntryId::generate();
+    let posting = fixture(
+        &case.ctx.org_id,
+        &entry,
+        &doc,
+        "2026-04-01",
+        [CASH_VERSION, RECEIVABLE_VERSION],
+        122,
+    )
+    .posting()?;
+    post(&case.db, &case.ctx, posting, "APR1", case.now).await?;
+    singleton(&case, &doc).await?;
+    case.book(&case.ctx, &case.cash).await?;
+    let gross: i64 = case.db.query_row(
+        "SELECT SUM(reporting_basis_minor) FROM tax_event WHERE filing_unit_id=?1",
+        [case.cash.filing_unit.as_str()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(gross, 1_000_000_000_000_121);
+    for (date, minor, count, status) in [
+        ("2026-04-01", "28400020100", 1, "BELOW"),
+        ("2026-04-02", "819700531167640", 2, "BREACHED"),
+    ] {
+        let filters = canonicalize_jcs_string(&json!({"asOfDate":date}))?;
+        let raw = usn::query(
+            &mut Transaction(&case.db),
+            &case.ctx,
+            "tax.evaluate_thresholds",
+            &filters,
+            case.now,
+        )
+        .await?;
+        let rows: Vec<Value> = serde_json::from_str(&raw)?;
+        let [row] = rows.as_slice() else {
+            return Err("expected one threshold".into());
+        };
+        assert_eq!(row["gross"], json!({"minor":minor,"currency":"RUB"}));
+        assert_eq!(row["txCount"], count);
+        assert_eq!(row["status"], status);
+        // Losing eligibility takes effect from the first of the same month.
+        assert_eq!(row["vatMode"], "OSNO");
+    }
+    Ok(())
+}
