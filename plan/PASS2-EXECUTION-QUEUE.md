@@ -32,7 +32,7 @@
 
 - [ ] `L28` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3b §6b.3–4 · `packs/ru/wasm/src/usn/lot.rs:112`. Exercise the automatic all-lot transition, reverse VAT restoration, four-event and 1,000-lot batches, quarter-end asset scheduling and period locks. PASS-1 applies the forward VAT cut on its posted source line through the purchase-book writer. *(dev-hardened W1.2a sha=28130828)*
 - [x] `L36` (Tier A [Hydrogen xHigh]): - `[PASS-2]` P4.4a §6a.4 — `packs/ru/wasm/src/osno/mod.rs:175` & `packs/ru/wasm/src/osno/branch_appendix5_allocator.rs:34`: add full §4 golden matrix (depreciation bonus 10%/30% + related-party recapture < 5y, all 3 PBU 18/02 channels under multi-rate & negative base, AUSN unauthorized-bank/headcount/branch/60M-cap & loss carryforward, PSN short <=6m vs 6..12m 1/3+2/3 & retro USN credit, all 4 tourist tax states incl. negative base storno, corporate property 2026 vs 2027 FNS reconciliation) plus `proptest` (`PROP-P4.4-01`: 500 random 1..25 branch Appendix 5 conservation & 1,000 PBU 18/02 portfolios). *(closed W1.2a sha=28130828)*
-- [ ] `L37` (Tier A [Hydrogen xHigh]): - `[PASS-2]` P4.4a — `packs/ru/atcp/manifest.jcs.sig` (`version: 2026.9.0`) is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
+- [ ] `L37` (Tier A [Hydrogen xHigh]): - `[PASS-2]` P4.4a — `packs/ru/atcp/manifest.jcs.sig` (`version: 2026.9.0`) is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release. *(dev-hardened W1.2 sha=HEAD)*
 - [x] `L40` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `packs/common/wasm/src/math.rs:212`: add Appendix 5 tie-breaker test (2-kopeck allocation with weights 1 and 3 where larger weight wins even if smaller branch is headquarters). *(closed W1.2a sha=28130828)*
 - [x] `L43` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` P4.4b §6b.3 — `crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs:1` & `crates/aifina-store-sqlite/src/adapters/ru_regimes/mod.rs:1`: run shared PG19 + encrypted SQLite3MC upgrade/restart E2E matrix through production `CommandBus`/`SemanticQuery` and Stage 8 `MonthCloseDAG`, asserting identical balances, statuses, `sys_outbox` records, and SQLite `PRAGMA foreign_key_list` / FK integrity. *(closed W1.2b sha=44a68c03)*
 
@@ -46,7 +46,7 @@
 
 - [ ] `L52` (Tier B [Neon Medium]): - [PASS-2] P4.5a §6a.3 · `crates/aifina-ci/src/statutory_vector.rs:1`. Exercise all five tamper cases on isolated copies, including overlay authorization and independently recomputed digests. Expand statutory scenario coverage beyond the core monetary examples.
 - [ ] `L53` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.5a §6a.3 · `tools/statutory_harness/xsd_mirror/xsd_manifest.lock.json:1`. Qualify the mirrored XSD bytes against official distributions, complete the remaining forms and supplements, and validate filed XML offline. The initial mirror records the upstream Git revision and SHA-256 for each available schema.
-- [ ] `L54` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.5a §6a.3 · `packs/ru/pack-builder/src/lib.rs:1`. Exercise archive and guest policy boundaries, reproducibility across clean hosts, all territorial rate overrides, and the complete categorized catalogs. Production signing uses externally provisioned keys.
+- [ ] `L54` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.5a §6a.3 · `packs/ru/pack-builder/src/lib.rs:1`. Exercise archive and guest policy boundaries, reproducibility across clean hosts, all territorial rate overrides, and the complete categorized catalogs. Production signing uses externally provisioned keys. *(dev-hardened W2.1a sha=ec029973)*
 - [ ] `L62` (Tier B [Neon Medium]): - [PASS-2] P4.5b §6b.3 · `crates/aifina-ci/src/statutory_gate.rs:26`. Extend the 20 sealed VAT sale/advance examples, region 77 overlay and AE VAT quote to all 136 P04 examples on both stores. Qualify all 15 overlays, country procedures, offline XML/XSD and CEL controls, the 15 property checks, savepoint refusal and active-version recovery after restart.
 - [ ] `L63` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P4.5b §6b.4 · `crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs:1`. Run the PG19 runtime path, concurrent activation/idempotency and tenant/org isolation under paired FORCE RLS, plus encrypted SQLite restart, populated upgrade and foreign-key verification.
 
@@ -55,7 +55,7 @@
 ### Card W3.1 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
 - [x] `L71` (Tier B [Neon Medium]): - [PASS-2] P4.6a · `crates/aifina-schema-gen/src/regcloud_tables.rs:1`. Exercise upgrades, restart and cross-organization RLS/FK enforcement once slice b installs the migrations. *(closed W3.1b sha=317482aa)*
-- [ ] `L72` (Tier B [Neon Medium]): - [PASS-2] P4.6a · `crates/aifina-reghub/src/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters.
+- [x] `L72` (Tier B [Neon Medium]): - [PASS-2] P4.6a · `crates/aifina-reghub/src/mod.rs:1`. Expand independent-reader, regional replay and release-policy boundary cases using persisted evidence from the execution adapters. *(closed W3.1a sha=3733dc04)*
 - [x] `L76` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/regcloud_tables.rs` & `aifina-tax/src/domain/amendment.rs`: execute live PG19 Paired FORCE RLS + SQLite3MC migration/restart/FK isolation and superseded bitemporal/currency-mismatch matrices. *(closed W3.1b sha=317482aa)*
 - [x] `L80` (Tier B [Neon High]): - [PASS-2] P4.6b §6b.4 · `crates/aifina-tax/src/adapters/amendments.rs:1`. Verify PostgreSQL 19 and SQLite3MC upgrades, restart and response-loss replay, composite FKs, role isolation, concurrent imports and rollback against populated installations. *(closed W3.1b sha=317482aa)*
 - [ ] `L81` (Tier B [Neon Medium]): - [PASS-2] P4.6b §6b.5 · `packs/ru/connector/worker/src/main.rs:1`. Exercise the deployed six-feed service, independent provider binaries, hardware-backed threshold rotation, expiry/rollback and historical receipt replay after revocation. Compare canonical evidence across both stores. *(dev-hardened W3.1c sha=3a2dd05e)*
@@ -78,7 +78,7 @@
 
 ### Card W3.4 — Tier A [Hydrogen xHigh]
 
-- [ ] `L102` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `packs/ru`: refresh legacy AUSN test expected WASM digest after P4.7a WASM rebuild.
+- [x] `L102` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `packs/ru`: refresh legacy AUSN test expected WASM digest after P4.7a WASM rebuild. *(closed W3.4 sha=HEAD)*
 
 ## Wave 4: Banking, Statements, OAuth CAS & Payment Orders (58n)
 
@@ -125,7 +125,7 @@
 ### Card W4.6 — Tier B [Neon High] `[PG19 Docker]`
 
 - [x] `L146` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P5.4b §6b.4** (`packs/ru/connector/bank/src/acquiring/mod.rs:1`, `crates/aifina-xml-xsd/src/acquiring_registry_parser.rs:1`). Exercise PG19 restart and encrypted SQLite reopen, predecessor upgrades and composite foreign keys, tenant/RLS denials, concurrent finalization, rollback/lost-response replay, direct invalid payout and exempt-VAT inserts, and production-size parser quota boundaries. §6a.4 statutory and solver matrices remain tracked above. *(closed W4.6a sha=f5055dfa)*
-- [ ] `L148` (Tier B [Neon High]): - [PASS-2] P5.5a — `crates/aifina-treasury/src/payment_request.rs:312` (`settle`) and `financial_contracts.rs:72`. Exercise concurrent reservation/settlement replay and contractual rounding/day-count boundaries across all seven instruments.
+- [x] `L148` (Tier B [Neon High]): - [PASS-2] P5.5a — `crates/aifina-treasury/src/payment_request.rs:312` (`settle`) and `financial_contracts.rs:72`. Exercise concurrent reservation/settlement replay and contractual rounding/day-count boundaries across all seven instruments. *(closed W4.6b sha=22ff7a6e)*
 - [x] `L149` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.5a — `crates/aifina-schema-gen/src/treasury_tables.rs:89`. Exercise PG19 application-role isolation, SQLite3MC reopen, and populated upgrade/foreign-key parity through the slice b adapters. *(closed W4.6c sha=55deb521)*
 - [x] `L150` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P5.5a (Treasury Core):** Exercise all 7 contract-kind rounding/day-count boundary matrices, concurrent reservation/settlement replay, and live PG19 FORCE RLS (`axioma_app`) + SQLite3MC upgrade/restart/FK suites once P5.5b adapters land. *(closed W4.6c sha=55deb521)*
 - [x] `L152` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.5b — `packs/ru/connector/bank/src/treasury_requests.rs` and both `src/treasury/treasury_repo.rs` adapters. Run the §6b.3 live PG19 and file-backed SQLite3MC upgrade, restart and FK matrix. Check statement replay, failure between reservation and audit, direct BEC CHECK, cross-organization and sensitive-article isolation through SQL and HTTP, and 20 concurrent requests against one budget line. *(closed W4.6c sha=55deb521)*
@@ -190,7 +190,7 @@
 
 ### Card W5.7 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L192` (Tier B [Neon Medium]): - **[PASS-2] P6.8a / P6.8 §6a.4:** `crates/aifina-assets/src/bfo_balancer/thousand_rub_balancer.rs:17` — 2,000 balanced cases covering signed boundaries, frozen and zero plugs, permutations and three-date equity margins.
+- [x] `L192` (Tier B [Neon Medium]): - **[PASS-2] P6.8a / P6.8 §6a.4:** `crates/aifina-assets/src/bfo_balancer/thousand_rub_balancer.rs:17` — 2,000 balanced cases covering signed boundaries, frozen and zero plugs, permutations and three-date equity margins. *(closed W5.7a sha=9803d524)*
 - [x] `L193` (Tier B [Neon Medium]): - **[PASS-2] P6.8 §6b.3:** `packs/ru/transport-gov/src/bfo_0710099_v511.rs:57` — expand the capital-contribution profile to full and simplified corpus, audit attachments, gross classified cash flows and comprehensive GL mappings. Run mirror/shadow validation, reproducible pack build and veraPDF. *(closed W5.7b sha=d11db24c)*
 - [x] `L194` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P6.8 §6b.4:** `packs/ru/transport-gov/src/bfo/mod.rs:100` — verify PG19/SQLite3MC restart, upgrades and FKs, concurrent generation/sealing, custody retry, persistent holds, replay and cross-tenant enforcement. *(closed W5.7b sha=d11db24c)*
 - [x] `L195` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.1a — `crates/aifina-schema-gen/src/analytics_tables.rs:1`. Verify populated SQLite3MC/PG19 upgrades, live direction and sensitivity policies, replay and consistent snapshots with the storage adapters. *(closed W5.7c sha=4e0b7409)*
@@ -214,7 +214,7 @@
 
 ### Card W5.10 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium]
 
-- [ ] `L208` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.4b §6b.3 — apps/aifina-client/lib/src/shell/af_dual_persona_shell.dart:1 and apps/aifina-web/src/workbench/DetailSplitDocWorkbench.tsx:1. Measure the ten-document keyboard trace, 50 ms advance, 300 ms p95 paint and 10 s cold offline cockpit. Exercise MDI eviction, bookmarks, mobile layout and device-bound bank proof.
+- [ ] `L208` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.4b §6b.3 — apps/aifina-client/lib/src/shell/af_dual_persona_shell.dart:1 and apps/aifina-web/src/workbench/DetailSplitDocWorkbench.tsx:1. Measure the ten-document keyboard trace, 50 ms advance, 300 ms p95 paint and 10 s cold offline cockpit. Exercise MDI eviction, bookmarks, mobile layout and device-bound bank proof. *(dev-hardened W5.10a sha=764df4eb)*
 - [ ] `L209` (Tier B [Neon High]): - [PASS-2] P7.4b §6b.4 — crates/aifina-docs/src/workbench.rs:1. Exercise disconnect before/after commit, same-key replay, duplicate/out-of-order receipts, RFC 9457 edit recovery, SQLite restart/upgrade and concurrent PostgreSQL 19 tenant isolation. *(dev-hardened W5.10b sha=d89490e5)*
 - [x] `L210` (Tier B [Neon High]): - [PASS-2] P7.5a · `crates/aifina-schema-gen/src/metadata_tables/studio.rs:13` · Exercise installed SQLite and PostgreSQL scope isolation, upgrades, concurrent head CAS and immutable revision replay with the store adapters. *(closed W5.10c sha=aab8503b)*
 - [x] `L211` (Tier B [Neon Medium]): - [PASS-2] P7.5a · `crates/aifina-studio/src/application/publish_gatekeeper.rs:1` · Extend the fast admission cases to large dependency graphs, historical promotion sequences and multi-module overlay conflicts. *(closed W5.10c sha=aab8503b)*
@@ -253,9 +253,9 @@
 ### Card W6.3 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
 - [x] `L237` (Tier A [Hydrogen xHigh]): - **[PASS-2] P8.1a (Stateless MCP 2026-07-28 & 128 Tools Core):** §6a.4 300-tree nested context-key proptest & full token-boundary regex, plugin collision matrix, 50-query disclosure corpus & cursor/watermark tampering deferred to PASS-2. *(closed W6.3a sha=89dfd625)*
-- [ ] `L238` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2a, `crates/aifina-schema-gen/src/agent_tables.rs:1`. Verify upgrades, persisted monotone taint and application-role isolation on PG19 and encrypted SQLite alongside the P8.2b adapters. Exercise concurrent token consumption, replay and TX2 rollback after restart.
-- [ ] `L239` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P8.2a (2-TX HITL & XPIA Core):** Defer PG19/SQLite3MC populated schema upgrades, persisted monotone taint & axioma_app RLS isolation, concurrent token CAS/replay/TX2 rollback, and Tier-2 requires_mfa HITL delegation matrix to PASS-2.
-- [ ] `L240` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2b §6b.4, `crates/aifina-store-pg/src/adapters/hitl.rs:1`. Run the 213 conformance vectors, process-death/restart and populated upgrade/FK tests on PG19 and encrypted SQLite. Verify application-role isolation, WORM events and monotone taint across two organizations.
+- [x] `L238` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2a, `crates/aifina-schema-gen/src/agent_tables.rs:1`. Verify upgrades, persisted monotone taint and application-role isolation on PG19 and encrypted SQLite alongside the P8.2b adapters. Exercise concurrent token consumption, replay and TX2 rollback after restart. *(closed W6.3b sha=10a6559b)*
+- [x] `L239` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P8.2a (2-TX HITL & XPIA Core):** Defer PG19/SQLite3MC populated schema upgrades, persisted monotone taint & axioma_app RLS isolation, concurrent token CAS/replay/TX2 rollback, and Tier-2 requires_mfa HITL delegation matrix to PASS-2. *(closed W6.3a sha=89dfd625)*
+- [x] `L240` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P8.2b §6b.4, `crates/aifina-store-pg/src/adapters/hitl.rs:1`. Run the 213 conformance vectors, process-death/restart and populated upgrade/FK tests on PG19 and encrypted SQLite. Verify application-role isolation, WORM events and monotone taint across two organizations. *(closed W6.3b sha=10a6559b)*
 - [ ] `L241` (Tier B [Neon High]): - [PASS-2] P8.2b §6b.5, `crates/aifina-store-sqlite/src/adapters/hitl/transaction.rs:1`. Race lease, epochs, period closure, shared grant and concurrent revisions. Run the signed-source XPIA matrix and measure warmed edit, CLI check and dev latency.
 
 ### Card W6.4 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
