@@ -12,7 +12,8 @@ use crate::{
     model::AssetKey,
 };
 use aifina_core::{
-    AssetId, BusinessDate, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
+    AssetId, BusinessDate, PrefixedUlid, ProblemDetails, RationalRate, TenantCtx,
+    canonicalize_jcs_value,
 };
 use aifina_ports::{DualDbSqlTx, QueryPage, SqlRow};
 use aifina_treasury::adapters::sql::acquiring_journal::AcquiringJournal;
@@ -44,6 +45,7 @@ struct Input {
     asset_id: Option<AssetId>,
     terms: Option<LeaseTerms>,
     expected_version: Option<u64>,
+    surrendered_share: Option<RationalRate>,
 }
 
 fn missing() -> ProblemDetails {
@@ -110,13 +112,30 @@ pub(super) async fn command(
         locked_through: None,
         prior_units: 0,
     };
+    if operation != "leases.modify" && input.surrendered_share.is_some() {
+        return Err(invalid("surrender requires a modification"));
+    }
+    let split =
+        if operation == "leases.recognize" {
+            let settings = db.query_rows(
+            "SELECT value FROM org_setting WHERE org_id=$1 AND key='ledger.lease_subaccounts'",
+            vec![org.into()],
+        ).await?;
+            settings
+                .first()
+                .map(|row| text(row, "value")?.parse::<bool>().map_err(invalid))
+                .transpose()?
+                .unwrap_or(false)
+        } else {
+            false
+        };
     let mut repo = Repository::open(db, ctx, &key).await?;
     let old = repo.load(&key).map_err(domain)?;
     let version = old.as_ref().map(Lease::version);
     if input.expected_version.is_some() && input.expected_version != version {
         return Err(conflict("lease version changed"));
     }
-    let next = match (operation, old) {
+    let mut next = match (operation, old.as_ref()) {
         ("leases.recognize", None) => {
             let terms = terms()?;
             if terms.start != input.effective_on {
@@ -134,14 +153,19 @@ pub(super) async fn command(
             period_end: input.effective_on,
             locked_through: None,
         }),
-        ("leases.modify", Some(lease)) => lease.modify(ModifyLease {
-            change,
-            remaining: terms()?,
-        }),
+        ("leases.modify", Some(lease)) => lease.remeasure(
+            ModifyLease {
+                change,
+                remaining: terms()?,
+            },
+            input.surrendered_share,
+        ),
         ("leases.terminate", Some(lease)) => lease.terminate(change),
         _ => return Err(invalid("unknown lease operation")),
     }
     .map_err(domain)?;
+    next.allocate_liability(old.as_ref(), split)
+        .map_err(domain)?;
     repo.save(version, &next).map_err(domain)?;
     repo.flush(input.effective_on, now).await?;
     canonicalize_jcs_value(&summary(&next.lease)).map_err(invalid)
@@ -156,8 +180,16 @@ pub(super) async fn query(
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Filter {
         contract_id: Option<PrefixedUlid>,
+        deferred_tax_rate: Option<RationalRate>,
     }
     let filter: Filter = serde_json::from_str(filters).map_err(invalid)?;
+    if let Some(rate) = filter.deferred_tax_rate
+        && (filter.contract_id.is_none() || !(0..=rate.den()).contains(&rate.num()))
+    {
+        return Err(invalid(
+            "deferred tax requires one contract and a rate between zero and one",
+        ));
+    }
     let rows = db
         .query_rows(
             "SELECT state_jcs FROM fa_lease_state WHERE org_id=$1 AND ($2='' OR id=$2) ORDER BY id",
@@ -177,6 +209,9 @@ pub(super) async fn query(
         let mut item = summary(&lease);
         if filter.contract_id.is_some() {
             item["schedule"] = json!(lease.periods());
+            if let Some(rate) = filter.deferred_tax_rate {
+                item["deferredTax"] = json!(lease.deferred_balances(rate).map_err(domain)?);
+            }
         }
         data.push(item);
     }

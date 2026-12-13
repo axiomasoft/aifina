@@ -40,6 +40,8 @@ mod analytics_smoke;
 #[cfg(test)]
 mod asset_smoke;
 #[cfg(test)]
+mod bank_refresh;
+#[cfg(test)]
 mod bfo_smoke;
 #[cfg(test)]
 mod copilot_smoke;
@@ -201,6 +203,7 @@ pub(crate) struct InitializedLocalEngine {
 /// Offline standalone core engine holding encrypted `sqlite3mc`, `LocalAuthorityAnchor`,
 /// `CommandBus`, and CAS vault.
 pub(crate) struct LocalCoreEngine {
+    bank_worker: std::sync::OnceLock<tokio::task::JoinHandle<()>>,
     mcp_host: std::sync::OnceLock<Result<mcp_loopback::EmbeddedLoopbackMcpHost, ProblemDetails>>,
     org_id: OrgId,
     dek: Zeroizing<[u8; 32]>,

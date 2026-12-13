@@ -169,6 +169,7 @@ fn mk_conn<'a>(
 }
 fn mk_res(prov: &str, op: Operation) -> Result<Reservation, Box<dyn std::error::Error>> {
     Ok(Reservation {
+        dispatch_fence: 0,
         job: PaymentId::from_parts(1, 0, 4),
         connection: PaymentId::from_parts(1, 0, 5),
         provider: prov.into(),

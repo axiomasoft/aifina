@@ -67,6 +67,9 @@ pub(crate) fn load_pack_asset(rel_path: &str) -> Result<Vec<u8>, ProblemDetails>
 
 /// Enforce whole-register access before accepting a new command or replaying its receipt.
 pub fn check_register_scope(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails> {
+    if bfo::ability(key).is_some() {
+        aifina_analytics::statements::full_scope(ctx)?;
+    }
     if aifina_assets::adapters::sql::command_ability(key).is_some()
         || bank::storage::command_ability(key).is_some()
     {

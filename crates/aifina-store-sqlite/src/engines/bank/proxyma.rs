@@ -27,13 +27,9 @@ pub struct Approval {
 tokio::task_local! {
     /// Authenticated evidence retained in memory across the short commit and dispatch.
     pub static DRAFT_APPROVAL: Option<Approval>;
-    static STATUS_ONLY: ();
 }
 
-pub(super) fn status_only() -> bool {
-    STATUS_ONLY.try_with(|_| ()).is_ok()
-}
-
+mod journal;
 /// Resolve a lost draft ACK by its original key. Never send the payment again.
 /// A missing, ambiguous or mismatched answer leaves the reservation untouched.
 pub async fn reconcile_draft(
@@ -43,13 +39,13 @@ pub async fn reconcile_draft(
     key: &str,
     now: i64,
 ) -> Result<Progress, ProblemDetails> {
-    let claim = STATUS_ONLY
-        .scope((), store.apply(ctx, Transition::Claim(key.into()), now))
+    let claim = store
+        .apply(ctx, Transition::InspectDraft(key.into()), now)
         .await?;
     let Progress::Ready(work) = claim else {
         return Ok(claim);
     };
-    let Operation::Draft { .. } = work.operation else {
+    let Operation::DraftStatus(_) = work.operation else {
         return Err(upstream());
     };
     let c = Connector {
@@ -275,8 +271,11 @@ impl Connector<'_> {
         self.profile()?;
         let mut envelope = serde_json::json!({"operation":operation,"provider":self.work.provider,
             "connectionId":self.work.connection,"data":data});
-        if operation != "oauth.refresh.status" {
+        if !operation.ends_with(".status") {
             envelope["secretRef"] = serde_json::json!(self.work.credential);
+        }
+        if matches!(operation, "draft.upload" | "qr.register") {
+            envelope["dispatchFence"] = self.work.dispatch_fence.into();
         }
         let body = canonicalize_jcs_bytes(&envelope).map_err(|_| upstream())?;
         let key = match operation {
@@ -286,6 +285,9 @@ impl Connector<'_> {
                 self.refresh_key(),
                 self.work.lease.fencing_token_seq
             ),
+            "qr.status" | "draft.status" if envelope["data"].get("fence").is_some() => {
+                format!("{}-status-{}", self.work.job, self.work.dispatch_fence)
+            }
             _ => self.work.job.to_string(),
         };
         self.proxy
@@ -320,6 +322,7 @@ impl BankTransport for Proxyma {
                 now,
             };
             let response = match &work.operation {
+                Operation::DraftStatus(_) | Operation::QrStatus(_) => return c.status().await,
                 Operation::Draft { order, .. } => {
                     let Approval {
                         proof,
@@ -364,7 +367,9 @@ impl BankTransport for Proxyma {
                 return Ok(Reply::Unauthorized);
             }
             Ok(match &work.operation {
-                Operation::Draft { .. } => return Err(upstream()),
+                Operation::Draft { .. } | Operation::DraftStatus(_) | Operation::QrStatus(_) => {
+                    return Err(upstream());
+                }
                 Operation::RefreshStatus => Reply::Status(decode(&response)?),
                 Operation::Refresh => Reply::Rotated(decode(&response)?),
                 Operation::Qr(q) => Reply::Ticket(

@@ -156,6 +156,7 @@ async fn unsigned_connector_and_registry_boundaries() -> Check {
             pin: tls.into(),
         };
         let work = Reservation {
+            dispatch_fence: 0,
             job: id.to_owned(),
             connection: connection.to_owned(),
             provider: "tbank".into(),

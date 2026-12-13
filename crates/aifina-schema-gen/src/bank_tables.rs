@@ -48,6 +48,21 @@ pub fn connection_upgrades() -> impl Iterator<Item = crate::ColumnSpec> {
         })
 }
 
+/// Existing dispatches start with an expired lease. Side effects require journal lookup.
+pub fn job_upgrades() -> impl Iterator<Item = crate::ColumnSpec> {
+    ["dispatch_fence", "dispatch_until_ms"]
+        .into_iter()
+        .map(|name| {
+            req(name, Int)
+                .with_check(if name == "dispatch_fence" {
+                    "dispatch_fence >= 0"
+                } else {
+                    "dispatch_until_ms >= 0"
+                })
+                .with_default("0", "0")
+        })
+}
+
 /// Bank tables in parent-first installation order.
 pub fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant {
@@ -119,7 +134,10 @@ pub fn tables() -> Vec<TableSpec> {
                 req("request_key", Text),
                 req("request_jcs", Text),
                 req("state", Text).with_check("state IN ('QUEUED','DISPATCHING','DONE')"),
-            ],
+            ]
+            .into_iter()
+            .chain(job_upgrades())
+            .collect(),
             policy,
             vec![uq("bnk_sync_request_uq", vec!["org_id", "request_key"])],
         ),

@@ -11,6 +11,9 @@ pub(super) async fn dispatch(
     now_secs: i64,
 ) -> Response<Body> {
     let tenant_ctx = &ctx.tenant_ctx;
+    if !ctx.rls_prologue.sandbox && ctx.partner_context.is_none() {
+        crate::routes::bank_runtime::activate(&state, tenant_ctx);
+    }
     let held_shared_pod_permit = ctx.held_shared_pod_permit;
     let method = request.method();
     let path = request.uri().path();

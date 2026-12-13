@@ -31,7 +31,7 @@ fn approval(dir: &std::path::Path, c: &TenantCtx, party: &PartyId) -> Test<Appro
     std::fs::write(
         root.join("2026-04-14.json"),
         canonicalize_jcs_bytes(&json!({
-        "orgId":c.org_id,"payeeId":party,"paymentDate":DATE,"observedAtMs":1,"validUntilMs":10000,
+        "orgId":c.org_id,"payeeId":party,"paymentDate":DATE,"observedAtMs":1,"validUntilMs":100000,
         "accountBlocked":false,"redRisk":false,"npdStatus":"NOT_APPLICABLE","activeInn":"7707083893",
         "activeBic":"017003983","owned":dest,"registered":dest}))?,
     )?;
@@ -218,7 +218,8 @@ async fn sealed_claim_rechecks_active_directory_and_saved_form() -> Test {
     let wire: Value = serde_json::from_str(&form_jcs)?;
     assert_eq!(wire["amount"], json!({"minor":"1250050","currency":"RUB"}));
     assert_eq!(wire["105"], "45382000");
-    Ok(())
+    // Discard the claim before egress. Only a fenced unused answer permits fresh approval.
+    recovery::unused(&store, &mut ctx, dir.path(), &party).await
 }
 
 fn overwrite(db: &Connection, form: &Value) -> Test {
@@ -232,3 +233,6 @@ fn overwrite(db: &Connection, form: &Value) -> Test {
     )?;
     Ok(())
 }
+
+#[path = "draft_recovery.rs"]
+mod recovery;

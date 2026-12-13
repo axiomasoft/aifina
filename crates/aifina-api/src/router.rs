@@ -128,6 +128,8 @@ pub struct ApiState {
     pub(crate) ukep: Option<Arc<aifina_store_sqlite::engines::ukep::Runtime>>,
     pub(crate) edo: Option<Arc<crate::routes::edo::Relay>>,
     pub(crate) assistant: Option<Arc<crate::copilots::assistant_provider::AssistantHost>>,
+    pub(crate) bank_workers: Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(crate) bank_shutdown: tokio_util::sync::CancellationToken,
     pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
     /// Pluggable EDO operator transport registry wired by the composition root.
     pub edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,

@@ -27,3 +27,12 @@ pub(super) fn aggregate_id(result: &str) -> Result<String, ProblemDetails> {
         .map(|r| r.aggregate_id)
         .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))
 }
+
+#[cfg(feature = "test-hooks")]
+impl crate::api::AifinaLocalCore {
+    /// Borrow the active host's custody port for interrupted filing tests.
+    #[doc(hidden)]
+    pub fn statement_custody(&self) -> &dyn aifina_ports::FileCustodyPort {
+        self.engine.cas.as_ref()
+    }
+}

@@ -1,4 +1,5 @@
 //! Recognition, ordered accrual, prospective remeasurement and derecognition.
+mod subaccounts;
 use super::{
     LeaseBalances, LeaseKey, LeaseMode, LeasePeriod, LeaseTerms, PaymentTiming,
     commands::{AccrueLease, LeaseEffects, LeaseTransition, ModifyLease, RecognizeLease},
@@ -30,6 +31,9 @@ pub struct Lease {
     terms: LeaseTerms,
     /// Prepaid installment already posted at initial recognition.
     prepaid: bool,
+    /// Pinned at recognition so a chart change cannot strand existing balances.
+    #[serde(default)]
+    split_liability: bool,
     /// Net carrying values after the last operation.
     balances: LeaseBalances,
     accumulated: Money,
@@ -69,6 +73,7 @@ pub fn recognize(command: RecognizeLease) -> Result<LeaseTransition, AssetError>
             closed: 0,
             terms,
             prepaid,
+            split_liability: false,
             balances,
             accumulated: zero,
             terminated: false,
@@ -280,20 +285,7 @@ impl Lease {
         self.check_boundary(change)?;
         let LeaseBalances { rou, liability } = self.balances;
         let mut effects = LeaseEffects::default();
-        post(&mut effects.rsbu, DEPR, ROU, self.accumulated);
-        post(
-            &mut effects.rsbu,
-            LIABILITY,
-            ROU,
-            Money::new(rou.minor.min(liability.minor), rou.currency)?,
-        );
-        post(
-            &mut effects.rsbu,
-            LIABILITY,
-            "91.01",
-            liability.checked_sub(rou)?,
-        );
-        post(&mut effects.rsbu, "91.02", ROU, rou.checked_sub(liability)?);
+        subaccounts::derecognize(&mut effects.rsbu, rou, liability, self.accumulated)?;
         let zero = Money::zero(rou.currency);
         let mut next = self.clone();
         next.periods.truncate(next.closed);

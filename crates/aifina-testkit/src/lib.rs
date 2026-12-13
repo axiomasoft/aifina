@@ -5,6 +5,7 @@ pub use pg19::TestPg19;
 
 pub mod asset_history_scenario;
 pub mod document_scenario;
+pub mod lease_history_scenario;
 pub mod license;
 
 pub mod journal_scenario;
@@ -13,6 +14,7 @@ mod register_scenario;
 
 #[cfg(feature = "migration-archive")]
 pub mod extractor_archive;
+pub mod journal_compaction_scenario;
 pub mod journal_fixture;
 pub mod journal_grid;
 pub mod journal_history;
@@ -27,6 +29,7 @@ pub mod posting_guest;
 pub mod regcloud;
 pub mod regcloud_import;
 pub mod settlement_scenario;
+pub mod statement_seal_scenario;
 pub mod tax_bundle;
 pub mod tax_guards;
 pub mod tax_history;

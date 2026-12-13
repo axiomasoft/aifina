@@ -26,6 +26,7 @@ pack-ru = [
 test-hooks = []
 
 [dependencies]
+aifina-treasury.workspace = true
 axioma-client-bridge.workspace = true
 aifina-api.workspace = true
 aifina-parser-worker.workspace = true
@@ -67,7 +68,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 aifina-org.workspace = true
 tracing-subscriber.workspace = true
-aifina-treasury.workspace = true
 aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"] }
 axum.workspace = true
 tower.workspace = true
@@ -128,4 +128,12 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "categorization_memory"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "journal_compaction_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "statement_seal_sqlite"
 required-features = ["test-hooks"]

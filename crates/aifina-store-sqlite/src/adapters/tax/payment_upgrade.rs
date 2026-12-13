@@ -48,3 +48,25 @@ pub(super) fn rebuild(db: &Connection) -> Result<(), SqliteOpenError> {
     }
     result.map_err(backend)
 }
+
+// Recompile CDC payloads under the same writer lock as the additive upgrade.
+pub(super) fn bank_columns(db: &Connection) -> rusqlite::Result<()> {
+    use aifina_schema_gen::bank_tables::{connection_upgrades, job_upgrades};
+    let columns = connection_upgrades()
+        .map(|c| ("bnk_connection", c))
+        .chain(job_upgrades().map(|c| ("bnk_sync_job", c)));
+    for (table, column) in columns {
+        if db.table_exists(None, table)? && !db.column_exists(None, table, column.name)? {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {}",
+                aifina_schema_gen::DualDbDdlCompiler::sqlite_strict_column(&column)
+            ))?;
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')", [], |r| r.get::<_,bool>(0))? {
+                for op in ["ins","upd","del"] {
+                    db.execute_batch(&format!("DROP TRIGGER IF EXISTS trg_{table}_cdc_{op}"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}

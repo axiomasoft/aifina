@@ -253,8 +253,18 @@ pub async fn transition(
 ) -> Result<Progress, ProblemDetails> {
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
+    use recovery::ClaimMode;
     let (w, reply) = match step {
-        Transition::Claim(key) => return recovery::claim(db, ctx, key, now).await,
+        Transition::Scan(after) => return super::job_recovery::scan(db, org, after, now).await,
+        Transition::Recover(key) => {
+            return recovery::claim(db, ctx, key, now, ClaimMode::Sweep).await;
+        }
+        Transition::InspectDraft(key) => {
+            return recovery::claim(db, ctx, key, now, ClaimMode::Inspect).await;
+        }
+        Transition::Claim(key) => {
+            return recovery::claim(db, ctx, key, now, ClaimMode::Interactive).await;
+        }
         Transition::Admit(w) => {
             return Ok(if recovery::current(db, org, &w, now).await?.is_some() {
                 Progress::Ready(w)
@@ -269,6 +279,17 @@ pub async fn transition(
     };
     let changed = match reply {
         reply if recovery::is_refresh(&w) => recovery::finish(db, org, &w, reply, now).await?,
+        Reply::UnusedDraft if matches!(w.operation, Operation::DraftStatus(_)) => {
+            super::job_recovery::unused(db, org, &w, now).await?
+        }
+        Reply::Unauthorized
+            if matches!(
+                w.operation,
+                Operation::DraftStatus(_) | Operation::QrStatus(_)
+            ) =>
+        {
+            return Ok(Progress::Idle);
+        }
         Reply::Unauthorized => return recovery::unauthorized(db, ctx, &w, key, now).await,
         Reply::Statement(batch) => {
             match &w.operation {
@@ -280,9 +301,9 @@ pub async fn transition(
             // Win the reservation before applying any rows; import failure rolls the CAS back.
             let (generation, fence) = recovery::numbers(&w)?;
             let changed=db.execute(
-                "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING'
+                "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING' AND job_kind='STATEMENT' AND dispatch_fence=$6
                  AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3 AND token_generation=$4 AND fencing_token_seq=$5)",
-                vec![org.into(),w.job.as_str().into(),w.connection.as_str().into(),generation.into(),fence.into()],
+                vec![org.into(),w.job.as_str().into(),w.connection.as_str().into(),generation.into(),fence.into(),w.dispatch_fence.into()],
             ).await?;
             if changed == 0 {
                 return Ok(Progress::Idle);
@@ -294,11 +315,16 @@ pub async fn transition(
             )
             .await?
         }
-        Reply::Draft(draft) if matches!(w.operation, Operation::Draft { .. }) => {
+        Reply::Draft(draft)
+            if matches!(
+                w.operation,
+                Operation::Draft { .. } | Operation::DraftStatus(_)
+            ) =>
+        {
             payment_orders::complete(db, org, &w, &draft).await?
         }
         Reply::Ticket(t) => {
-            let Operation::Qr(q) = w.operation else {
+            let (Operation::Qr(q) | Operation::QrStatus(q)) = w.operation else {
                 return Err(invalid("job"));
             };
             let expiry = t
@@ -308,7 +334,7 @@ pub async fn transition(
             if q.amount != t.exact_amount || expiry <= now {
                 return Err(invalid("ticket"));
             }
-            let n=db.execute("UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING'",vec![org.into(),w.job.as_str().into()]).await?;
+            let n=db.execute("UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING' AND job_kind='QR' AND dispatch_fence=$3",vec![org.into(),w.job.as_str().into(),w.dispatch_fence.into()]).await?;
             if n == 1 {
                 db.execute("INSERT INTO bnk_sbp_qr (org_id,id,account_id,qrc_id,payload_url,amount_minor,currency_code,expires_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",vec![org.into(),w.job.as_str().into(),q.account_id.as_str().into(),t.qr_id.into(),t.payload_url.into(),q.amount.minor.into(),q.amount.currency.as_str().into(),expiry.into()]).await?;
             }

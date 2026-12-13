@@ -1,10 +1,6 @@
 -- Backfills rpt_bucket_delta for sealed lines that have no delta yet, one organization at a
--- time and under that organization's own context (axioma.org_id and its placement epoch), so the
--- statement-level write-admission trigger on rpt_bucket_delta stays installed and admits each
--- INSERT like any tenant write. An organization that is fenced, sandboxed or lacks its epoch
--- and lineage rows fails the migration instead of being written behind the fence. A database
--- with nothing to backfill (fresh bootstrap) executes no INSERT, so no guard fires. The
--- context is transaction-local and restored afterwards.
+-- time under its own transaction-local context. On first install the delta table has no
+-- admission trigger yet, so check placed organizations explicitly before each INSERT.
 DO $$
 DECLARE
     prev_org   TEXT := COALESCE(current_setting('axioma.org_id', true), '');
@@ -22,6 +18,9 @@ BEGIN
         PERFORM set_config('axioma.placement_epoch',
             COALESCE((SELECT o.placement_epoch FROM core_organization o WHERE o.id = pending.org_id), 0)::TEXT,
             true);
+        IF EXISTS (SELECT 1 FROM public.core_organization WHERE id = pending.org_id) THEN
+            PERFORM axioma.assert_write_admission(pending.org_id);
+        END IF;
         INSERT INTO rpt_bucket_delta(org_id,id,source_id,entry_id,book_code,period_id,account_version_id,currency,
          turnover_dr,turnover_cr,stripe,committed_seq,is_sensitive_entry,direction_id)
         SELECT e.org_id,l.id,l.id,e.id,e.book_code,e.occurred_on,l.account_version_id,e.functional_currency,

@@ -315,14 +315,32 @@ pub(crate) async fn enqueue(
         now,
     )?;
     let org = ctx.org_id.as_str();
+    if row["state"] == "VALIDATED" {
+        // A crash before claim or an explicitly unused attempt can be reauthorized.
+        // Preserve the gateway key (order ID), never replace a dispatch in flight.
+        db.lock_entity(org, &row["connection_id"]).await?;
+        let issued = approval
+            .proof
+            .issued_at_epoch_seconds
+            .checked_mul(1000)
+            .ok_or_else(conflict)?;
+        if db.execute(
+            "UPDATE bnk_sync_job SET request_key=$3, dispatch_until_ms=0 WHERE org_id=$1 AND id=$2 AND state='QUEUED'
+             AND job_kind='DRAFT' AND connection_id=$4 AND request_jcs=$5 AND dispatch_until_ms > 0 AND dispatch_until_ms < $6",
+            vec![org.into(),id.into(),idem.into(),row["connection_id"].as_str().into(),form.jcs.into(),issued.into()]
+        ).await? != 1 {
+            return Err(conflict());
+        }
+        return storage::encode_value(&json!({"aggregateId":id,"status":"QUEUED"}));
+    }
     let validate = "UPDATE bnk_payment_order_58n SET state='VALIDATED'
         WHERE org_id=$1 AND id=$2 AND state='DRAFT'";
     if db.execute(validate, vec![org.into(), id.into()]).await? != 1 {
         return Err(conflict());
     }
     let queue =
-        "INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state)
-        VALUES ($1,$2,$3,$4,'DRAFT',$5,'QUEUED')";
+        "INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state,dispatch_until_ms)
+        VALUES ($1,$2,$3,$4,'DRAFT',$5,'QUEUED',$6)";
     db.execute(
         queue,
         vec![
@@ -331,6 +349,7 @@ pub(crate) async fn enqueue(
             row["connection_id"].as_str().into(),
             idem.into(),
             form.jcs.into(),
+            now.into(),
         ],
     )
     .await?;
@@ -376,13 +395,12 @@ pub(crate) async fn complete(
     proxyma::validate_receipt(receipt)?;
     PaymentOrderState::Validated.acknowledge(receipt)?;
     let id = &work.job;
-    let Operation::Draft { form_jcs, order } = &work.operation else {
-        return Err(conflict());
+    let form_jcs = match &work.operation {
+        Operation::Draft { form_jcs, order } if order.order_id.as_str() == id.as_str() => form_jcs,
+        Operation::DraftStatus(saved) => saved,
+        _ => return Err(conflict()),
     };
-    if order.order_id.as_str() != id.as_str() {
-        return Err(conflict());
-    }
-    let finish = "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND job_kind='DRAFT' AND state='DISPATCHING' AND connection_id=$3 AND request_jcs=$4";
+    let finish = "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND job_kind='DRAFT' AND state='DISPATCHING' AND connection_id=$3 AND request_jcs=$4 AND dispatch_fence=$5";
     let n = db
         .execute(
             finish,
@@ -391,17 +409,19 @@ pub(crate) async fn complete(
                 id.as_str().into(),
                 work.connection.as_str().into(),
                 form_jcs.as_str().into(),
+                work.dispatch_fence.into(),
             ],
         )
         .await?;
     if n == 1 {
         let export = "UPDATE bnk_payment_order_58n SET state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK', external_draft_id=$3, bank_signoff_url=$4
-            WHERE org_id=$1 AND id=$2 AND state='VALIDATED'";
+            WHERE org_id=$1 AND id=$2 AND state='VALIDATED' AND order_jcs=$5";
         let args = vec![
             org.into(),
             id.as_str().into(),
             receipt.bank_draft_id.as_str().into(),
             receipt.bank_signoff_url.as_str().into(),
+            form_jcs.as_str().into(),
         ];
         if db.execute(export, args).await? != 1 {
             return Err(conflict());

@@ -427,6 +427,7 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
         Progress::Idle
     ));
     let mut w = Reservation {
+        dispatch_fence: 0,
         job: PaymentId::generate(),
         connection: conn,
         provider: "tochka".into(),

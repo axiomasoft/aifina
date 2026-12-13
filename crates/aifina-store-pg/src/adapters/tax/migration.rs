@@ -38,6 +38,12 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
             aifina_schema_gen::DualDbDdlCompiler::pg19_column(&column)
         ));
     }
+    for column in aifina_schema_gen::bank_tables::job_upgrades() {
+        ddl.push_str(&format!(
+            "ALTER TABLE IF EXISTS public.bnk_sync_job ADD COLUMN IF NOT EXISTS {};",
+            aifina_schema_gen::DualDbDdlCompiler::pg19_column(&column)
+        ));
+    }
     ddl.push_str(crate::treasury::MIGRATION);
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
