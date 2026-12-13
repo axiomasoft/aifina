@@ -4,7 +4,8 @@ use aifina_core::{
     BusinessDate, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_value,
 };
 use aifina_docs::archive::{
-    retention_policy::RetentionRule, worm_custody_service::manifest_blake3,
+    retention_policy::{RetentionRule, extend_hold},
+    worm_custody_service::{CustodyMutation, guard_mutation, manifest_blake3},
 };
 use aifina_ports::QueryPage;
 use aifina_tax::{
@@ -99,6 +100,9 @@ pub async fn query(
 struct Seal {
     doc_id: DocumentId,
     retention_rule: RetentionRule,
+    // Only a pinned, finite horizon opts into extension. An ordinary second
+    // seal is still a version replacement and must pass the WORM guard.
+    expected_retain_until: Option<BusinessDate>,
 }
 struct File {
     filename: String,
@@ -137,30 +141,48 @@ async fn seal(
     let doc = s.doc_id.as_str();
     db.lock(org, doc).await?;
     let r=db.rows("SELECT h.direction_id,h.economic_date,CAST(h.ext AS TEXT) AS ext FROM doc_header h JOIN doc_primary_header p ON p.org_id=h.org_id AND p.id=h.id WHERE h.org_id=$1 AND h.id=$2",args(ctx,doc)).await?.into_iter().find(|r|visible(ctx,r)).ok_or_else(missing)?;
-    if let Some(prior) = db
+    let prior = db
         .rows(
-            "SELECT retain_until FROM doc_archive_manifest WHERE org_id=$1 AND document_id=$2",
+            "SELECT retain_until,manifest_jcs FROM doc_archive_manifest
+         WHERE org_id=$1 AND document_id=$2",
             args(ctx, doc),
         )
         .await?
-        .first()
-    {
-        use aifina_docs::archive::worm_custody_service::{CustodyMutation, guard_mutation};
-        guard_mutation(
-            CustodyMutation::CommitNewVersion,
-            prior
-                .get("retain_until")
-                .map(|v| BusinessDate::parse(v))
-                .transpose()
-                .map_err(invalid)?,
-            BusinessDate::from_utc_ms(now).map_err(invalid)?,
-        )?;
-        return Err(invalid("document already sealed"));
+        .pop();
+    let horizon = || {
+        s.retention_rule.horizon(
+            BusinessDate::parse(text(&r, "economic_date")?).map_err(invalid)?,
+            None,
+        )
+    };
+    if let Some(prior) = prior {
+        let current = prior
+            .get("retain_until")
+            .map(|v| BusinessDate::parse(v))
+            .transpose()
+            .map_err(invalid)?;
+        let Some(expected) = s.expected_retain_until else {
+            guard_mutation(
+                CustodyMutation::CommitNewVersion,
+                current,
+                BusinessDate::from_utc_ms(now).map_err(invalid)?,
+            )?;
+            return Err(invalid("document already sealed"));
+        };
+        if current != Some(expected) {
+            return Err(conflict());
+        }
+        let end = extend_hold(current, horizon()?)?;
+        let hash = extend(db, ctx, doc, expected, end, text(&prior, "manifest_jcs")?).await?;
+        protect_subjects(db, ctx, doc, s.retention_rule, end, now).await?;
+        return jcs(&json!({
+            "aggregateId": doc, "manifestBlake3": hex::encode(hash), "effectiveRetainUntil": end
+        }));
     }
-    let end = s.retention_rule.horizon(
-        BusinessDate::parse(text(&r, "economic_date")?).map_err(invalid)?,
-        None,
-    )?;
+    if s.expected_retain_until.is_some() {
+        return Err(missing());
+    }
+    let end = horizon()?;
     let ext: Value = serde_json::from_str(text(&r, "ext")?).map_err(invalid)?;
     let original = &ext["original"];
     let name = original["fileId"]
@@ -202,20 +224,11 @@ async fn seal(
     let until = end.map(|v| v.to_string()).unwrap_or_default();
     let rule = manifest["retentionRule"].as_str().ok_or_else(missing)?;
     db.execute("INSERT INTO doc_archive_manifest(org_id,id,document_id,retention_rule,retain_until,manifest_jcs,manifest_blake3) VALUES($1,$2,$2,$3,NULLIF($4,''),$5,$6)",vec![org.into(),doc.into(),rule.into(),until.into(),raw.into(),Param::Bytes(hash.to_vec())]).await?;
+    let (mode, expiry) = hold(end)?;
     for (i, f) in files.iter().enumerate() {
         let id = new_id("art")?;
         let sha = f.sha();
         let blob = format!("vault://sha256/{sha}");
-        let mode = if end.is_some() {
-            "WORM_RETENTION"
-        } else {
-            "LEGAL_HOLD"
-        };
-        let expiry = end
-            .map(|d| d.to_utc_midnight_ms().map(|ms| ms / 1000 + 86_399))
-            .transpose()
-            .map_err(invalid)?
-            .unwrap_or(i64::MAX);
         let payload = if pg {
             Param::Bytes(f.bytes.clone())
         } else {
@@ -255,6 +268,90 @@ async fn seal(
     }
     protect_subjects(db, ctx, doc, s.retention_rule, end, now).await?;
     jcs(&json!({"aggregateId":doc,"manifestBlake3":hex::encode(hash)}))
+}
+
+fn hold(end: Option<BusinessDate>) -> Result<(&'static str, i64), ProblemDetails> {
+    match end {
+        Some(day) => Ok((
+            "WORM_RETENTION",
+            day.to_utc_midnight_ms().map_err(invalid)? / 1000 + 86_399,
+        )),
+        None => Ok(("LEGAL_HOLD", i64::MAX)),
+    }
+}
+
+fn conflict() -> ProblemDetails {
+    ProblemDetails::from_code("aifina.archive.hold_conflict", "archive hold changed")
+        .with_status(409)
+}
+
+// Keep the original classification, signed JCS and artifact identities intact.
+// A shared blob can already carry a stronger hold from a different document.
+async fn extend(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc: &str,
+    expected: BusinessDate,
+    end: Option<BusinessDate>,
+    raw: &str,
+) -> Result<[u8; 32], ProblemDetails> {
+    let hash = manifest_blake3(raw.as_bytes())?;
+    let sealed: Value = serde_json::from_str(raw).map_err(invalid)?;
+    let entries = sealed["artifacts"].as_array().ok_or_else(missing)?;
+    let org = ctx.org_id.as_str();
+    if db
+        .execute(
+            "UPDATE doc_archive_manifest SET retain_until=$4
+         WHERE org_id=$1 AND id=$2 AND document_id=$2 AND retain_until=$3 AND manifest_blake3=$5",
+            vec![
+                org.into(),
+                doc.into(),
+                expected.to_string().into(),
+                Param::OptText(end.map(|d| d.to_string())),
+                Param::Bytes(hash.to_vec()),
+            ],
+        )
+        .await?
+        != 1
+    {
+        return Err(conflict());
+    }
+    let (mode, expiry) = hold(end)?;
+    let refs = db
+        .rows(
+            "SELECT filename,blob_ref FROM doc_archive_artifact
+         WHERE org_id=$1 AND manifest_id=$2 ORDER BY blob_ref",
+            args(ctx, doc),
+        )
+        .await?;
+    if refs.is_empty() || refs.len() != entries.len() {
+        return Err(missing());
+    }
+    for row in refs {
+        let filename = text(&row, "filename")?;
+        let reference = text(&row, "blob_ref")?;
+        let digest = reference
+            .strip_prefix("vault://sha256/")
+            .ok_or_else(missing)?;
+        if !entries
+            .iter()
+            .any(|e| e["filename"] == filename && e["sha256"] == digest)
+        {
+            return Err(conflict());
+        }
+        if db.execute(
+            "UPDATE custody_blob SET
+               hold_mode=CASE WHEN hold_mode='LEGAL_HOLD' THEN hold_mode ELSE $3 END,
+               retain_until_epoch_secs=CASE WHEN retain_until_epoch_secs>$4 THEN retain_until_epoch_secs ELSE $4 END
+             WHERE org_id=$1 AND blob_ref=$2 AND sha256_hex=$5",
+            vec![
+                org.into(), reference.into(), mode.into(), expiry.into(), digest.into(),
+            ],
+        ).await? != 1 {
+            return Err(missing());
+        }
+    }
+    Ok(hash)
 }
 
 async fn protect_subjects(

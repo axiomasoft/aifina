@@ -199,3 +199,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "posting_recovery_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "archive_upgrade_sqlite"
+required-features = ["test-hooks"]
