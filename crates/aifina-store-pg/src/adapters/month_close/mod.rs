@@ -171,7 +171,7 @@ pub async fn dispatch(
         return Ok(None);
     }
     if key == "ledger.month_close.run" {
-        aifina_store_sqlite::adapters::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx.org_id.as_str(),
         )

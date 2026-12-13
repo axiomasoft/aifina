@@ -8,7 +8,10 @@ mod application;
 mod domain;
 mod ports;
 
-pub use adapters::TrustedSource;
+pub use adapters::{
+    TrustedSource,
+    close::{advance_fx_version, close_debt, lock_close},
+};
 pub use application::{
     AdmittedDelivery, CheckpointRoute, CollectionMember, DeliveryRecord, FactValidator,
     ProjectionDecision, QuarantineReason, SignedCheckpoint, SignedCollection, SignedDelivery,

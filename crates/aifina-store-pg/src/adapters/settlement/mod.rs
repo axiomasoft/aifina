@@ -105,7 +105,7 @@ pub async fn dispatch(
             | "settlement.invoice.post"
             | "settlement.item.write_off"
     ) {
-        aifina_store_sqlite::adapters::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             ctx.org_id.as_str(),
         )

@@ -1,3 +1,4 @@
+pub(super) mod close;
 use std::collections::BTreeMap;
 
 use aifina_core::{OrgId, canonicalize_jcs_bytes, scan_json_strict};

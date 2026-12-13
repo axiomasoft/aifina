@@ -11,30 +11,6 @@ use aifina_ports::{CommandBus, CommandReceipt};
 use serde_json::json;
 use std::sync::Arc;
 
-/// Serialize changes to the organization's FinBridge close evidence before reading it.
-pub async fn lock_close(db: &mut impl TaxStorePort, org: &str) -> Result<()> {
-    db.lock(org, "finbridge.period.close").await
-}
-
-/// Invalidate exact-cursor evidence when valuation changes an attributable open item.
-pub async fn advance_fx_version(
-    db: &mut impl TaxStorePort,
-    ctx: &TenantCtx,
-    id: &str,
-) -> Result<()> {
-    lock_close(db, ctx.org_id.as_str()).await?;
-    db.execute(
-        include_str!("../../../sql/finbridge/advance_fx_version.sql"),
-        vec![
-            ctx.tenant_id.as_str().into(),
-            ctx.org_id.as_str().into(),
-            id.into(),
-        ],
-    )
-    .await?;
-    Ok(())
-}
-
 impl Service {
     /// Commit the pinned exchange on the real command bus. Each retry rechecks live progress.
     pub async fn record_checkpoint(

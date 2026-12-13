@@ -36,7 +36,7 @@ pub(crate) async fn apply(
     cmd.validate(key, ctx)?;
     if key == "ledger.period.hard_close" {
         let org = ctx.org_id.as_str();
-        aifina_store_sqlite::adapters::finbridge::lock_close(
+        aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             org,
         )
@@ -47,7 +47,7 @@ pub(crate) async fn apply(
             cmd.period_date,
         )
         .await?;
-        if let Some(debt) = aifina_store_sqlite::adapters::finbridge::close_debt(
+        if let Some(debt) = aifina_bridges::finbridge::close_debt(
             &mut crate::adapters::tax::transaction::Transaction(conn),
             org,
         )

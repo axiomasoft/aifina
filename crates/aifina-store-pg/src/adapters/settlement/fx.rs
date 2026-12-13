@@ -305,7 +305,7 @@ impl FxValuationRepository for PgSettlementRepository<'_> {
             .execute(&mut *self.conn)
             .await
             .map_err(pg_err)?;
-        aifina_store_sqlite::adapters::finbridge::advance_fx_version(
+        aifina_bridges::finbridge::advance_fx_version(
             &mut crate::adapters::tax::transaction::Transaction(self.conn),
             self.ctx,
             r.id.as_str(),
