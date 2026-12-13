@@ -88,7 +88,7 @@
 - [x] `L107` (Tier B [Neon Medium]): - [PASS-2] P5.1a · `crates/aifina-treasury/src/oauth_fencing.rs:4` and `packs/ru/connector/bank/src/lib.rs:1` — exercise refresh races with persisted leases/CAS and check provider wire fixtures, webhook verification and egress through the production adapters in P5.1b. *(closed W4.1b sha=b6104935)*
 - [ ] `L110` (Tier B [Neon Medium]): - `[PASS-2]` `packs/ru/connector/bank/src/lib.rs:81` & `aifina-treasury/src/oauth_fencing.rs:17`: add heterogeneous per-provider wire-fixture parsers and negative boundary matrices (expired/mismatched QR, malformed rail IDs/PKCE verifiers).
 - [x] `L111` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/bank_tables.rs:14`: verify checked-in PG19/SQLite3MC upgrade migrations, live `axioma_app` Paired FORCE RLS isolation, restart/FK checks, and persisted CAS refresh-lease races. *(closed W4.1b sha=b6104935)*
-- [ ] `L113` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.1b · `packs/ru/connector/bank/src/storage.rs:144` — run the 16-contender refresh matrix, expired leases, delayed acknowledgements, writer handover and PITR. Verify gateway-side reconciliation of an ambiguous single-use exchange before releasing the pending generation.
+- [x] `L113` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.1b · `packs/ru/connector/bank/src/storage.rs:144` — run the 16-contender refresh matrix, expired leases, delayed acknowledgements, writer handover and PITR. Verify gateway-side reconciliation of an ambiguous single-use exchange before releasing the pending generation. *(closed W4.1c sha=d5ec88f3)*
 
 ### Card W4.2 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
