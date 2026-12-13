@@ -4,7 +4,9 @@ use crate::engines::{
     universal_message_cutoff_policy::UniversalMessageCutoffPolicy,
     universal_messages_us::UniversalMessage,
 };
-use aifina_authz::human_actor_proof::{HumanActorProofVerifier, TrustedMfaEvidence};
+use aifina_authz::human_actor_proof::{
+    HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence,
+};
 use aifina_core::{
     ActorKind, BusinessDate, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
@@ -15,6 +17,13 @@ use aifina_ports::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
+
+/// Pack-supplied binary attachment transport. The request carries the validated origin and pin.
+pub type AttachmentUpload = for<'a> fn(
+    &'a dyn EgressPort,
+    EgressRequest,
+    &'a [u8],
+) -> BoxFuture<'a, Result<String, ProblemDetails>>;
 
 /// Deployment-owned operator mailbox. The authenticated organization selects the configuration.
 #[derive(Deserialize)]
@@ -34,6 +43,9 @@ pub struct MailboxConfig {
     pub universal_messages_start_date: Option<BusinessDate>,
     /// Local exchange root for offline ZIP mailboxes.
     pub spool: Option<std::path::PathBuf>,
+    /// Installed by the transport host, never selected by untrusted JSON.
+    #[serde(skip)]
+    pub attachment_upload: Option<AttachmentUpload>,
 }
 /// Side effects and authentication context for exactly one worker invocation.
 pub struct EdoSyncWorker<'a> {
@@ -104,34 +116,41 @@ impl EdoSyncWorker<'_> {
         }
         Ok(u)
     }
-    pub(crate) async fn request(
+    fn pinned_request(
         &self,
         url: Url,
         body: Option<Value>,
-    ) -> Result<EgressResponse, ProblemDetails> {
+    ) -> Result<EgressRequest, ProblemDetails> {
         let method = if body.is_some() {
             EgressHttpMethod::Post
         } else {
             EgressHttpMethod::Get
         };
+        Ok(EgressRequest {
+            org_id: self.ctx.org_id.clone(),
+            connector_key: self.config.mailbox.operator_code.code().to_owned(),
+            method,
+            target_uri: url.into(),
+            headers: [
+                ("Accept".into(), "application/json".into()),
+                ("Content-Type".into(), "application/json".into()),
+            ]
+            .into(),
+            body_bytes: body
+                .map(|v| canonicalize_jcs_bytes(&v))
+                .transpose()
+                .map_err(invalid)?,
+            enforce_draft_only_payload_guard: false,
+            tls_pin_sha256: Some(self.config.pin.clone()),
+        })
+    }
+    pub(crate) async fn request(
+        &self,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<EgressResponse, ProblemDetails> {
         self.egress
-            .send_signed_or_pinned_request(&EgressRequest {
-                org_id: self.ctx.org_id.clone(),
-                connector_key: self.config.mailbox.operator_code.code().to_owned(),
-                method,
-                target_uri: url.into(),
-                headers: [
-                    ("Accept".into(), "application/json".into()),
-                    ("Content-Type".into(), "application/json".into()),
-                ]
-                .into(),
-                body_bytes: body
-                    .map(|v| canonicalize_jcs_bytes(&v))
-                    .transpose()
-                    .map_err(invalid)?,
-                enforce_draft_only_payload_guard: false,
-                tls_pin_sha256: Some(self.config.pin.clone()),
-            })
+            .send_signed_or_pinned_request(&self.pinned_request(url, body)?)
             .await
     }
     pub(crate) async fn json(
@@ -140,7 +159,9 @@ impl EdoSyncWorker<'_> {
         body: Option<Value>,
     ) -> Result<Value, ProblemDetails> {
         let response = self.request(url, body).await?;
-        serde_json::from_slice(success(response)?.as_slice()).map_err(upstream)
+        let bytes = success(response)?;
+        aifina_core::scan_json_strict(&bytes).map_err(upstream)?;
+        serde_json::from_slice(&bytes).map_err(upstream)
     }
     pub(crate) async fn put(
         &self,
@@ -204,6 +225,29 @@ impl EdoSyncWorker<'_> {
             events,
             more,
         })
+    }
+    async fn signed_content(
+        &self,
+        id: &PrefixedUlid,
+        bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<Value, ProblemDetails> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut signed = json!({"Signature": STANDARD.encode(signature)});
+        if self.config.mailbox.operator_code == Operator::Diadoc && bytes.len() > 512_000 {
+            if id.prefix() != "cmd" {
+                return Err(invalid("operation requires a command ULID"));
+            }
+            let upload = self
+                .config
+                .attachment_upload
+                .ok_or_else(|| invalid("missing attachment transport"))?;
+            let req = self.pinned_request(self.url("/", &[])?, None)?;
+            signed["NameOnShelf"] = json!(upload(self.egress, req, bytes).await?);
+        } else {
+            signed["Content"] = json!(STANDARD.encode(bytes));
+        }
+        Ok(signed)
     }
     async fn dispatch(
         &self,
@@ -304,12 +348,16 @@ impl EdoProviderPort for EdoSyncWorker<'_> {
                 self.evidence,
                 &self.ctx.actor_id,
                 &self.ctx.session_id,
-                None,
+                Some(&OperationProofBinding {
+                    ability_key: ability.into(),
+                    payment_scope: None,
+                    amount_minor: None,
+                    account: None,
+                }),
                 self.now.as_second(),
             )?;
             self.check_counterparty_routing(org, &p.sender_box_id, &p.counterparty_participant_id)
                 .await?;
-            use base64::{Engine, engine::general_purpose::STANDARD};
             let sig = p
                 .detached_signature_bytes
                 .as_ref()
@@ -318,7 +366,8 @@ impl EdoProviderPort for EdoSyncWorker<'_> {
             if p.xml_bytes.is_empty() {
                 return Err(invalid("empty formalized title"));
             }
-            self.dispatch(id,json!({"FromBoxId":p.sender_box_id,"ToBoxId":p.counterparty_participant_id,"DocumentAttachments":[{"TypeNamedId":p.document_format_code,"SignedContent":{"Content":STANDARD.encode(&p.xml_bytes),"Signature":STANDARD.encode(sig)}}]}),false).await
+            let signed = self.signed_content(id, &p.xml_bytes, sig).await?;
+            self.dispatch(id,json!({"FromBoxId":p.sender_box_id,"ToBoxId":p.counterparty_participant_id,"DocumentAttachments":[{"TypeNamedId":p.document_format_code,"SignedContent":signed}]}),false).await
         })
     }
     fn send_universal_message<'a>(
@@ -349,18 +398,15 @@ impl EdoProviderPort for EdoSyncWorker<'_> {
                 let [xml, sig] = self.legacy_receipt.ok_or_else(|| {
                     invalid("dual receipt requires legacyReceipt custody references")
                 })?;
-                let read = async |r: &aifina_ports::CustodyBlobRef| {
-                    self.custody
-                        .get_blob_stream(org, r, None, None)
-                        .await
-                        .map(|b| STANDARD.encode(b))
-                };
+                let original = self.custody.get_blob_stream(org, xml, None, None).await?;
+                let signature = self.custody.get_blob_stream(org, sig, None, None).await?;
+                let signed = self.signed_content(id, &original, &signature).await?;
                 let key = if code == UniversalMessageCode::Us1999Receipt {
                     "Receipts"
                 } else {
                     "InvoiceCorrectionRequests"
                 };
-                body[key] = json!([{"ParentEntityId":target.entity_id,"SignedContent":{"Content":read(xml).await?,"Signature":read(sig).await?}}]);
+                body[key] = json!([{"ParentEntityId":target.entity_id,"SignedContent":signed}]);
             }
             let mut receipt = self.dispatch(id, body, true).await?;
             receipt.dual_receipt_policy_applied = dual;

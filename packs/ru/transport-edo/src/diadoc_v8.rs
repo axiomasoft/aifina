@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use aifina_core::{DocumentId, PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes};
-use aifina_ports::{BoxFuture, HumanActorProof};
+use aifina_ports::{BoxFuture, EgressHttpMethod, EgressPort, EgressRequest, HumanActorProof};
 use axioma_edo::{
     EdoCursor, EdoOperatorPlugin, EdoPullBatch, EdoTransportCtx, EnvelopeRef, EnvelopeState,
     MailboxId, OperatorDispatchReceipt, OutboundDocumentPackage, PulledEnvelope, ReceiptMode,
@@ -33,6 +33,80 @@ impl DiadocV8Plugin {
     #[must_use]
     pub fn new(policy: Arc<RuEdoPolicy>) -> Self {
         Self { policy }
+    }
+
+    /// Upload exact bytes in order on the authenticated origin. A retry starts a new
+    /// temporary file. Only a complete file can be posted with the original operation ID.
+    pub fn upload_attachment<'a>(
+        egress: &'a dyn EgressPort,
+        mut request: EgressRequest,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<String, ProblemDetails>> {
+        Box::pin(async move {
+            let origin = request.target_uri.trim_end_matches('/').to_owned();
+            request.method = EgressHttpMethod::Post;
+            request.headers = [("Content-Type".into(), "application/octet-stream".into())].into();
+            let parts = bytes.chunks(512_000);
+            let count = parts.len();
+            let mut name = String::new();
+            for (index, chunk) in parts.enumerate() {
+                let last = index + 1 == count;
+                request.target_uri = if index == 0 {
+                    format!("{origin}/ShelfUploadPartInit?fileExtension=.xml&isLastPart={last}")
+                } else {
+                    format!(
+                        "{origin}/ShelfUploadPart?fileName={name}&partIndex={index}&isLastPart={last}"
+                    )
+                };
+                request.body_bytes = Some(chunk.to_vec());
+                let response =
+                    require_success(egress.send_signed_or_pinned_request(&request).await?)?;
+                if index == 0 {
+                    name = String::from_utf8(response).map_err(upstream)?;
+                    if name.is_empty()
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    {
+                        return Err(upstream("invalid Shelf file name"));
+                    }
+                } else if !serde_json::from_slice::<Vec<usize>>(&response)
+                    .map_err(upstream)?
+                    .is_empty()
+                {
+                    return Err(upstream("incomplete Shelf upload"));
+                }
+            }
+            if count == 0 {
+                return Err(invalid("empty attachment"));
+            }
+            Ok(name)
+        })
+    }
+
+    async fn signed_content(
+        ctx: &EdoTransportCtx<'_>,
+        bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<Value, ProblemDetails> {
+        let mut signed = json!({"Signature": STANDARD.encode(signature)});
+        if bytes.len() > 512_000 {
+            let request = EgressRequest {
+                org_id: ctx.ctx.org_id.clone(),
+                connector_key: ctx.config.mailbox.operator_code.normalized(),
+                target_uri: ctx.build_pinned_url("/", &[])?.into(),
+                method: EgressHttpMethod::Post,
+                headers: Default::default(),
+                tls_pin_sha256: Some(ctx.config.tls_pin_sha256.clone()),
+                enforce_draft_only_payload_guard: false,
+                body_bytes: None,
+            };
+            signed["NameOnShelf"] =
+                json!(Self::upload_attachment(ctx.egress, request, bytes).await?);
+        } else {
+            signed["Content"] = json!(STANDARD.encode(bytes));
+        }
+        Ok(signed)
     }
 
     async fn post_payload(
@@ -224,15 +298,18 @@ impl EdoOperatorPlugin for DiadocV8Plugin {
     ) -> BoxFuture<'a, Result<OperatorDispatchReceipt, ProblemDetails>> {
         Box::pin(async move {
             ctx.verify_org_and_box(&ctx.ctx.org_id, &package.sender_box_id)?;
+            let signed = Self::signed_content(
+                ctx,
+                &package.payload_bytes,
+                &package.detached_signature_bytes,
+            )
+            .await?;
             let body = json!({
                 "FromBoxId": package.sender_box_id.as_str(),
                 "ToBoxId": package.counterparty_participant_id,
                 "DocumentAttachments": [{
                     "TypeNamedId": package.document_format_code,
-                    "SignedContent": {
-                        "Content": STANDARD.encode(&package.payload_bytes),
-                        "Signature": STANDARD.encode(&package.detached_signature_bytes)
-                    }
+                    "SignedContent": signed
                 }]
             });
             self.post_payload(ctx, idempotency_id, &body, false, false)
@@ -270,16 +347,15 @@ impl EdoOperatorPlugin for DiadocV8Plugin {
                     payload.legacy_receipt_refs.as_ref().ok_or_else(|| {
                         invalid("dual receipt policy requires two legacyReceipt custody refs")
                     })?;
-                let xml_b64 = STANDARD.encode(
-                    ctx.custody
-                        .get_blob_stream(&ctx.ctx.org_id, legacy_xml, None, None)
-                        .await?,
-                );
-                let sig_b64 = STANDARD.encode(
-                    ctx.custody
-                        .get_blob_stream(&ctx.ctx.org_id, legacy_sig, None, None)
-                        .await?,
-                );
+                let xml = ctx
+                    .custody
+                    .get_blob_stream(&ctx.ctx.org_id, legacy_xml, None, None)
+                    .await?;
+                let signature = ctx
+                    .custody
+                    .get_blob_stream(&ctx.ctx.org_id, legacy_sig, None, None)
+                    .await?;
+                let signed = Self::signed_content(ctx, &xml, &signature).await?;
                 let field_key = if kind == TechAckKind::DeliveryReceipt {
                     "Receipts"
                 } else {
@@ -287,10 +363,7 @@ impl EdoOperatorPlugin for DiadocV8Plugin {
                 };
                 body[field_key] = json!([{
                     "ParentEntityId": target.entity_id,
-                    "SignedContent": {
-                        "Content": xml_b64,
-                        "Signature": sig_b64
-                    }
+                    "SignedContent": signed
                 }]);
             }
 

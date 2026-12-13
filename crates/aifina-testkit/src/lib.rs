@@ -8,6 +8,7 @@ pub mod archive_retention_scenario;
 pub mod asset_disposal_scenario;
 pub mod asset_history_scenario;
 pub mod document_scenario;
+pub mod edo_delivery_scenario;
 pub mod lease_history_scenario;
 pub mod license;
 

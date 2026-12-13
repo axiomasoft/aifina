@@ -372,6 +372,14 @@ impl crate::api::AifinaLocalCore {
 
 #[cfg(feature = "test-hooks")]
 impl crate::api::AifinaLocalCore {
+    /// Resume a pending mailbox command with the actual native writer and verified seal.
+    #[doc(hidden)]
+    pub fn edo_store(&self) -> aifina_store_sqlite::edo_repo::SqliteEdoStore {
+        aifina_store_sqlite::edo_repo::SqliteEdoStore(
+            self.engine.host.clone(),
+            self.engine.authority.clone(),
+        )
+    }
     /// Borrow the encrypted host and the exact application ports for native integration tests.
     #[doc(hidden)]
     pub fn settlement_ports(

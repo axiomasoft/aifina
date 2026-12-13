@@ -74,3 +74,12 @@ impl DesktopPlatformRegistries {
         })
     }
 }
+
+/// Install the pack attachment transport on deployment-selected native mailboxes.
+#[cfg(feature = "pack-ru")]
+pub fn configure_edo_upload(
+    config: &mut aifina_store_sqlite::engines::edo_sync_worker::MailboxConfig,
+) {
+    config.attachment_upload =
+        Some(aifina_pack_ru_transport_edo::DiadocV8Plugin::upload_attachment);
+}
