@@ -60,11 +60,21 @@ void main(){
     await t.pumpWidget(AifinaApp(session:BootstrappedAifinaClient(personaTransport:api,
       initialSchema:UiSchemaV2.fromValidatedJson(schema['schemaJson'] as PersonaJson))));
     await t.pumpAndSettle();
-    for(final id in ['free_cash','tax_reserve','profit_mtd','forecast_minimum','overdue_receivables']){
-      expect(find.byKey(ValueKey(id)),findsOneWidget);
+    for (final (id, current, previous) in const [
+      ('free_cash', '11\u00a0500,00 RUB', '9\u00a0990,00 RUB'),
+      ('tax_reserve', '800,00 RUB', '700,00 RUB · 5 / 25 / 28'),
+      ('profit_mtd', '250,00 RUB', '240,00 RUB'),
+      ('forecast_minimum', '11\u00a0500,00 RUB', '9\u00a0800,00 RUB'),
+      ('overdue_receivables', '0,00 RUB', '10,00 RUB'),
+    ]) {
+      final card = find.byKey(ValueKey(id));
+      expect(card, findsOneWidget);
+      expect(find.descendant(of: card, matching: find.text(current)), findsOneWidget);
+      expect(find.descendant(of: card, matching: find.text('Comparison $previous')), findsOneWidget);
+      expect(find.ancestor(of: card, matching: find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == 'neutral')), findsWidgets);
     }
-    expect(find.ancestor(of:find.byKey(const ValueKey('tax_reserve')),matching:find.byWidgetPredicate(
-      (w)=>w is Semantics && w.properties.label=='neutral')),findsWidgets);
+    expect(find.text('Send draft for signature'), findsNothing);
     await t.tap(find.text('Chief Accountant Workbench'));await t.pumpAndSettle();
     Future<void> key(LogicalKeyboardKey k,{bool ctrl=false})async{
       if(ctrl)await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -86,7 +96,23 @@ void main(){
     await key(LogicalKeyboardKey.enter,ctrl:true);
     api.acks.last.complete({'aggregateId':'doc-1','cmdReceiptId':'cmd_01J00000000000000000000002'});
     await t.pump();expect(find.text('doc-1 POSTED jrn_01J00000000000000000000001'),findsOneWidget);
+    final owner = api.fixture['owner'] as PersonaJson;
+    final shortfall = jsonDecode(File('../../crates/aifina-studio/tests/fixtures/owner_shortfall.json')
+        .readAsStringSync()) as PersonaJson;
+    api.fixture['owner'] = {...owner, 'bindings': {...owner['bindings'] as PersonaJson, ...shortfall}};
     await t.tap(find.text('Owner Cockpit'));await t.pumpAndSettle();
+    for (final (id, amount, intent) in const [
+      ('free_cash', '−0,16 RUB', 'danger'),
+      ('tax_reserve', '0,36 RUB', 'danger'),
+      ('profit_mtd', '0,00 RUB', 'neutral'),
+      ('forecast_minimum', '−0,16 RUB', 'danger'),
+      ('overdue_receivables', '0,00 RUB', 'neutral'),
+    ]) {
+      final card = find.byKey(ValueKey(id));
+      expect(find.descendant(of: card, matching: find.text(amount)), findsOneWidget);
+      expect(find.ancestor(of: card, matching: find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == intent)), findsWidgets);
+    }
     await t.tap(find.text('Chief Accountant Workbench'));await t.pumpAndSettle();
     expect(find.text('Paper 2'),findsOneWidget);
   });

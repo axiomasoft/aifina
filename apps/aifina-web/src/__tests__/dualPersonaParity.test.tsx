@@ -3,6 +3,7 @@ import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect,it} from 'vitest';
 import fixture from '../../../../crates/aifina-studio/tests/fixtures/dual_persona.json';
+import shortfall from '../../../../crates/aifina-studio/tests/fixtures/owner_shortfall.json';
 import {App} from '../App';
 import {type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
 
@@ -16,8 +17,9 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
     lines:[{id:'line',amount:{minor:'9007199254740993',currency:'RUB'}}]}));
   const pending:((ack:Ack)=>void)[]=[];
   const posts:string[]=[];
+  let cockpit = fixture.owner as unknown as Screen;
   const api:PersonaTransport={shell:async()=>({active:owner,destinations:[owner,chief]}),activate:async()=>{},
-    screen:async(key,after)=>key===owner.screenKey?{screen:fixture.owner as unknown as Screen}:
+    screen:async(key,after)=>key===owner.screenKey?{screen:cockpit}:
       {screen:fixture.chiefAccountant as unknown as Screen,drafts:after?.startsWith('=')?structuredClone(drafts.filter(d=>d.id>=after.slice(1))):after?[]:structuredClone(drafts)},
     search:async()=>[{id:'doc-1',label:'Paper 1'}],
     post:d=>{posts.push(d.id);return new Promise(resolve=>pending.push(resolve));}};
@@ -27,7 +29,21 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
   try{
     await act(async()=>root.render(<App personaApi={api}/>));
     expect(host.querySelectorAll('article')).toHaveLength(5);
-    expect(Array.from(host.querySelectorAll('article')).find(a=>a.textContent?.includes('ENP reserve'))?.dataset.intent).toBe('neutral');
+    const cards = Array.from(host.querySelectorAll('article'));
+    expect(cards.map(card => [
+      card.querySelector('h3')?.textContent,
+      card.querySelector('strong')?.textContent,
+      card.querySelector('p')?.textContent,
+      card.dataset.intent,
+    ])).toEqual([
+      ['Free Cash', '11\u00a0500,00 RUB', 'Comparison 9\u00a0990,00 RUB', 'neutral'],
+      ['ENP reserve', '800,00 RUB', 'Comparison 700,00 RUB', 'neutral'],
+      ['Net profit MTD', '250,00 RUB', 'Comparison 240,00 RUB', 'neutral'],
+      ['Forecast minimum', '11\u00a0500,00 RUB', 'Comparison 9\u00a0800,00 RUB', 'neutral'],
+      ['Overdue receivables', '0,00 RUB', 'Comparison 10,00 RUB', 'neutral'],
+    ]);
+    expect(cards[1]?.textContent).toContain('5 / 25 / 28');
+    expect(host.textContent).not.toContain('Send draft for signature');
     await click(chief.title);await key('k',true);
     expect(host.querySelector('[aria-label="Search drafts"]')).toBeTruthy();
     await key('Escape');await click('OCR number');expect(document.activeElement?.id).toBe('axf-doc_number');
@@ -41,7 +57,15 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
     expect(host.textContent).not.toContain('POSTED');
     await key('Enter',true);await act(async()=>pending[1]!({...receipt,aggregateId:'doc-1'}));
     expect(host.textContent).toContain('doc-1 POSTED '+receipt.journalEntryId);
-    await click(owner.title);await click(chief.title);
+    cockpit = {...cockpit, bindings: {...cockpit.bindings, ...shortfall}};
+    await click(owner.title);
+    expect(Array.from(host.querySelectorAll('article'), card => [
+      card.querySelector('strong')?.textContent, card.dataset.intent,
+    ])).toEqual([
+      ['−0,16 RUB', 'danger'], ['0,36 RUB', 'danger'], ['0,00 RUB', 'neutral'],
+      ['−0,16 RUB', 'danger'], ['0,00 RUB', 'neutral'],
+    ]);
+    await click(chief.title);
     expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Paper 2');
   }finally{await act(async()=>root.unmount());host.remove();}
 });

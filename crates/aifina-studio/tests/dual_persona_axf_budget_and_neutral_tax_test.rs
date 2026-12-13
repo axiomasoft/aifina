@@ -213,6 +213,37 @@ fn free_cash_excludes_earmarked_igk_and_enp_neutral_intent() -> Result {
         signal(&snapshot.owner(&owner)?, "tax_reserve")?.intent,
         AxIntent::Neutral
     );
+    // Monday snapshot. Payroll leaves 20 units, with the last debit outside the warning window.
+    snapshot.inputs.accounts[0].balance = Money::new(80, RUB)?;
+    for (row, (offset, amount)) in
+        snapshot
+            .inputs
+            .outflows
+            .iter_mut()
+            .zip([(1, 30), (3, 30), (4, 15), (3, 10)])
+    {
+        row.due_day = snapshot.query.as_of_day.checked_add_days(offset)?;
+        row.outstanding = Money::new(amount, RUB)?;
+    }
+    use AxIntent::{Danger, Neutral};
+    for (credit, reserve, free, tax_intent, cash_intent) in [
+        (39, 36, -16, Danger, Danger),
+        (40, 35, -15, Neutral, Danger),
+        (55, 20, 0, Neutral, Neutral),
+        (60, 15, 5, Neutral, Neutral),
+        (76, 0, 20, Neutral, Neutral),
+    ] {
+        snapshot.inputs.ens_credit = Money::new(credit, RUB)?;
+        let screen = snapshot.owner(&owner)?;
+        let tax = signal(&screen, "tax_reserve")?;
+        assert_eq!(tax.value, WireMoney::new(reserve, RUB));
+        assert_eq!(tax.intent, tax_intent);
+        for id in ["free_cash", "forecast_minimum"] {
+            let card = signal(&screen, id)?;
+            assert_eq!(card.value, WireMoney::new(free, RUB));
+            assert_eq!(card.intent, cash_intent);
+        }
+    }
     snapshot.analytics.comparison.tax_reserve.currency = CurrencyCode::EUR;
     assert!(snapshot.owner(&owner).is_err());
     Ok(())

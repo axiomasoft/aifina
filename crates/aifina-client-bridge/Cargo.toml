@@ -191,3 +191,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ocr_evidence_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "persona_cash_sqlite"
+required-features = ["test-hooks"]
