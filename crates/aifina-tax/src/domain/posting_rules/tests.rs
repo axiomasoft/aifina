@@ -116,6 +116,20 @@ fn compiles_and_evaluates_inclusive_tax_with_override_and_trace_hash() -> Result
     // Deterministic replay produces identical trace hash.
     let replay = engine.evaluate(&facts, CurrencyCode::USD)?;
     assert_eq!(result.rule_trace_sha256, replay.rule_trace_sha256);
+
+    let mut exempt = facts;
+    exempt.insert(
+        "policy".into(),
+        CelFactValue::Map(BTreeMap::from([(
+            "tax_exempt".into(),
+            CelFactValue::Bool(true),
+        )])),
+    );
+    let base = engine.evaluate(&exempt, CurrencyCode::USD)?;
+    assert_eq!(base.traces.len(), 1);
+    assert_eq!(base.traces[0].rule_id, "sales.domestic.goods.default");
+    assert!(base.traces[0].calculated_vars.is_empty());
+    assert_eq!(base.balanced_total.minor, 10_000);
     Ok(())
 }
 

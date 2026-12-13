@@ -316,19 +316,21 @@ impl PostingRuleEngine {
         let winners = self.resolve_overrides(matched)?;
 
         let mut lines = Vec::new();
-        let mut traces = Vec::new();
+        let mut traces = Vec::with_capacity(winners.len());
         let mut debit_total: i128 = 0;
         let mut credit_total: i128 = 0;
 
         for rule in winners {
-            let mut scope = base_cel.clone();
+            let mut scope = std::borrow::Cow::Borrowed(&base_cel);
             let mut calculated_vars = BTreeMap::new();
             for step in &rule.calculations {
                 let value = step
                     .expr
                     .evaluate(&scope, self.currency_exponent, || || false)?;
                 calculated_vars.insert(step.var.clone(), value);
-                scope.insert(step.var.clone(), cel::Value::Int(value));
+                scope
+                    .to_mut()
+                    .insert(step.var.clone(), cel::Value::Int(value));
             }
 
             let mut emitted = 0_usize;
@@ -389,61 +391,9 @@ impl PostingRuleEngine {
             rule_trace_sha256,
         })
     }
-
-    fn resolve_overrides<'a>(
-        &'a self,
-        matched: Vec<&'a CompiledPostingRule>,
-    ) -> Result<Vec<&'a CompiledPostingRule>, RuleError> {
-        let mut suppressed = BTreeSet::new();
-        for rule in &matched {
-            let mut cursor = self
-                .overrides_by_rule
-                .get(&rule.rule_id)
-                .map(String::as_str);
-            while let Some(target) = cursor {
-                suppressed.insert(target);
-                cursor = self.overrides_by_rule.get(target).map(String::as_str);
-            }
-        }
-
-        let surviving: Vec<&CompiledPostingRule> = matched
-            .into_iter()
-            .filter(|r| !suppressed.contains(r.rule_id.as_str()))
-            .collect();
-
-        // If multiple surviving rules override the same target, pick strictly highest priority.
-        let mut by_override_target: BTreeMap<&str, Vec<&CompiledPostingRule>> = BTreeMap::new();
-        let mut winners: Vec<&CompiledPostingRule> = Vec::new();
-        for rule in surviving {
-            if let Some(target) = rule.overrides.as_deref() {
-                by_override_target.entry(target).or_default().push(rule);
-            } else {
-                winners.push(rule);
-            }
-        }
-        for (target, mut competitors) in by_override_target {
-            competitors.sort_by(|l, r| {
-                r.priority
-                    .cmp(&l.priority)
-                    .then_with(|| l.rule_id.cmp(&r.rule_id))
-            });
-            if competitors.len() > 1 && competitors[0].priority == competitors[1].priority {
-                return Err(RuleError::Invalid(format!(
-                    "ambiguous override priority tie for `{target}` between `{}` and `{}`",
-                    competitors[0].rule_id, competitors[1].rule_id
-                )));
-            }
-            winners.push(competitors[0]);
-        }
-
-        winners.sort_by(|l, r| {
-            r.priority
-                .cmp(&l.priority)
-                .then_with(|| l.rule_id.cmp(&r.rule_id))
-        });
-        Ok(winners)
-    }
 }
+
+mod overrides;
 
 #[cfg(test)]
 mod tests;
