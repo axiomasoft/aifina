@@ -106,12 +106,7 @@ async fn catalog(pool: &PgPool) -> Check {
     Ok(())
 }
 
-async fn inspect(
-    pool: &PgPool,
-    c: &TenantCtx,
-    b: &Batch,
-    winner: Option<&str>,
-) -> Check<Vec<Effect>> {
+async fn inspect(pool: &PgPool, c: &TenantCtx, b: &Batch, keys: &[&str]) -> Check<Vec<Effect>> {
     let mut tx = begin_write_tx(
         pool,
         &TenantPrologueCtx::from_verified_tenant_ctx(c, 1, false)?,
@@ -127,7 +122,7 @@ async fn inspect(
         .bind(RUN)
         .fetch_all(tx.conn())
         .await?;
-    verify(b, &progress, &rows, winner)?;
+    verify(b, &progress, &rows, keys)?;
     tx.rollback().await?;
     Ok(rows)
 }
@@ -263,10 +258,15 @@ async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)> {
 }
 
 type Response = (StatusCode, bool, Bytes);
-fn problem((status, replayed, raw): Response, code: &str, kind: &str) -> Check {
+fn problem(
+    (status, replayed, raw): Response,
+    expected_status: u16,
+    code: &str,
+    kind: &str,
+) -> Check {
     let v: Value = serde_json::from_slice(&raw)?;
-    assert_eq!((status.as_u16(), replayed), (422, false), "{v}");
-    assert_eq!(v["status"], 422);
+    assert_eq!((status.as_u16(), replayed), (expected_status, false), "{v}");
+    assert_eq!(v["status"], expected_status);
     assert_eq!(v["code"], code);
     assert_eq!(v["type"], format!("urn:axioma:problem:{kind}"));
     assert_eq!(raw.as_ref(), canonicalize_jcs_bytes(&v)?);
@@ -292,10 +292,44 @@ async fn race(a: &Router, b: &Router) -> Check<(&'static str, Bytes)> {
     assert_eq!((win.0.as_u16(), win.1), (200, false), "{win:?} {loss:?}");
     problem(
         loss,
+        422,
         "aifina.validation.invalid_payload",
         "validation:invalid-payload",
     )?;
     Ok((key, win.2))
+}
+
+async fn same_key_race(a: &Router, b: &Router) -> Check<Bytes> {
+    let barrier = tokio::sync::Barrier::new(2);
+    let cursor = json!({"runId":RUN,"txId":THIRD});
+    let send = async |app: &Router| {
+        barrier.wait().await;
+        http_post_as(app, "operator", PATH, SAME_KEY, &cursor).await
+    };
+    let (left, right) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::try_join!(send(a), send(b))
+    })
+    .await??;
+    let (win, retry, retry_app) = if left.0 == StatusCode::OK && !left.1 {
+        (left, right, b)
+    } else {
+        (right, left, a)
+    };
+    assert_eq!((win.0.as_u16(), win.1), (200, false), "{win:?} {retry:?}");
+    let replay = if retry.0 == StatusCode::CONFLICT {
+        problem(
+            retry,
+            409,
+            "aifina.idempotency.command_in_progress",
+            "idempotency:command-in-progress",
+        )?;
+        http_post_as(retry_app, "operator", PATH, SAME_KEY, &cursor).await?
+    } else {
+        retry
+    };
+    assert_eq!((replay.0.as_u16(), replay.1), (200, true), "{replay:?}");
+    assert_eq!(replay.2, win.2);
+    Ok(win.2)
 }
 
 #[tokio::test]
@@ -344,14 +378,14 @@ async fn scenario_receipt_exclusion_after_upgrade() -> Check {
     )
     .await?;
     assert!(!replayed);
-    let first = inspect(&pool, &owner, &b, None).await?;
+    let first = inspect(&pool, &owner, &b, &[]).await?;
     assert_eq!(first[0].4, entry);
     for _ in 0..2 {
         apply_data_plane_p23_migrations(&admin).await?;
         let credits:(i64,i64)=sqlx::query_as("SELECT reserved_microcredits,captured_microcredits FROM agt_run WHERE org_id=$1 AND id=$2")
           .bind(ORG).bind(RUN).fetch_one(&admin).await?;
         assert_eq!(credits, (0, 0));
-        assert_eq!(inspect(&pool, &owner, &b, None).await?, first);
+        assert_eq!(inspect(&pool, &owner, &b, &[]).await?, first);
         isolation(&pool, &contexts, &first).await?;
     }
     drop((bus, reads));
@@ -361,38 +395,47 @@ async fn scenario_receipt_exclusion_after_upgrade() -> Check {
     let (pool, a) = host(pg, &owner).await?;
     let (other, bus) = host(pg, &owner).await?;
     let (key, body) = race(&a, &bus).await?;
-    let saved = inspect(&pool, &owner, &b, Some(key)).await?;
-    assert_eq!(saved[0], first[0]);
-    assert_eq!(body.as_ref(), saved[1].7.as_bytes());
+    let second = inspect(&pool, &owner, &b, &[key]).await?;
+    assert_eq!(second[0], first[0]);
+    assert_eq!(body.as_ref(), second[1].7.as_bytes());
     let response: Value = serde_json::from_slice(&body)?;
-    assert_eq!(response["meta"]["cmdReceiptId"], saved[1].2);
+    assert_eq!(response["meta"]["cmdReceiptId"], second[1].2);
+    let same_body = same_key_race(&a, &bus).await?;
+    let saved = inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?;
+    assert_eq!(saved[..2], second[..2]);
+    assert_eq!(same_body.as_ref(), saved[2].7.as_bytes());
+    let same_response: Value = serde_json::from_slice(&same_body)?;
+    assert_eq!(same_response["meta"]["cmdReceiptId"], saved[2].2);
     drop((a, bus));
     pool.close().await;
     other.close().await;
 
     let (pool, app) = host(pg, &owner).await?;
     isolation(&pool, &contexts, &saved).await?;
-    assert_eq!(inspect(&pool, &owner, &b, Some(key)).await?, saved);
-    for step in [NEXT, FIRST, NEXT] {
-        let result = http_post_as(
-            &app,
-            "operator",
-            PATH,
-            key,
-            &json!({"runId":RUN,"txId":step}),
-        )
-        .await?;
-        if step == NEXT {
-            assert_eq!((result.0.as_u16(), result.1), (200, true));
-            assert_eq!(result.2, body);
-        } else {
-            problem(
-                result,
-                "aifina.idempotency.fingerprint_mismatch",
-                "idempotency:fingerprint-mismatch",
-            )?;
+    assert_eq!(inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?, saved);
+    for (idemp, valid, expected) in [(key, NEXT, &body), (SAME_KEY, THIRD, &same_body)] {
+        for step in [valid, FIRST, valid] {
+            let result = http_post_as(
+                &app,
+                "operator",
+                PATH,
+                idemp,
+                &json!({"runId":RUN,"txId":step}),
+            )
+            .await?;
+            if step == valid {
+                assert_eq!((result.0.as_u16(), result.1), (200, true));
+                assert_eq!(result.2, *expected);
+            } else {
+                problem(
+                    result,
+                    422,
+                    "aifina.idempotency.fingerprint_mismatch",
+                    "idempotency:fingerprint-mismatch",
+                )?;
+            }
+            assert_eq!(inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?, saved);
         }
-        assert_eq!(inspect(&pool, &owner, &b, Some(key)).await?, saved);
     }
     let reads = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
     for c in contexts {

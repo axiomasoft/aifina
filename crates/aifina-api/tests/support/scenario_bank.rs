@@ -13,7 +13,9 @@ pub(super) const ORG: &str = "org_01J00000000000000000000001";
 pub(super) const RUN: &str = "run_01J00000000000000000000001";
 pub(super) const FIRST: &str = "pay_01J00000000000000000000001";
 pub(super) const NEXT: &str = "pay_01J00000000000000000000002";
+pub(super) const THIRD: &str = "pay_01J00000000000000000000003";
 pub(super) const KEYS: [&str; 2] = ["scenario-contender-left", "scenario-contender-right"];
+pub(super) const SAME_KEY: &str = "scenario-same-key-replay";
 pub(super) const TABLES: [&str; 4] = [
     "agt_scenario_runs",
     "agt_idempotency_records",
@@ -149,7 +151,7 @@ pub(super) fn batch(ctx: &TenantCtx, pg: bool) -> Check<Batch> {
         ),
     ];
     let mut steps = Vec::new();
-    for (n, id) in [FIRST, NEXT].into_iter().enumerate() {
+    for (n, id) in [FIRST, NEXT, THIRD].into_iter().enumerate() {
         let fp = format!("{n:064x}");
         seed.push(("INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
         VALUES($1,$2,$3,$4,'2026-03-15',43,'USD',TRUE,FALSE,$5,0,$5,'POSTED_SETTLED','Client','','Service')",
@@ -193,7 +195,7 @@ JOIN agt_bank_grant_terms t ON t.org_id=r.org_id AND NOT t.revoked
 JOIN agt_autonomy_grants g ON (g.org_id,g.id)=(t.org_id,t.id)
 JOIN bnk_account b ON (b.org_id,b.id)=(t.org_id,t.account_id)
 JOIN org_categorization_memory m ON (m.org_id,m.account_id)=(b.org_id,b.id)
-WHERE r.org_id=$1 AND r.id=$2 AND r.total_steps=2 AND g.cap_minor=500 AND g.currency='USD'
+WHERE r.org_id=$1 AND r.id=$2 AND r.total_steps=3 AND g.cap_minor=500 AND g.currency='USD'
  AND m.category='62' AND m.confirmed_count=5 AND m.purpose_key='Service'";
 
 pub(super) const EFFECTS: &str = "
@@ -224,17 +226,10 @@ pub(super) type Progress = (
     i64,
 );
 pub(super) type Effect = (String, String, String, String, String, String, i64, String);
-pub(super) fn verify(
-    b: &Batch,
-    progress: &[Progress],
-    rows: &[Effect],
-    winner: Option<&str>,
-) -> Check {
-    let (state, n, used, lines) = if winner.is_some() {
-        ("completed", 2, 86, 4)
-    } else {
-        ("running", 1, 43, 2)
-    };
+pub(super) fn verify(b: &Batch, progress: &[Progress], rows: &[Effect], keys: &[&str]) -> Check {
+    let n = 1 + i64::try_from(keys.len())?;
+    let state = if n == 3 { "completed" } else { "running" };
+    let (used, lines) = (43 * n, 2 * n);
     assert_eq!(
         progress,
         [(
@@ -264,18 +259,23 @@ pub(super) fn verify(
             "6410794c4cc66dfc8c17a45a0fb3ffa0ee5fb1654da43c290a5e20dcc7aae452",
             "d314aa4b5f626f4592feb6ef8edecc1c7279071e62f396c378c2b2f4ae1deed5",
         ),
+        (
+            THIRD,
+            "af4974e357386ba01d57ef6b859911beee54e9f973217a3d9f878d657877f06d",
+            "20f44309022f788f6cf2f272e5351679c4ef939924768cebdcaf4c894c602a41",
+        ),
     ];
-    for ((id, key, receipt, cmd, entry, record, _, raw), (step, forward, reverse)) in
-        rows.iter().zip(expect)
+    for (idx, ((id, key, receipt, cmd, entry, record, _, raw), (step, forward, reverse))) in
+        rows.iter().zip(expect).enumerate()
     {
         assert_eq!(id, step);
         assert_eq!(key, forward);
         assert_eq!(
             cmd,
-            if step == FIRST {
+            if idx == 0 {
                 "metadata-contract-bank-start"
             } else {
-                winner.ok_or("winner")?
+                keys[idx - 1]
             }
         );
         for (dir, hash) in [
@@ -294,7 +294,7 @@ pub(super) fn verify(
         let data = result.get("data").unwrap_or(&result);
         assert_eq!(
             data,
-            &json!({"aggregateId":RUN,"entryId":entry,"reviewReason":null,"status":if step==FIRST{"running"}else{"completed"}})
+            &json!({"aggregateId":RUN,"entryId":entry,"reviewReason":null,"status":if step==THIRD{"completed"}else{"running"}})
         );
     }
     Ok(())

@@ -91,7 +91,7 @@ fn catalog(db: &Connection) -> Check<Vec<ForeignKey>> {
     Ok(keys)
 }
 
-async fn inspect(core: &Core, b: &Batch, winner: Option<&str>) -> Check<Vec<Effect>> {
+async fn inspect(core: &Core, b: &Batch, keys: &[&str]) -> Check<Vec<Effect>> {
     let (host, _, _, _) = core.settlement_ports();
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
@@ -103,7 +103,7 @@ async fn inspect(core: &Core, b: &Batch, winner: Option<&str>) -> Check<Vec<Effe
         .prepare(EFFECTS)?
         .query_map([ORG, RUN], |r| Effect::try_from(r))?
         .collect::<Result<Vec<_>, _>>()?;
-    verify(b, &progress, &rows, winner)?;
+    verify(b, &progress, &rows, keys)?;
     let local:i64=db.query_row("SELECT count(*) FROM local_cmd_receipt l JOIN cmd_receipt c
        ON (l.org_id,l.cmd_receipt_id,l.idempotency_key,l.result_jcs)=(c.org_id,c.id,c.idempotency_key,c.result_json)
        WHERE l.org_id=?1 AND l.aggregate_id=?2 AND c.status_code=200",[ORG,RUN],|r|r.get(0))?;
@@ -276,6 +276,37 @@ async fn race(core: &Core, org: &OrgId) -> Check<(&'static str, CommandReceiptDt
     Ok((key, win))
 }
 
+async fn same_key_race(core: &Core, org: &OrgId) -> Check<CommandReceiptDto> {
+    let barrier = tokio::sync::Barrier::new(2);
+    let send = async |dto| {
+        barrier.wait().await;
+        dispatch_command(core, dto).await
+    };
+    let a = cursor(org, SAME_KEY, THIRD)?;
+    let b = cursor(org, SAME_KEY, THIRD)?;
+    let (a_id, b_id) = (a.cmd_id.clone(), b.cmd_id.clone());
+    assert_ne!(a_id, b_id);
+    let (left, right) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(send(a), send(b))
+    })
+    .await?;
+    let (left, right) = (left?, right?);
+    let (win, replay) = if !left.idempotency_replayed {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert!(!win.idempotency_replayed);
+    assert!(replay.idempotency_replayed);
+    assert!(win.cmd_receipt_id == a_id || win.cmd_receipt_id == b_id);
+    assert_eq!(replay.cmd_receipt_id, win.cmd_receipt_id);
+    assert_eq!(win.aggregate_id, RUN);
+    assert_eq!(replay.aggregate_id, RUN);
+    assert_eq!(replay.committed_at_utc_ms, win.committed_at_utc_ms);
+    assert_eq!(replay.new_version, win.new_version);
+    Ok(win)
+}
+
 #[tokio::test]
 async fn encrypted_scenario_receipt_exclusion() -> Check {
     if !child("encrypted_scenario_receipt_exclusion")? {
@@ -328,7 +359,7 @@ async fn encrypted_scenario_receipt_exclusion() -> Check {
     )?;
     let initial = dispatch_command(&core, dto).await?;
     assert!(!initial.idempotency_replayed);
-    let first = inspect(&core, &b, None).await?;
+    let first = inspect(&core, &b, &[]).await?;
     assert_eq!(initial.cmd_receipt_id, first[0].2);
     for _ in 0..2 {
         let tx = host.begin_immediate_write().await?;
@@ -338,18 +369,22 @@ async fn encrypted_scenario_receipt_exclusion() -> Check {
         let credits:(i64,i64)=db.query_row("SELECT reserved_microcredits,captured_microcredits FROM agt_run WHERE org_id=?1 AND id=?2",[ORG,RUN],|r|r.try_into())?;
         assert_eq!(credits, (0, 0));
         tx.commit()?;
-        assert_eq!(inspect(&core, &b, None).await?, first);
+        assert_eq!(inspect(&core, &b, &[]).await?, first);
     }
     isolation(&core, &peer, &other, &first, &b).await?;
     shutdown_graceful(&core, 5000).await?;
     drop(core);
 
     let core = reopen(&dir, &org, &seal).await?;
-    assert_eq!(inspect(&core, &b, None).await?, first);
+    assert_eq!(inspect(&core, &b, &[]).await?, first);
     let (key, receipt) = race(&core, &org).await?;
-    let saved = inspect(&core, &b, Some(key)).await?;
-    assert_eq!(saved[0], first[0]);
-    assert_eq!(receipt.cmd_receipt_id, saved[1].2);
+    let second = inspect(&core, &b, &[key]).await?;
+    assert_eq!(second[0], first[0]);
+    assert_eq!(receipt.cmd_receipt_id, second[1].2);
+    let same_receipt = same_key_race(&core, &org).await?;
+    let saved = inspect(&core, &b, &[key, SAME_KEY]).await?;
+    assert_eq!(saved[..2], second[..2]);
+    assert_eq!(same_receipt.cmd_receipt_id, saved[2].2);
     shutdown_graceful(&core, 5000).await?;
     drop(core);
 
@@ -358,23 +393,25 @@ async fn encrypted_scenario_receipt_exclusion() -> Check {
     assert_eq!(catalog(tx.conn()?)?, fresh);
     tx.commit()?;
     isolation(&core, &peer, &other, &saved, &b).await?;
-    assert_eq!(inspect(&core, &b, Some(key)).await?, saved);
-    for step in [NEXT, FIRST, NEXT] {
-        let result = dispatch_command(&core, cursor(&org, key, step)?).await;
-        if step == NEXT {
-            let replay = result?;
-            assert!(replay.idempotency_replayed);
-            assert_eq!(replay.cmd_receipt_id, receipt.cmd_receipt_id);
-            assert_eq!(replay.aggregate_id, RUN);
-            assert_eq!(replay.committed_at_utc_ms, receipt.committed_at_utc_ms);
-        } else {
-            let err = result.err().ok_or("changed cursor replayed")?;
-            assert_eq!(
-                (err.status, err.code.as_str()),
-                (409, "aifina.idempotency.payload_mismatch")
-            );
+    assert_eq!(inspect(&core, &b, &[key, SAME_KEY]).await?, saved);
+    for (idemp, valid, expected) in [(key, NEXT, &receipt), (SAME_KEY, THIRD, &same_receipt)] {
+        for step in [valid, FIRST, valid] {
+            let result = dispatch_command(&core, cursor(&org, idemp, step)?).await;
+            if step == valid {
+                let replay = result?;
+                assert!(replay.idempotency_replayed);
+                assert_eq!(replay.cmd_receipt_id, expected.cmd_receipt_id);
+                assert_eq!(replay.aggregate_id, RUN);
+                assert_eq!(replay.committed_at_utc_ms, expected.committed_at_utc_ms);
+            } else {
+                let err = result.err().ok_or("changed cursor replayed")?;
+                assert_eq!(
+                    (err.status, err.code.as_str()),
+                    (409, "aifina.idempotency.payload_mismatch")
+                );
+            }
+            assert_eq!(inspect(&core, &b, &[key, SAME_KEY]).await?, saved);
         }
-        assert_eq!(inspect(&core, &b, Some(key)).await?, saved);
     }
     shutdown_graceful(&core, 5000).await?;
     Ok(())
