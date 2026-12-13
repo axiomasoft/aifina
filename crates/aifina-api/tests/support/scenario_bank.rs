@@ -67,6 +67,10 @@ pub(super) struct Batch {
 }
 
 pub(super) fn batch(ctx: &TenantCtx, pg: bool) -> Check<Batch> {
+    signed_batch(ctx, pg, false)
+}
+
+pub(super) fn signed_batch(ctx: &TenantCtx, pg: bool, dual: bool) -> Check<Batch> {
     let bank = PrefixedUlid::generate("pay")?;
     let party = PartyId::generate();
     let grant = StandingAuthorization {
@@ -150,6 +154,11 @@ pub(super) fn batch(ctx: &TenantCtx, pg: bool) -> Check<Batch> {
             ],
         ),
     ];
+    let direction = PrefixedUlid::generate("dir")?;
+    if dual {
+        seed.push(("INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path)
+            VALUES($1,$2,1,'Trade','trade',TRUE,'/')", vec![ORG.into(),direction.to_string()]));
+    }
     let mut steps = Vec::new();
     for (n, id) in [FIRST, NEXT, THIRD].into_iter().enumerate() {
         let fp = format!("{n:064x}");
@@ -167,8 +176,13 @@ pub(super) fn batch(ctx: &TenantCtx, pg: bool) -> Check<Batch> {
         );
         f.amount = 43;
         f.currency = "USD";
+        f.statutory = dual;
+        let mut posting = f.posting()?;
+        if dual {
+            posting.entries[1].lines[1].leg.hot_slots.direction_id = Some(direction.to_owned());
+        }
         let money = Money::new(43, CurrencyCode::USD)?;
-        steps.push(json!({"txId":id,"fingerprint":fp,"partyId":party,"category":"62","green":true,"confidenceNano":980000000,"median":money,"mad":money,"posting":f.posting()?}));
+        steps.push(json!({"txId":id,"fingerprint":fp,"partyId":party,"category":"62","green":true,"confidenceNano":980000000,"median":money,"mad":money,"posting":posting}));
     }
     let plan = json!({"runId":RUN,"orgId":ORG,"grantId":grant.id,"engagementEpoch":1,"policyEpoch":1,"staffEpoch":1,"expiresAt":4000000000_i64,"steps":steps});
     let signature = hex::encode(signer().sign(&canonicalize_jcs_bytes(&plan)?).to_bytes());

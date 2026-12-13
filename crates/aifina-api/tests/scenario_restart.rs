@@ -437,6 +437,20 @@ async fn scenario_receipt_exclusion_after_upgrade() -> Check {
             assert_eq!(inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?, saved);
         }
     }
+    problem(
+        http_post_as(
+            &app,
+            "operator",
+            "/api/v1/bank/scenarios/resume",
+            "resume-completed-pivot",
+            &json!({"runId":RUN,"txId":THIRD}),
+        )
+        .await?,
+        422,
+        "aifina.validation.invalid_payload",
+        "validation:invalid-payload",
+    )?;
+    assert_eq!(inspect(&pool, &owner, &b, &[key, SAME_KEY]).await?, saved);
     let reads = aifina_store_pg::PgSemanticQuery::new(placement(&pool, &contexts));
     for c in contexts {
         let v = query(

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(Param::from($v)),*]} }
 mod admission;
+mod compensation;
 pub mod sibling;
 #[cfg(test)]
 mod sibling_smoke;
@@ -184,7 +185,8 @@ pub async fn apply(
             .first()
             .and_then(|r| r.get("entry_id"))
             .ok_or_else(|| invalid("missing original posting"))?;
-        let payload = json!({"entryId":target,"occurredOn":step.posting.occurred_on,"reason":"Scenario compensation","mode":"red_negative"});
+        let day = compensation::posting_date(db, org, step).await?;
+        let payload = json!({"entryId":target,"occurredOn":day,"reason":"Scenario compensation","mode":"red_negative"});
         let id = journal(db, ctx, "ledger.red_storno", &payload, &step_key, now).await?;
         (
             if index == 1 {
@@ -312,12 +314,47 @@ pub async fn digest(
     aifina_tax::adapters::dispatch::authorize(ctx, ability(DIGEST), !pg)?;
     aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
     let q: ReviewDigestQuery = serde_json::from_str(raw).map_err(invalid)?;
-    let day = if pg {
-        "(result::jsonb)->>'posted_on'"
+    // Link the immutable event to its exact committed execution. PG enforces
+    // group visibility via RLS. Native must check every line of every book.
+    let (result, visible) = if pg {
+        (
+            "ev.result::jsonb",
+            "($4='*' OR e.direction_id IS NULL OR e.direction_id=ANY(string_to_array($4,',')))",
+        )
     } else {
-        "result->>'posted_on'"
+        (
+            "ev.result",
+            "($4='*' OR NOT EXISTS (
+            SELECT 1 FROM fin_journal_entry h JOIN fin_journal_line l
+              ON (l.org_id,l.entry_id)=(h.org_id,h.id)
+            WHERE h.org_id=e.org_id AND h.posting_group_id=e.posting_group_id
+              AND l.direction_id IS NOT NULL AND instr(','||$4||',',','||l.direction_id||',')=0))",
+        )
     };
-    let rows=db.rows(&format!("SELECT result FROM agt_events WHERE org_id=$1 AND tool_name='TIER3_AUTO_APPROVED' AND {day}=$2"),bind![ctx.org_id.as_str(),q.posted_on.to_string()]).await?;
+    let sql = format!(
+        "SELECT ev.result FROM agt_events ev
+        JOIN agt_idempotency_records i ON (i.org_id,i.scenario_run_id,i.receipt_id)=
+          (ev.org_id,ev.run_id,({result})->>'receipt_id')
+        JOIN fin_journal_entry e ON (e.org_id,e.id)=(i.org_id,i.entry_id)
+        JOIN fin_entry_seal s ON (s.org_id,s.entry_id)=(e.org_id,e.id)
+        WHERE ev.org_id=$1 AND ev.tool_name='TIER3_AUTO_APPROVED' AND ({result})->>'posted_on'=$2
+          AND i.direction='execute' AND i.lease_status='executed'
+          AND (NOT e.is_sensitive_entry OR $3) AND {visible}
+          AND NOT EXISTS (SELECT 1 FROM agt_idempotency_records r
+              WHERE (r.org_id,r.scenario_run_id,r.step_id)=(i.org_id,i.scenario_run_id,i.step_id)
+                AND r.direction='compensate' AND r.lease_status='reversed')"
+    );
+    let rows = db
+        .rows(
+            &sql,
+            vec![
+                ctx.org_id.as_str().into(),
+                q.posted_on.to_string().into(),
+                Param::Bool(ctx.read_sensitive),
+                ctx.visible_direction_ids.as_str().into(),
+            ],
+        )
+        .await?;
     let postings = rows
         .iter()
         .map(|r| serde_json::from_str(&r["result"]).map_err(invalid))

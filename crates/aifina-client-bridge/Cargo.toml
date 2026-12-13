@@ -121,3 +121,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "scenario_native_restart"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "scenario_recovery"
+required-features = ["test-hooks"]

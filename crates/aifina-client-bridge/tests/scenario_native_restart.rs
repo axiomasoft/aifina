@@ -413,6 +413,17 @@ async fn encrypted_scenario_receipt_exclusion() -> Check {
             assert_eq!(inspect(&core, &b, &[key, SAME_KEY]).await?, saved);
         }
     }
+    let mut late = cursor(&org, "resume-completed-pivot", THIRD)?;
+    late.command_type = scenario::RESUME.into();
+    let err = dispatch_command(&core, late)
+        .await
+        .err()
+        .ok_or("reversed completed pivot")?;
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (422, "aifina.validation.invalid_payload")
+    );
+    assert_eq!(inspect(&core, &b, &[key, SAME_KEY]).await?, saved);
     shutdown_graceful(&core, 5000).await?;
     Ok(())
 }
