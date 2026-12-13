@@ -8,7 +8,7 @@ use aifina_ports::QueryRequest;
 use axum::{
     Router,
     extract::{Extension, Path, State},
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
     routing::get,
 };
@@ -21,6 +21,7 @@ pub(crate) async fn schema(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
     Path(module): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     match s
         .semantic_query
@@ -42,7 +43,41 @@ pub(crate) async fn schema(
             )
             .with_status(404),
         ),
-        Ok(p) => jcs_json_response(StatusCode::OK, &p.data, &[]),
+        Ok(p) => {
+            const OPENAPI: &str = "application/vnd.oai.openapi+json";
+            let private = [
+                ("cache-control", "private, no-store".to_owned()),
+                ("vary", "Accept".to_owned()),
+            ];
+            if headers
+                .get(header::ACCEPT)
+                .is_some_and(|accept| accept == OPENAPI)
+            {
+                let Some(bundle) = p.data["bundleJcs"]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                else {
+                    return jcs_problem_response(
+                        &aifina_core::ProblemDetails::from_code(
+                            "aifina.metadata.storage_error",
+                            "invalid stored module",
+                        )
+                        .with_status(500),
+                    );
+                };
+                let mut response = jcs_json_response(
+                    StatusCode::OK,
+                    &crate::openapi::document(Some(bundle)),
+                    &private,
+                );
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(OPENAPI));
+                response
+            } else {
+                jcs_json_response(StatusCode::OK, &p.data, &private)
+            }
+        }
         Err(e) => jcs_problem_response(&e),
     }
 }

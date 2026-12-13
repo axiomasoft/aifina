@@ -183,3 +183,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "grid_windows_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "studio_indexes_sqlite"
+required-features = ["test-hooks"]

@@ -395,6 +395,12 @@ mod security;
 /// Canonical OpenAPI document with idempotency metadata and a JCS schema digest.
 #[must_use]
 pub fn build_canonical_openapi_document() -> Value {
+    document(None)
+}
+
+// A signed module belongs only in the authenticated representation. Include it
+// before computing the schema hash so caches distinguish publication and rollback.
+pub(crate) fn document(module: Option<Value>) -> Value {
     let mut doc = serde_json::to_value(AifinaOpenApi::openapi()).unwrap_or_else(|_| json!({}));
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("openapi".to_owned(), Value::String("3.1.0".to_owned()));
@@ -434,6 +440,9 @@ pub fn build_canonical_openapi_document() -> Value {
     }
 
     security::apply_security(&mut doc);
+    if let Some(module) = module {
+        doc["paths"]["/api/v1/studio/modules/{module}/schema"]["get"]["x-aifina-studio"] = module;
+    }
 
     let schema_hash = jcs_sha256_hex(&doc).unwrap_or_default();
     if let Some(obj) = doc.as_object_mut() {

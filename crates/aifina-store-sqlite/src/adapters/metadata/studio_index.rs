@@ -56,8 +56,18 @@ pub fn build(conn: &Connection, org: &str) -> Result<(), ProblemDetails> {
             .optional()
             .map_err(super::db)?;
         if let Some((entity, field)) = job {
-            conn.execute_batch(&statement(&entity, &field, false)?.1)
-                .map_err(super::db)?;
+            let (name, sql) = statement(&entity, &field, false)?;
+            conn.execute_batch(&sql).map_err(super::db)?;
+            // IF NOT EXISTS also succeeds for an unrelated index with the same name.
+            let definition: String = conn.query_row(
+                "SELECT sql FROM main.sqlite_schema WHERE type='index' AND tbl_name='cst_record' AND name=?1",
+                [name], |r| r.get(0),
+            ).map_err(super::db)?;
+            if definition != sql.replacen(" IF NOT EXISTS", "", 1) {
+                return Err(super::invalid(
+                    "unexpected Studio expression index definition",
+                ));
+            }
             conn.execute(&READY.replace('$', "?"), (org, sandbox, entity, field))
                 .map_err(super::db)?;
         }

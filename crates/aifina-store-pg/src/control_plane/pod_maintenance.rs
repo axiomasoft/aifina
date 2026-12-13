@@ -67,7 +67,7 @@ impl Pg19PodMaintenanceCoordinator {
                 "REPACK (CONCURRENTLY) requires direct PG port :{expected_port}, got :{dsn_port}"
             )));
         }
-        if opts.get_username() != PoolProfile::DirectMigrator.expected_role() {
+        if opts.get_username() != crate::pool_factory::aifina_pg_roles().migrator_role {
             return Err(PgStoreError::MaintenanceRejected(format!(
                 "REPACK (CONCURRENTLY) requires login role `aifina_migrator`, got `{}`",
                 opts.get_username()
