@@ -32,6 +32,8 @@ pub(super) struct Step {
     /// Older signed bank rows carry no payment-timing assertion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepayment: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    embedding: Option<aifina_treasury::categorization_memory::Embedding>,
     confidence_nano: i64,
     median: Money,
     mad: Money,
@@ -77,14 +79,13 @@ impl Plan {
 
     pub(super) async fn admit(
         &self,
-        db: &mut impl TaxStorePort,
+        db: &mut impl ScenarioJournal,
         ctx: &TenantCtx,
         step: &Step,
         now: i64,
         pg: bool,
     ) -> Result<PostingDecision, ProblemDetails> {
         let org = ctx.org_id.as_str();
-        let share = if pg { " FOR SHARE" } else { "" };
         if pg {
             db.rows(
                 "SELECT id FROM bnk_statement_tx WHERE org_id=$1 AND id=$2 FOR UPDATE",
@@ -114,30 +115,18 @@ impl Plan {
         if !self.current(ctx, now) || grant.id != self.grant_id {
             return Ok(PostingDecision::Tier2(1));
         }
-        let observations=db.rows(&format!("SELECT party_id,category,purpose_key,CAST(confirmed_count AS TEXT) AS count FROM org_categorization_memory WHERE org_id=$1 AND account_id=$2 AND (party_id=$3 OR purpose_key=$4) AND confirmed_count>0{share}"),
-            bind![org,account,step.party_id.as_str(),row.entry.purpose.as_str()]).await?;
-        let memories = observations
-            .iter()
-            .map(|r| {
-                Ok(aifina_ports::scenario::CategorizationMemory {
-                    org_id: ctx.org_id.clone(),
-                    account_id: row.scope.account.clone(),
-                    party_id: r["party_id"].parse().map_err(invalid)?,
-                    category: r["category"].clone(),
-                    purpose_key: r["purpose_key"].clone(),
-                    confirmed_count: r["count"].parse().map_err(invalid)?,
-                })
-            })
-            .collect::<Result<Vec<_>, ProblemDetails>>()?;
-        let ranked = aifina_treasury::categorization_memory::TenantCategorizationMemoryRrf::rank(
-            &ctx.org_id,
-            &row.scope.account,
-            &step.party_id,
-            &row.entry.purpose,
-            &memories,
-        );
+        let lookup = memory::Lookup {
+            account_id: row.scope.account.clone(),
+            party_id: step.party_id.clone(),
+            purpose: row.entry.purpose.clone(),
+            embedding: step.embedding.clone(),
+        };
+        let memories = lookup.candidates(db, ctx, true).await?;
+        let ranked = lookup.rank(ctx, &memories);
+        // Similarity changes ordering only. Never infer a streak from a neighbor.
         let confirmations = memories
             .iter()
+            .map(|(m, _)| m)
             .find(|m| {
                 m.party_id == step.party_id
                     && m.purpose_key == row.entry.purpose

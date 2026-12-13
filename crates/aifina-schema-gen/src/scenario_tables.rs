@@ -85,6 +85,59 @@ pub fn tables() -> Vec<TableSpec> {
     ]
 }
 
+/// Optional, model-specific derived data. Install separately from the portable
+/// baseline so a cluster without pgvector can still serve lexical history.
+pub fn embedding_ddl(pg: bool) -> Result<String, crate::SchemaGenError> {
+    use crate::{
+        DualDbDdlCompiler, LogicalType::DigestBlob, dual_db_ddl_generator::NamedConstraint,
+    };
+    let spec = tbl(
+        "org_categorization_embedding",
+        vec![
+            req("model_revision", Text).with_check(
+                "model_revision = 'Qwen3-Embedding-0.6B@97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3'",
+            ),
+            req("embedding", DigestBlob),
+        ],
+        MutableTenant {
+            allow_delete: false,
+        },
+        vec![],
+    )
+    .with_constraint(NamedConstraint::dual(
+        "org_embedding_memory_fk",
+        "FOREIGN KEY (org_id, id) REFERENCES org_categorization_memory (org_id, id)",
+    ))
+    .with_constraint(NamedConstraint {
+        name: "org_embedding_shape",
+        clause_pg: "CHECK (l2_norm(embedding) BETWEEN 1012 AND 1036)",
+        clause_sqlite: Some("CHECK (length(embedding) = 1024 AND embedding <> zeroblob(1024))"),
+    });
+    if !pg {
+        return DualDbDdlCompiler::compile_sqlite_strict(&spec);
+    }
+    // The portable SDK has no extension types. Specialize only this binary
+    // column, keeping the compiler's keys, policies and ownership intact.
+    let mut ddl = DualDbDdlCompiler::compile_pg19(&spec)?.replacen(
+        "embedding BYTEA",
+        "embedding halfvec(512)",
+        1,
+    );
+    // The global trigger pass runs before optional registers are created.
+    // Install its guards on first use too, under the same trigger names.
+    ddl.push_str(
+        "REVOKE DELETE ON public.org_categorization_embedding FROM axioma_app;
+         REVOKE ALL ON public.org_categorization_embedding FROM axioma_ledger_guard;
+         CREATE OR REPLACE TRIGGER trg_org_categorization_embedding_write_admission
+             BEFORE INSERT OR UPDATE OR DELETE ON public.org_categorization_embedding
+             FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_write_admission_stmt_guard();
+         CREATE OR REPLACE TRIGGER trg_org_categorization_embedding_cdc_capture
+             AFTER INSERT OR UPDATE OR DELETE ON public.org_categorization_embedding
+             FOR EACH ROW EXECUTE FUNCTION axioma.fn_capture_migration_cdc();\n",
+    );
+    Ok(ddl)
+}
+
 pub(crate) fn foreign_keys(table: &str) -> &'static str {
     match table {
         "agt_scenario_runs" => {

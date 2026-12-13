@@ -217,6 +217,10 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         conn.execute_batch(&ddl)
             .map_err(|e| backend(e.to_string()))?;
     }
+    let embeddings = aifina_schema_gen::scenario_tables::embedding_ddl(false)
+        .map_err(|e| backend(e.to_string()))?;
+    conn.execute_batch(&embeddings)
+        .map_err(|e| backend(e.to_string()))?;
     for (col, ty) in [
         ("buyer_segment", "TEXT"),
         ("economic_date", "TEXT"),

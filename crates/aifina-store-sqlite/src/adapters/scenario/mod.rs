@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 macro_rules! bind { ($($v:expr),* $(,)?)=>{vec![$(Param::from($v)),*]} }
 mod admission;
 mod compensation;
+mod memory;
 pub mod sibling;
 #[cfg(test)]
 mod sibling_smoke;
@@ -29,6 +30,9 @@ pub const RESUME: &str = "scenario.bank.resume";
 /// Review automatic bank postings for the authenticated organization and date.
 pub const DIGEST: &str = "scenario.bank.review_digest";
 
+/// Confirmed categorization candidates for an account.
+pub const MEMORY: &str = "scenario.bank.categorization_memory";
+
 /// Only the three registered mutations may enter the writer.
 pub fn command(key: &str) -> bool {
     matches!(key, START | EXECUTE | RESUME) || sibling::direction(key).is_some()
@@ -42,7 +46,7 @@ pub fn ability(key: &str) -> Option<&'static str> {
         sibling::STEP | sibling::COMPENSATE => Some("doc.primary.draft"),
         sibling::SETTLEMENT => Some("treasury.calendar.read"),
         sibling::ACTS => Some("doc.primary.read"),
-        DIGEST => Some("bank.statement.read"),
+        DIGEST | MEMORY => Some("bank.statement.read"),
         _ => None,
     }
 }
@@ -51,6 +55,8 @@ pub fn ability(key: &str) -> Option<&'static str> {
 pub trait ScenarioJournal: TaxStorePort {
     /// Whether row locks use PostgreSQL syntax.
     const PG: bool;
+    /// Per-row semantic evidence in the shared account-scoped statement.
+    const SIMILARITY: &'static str;
     /// Execute either the internal posting or its red reversal.
     fn journal(
         &mut self,
@@ -63,6 +69,7 @@ pub trait ScenarioJournal: TaxStorePort {
 }
 impl ScenarioJournal for super::tax::transaction::Transaction<'_> {
     const PG: bool = false;
+    const SIMILARITY: &'static str = "e.embedding";
     fn journal(
         &mut self,
         ctx: &TenantCtx,

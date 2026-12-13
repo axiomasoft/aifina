@@ -45,7 +45,7 @@ pub fn direction(cmd: &str) -> Option<Direction> {
 }
 /// Scenario read-side registrations on both hosts.
 pub fn view(key: &str) -> bool {
-    matches!(key, super::DIGEST | SETTLEMENT | ACTS)
+    matches!(key, super::DIGEST | super::MEMORY | SETTLEMENT | ACTS)
 }
 tokio::task_local! { static SUBJECT: Subject; }
 /// Bind the verified subject only during a trusted sibling invocation.
@@ -86,7 +86,7 @@ async fn owned(
 }
 /// Read the same row-filtered projections under TenantTx or the standalone snapshot.
 pub async fn query(
-    db: &mut impl TaxStorePort,
+    db: &mut impl ScenarioJournal,
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
@@ -98,6 +98,9 @@ pub async fn query(
     }
     authorize(ctx, super::ability(key), !pg)?;
     verify_org(db, ctx).await?;
+    if key == super::MEMORY {
+        return super::memory::read(db, ctx, raw).await;
+    }
     let args: Value = serde_json::from_str(raw).map_err(invalid)?;
     let org = ctx.org_id.as_str();
     let scope = ctx.visible_direction_ids.as_str();

@@ -112,6 +112,19 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
+    let vector: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_extension WHERE extname='vector')")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    if vector {
+        let sql = aifina_schema_gen::scenario_tables::embedding_ddl(true)
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    }
     sqlx::raw_sql(
         "ALTER TABLE IF EXISTS public.mkt_seller_report_line
         ADD COLUMN IF NOT EXISTS buyer_segment TEXT COLLATE \"C\",

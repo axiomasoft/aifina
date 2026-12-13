@@ -40,6 +40,17 @@ impl TestPg19 {
         password: &str,
         settings: &[&str],
     ) -> Result<Self, String> {
+        Self::start_image(tag, database, password, "postgres:19.0-trixie", settings)
+    }
+
+    /// Start a PG19 extension fixture without changing other suites' server image.
+    pub fn start_image(
+        tag: &str,
+        database: &str,
+        password: &str,
+        image: &str,
+        settings: &[&str],
+    ) -> Result<Self, String> {
         let id = PrefixedUlid::generate("tst").map_err(|e| e.to_string())?;
         let container = format!("aifina-{tag}-{id}");
         let docker = Command::new("docker")
@@ -59,7 +70,7 @@ impl TestPg19 {
                 &format!("POSTGRES_DB={database}"),
                 "-p",
                 "127.0.0.1::5432",
-                "postgres:19.0-trixie",
+                image,
                 "sh",
                 "-c",
                 RUN_WHILE_ATTACHED,

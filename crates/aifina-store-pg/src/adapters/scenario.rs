@@ -5,8 +5,11 @@ use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_store_sqlite::adapters::scenario::{self, ScenarioJournal};
 use serde_json::Value;
 
+mod memory;
+
 impl ScenarioJournal for Transaction<'_> {
     const PG: bool = true;
+    const SIMILARITY: &'static str = memory::SIMILARITY;
     async fn journal(
         &mut self,
         ctx: &TenantCtx,

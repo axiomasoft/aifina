@@ -125,3 +125,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "scenario_recovery"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "categorization_memory"
+required-features = ["test-hooks"]
