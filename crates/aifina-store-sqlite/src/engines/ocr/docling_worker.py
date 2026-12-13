@@ -4,10 +4,15 @@ import io
 import json
 import sys
 from decimal import Decimal
+sys.path.append("/opt/docling")
 from PIL import Image
 
 
-def decode(raw, mime, budget):
+class QuotaExceeded(Exception):
+    pass
+
+
+def decode(raw, mime, budget, page_limit, span_limit):
     import cv2
     import numpy as np
 
@@ -18,7 +23,7 @@ def decode(raw, mime, budget):
         nonlocal budget, qr
         required = image.width * image.height * 3
         if required > budget:
-            raise ValueError("raster quota exceeded")
+            raise QuotaExceeded("raster quota exceeded")
         budget -= required
         rgb = image.convert("RGB")
         if qr is None and not spans:
@@ -30,9 +35,11 @@ def decode(raw, mime, budget):
     if mime == "application/pdf":
         import pymupdf
         with pymupdf.open(stream=raw, filetype="pdf") as doc:
+            if len(doc) > page_limit:
+                raise QuotaExceeded("page quota exceeded")
             for page in doc:
                 if round(page.rect.width + 1) * round(page.rect.height + 1) * 3 > budget:
-                    raise ValueError("page quota exceeded")
+                    raise QuotaExceeded("page quota exceeded")
                 pix = page.get_pixmap(colorspace=pymupdf.csRGB, alpha=False)
                 spans = []
                 for item in page.get_texttrace():
@@ -40,8 +47,9 @@ def decode(raw, mime, budget):
                     white = color == 1 or color in ((1,), (1, 1, 1))
                     if item["type"] != 3 and item["opacity"] and item["size"] >= 3 and not white:
                         continue
-                    if len(spans) >= 500000:
-                        raise ValueError("span quota exceeded")
+                    if span_limit == 0:
+                        raise QuotaExceeded("span quota exceeded")
+                    span_limit -= 1
                     rect = pymupdf.Rect(item["bbox"]) * page.rotation_matrix
                     spans.append(dict(text="", contrast_milli=1000, opacity=round(Decimal(str(item["opacity"])) * 255),
                                       font_millipt=round(Decimal(str(item["size"])) * 1000), render_mode=item["type"],
@@ -77,7 +85,7 @@ def extract(raw, width, height, index, limit):
     for item, _ in doc.iterate_items():
         for text, box in elements(item):
             if len(cells) >= limit:
-                raise ValueError("OCR cell quota exceeded")
+                raise QuotaExceeded("OCR cell quota exceeded")
             size = doc.pages[1].size
             box = box.to_top_left_origin(size.height)
             def scale(value, extent):
@@ -100,8 +108,11 @@ def elements(item):
 
 
 raw = sys.stdin.buffer.read()
-if sys.argv[1] == "decode":
-    result = decode(raw, sys.argv[2], int(sys.argv[3]))
-else:
-    result = extract(raw, *map(int, sys.argv[2:]))
+try:
+    if sys.argv[1] == "decode":
+        result = decode(raw, sys.argv[2], *map(int, sys.argv[3:]))
+    else:
+        result = extract(raw, *map(int, sys.argv[2:]))
+except QuotaExceeded:
+    sys.exit(65)
 json.dump(result, sys.stdout, ensure_ascii=False, allow_nan=False, separators=(",", ":"))

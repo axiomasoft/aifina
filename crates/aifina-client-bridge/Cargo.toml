@@ -160,6 +160,10 @@ name = "signature_claims_sqlite"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "ocr_intake_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "ocr_attachment_sqlite"
 required-features = ["test-hooks"]
 

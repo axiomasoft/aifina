@@ -16,27 +16,69 @@ use std::{
     io::{Read, Seek, Write},
     process::{Command, Stdio},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-pub(super) struct Docling<'a> {
-    mime: &'a str,
-    pages: Mutex<Vec<DecodedPage>>,
+const MAX_PAGES: usize = 64;
+const DOCUMENT_TIME: Duration = Duration::from_secs(45);
+
+#[derive(Default)]
+pub(super) struct Calls {
+    decoder: AtomicUsize,
+    model: AtomicUsize,
+    audit: AtomicUsize,
     suppressed: AtomicUsize,
 }
-impl<'a> Docling<'a> {
-    pub(super) fn new(mime: &'a str) -> Self {
-        Self {
-            mime,
-            pages: Mutex::default(),
-            suppressed: AtomicUsize::default(),
-        }
+impl Calls {
+    pub(super) fn counts(&self) -> [usize; 3] {
+        [&self.decoder, &self.model, &self.audit].map(|n| n.load(Ordering::Relaxed))
     }
     pub(super) fn removed(&self) -> usize {
         self.suppressed.load(Ordering::Relaxed)
     }
+}
+
+/// Single-document sandbox adapter. All pages share the same deadline and counters.
+pub struct Docling<'a> {
+    mime: &'a str,
+    pages: Mutex<Vec<DecodedPage>>,
+    calls: Arc<Calls>,
+    deadline: Instant,
+}
+impl<'a> Docling<'a> {
+    /// An upstream deadline can only shorten the document budget.
+    pub fn new(mime: &'a str, deadline: Instant) -> Self {
+        let mut adapter = Self::tracked(mime, Arc::default());
+        adapter.deadline = adapter.deadline.min(deadline);
+        adapter
+    }
+    pub(super) fn tracked(mime: &'a str, calls: Arc<Calls>) -> Self {
+        Self {
+            mime,
+            pages: Mutex::default(),
+            calls,
+            deadline: Instant::now() + DOCUMENT_TIME,
+        }
+    }
+    /// Decoder, prepared model and security audit invocations, excluding content.
+    pub fn counts(&self) -> [usize; 3] {
+        self.calls.counts()
+    }
+    pub(super) fn removed(&self) -> usize {
+        self.calls.removed()
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, ProblemDetails> {
+    let budget = deadline.saturating_duration_since(Instant::now());
+    // GNU timeout treats zero as unlimited.
+    if budget.as_millis() == 0 {
+        return Err(unavailable("OCR deadline exceeded"));
+    }
+    Ok(budget)
 }
 
 #[derive(Deserialize)]
@@ -53,6 +95,7 @@ struct Decoded {
 }
 
 fn run<T: serde::de::DeserializeOwned>(
+    deadline: Instant,
     op: &str,
     input: &[u8],
     args: &[String],
@@ -65,9 +108,10 @@ fn run<T: serde::de::DeserializeOwned>(
         .map_err(invalid)?;
     let mut output = tempfile::tempfile().map_err(invalid)?;
     let mut child = Command::new("/usr/bin/timeout");
+    let budget = remaining(deadline)?;
     child.args([
         "--kill-after=1",
-        "45",
+        &format!("{}.{:03}", budget.as_secs(), budget.subsec_millis()),
         "/usr/bin/prlimit",
         "--as=4294967296",
         "--cpu=30",
@@ -80,6 +124,10 @@ fn run<T: serde::de::DeserializeOwned>(
         if std::path::Path::new(path).exists() {
             child.args(["--ro-bind", path, path]);
         }
+    }
+    // Optional deployment-supplied Python wheels, separate from model data.
+    if let Some(packages) = std::env::var_os("AIFINA_DOCLING_PACKAGES").filter(|p| !p.is_empty()) {
+        child.arg("--ro-bind").arg(packages).arg("/opt/docling");
     }
     if let Some(models) = std::env::var_os("AIFINA_DOCLING_MODELS") {
         child.arg("--ro-bind").arg(models).arg("/models");
@@ -97,6 +145,9 @@ fn run<T: serde::de::DeserializeOwned>(
             "PATH",
             "/usr/local/bin:/usr/bin",
             "--setenv",
+            "OPENBLAS_NUM_THREADS",
+            "1",
+            "--setenv",
             "OMP_NUM_THREADS",
             "1",
             "--",
@@ -112,6 +163,9 @@ fn run<T: serde::de::DeserializeOwned>(
         .stderr(Stdio::null())
         .status()
         .map_err(|_| unavailable("OCR sandbox unavailable"))?;
+    if status.code() == Some(65) {
+        return Err(invalid("OCR quota exceeded").with_status(413));
+    }
     if !status.success() {
         return Err(unavailable("isolated document worker failed"));
     }
@@ -125,6 +179,8 @@ impl OcrDecoderPort for Docling<'_> {
         bytes: &UntrustedData<Vec<u8>>,
         limits: &SandboxQuota,
     ) -> Result<Option<String>, ProblemDetails> {
+        remaining(self.deadline)?;
+        self.calls.decoder.fetch_add(1, Ordering::Relaxed);
         if self.mime == "text/plain" {
             return Ok(Some(
                 std::str::from_utf8(bytes.data())
@@ -158,13 +214,24 @@ impl OcrDecoderPort for Docling<'_> {
                         top,
                     },
                 });
+            remaining(self.deadline)?;
             return Ok(r.qr);
         }
         let decoded: Decoded = run(
+            self.deadline,
             "decode",
             bytes.data(),
-            &[self.mime.into(), limits.max_uncompressed_bytes.to_string()],
+            &[
+                self.mime.into(),
+                limits.max_uncompressed_bytes.to_string(),
+                MAX_PAGES.to_string(),
+                limits.max_cells.to_string(),
+            ],
         )?;
+        if decoded.pages.len() > MAX_PAGES {
+            return Err(invalid("OCR page quota exceeded").with_status(413));
+        }
+        let mut spans = 0_u64;
         let mut pages = self
             .pages
             .lock()
@@ -176,7 +243,8 @@ impl OcrDecoderPort for Docling<'_> {
                 .and_then(|n| n.checked_mul(3))
                 .ok_or_else(|| invalid("raster too large"))?;
             total = total.saturating_add(size);
-            SandboxQuota::check_document_size(total, 0)?;
+            spans = spans.saturating_add(r.spans.len() as u64);
+            SandboxQuota::check_document_size(total, spans)?;
             let raw = STANDARD.decode(r.rgb).map_err(invalid)?;
             if raw.len() as u64 != size {
                 return Err(invalid("invalid raster dimensions"));
@@ -195,6 +263,7 @@ impl OcrDecoderPort for Docling<'_> {
                 },
             });
         }
+        remaining(self.deadline)?;
         Ok(decoded.qr)
     }
     fn pages(
@@ -217,7 +286,8 @@ impl OcrAuditPort for Docling<'_> {
         _: OcrSecurityFlag,
         count: usize,
     ) -> Result<(), ProblemDetails> {
-        self.suppressed.store(count, Ordering::Relaxed);
+        self.calls.audit.fetch_add(1, Ordering::Relaxed);
+        self.calls.suppressed.store(count, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -228,9 +298,12 @@ impl OcrPort for Docling<'_> {
         limits: &'a SandboxQuota,
     ) -> BoxFuture<'a, Result<PreparedOcrExtraction, ProblemDetails>> {
         Box::pin(async move {
+            remaining(self.deadline)?;
+            self.calls.model.fetch_add(1, Ordering::Relaxed);
             let mut cells = Vec::new();
             for (i, p) in pages.iter().enumerate() {
                 let mut fields: Vec<OcrExtractedCell> = run(
+                    self.deadline,
                     "extract",
                     p.pixels.as_flattened(),
                     &[
@@ -243,6 +316,7 @@ impl OcrPort for Docling<'_> {
                 SandboxQuota::check_document_size(0, cells.len() as u64 + fields.len() as u64)?;
                 cells.append(&mut fields);
             }
+            remaining(self.deadline)?;
             Ok(PreparedOcrExtraction {
                 raw_text_hash_sha256: aifina_core::jcs_sha256_hex(&cells).map_err(invalid)?,
                 cells,

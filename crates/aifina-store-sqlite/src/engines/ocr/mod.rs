@@ -1,5 +1,6 @@
 //! Draft-only OCR intake over immutable custody and scanner-owned CLEAN receipts.
 mod docling;
+pub use docling::Docling;
 pub mod storage;
 
 use aifina_authz::bank_memo::UntrustedData;
@@ -10,7 +11,10 @@ use aifina_ports::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Production command and read projection on both transports.
 pub const INTAKE: &str = "docs.ocr_intake";
@@ -55,6 +59,7 @@ struct ScanReceipt {
     verdict: String,
     size_bytes: u64,
     mime_type: String,
+    expires_at_ms: Option<i64>,
 }
 
 /// Facts derived solely from an attested custody source.
@@ -83,6 +88,7 @@ enum Evidence {
 /// Resolve the scanner-owned receipt mount. Only the scanner has write access.
 pub fn receipt_root() -> Result<PathBuf, ProblemDetails> {
     std::env::var_os("AIFINA_OCR_SCAN_RECEIPTS")
+        .filter(|root| !root.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| unavailable("ClamAV receipt directory is not configured"))
 }
@@ -95,7 +101,49 @@ pub async fn prepare(
     ctx: &TenantCtx,
     payload: &str,
 ) -> Result<Facts, ProblemDetails> {
-    let intake: Intake = serde_json::from_str(payload).map_err(invalid)?;
+    aifina_core::scan_json_strict(payload.as_bytes())
+        .map_err(|_| invalid("invalid OCR request"))?;
+    let request: serde_json::Value =
+        serde_json::from_str(payload).map_err(|_| invalid("invalid OCR request"))?;
+    let request_hash = aifina_core::jcs_sha256_hex(&request).map_err(invalid)?;
+    let intake: Intake =
+        serde_json::from_value(request).map_err(|_| invalid("invalid OCR request"))?;
+    let calls = Arc::new(docling::Calls::default());
+    match verified(custody, receipt_dir, ctx, intake, calls.clone()).await {
+        Ok(facts) => Ok(facts),
+        Err(mut error) => {
+            // Preparation precedes the business transaction. Keep a content-addressed
+            // failure record in the same scoped vault, never on the scanner mount.
+            let evidence = aifina_core::canonicalize_jcs_bytes(&serde_json::json!({
+                "action":"OCR_INTAKE_FAILED", "orgId":ctx.org_id, "tenantId":ctx.tenant_id,
+                "correlationId":ctx.correlation_id, "requestSha256":request_hash,
+                "code":error.code, "status":error.status, "calls":calls.counts(),
+                "suppressedSpans":calls.removed()
+            }))
+            .map_err(invalid)?;
+            let receipt = custody
+                .put_immutable_blob(
+                    &ctx.org_id,
+                    &evidence,
+                    "application/json",
+                    ctx.correlation_id.as_str(),
+                )
+                .await
+                .map_err(|_| unavailable("OCR audit unavailable"))?;
+            error.instance = Some(receipt.blob_ref.0);
+            error.detail = "OCR intake rejected".into();
+            Err(error)
+        }
+    }
+}
+
+async fn verified(
+    custody: &dyn FileCustodyPort,
+    receipt_dir: &Path,
+    ctx: &TenantCtx,
+    intake: Intake,
+    calls: Arc<docling::Calls>,
+) -> Result<Facts, ProblemDetails> {
     let digest = intake
         .blob_ref
         .0
@@ -110,14 +158,16 @@ pub async fn prepare(
         .join(ctx.tenant_id.as_str())
         .join(ctx.org_id.as_str())
         .join(format!("{digest}.json"));
-    let receipt: ScanReceipt = serde_json::from_slice(
-        &std::fs::read(path).map_err(|_| invalid("missing trusted scan receipt"))?,
-    )
-    .map_err(invalid)?;
+    let raw = std::fs::read(path).map_err(|_| invalid("missing trusted scan receipt"))?;
+    aifina_core::scan_json_strict(&raw).map_err(invalid)?;
+    let receipt: ScanReceipt = serde_json::from_slice(&raw).map_err(invalid)?;
     if receipt.engine != "ClamAV"
         || receipt.version < [1, 5, 5]
         || receipt.verdict != "CLEAN"
         || receipt.size_bytes == 0
+        || receipt
+            .expires_at_ms
+            .is_some_and(|end| end <= jiff::Timestamp::now().as_millisecond())
     {
         return Err(invalid("a CLEAN ClamAV receipt is required"));
     }
@@ -127,13 +177,21 @@ pub async fn prepare(
         &intake.blob_ref,
         receipt.size_bytes,
     )
-    .await?;
+    .await
+    .map_err(|error| {
+        // A short range and a truncated digest both mean an invalid scanner receipt.
+        if error.status == 400 && error.code == "aifina.validation.invalid_payload" {
+            error.with_status(422)
+        } else {
+            error
+        }
+    })?;
     if hex::encode(Sha256::digest(bytes.data())) != digest {
         return Err(invalid("custody digest differs from scan receipt"));
     }
     let org = ctx.org_id.clone();
     tokio::task::spawn_blocking(move || {
-        tokio::runtime::Handle::current().block_on(extract(org, intake, receipt, bytes))
+        tokio::runtime::Handle::current().block_on(extract(org, intake, receipt, bytes, calls))
     })
     .await
     .map_err(|_| unavailable("OCR processing interrupted"))?
@@ -143,11 +201,12 @@ async fn extract(
     intake: Intake,
     receipt: ScanReceipt,
     bytes: UntrustedData<Vec<u8>>,
+    calls: Arc<docling::Calls>,
 ) -> Result<Facts, ProblemDetails> {
     let mut amount = None;
     let mut payee_account = None;
     let mut bic = None;
-    let runtime = docling::Docling::new(&receipt.mime_type);
+    let runtime = &Docling::tracked(&receipt.mime_type, calls);
     let evidence = if let Some(format) = workbook(&receipt.mime_type) {
         let bin = aifina_parser_sandbox::resolve_parser_worker_binary()
             .ok_or_else(|| unavailable("parser worker missing"))?;
@@ -160,7 +219,7 @@ async fn extract(
             mime_type: receipt.mime_type.clone(),
             document_hint: None,
         };
-        let staged = extract_clean_document(&request, &bytes, &runtime, &runtime, &runtime).await?;
+        let staged = extract_clean_document(&request, &bytes, runtime, runtime, runtime).await?;
         match staged.data() {
             StagedDocument::Qr(qr) => {
                 let (minor, account, bank) = qr_fields(qr)?;
