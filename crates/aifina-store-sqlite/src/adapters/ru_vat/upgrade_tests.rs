@@ -170,9 +170,11 @@ fn values(db: &Connection, old: bool) -> TestResult {
 #[test]
 fn populated_advance_survives_atomic_upgrade_and_encrypted_reopen() -> TestResult {
     let baseline = deployed("sqlite")?;
-    let fresh = populated(FRESH, false, |db| {
-        db.execute_batch(crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)
-    })?;
+    let fresh = populated(
+        FRESH,
+        false,
+        crate::adapters::schema_upgrade::install_baseline_cdc,
+    )?;
     values(&fresh, false)?;
     let fresh_catalog = catalog(&fresh)?;
     for old_snapshot in [false, true] {

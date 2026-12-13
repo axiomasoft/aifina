@@ -93,8 +93,7 @@ async fn exercise(upgrade: bool) -> TestResult {
     let stranger = ctx();
     let fresh = Connection::open_in_memory()?;
     fresh.execute_batch(BASELINE)?;
-    let cdc = crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL;
-    fresh.execute_batch(cdc)?;
+    crate::adapters::schema_upgrade::install_baseline_cdc(&fresh)?;
     let created: &[&str] = if upgrade {
         &[
             "finbridge_economic_identity",

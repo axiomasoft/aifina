@@ -210,9 +210,59 @@ async fn upgrade(fresh: Vec<String>) -> Res {
     let db = open()?;
     let tx = db.begin_immediate_write().await?;
     assert_eq!(catalog(tx.conn()?)?, fresh);
+    // Recreate the populated predecessor with CDC enabled. Dropping the empty
+    // cash table also removes its triggers, leaving the other tables protected.
+    let c = tx.conn()?;
+    c.execute_batch(aifina_store_sqlite::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
+    let lineage = format!("lin_{org}");
+    aifina_store_sqlite::migration_cdc::seed_sqlite_org_authority_and_epoch(
+        c,
+        org.as_str(),
+        1,
+        &lineage,
+        &lineage,
+        1,
+        1000,
+    )?;
+    c.execute(
+        "UPDATE sys_org_local_epoch SET cdc_capture_on=1 WHERE org_id=?1",
+        [org.as_str()],
+    )?;
+    let with_cdc = catalog(c)?;
+    c.execute_batch("DROP TABLE doc_primary_cash")?;
+    tx.commit()?;
+    let tx = db.begin_immediate_write().await?;
+    apply_data_plane_migrations(tx.conn()?)?;
+    tx.commit()?;
+    drop(db);
+    let db = open()?;
+    let tx = db.begin_immediate_write().await?;
+    let c = tx.conn()?;
+    let upgraded = catalog(c)?;
+    for kind in ["cdc", "write_admission"] {
+        for op in ["ins", "upd", "del"] {
+            let name = format!("trg_doc_primary_cash_{kind}_{op}");
+            assert!(upgraded.iter().any(|sql| sql.contains(&name)), "{name}");
+        }
+    }
+    assert_eq!(upgraded, with_cdc);
     assert_eq!(
-        jcs_sha256_hex(&read(tx.conn()?, GRAPH, &org)?)?,
+        jcs_sha256_hex(&read(c, GRAPH, &org)?)?,
         jcs_sha256_hex(&prior)?
+    );
+    c.execute(
+        "INSERT INTO doc_primary_cash(org_id,id,agreement_id)
+         SELECT org_id,?2,id FROM cat_contract WHERE org_id=?1 AND contract_number='A'",
+        [org.as_str(), DOC],
+    )?;
+    assert_eq!(
+        read(
+            c,
+            "SELECT json_extract(row_payload_jcs,'$.id') FROM sys_migration_cdc_log
+                 WHERE org_id=?1 AND table_name='doc_primary_cash' AND op_kind='I'",
+            &org
+        )?,
+        [DOC]
     );
     tx.commit()?;
     Ok(())

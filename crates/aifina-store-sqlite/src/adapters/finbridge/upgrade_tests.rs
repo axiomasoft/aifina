@@ -72,7 +72,7 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
     }
     let fresh = Connection::open_in_memory()?;
     fresh.execute_batch(BASELINE)?;
-    fresh.execute_batch(crate::SQLITE_ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL)?;
+    crate::adapters::schema_upgrade::install_baseline_cdc(&fresh)?;
     let expected = expected_objects(
         &fresh,
         &[
@@ -103,6 +103,7 @@ fn populated_predecessor_installs_the_fresh_schema_twice() -> TestResult {
         crate::adapters::apply_data_plane_migrations(&tx)?;
         assert_eq!(objects(&tx)?, expected);
         for table in [
+            "doc_primary_cash",
             "seam_attendance_inbox",
             "pay_timesheet_t13",
             "pay_retro_recalc_queue",

@@ -44,6 +44,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         [
             "bnk_connection",
             "bnk_sync_job",
+            "doc_primary_cash",
             "procurement_contract",
             "procurement_event_log",
             "treasury_shield_incident",

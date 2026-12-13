@@ -247,6 +247,10 @@ mod tests {
                 "FOREIGN KEY (org_id, id) REFERENCES doc_header (org_id, id)",
             ),
             (
+                CASH,
+                "FOREIGN KEY (org_id, id) REFERENCES doc_primary_header (org_id, id)",
+            ),
+            (
                 LINE,
                 "FOREIGN KEY (org_id, document_id) REFERENCES doc_primary_header (org_id, id)",
             ),
@@ -268,6 +272,11 @@ mod tests {
             for ddl in [&pg, &sqlite] {
                 assert!(ddl.contains("FOREIGN KEY (org_id) REFERENCES core_organization (id)"));
                 assert!(ddl.contains(parent));
+                if table == CASH {
+                    assert!(ddl.contains(
+                        "FOREIGN KEY (org_id, agreement_id) REFERENCES cat_contract (org_id, id)"
+                    ));
+                }
                 if matches!(table, HEADER | LINE) {
                     assert!(ddl.contains("CHECK (net_minor + vat_minor = gross_minor)"));
                 }
