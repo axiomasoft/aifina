@@ -6,8 +6,10 @@
 
 pub(crate) mod dual_db_sql;
 mod lifecycle;
+mod writer_retry;
 pub use lifecycle::LocalImmediateTx;
 pub use lifecycle::SqliteLifecycleHost;
+pub use writer_retry::WriterRetryPolicy;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

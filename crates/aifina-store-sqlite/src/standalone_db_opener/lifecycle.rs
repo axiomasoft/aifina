@@ -8,6 +8,7 @@ type GuardedWriterConn = (Connection, Option<StorageSafetyGuard>);
 pub struct SqliteLifecycleHost {
     db_path: PathBuf,
     bootstrap_org: Option<Arc<OrgId>>,
+    writer_retry: WriterRetryPolicy,
     sync_profile: SyncProfile,
     device_profile: DeviceProfile,
     read_only_mode: bool,
@@ -62,6 +63,7 @@ impl SqliteLifecycleHost {
         Ok(Self {
             db_path,
             bootstrap_org: None,
+            writer_retry: WriterRetryPolicy::default(),
             sync_profile,
             device_profile,
             read_only_mode: false,
@@ -95,6 +97,7 @@ impl SqliteLifecycleHost {
         Ok(Self {
             db_path,
             bootstrap_org: None,
+            writer_retry: WriterRetryPolicy::default(),
             sync_profile,
             device_profile,
             read_only_mode: true,
@@ -112,6 +115,13 @@ impl SqliteLifecycleHost {
     #[must_use]
     pub fn with_bootstrap_org(mut self, org: OrgId) -> Self {
         self.bootstrap_org = Some(Arc::new(org));
+        self
+    }
+
+    /// Choose a validated contention schedule before sharing this host.
+    #[must_use]
+    pub fn with_writer_retry(mut self, policy: WriterRetryPolicy) -> Self {
+        self.writer_retry = policy;
         self
     }
 
@@ -134,12 +144,12 @@ impl SqliteLifecycleHost {
             return Err(SqliteOpenError::Unavailable);
         }
         let bootstrap_org = self.bootstrap_org.clone();
+        let mut delays = self.writer_retry.delays();
         let guard = Arc::clone(&self.writer).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let Some((conn, _)) = guard.as_ref() else {
                 return Err(SqliteOpenError::Unavailable);
             };
-            let mut attempts = 0u8;
             loop {
                 match conn.execute_batch("BEGIN IMMEDIATE;") {
                     Ok(()) => {
@@ -148,15 +158,17 @@ impl SqliteLifecycleHost {
                             bootstrap_org,
                         });
                     }
-                    Err(rusqlite::Error::SqliteFailure(err, _))
-                        if (err.extended_code == 517 || err.code == ErrorCode::DatabaseBusy)
-                            && attempts < 5 =>
+                    Err(e @ rusqlite::Error::SqliteFailure(err, _))
+                        if err.code == ErrorCode::DatabaseBusy
+                            || err.extended_code == rusqlite::ffi::SQLITE_BUSY_SNAPSHOT =>
                     {
-                        attempts += 1;
-                        std::thread::sleep(Duration::from_millis(4 * u64::from(attempts)));
-                    }
-                    Err(rusqlite::Error::SqliteFailure(err, _)) if err.extended_code == 517 => {
-                        return Err(SqliteOpenError::BusySnapshotExhausted);
+                        if let Some(delay) = delays.next() {
+                            std::thread::sleep(delay);
+                        } else if err.extended_code == rusqlite::ffi::SQLITE_BUSY_SNAPSHOT {
+                            return Err(SqliteOpenError::BusySnapshotExhausted);
+                        } else {
+                            return Err(SqliteOpenError::Backend(e.to_string()));
+                        }
                     }
                     Err(e) => return Err(SqliteOpenError::Backend(e.to_string())),
                 }
