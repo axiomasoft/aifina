@@ -51,50 +51,9 @@ use crate::adapters::tax::transaction::Transaction;
 const NOW_MS: i64 = 1_800_000_000_000;
 const DIR: &str = "dir_00000000000000000000000001";
 
-struct NativeTaxHost;
-impl PackHost for NativeTaxHost {
-    type Runner = Self;
-    fn archive(&self, req: &InstallRequest) -> Result<Archive, ProblemDetails> {
-        aifina_tax_host::CountryPackHost.archive(req)
-    }
-    fn validate(&self, name: &str, xsd: &str, xml: &[u8]) -> Result<(), ProblemDetails> {
-        validate_xml_offline(name, xsd.as_bytes(), xml).map(|_| ())
-    }
-    fn component(
-        &self,
-        module: &[u8],
-        digest: &str,
-        _: &str,
-        _: i64,
-    ) -> Result<Self, ProblemDetails> {
-        (hex::encode(Sha256::digest(module)) == digest)
-            .then_some(Self)
-            .ok_or_else(|| {
-                ProblemDetails::from_code("aifina.tax.digest_mismatch", "wasm").with_status(422)
-            })
-    }
-}
-impl CountryTaxPackRunner for NativeTaxHost {
-    fn run_period_procedure(&mut self, code: &str, batch: &str) -> Result<String, ProblemDetails> {
-        let ds = aifina_pack_ru_wasm::dispatch_procedure(code, batch)
-            .map_err(|e| ProblemDetails::from_code(&e.code, e.detail).with_status(422))?;
-        let w: Vec<Value> = ds.into_iter().map(|d| json!({"entryKind":d.entry_kind,"sign":d.sign,"baseMinor":d.base_minor.to_string(),"taxMinor":d.tax_minor.to_string(),"account":d.gl_account_code,"tags":d.tags,"metadata":d.metadata_json})).collect();
-        canonicalize_jcs_string(&w).map_err(|e| {
-            ProblemDetails::from_code("aifina.tax.jcs", e.to_string()).with_status(422)
-        })
-    }
-    fn compile_return(
-        &mut self,
-        f: &str,
-        v: &str,
-        p: &str,
-        b: &[(String, i64)],
-        j: &str,
-    ) -> Result<Vec<u8>, ProblemDetails> {
-        compile_return_xml(f, v, p, b, j)
-            .map_err(|e| ProblemDetails::from_code(&e.code, e.detail).with_status(422))
-    }
-}
+#[path = "statutory_reporting_smoke/pack_host.rs"]
+mod pack_host;
+use pack_host::NativeTaxHost;
 
 fn id(p: &str) -> Result<String, Error> {
     Ok(PrefixedUlid::generate(p)?.to_string())
@@ -341,57 +300,9 @@ async fn compile_snapshot_and_zero_pii_leak() -> Result<(), Error> {
     Ok(())
 }
 
-struct LostAckEgress {
-    posts: AtomicUsize,
-    lookups: AtomicUsize,
-    receipts: Mutex<BTreeMap<String, Vec<u8>>>,
-}
-impl EgressPort for LostAckEgress {
-    fn send_signed_or_pinned_request<'a>(
-        &'a self,
-        req: &'a EgressRequest,
-    ) -> BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
-        Box::pin(async move {
-            self.posts.fetch_add(1, Ordering::SeqCst);
-            let k = req
-                .headers
-                .get("Idempotency-Key")
-                .cloned()
-                .unwrap_or_default();
-            self.receipts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    k,
-                    br#"{"delivered":true,"deliveryReceiptId":"sfr-rcpt-2026-001"}"#.to_vec(),
-                );
-            Err(
-                ProblemDetails::from_code("aifina.egress.lost_ack", "lost ACK after external POST")
-                    .with_status(503),
-            )
-        })
-    }
-    fn lookup_delivery_receipt<'a>(
-        &'a self,
-        _: &'a aifina_core::OrgId,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
-        Box::pin(async move {
-            self.lookups.fetch_add(1, Ordering::SeqCst);
-            Ok(self
-                .receipts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(key)
-                .cloned()
-                .map(|body_bytes| EgressResponse {
-                    status_code: 200,
-                    headers: BTreeMap::new(),
-                    body_bytes,
-                }))
-        })
-    }
-}
+#[path = "statutory_reporting_smoke/egress.rs"]
+mod egress;
+use egress::LostAckEgress;
 
 #[tokio::test]
 async fn efs1_lost_ack_single_post_and_workbench_schema() -> Result<(), Error> {
