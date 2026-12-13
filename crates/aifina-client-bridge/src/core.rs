@@ -40,6 +40,8 @@ mod analytics_smoke;
 #[cfg(test)]
 mod asset_smoke;
 #[cfg(test)]
+mod bank_refresh;
+#[cfg(test)]
 mod bfo_smoke;
 #[cfg(test)]
 mod copilot_smoke;
