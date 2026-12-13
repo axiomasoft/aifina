@@ -3,11 +3,11 @@
 mod bank_catalog;
 #[path = "../../aifina-api/tests/support/bank_day.rs"]
 mod bank_day;
-#[path = "support/bank_writer.rs"]
-mod bank_writer;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
-use bank_writer::inspect;
+#[path = "support/transaction_inspection.rs"]
+mod transaction_inspection;
+use transaction_inspection::inspect;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;

@@ -1,13 +1,13 @@
 //! Native statement commands, model faults and encrypted restart.
-#[path = "support/bank_writer.rs"]
-mod bank_writer;
 #[path = "../../aifina-api/tests/support/classifier_cases.rs"]
 mod classifier_cases;
 #[path = "../../aifina-api/tests/support/classifier_sources.rs"]
 mod classifier_sources;
 #[path = "support/encrypted_connection.rs"]
 mod encrypted_connection;
-use bank_writer::inspect as writer;
+#[path = "support/transaction_inspection.rs"]
+mod transaction_inspection;
+use transaction_inspection::inspect as writer;
 #[macro_use]
 #[path = "support/journal_host.rs"]
 mod journal_host;
