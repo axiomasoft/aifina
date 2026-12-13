@@ -380,3 +380,47 @@ pub(super) fn project(
     }
     Ok(rows)
 }
+
+// Proposed postings have no party. Only change the unassigned leaf, keeping
+// receivables and payables expanded. Without any booked rows the projection
+// has a signed net balance and no historical normal side.
+pub(super) fn project_closing(
+    row: &mut aifina_analytics::reports::trial_balance_osv::OsvRow,
+    lines: &[&ReportLine],
+    (before, after): (WireMoney, WireMoney),
+) -> Result<(), ProblemDetails> {
+    use aifina_ledger::domain::coa::AccountKind;
+    let kind = lines
+        .first()
+        .map_or(AccountKind::ActivePassive, |line| line.kind);
+    let mut leaves = BTreeMap::new();
+    for line in lines {
+        let n = i128::from(line.bu.minor);
+        *leaves.entry(line.party.as_ref()).or_insert(0_i128) +=
+            if line.side == LegSide::Debit { n } else { -n };
+    }
+    *leaves.entry(None).or_default() += i128::from(after.minor) - i128::from(before.minor);
+    let (mut dr, mut cr, mut warning) = (0_i128, 0_i128, None);
+    for net in leaves.into_values() {
+        match kind {
+            AccountKind::Active => {
+                dr += net;
+                if net < 0 {
+                    warning = Some("SYS_ACTIVE_RED_SALDO");
+                }
+            }
+            AccountKind::Passive => {
+                cr -= net;
+                if net > 0 {
+                    warning = Some("SYS_PASSIVE_RED_SALDO");
+                }
+            }
+            _ if net >= 0 => dr += net,
+            _ => cr -= net,
+        }
+    }
+    row.closing.dr = i64::try_from(dr).map_err(invalid)?;
+    row.closing.cr = i64::try_from(cr).map_err(invalid)?;
+    row.closing.warning = warning;
+    Ok(())
+}

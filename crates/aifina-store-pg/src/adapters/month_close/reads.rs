@@ -53,7 +53,11 @@ pub(crate) async fn query(
             .map_err(db_err)?;
             let sd_str = sd_raw.ok_or_else(|| {
                 ProblemDetails::from_code(
-                    "aifina.ledger.missing_close_inputs",
+                    if copilot {
+                        "aifina.copilot.invalid_month_close_inputs"
+                    } else {
+                        "aifina.ledger.missing_close_inputs"
+                    },
                     format!(
                         "month-close inputs missing for {}/{posting_period}",
                         book_code.as_str()
@@ -80,6 +84,8 @@ pub(crate) async fn query(
                     .bind(org)
                     .bind(ctx.tenant_id.as_str())
                     .bind(digest)
+                    .bind(&inp_key)
+                    .bind(&sd_str)
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_err)?;

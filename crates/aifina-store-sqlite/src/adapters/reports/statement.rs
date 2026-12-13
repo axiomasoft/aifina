@@ -129,6 +129,16 @@ pub(super) fn page(
             };
             let grain = SettlementGrain::Party;
             let secret = session_key(ctx)?;
+            let mut activity = BTreeMap::new();
+            if key == copilot::CLOSE && !p.f.postings.is_empty() {
+                let requested = p.projection_accounts();
+                for line in lines.iter().filter(|l| requested.contains(&l.account)) {
+                    activity
+                        .entry(&line.account)
+                        .or_insert_with(Vec::new)
+                        .push(line);
+                }
+            }
             let mut booked = BTreeMap::new();
             if key == copilot::CLOSE && p.f.postings.is_empty() {
                 for line in lines.iter().filter(|l| {
@@ -158,7 +168,7 @@ pub(super) fn page(
                     None
                 };
                 let preview = base.as_ref().map(|b| copilot::preview(p, b)).transpose()?;
-                for ((id, unit), row) in accounts {
+                for ((id, unit), mut row) in accounts {
                     if key == "reports.account_osv" && &id != account()? {
                         continue;
                     }
@@ -166,27 +176,30 @@ pub(super) fn page(
                         return Err(invalid("expected currency"));
                     };
                     let money = |n| Money::new(n, c).map_err(invalid);
+                    let balances = if let (Some(base), Some(preview)) = (&base, &preview) {
+                        let projected = preview.balance(id.as_str());
+                        let balances = copilot::close_balances(p, base, &booked, &id, projected)?;
+                        row.debit = projected.debit_turnover_minor;
+                        row.credit = projected.credit_turnover_minor;
+                        if !p.f.postings.is_empty() && balances.0 != balances.1 {
+                            let posted = activity.get(&id).map_or(&[][..], Vec::as_slice);
+                            copilot::project_closing(&mut row, posted, balances)?;
+                        }
+                        Some(balances)
+                    } else if key == copilot::CLOSE {
+                        let net = row
+                            .closing
+                            .dr
+                            .checked_sub(row.closing.cr)
+                            .ok_or_else(|| invalid("closing balance overflow"))?;
+                        let m = aifina_core::WireMoney::new(net, c);
+                        Some((m, m))
+                    } else {
+                        None
+                    };
                     let mut value = json!({"accountId":id,"period":window,"offBalance":off,"openingDr":money(row.opening.dr)?,"openingCr":money(row.opening.cr)?,"turnoverDr":money(row.debit)?,"turnoverCr":money(row.credit)?,"closingDr":money(row.closing.dr)?,"closingCr":money(row.closing.cr)?,"warning":row.closing.warning});
-                    if key == copilot::CLOSE {
+                    if let Some((before, after)) = balances {
                         value["account"] = json!(id);
-                        let (before, after) = if let (Some(base), Some(preview)) = (&base, &preview)
-                        {
-                            copilot::close_balances(
-                                p,
-                                base,
-                                &booked,
-                                &id,
-                                preview.balance(id.as_str()),
-                            )?
-                        } else {
-                            let net = row
-                                .closing
-                                .dr
-                                .checked_sub(row.closing.cr)
-                                .ok_or_else(|| invalid("closing balance overflow"))?;
-                            let m = aifina_core::WireMoney::new(net, c);
-                            (m, m)
-                        };
                         value["before"] = json!(before);
                         value["after"] = json!(after);
                     }

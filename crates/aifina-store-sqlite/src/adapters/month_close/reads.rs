@@ -53,7 +53,11 @@ pub(crate) fn query(
                 .map_err(db_err)?;
             let sd_str = sd_raw.ok_or_else(|| {
                 ProblemDetails::from_code(
-                    "aifina.ledger.missing_close_inputs",
+                    if copilot {
+                        "aifina.copilot.invalid_month_close_inputs"
+                    } else {
+                        "aifina.ledger.missing_close_inputs"
+                    },
                     format!(
                         "month-close inputs missing for {}/{posting_period}",
                         book_code.as_str()
@@ -78,7 +82,7 @@ pub(crate) fn query(
                 let bytes: Option<Vec<u8>> = conn
                     .query_row(
                         copilot::PACK_SQL,
-                        params![org, ctx.tenant_id.as_str(), digest],
+                        params![org, ctx.tenant_id.as_str(), digest, inp_key, sd_str],
                         |r| r.get(0),
                     )
                     .optional()

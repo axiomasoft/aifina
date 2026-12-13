@@ -11,8 +11,12 @@ use aifina_ledger::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// The pinned policy digest must identify an installed, publisher-authorized release for this tenant.
-pub const PACK_SQL: &str = "SELECT i.pack_bytes FROM tax_pack_install i JOIN regc_package p ON p.id=i.package_id AND p.manifest_hash=i.content_sha256 WHERE i.org_id=$1 AND i.tenant_id=$2 AND i.content_sha256=$3 AND i.status='ACTIVE'";
+/// Recheck the schedule and its ACTIVE release in one statement. The PG sensitive-read
+/// transaction also records an audit event and therefore runs at READ COMMITTED.
+pub const PACK_SQL: &str = "SELECT i.pack_bytes FROM tax_pack_install i
+ JOIN regc_package p ON p.id=i.package_id AND p.manifest_hash=i.content_sha256
+ JOIN org_setting s ON s.org_id=i.org_id
+ WHERE i.org_id=$1 AND i.tenant_id=$2 AND i.content_sha256=$3 AND i.status='ACTIVE' AND s.key=$4 AND s.value=$5";
 
 /// Require the period's complete control schedules before resolving its pack.
 pub fn schedule(
@@ -45,7 +49,10 @@ pub fn findings(
     if hex::encode(Sha256::digest(bytes)) != schedule.pack_sha256 {
         return Err(invalid("installed pack digest mismatch"));
     }
-    let archive = aifina_tax_host::atcp_archive::read_pack(bytes)?;
+    let schedule_digest =
+        aifina_core::jcs_sha256_hex(&schedule).map_err(|_| invalid("invalid schedule digest"))?;
+    let archive = aifina_tax_host::atcp_archive::read_pack(bytes)
+        .map_err(|_| invalid("invalid installed archive"))?;
     let rules = MonthCloseRules::from_verified_document(
         archive
             .files
@@ -63,6 +70,7 @@ pub fn findings(
             )?;
         }
     }
+    let pack_digest = schedule.pack_sha256.clone();
     let controls = schedule
         .resolve(currency)
         .map_err(|e| invalid(&e.to_string()))?;
@@ -75,6 +83,6 @@ pub fn findings(
     let report = snapshot.evaluate(period, &rules)?;
     let rows = report.findings.into_iter().map(|f| json!({"rule_code":f.rule_code,"severity":f.severity,"object_ref":f.object_ref,"message":f.message})).collect::<Vec<_>>();
     Ok(
-        json!({"postingPeriod":period,"checksEvaluated":report.checks_evaluated,"passed":report.passed,"rows":rows}),
+        json!({"postingPeriod":period,"scheduleSha256":schedule_digest,"packSha256":pack_digest,"checksEvaluated":report.checks_evaluated,"passed":report.passed,"rows":rows}),
     )
 }
