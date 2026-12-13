@@ -32,8 +32,9 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         &aifina_schema_gen::archive_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
-    payment_upgrade::rebuild(conn)?;
+    // Both rebuilds install the bank indexes, which already reference acquiring carry columns.
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
+    payment_upgrade::rebuild(conn)?;
     let mut upgraded_connection = false;
     if conn.table_exists(None, "bnk_connection").map_err(backend)? {
         for column in aifina_schema_gen::bank_tables::connection_upgrades() {

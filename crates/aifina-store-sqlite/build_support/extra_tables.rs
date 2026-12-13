@@ -1,10 +1,4 @@
-#[derive(Clone, Copy)]
-pub(super) enum ColKind {
-    Text,
-    Blob,
-    Int,
-    Bool,
-}
+use super::cdc::ColKind;
 
 impl ColKind {
     const fn required(self, name: &'static str) -> (&'static str, Self, bool) {

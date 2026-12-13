@@ -296,14 +296,24 @@ pub(super) fn installed_column(
     )
 }
 
+#[cfg(test)]
+#[path = "../../build_support/cdc.rs"]
+mod cdc;
+
 /// Install admission and capture on the tables and column names present in a deployed fixture.
 #[cfg(test)]
 pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&CDC_DDL[..CDC_TABLES[0].1.start])?;
-    let mut installed =
-        conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)")?;
+    let mut specs: std::collections::BTreeMap<_, _> = aifina_schema_gen::baseline_table_specs()
+        .into_iter()
+        .map(|spec| (spec.name, spec))
+        .collect();
+    let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
     for (name, range) in CDC_TABLES {
-        if !installed.query_row([name], |r| r.get::<_, bool>(0))? {
+        let installed = columns
+            .query_map([name], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        if installed.is_empty() {
             continue;
         }
         let sql = &CDC_DDL[range.clone()];
@@ -313,38 +323,11 @@ pub(super) fn install_predecessor_cdc(conn: &Connection) -> rusqlite::Result<()>
                 sql = sql.replace(column, &installed_column(conn, name, column)?);
             }
             conn.execute_batch(&sql)?;
-        } else if matches!(
-            *name,
-            "core_organization" | "fin_journal_entry" | "tax_return_snapshot"
-        ) {
-            let cols: &[&str] = match *name {
-                "core_organization" => &[
-                    "entity_timezone",
-                    "region_pod",
-                    "search_norm",
-                    "_unknown_fields",
-                ],
-                _ => &[
-                    "pinned_pack_sha256",
-                    "calc_wasm_sha256",
-                    "rule_trace_sha256",
-                ],
-            };
-            let mut compat = sql.to_owned();
-            for col in cols {
-                let exists: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                    [*name, *col],
-                    |r| r.get(0),
-                )?;
-                if !exists {
-                    compat = compat
-                        .replace(&format!(" OR OLD.{col} IS NOT NEW.{col}"), "")
-                        .replace(&format!(", '{col}', NEW.{col}"), "")
-                        .replace(&format!(", '{col}', OLD.{col}"), "");
-                }
-            }
-            conn.execute_batch(&compat)?;
+        } else if let Some(mut spec) = specs.remove(name) {
+            spec.columns.retain(|col| installed.contains(col.name));
+            let mut triggers = String::new();
+            cdc::emit_table(&mut triggers, &spec);
+            conn.execute_batch(&triggers)?;
         } else {
             conn.execute_batch(sql)?;
         }
