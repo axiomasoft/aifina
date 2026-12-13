@@ -208,16 +208,14 @@ impl JournalBuilder {
             if entry.lines.len() > 9000 {
                 return Err(invalid("line number exceeds 9000"));
             }
-            let red_flags: Vec<bool> = match per_entry_red_lines.get(entry_idx) {
-                Some(flags) if !flags.is_empty() => {
-                    if flags.len() != entry.lines.len() {
-                        return Err(invalid("line reversal flags length mismatch"));
-                    }
-                    flags.clone()
-                }
-                _ => vec![entry_red; entry.lines.len()],
-            };
-            let mut endpoints = Vec::new();
+            let red_flags = per_entry_red_lines
+                .get(entry_idx)
+                .filter(|flags| !flags.is_empty());
+            if red_flags.is_some_and(|flags| flags.len() != entry.lines.len()) {
+                return Err(invalid("line reversal flags length mismatch"));
+            }
+            let is_red = |index: usize| red_flags.map_or(entry_red, |flags| flags[index]);
+            let mut endpoints = Vec::with_capacity(entry.pairs.len());
             let mut used = BTreeSet::new();
             let mut sums = vec![0_i128; entry.lines.len()];
             for pair in &entry.pairs {
@@ -229,10 +227,10 @@ impl JournalBuilder {
                 if d >= sums.len() || c >= sums.len() || !used.insert((d, c)) {
                     return Err(invalid("invalid or duplicate pair"));
                 }
-                if red_flags[d] != red_flags[c] {
+                let pair_red = is_red(d);
+                if pair_red != is_red(c) {
                     return Err(invalid("correspondence pair mixes red and positive legs"));
                 }
-                let pair_red = red_flags[d];
                 for m in [pair.base_amount, pair.nu_amount] {
                     check_sign(m.minor, pair_red)?;
                     if m.currency != group.functional_currency {
@@ -249,19 +247,18 @@ impl JournalBuilder {
                     credit_leg_index: c,
                 });
             }
-            let legs: Vec<_> = entry.lines.iter().map(|l| l.leg.clone()).collect();
-            AccountPolicyValidator::validate_entry_legs(
+            let (_, resolved) = AccountPolicyValidator::validate_projected(
                 entry.book_code,
-                &legs,
+                &entry.lines,
                 accounts,
                 &endpoints,
+                |line| &line.leg,
             )?;
             let mut pnl = 0_i128;
-            for ((line, sum), &line_red) in entry.lines.iter().zip(sums).zip(&red_flags) {
+            for (index, ((line, sum), av)) in entry.lines.iter().zip(sums).zip(resolved).enumerate()
+            {
+                let line_red = is_red(index);
                 let leg = &line.leg;
-                let av = accounts
-                    .get(&leg.account_version_id)
-                    .ok_or_else(|| invalid("missing account version"))?;
                 let slice = TemporalSlice {
                     valid_on: entry.effective_occurred_on(group),
                     known_at_ms,

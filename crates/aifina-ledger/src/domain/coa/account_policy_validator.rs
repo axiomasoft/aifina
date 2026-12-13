@@ -53,6 +53,18 @@ impl AccountPolicyValidator {
         accounts: &BTreeMap<PrefixedUlid, AccountVersion>,
         corr_pairs: &[CorrespondencePair],
     ) -> Result<ValidatedEntrySummary, ProblemDetails> {
+        Self::validate_projected(entry_book, legs, accounts, corr_pairs, |leg| leg)
+            .map(|(summary, _)| summary)
+    }
+
+    /// Keep resolved versions in line order so posting can use the same validated references.
+    pub(crate) fn validate_projected<'a, T>(
+        entry_book: BookScope,
+        legs: &[T],
+        accounts: &'a BTreeMap<PrefixedUlid, AccountVersion>,
+        corr_pairs: &[CorrespondencePair],
+        project: impl Fn(&T) -> &LegInput,
+    ) -> Result<(ValidatedEntrySummary, Vec<&'a AccountVersion>), ProblemDetails> {
         if legs.len() < 2 {
             return Err(ProblemDetails::from_code(
                 "aifina.ledger.single_leg_forbidden",
@@ -61,14 +73,14 @@ impl AccountPolicyValidator {
             .with_status(422));
         }
 
-        let base_currency = legs[0].base_amount.currency;
+        let base_currency = project(&legs[0]).base_amount.currency;
         let mut resolved: Vec<&AccountVersion> = Vec::with_capacity(legs.len());
         let mut bal_dr: i128 = 0;
         let mut bal_cr: i128 = 0;
         let mut ob_dr: i128 = 0;
         let mut ob_cr: i128 = 0;
 
-        for leg in legs {
+        for leg in legs.iter().map(&project) {
             if leg.base_amount.currency != base_currency {
                 return Err(ProblemDetails::from_code(
                     "aifina.ledger.base_currency_mismatch",
@@ -149,7 +161,7 @@ impl AccountPolicyValidator {
                 )
                 .with_status(422)
             })?;
-            if dr_leg.side != LegSide::Debit || cr_leg.side != LegSide::Credit {
+            if project(dr_leg).side != LegSide::Debit || project(cr_leg).side != LegSide::Credit {
                 return Err(ProblemDetails::from_code(
                     "aifina.ledger.invalid_correspondence_pair",
                     "correspondence pair must link a debit leg to a credit leg",
@@ -207,11 +219,14 @@ impl AccountPolicyValidator {
                     .with_status(422)
             })?;
 
-        Ok(ValidatedEntrySummary {
-            balance_turnover,
-            off_balance_turnover,
-            leg_count: legs.len(),
-        })
+        Ok((
+            ValidatedEntrySummary {
+                balance_turnover,
+                off_balance_turnover,
+                leg_count: legs.len(),
+            },
+            resolved,
+        ))
     }
 
     /// Validates normal-side balance non-negativity for settlement leaves.
