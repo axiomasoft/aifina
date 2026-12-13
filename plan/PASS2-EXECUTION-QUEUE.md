@@ -237,9 +237,9 @@
 ### Card W6.1 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
 - [x] `L223` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.7a, `crates/aifina-migration/src/ingest/afmig_adapter.rs:1`. Slice b connects verified PII member references to custody and the encrypted vault, and exercises extractor and sandbox ingestion. *(closed W6.1b sha=4fb607b8)*
-- [ ] `L224` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.7a, `crates/aifina-migration/src/ingest/source_adapter.rs:1`. Slice b covers CommandBus persistence, bridge wiring, and tenant-local replay across SQLite and PG19 restarts.
+- [x] `L224` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.7a, `crates/aifina-migration/src/ingest/source_adapter.rs:1`. Slice b covers CommandBus persistence, bridge wiring, and tenant-local replay across SQLite and PG19 restarts. *(closed W6.1c sha=7c4ba273)*
 - [x] `L225` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P7.7a (1C Extractor & AFmig Core):** Defer Slice b EPF/sandbox/PII-vault custody handoff and CommandBus PG19+SQLite restart suites plus non-2-decimal currency scale and XLSX subconto boundary matrices. *(closed W6.1b sha=4fb607b8)*
-- [ ] `L229` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.7b, `crates/aifina-store-pg/src/adapters/migration_ingest.rs:1`. Run §6b.4 across all channels and topologies on PG19 as axioma_app and file-backed SQLite3MC. Cover FK upgrade, restart/replay, concurrent dedup, cross-tenant denial, and vault parity.
+- [x] `L229` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.7b, `crates/aifina-store-pg/src/adapters/migration_ingest.rs:1`. Run §6b.4 across all channels and topologies on PG19 as axioma_app and file-backed SQLite3MC. Cover FK upgrade, restart/replay, concurrent dedup, cross-tenant denial, and vault parity. *(closed W6.1c sha=7c4ba273)*
 - [ ] `L230` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.7b, `tools/1c-extractor/bin/aifina-batch-dump.sh:1`. Run §6b.5 with 1C Designer, representative donor configurations, isolated workers, and the complete card gate. Unsupported configuration-specific subledgers declare their adapter status in the manifest. *(dev-hardened W6.1b sha=4fb607b8)*
 
 ### Card W6.2 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
