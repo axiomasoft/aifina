@@ -236,6 +236,7 @@ pub(super) async fn report(
             .await?;
         metadata["claim"] =
             serde_json::to_value(ClaimCheck::try_from(put).map_err(invalid)?).map_err(invalid)?;
+        metadata["claim"]["pinnedWatermark"] = scrubbed["pinnedWatermark"].clone();
         json!({"content":[{"type":"resource_link","name":"OSV.xlsx","mimeType":XLSX,"uri":format!("{RESOURCE}{}",event_id.ulid_body())}],"isError":false})
     } else {
         json!({"content":[{"type":"text","text":canonicalize_jcs_string(&scrubbed).map_err(invalid)?}],"isError":false})

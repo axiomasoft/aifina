@@ -122,7 +122,14 @@ impl SqliteLocalCommandBus {
             return action.receipt().map(Some);
         }
         if key == aifina_store_sqlite::adapters::agent_events::RECORD {
-            return aifina_store_sqlite::adapters::agent_events::append(tx, ctx, now).map(Some);
+            let receipt = aifina_store_sqlite::adapters::agent_events::append(tx, ctx, now)?;
+            // Match the hosted bus. Only the request fingerprint leaves the evidence journal.
+            tx.conn().map_err(super::write_problem)?.execute(
+                "INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms)
+                 VALUES(?1,?2,?3,?4,'PENDING',?5,?5)",
+                (ctx.correlation_id.as_str(), ctx.org_id.as_str(), key, raw, now),
+            ).map_err(super::write_problem)?;
+            return Ok(Some(receipt));
         }
         if let Some(d) = data {
             return aifina_store_sqlite::adapters::migration_ingest::write(
