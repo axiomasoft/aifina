@@ -73,11 +73,7 @@ impl<'a> SqliteDeliveryClaims<'a> {
                 problem,
             }) => {
                 drop(tx);
-                let quarantine = self
-                    .host
-                    .begin_immediate_write()
-                    .await
-                    .map_err(super::db_err)?;
+                let quarantine = self.begin().await?;
                 SqliteEntitlementStore::persist_tamper_on_conn(
                     quarantine.conn().map_err(super::db_err)?,
                     &scope_key,

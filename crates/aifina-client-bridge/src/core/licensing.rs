@@ -172,11 +172,12 @@ impl SqliteLocalCommandBus {
             Err(rejected) => rejected,
         };
         drop(tx);
-        let protective = self
+        let mut protective = self
             .host
             .begin_immediate_write()
             .await
             .map_err(write_problem)?;
+        aifina_ports::DualDbSqlTx::verify_org(&mut protective, ctx).await?;
         let conn = protective.conn().map_err(write_problem)?;
         let problem = match rejected {
             SqliteActivateReject::Tamper {

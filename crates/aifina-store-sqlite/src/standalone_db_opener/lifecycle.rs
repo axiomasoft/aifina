@@ -178,6 +178,35 @@ impl SqliteLifecycleHost {
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?
     }
 
+    /// Bind the native tenant and execute the read in the very same SQLite snapshot.
+    /// The empty-catalog rule is identical to the one on the immediate writer.
+    pub async fn with_tenant_reader<T: Send + 'static>(
+        &self,
+        ctx: &aifina_core::TenantCtx,
+        map_backend: impl FnOnce(SqliteOpenError) -> aifina_core::ProblemDetails,
+        read: impl FnOnce(
+            &Connection,
+            &aifina_core::TenantCtx,
+        ) -> Result<T, aifina_core::ProblemDetails>
+        + Send
+        + 'static,
+    ) -> Result<T, aifina_core::ProblemDetails> {
+        let bootstrap = self.bootstrap_org.clone();
+        let ctx = ctx.clone();
+        self.with_reader(move |conn| {
+            let backend = |error: rusqlite::Error| SqliteOpenError::Backend(error.to_string());
+            let tx = conn.unchecked_transaction().map_err(backend)?;
+            let result = dual_db_sql::verify_binding(&tx, &ctx, bootstrap.as_deref())
+                .and_then(|()| read(&tx, &ctx));
+            if result.is_ok() {
+                tx.commit().map_err(backend)?;
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(map_backend)?
+    }
+
     /// Runs a read-only closure against a pooled reader connection (or falls back to the writer
     /// connection if no dedicated readers were configured).
     pub async fn with_reader<T, F>(&self, op: F) -> Result<T, SqliteOpenError>
@@ -396,42 +425,5 @@ impl SqliteLifecycleHost {
     }
 }
 
-/// Owned write transaction opened via `BEGIN IMMEDIATE` with automatic `ROLLBACK` on drop.
-pub struct LocalImmediateTx {
-    pub(super) bootstrap_org: Option<Arc<OrgId>>,
-    guard: Option<OwnedMutexGuard<Option<GuardedWriterConn>>>,
-}
-
-impl LocalImmediateTx {
-    /// Borrows the underlying SQLite writer [`Connection`].
-    pub fn conn(&self) -> Result<&Connection, SqliteOpenError> {
-        self.guard
-            .as_ref()
-            .and_then(|g| g.as_ref().map(|(c, _)| c))
-            .ok_or(SqliteOpenError::Unavailable)
-    }
-
-    /// Commits the transaction; if `COMMIT` fails (e.g. deferred FK error), explicitly rolls back
-    /// so the connection never remains wedged inside an open transaction.
-    pub fn commit(mut self) -> Result<(), SqliteOpenError> {
-        let guard = self.guard.take().ok_or(SqliteOpenError::Unavailable)?;
-        let (conn, _) = guard.as_ref().ok_or(SqliteOpenError::Unavailable)?;
-        conn.execute_batch("COMMIT;").map_err(|e| {
-            if !conn.is_autocommit() {
-                let _ = conn.execute_batch("ROLLBACK;");
-            }
-            SqliteOpenError::Backend(format!("commit/deferred FK failed: {e}"))
-        })
-    }
-}
-
-impl Drop for LocalImmediateTx {
-    fn drop(&mut self) {
-        if let Some(guard) = self.guard.take()
-            && let Some((conn, _)) = guard.as_ref()
-            && !conn.is_autocommit()
-        {
-            let _ = conn.execute_batch("ROLLBACK;");
-        }
-    }
-}
+mod writer;
+pub use writer::LocalImmediateTx;

@@ -146,7 +146,7 @@ fn outside_tenant() -> ProblemDetails {
     .with_status(403)
 }
 
-fn verify_binding(
+pub(super) fn verify_binding(
     conn: &Connection,
     ctx: &TenantCtx,
     bootstrap: Option<&aifina_core::OrgId>,
