@@ -54,9 +54,15 @@ export function AfFormRenderer({schema,transport,initialFilters,route}:{
     sessionStorage.setItem(key,String(seq));
     return 'cmd_'+String(seq).padStart(26,'0');
   }
-  function render(node:UiNodeBase):React.ReactNode {
+  function render(node:UiNodeBase & {
+    readonly readOnly?:boolean;
+    readonly proCodeHookRef?:{readonly hookId:string};
+  }):React.ReactNode {
     if(node.component==='AfWebViewSlot') return <AfWebViewSlot key={JSON.stringify([schema.revisionId,node.id,node.extensionId,node.resourceUri])}
       node={node} proxyOrigin={import.meta.env.VITE_STUDIO_SANDBOX_ORIGIN}/>;
+    if(node.component==='AfField' && node.readOnly===true)
+      return <div key={node.id} data-af-component={node.component} role="textbox"
+        aria-label={node.label ?? node.id} aria-readonly="true">{node.label ?? node.id}</div>;
     if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
       currency={selection.filters?.currency ?? 'EUR'} rowId={schema.revisionId.replace(/^.*?_/, 'row_')}
       transport={transport} nextId={nextId}/>;
@@ -75,7 +81,10 @@ export function AfFormRenderer({schema,transport,initialFilters,route}:{
       {selection.filters && node.queryRef==='reports.card' && <AfDataGrid key={selection.epoch} columns={node.columns ?? []}
         epoch={selection.epoch} filters={selection.filters} transport={transport}/>}
     </section>;
-    return <div key={node.id} data-af-component={node.component}>{node.label}{node.title}{node.children?.map(render)}</div>;
+    return <div key={node.id} data-af-component={node.component}>{node.label}{node.title}
+      {typeof node.proCodeHookRef?.hookId==='string' && <span>{node.proCodeHookRef.hookId}</span>}
+      {node.children?.map(render)}</div>;
   }
-  return route ? <main data-route={route}>{render(schema.root)}</main> : <>{render(schema.root)}</>;
+  const form=<>{schema.title && <h1>{schema.title}</h1>}{render(schema.root)}</>;
+  return route ? <main data-route={route}>{form}</main> : form;
 }

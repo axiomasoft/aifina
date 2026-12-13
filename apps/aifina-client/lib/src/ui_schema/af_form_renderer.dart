@@ -34,6 +34,13 @@ class _FormState extends State<AfFormRenderer> {
         initialFilters: widget.initialFilters,
       );
     }
+    if (n['component'] == 'AfField' && n['readOnly'] == true) {
+      return Semantics(
+        textField: true,
+        readOnly: true,
+        child: Text(n['label'] as String? ?? n['id'] as String),
+      );
+    }
     if (n['fieldKind'] == 'money' && widget.edit != null) {
       return _MoneyField(
         key: ValueKey(n['id']),
@@ -58,6 +65,8 @@ class _FormState extends State<AfFormRenderer> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (n['label'] case final String label) Text(label),
+        if (n['title'] case final String title) Text(title),
+        if (n['proCodeHookRef'] case {'hookId': final String hookId}) Text(hookId),
         for (final child in (n['children'] as List<Object?>? ?? [])) node(child as Json),
       ],
     );
