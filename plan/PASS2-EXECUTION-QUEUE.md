@@ -177,8 +177,8 @@
 - [ ] `L182` (Tier B [Neon High]): - [PASS-2] P6.5a — `packs/ru/transport-gov/src/on_docnpno_503_knd1184076.rs:1`. Validate the deployed form renderer with the official ON_DOCNPNO 5.03 XSD and operator fixtures. Exercise proof-gated submission and licensed SKZI restamping over archived originals. *(dev-hardened W5.5b sha=3c84998b)*
 - [x] `L183` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.5b H1–H2 · `packs/ru/transport-gov/src/archive/mod.rs:1`. Exercise all retention events and contested holds, consent withdrawal, byte-preserving PII shred, populated SQLite3MC/PG19 upgrade, restart, backup rollback, tenant isolation and concurrent writers. *(closed W5.5a sha=169dff26)*
 - [ ] `L184` (Tier A [Hydrogen xHigh]): - [PASS-2] P6.5b H3–H4 · `packs/ru/transport-gov/src/archive/restamp.rs:1` and `package.rs:1`. Run licensed CryptCP/TSA rollover and outage recovery with real detached evidence, and official offline XSD/uppsala parity with operator PDO, mandate/revocation, deadline, prior-file and 95 MiB scan fixtures. *(dev-hardened W5.5b sha=3c84998b)*
-- [ ] `L185` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.6a — `crates/aifina-schema-gen/src/asset_tables.rs:1`. Verify populated SQLite3MC and PG19 upgrades, restart, concurrent supersession and live tenant isolation when the store adapters land.
-- [ ] `L186` (Tier B [Neon Medium]): - [PASS-2] P6.6a — `crates/aifina-assets/src/temporal_revision.rs:1`. Exercise the full estimate, production and valuation boundary matrix and replay disposal through the transactional outbox.
+- [x] `L185` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P6.6a — `crates/aifina-schema-gen/src/asset_tables.rs:1`. Verify populated SQLite3MC and PG19 upgrades, restart, concurrent supersession and live tenant isolation when the store adapters land. *(closed W5.5c sha=8fa9ae15)*
+- [x] `L186` (Tier B [Neon Medium]): - [PASS-2] P6.6a — `crates/aifina-assets/src/temporal_revision.rs:1`. Exercise the full estimate, production and valuation boundary matrix and replay disposal through the transactional outbox. *(closed W5.5c sha=8fa9ae15)*
 
 ### Card W5.6 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
