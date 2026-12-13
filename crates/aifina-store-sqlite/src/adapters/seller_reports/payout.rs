@@ -52,11 +52,18 @@ pub(super) async fn link(
         vec![org.into(),entry.as_str().into(),h["document_id"].as_str().into(),h["contract_id"].as_str().into(),h["currency"].as_str().into(),
         bank.amount.minor.into(),bank.booking_date.to_string().into(),h["journal_entry_id"].as_str().into()]).await?;
     db.execute("INSERT INTO mkt_payout_reconciliation(org_id,id,seller_cabinet_id,report_id,bank_statement_row_id,journal_entry_id,amount_minor)
-        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(org_id,bank_statement_row_id) DO NOTHING",
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
         vec![org.into(),PrefixedUlid::generate("pay").map_err(invalid)?.to_string().into(),sel.cabinet_id.as_str().into(),h["id"].as_str().into(),
         id.as_str().into(),entry.as_str().into(),bank.amount.minor.into()]).await?;
-    one(db,"SELECT id FROM mkt_payout_reconciliation WHERE org_id=$1 AND report_id=$2 AND bank_statement_row_id=$3 AND journal_entry_id=$4 AND amount_minor=$5",
-        vec![org.into(),h["id"].as_str().into(),id.as_str().into(),entry.as_str().into(),bank.amount.minor.into()]).await?;
+    // Either unique key can collide. Only the exact original evidence is a replay.
+    let saved = db.rows("SELECT id FROM mkt_payout_reconciliation WHERE org_id=$1 AND report_id=$2
+        AND bank_statement_row_id=$3 AND journal_entry_id=$4 AND amount_minor=$5 AND seller_cabinet_id=$6",
+        bind![org, h["id"].as_str(), id.as_str(), entry.as_str(), bank.amount.minor, sel.cabinet_id.as_str()]).await?;
+    if saved.is_empty() {
+        return Err(
+            invalid("statement or journal already linked to another payout").with_status(409),
+        );
+    }
     Ok(())
 }
 

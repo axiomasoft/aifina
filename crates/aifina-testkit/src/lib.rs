@@ -23,6 +23,8 @@ mod register_scenario;
 pub mod report_delivery_scenario;
 pub mod report_drilldown_scenario;
 pub mod rollup_snapshot_scenario;
+#[cfg(feature = "ru-harness")]
+pub mod seller_scenario;
 
 #[cfg(feature = "migration-archive")]
 pub mod extractor_archive;

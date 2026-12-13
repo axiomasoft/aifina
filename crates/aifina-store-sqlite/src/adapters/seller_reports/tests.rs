@@ -212,6 +212,9 @@ impl Fixture {
         Ok(())
     }
     fn journal(&self, bank: bool) -> Test<String> {
+        self.journal_amount(bank, 10_000)
+    }
+    fn journal_amount(&self, bank: bool, minor: i64) -> Test<String> {
         let entry = JournalEntryId::generate();
         let (debit, credit) = if bank {
             (CASH_VERSION, RECEIVABLE_VERSION)
@@ -228,6 +231,7 @@ impl Fixture {
         );
         fixture.document = Some(self.doc.clone());
         fixture.statutory = true;
+        fixture.amount = minor;
         let mut posting = fixture.posting()?;
         for entry in &mut posting.entries {
             entry.lines[usize::from(bank)].leg.hot_slots.contract_id = Some(self.contract.clone());
@@ -276,7 +280,7 @@ async fn replay_and_posting_lock() -> Test {
     );
     assert_eq!(tax::query_ability(GET), Some("sellers.report.read"));
     f.stage(10001, 10000, "pending", false, false).await?;
-    assert!(f.write(POST, json!({})).await.is_err());
+    delivery::rejected(f.write(POST, json!({})).await, 400)?;
     f.stage(10001, 10000, "end", true, true).await?;
     f.stage(10001, 10000, "paid", true, false).await?;
     assert!(f.stage(10001, 9999, "changed", true, false).await.is_err());
@@ -288,6 +292,10 @@ async fn replay_and_posting_lock() -> Test {
     assert_eq!(data["postingStatus"], "BLOCKED_DELTA_MISMATCH");
     assert!(data["diagnostic"]["problem"]["hint"].is_string());
     assert_eq!(data["diagnostic"]["retentionCode"], "FEE-8");
+    assert_eq!(
+        f.write(POST, json!({})).await?["postingStatus"],
+        "BLOCKED_DELTA_MISMATCH"
+    );
     assert_eq!(f.group_count()?, 0);
     f.writer.with(|db|{
         let id=data["aggregateId"].as_str().ok_or_else(||invalid("report id"))?;
@@ -317,21 +325,7 @@ async fn bank_payout() -> Test {
     );
     assert_eq!(f.get().await?["payout"]["residual"]["minor"], "10000");
     let receipt = f.journal(true)?;
-    let row = PrefixedUlid::generate("bnk")?;
-    {
-        let db = f.writer.0.lock().map_err(invalid)?;
-        let org = f.ctx.org_id.as_str();
-        let ids = (
-            PrefixedUlid::generate("bnk")?,
-            PrefixedUlid::generate("acc")?,
-            PrefixedUlid::generate("imp")?,
-        );
-        db.execute("INSERT INTO bnk_connection(org_id,id,provider_code,proxyma_secret_ref) VALUES(?1,?2,'bank','vault:bank')",(org,ids.0.as_str()))?;
-        db.execute("INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,'00000000000000000000','000000000','RUB')",(org,ids.1.as_str(),ids.0.as_str()))?;
-        db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES(?1,?2,?3,?4,?5,?5)",params![org,ids.2.as_str(),ids.1.as_str(),"a".repeat(64),DAY])?;
-        db.execute("INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,journal_entry_id,counterparty_name,counterparty_inn,purpose)
-        VALUES(?1,?2,?3,?4,?5,10000,'RUB',1,0,?6,0,'receipt','POSTED_SETTLED',?7,'Seller','12345','Payout')",params![org,row.as_str(),ids.1.as_str(),ids.2.as_str(),DAY,"b".repeat(64),receipt])?;
-    }
+    let row = delivery::statement(&f, &receipt, 10000, "12345")?;
     let groups = f.group_count()?;
     for _ in 0..2 {
         f.write(PAYOUT, json!({"bankStatementRowId":row})).await?;
@@ -349,3 +343,6 @@ async fn bank_payout() -> Test {
     assert_eq!(f.group_count()?, groups);
     Ok(())
 }
+
+#[path = "../../../tests/seller_reports/delivery.rs"]
+mod delivery;
