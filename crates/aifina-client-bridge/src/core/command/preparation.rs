@@ -102,6 +102,7 @@ impl LocalCommand<'_> {
             &cmd.command_key,
             &cmd.idempotency_key,
             payload,
+            payload_jcs,
             now_ms,
         )
         .await?;

@@ -7,23 +7,15 @@ impl SqliteLocalCommandBus {
     pub(super) fn commit_with_seal(&self, tx: LocalImmediateTx) -> Result<(), ProblemDetails> {
         let (new_effect_seq, doc_numbers) = {
             let conn = tx.conn().map_err(write_problem)?;
-            conn.execute(
-                "UPDATE _aifina_authority_state SET effect_seq = effect_seq + 1 WHERE id = 1;",
-                [],
-            )
-            .map_err(write_problem)?;
-
-            let eff: i64 = conn
-                .query_row(
-                    "SELECT effect_seq FROM _aifina_authority_state WHERE id = 1;",
-                    [],
-                    |r| r.get(0),
+            let eff:i64=conn.prepare_cached(
+                    "UPDATE _aifina_authority_state SET effect_seq = effect_seq + 1 WHERE id = 1 RETURNING effect_seq"
                 )
+                .and_then(|mut stmt| stmt.query_row([],|row|row.get(0)))
                 .map_err(write_problem)?;
 
             let mut docs = BTreeMap::new();
             let mut stmt = conn
-                .prepare("SELECT series_key, last_number FROM sys_doc_sequence;")
+                .prepare_cached("SELECT series_key, last_number FROM sys_doc_sequence;")
                 .map_err(write_problem)?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))

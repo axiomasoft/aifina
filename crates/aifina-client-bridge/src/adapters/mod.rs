@@ -11,7 +11,7 @@ use aifina_ports::ports::payroll::{PayrollCommandHandler, uses_controlled_egress
 use aifina_ports::{BoxFuture, EgressPort, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::standalone_db_opener::{SqliteLifecycleHost, SqliteOpenError};
 use hmac::{Hmac, Mac};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 tokio::task_local! {
@@ -47,13 +47,13 @@ pub(crate) fn build_payroll_handler(host_secret: &[u8; 32]) -> Arc<dyn PayrollCo
 
 /// Redacts sensitive HR PII fields before storing `local_cmd_receipt.payload_jcs`, preserving
 /// exact idempotency replay and conflict detection via a host-keyed HMAC-SHA256 digest + opaque IDs.
-pub(crate) fn redact_receipt_payload_jcs(
+pub(crate) fn redact_receipt_payload_jcs<'a>(
     cmd_key: &str,
-    raw_jcs: &str,
+    raw_jcs: &'a str,
     payload: &Value,
     host_secret: Option<&[u8; 32]>,
     org_id: &str,
-) -> Result<String, ProblemDetails> {
+) -> Result<std::borrow::Cow<'a, str>, ProblemDetails> {
     let has_pii = matches!(
         cmd_key,
         "hr.order.hire" | "hr.efs1.submit_signed" | "payroll.npd.confirm_receipt"
@@ -64,7 +64,7 @@ pub(crate) fn redact_receipt_payload_jcs(
             || m.contains_key("operationalContactPii")
     });
     if !has_pii {
-        return Ok(raw_jcs.to_owned());
+        return Ok(std::borrow::Cow::Borrowed(raw_jcs));
     }
     let Some(sec) = host_secret else {
         return Err(ProblemDetails::from_code(
@@ -104,7 +104,8 @@ pub(crate) fn redact_receipt_payload_jcs(
             }
         }
     }
-    canonicalize_jcs_string(&json!(red))
+    canonicalize_jcs_string(&red)
+        .map(std::borrow::Cow::Owned)
         .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))
 }
 
@@ -122,6 +123,7 @@ pub(crate) async fn pre_tx_prepare_payroll(
     key: &str,
     idempotency_key: &str,
     payload: &Value,
+    payload_jcs: &str,
     now_ms: i64,
 ) -> Result<Option<Value>, ProblemDetails> {
     if !uses_controlled_egress(key) {
@@ -146,10 +148,8 @@ pub(crate) async fn pre_tx_prepare_payroll(
     {
         return Ok(None);
     }
-    let raw = canonicalize_jcs_string(payload)
-        .map_err(|e| ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string()))?;
     match handler
-        .pre_tx_prepare(ctx, key, &raw, now_ms, &claims)
+        .pre_tx_prepare(ctx, key, payload_jcs, now_ms, &claims)
         .await?
     {
         Some(prepared) => Ok(Some(serde_json::from_str(&prepared).map_err(|e| {
@@ -427,4 +427,30 @@ pub(crate) fn start_rollups(
             }
         }
     });
+}
+
+#[test]
+fn receipt_reuses_public_json_and_redacts_sensitive_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    use std::borrow::Cow;
+    let ordinary = json!({"name":"Operations"});
+    let raw = canonicalize_jcs_string(&ordinary)?;
+    let public = redact_receipt_payload_jcs("org.direction.create", &raw, &ordinary, None, "org")?;
+    assert!(matches!(public,Cow::Borrowed(value) if value.as_ptr()==raw.as_ptr()));
+    let private = json!({"directionId":"a","snilsRaw":"private"});
+    let raw = canonicalize_jcs_string(&private)?;
+    let redact = |org: &str| {
+        redact_receipt_payload_jcs("hr.order.hire", &raw, &private, Some(&[57; 32]), org)
+    };
+    let sealed = redact("a")?;
+    assert_eq!(sealed, redact("a")?);
+    assert_ne!(sealed, redact("b")?);
+    let value: Value = serde_json::from_str(&sealed)?;
+    assert_eq!(value["directionId"], "a");
+    assert_eq!(value["sensitivePayloadRedacted"], true);
+    assert_eq!(value["requestDigestHmac"].as_str().map(str::len), Some(64));
+    assert!(value.get("snilsRaw").is_none());
+    assert_eq!(sealed, canonicalize_jcs_string(&value)?);
+    Ok(())
 }
