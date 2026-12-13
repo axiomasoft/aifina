@@ -191,8 +191,8 @@
 ### Card W5.7 — Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
 - [ ] `L192` (Tier B [Neon Medium]): - **[PASS-2] P6.8a / P6.8 §6a.4:** `crates/aifina-assets/src/bfo_balancer/thousand_rub_balancer.rs:17` — 2,000 balanced cases covering signed boundaries, frozen and zero plugs, permutations and three-date equity margins.
-- [ ] `L193` (Tier B [Neon Medium]): - **[PASS-2] P6.8 §6b.3:** `packs/ru/transport-gov/src/bfo_0710099_v511.rs:57` — expand the capital-contribution profile to full and simplified corpus, audit attachments, gross classified cash flows and comprehensive GL mappings. Run mirror/shadow validation, reproducible pack build and veraPDF.
-- [ ] `L194` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P6.8 §6b.4:** `packs/ru/transport-gov/src/bfo/mod.rs:100` — verify PG19/SQLite3MC restart, upgrades and FKs, concurrent generation/sealing, custody retry, persistent holds, replay and cross-tenant enforcement.
+- [x] `L193` (Tier B [Neon Medium]): - **[PASS-2] P6.8 §6b.3:** `packs/ru/transport-gov/src/bfo_0710099_v511.rs:57` — expand the capital-contribution profile to full and simplified corpus, audit attachments, gross classified cash flows and comprehensive GL mappings. Run mirror/shadow validation, reproducible pack build and veraPDF. *(closed W5.7b sha=d11db24c)*
+- [x] `L194` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P6.8 §6b.4:** `packs/ru/transport-gov/src/bfo/mod.rs:100` — verify PG19/SQLite3MC restart, upgrades and FKs, concurrent generation/sealing, custody retry, persistent holds, replay and cross-tenant enforcement. *(closed W5.7b sha=d11db24c)*
 - [ ] `L195` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P7.1a — `crates/aifina-schema-gen/src/analytics_tables.rs:1`. Verify populated SQLite3MC/PG19 upgrades, live direction and sensitivity policies, replay and consistent snapshots with the storage adapters.
 - [ ] `L196` (Tier B [Neon High] [PG19 Docker]): - **[PASS-2] P7.1a (SKD2 SemanticQuery & RPT Rollups Core):** Defer populated PG19/SQLite3MC stripe upgrades, live direction/sensitivity FORCE RLS enforcement, snapshot tail-merge replay, and full boundary matrices to PASS-2.
 
