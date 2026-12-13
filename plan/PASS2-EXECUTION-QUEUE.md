@@ -109,9 +109,9 @@
 ### Card W4.4 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
 - [x] `L130` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.2b — `crates/aifina-parser-sandbox/src/bank_statement_worker.rs:1`. Extend closed-day evidence beyond single-day 1C account balances to multi-day files and CAMT OPBD/CLBD. Check ledger mapping and multi-currency reconciliation on both engines. *(closed W4.4a sha=dd1a0f1e)*
-- [ ] `L131` (Tier A [Hydrogen xHigh]): - [PASS-2] P5.2b — `packs/ru/connector/bank/src/statement/model.rs:1`. Exercise deployed classifier compatibility, malformed replies, timeout and changing approvals across transports.
+- [ ] `L131` [DEV-HARDENED W4.4b] (Tier A [Hydrogen xHigh]): - [PASS-2] P5.2b — `packs/ru/connector/bank/src/statement/model.rs:1`. Exercise deployed classifier compatibility, malformed replies, timeout and changing approvals across transports.
 - [ ] `L134` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `packs/ru/connector/bank/src/statement/mod.rs:146`: run live PG19 Paired FORCE RLS 2-org isolation, PG19/SQLite3MC restart/upgrade/FK, full E2E-13 (88510000 minor), concurrent poll/import/lost-ACK, and partial-poll `occurrence_seq` suites.
-- [ ] `L135` (Tier B [Neon Medium]): - `[PASS-2]` `crates/aifina-parser-sandbox/src/bank_statement_worker.rs:52` & `packs/ru/connector/bank/src/statement/draft.rs:83`: extend closed-day balance extraction to multi-day 1C and CAMT OPBD/CLBD, plus full `RuleFacts` priority 10–50 pack wiring and classifier fault/timeout matrix.
+- [x] `L135` (Tier B [Neon Medium]): - `[PASS-2]` `crates/aifina-parser-sandbox/src/bank_statement_worker.rs:52` & `packs/ru/connector/bank/src/statement/draft.rs:83`: extend closed-day balance extraction to multi-day 1C and CAMT OPBD/CLBD, plus full `RuleFacts` priority 10–50 pack wiring and classifier fault/timeout matrix. *(closed W4.4b sha=6c69114c)*
 - [ ] `L137` (Tier B [Neon Medium]): - [PASS-2] P5.3a — `packs/ru/connector/bank/src/order_58n_builder.rs:180` (payment smoke test) and `crates/aifina-schema-gen/src/payment_order_table.rs:61` (DDL smoke test). Extend checksum, withholding and edited-order boundary coverage and verify live tenant isolation and upgrade/restart behavior when the store and transport adapters land.
 
 ### Card W4.5 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
