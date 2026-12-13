@@ -2,16 +2,12 @@ mod migration;
 use crate::PgStoreError;
 pub use migration::migrate;
 pub(crate) mod transaction;
-use aifina_assets::adapters::sql as assets_repo;
-use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
-use aifina_store_sqlite::adapters::tax::stock_command;
+use aifina_store_sqlite::adapters::tax::dispatch::{self, Dispatch, Host};
 pub use aifina_store_sqlite::adapters::tax::{command_ability, query_ability};
 use aifina_store_sqlite::adapters::{seller_reports, stock, stock_storage};
 use aifina_store_sqlite::engines::bank::storage as bank;
-use aifina_store_sqlite::engines::bfo;
-use aifina_store_sqlite::engines::{archive, edo_commands as edo, ocr, ukep};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
 pub use bank::check_receipt;
@@ -33,138 +29,43 @@ pub async fn command(
     idempotency: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    aifina_store_sqlite::adapters::sibling::admit_unsigned_command(key)?;
-    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), false)?;
-    let raw = canonicalize_jcs_string(payload).map_err(aifina_tax::adapters::storage::failure)?;
-    if seller_reports::ability(key).is_some() {
-        return seller_reports::command(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            payload,
-            idempotency,
-            now,
-        )
-        .await;
-    }
-    if stock::command_ability(key).is_some() {
-        stock_live()?;
-        let run = stock::Execution {
-            ctx,
-            key: idempotency,
-            now,
-            hash: aifina_core::jcs_sha256_hex(payload)
-                .map_err(aifina_tax::adapters::storage::failure)?,
-        };
-        let mut tx = transaction::Transaction(conn);
-        return stock_command(&mut tx, &run, key, payload, &raw).await;
-    }
-    if key == deal::CREATE {
-        if crate::current_pg_sandbox_mode() {
-            return Err(deal::hidden());
-        }
-        let mut repo = super::metadata::Repository {
-            conn,
-            ctx,
-            now,
-            sandbox: false,
-        };
-        return aifina_store_sqlite::adapters::sibling::deals::create(
-            &mut repo,
-            ctx,
-            payload,
-            idempotency,
-            now,
-        )
-        .await;
-    }
-    if bfo::ability(key).is_some() {
-        return super::ru_tks::bfo::command(conn, ctx, key, &raw, now).await;
-    }
-    if assets_repo::command_ability(key).is_some() {
-        if crate::current_pg_sandbox_mode() {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.access_denied",
-                "asset accounting requires a live organization",
-            )
-            .with_status(403));
-        }
-        return assets_repo::command(&mut transaction::Transaction(conn), ctx, key, &raw, now)
-            .await;
-    }
-    if archive::command_ability(key).is_some() {
-        if crate::current_pg_sandbox_mode() {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.access_denied",
-                "archive requires a live organization",
-            )
-            .with_status(403));
-        }
-        return archive::command(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            &raw,
-            now,
-            true,
-        )
-        .await;
-    }
-    if key == ocr::INTAKE {
-        if crate::current_pg_sandbox_mode() {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.access_denied",
-                "OCR requires a live organization",
-            )
-            .with_status(403));
-        }
-        return ocr::storage::save(&mut transaction::Transaction(conn), ctx, &raw, now).await;
-    }
-    if super::primary_docs::command_ability(key).is_some() {
-        return super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await;
-    }
-    if ukep::command_ability(key).is_some() {
-        return super::ukep_mchd::command(conn, ctx, key, payload, now).await;
-    }
-    if edo::command_ability(key).is_some() {
-        if crate::current_pg_sandbox_mode() {
-            return Err(ProblemDetails::from_code(
-                "aifina.authz.access_denied",
-                "EDO requires a live organization",
-            )
-            .with_status(403));
-        }
-        return edo::enqueue(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            payload,
-            idempotency,
-        )
-        .await;
-    }
-    if bank::command_ability(key).is_some() {
-        return bank::enqueue(
-            &mut transaction::Transaction(conn),
-            ctx,
-            key,
-            &raw,
-            idempotency,
-            now,
-        )
-        .await;
-    }
-    aifina_store_sqlite::engines::tks::submission_orchestrator::command(
+    let host = Host::Server {
+        sandbox: crate::current_pg_sandbox_mode(),
+    };
+    let pending = dispatch::command_in_tx(
         &mut transaction::Transaction(conn),
-        &aifina_tax_host::CountryPackHost,
         ctx,
         key,
-        &raw,
+        payload,
         idempotency,
         now,
-        "encode(f.payload,'hex')",
+        host,
     )
-    .await
+    .await?;
+    match pending {
+        Dispatch::Complete(receipt) => Ok(receipt),
+        Dispatch::Deal => {
+            let mut repo = super::metadata::Repository {
+                conn,
+                ctx,
+                now,
+                sandbox: false,
+            };
+            aifina_store_sqlite::adapters::sibling::deals::create(
+                &mut repo,
+                ctx,
+                payload,
+                idempotency,
+                now,
+            )
+            .await
+        }
+        Dispatch::Filing(raw) => super::ru_tks::bfo::command(conn, ctx, key, &raw, now).await,
+        Dispatch::Primary(raw) => {
+            super::primary_docs::command(conn, ctx, key, &raw, idempotency, now).await
+        }
+        Dispatch::Signature => super::ukep_mchd::command(conn, ctx, key, payload, now).await,
+    }
 }
 /// Return a consistent tax read to the semantic query transport.
 pub async fn query(
@@ -175,7 +76,10 @@ pub async fn query(
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     if key.starts_with("inventory.") {
-        stock_live()?;
+        Host::Server {
+            sandbox: crate::current_pg_sandbox_mode(),
+        }
+        .stock_live()?;
     }
     aifina_store_sqlite::adapters::tax::query_in_tx(
         &mut transaction::Transaction(conn),
@@ -211,17 +115,6 @@ pub(crate) fn check_response(key: &str, raw: &str) -> Result<(), ProblemDetails>
         && let Ok(problem) = serde_json::from_str::<ProblemDetails>(raw)
     {
         return Err(problem);
-    }
-    Ok(())
-}
-
-fn stock_live() -> Result<(), ProblemDetails> {
-    if crate::current_pg_sandbox_mode() {
-        return Err(ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "stock requires live scope",
-        )
-        .with_status(403));
     }
     Ok(())
 }

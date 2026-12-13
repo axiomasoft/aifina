@@ -68,22 +68,9 @@ use aifina_assets::adapters::sql as assets_repo;
 use aifina_bridges::sibling::deal;
 use aifina_core::{OrgId, PrefixedUlid};
 use aifina_stock::{LockedItem, PostingPlan, StockPostingPort};
-/// Capability registry shared with direct CQRS and the native bridge.
-pub fn command_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::INTAKE)
-        .then_some("doc.primary.draft")
-        .or_else(|| seller_reports::ability(key))
-        .or_else(|| stock::command_ability(key))
-        .or_else(|| super::sibling::command_ability(key))
-        .or_else(|| bfo::ability(key))
-        .or_else(|| assets_repo::command_ability(key))
-        .or_else(|| archive::command_ability(key))
-        .or_else(|| super::primary_docs::command_ability(key))
-        .or_else(|| ukep::command_ability(key))
-        .or_else(|| edo::command_ability(key))
-        .or_else(|| bank::command_ability(key))
-        .or_else(|| crate::engines::tks::submission_orchestrator::command_ability(key))
-}
+pub mod dispatch;
+pub use dispatch::command_ability;
+use dispatch::{Dispatch, Host};
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
     (key == ocr::GET)
@@ -127,68 +114,35 @@ pub fn command(
     if conn.is_autocommit() {
         return Err(failure("active transaction required"));
     }
-    super::sibling::admit_unsigned_command(key)?;
-    aifina_tax::adapters::dispatch::authorize(ctx, command_ability(key), true)?;
-    let raw = canonicalize_jcs_string(payload).map_err(failure)?;
     let mut tx = transaction::Transaction(conn);
-    let result = if seller_reports::ability(key).is_some() {
-        immediate(seller_reports::command(
-            &mut tx,
-            ctx,
-            key,
-            payload,
-            idempotency,
-            now,
-        ))?
-    } else if stock::command_ability(key).is_some() {
-        let run = stock::Execution {
-            ctx,
-            key: idempotency,
-            now,
-            hash: aifina_core::jcs_sha256_hex(payload).map_err(failure)?,
-        };
-        immediate(stock_command(&mut tx, &run, key, payload, &raw))?
-    } else if key == deal::CREATE {
-        let mut repo = super::metadata::Repository {
-            conn,
-            ctx,
-            now,
-            sandbox: false,
-        };
-        super::sibling::deals::create(&mut repo, ctx, payload, idempotency, now)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite deal write yielded"))??
-    } else if bfo::ability(key).is_some() {
-        super::ru_tks::bfo::command(conn, ctx, key, &raw, now)?
-    } else if assets_repo::command_ability(key).is_some() {
-        immediate(assets_repo::command(&mut tx, ctx, key, &raw, now))?
-    } else if archive::command_ability(key).is_some() {
-        immediate(archive::command(&mut tx, ctx, key, &raw, now, false))?
-    } else if key == ocr::INTAKE {
-        immediate(ocr::storage::save(&mut tx, ctx, &raw, now))?
-    } else if super::primary_docs::command_ability(key).is_some() {
-        super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
-            .now_or_never()
-            .ok_or_else(|| failure("SQLite command yielded"))??
-    } else if ukep::command_ability(key).is_some() {
-        super::ukep_mchd::command(conn, ctx, key, payload, now)?
-    } else if edo::command_ability(key).is_some() {
-        immediate(edo::enqueue(&mut tx, ctx, key, payload, idempotency))?
-    } else if bank::command_ability(key).is_some() {
-        immediate(bank::enqueue(&mut tx, ctx, key, &raw, idempotency, now))?
-    } else {
-        crate::engines::tks::submission_orchestrator::command(
-            &mut tx,
-            &aifina_tax_host::CountryPackHost,
-            ctx,
-            key,
-            &raw,
-            idempotency,
-            now,
-            "hex(f.payload)",
-        )
-        .now_or_never()
-        .ok_or_else(|| failure("unexpected asynchronous storage call"))??
+    let result = match immediate(dispatch::command_in_tx(
+        &mut tx,
+        ctx,
+        key,
+        payload,
+        idempotency,
+        now,
+        Host::Standalone,
+    ))? {
+        Dispatch::Complete(receipt) => receipt,
+        Dispatch::Deal => {
+            let mut repo = super::metadata::Repository {
+                conn,
+                ctx,
+                now,
+                sandbox: false,
+            };
+            super::sibling::deals::create(&mut repo, ctx, payload, idempotency, now)
+                .now_or_never()
+                .ok_or_else(|| failure("SQLite deal write yielded"))??
+        }
+        Dispatch::Filing(raw) => super::ru_tks::bfo::command(conn, ctx, key, &raw, now)?,
+        Dispatch::Primary(raw) => {
+            super::primary_docs::command(conn, ctx, key, &raw, idempotency, now)
+                .now_or_never()
+                .ok_or_else(|| failure("SQLite command yielded"))??
+        }
+        Dispatch::Signature => super::ukep_mchd::command(conn, ctx, key, payload, now)?,
     };
     let item: Value = serde_json::from_str(&result).map_err(failure)?;
     conn.execute(
