@@ -410,6 +410,9 @@ async fn ukep_http_proof_and_prepared_custody_bytes() -> Result<(), Error> {
     let mut wrong = body.clone();
     wrong["signature"]["cmsBytes"] = json!([98, 101, 116]);
     post(approved("bytes"), &wrong, 403, DENY).await?;
+    let mut wrong = body.clone();
+    wrong["signature"]["pin"] = json!("synthetic-pin");
+    post(approved("signature-pin"), &wrong, 403, DENY).await?;
     let expiry = inner["iat"].as_i64().ok_or("iat")? + 60;
     f.state.set_clock_override_epoch_secs(Some(expiry));
     post(approved("expired"), &body, 403, DENY).await?;
