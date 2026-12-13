@@ -41,7 +41,11 @@ impl Connector<'_> {
         };
         let data = serde_json::json!({"orgId":self.ctx.org_id, "jobId":w.job,
             "requestKey":w.job,"fence":w.dispatch_fence});
-        let ack: Evidence = decode(&self.call(op, &data).await?)?;
+        let response = self.call(op, &data).await?;
+        if let Some(reply) = refusal::limited(&response, self.now) {
+            return Ok(reply);
+        }
+        let ack: Evidence = decode(&response)?;
         if ack.org_id != self.ctx.org_id
             || ack.provider != w.provider
             || ack.connection_id != w.connection

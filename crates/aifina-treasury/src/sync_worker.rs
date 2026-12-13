@@ -196,6 +196,11 @@ pub enum Reply {
     Ticket(SbpDynamicQrTicket),
     /// Normalized statement.
     Statement(Box<RawBankStatementBatch>),
+    /// Gateway refused the call (HTTP 429). Only replay-safe operations can be requeued.
+    RateLimited {
+        /// Validated Retry-After delay in milliseconds, or use deterministic backoff.
+        retry_after_ms: Option<i64>,
+    },
     /// Provider rejected this access credential.
     Unauthorized,
 }

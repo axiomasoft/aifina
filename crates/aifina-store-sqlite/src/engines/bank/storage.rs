@@ -311,6 +311,9 @@ pub async fn transition(
         return Ok(Progress::Idle);
     };
     let changed = match reply {
+        Reply::RateLimited { retry_after_ms } => {
+            return recovery::refused(db, org, &w, retry_after_ms, now).await;
+        }
         reply if recovery::is_refresh(&w) => recovery::finish(db, org, &w, reply, now).await?,
         Reply::UnusedDraft if matches!(w.operation, Operation::DraftStatus(_)) => {
             super::job_recovery::unused(db, org, &w, now).await?

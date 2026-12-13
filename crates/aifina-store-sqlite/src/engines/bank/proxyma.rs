@@ -29,7 +29,10 @@ tokio::task_local! {
     pub static DRAFT_APPROVAL: Option<Approval>;
 }
 
+mod draft;
 mod journal;
+use draft::decode_draft;
+mod refusal;
 /// Resolve a lost draft ACK by its original key. Never send the payment again.
 /// A missing, ambiguous or mismatched answer leaves the reservation untouched.
 pub async fn reconcile_draft(
@@ -333,18 +336,7 @@ impl BankTransport for Proxyma {
                         evidence: Some(&ev),
                         ..c
                     };
-                    return match connector
-                        .push_payment_order_draft(
-                            &ctx.org_id,
-                            &BankConnectionId(work.connection.as_prefixed().clone()),
-                            &proof,
-                            order,
-                        )
-                        .await
-                    {
-                        Err(e) if e.status == 401 => Ok(Reply::Unauthorized),
-                        r => r.map(Reply::Draft),
-                    };
+                    connector.upload(&proof, order).await?
                 }
                 Operation::Refresh | Operation::RefreshStatus => {
                     let mut data = serde_json::json!({"orgId":ctx.org_id, "jobId":work.job,
@@ -363,11 +355,15 @@ impl BankTransport for Proxyma {
                         .await?
                 }
             };
+            if let Some(reply) = refusal::limited(&response, now) {
+                return Ok(reply);
+            }
             if response.status_code == 401 {
                 return Ok(Reply::Unauthorized);
             }
             Ok(match &work.operation {
-                Operation::Draft { .. } | Operation::DraftStatus(_) | Operation::QrStatus(_) => {
+                Operation::Draft { .. } => Reply::Draft(decode_draft(&response)?),
+                Operation::DraftStatus(_) | Operation::QrStatus(_) => {
                     return Err(upstream());
                 }
                 Operation::RefreshStatus => Reply::Status(decode(&response)?),
@@ -437,40 +433,11 @@ impl BankConnectorPort for Connector<'_> {
     ) -> BoxFuture<'a, Result<BankDraftUploadReceipt, ProblemDetails>> {
         Box::pin(async move {
             self.bind(org, conn)?;
-            verify_order(self.ctx, proof, self.evidence, order, self.now / 1000)?;
-            let Operation::Draft {
-                order: reserved,
-                form_jcs,
-            } = &self.work.operation
-            else {
-                return Err(upstream());
-            };
-            if **reserved != *order || self.work.job.as_str() != order.order_id.as_str() {
-                return Err(upstream());
+            let response = self.upload(proof, order).await?;
+            if matches!(response.status_code, 401 | 429) {
+                return Err(upstream().with_status(response.status_code));
             }
-            let status = self.profile()?.draft_status();
-            let url = self.draft_url()?;
-            let bytes =
-                aifina_treasury::payments::draft_only_enforcer::DraftOnlyEgressEnforcer::prepare(
-                    url.path(),
-                    form_jcs.as_bytes(),
-                    status,
-                )
-                .map_err(|_| upstream())?;
-            let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| upstream())?;
-            if serde_json::from_value::<ValidatedPaymentOrder58n>(data.clone())
-                .map_err(|_| upstream())?
-                != *order
-            {
-                return Err(upstream());
-            }
-            let response = self.call("draft.upload", &data).await?;
-            if response.status_code == 401 {
-                return Err(upstream().with_status(401));
-            }
-            let receipt: BankDraftUploadReceipt = decode(&response)?;
-            validate_receipt(&receipt)?;
-            Ok(receipt)
+            decode_draft(&response)
         })
     }
 }

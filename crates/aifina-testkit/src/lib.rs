@@ -11,6 +11,7 @@ pub mod license;
 pub mod journal_scenario;
 pub mod number_scenario;
 mod register_scenario;
+pub mod rollup_snapshot_scenario;
 
 #[cfg(feature = "migration-archive")]
 pub mod extractor_archive;
