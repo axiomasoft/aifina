@@ -20,7 +20,7 @@ class AfFormRenderer extends StatefulWidget {
 }
 
 class _FormState extends State<AfFormRenderer> {
-  int sequence = 0;
+  static int sequence = 0;
   Widget node(Json n) {
     if (n['component'] == 'AfWebViewSlot') {
       return AfWebViewSlot(key: ValueKey([widget.schema.revisionId,n['id'],n['extensionId'],n['resourceUri']].join('|')),
@@ -102,6 +102,13 @@ class _MoneyState extends State<_MoneyField> {
   void initState() {
     super.initState();
     focus.addListener(blur);
+    controller.addListener(guardComposition);
+  }
+
+  bool get isComposing => !controller.value.composing.isCollapsed;
+
+  void guardComposition() {
+    if (isComposing) revision++;
   }
 
   void blur() {
@@ -109,6 +116,7 @@ class _MoneyState extends State<_MoneyField> {
   }
 
   Future<void> submit() async {
+    if (isComposing) return;
     final issued = ++revision;
     try {
       final minor = await widget.submit(controller.text);
@@ -132,6 +140,7 @@ class _MoneyState extends State<_MoneyField> {
   void dispose() {
     focus.removeListener(blur);
     focus.dispose();
+    controller.removeListener(guardComposition);
     controller.dispose();
     super.dispose();
   }
@@ -140,6 +149,7 @@ class _MoneyState extends State<_MoneyField> {
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
       const SingleActivator(LogicalKeyboardKey.escape): () {
+        if (isComposing) return;
         revision++;
         controller.value = TextEditingValue(text: confirmed);
         setState(() => error = null);

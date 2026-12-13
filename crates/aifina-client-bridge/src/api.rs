@@ -237,7 +237,7 @@ pub struct GridSession {
 
 /// Opaque handle for a transient direct-entry form.
 pub struct FormSession {
-    pub(crate) state: std::sync::Mutex<crate::grid_session::DraftState>,
+    pub(crate) state: aifina_studio::adapters::DraftState,
 }
 
 /// Selector for which of the 3 independent keystore slots unlocks the standalone database.

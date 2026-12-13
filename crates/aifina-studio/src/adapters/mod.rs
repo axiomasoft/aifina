@@ -97,6 +97,53 @@ pub fn paste_spreadsheet(
     )
 }
 
+#[derive(Default)]
+struct Draft {
+    form: Option<form_edit::DraftForm>,
+    latest: Option<PrefixedUlid>,
+}
+
+/// A single transient draft and its last accepted operation, shared by both transports.
+#[derive(Default)]
+pub struct DraftState(Mutex<Draft>);
+
+impl DraftState {
+    /// Check the operation before decoding the amount. Failed previews remain retryable.
+    pub fn edit<'de>(
+        &self,
+        payload: impl serde::Deserializer<'de>,
+    ) -> Result<EditReceipt, ProblemDetails> {
+        use serde::Deserialize;
+        let invalid = |e: String| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", e).with_status(422)
+        };
+        let input = serde_json::Value::deserialize(payload).map_err(|e| invalid(e.to_string()))?;
+        let id = input["clientOpId"]
+            .as_str()
+            .ok_or_else(|| invalid("missing operation".into()))?;
+        let op = PrefixedUlid::parse(id).map_err(|e| invalid(e.to_string()))?;
+        let mut state = self.0.lock().map_err(|_| {
+            ProblemDetails::from_code("aifina.studio.invalid_session", "form lock poisoned")
+                .with_status(500)
+        })?;
+        if state
+            .latest
+            .as_ref()
+            .is_some_and(|last| last.prefix() != op.prefix() || last >= &op)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.stale_edit",
+                "operation already superseded",
+            )
+            .with_status(409));
+        }
+        let edit = serde_json::from_value(input).map_err(|e| invalid(e.to_string()))?;
+        let receipt = form_edit::DraftForm::edit(&mut state.form, edit)?;
+        state.latest = Some(op);
+        Ok(receipt)
+    }
+}
+
 struct ActiveWindow {
     epoch: u32,
     filters_hash: String,

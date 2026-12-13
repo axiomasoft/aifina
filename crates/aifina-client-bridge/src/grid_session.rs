@@ -4,14 +4,9 @@ use crate::{
     core::problem_from_core,
 };
 use aifina_core::{ProblemDetails, canonicalize_jcs_string, scan_json_strict};
-use aifina_studio::adapters::{form_edit::DraftForm, grid_window::WindowRequest};
+use aifina_studio::adapters::grid_window::WindowRequest;
 use serde::de::DeserializeOwned;
 
-#[derive(Default)]
-pub(crate) struct DraftState {
-    draft: Option<DraftForm>,
-    latest: Option<aifina_core::PrefixedUlid>,
-}
 pub(crate) fn invalid(detail: impl ToString) -> ProblemDetailsDto {
     problem_from_core(
         ProblemDetails::from_code("aifina.studio.invalid_session", detail.to_string())
@@ -31,31 +26,11 @@ pub(crate) async fn window(session: &GridSession, raw: &str) -> Result<String, P
     canonicalize_jcs_string(&window).map_err(invalid)
 }
 pub(crate) fn edit(session: &FormSession, raw: &str) -> Result<String, ProblemDetailsDto> {
-    let mut state = session
+    scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+    let receipt = session
         .state
-        .lock()
-        .map_err(|_| invalid("form lock poisoned"))?;
-    let input: serde_json::Value = decode(raw)?;
-    let op = input["clientOpId"]
-        .as_str()
-        .ok_or_else(|| invalid("missing operation"))?;
-    let op = aifina_core::PrefixedUlid::parse(op).map_err(invalid)?;
-    if state
-        .latest
-        .as_ref()
-        .is_some_and(|last| last.prefix() != op.prefix() || last >= &op)
-    {
-        return Err(problem_from_core(
-            ProblemDetails::from_code("aifina.studio.stale_edit", "operation already superseded")
-                .with_status(409),
-        ));
-    }
-    let receipt = DraftForm::edit(
-        &mut state.draft,
-        serde_json::from_value(input).map_err(invalid)?,
-    )
-    .map_err(problem_from_core)?;
-    state.latest = Some(op);
+        .edit(&mut serde_json::Deserializer::from_str(raw))
+        .map_err(problem_from_core)?;
     canonicalize_jcs_string(&receipt).map_err(invalid)
 }
 

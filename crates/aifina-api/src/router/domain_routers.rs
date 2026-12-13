@@ -79,7 +79,9 @@ pub(super) fn ledger_and_docs_router() -> OpenApiRouter<Arc<ApiState>> {
             )
             .route(
                 "/api/v1/ui/form-preview",
-                post(crate::routes::analytics::form_preview),
+                post(crate::routes::analytics::form_preview).layer(axum::Extension(Arc::new(
+                    crate::routes::analytics::FormSessions::default(),
+                ))),
             )
             .route(
                 "/api/v1/analytics/grid-window",

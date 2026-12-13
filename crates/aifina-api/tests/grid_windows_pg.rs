@@ -60,7 +60,11 @@ async fn send(bus: &dyn CommandBus, c: &TenantCtx, call: Call) -> Check<Issued> 
     ))
 }
 async fn fetch(app: &Router, q: Value, status: u16) -> Check<Value> {
-    let (actual, _, raw) = http_host::post(app, WINDOW, "window-read", &q).await?;
+    post_json(app, WINDOW, q, status).await
+}
+
+async fn post_json(app: &Router, path: &str, q: Value, status: u16) -> Check<Value> {
+    let (actual, _, raw) = http_host::post(app, path, "window-read", &q).await?;
     let v: Value = serde_json::from_slice(&raw)?;
     assert_eq!(actual.as_u16(), status, "{v}");
     assert_eq!(raw.as_ref(), canonicalize_jcs_bytes(&v)?);
@@ -88,9 +92,8 @@ async fn preview(app: &Router) -> Check {
     assert_eq!(bytes.as_ref(), canonicalize_jcs_bytes(&schema)?);
     grid::screen(&schema);
     let path = "/api/v1/ui/form-preview";
-    let (status, _, raw) = http_host::post(app, path, "preview-edit", &grid::edit(1, "17")).await?;
-    assert_eq!(status, 200);
-    let v: Value = serde_json::from_slice(&raw)?;
+    let submit = |q, status| post_json(app, path, q, status);
+    let v = submit(grid::edit(1, "17"), 200).await?;
     assert_eq!(
         v,
         json!({"ackClientOpId":"cmd_00000000000000000000000001","sequence":1,"cascadeGen":1,
@@ -98,11 +101,36 @@ async fn preview(app: &Router) -> Check {
     );
     let mut invalid = grid::edit(2, "91");
     invalid["field"] = "a/b".into();
-    let (status, _, raw) = http_host::post(app, path, "preview-bad", &invalid).await?;
-    assert_eq!(status, 422);
     assert_eq!(
-        serde_json::from_slice::<Value>(&raw)?["code"],
+        submit(invalid, 422).await?["code"],
         "axioma.studio.invalid_edit"
+    );
+    let accepted = submit(grid::edit(3, "91"), 200).await?;
+    assert_eq!(accepted["sequence"], 2);
+    assert_eq!(accepted["patch"][0]["value"]["minor"], "91");
+    assert_eq!(
+        submit(grid::edit(4, "9007199254740993"), 422).await?["code"],
+        "aifina.validation.invalid_payload"
+    );
+    let mut foreign_prefix = grid::edit(5, "5");
+    foreign_prefix["clientOpId"] = "row_00000000000000000000000005".into();
+    for stale in [
+        grid::edit(1, "5"),
+        grid::edit(2, "5"),
+        grid::edit(3, "5"),
+        grid::edit(3, "9007199254740993"),
+        foreign_prefix,
+    ] {
+        assert_eq!(
+            submit(stale, 409).await?["code"],
+            "aifina.studio.stale_edit"
+        );
+    }
+    let retry = submit(grid::edit(4, "93"), 200).await?;
+    assert_eq!(retry["sequence"], 3);
+    assert_eq!(
+        retry["patch"][0]["value"],
+        json!({"minor":"93","currency":"USD"})
     );
     for limit in [79, 201] {
         let mut bad = request(7);

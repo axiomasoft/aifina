@@ -92,7 +92,7 @@ async fn preview(core: &Core) -> Check {
     let e = edit(4, "9007199254740993").expect_err("over ledger ceiling");
     assert_eq!(
         (e.status, e.code.as_str()),
-        (422, "aifina.studio.invalid_session")
+        (422, "aifina.validation.invalid_payload")
     );
     let v: Value = serde_json::from_str(&edit(4, "93")?)?;
     assert_eq!(v["sequence"], 3);
