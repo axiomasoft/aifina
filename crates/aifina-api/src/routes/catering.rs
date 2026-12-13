@@ -60,7 +60,7 @@ pub(crate) async fn delta(
         let now=current_epoch_secs(&s);
         let year=year.map_err(invalid)?.year.unwrap_or(jiff::Timestamp::from_second(now).map_err(invalid)?.to_zoned(jiff::tz::TimeZone::UTC).year());
         let q=QueryRequest{view_key:catering::DELTA.into(),filters:json!({"year":year}),cursor:None,limit:1};
-        let mut data=if let Some((host,_))=&s.sibling.catering.bindings.local{
+        let mut data=if s.placement_router.is_none() && let Some((host,_))=&s.sibling.catering.bindings.local{
             aifina_store_sqlite::adapters::sibling::deals::LocalDeals(host,now*1000).execute(&c.tenant_ctx,q).await?
         }else{s.semantic_query.execute(&c.tenant_ctx,q).await?}.data;
         if !data["command"].is_null(){

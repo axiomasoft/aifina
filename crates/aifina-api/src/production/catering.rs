@@ -5,7 +5,7 @@ use crate::{
 };
 use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, scan_json_strict};
-use aifina_ports::{EntitlementPort, FileCustodyPort};
+use aifina_ports::FileCustodyPort;
 use aifina_store_sqlite::{
     adapters::{
         catering::{self, Admission},
@@ -89,7 +89,9 @@ pub(crate) async fn admit(
     {
         return Err(p);
     }
-    let enabled = if let Some((host, license)) = &s.sibling.catering.bindings.local {
+    let enabled = if s.placement_router.is_none()
+        && let Some((host, license)) = &s.sibling.catering.bindings.local
+    {
         let (org, license) = (ctx.org_id.clone(), license.clone());
         host.with_reader(move |db| {
             Ok(license.check_slot_on_conn(db, org.as_str(), "conf:resto", now))
@@ -100,8 +102,10 @@ pub(crate) async fn admit(
         s.entitlement_store
             .as_ref()
             .ok_or_else(|| unavailable("missing licensing store"))?
-            .check_slot_enabled(&ctx.org_id, "conf:resto")
+            .resolve_port_envelope_for_org(ctx)
             .await?
+            .enabled_slots
+            .contains("conf:resto")
     };
     if !enabled {
         return Err(missing_slot());

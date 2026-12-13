@@ -3,7 +3,7 @@ use aifina_pack_ru_pack_builder::release_candidate::{prepare_catering_region, pr
 use aifina_store_sqlite::engines::bank::acquiring::RECONCILE;
 use seed::{ACCOUNT, receipt, statement};
 use std::io::{Cursor, Write};
-const PATH: &str = "/api/v1/seams/catering/shifts";
+pub(super) const PATH: &str = "/api/v1/seams/catering/shifts";
 const FEE: &str = "doc_00000000000000000000000500";
 
 pub(super) async fn install(h: &Host) -> Test {
@@ -95,7 +95,7 @@ fn card() -> Value {
 }
 pub(super) async fn fiscal(h: &Host, app: &Router, match_bank: bool) -> Test<Value> {
     let source = custody(&*h.vault, &ORG.parse()?, card()).await?;
-    h.post(
+    h.request(
         app,
         PATH,
         &source,
@@ -107,16 +107,16 @@ pub(super) async fn fiscal(h: &Host, app: &Router, match_bank: bool) -> Test<Val
     let mut bad = card();
     bad["economicDate"] = json!("2026-04-13");
     let wrong = custody(&*h.vault, &ORG.parse()?, bad).await?;
-    h.post(app, PATH, &wrong, "register-day", 422, INVALID)
+    h.request(app, PATH, &wrong, "register-day", 422, INVALID)
         .await?;
     let mut missing = card();
     missing["salesCateringOwnMinor"] = json!("28150001");
     missing["refunds"] = json!([{"grossMinor":"1","saleKind":"CATERING_OWN","tender":"CASH","originalShiftUlid":"ext_00000000000000000000000099"}]);
     let missing = custody(&*h.vault, &ORG.parse()?, missing).await?;
-    h.post(app, PATH, &missing, "missing-original", 422, INVALID)
+    h.request(app, PATH, &missing, "missing-original", 422, INVALID)
         .await?;
     let remove = h.fail_insert("cmd_receipt").await?;
-    h.post(
+    h.request(
         app,
         PATH,
         &source,
@@ -140,7 +140,7 @@ pub(super) async fn fiscal(h: &Host, app: &Router, match_bank: bool) -> Test<Val
     let barrier = tokio::sync::Barrier::new(2);
     let race = async |key: &str| {
         barrier.wait().await;
-        h.post(app, PATH, &source, key, 200, "").await
+        h.request(app, PATH, &source, key, 200, "").await
     };
     let (a, b) = tokio::join!(race("late-receipt"), race("economic-retry"));
     let first = a?;
@@ -155,6 +155,17 @@ pub(super) async fn fiscal(h: &Host, app: &Router, match_bank: bool) -> Test<Val
         );
     }
     h.count("resto_catering_149_status s JOIN tax_pack_install b ON b.content_sha256=s.base_digest AND b.org_id=s.org_id JOIN tax_pack_install r ON r.content_sha256=s.region_digest AND r.org_id=s.org_id WHERE s.region='RU-30' AND s.decision='ELIGIBLE' AND s.valid_through='2026-12-31' AND s.rsv_wage_minor=6000000 AND s.own_net_minor=80000",1).await?;
+    let delta = h
+        .request(
+            app,
+            "/api/v1/seams/catering/tax-delta?year=2026",
+            &Value::Null,
+            "decision",
+            200,
+            "",
+        )
+        .await?;
+    assert_eq!(delta["decision"], "ELIGIBLE");
     Ok(first)
 }
 
@@ -192,13 +203,13 @@ async fn bank(h: &Host) -> Test {
 pub(super) async fn restart(h: &Host, app: &Router, first: &Value) -> Test {
     let v = custody(&*h.vault, &ORG.parse()?, card()).await?;
     for key in ["late-receipt", "economic-retry", "after-reopen"] {
-        let r = h.post(app, PATH, &v, key, 200, "").await?;
+        let r = h.request(app, PATH, &v, key, 200, "").await?;
         assert_eq!(&r, first);
     }
     let mut bad = card();
     bad["zReportNumber"] = json!(11);
     let changed = custody(&*h.vault, &ORG.parse()?, bad).await?;
-    h.post(app, PATH, &changed, "different-digest", 409, MISMATCH)
+    h.request(app, PATH, &changed, "different-digest", 409, MISMATCH)
         .await?;
     let digest = jcs_sha256_hex(&v)?;
     h.count(&format!("resto_shift_report r JOIN fin_entry_seal e ON e.entry_id=r.journal_id AND e.org_id=r.org_id JOIN cmd_receipt c ON c.org_id=r.org_id AND c.payload_sha256=r.source_digest WHERE r.source_digest='{digest}' AND r.cash_minor=150000 AND r.card_minor=20000000 AND r.sbp_minor=8000000 AND r.own_minor=28150000 AND r.currency='RUB'"),1).await?;
@@ -217,7 +228,84 @@ pub(super) async fn restart(h: &Host, app: &Router, first: &Value) -> Test {
         h.count(&format!("fin_journal_corr_pair p JOIN fin_account_version d ON d.id=p.debit_account_ver_id AND d.org_id=p.org_id JOIN fin_account_version c ON c.id=p.credit_account_ver_id AND c.org_id=p.org_id JOIN fin_journal_entry j ON j.org_id=p.org_id AND j.id=p.entry_id JOIN fin_entry_seal s ON s.entry_id=j.id AND s.org_id=j.org_id WHERE j.occurred_on='2026-04-13' AND p.book_code='RSBU' AND d.code='{dr}' AND c.code='57.03' AND p.base_amount_minor={n}"),1).await?;
     }
     assert_eq!(h.one("SELECT CAST(SUM(CASE WHEN l.side='debit' THEN l.amount_minor ELSE -l.amount_minor END) AS TEXT) FROM fin_journal_line l JOIN fin_account_version a ON a.id=l.account_version_id AND a.org_id=l.org_id WHERE a.code='57.03' AND l.book_code='RSBU'").await?,"0");
-    Ok(())
+    fiscal_history(h, app).await
+}
+
+async fn fiscal_history(h: &Host, app: &Router) -> Test {
+    let id = |n: u32| format!("ext_{n:026}");
+    let send = async |n: u32, mut v: Value, reason: &str| -> Test {
+        v["shiftUlid"] = json!(id(n));
+        v["zReportNumber"] = json!(n);
+        let source = custody(&*h.vault, &ORG.parse()?, v).await?;
+        let key = format!("fiscal-{n}");
+        if reason.is_empty() {
+            h.request(app, PATH, &source, &key, 200, "").await?;
+        } else {
+            let snapshot="SELECT (SELECT count(*) FROM resto_shift_report)||'/'||(SELECT count(*) FROM fin_posting_group)||'/'||
+                (SELECT count(*) FROM fin_entry_seal)||'/'||(SELECT count(*) FROM fin_journal_line)||'/'||(SELECT count(*) FROM cmd_receipt)||'/'||
+                (SELECT count(*) FROM resto_catering_149_status)||'/'||(SELECT count(*) FROM sys_outbox)";
+            let before = h.one(snapshot).await?;
+            let problem = h.request(app, PATH, &source, &key, 422, INVALID).await?;
+            assert_eq!(problem["detail"], reason, "{key}");
+            assert_eq!(h.one(snapshot).await?, before, "{key}");
+        }
+        Ok(())
+    };
+    for (i, key, new_ref) in [
+        (0usize, "rrn", "0002"),
+        (1, "qrcId", "00000000000000000000000000000002"),
+    ] {
+        let mut v = card();
+        let mut slip = v["slips"][i].take();
+        slip["receiptUlid"] = json!(id(201));
+        v["slips"] = json!([slip]);
+        send(
+            20 + u32::try_from(i)?,
+            v.clone(),
+            "duplicate electronic slip",
+        )
+        .await?;
+        slip[key] = json!(new_ref);
+        slip["grossMinor"] = json!("1000");
+        let mut other = slip.clone();
+        other["receiptUlid"] = json!(id(202));
+        other["grossMinor"] = json!("2000");
+        v["slips"] = json!([slip, other]);
+        send(22 + u32::try_from(i)?, v, "duplicate electronic slip").await?;
+    }
+    let cash = || {
+        let mut v = card();
+        v["slips"] = json!([]);
+        v["tenders"] = json!({"cashMinor":"150000","cardAcquiringMinor":"0","sbpMinor":"0"});
+        v["salesCateringOwnMinor"] = json!("150000");
+        v
+    };
+    let mut sale = cash();
+    let mut receipt = cash();
+    receipt["receiptUlid"] = json!(id(301));
+    receipt["timestamp"] = json!("2026-04-12T08:00:00Z");
+    sale["receipts"] = json!([receipt]);
+    send(30, sale.clone(), "").await?;
+    send(30, sale, "").await?;
+    let refund = |original, receipt| json!({"grossMinor":"1","saleKind":"CATERING_OWN","tender":"CASH","originalShiftUlid":id(original),"originalReceiptUlid":id(receipt)});
+    let mut v = cash();
+    v["salesCateringOwnMinor"] = json!("150001");
+    for (n, original, receipt) in [(31, 99, 301), (32, 30, 98), (33, 30, 101)] {
+        v["refunds"] = json!([refund(original, receipt)]);
+        send(n, v.clone(), "unknown original shift or receipt").await?;
+    }
+    v["salesCateringOwnMinor"] = json!("150002");
+    v["refunds"] = json!([refund(30, 301), refund(30, 301)]);
+    send(34, v.clone(), "duplicate refund target").await?;
+    v["salesCateringOwnMinor"] = json!("150001");
+    v["refunds"] = json!([refund(30, 301)]);
+    send(35, v.clone(), "").await?;
+    send(36, v.clone(), "duplicate refund target").await?;
+    v["refunds"] = json!([{"grossMinor":"1","saleKind":"CATERING_OWN","tender":"CARD","origRrn":"0001","originalShiftUlid":id(1),"originalReceiptUlid":id(101)}]);
+    send(37, v.clone(), "").await?;
+    send(38, v, "duplicate refund target").await?;
+    h.count("resto_shift_report WHERE own_refund_minor=1", 2)
+        .await
 }
 
 async fn deduction(h: &Host) -> Test {
@@ -311,7 +399,9 @@ pub(super) async fn cash_book(root: &Path, db: Option<&TestDatabase>, gross: i64
     h.count(&format!("ru_usn_kudir_entry k JOIN tax_event t ON t.id=k.tax_event_id AND t.org_id=k.org_id WHERE k.operation_date='2026-04-13' AND k.income_gr4_minor=20000000 AND k.expense_gr5_minor=0 AND k.currency_code='RUB' AND k.entry_category='CASH_INCOME' AND k.source_entry_id='{entry}' AND t.source_doc_id='{doc}'"),1).await?;
     let app = h.app(false).await?;
     let source = custody(&*h.vault, &ORG.parse()?, card()).await?;
-    let replay = h.post(&app, PATH, &source, "after-reopen", 200, "").await?;
+    let replay = h
+        .request(&app, PATH, &source, "after-reopen", 200, "")
+        .await?;
     assert_eq!(first, replay);
     drop(app);
     h.shutdown().await

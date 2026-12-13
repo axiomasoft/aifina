@@ -227,6 +227,19 @@ pub(super) async fn upgrade(root: &Path, pg: bool) -> Test<[Option<TestDatabase>
     Ok(catalogs)
 }
 pub(super) async fn isolation(h: &Host) -> Test {
+    for table in TABLES.trim_matches(['(', ')']).split(',') {
+        let table = table.trim_matches('\'');
+        let total = h
+            .one(&format!(
+                "SELECT CAST(count(*) AS TEXT) FROM {table} WHERE org_id='{ORG}'"
+            ))
+            .await?;
+        assert!(total.parse::<usize>()? > 0, "empty owner scope: {table}");
+        if h.server.is_none() {
+            h.count(&format!("{table} WHERE org_id='{OTHER}'"), 0)
+                .await?;
+        }
+    }
     let Some(server) = &h.server else {
         return Ok(());
     };

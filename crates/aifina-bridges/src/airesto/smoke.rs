@@ -22,3 +22,32 @@ fn shift_parts_balance_by_tender() -> Result<(), Box<dyn std::error::Error>> {
     assert!(parse(&raw.replacen("\"70\"", "\"71\"", 1)).is_err());
     Ok(())
 }
+
+#[test]
+fn card_rrn_is_scoped_to_terminal_across_receipt_dates() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let mut v: serde_json::Value = serde_json::from_str(include_str!("shift_close.json"))?;
+    let zone = OrgTimeZone::parse("Europe/Moscow")?;
+    let opened = "2026-06-30T20:00:00Z".parse()?;
+    v["tenders"]["cardAcquiringMinor"] = json!("145");
+    v["tenders"]["sbpMinor"] = json!("0");
+    v["receipts"][1]["tenders"]["cardAcquiringMinor"] = json!("65");
+    v["receipts"][1]["tenders"]["sbpMinor"] = json!("0");
+    for terminal in ["T2", "T1"] {
+        let slip = json!({"kind":"CARD","terminalId":terminal,"rrn":"RRN1","grossMinor":"75"});
+        v["slips"][1] = slip.clone();
+        v["receipts"][1]["slips"][0] = slip;
+        let bytes = aifina_core::canonicalize_jcs_bytes(&v)?;
+        let result = project(&bytes, opened, &zone, CurrencyCode::RUB);
+        if terminal == "T2" {
+            assert_eq!(result?.parts.len(), 2);
+        } else {
+            let p = result.err().ok_or("duplicate card accepted")?;
+            assert_eq!(
+                (p.status, p.code.as_str()),
+                (422, "aifina.validation.invalid_payload")
+            );
+        }
+    }
+    Ok(())
+}

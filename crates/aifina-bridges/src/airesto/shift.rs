@@ -113,6 +113,19 @@ pub fn project(
         return Err(invalid("shift register context mismatch"));
     }
     let mut total = receipt(&v)?;
+    // The aggregate must equal the complete multiset of dated receipts below.
+    let mut networks = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    for slip in &total.slips {
+        if !networks.insert(&slip.reference) {
+            return Err(invalid("duplicate electronic slip"));
+        }
+    }
+    for refund in &total.refunds {
+        if !targets.insert((&refund.original_shift_ulid, &refund.original_receipt_ulid)) {
+            return Err(invalid("duplicate refund target"));
+        }
+    }
     let mut parts = BTreeMap::<_, Vec<_>>::new();
     if let Some(rows) = v.get("receipts") {
         let mut sums = [0_i128; 8];
@@ -120,6 +133,12 @@ pub fn project(
         for row in rows.as_array().ok_or_else(|| invalid("invalid receipts"))? {
             let at: Timestamp = decode(&row["timestamp"])?;
             let r = receipt(row)?;
+            if r.slips
+                .iter()
+                .any(|s| s.receipt_ulid.is_some() && s.receipt_ulid != r.id)
+            {
+                return Err(invalid("slip references a different receipt"));
+            }
             if at < opened
                 || at > closed
                 || !ids.insert(r.id.clone().ok_or_else(|| invalid("missing receipt ID"))?)

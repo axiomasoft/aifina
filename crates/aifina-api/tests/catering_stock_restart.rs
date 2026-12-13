@@ -214,13 +214,8 @@ impl Host {
         grant["envelope"]["signatureEd25519"] =
             json!(STANDARD.encode(sk.sign(&canonicalize_jcs_bytes(payload)?).to_bytes()));
         let raw = canonicalize_jcs_string(&grant["envelope"])?;
-        if first {
+        if first && self.server.is_none() {
             let tx = self.file.begin_immediate_write().await?;
-            if self.server.is_some() {
-                adapters::apply_data_plane_migrations(tx.conn()?)?;
-                tx.conn()?
-                    .execute_batch(include_str!("fixtures/sibling/identities.sql"))?;
-            }
             licensing::apply_sqlite_licensing_migrations(tx.conn()?)?;
             store
                 .activate_axlic_on_conn(tx.conn()?, &c, &raw, self.now)
@@ -268,6 +263,7 @@ impl Host {
             if first {
                 store.activate_axlic_for_ctx(&c, &raw, self.now).await?;
             }
+            state.semantic_query = Arc::new(pg::PgSemanticQuery::new(router.clone()));
             state.placement_router = Some(router);
             state.entitlement_store = Some(Arc::new(store));
         }
@@ -319,7 +315,7 @@ impl Host {
             .await
             .map_err(|e| format!("{key} {idem}: {e:?}"))?)
     }
-    async fn post(
+    async fn request(
         &self,
         app: &Router,
         path: &str,
@@ -330,8 +326,9 @@ impl Host {
     ) -> Test<Value> {
         static N: AtomicU64 = AtomicU64::new(1);
         let raw = canonicalize_jcs_bytes(v)?;
+        let method = if v.is_null() { "GET" } else { "POST" };
         let signature = WireSignatureInput {
-            method: "POST",
+            method,
             target: path,
             timestamp_secs: self.now,
             nonce: &format!("catering-test-nonce-{}", N.fetch_add(1, Ordering::Relaxed)),
@@ -341,11 +338,17 @@ impl Host {
         let r = app
             .clone()
             .oneshot(
-                Request::post(path)
+                Request::builder()
+                    .method(method)
+                    .uri(path)
                     .header("content-type", "application/json")
                     .header("Idempotency-Key", format!("catering-{key}"))
                     .header("X-Axioma-Wire-Signature", signature)
-                    .body(Body::from(raw))?,
+                    .body(if v.is_null() {
+                        Body::empty()
+                    } else {
+                        Body::from(raw)
+                    })?,
             )
             .await?;
         let actual = r.status().as_u16();
@@ -356,6 +359,9 @@ impl Host {
         assert_eq!(actual, status, "{key} {result}");
         if status == 200 {
             assert_eq!(bytes.as_ref(), canonicalize_jcs_bytes(&result)?);
+            if v.is_null() {
+                return Ok(result);
+            }
             let meta = &result["meta"];
             let _: aifina_core::CommandReceiptId =
                 meta["cmdReceiptId"].as_str().ok_or("command id")?.parse()?;
@@ -386,6 +392,18 @@ async fn scenario(pg: bool) -> Test {
     let root = dir.path();
     let [restaurant, db] = catalog::upgrade(root, pg).await?;
     let h = Host::open(root, DB, db.as_ref()).await?;
+    let unlicensed = h.app(false).await?;
+    let source = custody(&*h.vault, &ORG.parse()?, shift()).await?;
+    h.request(
+        &unlicensed,
+        settlement::PATH,
+        &source,
+        "missing-slot",
+        402,
+        "aifina.lic.slot_resto_required",
+    )
+    .await?;
+    drop(unlicensed);
     let app = h.app(true).await?;
     settlement::install(&h).await?;
     let shift = settlement::fiscal(&h, &app, true).await?;

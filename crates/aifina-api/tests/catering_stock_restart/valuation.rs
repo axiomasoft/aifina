@@ -17,23 +17,42 @@ async fn prepare(
     n: i64,
     amount: Option<i64>,
 ) -> Test<(&'static str, Value)> {
-    let doc = format!("doc_{tag:026}");
     let key = if amount.is_some() {
         "inventory.receive"
     } else {
         "inventory.issue"
     };
-    let variant = sku(method);
     let account = h
         .one("SELECT id FROM fin_account WHERE code='10.01' AND book_scope='RSBU'")
         .await?;
-    let net = amount.unwrap_or_default();
+    document(
+        h,
+        method,
+        tag,
+        key,
+        "2026-04-12",
+        n,
+        amount.unwrap_or_default(),
+    )
+    .await?;
+    Ok((key, body(method, tag, n, amount, &account)))
+}
+async fn document(
+    h: &Host,
+    method: &str,
+    tag: u32,
+    key: &str,
+    date: &str,
+    n: i64,
+    net: i64,
+) -> Test {
+    let doc = format!("doc_{tag:026}");
+    let variant = sku(method);
     h.fixture(&format!("INSERT INTO doc_header(org_id,id,created_at,doc_type,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,draft_revision)
-        VALUES('{ORG}','{doc}',1,'{key}',1,'2026-04-12','DRAFT','RUB',{net},0,'UI','{{}}',1);
+        VALUES('{ORG}','{doc}',1,'{key}',1,'{date}','DRAFT','RUB',{net},0,'UI','{{}}',1);
         INSERT INTO doc_line(org_id,id,document_id,line_no,created_at,product_ref,qty_scaled11,price_minor,amount_minor,tax_amount_minor,ext)
         VALUES('{ORG}','lin_{tag:026}','{doc}',1,1,'{variant}','{n}00000000000',{net},{net},0,'{{}}');
-        UPDATE doc_header SET number=id,status='POSTED',posted_at=1,posted_by='{ACTOR}' WHERE org_id='{ORG}' AND id='{doc}';")).await?;
-    Ok((key, body(method, tag, n, amount, &account)))
+        UPDATE doc_header SET number=id,status='POSTED',posted_at=1,posted_by='{ACTOR}' WHERE org_id='{ORG}' AND id='{doc}';")).await
 }
 async fn movement(h: &Host, method: &str, tag: u32, n: i64, amount: Option<i64>) -> Test<Value> {
     let (key, v) = prepare(h, method, tag, n, amount).await?;
@@ -105,7 +124,7 @@ pub(super) async fn exercise(h: &Host, app: &Router, shift: &Value) -> Test {
         h.fixture(&format!("INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs) VALUES('{ORG}','pol_{tag:026}','2026-04-12',{tag},'{}')",canonicalize_jcs_string(&policy)?)).await?;
         for retry in 0..2 {
             let r = h
-                .post(
+                .request(
                     app,
                     KITCHEN,
                     &v,
@@ -118,6 +137,7 @@ pub(super) async fn exercise(h: &Host, app: &Router, shift: &Value) -> Test {
         }
     }
     check(h, false).await?;
+    adjust(h).await?;
     h.fixture(&format!("UPDATE core_organization SET settings='{{\"inventory\":{{\"orderBased\":true,\"shortUnitCost\":{{\"minor\":\"100\",\"currency\":\"RUB\"}}}}}}' WHERE id='{ORG}'")).await?;
     let barrier = tokio::sync::Barrier::new(2);
     let race = async |tag, qty, amount| {
@@ -164,7 +184,57 @@ pub(super) async fn exercise(h: &Host, app: &Router, shift: &Value) -> Test {
     b?;
     covers(h).await
 }
+async fn adjust(h: &Host) -> Test {
+    use aifina_testkit::period_scenario::tax_pack_seed::*;
+    let policy = json!({"materiality":seed::money(100000),"simplified":true,"vatReceiptCutoffDay":25,
+        "vatDeductionYears":3,"art54ClaimYears":3,"packSha256":TEST_PACK_SHA256,"ruleSnapshotHash":TEST_POLICY_SNAPSHOT_HASH,
+        "roles":{"operatingExpenseCode":"90.02.1","operatingIncomeCode":"90.01.1","pnlExpenseCode":"91.02",
+            "pnlIncomeCode":"91.01","equityExpenseCode":"84.01","equityIncomeCode":"84.01","vatInputCode":"19.04",
+            "vatOutputCode":"68.02","payableCode":"60.01","receivableCode":"62.01","mgmtExpenseCode":"M.COGS",
+            "mgmtIncomeCode":"M.REV","mgmtPayableCode":"M.AP","mgmtReceivableCode":"M.AR",
+            "mgmtVatInputCode":"M.VAT_REC","mgmtVatOutputCode":"M.VAT_PAY"}});
+    h.fixture(&format!(
+        "{} INSERT INTO fin_statutory_policy_version(org_id,id,valid_from,recorded_at,policy_jcs)
+        VALUES('{ORG}','pol_{:026}','2026-04-13',620,'{}')",
+        seed_tax_pack_sql(),
+        620,
+        canonicalize_jcs_string(&policy)?
+    ))
+    .await?;
+    let lot=h.one(&format!("SELECT l.id FROM inv_cost_lot_state l JOIN inv_stock_movement m ON m.org_id=l.org_id AND m.id=l.movement_id
+        WHERE l.org_id='{ORG}' AND l.root_lot_id=l.id AND m.basis_id='doc_{:026}' AND l.remaining_qty_micro=1000000 AND l.remaining_cost_minor=100",600)).await?;
+    document(h, "FIFO", 620, "LANDED_COST_DELTA", "2026-04-13", 2, 40).await?;
+    let payload = json!({"documentId":format!("doc_{:026}",620),"lineId":format!("lin_{:026}",620),"lotId":lot});
+    let key = "inventory.adjust_cost";
+    h.send(key, "freight-620", payload.clone()).await?;
+    if h.server.is_none() {
+        let mut stranger = context()?;
+        stranger.tenant_id = aifina_core::TenantId::generate();
+        let mut other = context()?;
+        other.org_id = OTHER.parse()?;
+        for (c, status, code) in [
+            (stranger, 403, "aifina.authz.access_denied"),
+            (other, 422, INVALID),
+        ] {
+            let p = h
+                .dispatch(c, key, "foreign-freight", payload.clone())
+                .await
+                .err()
+                .ok_or("foreign adjustment accepted")?;
+            assert_eq!((p.status, p.code.as_str()), (status, code));
+        }
+    }
+    h.count(&format!("inv_cost_lot_state WHERE org_id='{ORG}' AND id='{lot}' AND remaining_qty_micro=1000000 AND remaining_cost_minor=120"),1).await
+}
 pub(super) async fn covers(h: &Host) -> Test {
+    h.count("inv_cost_adjustment_allocation", 2).await?;
+    let rows = h.rows(&format!("SELECT a.terminal_type||'/'||a.delta_minor FROM inv_cost_adjustment_allocation a
+        JOIN inv_cost_lot_state l ON l.org_id=a.org_id AND l.id=a.cost_lot_id AND l.root_lot_id=l.id
+        JOIN inv_stock_movement m ON m.org_id=l.org_id AND m.id=l.movement_id
+        JOIN fin_entry_seal e ON e.org_id=a.org_id AND e.entry_id=a.posting_entry_id
+        WHERE a.org_id='{ORG}' AND a.document_id='doc_{:026}' AND a.source_line_no=1 AND m.basis_id='doc_{:026}'
+        AND a.kind='LANDED_COST_DELTA' AND a.currency='RUB' ORDER BY a.terminal_type",620,600)).await?;
+    assert_eq!(rows, ["SOLD_AT_PERIOD/20", "STOCK/20"]);
     h.count("inv_short_position WHERE status='OPEN'", 0).await?;
     assert_eq!(h.one("SELECT sum(qty_micro)||'/'||sum(actual_minor)||'/'||sum(released_minor)||'/'||sum(delta_minor) FROM inv_short_position_cover c JOIN fin_entry_seal e ON e.org_id=c.org_id AND e.entry_id=c.posting_entry_id").await?,"3000000/290/300/-10");
     h.count("ru_vat_purchase_book", 0).await?;

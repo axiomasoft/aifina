@@ -5,7 +5,17 @@ use aifina_bridges::shift_close;
 use aifina_core::{CurrencyCode, Money, OrgTimeZone};
 use aifina_ports::DualDbSqlTx;
 use journal::CateringTransaction;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+// Cash and detailed receipt IDs need not occur in slips_jcs. Keep their index
+// with the committed source digest, outside the replayed HTTP response.
+#[derive(Serialize, Deserialize)]
+struct StoredReceipt {
+    #[serde(flatten)]
+    receipt: CommandReceipt,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fiscal_receipts: Vec<ExtensionId>,
+}
 
 fn conflict() -> ProblemDetails {
     ProblemDetails::from_code(
@@ -62,7 +72,7 @@ pub async fn write(
         {
             return Err(conflict());
         }
-        let mut r: CommandReceipt =
+        let StoredReceipt { receipt: mut r, .. } =
             serde_json::from_str(&receipts[0]["result_json"]).map_err(invalid)?;
         if prior.is_empty() || r.data["installation"] != a.external_system {
             return Err(denied());
@@ -77,10 +87,12 @@ pub async fn write(
     let date = field(v, "economicDate")?.parse().map_err(invalid)?;
     let config = evidence::settings(&mut tx.data(), ctx, date, now).await?;
     let currency = serde_json::from_value(json!(owner["functional_currency"])).map_err(invalid)?;
-    let (status, mut data) = if a.key == SHIFT {
-        (200, shifts(tx, a, v, &config, currency, now).await?)
+    let (status, mut data, fiscal_receipts) = if a.key == SHIFT {
+        let (data, ids) = shifts(tx, a, v, &config, currency, now).await?;
+        (200, data, ids)
     } else {
-        stock(tx, a, v, &config, date, now).await?
+        let (status, data) = stock(tx, a, v, &config, date, now).await?;
+        (status, data, Vec::new())
     };
     data["installation"] = json!(a.external_system);
     let receipt = CommandReceipt {
@@ -89,8 +101,57 @@ pub async fn write(
         data,
         idempotency_replayed: false,
     };
-    tx.data().execute("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',$6,$7,$8,$8)",bind![org,ctx.correlation_id.as_str(),a.key,cmd.idempotency_key.as_str(),a.digest.as_str(),i64::from(status),canonicalize_jcs_string(&receipt).map_err(invalid)?,now]).await?;
-    Ok(receipt)
+    let stored = StoredReceipt {
+        receipt,
+        fiscal_receipts,
+    };
+    tx.data().execute("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',$6,$7,$8,$8)",bind![org,ctx.correlation_id.as_str(),a.key,cmd.idempotency_key.as_str(),a.digest.as_str(),i64::from(status),canonicalize_jcs_string(&stored).map_err(invalid)?,now]).await?;
+    Ok(stored.receipt)
+}
+
+async fn validate_history<T: CateringTransaction>(
+    tx: &mut T,
+    ctx: &TenantCtx,
+    shift: &shift_close::Shift,
+) -> Result<()> {
+    let rows = shift.parts.values().flatten();
+    let slips: Vec<_> = rows.clone().flat_map(|r| &r.slips).collect();
+    let refunds: Vec<_> = rows.flat_map(|r| &r.refunds).collect();
+    if slips.is_empty() && refunds.is_empty() {
+        return Ok(());
+    }
+    let elements = |source: &str| {
+        if T::POSTGRES {
+            format!("json_array_elements(CAST({source} AS json))")
+        } else {
+            format!("json_each({source})")
+        }
+    };
+    let ids = if T::POSTGRES {
+        "json_array_elements_text(CAST(c.result_json AS json)->'fiscal_receipts')"
+    } else {
+        "json_each(c.result_json, '$.fiscal_receipts')"
+    };
+    let sql = include_str!("shift_history.sql")
+        .replace("OLD_SLIPS", &elements("h.slips_jcs"))
+        .replace("OLD_REFUNDS", &elements("h.refunds_jcs"))
+        .replace("NEW_SLIPS", &elements("$3"))
+        .replace("NEW_REFUNDS", &elements("$4"))
+        .replace("RECEIPT_IDS", ids);
+    let org = ctx.org_id.as_str();
+    let args = bind![
+        org,
+        ctx.tenant_id.as_str(),
+        canonicalize_jcs_string(&slips).map_err(invalid)?,
+        canonicalize_jcs_string(&refunds).map_err(invalid)?
+    ];
+    // Different source and idempotency keys can compete for the same payment.
+    let mut db = tx.data();
+    db.lock(org, "catering.fiscal_evidence").await?;
+    if let Some(row) = db.rows(&sql, args).await?.first() {
+        return Err(invalid(&row["reason"]));
+    }
+    Ok(())
 }
 async fn shifts<T: CateringTransaction>(
     tx: &mut T,
@@ -99,7 +160,7 @@ async fn shifts<T: CateringTransaction>(
     config: &Value,
     currency: CurrencyCode,
     now: i64,
-) -> Result<Value> {
+) -> Result<(Value, Vec<ExtensionId>)> {
     let ctx = &a.ctx;
     let zone = OrgTimeZone::parse(field(config, "timeZone")?).map_err(invalid)?;
     let register = &config["registers"][field(v, "kktRegNumber")?];
@@ -112,6 +173,7 @@ async fn shifts<T: CateringTransaction>(
         &zone,
         currency,
     )?;
+    validate_history(tx, ctx, &shift).await?;
     let links = if shift.parts.values().flatten().any(|r| !r.slips.is_empty()) {
         crate::engines::catering::bank::links(
             &mut tx.data(),
@@ -191,7 +253,13 @@ async fn shifts<T: CateringTransaction>(
         tx.data().execute(&sql, args).await?;
         ids.push(json!({"reportId":id,"journalId":journal}));
     }
-    Ok(json!({"parts":ids,"slipLinks":links}))
+    let receipts = shift
+        .parts
+        .into_values()
+        .flatten()
+        .filter_map(|r| r.id)
+        .collect();
+    Ok((json!({"parts":ids,"slipLinks":links}), receipts))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
