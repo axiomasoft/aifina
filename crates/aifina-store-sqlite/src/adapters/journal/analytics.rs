@@ -1,7 +1,7 @@
 //! SQLite snapshot reader and fenced publication of complete entry/account buckets.
 use crate::standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost, SqliteOpenError};
-use aifina_analytics::turnover::Turnover;
 pub use aifina_analytics::turnover::VIEW;
+use aifina_analytics::turnover::{COST, Turnover, cost_error};
 use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{QueryPage, QueryRequest};
 use rusqlite::{Connection, params};
@@ -101,7 +101,7 @@ pub async fn read(
     if ctx.read_sensitive {
         let tx = host.begin_immediate_write().await.map_err(backend)?;
         let result = plan.execute(tx.conn().map_err(backend)?, ctx)?;
-        tx.commit().map_err(backend)?;
+        tx.commit().map_err(|_| audit_error())?;
         Ok(result)
     } else {
         let ctx = ctx.clone();
@@ -134,6 +134,27 @@ pub fn query(
         )
         .map_err(backend)?;
     let seq = p.horizon(latest)?;
+    // SQLite has no EXPLAIN row estimate. Each journal line has exactly one
+    // immutable delta, even after compaction. Stop at the first excess fact.
+    if conn
+        .prepare_cached(
+            "SELECT 1 FROM rpt_bucket_delta WHERE org_id=?1 AND book_code=?2
+        AND currency=?3 AND period_id BETWEEN ?4 AND ?5 AND committed_seq<=?6 LIMIT 1 OFFSET ?7",
+        )
+        .map_err(backend)?
+        .exists(params![
+            org,
+            p.book,
+            p.currency.as_str(),
+            p.start,
+            p.end,
+            seq,
+            i64::try_from(COST.max_scan_rows).map_err(cost_error)?
+        ])
+        .map_err(backend)?
+    {
+        return Err(cost_error("ERR_QUERY_COST"));
+    }
     let (partial, amount) = if ctx.read_sensitive && ctx.visible_direction_ids == "*" {
         (false, None)
     } else {
@@ -183,6 +204,14 @@ pub fn query(
     Ok(page)
 }
 
+fn audit_error() -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.analytics.audit_obligation_failed",
+        "Analytics read audit failed",
+    )
+    .with_status(503)
+}
+
 fn audit(
     conn: &Connection,
     ctx: &TenantCtx,
@@ -194,7 +223,7 @@ fn audit(
         let id = PrefixedUlid::generate("aud").map_err(backend)?;
         conn.execute("INSERT INTO authz_read_audit(id,org_id,created_at,version,user_id,actor_kind,resource_type,resource_id,sensitivity,occurred_at,channel,row_count)
         VALUES(?1,?2,?3,1,?4,?5,'analytics',?6,'sensitive_article',?3,'semantic_query',?7)",
-        params![id.as_str(),org,jiff::Timestamp::now().as_millisecond(),ctx.actor_id.as_str(),format!("{:?}",ctx.actor_kind).to_ascii_lowercase(),view,i64::try_from(page.data["rows"].as_array().map_or(0,Vec::len)).map_err(backend)?]).map_err(|_|ProblemDetails::from_code("aifina.analytics.audit_obligation_failed","Analytics read audit failed").with_status(503))?;
+        params![id.as_str(),org,jiff::Timestamp::now().as_millisecond(),ctx.actor_id.as_str(),format!("{:?}",ctx.actor_kind).to_ascii_lowercase(),view,i64::try_from(page.data["rows"].as_array().map_or(0,Vec::len)).map_err(backend)?]).map_err(|_|audit_error())?;
     }
     Ok(())
 }

@@ -161,6 +161,12 @@ pub async fn apply_journal_migration(pool: &PgPool) -> Result<(), PgStoreError> 
     .execute(&mut *tx)
     .await
     .map_err(backend)?;
+    sqlx::raw_sql(include_str!(
+        "../../../sql/universal_journal/turnover_contour.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(backend)?;
     sqlx::raw_sql(AssertSqlSafe(
         crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
     ))

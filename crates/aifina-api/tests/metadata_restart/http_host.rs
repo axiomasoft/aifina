@@ -61,7 +61,7 @@ pub(super) async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Rout
             active_role_id: "chief_accountant".into(),
             policy_epoch: ctx.policy_epoch,
             staff_epoch: ctx.staff_epoch,
-            visible_direction_ids: "*".into(),
+            visible_direction_ids: ctx.visible_direction_ids.clone(),
             read_sensitive: false,
         },
     );

@@ -21,6 +21,16 @@ fn db(e: impl ToString) -> ProblemDetails {
     PgStoreError::Backend(e.to_string()).to_problem_details()
 }
 fn scan_rows(node: &Value) -> Result<u64, ProblemDetails> {
+    if matches!(
+        node["Relation Name"].as_str(),
+        Some("rpt_bucket_delta" | "rpt_turnover_bucket")
+    ) && !["Filter", "Index Cond", "Recheck Cond"].iter().any(|key| {
+        node[*key]
+            .as_str()
+            .is_some_and(|condition| condition.contains("org_id"))
+    }) {
+        return Err(cost_error("unscoped turnover scan"));
+    }
     let mut total = node["Plan Rows"]
         .as_u64()
         .ok_or_else(|| cost_error("missing Plan Rows"))?;
@@ -179,16 +189,20 @@ pub(crate) async fn execute(
             row_count: i64::try_from(page.data["rows"].as_array().map_or(0, Vec::len))
                 .map_err(db)?,
         };
+        let audit_error = || {
+            ProblemDetails::from_code(
+                "aifina.analytics.audit_obligation_failed",
+                "Analytics read audit failed",
+            )
+            .with_status(503)
+        };
         crate::insert_authz_read_audit_in_tx(&mut tx, &audit)
             .await
-            .map_err(|_| {
-                ProblemDetails::from_code(
-                    "aifina.analytics.audit_obligation_failed",
-                    "Analytics read audit failed",
-                )
-                .with_status(503)
-            })?;
-        tx.commit().await.map_err(|e| e.to_problem_details())?;
+            .map_err(|_| audit_error())?;
+        tx.commit().await.map_err(|e| match e {
+            PgStoreError::Backend(_) => audit_error(),
+            other => other.to_problem_details(),
+        })?;
         return Ok(page);
     }
     let actor = ctx.clone();
@@ -265,7 +279,34 @@ mod tests {
             assert_eq!(sql.matches("org_id=$1").count(), 2);
             assert_eq!(sql.matches("committed_seq<=$6").count(), 2);
         }
-        let plan = serde_json::json!({"Plan Rows":1,"Plans":[{"Plan Rows":1000001}]});
-        assert!(COST.assess(1, 1, scan_rows(&plan).expect("plan")).is_err());
+        for (estimate, cells, accepted) in [
+            (999_999, 4999, true),
+            (1_000_000, 5000, true),
+            (1_000_001, 5000, false),
+            (1_000_000, 5001, false),
+        ] {
+            let plan = serde_json::json!({"Plan Rows":1,"Plans":[{"Plan Rows":estimate-1}]});
+            let rows = scan_rows(&plan).expect("plan");
+            assert_eq!(rows, estimate);
+            let result = COST.assess(cells, 1, rows);
+            if accepted {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result, Err("ERR_QUERY_COST"));
+            }
+        }
+        assert_eq!(COST.assess(u64::MAX, 2, 1), Err("ERR_QUERY_COST"));
+        for node in [
+            serde_json::json!({"Plan Rows":u64::MAX,"Plans":[{"Plan Rows":1}]}),
+            serde_json::json!({"Plan Rows":1,"Plans":[{}]}),
+            serde_json::json!({"Plan Rows":1,"Node Type":"Seq Scan","Relation Name":"rpt_bucket_delta","Filter":"book_code = 'MGMT'"}),
+            serde_json::json!({"Plan Rows":1,"Node Type":"Index Scan","Relation Name":"rpt_turnover_bucket","Index Cond":"period_id = $1"}),
+        ] {
+            let error = scan_rows(&node).expect_err("invalid estimate");
+            assert_eq!(
+                (error.status, error.code.as_str()),
+                (422, "aifina.analytics.cost_ceiling_exceeded")
+            );
+        }
     }
 }

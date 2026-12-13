@@ -3,6 +3,7 @@
 mod pg19;
 pub use pg19::TestPg19;
 
+pub mod analytics_visibility_scenario;
 pub mod archive_evidence_scenario;
 pub mod archive_retention_scenario;
 pub mod archive_upgrade_scenario;

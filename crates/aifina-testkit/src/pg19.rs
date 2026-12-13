@@ -51,6 +51,33 @@ impl TestPg19 {
         image: &str,
         settings: &[&str],
     ) -> Result<Self, String> {
+        Self::launch(tag, database, password, image, settings, false)
+    }
+
+    /// Reserve a loopback-only second PostgreSQL port for a physical standby
+    /// inside the same memory-limited fixture. Both clusters use the image's
+    /// disk-backed /var/lib/postgresql volume.
+    pub fn start_with_standby_port(
+        tag: &str,
+        database: &str,
+        password: &str,
+    ) -> Result<Self, String> {
+        Self::launch(tag, database, password, "postgres:19.0-trixie", &[], true)
+    }
+
+    /// Docker target for managing the fixture's standby with pg_basebackup and pg_ctl.
+    pub fn container_name(&self) -> &str {
+        &self.container
+    }
+
+    fn launch(
+        tag: &str,
+        database: &str,
+        password: &str,
+        image: &str,
+        settings: &[&str],
+        standby: bool,
+    ) -> Result<Self, String> {
         let id = PrefixedUlid::generate("tst").map_err(|e| e.to_string())?;
         let container = format!("aifina-{tag}-{id}");
         let docker = Command::new("docker")
@@ -70,6 +97,14 @@ impl TestPg19 {
                 &format!("POSTGRES_DB={database}"),
                 "-p",
                 "127.0.0.1::5432",
+            ])
+            .args(
+                standby
+                    .then_some(["-p", "127.0.0.1::5433", "--memory=2g", "--memory-swap=2g"])
+                    .into_iter()
+                    .flatten(),
+            )
+            .args([
                 image,
                 "sh",
                 "-c",

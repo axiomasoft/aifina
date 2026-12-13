@@ -164,7 +164,6 @@ required-features = ["test-hooks"]
 name = "ocr_intake_sqlite"
 required-features = ["test-hooks"]
 
-
 [[test]]
 name = "ocr_attachment_sqlite"
 required-features = ["test-hooks"]
@@ -207,4 +206,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "report_drilldown_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "analytics_visibility_sqlite"
 required-features = ["test-hooks"]
