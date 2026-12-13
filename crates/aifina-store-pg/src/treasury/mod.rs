@@ -84,7 +84,7 @@ impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transacti
         ctx: &TenantCtx,
         id: &aifina_core::PrefixedUlid,
     ) -> Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails> {
-        Ok(aifina_store_sqlite::engines::bank::statement::rows::load(
+        Ok(aifina_treasury::adapters::sql::statement_rows::load(
             self,
             ctx,
             "AND id=$2",

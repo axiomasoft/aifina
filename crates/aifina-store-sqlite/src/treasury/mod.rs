@@ -87,7 +87,7 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
         id: &aifina_core::PrefixedUlid,
     ) -> impl Future<Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>> + Send
     {
-        let res = crate::engines::bank::statement::rows::load(
+        let res = aifina_treasury::adapters::sql::statement_rows::load(
             self,
             ctx,
             "AND id=$2",

@@ -2,9 +2,9 @@
 mod balance;
 mod draft;
 pub mod model;
-use aifina_treasury::dedup::poll;
 /// Persisted bank statement row codecs and SQL loaders.
-pub mod rows;
+pub use aifina_treasury::adapters::sql::statement_rows as rows;
+use aifina_treasury::dedup::poll;
 
 /// Resolve one persisted statement from the current organization's transaction.
 pub async fn statement_row(

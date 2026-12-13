@@ -110,13 +110,7 @@ fn decoded_receipts_preserve_refusals_and_raw_decode_errors() {
     );
 }
 
-pub(crate) fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.bank.invalid_request",
-        "invalid bank request or unavailable connection",
-    )
-    .with_status(422)
-}
+pub(crate) use aifina_treasury::adapters::sql::statement_rows::invalid;
 pub(crate) fn encode(v: &impl Serialize) -> Result<String, ProblemDetails> {
     canonicalize_jcs_string(v).map_err(invalid)
 }

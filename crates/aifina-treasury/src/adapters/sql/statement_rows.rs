@@ -1,8 +1,17 @@
 //! Shared named projections and parameterized writes on the active store transaction.
-use super::*;
+use crate::dedup::{StatementRow, StatementScope};
+use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
 use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
-use aifina_tax::ports::Param;
-use aifina_treasury::dedup::StatementRow;
+use aifina_ports::{DualDbSqlTx, SqlParam as Param};
+
+/// Map a statement validation failure to the stable bank problem.
+pub fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.bank.invalid_request",
+        "invalid bank request or unavailable connection",
+    )
+    .with_status(422)
+}
 
 const PROJECTION: &str =
     "SELECT id,account_id,CAST(booking_date AS TEXT) AS booking_date,CAST(amount_minor AS TEXT) AS minor,currency_code,
@@ -14,21 +23,17 @@ const PROJECTION: &str =
 /// Read only account-owned rows. The caller holds the import lock before merging.
 /// Loads persisted statement rows matching `predicate` for the active tenant organization.
 pub async fn load(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     predicate: &str,
     args: Vec<Param>,
 ) -> Result<Vec<StatementRow>, ProblemDetails> {
     let sql = format!("{PROJECTION} {predicate} ORDER BY booking_date,id");
-    db.rows(&sql, args)
+    db.query_rows(&sql, args)
         .await?
         .into_iter()
         .map(|r| {
-            let field = |key| {
-                r.get(key)
-                    .map(String::as_str)
-                    .ok_or_else(|| invalid("missing statement field"))
-            };
+            let field = |key| r.text(key).map_err(invalid);
             let status = field("status")?;
             Ok(StatementRow {
                 scope: StatementScope {
@@ -37,7 +42,8 @@ pub async fn load(
                 },
                 id: field("id")?.parse().map_err(invalid)?,
                 journal_entry_id: r
-                    .get("journal_entry_id")
+                    .os("journal_entry_id")
+                    .map_err(invalid)?
                     .map(|v| v.parse())
                     .transpose()
                     .map_err(invalid)?,
@@ -45,13 +51,14 @@ pub async fn load(
                 econ_fp_sha256: field("econ_fp_sha256")?.into(),
                 dedup_slot_key: field("dedup_slot_key")?.into(),
                 entry: RawBankStatementEntry {
-                    external_entry_id: r.get("provider_tx_id").cloned().unwrap_or_default(),
+                    external_entry_id: r.os("provider_tx_id").map_err(invalid)?.unwrap_or_default(),
                     provider_tx_id_mutable: field("mutable")? == "1",
-                    rrn: r.get("rrn").cloned(),
-                    sbp_trx_id: r.get("sbp_trx_id").cloned(),
+                    rrn: r.os("rrn").map_err(invalid)?,
+                    sbp_trx_id: r.os("sbp_trx_id").map_err(invalid)?,
                     settled_rail: r
-                        .get("settled_rail")
-                        .map(|s| serde_json::from_value(serde_json::json!(s)))
+                        .os("settled_rail")
+                        .map_err(invalid)?
+                        .map(|s| serde_json::from_value(serde_json::Value::String(s)))
                         .transpose()
                         .map_err(invalid)?,
                     status: if status == "POSTED_SETTLED" {
@@ -77,8 +84,9 @@ pub async fn load(
         .collect()
 }
 
-pub(super) async fn save(
-    db: &mut impl TaxStorePort,
+/// Persist a merged row in the caller’s admitted account transaction.
+pub async fn save(
+    db: &mut impl DualDbSqlTx,
     row: &StatementRow,
     import: &PaymentId,
 ) -> Result<(), ProblemDetails> {
@@ -101,6 +109,7 @@ pub(super) async fn save(
     Ok(())
 }
 
-pub(super) fn view(row: &StatementRow) -> serde_json::Value {
+/// Project the existing bank statement wire representation.
+pub fn view(row: &StatementRow) -> serde_json::Value {
     serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
 }
