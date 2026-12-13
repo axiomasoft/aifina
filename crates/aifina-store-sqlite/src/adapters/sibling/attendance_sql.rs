@@ -127,22 +127,74 @@ pub async fn deadline(
     payout: BusinessDate,
     window: &str,
 ) -> Result<(PrefixedUlid, BusinessDate)> {
-    let rows=db.rows("SELECT pack_data_jcs FROM tax_pack_install WHERE tenant_id=$1 AND org_id=$2 AND status='ACTIVE' AND pack_code LIKE 'pack.ru.%'",bind![ctx.tenant_id.as_str(),ctx.org_id.as_str()]).await?;
+    let rows = db
+        .rows(
+            "SELECT pack_data_jcs FROM tax_pack_install
+         WHERE tenant_id=$1 AND org_id=$2 AND status='ACTIVE' AND pack_code LIKE 'pack.ru.%'",
+            bind![ctx.tenant_id.as_str(), ctx.org_id.as_str()],
+        )
+        .await?;
+    let date = payout.inner();
+    let key = format!("{}-{window}", date.year());
+    let half = if date.day() <= 22 { "early" } else { "late" };
+    let period = format!("{:04}-{:02}-{half}", date.year(), date.month());
     let mut found = None;
-    let key = format!("{}-{window}", payout.inner().year());
-    for r in rows {
-        let pack: Value = serde_json::from_str(&r["pack_data_jcs"]).map_err(invalid)?;
-        if let Some(rule) = pack["catalog_attrs"]["payroll_deadlines"].get(&key) {
-            if found.is_some() {
-                return Err(invalid("ambiguous payroll deadline"));
-            }
-            found = Some(
-                serde_json::from_value(json!([rule["rule_version_id"], rule["due_on"]]))
-                    .map_err(invalid)?,
-            );
+    for row in rows {
+        let raw = &row["pack_data_jcs"];
+        aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+        let pack: Value = serde_json::from_str(raw).map_err(invalid)?;
+        let catalog = &pack["catalog_attrs"];
+        let Some(rule) = catalog["payroll_deadlines"].get(&key) else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(invalid("ambiguous payroll deadline"));
         }
+        let version = PrefixedUlid::parse_with_prefix(
+            "tax",
+            rule["rule_version_id"]
+                .as_str()
+                .ok_or_else(|| invalid("missing deadline rule version"))?,
+        )
+        .map_err(invalid)?;
+        let due = BusinessDate::parse(
+            rule["due_on"]
+                .as_str()
+                .ok_or_else(|| invalid("missing payout deadline"))?,
+        )
+        .map_err(invalid)?;
+        // Use the same signed payment schedule as cash withholding, including December.
+        let schedule = &catalog["payroll_ens_windows"][&period];
+        if schedule["code"] != window
+            || schedule["payment_due"] != rule["due_on"]
+            || due.inner().year() != date.year()
+        {
+            return Err(invalid(
+                "payout deadline disagrees with active payment schedule",
+            ));
+        }
+        found = Some((version, due));
     }
-    found.ok_or_else(|| invalid("missing active payout deadline"))
+    let (version, due) = found.ok_or_else(|| invalid("missing active payout deadline"))?;
+    let calendar = include_str!("../../../sql/payroll/calendar_day.sql")
+        .replace("?1", "$1")
+        .replace("?2", "$2");
+    let sql = format!(
+        "SELECT 'working' AS recognized WHERE ({calendar}
+        AND c.year=$3 AND c.valid_from <= $2 AND (c.valid_to IS NULL OR c.valid_to > $2))"
+    );
+    if db
+        .rows(
+            &sql,
+            bind![ctx.org_id.as_str(), due.to_string(), i64::from(date.year())],
+        )
+        .await?
+        .len()
+        != 1
+    {
+        return Err(invalid("payout deadline requires one working calendar day"));
+    }
+    Ok((version, due))
 }
 
 async fn employment_rows(
@@ -250,9 +302,15 @@ pub(super) async fn timesheet(
             if !dates.insert((emp.clone(), s.work_date)) {
                 return Err(invalid("duplicate attendance day"));
             }
-            let dir = row
-                .get("direction_id")
-                .ok_or_else(|| invalid("employment inactive on work date"))?;
+            let dir = row.get("direction_id").ok_or_else(|| {
+                // A resolved identity may have its employment hidden by tenant RLS.
+                // Only unrestricted readers can distinguish an inactive employment.
+                if ctx.visible_direction_ids == "*" && ctx.read_sensitive {
+                    invalid("employment inactive on work date")
+                } else {
+                    denied()
+                }
+            })?;
             let secret = row["secret"] == "1";
             visible(ctx, dir, secret)?;
             let person = people

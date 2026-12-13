@@ -10,6 +10,7 @@ use aifina_core::CommandReceiptId;
 use aifina_testkit::license::{signed_license, test_signing_key};
 use serde_json::json;
 
+mod attendance;
 mod statutory;
 
 const NOW: i64 = 1_800_000_000;

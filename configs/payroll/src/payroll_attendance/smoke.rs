@@ -89,3 +89,37 @@ async fn attendance_summary_books_and_withholding() -> ResultOf<()> {
     }
     Ok(())
 }
+
+#[test]
+fn payout_cutovers() -> ResultOf<()> {
+    for (month, last, early, late) in [
+        (1, 31, "21/01", "21/11"),
+        (2, 28, "21/02", "21/12"),
+        (3, 31, "21/03", "21/13"),
+        (4, 30, "31/01", "31/11"),
+        (5, 31, "31/02", "31/12"),
+        (6, 30, "31/03", "31/13"),
+        (7, 31, "33/01", "33/11"),
+        (8, 31, "33/02", "33/12"),
+        (9, 30, "33/03", "33/13"),
+        (10, 31, "34/01", "34/11"),
+        (11, 30, "34/02", "34/12"),
+        (12, 31, "34/03", "34/13"),
+    ] {
+        for (day, key) in [(1, early), (22, early), (23, late), (last, late)] {
+            let date = BusinessDate::new(2026, month, day).map_err(invalid)?;
+            assert_eq!(payout_window(date), key, "{date}");
+        }
+    }
+    for (day, key) in [
+        ("2024-02-29", "21/12"),
+        ("2025-12-31", "34/13"),
+        ("2027-01-01", "21/01"),
+    ] {
+        assert_eq!(
+            payout_window(BusinessDate::parse(day).map_err(invalid)?),
+            key
+        );
+    }
+    Ok(())
+}

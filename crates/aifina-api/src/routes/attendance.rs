@@ -10,7 +10,7 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
     scan_json_strict,
 };
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, EntitlementPort};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_pg::adapters::sibling::attendance::AttendanceWriter;
 use aifina_store_sqlite::{
     adapters::sibling::attendance::{self, Admission},
@@ -133,9 +133,12 @@ pub(crate) async fn check(
             .entitlement_store
             .as_ref()
             .ok_or_else(|| unavailable("missing licensing store"))?;
+        // Use the verified principal and the same licensing clock as HTTP admission.
         if !store
-            .check_slot_enabled(&ctx.org_id, "conf:payroll_zup")
+            .resolve_port_envelope_for_org(ctx)
             .await?
+            .enabled_slots
+            .contains("conf:payroll_zup")
         {
             return Err(attendance::missing_slot());
         }
