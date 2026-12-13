@@ -116,7 +116,7 @@
 
 ### Card W4.5 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L140` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `packs/ru/connector/bank/src/order_58n_builder.rs:83`: expand non-ENP/SFR custom 102/105/22 overrides, field-24 length/multi-marker prefix boundaries, and SQL digit-regex checks.
+- [x] `L140` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `packs/ru/connector/bank/src/order_58n_builder.rs:83`: expand non-ENP/SFR custom 102/105/22 overrides, field-24 length/multi-marker prefix boundaries, and SQL digit-regex checks. *(closed W4.5a sha=faff893a)*
 - [ ] `L141` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/payment_order_table.rs:12`: verify live PG19 Paired FORCE RLS + SQLite3MC upgrade/restart/FK and runtime `BankConnectorPort` egress wiring.
 - [ ] `L143` (Tier B [Neon Medium]): - [PASS-2] P5.3b §6b.4 — `crates/aifina-store-pg/src/treasury/mod.rs:1` and the matching SQLite opener. Exercise populated upgrade and restart, SQLite foreign-key inspection, cross-dialect CHECK parity and application-role isolation.
 - [ ] `L144` (Tier B [Neon High]): - [PASS-2] P5.3b §6b.5 — `packs/ru/connector/bank/src/payment_orders.rs:188` and `packs/ru/connector/bank/src/proxyma.rs:1`. Exercise concurrent submissions, lost acknowledgements and recovery, settlement exclusively from statements, and the full MFA, registry and egress refusal matrices.
