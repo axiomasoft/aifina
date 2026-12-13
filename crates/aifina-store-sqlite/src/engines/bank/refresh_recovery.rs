@@ -118,7 +118,7 @@ pub(super) async fn claim(
         )
         .await?;
     if quota == 0 {
-        return Ok(Progress::WaitUntil(next));
+        return deadline(db, org, provider).await;
     }
     let expires = s("expires")?.parse().map_err(invalid)?;
     if stale && kind != "STATEMENT" {
@@ -314,4 +314,54 @@ pub(super) async fn finish(
         ],
     )
     .await
+}
+
+async fn deadline(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    provider: &str,
+) -> Result<Progress, ProblemDetails> {
+    let row = optional_row(db,
+        "SELECT CAST(next_ms AS TEXT) AS due FROM bnk_provider_quota WHERE org_id=$1 AND provider_code=$2",
+        vec![org.into(), provider.into()]).await?.ok_or_else(||invalid("missing provider quota"))?;
+    Ok(Progress::WaitUntil(
+        row.get("due")
+            .ok_or_else(|| invalid("deadline"))?
+            .parse()
+            .map_err(invalid)?,
+    ))
+}
+
+// Called only after current() validated the job, connection and both fences.
+pub(super) async fn refused(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    w: &Reservation,
+    delay: Option<i64>,
+    now: i64,
+) -> Result<Progress, ProblemDetails> {
+    // Invalid/missing Retry-After backs off from 1s to 60s. Never shorten a later slot.
+    let exponent = w.dispatch_fence.saturating_sub(1).clamp(0, 6);
+    let fallback = (1000_i64 << exponent).min(60_000);
+    let delay = delay.filter(|ms| *ms >= 0).unwrap_or(fallback);
+    let until = now.checked_add(delay).ok_or_else(|| invalid("clock"))?;
+    db.execute("UPDATE bnk_provider_quota SET next_ms=$3 WHERE org_id=$1 AND provider_code=$2 AND next_ms<$3",
+        vec![org.into(),w.provider.as_str().into(),until.into()]).await?;
+    // A refused lookup says nothing about the original effect. Drafts and single-use
+    // credentials must also go through the journal before any new submission.
+    if matches!(
+        w.operation,
+        Operation::Qr(_) | Operation::Poll(_) | Operation::Statement(_)
+    ) && db
+        .execute(
+            "UPDATE bnk_sync_job SET state='QUEUED', dispatch_until_ms=0
+            WHERE org_id=$1 AND id=$2 AND state='DISPATCHING' AND dispatch_fence=$3",
+            vec![org.into(), w.job.as_str().into(), w.dispatch_fence.into()],
+        )
+        .await?
+        != 1
+    {
+        return Err(invalid("refused dispatch"));
+    }
+    deadline(db, org, &w.provider).await
 }

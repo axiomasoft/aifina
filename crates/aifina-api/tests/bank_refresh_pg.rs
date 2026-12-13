@@ -43,28 +43,10 @@ static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 const DB: &str = "refresh_live";
 const SNAPSHOT: &str = "refresh_snapshot";
 
-async fn epoch(admin: &PgPool, c: &TenantCtx, n: i64, freeze: bool) -> Check {
-    database::seed_pg_org_and_accounts(
-        admin,
-        c.tenant_id.as_str(),
-        c.org_id.as_str(),
-        n,
-        if freeze { "DRAINING_FREEZE" } else { "ACTIVE" },
-        freeze,
-    )
-    .await?;
-    Ok(())
-}
-async fn writer(pool: &PgPool, c: &TenantCtx, db: &str, n: i64) -> Check<Arc<PgBankStore>> {
-    let router = placement_in(pool, &[c], db);
-    let mut route = router.resolve(c.org_id.as_str()).await?;
-    route.placement_epoch = n;
-    router.seed_l1_route(route);
-    Ok(Arc::new(PgBankStore(
-        router,
-        Arc::new(PerOrgTokenBucket::new()),
-    )))
-}
+#[path = "support/bank_writer.rs"]
+mod bank_writer;
+use bank_writer::*;
+
 async fn state(pool: &PgPool, c: &TenantCtx, job: &str) -> Check<schedule::State> {
     let mut tx = role_tx(pool, c, "axioma_app", false).await?;
     let result = sqlx::query_as(schedule::STATE)
@@ -74,14 +56,6 @@ async fn state(pool: &PgPool, c: &TenantCtx, job: &str) -> Check<schedule::State
         .await?;
     tx.commit().await?;
     Ok(result)
-}
-fn request() -> CommandEnvelope {
-    let call = qr("refresh");
-    CommandEnvelope {
-        command_key: call.key.into(),
-        idempotency_key: call.idempotency,
-        payload: call.body,
-    }
 }
 async fn unavailable(pg: &TestPg19, c: &TenantCtx) -> Check {
     let (pool, app) = http_host::host(pg, c).await?;
@@ -115,71 +89,14 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_database_restore() -
     };
     let peer = ctx();
     let contexts = [&c, &sibling, &peer];
-    let admin = initialize(pg, &contexts).await?;
-    installation::history(pg, &admin, &c).await?;
-    let mut tx = role_tx(&admin, &c, "postgres", true).await?;
-    sqlx::raw_sql(AssertSqlSafe(bank_lease::parents(c.org_id.as_str())))
-        .execute(tx.conn())
-        .await?;
-    sqlx::query("UPDATE bnk_connection SET expires_at_ms=121001 WHERE org_id=$1")
-        .bind(c.org_id.as_str())
-        .execute(tx.conn())
-        .await?;
-    tx.commit().await?;
-    let (pool, base, reads) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
-    let author = TenantCtx {
-        active_role_id: "org_admin".into(),
-        ..c.clone()
-    };
-    activate_license(&bus, &author, 1).await?;
+    let (admin, pool, bus, reads) = bootstrap(pg, contexts, 121001).await?;
     unavailable(pg, &c).await?;
-    let err = with_pg_pre_commit_guard(
-        Arc::new(|| Box::pin(async { Err(PgStoreError::Backend("bank precommit".into())) })),
-        bus.dispatch(&c, request()),
-    )
-    .await
-    .err()
-    .ok_or("commit")?;
-    assert_eq!(
-        (err.status, err.code.as_str()),
-        (503, "axioma.infra.upstream_unavailable")
-    );
-    let mut tx = role_tx(&pool, &c, "axioma_app", false).await?;
-    let effects: (i64,i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM bnk_sync_job),
-         (SELECT count(*) FROM cmd_receipt WHERE command_type='bank.generate_sbp_qr' AND status='COMPLETED')"
-    ).fetch_one(tx.conn()).await?;
-    assert_eq!(effects, (0, 0));
-    tx.commit().await?;
-    drop(bus.dispatch(&c, request()).await?);
-    let replay = bus.dispatch(&c, request()).await?;
-    assert!(replay.idempotency_replayed);
-    assert_eq!(replay.data["status"], "QUEUED");
-    let job = replay.data["aggregateId"].as_str().ok_or("job")?;
+    let (job, receipt) = queued(&pool, &c, &bus).await?;
+    let job = job.as_str();
     let store = writer(&pool, &c, DB, 1).await?;
     let g =
         schedule::exercise(store.clone(), &c, job, async || state(&pool, &c, job).await).await?;
-    installation::scope(&pool, &c, [&sibling, &peer]).await?;
-    for other in [&sibling, &peer] {
-        assert_eq!(
-            query(&reads, other, CONNECTIONS, json!({})).await?,
-            json!([])
-        );
-    }
-    let wrong = TenantCtx {
-        tenant_id: TenantId::generate(),
-        ..c.clone()
-    };
-    let e = store
-        .apply(&wrong, Transition::Claim(schedule::KEY.into()), 195000)
-        .await
-        .err()
-        .ok_or("tenant")?;
-    assert_eq!(
-        (e.status, e.code.as_str()),
-        (403, "axioma.authz.access_denied")
-    );
+    isolation(&pool, &reads, &store, contexts).await?;
     drop((bus, reads, store));
     pool.close().await;
     admin.close().await;
@@ -197,7 +114,7 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_database_restore() -
             let bus = licensed_bus(base, placement(&pool, &contexts))?;
             let again = bus.dispatch(&c, request()).await?;
             assert!(again.idempotency_replayed);
-            assert_eq!(again.cmd_receipt_id, replay.cmd_receipt_id);
+            assert_eq!(again.cmd_receipt_id.as_str(), receipt);
             assert_eq!(again.data["aggregateId"], job);
             let mut tx = role_tx(&pool, &c, "axioma_app", false).await?;
             let receipts: Vec<String> = sqlx::query_scalar(
