@@ -51,11 +51,12 @@ impl LocalCommand<'_> {
                 },
                 now_ms,
                 |id, record| async move {
-                    let tx = bus
+                    let mut tx = bus
                         .host
                         .begin_immediate_write()
                         .await
                         .map_err(write_problem)?;
+                    aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
                     let db = tx.conn().map_err(write_problem)?;
                     let org = ctx.org_id.as_str();
                     let pin = record.is_some();

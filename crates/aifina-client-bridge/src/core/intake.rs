@@ -181,11 +181,12 @@ pub(super) async fn claim_confirmation(
         return Ok(None);
     }
     hitl::Action::current()?;
-    let tx = bus
+    let mut tx = bus
         .host
         .begin_immediate_write()
         .await
         .map_err(super::write_problem)?;
+    aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
     let lease = hitl::lease::claim(
         tx.conn().map_err(super::write_problem)?,
         ctx,

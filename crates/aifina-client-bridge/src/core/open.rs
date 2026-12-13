@@ -9,7 +9,7 @@ use aifina_core::OrgId;
 use aifina_store_sqlite::local_authority_anchor::{InstanceWriteMode, LocalAuthorityAnchor};
 use aifina_store_sqlite::local_vault_cas_adapter::LocalVaultCasAdapter;
 use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
-use aifina_store_sqlite::three_slot_keystore::{MasterKeyBundle, ThreeSlotKeystoreFile};
+use aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use zeroize::Zeroizing;
@@ -62,7 +62,7 @@ impl LocalCoreEngine {
         let ks_path_clone = ks_path.clone();
 
         // Unlock keystore on blocking pool (Argon2id + OS vault safe inside Tokio runtime).
-        let bundle: MasterKeyBundle = tokio::task::spawn_blocking(move || {
+        let (bundle, bootstrap_org) = tokio::task::spawn_blocking(move || {
             let mut ks = ThreeSlotKeystoreFile::read_from_file(&ks_path_clone).map_err(|e| {
                 ProblemDetailsDto::from_parts(
                     401,
@@ -74,7 +74,7 @@ impl LocalCoreEngine {
                 )
             })?;
 
-            match credential.kind {
+            let unlocked = match credential.kind {
                 KeystoreUnlockKind::OsVault => {
                     ks.unlock_with_os_vault(vault.as_ref()).map_err(|e| {
                         ProblemDetailsDto::from_parts(
@@ -185,7 +185,10 @@ impl LocalCoreEngine {
                     }
                     Ok(bundle)
                 }
-            }
+            };
+            // Slot authentication covers canonical_db_id. Never derive the first-run
+            // binding from the untrusted organization requested by the caller.
+            unlocked.map(|bundle| (bundle, OrgId::parse(&ks.canonical_db_id).ok()))
         })
         .await
         .map_err(|e| {
@@ -263,6 +266,10 @@ impl LocalCoreEngine {
                         None,
                     )
                 })?;
+                let h = match bootstrap_org {
+                    Some(org) => h.with_bootstrap_org(org),
+                    None => h,
+                };
                 (Arc::new(h), Some(sk))
             }
             InstanceWriteMode::ClonedInstanceReadOnly

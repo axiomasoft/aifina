@@ -266,7 +266,8 @@ impl LocalCoreEngine {
                             .to_owned(),
                     ),
                 )
-            })?,
+            })?
+            .with_bootstrap_org(org_id.clone()),
         );
         rollback.track(db_path.clone());
 

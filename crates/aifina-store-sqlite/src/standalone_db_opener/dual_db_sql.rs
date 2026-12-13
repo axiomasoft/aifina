@@ -135,26 +135,47 @@ pub(crate) fn query_rows_sqlite(
 }
 
 pub(crate) fn verify_org_sqlite(conn: &Connection, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    let args = [
-        SqlParam::from(ctx.org_id.as_str()),
-        SqlParam::from(ctx.tenant_id.as_str()),
-    ];
-    let rows = query_rows_sqlite(conn, VERIFY_ORG_SQL, &args).map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "organization outside verified tenant",
-        )
-        .with_status(403)
-    })?;
-    if rows.len() == 1 {
-        Ok(())
-    } else {
-        Err(ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "organization outside verified tenant",
-        )
-        .with_status(403))
+    verify_binding(conn, ctx, None)
+}
+
+fn outside_tenant() -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.authz.access_denied",
+        "organization outside verified tenant",
+    )
+    .with_status(403)
+}
+
+fn verify_binding(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    bootstrap: Option<&aifina_core::OrgId>,
+) -> Result<(), ProblemDetails> {
+    let org = ctx.org_id.as_str();
+    let tenant = ctx.tenant_id.as_str();
+    let registered = conn
+        .prepare_cached(VERIFY_ORG_SQL)
+        .and_then(|mut stmt| stmt.exists([org, tenant]))
+        .map_err(|_| outside_tenant())?;
+    if registered {
+        return Ok(());
     }
+
+    // Before the first catalog entry the native tenant and organization share the
+    // same ULID. A populated catalog is authoritative even for the original owner.
+    if bootstrap == Some(&ctx.org_id)
+        && tenant
+            .split_once('_')
+            .zip(org.split_once('_'))
+            .is_some_and(|((_, t), (_, o))| t == o)
+        && !conn
+            .prepare_cached("SELECT 1 FROM core_organization LIMIT 1")
+            .and_then(|mut stmt| stmt.exists([]))
+            .map_err(|_| outside_tenant())?
+    {
+        return Ok(());
+    }
+    Err(outside_tenant())
 }
 
 impl DualDbSqlTx for LocalImmediateTx {
@@ -209,14 +230,8 @@ impl DualDbSqlTx for LocalImmediateTx {
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
         ready(
             self.conn()
-                .map_err(|_| {
-                    ProblemDetails::from_code(
-                        "aifina.authz.access_denied",
-                        "organization outside verified tenant",
-                    )
-                    .with_status(403)
-                })
-                .and_then(|conn| verify_org_sqlite(conn, ctx)),
+                .map_err(|_| outside_tenant())
+                .and_then(|conn| verify_binding(conn, ctx, self.bootstrap_org.as_deref())),
         )
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use aifina_core::OrgId;
 
 type GuardedWriterConn = (Connection, Option<StorageSafetyGuard>);
 
@@ -6,6 +7,7 @@ type GuardedWriterConn = (Connection, Option<StorageSafetyGuard>);
 /// `BEGIN IMMEDIATE` writers, Desktop `shutdown_graceful`, and Mobile `suspend_storage` (`0xdead10cc`).
 pub struct SqliteLifecycleHost {
     db_path: PathBuf,
+    bootstrap_org: Option<Arc<OrgId>>,
     sync_profile: SyncProfile,
     device_profile: DeviceProfile,
     read_only_mode: bool,
@@ -59,6 +61,7 @@ impl SqliteLifecycleHost {
         let open_total = 1 + reader_conns.len();
         Ok(Self {
             db_path,
+            bootstrap_org: None,
             sync_profile,
             device_profile,
             read_only_mode: false,
@@ -91,6 +94,7 @@ impl SqliteLifecycleHost {
         let open_total = reader_conns.len();
         Ok(Self {
             db_path,
+            bootstrap_org: None,
             sync_profile,
             device_profile,
             read_only_mode: true,
@@ -101,6 +105,14 @@ impl SqliteLifecycleHost {
             writer: Arc::new(Mutex::new(None)),
             readers: Arc::new(Mutex::new(reader_conns)),
         })
+    }
+
+    /// Bind first-run writes to the organization authenticated by the unlocked keystore.
+    /// Hosts without this binding always require a matching catalog row.
+    #[must_use]
+    pub fn with_bootstrap_org(mut self, org: OrgId) -> Self {
+        self.bootstrap_org = Some(Arc::new(org));
+        self
     }
 
     /// Returns whether this host was opened strictly in read-only mode.
@@ -121,6 +133,7 @@ impl SqliteLifecycleHost {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(SqliteOpenError::Unavailable);
         }
+        let bootstrap_org = self.bootstrap_org.clone();
         let guard = Arc::clone(&self.writer).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let Some((conn, _)) = guard.as_ref() else {
@@ -129,7 +142,12 @@ impl SqliteLifecycleHost {
             let mut attempts = 0u8;
             loop {
                 match conn.execute_batch("BEGIN IMMEDIATE;") {
-                    Ok(()) => return Ok(LocalImmediateTx { guard: Some(guard) }),
+                    Ok(()) => {
+                        return Ok(LocalImmediateTx {
+                            guard: Some(guard),
+                            bootstrap_org,
+                        });
+                    }
                     Err(rusqlite::Error::SqliteFailure(err, _))
                         if (err.extended_code == 517 || err.code == ErrorCode::DatabaseBusy)
                             && attempts < 5 =>
@@ -368,6 +386,7 @@ impl SqliteLifecycleHost {
 
 /// Owned write transaction opened via `BEGIN IMMEDIATE` with automatic `ROLLBACK` on drop.
 pub struct LocalImmediateTx {
+    pub(super) bootstrap_org: Option<Arc<OrgId>>,
     guard: Option<OwnedMutexGuard<Option<GuardedWriterConn>>>,
 }
 

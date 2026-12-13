@@ -41,11 +41,12 @@ impl<'a> SqliteDeliveryClaims<'a> {
         now_secs: i64,
     ) -> Result<bool, ProblemDetails> {
         handler.authorize_egress(self.ctx, command)?;
-        let tx = self
+        let mut tx = self
             .host
             .begin_immediate_write()
             .await
             .map_err(super::db_err)?;
+        aifina_ports::DualDbSqlTx::verify_org(&mut tx, self.ctx).await?;
         let conn = tx.conn().map_err(super::db_err)?;
         let org = self.ctx.org_id.as_str();
         let done: bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM local_cmd_receipt WHERE org_id=?1 AND idempotency_key=?2)",params![org,self.key],|r| r.get(0)).map_err(super::db_err)?;
