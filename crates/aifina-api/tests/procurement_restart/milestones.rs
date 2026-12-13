@@ -1,6 +1,7 @@
 use super::*;
 use aifina_testkit::vat_scenario::fixtures::{DOC_ADV_2026 as ADV, DOC_SHP_2026 as SALE};
 use std::fmt::Write;
+const GROSS_SALE: &str = "doc_00000000000000000000000018";
 const PARTY: &str = "pty_00000000000000000000000001";
 const CONTRACT: &str = "cnt_00000000000000000000000001";
 const MODES: [(&str, &str, &str); 3] = [
@@ -81,7 +82,8 @@ pub(super) async fn setup(h: &Host) -> Check<String> {
         SELECT 'pid_00000000000000000000000001','{ORG}',1,'{PARTY}',id,'7707654321','registry',1,1 FROM party_identifier_scheme WHERE scheme_key='ru.inn';
         INSERT INTO doc_header(id,org_id,created_at,doc_type,number,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision,contract_id,party_id) VALUES
         ('{ADV}','{ORG}',1000,'vat_advance_22','AV-1',1000,'{DAY}','POSTED','RUB',366000000,66000000,'manual','{{}}',1000,'operator',1,'{CONTRACT}','{PARTY}'),
-        ('{SALE}','{ORG}',1000,'vat_shipment_22','412',1000,'2026-04-15','POSTED','RUB',1220000000,220000000,'manual','{{}}',1000,'operator',1,'{CONTRACT}','{PARTY}'),
+        ('{SALE}','{ORG}',1000,'vat_shipment_22','412',1000,'2026-04-15','POSTED','RUB',1000000000,220000000,'manual','{{}}',1000,'operator',1,'{CONTRACT}','{PARTY}'),
+        ('{GROSS_SALE}','{ORG}',1000,'vat_shipment_22','418',1000,'2026-04-15','POSTED','RUB',1220000000,220000000,'manual','{{}}',1000,'operator',1,'{CONTRACT}','{PARTY}'),
         ('doc_00000000000000000000000019','{ORG}',1000,'payment','419',1000,'2026-04-19','POSTED','RUB',854000000,0,'manual','{{}}',1000,'operator',1,'{CONTRACT}','{PARTY}');")?;
     h.fixture(&sql).await?;
     // Service WIP is tracked by contract, without SKU or warehouse dimensions.
@@ -213,7 +215,7 @@ async fn matrix(h: &Host, app: &Router) -> Check {
         WHERE e.event_kind='BID_SECURITY_LOCKED' ORDER BY e.contract_id").await?,["55.04/51/122000000/RUB","009/000.OB/122000000/RUB","008/000.OB/122000000/RUB"]);
     Ok(())
 }
-async fn acceptance(h: &Host) -> Check<Value> {
+async fn acceptance(h: &Host, id: &str) -> Check<Value> {
     let mut v = award(1)?;
     event(&mut v, "EIS_ACCEPTANCE_SIGNED", "eis_acceptance.signed")?;
     v["effectiveOn"] = json!("2026-04-15");
@@ -221,7 +223,7 @@ async fn acceptance(h: &Host) -> Check<Value> {
     let title = draft["renderData"]["sellerTitle"].take();
     let mut doc = draft["document"].take();
     let totals = json!({"net":{"currency":"RUB","minor":"1000000000"},"vat":{"currency":"RUB","minor":"220000000"},"gross":{"currency":"RUB","minor":"1220000000"}});
-    doc["header"]["id"] = json!(SALE);
+    doc["header"]["id"] = json!(id);
     doc["header"]["accepted_on"] = json!("2026-04-15");
     doc["header"]["buyer_accept_code"] = json!("1");
     doc["header"]["totals"] = json!(totals);
@@ -295,12 +297,21 @@ pub(super) async fn exercise(h: &Host, app: &Router, denied: &Router) -> Check<V
     for (i, n) in [(1, 300000001), (1, 399999999), (2, 1234567)] {
         costs(h, i, n).await?;
     }
-    let v = acceptance(h).await?;
-    let mut partial = acceptance(h).await?;
+    let gross = acceptance(h, GROSS_SALE).await?;
+    h.post(
+        app,
+        &gross,
+        "gross-basis",
+        409,
+        "aifina.procurement.milestone_conflict",
+    )
+    .await?;
+    let v = acceptance(h, SALE).await?;
+    let mut partial = acceptance(h, SALE).await?;
     partial["acceptance"]["document"]["header"]["buyer_accept_code"] = json!("2");
     h.post(app, &partial, "partial-acceptance", 422, INVALID)
         .await?;
-    let mut invalid = acceptance(h).await?;
+    let mut invalid = acceptance(h, SALE).await?;
     invalid["acceptance"]["title"]["seller"]["inn"] = json!("bad");
     h.post(app, &invalid, "wrong-schema", 422, INVALID).await?;
     h.count(

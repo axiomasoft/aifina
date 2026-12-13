@@ -199,7 +199,7 @@ pub(super) async fn accept(
     {
         return Err(invalid("full EIS acceptance required"));
     }
-    let rows=tx.data().rows("SELECT p.igk_code FROM procurement_contract p JOIN doc_header h ON h.org_id=p.org_id AND h.contract_id=p.local_contract_id WHERE p.org_id=$1 AND p.id=$2 AND p.local_contract_id=$3 AND p.external_uuid=$4 AND p.status='ACTIVE_EXECUTION' AND p.effective_on<=$5 AND p.contract_total_minor=$6 AND h.id=$7 AND h.total_minor=$6 AND h.total_tax_minor=$8 AND h.economic_date=$5 AND h.currency='RUB' AND h.party_id=$9",vec![org.as_str().into(),c.identity.as_str().into(),c.contract.as_str().into(),c.external_uuid.as_str().into(),c.date.to_string().into(),total.minor.into(),h.id.as_str().into(),h.totals.vat.minor.into(),c.party.as_str().into()]).await?;
+    let rows=tx.data().rows("SELECT p.igk_code FROM procurement_contract p JOIN doc_header h ON h.org_id=p.org_id AND h.contract_id=p.local_contract_id WHERE p.org_id=$1 AND p.id=$2 AND p.local_contract_id=$3 AND p.external_uuid=$4 AND p.status='ACTIVE_EXECUTION' AND p.effective_on<=$5 AND p.contract_total_minor=$6 AND h.id=$7 AND h.total_minor=$8 AND h.total_tax_minor=$9 AND h.economic_date=$5 AND h.currency='RUB' AND h.party_id=$10",vec![org.as_str().into(),c.identity.as_str().into(),c.contract.as_str().into(),c.external_uuid.as_str().into(),c.date.to_string().into(),total.minor.into(),h.id.as_str().into(),h.totals.net.minor.into(),h.totals.vat.minor.into(),c.party.as_str().into()]).await?;
     let [contract] = rows.as_slice() else {
         return Err(conflict());
     };
@@ -265,6 +265,31 @@ pub(super) async fn accept(
         ("ru.vat.advance.clear", body)
     };
     vat_command(tx, key, body, now).await?;
+    let book = tx
+        .data()
+        .rows(
+            "SELECT s.id FROM tax_event e
+         JOIN ru_vat_invoice i ON i.org_id=e.org_id AND i.tax_event_id=e.id
+         JOIN ru_vat_sales_book s ON s.org_id=i.org_id AND s.vat_invoice_id=i.id
+         WHERE e.org_id=$1 AND e.source_doc_id=$2 AND s.filing_unit_id=$3
+           AND i.invoice_kind='SHIPMENT_UPD1' AND s.kvo_code='01' AND s.sheet_kind='main'
+           AND i.currency_code='RUB' AND s.currency_code=i.currency_code
+           AND s.base_22_minor+s.base_10_minor+s.base_7_minor+s.base_5_minor+s.base_0_minor+s.col_14a_pre2026_base_minor=$4
+           AND s.vat_22_minor+s.vat_10_minor+s.vat_7_minor+s.vat_5_minor+s.col_17a_pre2026_vat20_minor=$5
+           AND i.net_minor=$4 AND i.vat_minor=$5 AND i.gross_minor=$6 AND s.sales_gross_minor=$6",
+            vec![
+                org.as_str().into(),
+                h.id.as_str().into(),
+                c.filing_unit.as_str().into(),
+                h.totals.net.minor.into(),
+                h.totals.vat.minor.into(),
+                total.minor.into(),
+            ],
+        )
+        .await?;
+    if book.len() != 1 {
+        return Err(conflict());
+    }
     if cost.minor > 0 {
         commit(tx, c, p, Purpose::Cost, cost, now).await?;
     }
