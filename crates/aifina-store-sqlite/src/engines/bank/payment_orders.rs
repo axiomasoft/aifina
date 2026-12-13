@@ -34,38 +34,75 @@ struct Form {
 }
 
 impl Form {
-    fn parse(value: &Value) -> Result<Self, ProblemDetails> {
+    async fn load(
+        db: &mut impl super::statement::StatementStore,
+        ctx: &TenantCtx,
+        value: &Value,
+    ) -> Result<Self, ProblemDetails> {
+        let rules = if value["kind"] == "COMMERCIAL" {
+            PaymentRules::bundled()?
+        } else {
+            PaymentRules::active(db, ctx).await?
+        };
+        Self::parse(value, &rules)
+    }
+
+    fn parse(value: &Value, rules: &PaymentRules) -> Result<Self, ProblemDetails> {
         let kind = value["kind"]
             .as_str()
             .ok_or_else(|| invalid("missing payment kind"))?
             .to_owned();
         let (order, budget, jcs) = match kind.as_str() {
-            "BUDGET_ENP_58N" => {
+            "BUDGET_ENP_58N"
+            | "BUDGET_THIRD_PARTY_ENP"
+            | "BUDGET_SFR_TRAUMA_6911"
+            | "BUDGET_OTHER_UIN"
+            | "FSSP_GARNISHMENT" => {
                 let draft: BudgetPaymentOrder =
-                    Deserialize::deserialize(value).map_err(storage::invalid)?;
-                static RULES: std::sync::LazyLock<Result<PaymentRules, ProblemDetails>> =
-                    std::sync::LazyLock::new(PaymentRules::bundled);
-                let rules = RULES.as_ref().map_err(Clone::clone)?;
-                let mut ordinary = draft.clone();
-                if crate::engines::bank::treasury_shield::protected_budget(value) {
-                    ordinary.fields.uin.clone_from(&rules.enp.fields.uin);
-                    ordinary
-                        .fields
-                        .purpose
-                        .clone_from(&rules.enp.fields.purpose);
-                    ordinary.order.purpose.clone_from(&rules.enp.fields.purpose);
+                    Deserialize::deserialize(value).map_err(|_| invalid("invalid budget form"))?;
+                // Only reached after treasury_shield has matched the approved instruction.
+                if super::treasury_shield::protected_budget(value) {
+                    let code = &draft.fields.uin;
+                    let purpose = &rules.0.enp.fields.purpose;
+                    if !matches!(code.len(), 20 | 25)
+                        || !code.bytes().all(|b| b.is_ascii_digit())
+                        || draft.order.purpose != format!("ИГК {code} {purpose}")
+                        || draft.fields.purpose != draft.order.purpose
+                    {
+                        return Err(invalid("invalid protected payment"));
+                    }
+                    let mut ordinary = draft.clone();
+                    ordinary.fields.uin = "0".into();
+                    ordinary.fields.purpose.clone_from(purpose);
+                    ordinary.order.purpose.clone_from(purpose);
+                    rules.validate_enp(&ordinary)?;
+                } else {
+                    rules.validate_budget(&draft)?;
                 }
-                rules.validate_enp(&ordinary)?;
                 let jcs = storage::encode(&draft)?;
                 (draft.order.clone(), Some(draft), jcs)
             }
             "COMMERCIAL" => {
-                let order: ValidatedPaymentOrder58n =
-                    Deserialize::deserialize(value).map_err(storage::invalid)?;
+                let order: ValidatedPaymentOrder58n = Deserialize::deserialize(value)
+                    .map_err(|_| invalid("invalid commercial form"))?;
                 if !valid_customer_account(&order.payee_bik9, &order.payee_account20)
                     || !valid_inn(&order.payee_inn)
                     || order.payee_name.trim().is_empty()
                     || order.vat_code.trim().is_empty()
+                    || rules.withheld_amount(&order.purpose)?.is_some()
+                    || value.get("24").is_some_and(|p| p != &order.purpose)
+                    || value.get("22").is_some_and(|v| {
+                        !v.as_str().is_some_and(|s| {
+                            super::bic_key_515::valid_uin(s)
+                                || (matches!(s.len(), 20 | 25)
+                                    && s.bytes().all(|b| b.is_ascii_digit())
+                                    && order.purpose.starts_with(&format!("ИГК {s} ")))
+                        })
+                    })
+                    || value.get("payerBic").is_some_and(|v| {
+                        !v.as_str()
+                            .is_some_and(|bic| valid_customer_account(bic, &order.payer_account20))
+                    })
                 {
                     return Err(invalid("invalid commercial requisites"));
                 }
@@ -80,6 +117,9 @@ impl Form {
             }
             _ => return Err(invalid("unsupported payment kind")),
         };
+        if storage::encode_value(value)? != jcs {
+            return Err(invalid("unexpected or noncanonical payment fields"));
+        }
         let number = &order.document_number;
         if order.order_id.prefix() != PaymentId::PREFIX
             || order.amount.minor <= 0
@@ -101,8 +141,11 @@ impl Form {
     }
 }
 
-pub(crate) fn validated_form(value: &Value) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
-    Ok(Form::parse(value)?.order)
+pub(crate) fn validated_form(
+    value: &Value,
+    rules: &PaymentRules,
+) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
+    Ok(Form::parse(value, rules)?.order)
 }
 
 /// Creates a new unsigned local payment order draft inside the active transaction.
@@ -122,7 +165,7 @@ pub async fn create(
         None,
     )
     .await?;
-    let form = Form::parse(&c.form)?;
+    let form = Form::load(db, ctx, &c.form).await?;
     let o = &form.order;
     let rows = db.rows(
         "SELECT bik_9 FROM bnk_account WHERE org_id=$1 AND id=$2 AND account_20=$3 AND currency_code=$4",
@@ -163,7 +206,11 @@ pub async fn create(
         b.map_or("", |b| &b.payee_kpp).into(),
         b.map_or("", |b| &b.fields.kbk).into(),
         b.map_or("", |b| &b.fields.municipality).into(),
-        c.form["22"].as_str().unwrap_or("").into(),
+        b.map_or_else(
+            || c.form["22"].as_str().unwrap_or(""),
+            |d| d.fields.uin.as_str(),
+        )
+        .into(),
         form.jcs.into(),
     ];
     let num = db.execute(sql, args).await?;
@@ -238,10 +285,10 @@ pub(crate) async fn enqueue(
     let mut saved = serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?;
     let account = &row["account_id"];
     admit(db, ctx, account, &row["payee_party_id"], &mut saved, None).await?;
-    let form = Form::parse(&saved)?;
+    let form = Form::load(db, ctx, &saved).await?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;
-    if form.order.order_id.as_str() != id {
-        return Err(invalid("stored order ID mismatch"));
+    if form.jcs != row["order_jcs"] || form.order.order_id.as_str() != id {
+        return Err(invalid("stored order mismatch"));
     }
     let payee = row["payee_party_id"].parse().map_err(storage::invalid)?;
     crate::engines::bank::payment_preflight::check(
@@ -274,8 +321,30 @@ pub(crate) async fn enqueue(
     storage::encode_value(&json!({"aggregateId":id,"status":"QUEUED"}))
 }
 
-pub(crate) fn operation(raw: &str) -> Result<Operation, ProblemDetails> {
-    let form = Form::parse(&serde_json::from_str(raw).map_err(storage::invalid)?)?;
+pub(crate) async fn operation(
+    db: &mut impl super::statement::StatementStore,
+    ctx: &TenantCtx,
+    id: &PaymentId,
+    raw: &str,
+) -> Result<Operation, ProblemDetails> {
+    let saved = row(db, ctx, id).await?;
+    if saved["order_jcs"] != raw || saved["state"] != "VALIDATED" {
+        return Err(invalid("queued form differs from validated order"));
+    }
+    let mut value = serde_json::from_str(raw).map_err(|_| invalid("invalid queued form"))?;
+    admit(
+        db,
+        ctx,
+        &saved["account_id"],
+        &saved["payee_party_id"],
+        &mut value,
+        None,
+    )
+    .await?;
+    let form = Form::load(db, ctx, &value).await?;
+    if form.jcs != raw || form.order.order_id.as_str() != id.as_str() {
+        return Err(invalid("invalid queued payment"));
+    }
     Ok(Operation::Draft {
         order: Box::new(form.order),
         form_jcs: form.jcs,

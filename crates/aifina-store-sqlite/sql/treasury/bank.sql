@@ -140,11 +140,11 @@ CREATE TABLE IF NOT EXISTS bnk_cat_rule (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_cat_rule_code_uq ON bnk_cat_rule (org_id, rule_code);
 CREATE TABLE IF NOT EXISTS bnk_payment_order_58n (
-    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
-    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
-    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
-    payee_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(payee_party_id) BETWEEN 30 AND 31),
-    order_kind TEXT NOT NULL COLLATE BINARY CHECK (order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')),
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31 AND instr(id, char(0)) = 0 AND (id GLOB '[a-z][a-z][a-z]_[0-7]*' OR id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(id, -27, 1) = '_' AND substr(id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31 AND instr(org_id, char(0)) = 0 AND (org_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR org_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(org_id, -27, 1) = '_' AND substr(org_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31 AND instr(account_id, char(0)) = 0 AND (account_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR account_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(account_id, -27, 1) = '_' AND substr(account_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    payee_party_id TEXT NOT NULL COLLATE BINARY CHECK (length(payee_party_id) BETWEEN 30 AND 31 AND instr(payee_party_id, char(0)) = 0 AND (payee_party_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR payee_party_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(payee_party_id, -27, 1) = '_' AND substr(payee_party_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    order_kind TEXT NOT NULL COLLATE BINARY,
     document_number TEXT NOT NULL COLLATE BINARY CHECK (length(trim(document_number)) > 0),
     document_date TEXT NOT NULL COLLATE BINARY CHECK (length(document_date) = 10 AND date(document_date, '+0 days') IS document_date),
     amount_minor INTEGER NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
@@ -166,7 +166,22 @@ CREATE TABLE IF NOT EXISTS bnk_payment_order_58n (
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
     CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL)),
     CHECK (substr(id, 1, 4) = 'pay_'),
-    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND payer_kpp_102 IS NOT NULL AND length(trim(payer_kpp_102)) > 0 AND payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0')),
+    CONSTRAINT payment_requisites CHECK (
+        length(CAST(payee_account AS BLOB)) = 20 AND substr(payee_account,1,5) NOT GLOB '*[^0-9]*' AND substr(payee_account,6,1) GLOB '[0-9ABCEHKMPTX]' AND substr(payee_account,7) NOT GLOB '*[^0-9]*' AND instr(purpose_24,char(0)) = 0 AND payee_bic IS NOT NULL AND payee_bic NOT GLOB '*[^0-9]*' AND length(payee_bic) = length(CAST(payee_bic AS BLOB)) AND length(payee_bic) IN (9) AND document_number IS NOT NULL AND document_number NOT GLOB '*[^0-9]*' AND length(document_number) = length(CAST(document_number AS BLOB)) AND length(document_number) IN (1,2,3,4,5,6) AND document_number NOT LIKE '%000'
+        AND length(purpose_24) BETWEEN 1 AND 210 AND (
+        (order_kind = 'COMMERCIAL' AND payer_status_101 IS NULL AND payer_kpp_102 IS NULL
+          AND payee_kpp_103 IS NULL AND kbk_104 IS NULL AND municipality_105 IS NULL
+          AND (uin_22 IS NULL OR uin_22 = '0' OR (uin_22 IS NOT NULL AND uin_22 NOT GLOB '*[^0-9]*' AND length(uin_22) = length(CAST(uin_22 AS BLOB)) AND length(uin_22) IN (20,25))))
+        OR (payer_status_101 IS NOT NULL AND payer_status_101 NOT GLOB '*[^0-9]*' AND length(payer_status_101) = length(CAST(payer_status_101 AS BLOB)) AND length(payer_status_101) IN (2) AND payee_kpp_103 IS NOT NULL AND payee_kpp_103 NOT GLOB '*[^0-9]*' AND length(payee_kpp_103) = length(CAST(payee_kpp_103 AS BLOB)) AND length(payee_kpp_103) IN (9) AND kbk_104 IS NOT NULL AND kbk_104 NOT GLOB '*[^0-9]*' AND length(kbk_104) = length(CAST(kbk_104 AS BLOB)) AND length(kbk_104) IN (20)
+          AND payer_kpp_102 IS NOT NULL AND municipality_105 IS NOT NULL AND uin_22 IS NOT NULL AND (
+          (order_kind IN ('BUDGET_ENP_58N','BUDGET_THIRD_PARTY_ENP') AND payer_status_101 = '01'
+            AND payer_kpp_102 = '0' AND municipality_105 = '0'
+            AND (uin_22 = '0' OR (order_kind = 'BUDGET_ENP_58N' AND (uin_22 IS NOT NULL AND uin_22 NOT GLOB '*[^0-9]*' AND length(uin_22) = length(CAST(uin_22 AS BLOB)) AND length(uin_22) IN (20,25) AND substr(purpose_24,1,5+length(uin_22)) = 'ИГК ' || uin_22 || ' '))))
+          OR ((payer_kpp_102 = '0' OR (payer_kpp_102 IS NOT NULL AND payer_kpp_102 NOT GLOB '*[^0-9]*' AND length(payer_kpp_102) = length(CAST(payer_kpp_102 AS BLOB)) AND length(payer_kpp_102) IN (9) AND payer_kpp_102 <> '000000000'))
+            AND municipality_105 IS NOT NULL AND municipality_105 NOT GLOB '*[^0-9]*' AND length(municipality_105) = length(CAST(municipality_105 AS BLOB)) AND length(municipality_105) IN (8) AND municipality_105 <> '00000000' AND (
+            (order_kind = 'BUDGET_SFR_TRAUMA_6911' AND payer_status_101 = '08' AND uin_22 = '0')
+            OR (order_kind IN ('BUDGET_OTHER_UIN','FSSP_GARNISHMENT') AND payer_status_101 IN ('01','08','19')
+              AND ((uin_22 = '0' AND coalesce(json_extract(order_jcs,'$.primaryCourtOrderId'),'') = id) OR (uin_22 IS NOT NULL AND uin_22 NOT GLOB '*[^0-9]*' AND length(uin_22) = length(CAST(uin_22 AS BLOB)) AND length(uin_22) IN (20,25) AND uin_22 NOT IN ('00000000000000000000','0000000000000000000000000')))))))))),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (

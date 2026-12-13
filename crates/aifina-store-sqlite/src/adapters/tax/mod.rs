@@ -1,4 +1,5 @@
 //! Tax catalog upgrade on the already-fenced standalone writer.
+mod payment_upgrade;
 use crate::standalone_db_opener::SqliteOpenError;
 use rusqlite::Connection;
 /// Apply the same table specs used by the server, preserving all historical rows.
@@ -31,6 +32,7 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         &aifina_schema_gen::archive_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
+    payment_upgrade::rebuild(conn)?;
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;

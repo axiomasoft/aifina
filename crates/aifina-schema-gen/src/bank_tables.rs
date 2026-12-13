@@ -20,6 +20,11 @@ const CONNECTION: &str = "bnk_connection";
 const ACCOUNT: &str = "bnk_account";
 const QR: &str = "bnk_sbp_qr";
 
+/// Replace the predecessor payment kind whitelist under the bank migration lock.
+pub fn payment_pg_upgrade() -> String {
+    payment_order_table::pg_upgrade()
+}
+
 /// Upgrade SQL for deployed PG acquiring tables before the idempotent install.
 pub fn acquiring_pg_upgrade() -> String {
     acquiring_tables::pg_upgrade()
@@ -150,7 +155,7 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String, postgres: bool) {
         QR => ddl.push_str(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT"),
         "trs_budget_scope" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_bdds_limit(org_id,id),\n    FOREIGN KEY (org_id,direction_id) REFERENCES ref_direction(org_id,id),\n    FOREIGN KEY (org_id,article_id) REFERENCES ref_article(org_id,id)"),
         "trs_payment_instruction" => ddl.push_str(",\n    FOREIGN KEY (org_id,id) REFERENCES trs_payment_request(org_id,id)"),
-        payment_order_table::NAME => payment_order_table::append_constraints(ddl),
+        payment_order_table::NAME => payment_order_table::append_constraints(ddl, postgres),
         _ if procurement_tables::constraints(name, ddl, postgres) => (),
         _ if treasury_tables::append_constraints(name, ddl) => (),
         _ if acquiring_tables::append_constraints(name, ddl) => (),

@@ -43,6 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub trait StatementStore:
     TaxStorePort + aifina_ports::DualDbSqlTx + crate::engines::bank::acquiring::AcquiringJournal
 {
+    /// Dialect expression for the active archive in tax_pack_install i.
+    const PACK_HEX: &'static str;
     /// SQL expression resolving the configured bank-to-ledger account within an organization.
     const BANK_LEDGER_ACCOUNT: &'static str;
     /// Lock the budget before reading or changing its commitments.

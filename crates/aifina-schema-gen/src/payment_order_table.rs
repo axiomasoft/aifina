@@ -15,7 +15,7 @@ pub(super) fn table() -> TableSpec {
         vec![
             req("account_id", PrefixedUlid),
             req("payee_party_id", PrefixedUlid),
-            req("order_kind", Text).with_check("order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')"),
+            req("order_kind", Text),
             req("document_number", Text).with_check("length(trim(document_number)) > 0"),
             req("document_date", BusinessDate),
             req("amount_minor", MoneyMinorI64)
@@ -44,18 +44,65 @@ pub(super) fn table() -> TableSpec {
     )
 }
 
-pub(super) fn append_constraints(ddl: &mut String) {
+fn shape(pg: bool) -> String {
+    let digits = |col: &str, widths: &str| {
+        let pattern = if pg {
+            format!("{col} ~ '^[0-9]+$' AND octet_length({col}) IN ({widths})")
+        } else {
+            // GLOB and length(TEXT) both stop at NUL. Require identical byte counts.
+            format!(
+                "{col} NOT GLOB '*[^0-9]*' AND length({col}) = length(CAST({col} AS BLOB)) AND length({col}) IN ({widths})"
+            )
+        };
+        format!("{col} IS NOT NULL AND {pattern}")
+    };
+    let account = if pg {
+        "payee_account ~ '^[0-9]{5}[0-9ABCEHKMPTX][0-9]{14}$'"
+    } else {
+        "length(CAST(payee_account AS BLOB)) = 20 AND substr(payee_account,1,5) NOT GLOB '*[^0-9]*' AND substr(payee_account,6,1) GLOB '[0-9ABCEHKMPTX]' AND substr(payee_account,7) NOT GLOB '*[^0-9]*' AND instr(purpose_24,char(0)) = 0"
+    };
+    let uin = digits("uin_22", "20,25");
+    let court = if pg {
+        "order_jcs::jsonb ->> 'primaryCourtOrderId'"
+    } else {
+        "json_extract(order_jcs,'$.primaryCourtOrderId')"
+    };
+    let protected =
+        format!("({uin} AND substr(purpose_24,1,5+length(uin_22)) = 'ИГК ' || uin_22 || ' ')");
+    format!("CONSTRAINT payment_requisites CHECK (
+        {account} AND {bic} AND {number} AND document_number NOT LIKE '%000'
+        AND length(purpose_24) BETWEEN 1 AND 210 AND (
+        (order_kind = 'COMMERCIAL' AND payer_status_101 IS NULL AND payer_kpp_102 IS NULL
+          AND payee_kpp_103 IS NULL AND kbk_104 IS NULL AND municipality_105 IS NULL
+          AND (uin_22 IS NULL OR uin_22 = '0' OR ({uin})))
+        OR ({status} AND {recipient} AND {kbk}
+          AND payer_kpp_102 IS NOT NULL AND municipality_105 IS NOT NULL AND uin_22 IS NOT NULL AND (
+          (order_kind IN ('BUDGET_ENP_58N','BUDGET_THIRD_PARTY_ENP') AND payer_status_101 = '01'
+            AND payer_kpp_102 = '0' AND municipality_105 = '0'
+            AND (uin_22 = '0' OR (order_kind = 'BUDGET_ENP_58N' AND {protected})))
+          OR ((payer_kpp_102 = '0' OR ({payer} AND payer_kpp_102 <> '000000000'))
+            AND {municipality} AND municipality_105 <> '00000000' AND (
+            (order_kind = 'BUDGET_SFR_TRAUMA_6911' AND payer_status_101 = '08' AND uin_22 = '0')
+            OR (order_kind IN ('BUDGET_OTHER_UIN','FSSP_GARNISHMENT') AND payer_status_101 IN ('01','08','19')
+              AND ((uin_22 = '0' AND coalesce({court},'') = id) OR ({uin} AND uin_22 NOT IN ('00000000000000000000','0000000000000000000000000'))))))))))",
+        bic=digits("payee_bic","9"),number=digits("document_number","1,2,3,4,5,6"),
+        status=digits("payer_status_101","2"),recipient=digits("payee_kpp_103","9"),
+        kbk=digits("kbk_104","20"),payer=digits("payer_kpp_102","9"),municipality=digits("municipality_105","8"))
+}
+
+pub(super) fn append_constraints(ddl: &mut String, postgres: bool) {
     ddl.push_str(concat!(",\n    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT",
         ",\n    CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL))",
-        ",\n    CHECK (substr(id, 1, 4) = 'pay_')",
-        ",\n    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (",
-        "payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND ",
-        "payer_kpp_102 IS NOT NULL AND length(trim(payer_kpp_102)) > 0 AND ",
-        "payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND ",
-        "kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND ",
-        "municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND ",
-        "uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND ",
-        "payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0'))"));
+        ",\n    CHECK (substr(id, 1, 4) = 'pay_'),\n    "));
+    ddl.push_str(&shape(postgres));
+}
+
+pub(super) fn pg_upgrade() -> String {
+    format!("DO $payment$ BEGIN
+      IF to_regclass('public.{NAME}') IS NOT NULL AND NOT EXISTS
+        (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.{NAME}') AND conname='payment_requisites') THEN
+        ALTER TABLE public.{NAME} DROP CONSTRAINT IF EXISTS {NAME}_order_kind_check, ADD {};
+      END IF; END $payment$;",shape(true))
 }
 
 #[cfg(test)]
@@ -72,7 +119,7 @@ mod tests {
         assert!(sqlite.contains(") STRICT;"));
         assert!(pg.contains("CALL axioma.install_paired_force_rls('public', 'bnk_payment_order_58n', 'org_id', NULL, NULL, false, false, false)"));
         for ddl in [pg, sqlite] {
-            assert!(ddl.contains("CHECK (order_kind <> 'BUDGET_ENP_58N' OR ("));
+            assert!(ddl.contains("CONSTRAINT payment_requisites CHECK ("));
             for field in [
                 "payer_status_101",
                 "payer_kpp_102",
@@ -81,7 +128,7 @@ mod tests {
                 "municipality_105",
                 "uin_22",
             ] {
-                assert!(ddl.contains(&format!("{field} IS NOT NULL AND length(")));
+                assert!(ddl.contains(&format!("{field} IS NOT NULL")));
             }
             assert!(
                 ddl.contains(

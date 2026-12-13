@@ -1,5 +1,7 @@
 //! Thin RU bank wrapper delegating to `aifina_treasury::adapters::sql::treasury_requests`.
-use crate::engines::bank::{payment_orders, statement::StatementStore};
+use crate::engines::bank::{
+    order_58n_loader::PaymentRules, payment_orders, statement::StatementStore,
+};
 use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 pub use aifina_treasury::adapters::sql::treasury_requests::{
@@ -14,7 +16,7 @@ pub(crate) fn invalid(detail: impl std::fmt::Display) -> ProblemDetails {
     crate::engines::bank::storage::invalid(detail)
 }
 
-struct Host<'a, S>(&'a mut S);
+struct Host<'a, S>(&'a mut S, Result<PaymentRules, ProblemDetails>);
 
 impl<S: StatementStore> DualDbSqlTx for Host<'_, S> {
     fn lock_entity(
@@ -66,7 +68,10 @@ impl<S: StatementStore> TreasurySqlHost for Host<'_, S> {
         &self,
         form: &Value,
     ) -> Result<ValidatedPaymentOrder58n, ProblemDetails> {
-        payment_orders::validated_form(form)
+        if form["kind"] == "COMMERCIAL" {
+            return payment_orders::validated_form(form, &PaymentRules::bundled()?);
+        }
+        payment_orders::validated_form(form, self.1.as_ref().map_err(Clone::clone)?)
     }
 
     fn preflight_payee(
@@ -104,6 +109,17 @@ pub(super) async fn command(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    aifina_treasury::adapters::sql::treasury_requests::command(&mut Host(db), ctx, key, raw, now)
-        .await
+    let rules = if matches!(key, MANAGE | CANCEL) {
+        PaymentRules::bundled()
+    } else {
+        PaymentRules::active(db, ctx).await
+    };
+    aifina_treasury::adapters::sql::treasury_requests::command(
+        &mut Host(db, rules),
+        ctx,
+        key,
+        raw,
+        now,
+    )
+    .await
 }

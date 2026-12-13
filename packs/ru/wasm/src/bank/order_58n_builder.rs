@@ -109,7 +109,9 @@ impl PaymentRules {
                 .as_ref()
                 .is_some_and(|end| &draft.document_date_iso >= end)
             || !draft.order_id.starts_with("pay_")
-            || draft.document_number.trim().is_empty()
+            || !(1..=6).contains(&draft.document_number.len())
+            || !draft.document_number.bytes().all(|b| b.is_ascii_digit())
+            || draft.document_number.ends_with("000")
             || draft.vat_code.trim().is_empty()
             || !(1..=5).contains(&draft.priority_58n)
             || draft.currency != self.currency
@@ -153,18 +155,25 @@ impl PaymentRules {
         ))
     }
 
-    /// Read a single withholding marker inside a payment purpose.
+    /// Read one optional leading withholding marker in a payment purpose.
     pub fn withheld_amount(&self, purpose: &str) -> Result<Option<i64>, PackErr> {
-        let Some((_, rest)) = purpose.split_once(&self.vzs_marker) else {
+        if purpose.trim().is_empty() || purpose.contains('\0') || purpose.chars().count() > 210 {
+            return Err(PackErr::invalid("invalid purpose"));
+        }
+        let Some(rest) = purpose.strip_prefix(&self.vzs_marker) else {
+            if purpose.contains("//ВЗС") {
+                return Err(PackErr::invalid("misplaced withholding marker"));
+            }
             return Ok(None);
         };
-        let (amount, suffix) = rest
+        let (amount, _) = rest
             .split_once("//")
             .ok_or_else(|| PackErr::invalid("unterminated withholding marker"))?;
         let (major, minor) = amount
             .split_once('-')
             .ok_or_else(|| PackErr::invalid("invalid withholding amount"))?;
-        if suffix.contains(&self.vzs_marker)
+        if rest[amount.len()..].contains("//ВЗС")
+            || (major.starts_with('0') && major.len() > 1)
             || major.is_empty()
             || !major.bytes().all(|b| b.is_ascii_digit())
             || minor.len() != 2
@@ -211,7 +220,7 @@ mod tests {
         assert_eq!(rules.vzs(1205, "RUB").expect("vzs"), "//ВЗС//12-05//");
         assert_eq!(
             rules
-                .withheld_amount("заработная плата //ВЗС//12-05//")
+                .withheld_amount("//ВЗС//12-05//заработная плата")
                 .expect("withheld"),
             Some(1205)
         );

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::bic_key_515::{digits, valid_correspondent_account, valid_inn, valid_uin};
+use super::bic_key_515::digits;
 use crate::json::{JObj, JVal, parse_json, req_arr, req_obj, req_str, to_jcs_string};
 use crate::math::PackErr;
 use alloc::{
@@ -66,6 +66,7 @@ pub struct EnpTemplate {
 /// Active 58n payment rules loaded from `catalogs/payment_58n_rules.json`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentRules {
+    pub(super) profiles: Vec<super::budget_requisites::Profile>,
     /// Inclusive first day of this catalog.
     pub valid_from: String,
     /// Exclusive end of this catalog, if superseded.
@@ -100,6 +101,9 @@ fn parse_budget_fields(obj: &JObj) -> Result<BudgetFields, PackErr> {
 }
 
 impl PaymentRules {
+    /// Immutable base catalog for hosts without an installed regional directory.
+    pub const BUNDLED: &'static str = include_str!("../../../atcp/catalogs/payment_58n_rules.json");
+
     /// Decode and validate the 58n payment catalog from canonical JCS text.
     pub fn from_catalog_jcs(raw: &str) -> Result<Self, PackErr> {
         let val = parse_json(raw)?;
@@ -119,24 +123,38 @@ impl PaymentRules {
             };
             deprecated_payee_kpps.push(s.clone());
         }
-        let ufk = TreasuryPayee {
-            account: req_str(ufk_obj, "account")?.to_string(),
-            bic: req_str(ufk_obj, "bic")?.to_string(),
-            bank_account: req_str(ufk_obj, "bank_account")?.to_string(),
-            inn: req_str(ufk_obj, "inn")?.to_string(),
-            kpp: req_str(ufk_obj, "kpp")?.to_string(),
-            name: req_str(ufk_obj, "name")?.to_string(),
-        };
-        let fields = parse_budget_fields(req_obj(enp_obj, "fields")?)?;
+        let ufk = super::budget_requisites::payee(ufk_obj)?;
+        let boxes = req_obj(enp_obj, "fields")?;
+        let fields = parse_budget_fields(boxes)?;
         let vzs_marker = req_str(root, "vzs_marker")?.to_string();
-        if !valid_correspondent_account(&ufk.bic, &ufk.bank_account)
-            || !digits(&ufk.account, 20)
-            || !valid_inn(&ufk.inn)
-            || !digits(&ufk.kpp, 9)
-            || ufk.name.trim().is_empty()
+        if root.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "validFrom"
+                    | "validTo"
+                    | "currency"
+                    | "deprecated_payee_kpps"
+                    | "enp"
+                    | "sfr"
+                    | "vzs_marker"
+                    | "profiles"
+            )
+        }) || enp_obj.len() != 3
+            || boxes.len() != 10
+            || sfr_obj.len() != 2
+            || req_str(enp_obj, "kind")? != "BUDGET_ENP_58N"
+            || req_str(root, "currency")? != "RUB"
             || deprecated_payee_kpps.contains(&ufk.kpp)
-            || !valid_uin(&fields.uin)
-            || vzs_marker.is_empty()
+            || ufk.kpp != "770701001"
+            || fields.status != "01"
+            || !digits(&fields.kbk, 20)
+            || fields.purpose != "ЕНП"
+            || ["102", "105", "106", "107", "108", "109", "22"]
+                .iter()
+                .any(|k| req_str(boxes, k).ok() != Some("0"))
+            || !digits(req_str(sfr_obj, "administrator")?, 3)
+            || req_str(sfr_obj, "payer_status")? != "08"
+            || vzs_marker != "//ВЗС//"
         {
             return Err(PackErr::invalid("invalid payment catalog requisites"));
         }
@@ -150,6 +168,7 @@ impl PaymentRules {
             }
         }
         Ok(Self {
+            profiles: super::budget_requisites::profiles(root)?,
             valid_from: valid_from.into(),
             valid_to: valid_to.map(String::from),
             currency: req_str(root, "currency")?.to_string(),

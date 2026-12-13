@@ -3,6 +3,7 @@
 
 pub mod alfa;
 pub mod bic_key_515;
+pub mod budget_requisites;
 pub mod modulbank;
 pub mod order_58n_builder;
 pub mod order_58n_loader;

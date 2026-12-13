@@ -1,5 +1,7 @@
 //! Independent control-digit oracles and canonical wire expectations for both builders.
-use aifina_core::{BusinessDate, CurrencyCode, Money, PaymentId, canonicalize_jcs_bytes};
+#[path = "support/payment_catalog.rs"]
+mod payment_catalog;
+use aifina_core::{BusinessDate, CurrencyCode, Money, PaymentId};
 use aifina_pack_ru_wasm::bank::{
     bic_key_515 as guest, order_58n_builder::PaymentHeader as GuestHeader,
     order_58n_loader::PaymentRules as Guest,
@@ -181,33 +183,11 @@ fn invalid(err: aifina_core::ProblemDetails) {
 
 #[test]
 fn signed_catalog_interval() -> Check {
-    use ed25519_dalek::{Signature, Signer, SigningKey};
-    use sha2::{Digest, Sha256};
-    use std::io::{Cursor, Write};
     let mut catalog: Value = serde_json::from_str(CATALOG)?;
     catalog["validFrom"] = json!("2026-05-01");
     catalog["validTo"] = json!("2026-06-01");
-    let bytes = canonicalize_jcs_bytes(&catalog)?;
-    let path = "catalogs/payment_58n_rules.json";
-    let manifest = canonicalize_jcs_bytes(
-        &json!({"contentPackVersion":2,"files":[{"path":path,"size_bytes":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))}]}),
-    )?;
-    let key = SigningKey::from_bytes(&[58; 32]);
-    let signature = key.sign(&manifest).to_bytes();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, data) in [
-        (path, bytes.as_slice()),
-        ("manifest.jcs.json", &manifest),
-        ("manifest.jcs.sig", &signature),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
-        zip.write_all(data)?;
-    }
-    let archive = aifina_parser_sandbox::atcp_archive::read_pack(&zip.finish()?.into_inner())?;
-    key.verifying_key().verify_strict(
-        &archive.manifest,
-        &Signature::from_slice(&archive.signature)?,
-    )?;
+    let (_, archive) = payment_catalog::signed(&catalog)?;
+    let path = payment_catalog::PATH;
     let rules = PaymentRules::from_pack(&archive)?;
     let guest = Guest::from_catalog_jcs(std::str::from_utf8(&archive.files[path])?)
         .map_err(|e| e.detail)?;

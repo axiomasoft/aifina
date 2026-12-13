@@ -1,12 +1,9 @@
 //! Typed payment rules from the canonical catalog supplied by the content pack.
-use aifina_core::{
-    BusinessDate, CurrencyCode, ProblemDetails, canonicalize_jcs_bytes, scan_json_strict,
-};
+use super::statement::StatementStore;
+use aifina_core::{ProblemDetails, TenantCtx, scan_json_strict};
+use aifina_pack_ru_wasm::bank::order_58n_loader::PaymentRules as PackRules;
 use serde::{Deserialize, Serialize};
-
-use crate::engines::bank::bic_key_515::{
-    digits, valid_correspondent_account, valid_inn, valid_uin,
-};
+use sha2::{Digest, Sha256};
 
 pub(crate) fn invalid(field: &str) -> ProblemDetails {
     aifina_core::problem_from_code("aifina.bank.payment_58n_invalid", field)
@@ -48,76 +45,18 @@ pub struct BudgetFields {
     pub purpose: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TreasuryPayee {
-    pub(crate) account: String,
-    pub(crate) bic: String,
-    pub(crate) bank_account: String,
-    pub(crate) inn: String,
-    pub(crate) kpp: String,
-    pub(crate) name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Enp {
-    pub(crate) kind: String,
-    pub(crate) fields: BudgetFields,
-    pub(crate) ufk: TreasuryPayee,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SocialFund {
-    administrator: String,
-    payer_status: String,
-}
-
-/// Active pack rules. For a regional fund the destination is resolved separately.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PaymentRules {
-    #[serde(rename = "validFrom")]
-    pub(crate) valid_from: BusinessDate,
-    #[serde(rename = "validTo")]
-    pub(crate) valid_to: Option<BusinessDate>,
-    pub(crate) currency: CurrencyCode,
-    pub(crate) enp: Enp,
-    sfr: SocialFund,
-    pub(crate) deprecated_payee_kpps: Vec<String>,
-    pub(crate) vzs_marker: String,
-}
+/// Native projection of the same authenticated rules used in the guest.
+pub struct PaymentRules(pub(super) PackRules);
 
 impl PaymentRules {
     /// Decode the catalog entry from an already authenticated pack.
     pub fn from_catalog(bytes: &[u8]) -> Result<Self, ProblemDetails> {
         scan_json_strict(bytes).map_err(|e| invalid(&e.to_string()))?;
-        let mut value: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|e| invalid(&e.to_string()))?;
-        if canonicalize_jcs_bytes(&value).map_err(|e| invalid(&e.to_string()))? != bytes {
-            return Err(invalid("noncanonical payment catalog"));
-        }
-        // Older catalogs predate explicit intervals and cover the initial 58n release.
-        if let Some(obj) = value.as_object_mut() {
-            obj.entry("validFrom")
-                .or_insert_with(|| "2026-04-01".into());
-        }
-        let rules: Self = serde_json::from_value(value).map_err(|e| invalid(&e.to_string()))?;
-        let ufk = &rules.enp.ufk;
-        if rules.valid_to.is_some_and(|end| end <= rules.valid_from)
-            || !valid_correspondent_account(&ufk.bic, &ufk.bank_account)
-            || !digits(&ufk.account, 20)
-            || !valid_inn(&ufk.inn)
-            || !digits(&ufk.kpp, 9)
-            || ufk.name.trim().is_empty()
-            || rules.deprecated_payee_kpps.contains(&ufk.kpp)
-            || !valid_uin(&rules.enp.fields.uin)
-            || rules.vzs_marker.is_empty()
-        {
-            return Err(invalid("invalid payment catalog requisites"));
-        }
-        Ok(rules)
+        PackRules::from_catalog_jcs(
+            std::str::from_utf8(bytes).map_err(|_| invalid("catalog encoding"))?,
+        )
+        .map(Self)
+        .map_err(|e| invalid(&e.detail))
     }
 
     /// Select the payment entry from a pack whose manifest signature the caller verified.
@@ -131,16 +70,47 @@ impl PaymentRules {
         Self::from_catalog(bytes)
     }
 
-    /// Load the catalog from the runtime pack asset directory.
+    /// The immutable bundled template provides no regional or payer evidence.
     pub fn bundled() -> Result<Self, ProblemDetails> {
-        let bytes = crate::engines::load_pack_asset("catalogs/payment_58n_rules.json")?;
-        Self::from_catalog(&bytes)
+        Self::from_catalog(PackRules::BUNDLED.as_bytes())
     }
 
     /// Identify regional fund payments from the catalog's administrator and payer status.
     pub fn is_sfr_payment(&self, kbk: &str, payer_status: &str) -> bool {
-        digits(kbk, 20)
-            && kbk.starts_with(&self.sfr.administrator)
-            && payer_status == self.sfr.payer_status
+        self.0.is_sfr_payment(kbk, payer_status)
+    }
+
+    // Install authenticated the TUF target. Recheck its digest and inventory at use.
+    pub(super) async fn active<S: StatementStore>(
+        db: &mut S,
+        ctx: &TenantCtx,
+    ) -> Result<Self, ProblemDetails> {
+        let sql = format!(
+            "SELECT i.content_sha256,p.manifest_hash,{} AS archive FROM tax_pack_install i
+            JOIN regc_package p ON p.id=i.package_id
+            WHERE i.tenant_id=$1 AND i.org_id=$2 AND i.status='ACTIVE'
+            AND i.manifest_jcs LIKE '%catalogs/payment!_58n!_rules.json%' ESCAPE '!' LIMIT 2",
+            S::PACK_HEX
+        );
+        let rows = db
+            .rows(
+                &sql,
+                vec![ctx.tenant_id.as_str().into(), ctx.org_id.as_str().into()],
+            )
+            .await?;
+        let row = match &rows[..] {
+            [] => return Self::bundled(),
+            [one] => one,
+            _ => return Err(invalid("ambiguous active payment catalogs")),
+        };
+        let bytes = hex::decode(&row["archive"]).map_err(|_| invalid("pack encoding"))?;
+        if row["manifest_hash"] != row["content_sha256"]
+            || hex::encode(Sha256::digest(&bytes)) != row["content_sha256"]
+        {
+            return Err(invalid("payment pack digest mismatch"));
+        }
+        let archive = aifina_parser_sandbox::atcp_archive::read_pack(&bytes)
+            .map_err(|_| invalid("invalid payment pack"))?;
+        Self::from_pack(&archive)
     }
 }

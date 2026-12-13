@@ -16,6 +16,7 @@ finbridge-test-fixtures = ["aifina-bridges/finbridge-test-fixtures"]
 sibling-test-fixtures = []
 
 [dependencies]
+aifina-pack-ru-wasm.workspace = true
 aifina-assets.workspace = true
 aifina-config-construction.workspace = true
 aifina-config-marketplaces.workspace = true
@@ -107,7 +108,6 @@ proptest.workspace = true
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 aifina-client-bridge.workspace = true
 aifina-pack-ru-pack-builder.workspace = true
-aifina-pack-ru-wasm.workspace = true
 aifina-testkit = { workspace = true, features = ["finbridge", "wasm-guest", "ru-harness"] }
 [build-dependencies]
 aifina-schema-gen = { workspace = true }

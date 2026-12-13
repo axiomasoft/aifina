@@ -5292,7 +5292,7 @@ CREATE TABLE IF NOT EXISTS public.bnk_payment_order_58n (
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     account_id TEXT COLLATE "C" NOT NULL CHECK (account_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     payee_party_id TEXT COLLATE "C" NOT NULL CHECK (payee_party_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
-    order_kind TEXT COLLATE "C" NOT NULL CHECK (order_kind IN ('COMMERCIAL', 'BUDGET_ENP_58N')),
+    order_kind TEXT COLLATE "C" NOT NULL,
     document_number TEXT COLLATE "C" NOT NULL CHECK (length(trim(document_number)) > 0),
     document_date TEXT COLLATE "C" NOT NULL CHECK (axioma.is_valid_iso_date(document_date)),
     amount_minor BIGINT NOT NULL CHECK (amount_minor BETWEEN 1 AND 999999999999999),
@@ -5314,7 +5314,22 @@ CREATE TABLE IF NOT EXISTS public.bnk_payment_order_58n (
     FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
     CHECK (state <> 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK' OR (external_draft_id IS NOT NULL AND bank_signoff_url IS NOT NULL)),
     CHECK (substr(id, 1, 4) = 'pay_'),
-    CHECK (order_kind <> 'BUDGET_ENP_58N' OR (payer_status_101 IS NOT NULL AND length(payer_status_101) = 2 AND payer_kpp_102 IS NOT NULL AND length(trim(payer_kpp_102)) > 0 AND payee_kpp_103 IS NOT NULL AND length(payee_kpp_103) = 9 AND kbk_104 IS NOT NULL AND length(kbk_104) = 20 AND municipality_105 IS NOT NULL AND length(trim(municipality_105)) > 0 AND uin_22 IS NOT NULL AND length(trim(uin_22)) > 0 AND payer_status_101 = '01' AND payer_kpp_102 = '0' AND municipality_105 = '0')),
+    CONSTRAINT payment_requisites CHECK (
+        payee_account ~ '^[0-9]{5}[0-9ABCEHKMPTX][0-9]{14}$' AND payee_bic IS NOT NULL AND payee_bic ~ '^[0-9]+$' AND octet_length(payee_bic) IN (9) AND document_number IS NOT NULL AND document_number ~ '^[0-9]+$' AND octet_length(document_number) IN (1,2,3,4,5,6) AND document_number NOT LIKE '%000'
+        AND length(purpose_24) BETWEEN 1 AND 210 AND (
+        (order_kind = 'COMMERCIAL' AND payer_status_101 IS NULL AND payer_kpp_102 IS NULL
+          AND payee_kpp_103 IS NULL AND kbk_104 IS NULL AND municipality_105 IS NULL
+          AND (uin_22 IS NULL OR uin_22 = '0' OR (uin_22 IS NOT NULL AND uin_22 ~ '^[0-9]+$' AND octet_length(uin_22) IN (20,25))))
+        OR (payer_status_101 IS NOT NULL AND payer_status_101 ~ '^[0-9]+$' AND octet_length(payer_status_101) IN (2) AND payee_kpp_103 IS NOT NULL AND payee_kpp_103 ~ '^[0-9]+$' AND octet_length(payee_kpp_103) IN (9) AND kbk_104 IS NOT NULL AND kbk_104 ~ '^[0-9]+$' AND octet_length(kbk_104) IN (20)
+          AND payer_kpp_102 IS NOT NULL AND municipality_105 IS NOT NULL AND uin_22 IS NOT NULL AND (
+          (order_kind IN ('BUDGET_ENP_58N','BUDGET_THIRD_PARTY_ENP') AND payer_status_101 = '01'
+            AND payer_kpp_102 = '0' AND municipality_105 = '0'
+            AND (uin_22 = '0' OR (order_kind = 'BUDGET_ENP_58N' AND (uin_22 IS NOT NULL AND uin_22 ~ '^[0-9]+$' AND octet_length(uin_22) IN (20,25) AND substr(purpose_24,1,5+length(uin_22)) = 'ИГК ' || uin_22 || ' '))))
+          OR ((payer_kpp_102 = '0' OR (payer_kpp_102 IS NOT NULL AND payer_kpp_102 ~ '^[0-9]+$' AND octet_length(payer_kpp_102) IN (9) AND payer_kpp_102 <> '000000000'))
+            AND municipality_105 IS NOT NULL AND municipality_105 ~ '^[0-9]+$' AND octet_length(municipality_105) IN (8) AND municipality_105 <> '00000000' AND (
+            (order_kind = 'BUDGET_SFR_TRAUMA_6911' AND payer_status_101 = '08' AND uin_22 = '0')
+            OR (order_kind IN ('BUDGET_OTHER_UIN','FSSP_GARNISHMENT') AND payer_status_101 IN ('01','08','19')
+              AND ((uin_22 = '0' AND coalesce(order_jcs::jsonb ->> 'primaryCourtOrderId','') = id) OR (uin_22 IS NOT NULL AND uin_22 ~ '^[0-9]+$' AND octet_length(uin_22) IN (20,25) AND uin_22 NOT IN ('00000000000000000000','0000000000000000000000000')))))))))),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 );
 CALL axioma.install_paired_force_rls('public', 'bnk_payment_order_58n', 'org_id', NULL, NULL, false, false, false);

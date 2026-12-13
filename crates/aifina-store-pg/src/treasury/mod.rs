@@ -48,6 +48,7 @@ impl BankWorkStore for PgBankStore {
 }
 
 impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> {
+    const PACK_HEX: &'static str = "encode(i.pack_bytes,'hex')";
     const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
         treasury_repo::lock(self, org, id).await

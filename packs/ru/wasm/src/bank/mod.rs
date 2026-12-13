@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bic_key_515;
+pub mod budget_requisites;
 pub mod order_58n_builder;
 pub mod order_58n_loader;
 pub mod ru_acquiring_5703;

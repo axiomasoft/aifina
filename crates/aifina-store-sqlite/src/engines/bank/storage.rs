@@ -247,7 +247,7 @@ pub async fn enqueue(
 }
 /// Atomically reserve a provider slot and the job or credential generation.
 async fn claim(
-    db: &mut impl TaxStorePort,
+    db: &mut impl statement::StatementStore,
     ctx: &TenantCtx,
     key: String,
     now: i64,
@@ -299,7 +299,7 @@ async fn claim(
             return Ok(Progress::Idle);
         }
         if s("job_kind")? == "DRAFT" {
-            payment_orders::operation(s("request_jcs")?)?
+            payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?
         } else if s("job_kind")? == "QR" {
             Operation::Qr(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
         } else {

@@ -44,6 +44,7 @@ impl BankWorkStore for SqliteBankStore {
 }
 
 impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
+    const PACK_HEX: &'static str = "hex(i.pack_bytes)";
     const BANK_LEDGER_ACCOUNT: &'static str = forecast_repo::BANK_LEDGER_ACCOUNT;
     fn lock_budget(
         &mut self,
