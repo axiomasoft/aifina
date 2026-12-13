@@ -14,6 +14,7 @@ tokio::task_local! { static PREDICTION:Prediction; }
 
 /// Binds a closed-schema reply to its exact frozen request during command dispatch.
 pub struct Prediction {
+    binding: String,
     input: Vec<u8>,
     reply: Vec<u8>,
 }
@@ -41,15 +42,18 @@ impl Prediction {
             )
             .await
             .ok()?;
-        if page.data.is_null() {
-            return None;
-        }
-        let input = canonicalize_jcs_bytes(&page.data).ok()?;
+        // Only the frozen prompt crosses the socket. Identity and source stay in-process.
+        let binding = page.data.get("binding")?.as_str()?.to_owned();
+        let input = canonicalize_jcs_bytes(page.data.get("prompt")?).ok()?;
         let reply = tokio::time::timeout(Duration::from_secs(1), exchange(address, &input))
             .await
             .ok()?
             .ok()?;
-        (reply.len() <= 4096).then_some(Self { input, reply })
+        (reply.len() <= 4096).then_some(Self {
+            binding,
+            input,
+            reply,
+        })
     }
     /// Run the admitted command with this request-bound suggestion.
     pub async fn run<F: Future>(self, command: F) -> F::Output {
@@ -66,12 +70,13 @@ async fn exchange(address: SocketAddr, request: &[u8]) -> std::io::Result<Vec<u8
 }
 
 pub(super) fn accepted(
+    binding: &str,
     prompt: &TaintedAiCategorizer<'_>,
 ) -> Result<Option<String>, ProblemDetails> {
     let current = prompt.request_jcs().map_err(invalid)?;
     Ok(PREDICTION
         .try_with(|p| {
-            if current == p.input {
+            if binding == p.binding && current == p.input {
                 prompt.accept(&p.reply).map(|d| d.account_code)
             } else {
                 None

@@ -192,6 +192,7 @@ fn install_journal_tables(db: &aifina_store_sqlite::rusqlite::Connection) -> Res
         "fin_journal_line",
         "fin_entry_seal",
         "doc_draft_entry",
+        "info_register_version",
     ] {
         let prefix = format!("CREATE TABLE IF NOT EXISTS {name} (");
         let body = baseline

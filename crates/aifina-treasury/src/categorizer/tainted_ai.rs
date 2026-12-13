@@ -59,6 +59,10 @@ impl<'a> TaintedAiCategorizer<'a> {
     }
     /// Accept only the closed schema and a previously authorized account.
     pub fn accept(&self, reply: &[u8]) -> Option<CategoryDraft> {
+        // Serde also accepts positional arrays for structs. The wire schema is an object.
+        if reply.len() > 4096 || reply.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return None;
+        }
         scan_json_strict(reply).ok()?;
         let selection: Selection = serde_json::from_slice(reply).ok()?;
         self.allowed_accounts
