@@ -14,6 +14,10 @@ pub(super) async fn link(
         h["posting_status"] == "POSTED",
         "payout requires a posted report",
     )?;
+    // A scheduled reconciliation can age an existing shortfall without a new credit.
+    if payload["checkOnly"] == true && payload.get("bankStatementRowId").is_none() {
+        return Ok(());
+    }
     let id: PrefixedUlid =
         serde_json::from_value(payload["bankStatementRowId"].clone()).map_err(invalid)?;
     let org = ctx.org_id.as_str();
@@ -107,4 +111,34 @@ pub(super) async fn balance(
     Ok(
         json!({"expected":expected,"settled":settled,"residual":residual,"status":status,"evidence":links}),
     )
+}
+
+// Deliver to the organization's persistent inbox under the report writer lock.
+// Reconciliation commands may repeat with different transport receipt keys.
+pub(super) async fn notify(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    sel: &Selection,
+    h: &Row,
+    balance: &Value,
+    now: i64,
+) -> Result<()> {
+    if balance["status"] != "DISCREPANCY_ALERT" {
+        return Ok(());
+    }
+    let residual: WireMoney =
+        serde_json::from_value(balance["residual"].clone()).map_err(invalid)?;
+    let reason = if residual.minor < 0 {
+        "OVERPAYMENT"
+    } else {
+        "OVERDUE"
+    };
+    let org = ctx.org_id.as_str();
+    let key = jcs_sha256_hex(&(org, &sel.cabinet_id, &h["id"], reason)).map_err(invalid)?;
+    let payload=canonicalize_jcs_string(&json!({"cabinetId":sel.cabinet_id,"reportId":h["id"],"externalReportId":sel.external_report_id,"reason":reason,"residual":residual})).map_err(invalid)?;
+    db.execute("INSERT INTO sync_inbox(org_id,id,created_at,idempotency_key,item_type,payload,received_at,status,reason)
+      SELECT $1,$2,$3,$4,'DISCREPANCY_ALERT',$5,$3,'UNREAD',$6
+      WHERE NOT EXISTS (SELECT 1 FROM sync_inbox WHERE org_id=$1 AND item_type='DISCREPANCY_ALERT' AND idempotency_key=$4)",
+      bind![org,PrefixedUlid::generate("msg").map_err(invalid)?.to_string(),now,key,payload,reason]).await?;
+    Ok(())
 }

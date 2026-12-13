@@ -3,6 +3,9 @@ mod eaeu;
 mod eaeu_submit;
 #[cfg(test)]
 mod eaeu_tests;
+#[cfg(any(test, feature = "posting-test-fixtures"))]
+#[path = "../../tests/seller_reports/gateway.rs"]
+pub mod gateway;
 mod payout;
 mod reward_period;
 mod rows;
@@ -221,7 +224,9 @@ pub async fn command(
     let saved = one(db, HEADER, sel.args(ctx)).await?;
     let mut result = summary(&saved)?;
     if key == PAYOUT {
-        result["payout"] = payout::balance(db, ctx, &saved, now).await?;
+        let balance = payout::balance(db, ctx, &saved, now).await?;
+        payout::notify(db, ctx, &sel, &saved, &balance, now).await?;
+        result["payout"] = balance;
     }
     canonicalize_jcs_string(&result).map_err(invalid)
 }
@@ -396,6 +401,14 @@ pub(super) async fn query(
     let mut data = summary(&h)?;
     data["lines"] = rows::lines(db, ctx.org_id.as_str(), &h["id"]).await?;
     data["payout"] = payout::balance(db, ctx, &h, now).await?;
+    data["notifications"]=json!(db.rows("SELECT id,reason,status,CAST(payload AS TEXT) AS payload FROM sync_inbox
+      WHERE org_id=$1 AND item_type='DISCREPANCY_ALERT' AND json(payload) ->> 'reportId'=$2 AND json(payload) ->> 'cabinetId'=$3 ORDER BY reason",
+      bind![ctx.org_id.as_str(),h["id"].as_str(),sel.cabinet_id.as_str()]).await?.into_iter().map(|r| -> Result<_> {
+        let mut alert:Value=serde_json::from_str(&r["payload"]).map_err(invalid)?;
+        alert["receiptId"]=json!(r["id"]);
+        alert["status"]=json!(r["status"]);
+        Ok(alert)
+      }).collect::<Result<Vec<_>>>()?);
     data["rewardPeriods"] =
         reward_period::list(db, ctx.org_id.as_str(), sel.cabinet_id.as_str()).await?;
     let (eaeu_queue, vat_zero_tracker) =

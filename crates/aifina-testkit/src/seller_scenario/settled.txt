@@ -1,0 +1,9 @@
+MGMT:posting:3:3:5:12200000:2800000
+MGMT:reversal:2:2:4:-12200000:0
+RSBU:posting:3:3:5:12200000:2800000
+RSBU:reversal:2:2:4:-12200000:0
+links:1
+inbox:OVERDUE:UNREAD
+events:4
+adjustment:2800000
+weeks:3:0:0

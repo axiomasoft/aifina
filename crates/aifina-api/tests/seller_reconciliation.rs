@@ -23,6 +23,7 @@ mod scoped;
 mod signed;
 use aifina_core::{TenantCtx, jcs_sha256_hex};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_store_pg::metadata_database::seed_pg_org_and_accounts as seed_org;
 use aifina_store_pg::{self as pg, PgCommandBus, PgPool, metadata_database as database};
 use aifina_testkit::seller_scenario::*;
 use aifina_testkit::{TestPg19, document_scenario::Call};
@@ -44,14 +45,7 @@ async fn schema(pool: &PgPool) -> Test<Vec<String>> {
         let table = spec.name;
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&spec)?;
         assert!(ddl.contains("install_paired_force_rls"));
-        let flags: (bool, bool) = sqlx::query_as(
-            "SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid=to_regclass($1)",
-        )
-        .bind(table)
-        .fetch_one(pool)
-        .await?;
-        assert_eq!(flags, (true, true));
-        let policies: Vec<String> = sqlx::query_scalar("SELECT policyname::text FROM pg_policies WHERE schemaname='public' AND tablename=$1 AND roles=ARRAY['axioma_app']::name[]
+        let policies: Vec<String> = sqlx::query_scalar("SELECT policyname::text FROM pg_policies JOIN pg_class ON oid=to_regclass(tablename::text) WHERE relrowsecurity AND relforcerowsecurity AND schemaname='public' AND tablename=$1 AND roles=ARRAY['axioma_app']::name[]
           AND ((permissive='RESTRICTIVE' AND cmd='ALL' AND qual=with_check AND qual LIKE '%org_id = %axioma.current_org_id()%')
           OR (permissive='PERMISSIVE' AND cmd IN ('SELECT','INSERT','UPDATE') AND coalesce(qual,with_check) LIKE '%axioma.current_actor_id()%IS NOT NULL%')) ORDER BY 1")
             .bind(table).fetch_all(pool).await?;
@@ -70,7 +64,7 @@ async fn schema(pool: &PgPool) -> Test<Vec<String>> {
     assert!(rows.iter().any(|d| d.contains("UNIQUE")
         && d.contains("mkt_seller_report_line")
         && d.contains("(org_id, seller_cabinet_id, id)")));
-    for (child, cols, parent, keys) in EDGES {
+    for (child, cols, parent, keys) in edges() {
         let expected =
             format!("{child}:FOREIGN KEY ({cols}) REFERENCES {parent}({keys})").replace(',', ", ");
         assert!(rows.contains(&expected), "{expected}");
@@ -122,23 +116,12 @@ async fn upgrade(
         &ddl,
         pg::DATA_PLANE_IDEMPOTENCY_DDL_SQL,
         pg::ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
-        "ALTER ROLE aifina_migrator PASSWORD 'seller_migrate';
-        GRANT SET ON PARAMETER session_replication_role TO aifina_migrator WITH GRANT OPTION;
-        ALTER VIEW fin_posting_line OWNER TO aifina_owner;
-        ALTER VIEW journal_schema_version OWNER TO aifina_owner;
-        ALTER VIEW settlement_schema_version OWNER TO aifina_owner;
-        ALTER VIEW fx_revaluation_schema_version OWNER TO aifina_owner;
-        ALTER VIEW hr_staffing_over_capacity OWNER TO aifina_owner;
-        ALTER FUNCTION axioma.tax_check_posting_period() OWNER TO aifina_owner;
-        ALTER FUNCTION axioma.fn_ru_vat_advance_ledger_guard() OWNER TO aifina_owner;
-        ALTER FUNCTION axioma.fn_ru_vat_book_period_lock_guard() OWNER TO aifina_owner;
-        ALTER FUNCTION axioma.fn_ru_vat_deduction_cap_guard() OWNER TO aifina_owner;
-        GRANT SELECT ON tax_period_lock TO aifina_migrator;",
+        include_str!("seller_migrator.sql"),
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql)).execute(&db).await?;
     }
     for c in contexts {
-        database::seed_pg_org_and_accounts(
+        seed_org(
             &db,
             c.tenant_id.as_str(),
             c.org_id.as_str(),
@@ -179,30 +162,17 @@ async fn upgrade(
         );
     }
     migration.close().await;
-    let actual = schema(&db).await?;
-    let origin = "mkt_seller_report_line:FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption(org_id, id)";
-    assert!(fresh.iter().any(|d| d == origin));
-    let mut required = fresh.to_vec();
-    if usn && !actual.iter().any(|d| d == origin) {
-        eprintln!("Upgrade aad0abc2 missing {origin}");
-        required.retain(|d| d != origin);
-    }
-    assert_eq!(actual, required);
+    assert_eq!(schema(&db).await?, fresh);
     seed(&db, owner, sources(org, usn)?).await?;
     Ok((db, digest))
 }
 async fn isolation(pool: &PgPool, owner: &TenantCtx, other: &TenantCtx) -> Test {
-    for table in [
-        "mkt_seller_account",
-        "mkt_seller_report",
-        "mkt_seller_report_line",
-        "mkt_reward_netting_period",
-        "mkt_payout_reconciliation",
-    ] {
-        let sql = format!(
-            "SELECT CAST(count(*) AS TEXT) FROM {table} WHERE org_id='{}'",
-            owner.org_id
-        );
+    for spec in aifina_schema_gen::seller_report_tables::tables()
+        .iter()
+        .take(5)
+    {
+        let (table, org) = (spec.name, &owner.org_id);
+        let sql = format!("SELECT CAST(count(*) AS TEXT) FROM {table} WHERE org_id='{org}'");
         assert_eq!(rows(pool, other, sql).await?, ["0"]);
         let mut tx = role_tx(pool, other, "axioma_app", true).await?;
         let err = sqlx::query(AssertSqlSafe(format!(
@@ -229,30 +199,28 @@ async fn send(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Response {
     if call.key == "tax.install_pack" {
         user.active_role_id = "org_admin".into();
     }
-    bus.dispatch(
-        &user,
-        CommandEnvelope {
-            command_key: call.key.into(),
-            idempotency_key: call.idempotency,
-            payload: call.body,
-        },
-    )
-    .await
-    .map(|r| {
-        (
-            r.data["entryId"]
+    let cmd = CommandEnvelope {
+        command_key: call.key.into(),
+        idempotency_key: call.idempotency,
+        payload: call.body,
+    };
+    bus.dispatch(&user, cmd)
+        .await
+        .map(|r| {
+            let id = r.data["entryId"]
                 .as_str()
-                .or_else(|| r.data["aggregateId"].as_str())
-                .unwrap_or_default()
-                .into(),
-            r.cmd_receipt_id.to_string(),
-            r.idempotency_replayed,
-        )
-    })
-    .map_err(|e| {
-        eprintln!("{e:?}");
-        (e.status, e.code)
-    })
+                .or(r.data["aggregateId"].as_str())
+                .unwrap_or_default();
+            (
+                id.into(),
+                r.cmd_receipt_id.to_string(),
+                r.idempotency_replayed,
+            )
+        })
+        .map_err(|e| {
+            eprintln!("{e:?}");
+            (e.status, e.code)
+        })
 }
 async fn exercise(
     pg: &TestPg19,
@@ -260,7 +228,8 @@ async fn exercise(
     contexts: &[&TenantCtx],
     fresh: &[String],
     usn: bool,
-) -> Test {
+    fail: bool,
+) -> Test<Vec<String>> {
     let c = contexts[0];
     let org = &c.org_id;
     let rel = release(jiff::Timestamp::now().as_second())?;
@@ -274,14 +243,11 @@ async fn exercise(
     let (pool, bus, reads) = connect().await?;
     assert!(sqlx::query_scalar::<_,bool>("SELECT current_user='aifina_runtime' AND pg_has_role(current_user,'axioma_app','MEMBER')").fetch_one(&pool).await?);
     for user in contexts {
+        let payload = cases::seller_license(user.tenant_id.as_str())?;
         command(
             &bus,
             user,
-            Call::new(
-                "lic.envelope.override",
-                "activate",
-                cases::seller_license(user.tenant_id.as_str())?,
-            ),
+            Call::new("lic.envelope.override", "activate", payload),
         )
         .await?;
     }
@@ -296,25 +262,39 @@ async fn exercise(
     if usn {
         seed(&pool, c, paid_lots(org, &unit)?).await?;
     }
-    sqlx::raw_sql("CREATE FUNCTION reject_register() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'book unavailable'; END $$;
+    if fail {
+        sqlx::raw_sql("CREATE FUNCTION reject_register() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'book unavailable'; END $$;
         CREATE TRIGGER reject_register BEFORE INSERT ON ru_vat_sales_book FOR EACH ROW EXECUTE FUNCTION reject_register()").execute(&admin).await?;
+    }
     let vault = tempfile::tempdir()?;
-    let scenario = before(vault.path(), org, &unit, usn, async |cmd| {
+    if fail && !usn {
+        replay(async |i, next| {
+            let (pool, bus, reads) = connect().await?;
+            resume(&bus, c, vault.path(), &test_signing_key(), i, next).await?;
+            let view = if i == 0 {
+                Value::Null
+            } else {
+                query(&reads, c, GET, connector_filter()).await?
+            };
+            pool.close().await;
+            Ok(view)
+        })
+        .await?;
+    }
+    let scenario = before(vault.path(), fail, org, &unit, usn, async |cmd| {
         send(&bus, c, cmd).await
     })
     .await?;
     for (user, cab) in [(contexts[1], CAB), (contexts[2], CAB), (c, OTHER)] {
         let filters = json!({"cabinetId":cab,"externalReportId":"retail"});
+        let req = QueryRequest {
+            view_key: GET.into(),
+            filters,
+            cursor: None,
+            limit: 1,
+        };
         let e = reads
-            .execute(
-                user,
-                QueryRequest {
-                    view_key: GET.into(),
-                    filters,
-                    cursor: None,
-                    limit: 1,
-                },
-            )
+            .execute(user, req)
             .await
             .err()
             .ok_or("foreign report")?;
@@ -324,14 +304,22 @@ async fn exercise(
     pool.close().await;
     let (pool, bus, reads) = connect().await?;
     assert_eq!(rows(&pool, c, rollback(org, true)).await?, ["0"]);
-    sqlx::query("DROP TRIGGER reject_register ON ru_vat_sales_book")
-        .execute(&admin)
-        .await?;
+    if fail {
+        sqlx::query("DROP TRIGGER reject_register ON ru_vat_sales_book")
+            .execute(&admin)
+            .await?;
+    }
     let dispatch = async |cmd| send(&bus, c, cmd).await;
     let read = async |v| -> Test<Value> { Ok(query(&reads, c, GET, v).await?) };
     let bank = scenario.retry(org, dispatch, read).await?;
+    let snapshot = rows(&pool, c, snapshot_sql(org, true)).await?;
     verify(&rows(&pool, c, evidence(org)).await?, usn, false)?;
-    seed(&pool, c, statement(org, Some(&bank))).await?;
+    if !fail {
+        pool.close().await;
+        admin.close().await;
+        return Ok(snapshot);
+    }
+    seed(&pool, c, statement(org, &bank)).await?;
     let (close, receipt) = scenario.settle(dispatch, read).await?;
     for other in &contexts[1..] {
         isolation(&pool, c, other).await?;
@@ -350,30 +338,26 @@ async fn exercise(
     )
     .await?;
     verify(&rows(&pool, c, evidence(org)).await?, usn, true)?;
-    check_monthly(&rows(&pool, c, monthly_entries(org)).await?);
-    record_audit(&rows(&pool, c, settlement_audit(org)).await?, usn);
     assert_eq!(
         jcs_sha256_hex(&rows(&pool, c, history(org, usn)).await?)?,
         digest
     );
+    let roles = [("writer", "chief_accountant")];
+    let license = licensed_bus::licensed_bus;
     let (hp, app) = http::open_http_host(
         pg,
         name,
         c,
         |p, cs| placement_in(p, cs, name),
-        licensed_bus::licensed_bus,
-        &[("writer", "chief_accountant")],
+        license,
+        &roles,
         |_| {},
     )
     .await?;
-    let (status, _, bytes) = http::http_post_as(
-        &app,
-        "writer",
-        "/api/v1/metadata/commands/sellers.report.post",
-        "seller-foreign-cabinet",
-        &json!({"cabinetId":OTHER,"externalReportId":"retail"}),
-    )
-    .await?;
+    let path = "/api/v1/metadata/commands/sellers.report.post";
+    let wrong = json!({"cabinetId":OTHER,"externalReportId":"retail"});
+    let (status, _, bytes) =
+        http::http_post_as(&app, "writer", path, "seller-foreign-cabinet", &wrong).await?;
     let problem: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(status.as_u16(), 422, "{problem}");
     assert_eq!(
@@ -386,7 +370,7 @@ async fn exercise(
     hp.close().await;
     pool.close().await;
     admin.close().await;
-    Ok(())
+    Ok(snapshot)
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settlement_across_postgres_upgrades() -> Test {
@@ -403,10 +387,16 @@ async fn settlement_across_postgres_upgrades() -> Test {
     let db = initialize(pg, &contexts).await?;
     let fresh = schema(&db).await?;
     for (name, usn) in [("seller_intake", false), ("seller_period", true)] {
-        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
-            .execute(&db)
-            .await?;
-        Box::pin(exercise(pg, name, &contexts, &fresh, usn)).await?;
+        let run = async |fail| -> Test<Vec<String>> {
+            let name = format!("{name}_{}", if fail { "retry" } else { "clean" });
+            sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+                .execute(&db)
+                .await?;
+            Box::pin(exercise(pg, &name, &contexts, &fresh, usn, fail)).await
+        };
+        let retry = run(true).await?;
+        assert_eq!(retry, run(false).await?);
+        eprintln!("snapshot {usn} {}", jcs_sha256_hex(&retry)?);
     }
     db.close().await;
     Ok(())

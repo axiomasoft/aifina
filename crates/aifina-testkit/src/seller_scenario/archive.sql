@@ -1,0 +1,2 @@
+INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,journal_entry_id,counterparty_name,counterparty_inn,purpose) VALUES
+('{org}','bnk_01J00000000000000000000002','acc_01J00000000000000000000091','imp_01J00000000000000000000001','2026-04-10',10000,'RUB',TRUE,FALSE,'0000000000000000000000000000000000000000000000000000000000000002',0,'archive','PENDING_HOLD',NULL,'MP','9714053621','Payout');

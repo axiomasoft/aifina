@@ -1,0 +1,3 @@
+INSERT INTO ru_usn_kudir_lot_lattice(org_id,id,filing_unit_id,root_cost_lot_id,item_variant_id,expense_category,received_on,paid_on,is_received_in_stock,qty_rec_micro,sold_qty_cum_micro,written_off_qty_micro,cost_net_minor,input_vat_minor,gross_tot_minor,paid_cum_minor,recognized_net_cum_minor,recognized_vat_cum_minor,vat_kudir_mode)
+SELECT org_id, replace(item_id,'cst_','tax_'),'{unit}',id,item_variant_id,'GOODS_RESALE',orig_acquisition_date,'2026-04-02',TRUE,orig_qty_micro,0,0,orig_cost_minor,0,orig_cost_minor,orig_cost_minor,0,0,'SEPARATE_KUDIR_LINE'
+FROM inv_cost_lot_state WHERE org_id='{org}' AND custody='IN_TRANSIT_AGENT';

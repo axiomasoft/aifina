@@ -148,11 +148,6 @@ pub(super) async fn prepare(
             field::<i64>(r, "upd")?,
         );
         let jid = r.get("journal_entry_id").cloned();
-        if cg > 0
-            && let Some(j) = &jid
-        {
-            prior_js.insert(j.clone());
-        }
         prior_by_rate.insert(rc.clone(), (cg, cv, cn, upd, jid));
         if cg > 0 || upd > 0 {
             let wm = |n| WireMoney::new(n, currency);
@@ -241,6 +236,22 @@ pub(super) async fn prepare(
         return Err(
             invalid("reward netting period already closed by another UPD").with_status(409),
         );
+    }
+    // A report may also have an unrelated main journal. Match the reward seal to
+    // the exact posting receipt persisted by the tax event, once across all rates.
+    if is_closing_upd && !provisional.is_empty() {
+        for report in &posted {
+            let entries=db.rows("SELECT j.id FROM mkt_seller_report r
+              JOIN tax_event e ON e.org_id=r.org_id AND e.source_doc_id=r.document_id
+              JOIN fin_journal_entry j ON j.org_id=r.org_id AND j.document_id=r.document_id
+              WHERE r.org_id=$1 AND r.seller_cabinet_id=$2 AND r.id=$3 AND j.book_code='RSBU'
+              AND e.source_doc_type='SELLER_REPORT' AND e.event_status='COMMITTED'
+              AND 'mkt_seller_tax:'||r.id||':'||coalesce(json(e.context_snapshot_jcs)->'wb_reward'->>'documentRef','post')||':'||j.idempotency_key=e.idempotency_key||':wb'
+              AND NOT EXISTS (SELECT 1 FROM fin_journal_entry v WHERE v.org_id=j.org_id AND v.reversal_of_id=j.id)",
+              bind![org,cab,report.as_str()]).await?;
+            prior_js.extend(entries.into_iter().map(|r| r["id"].clone()));
+        }
+        require(!prior_js.is_empty(), "missing provisional journals")?;
     }
     posted.insert(h["id"].clone());
     let mut reward_items = Vec::new();

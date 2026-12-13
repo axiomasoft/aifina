@@ -18,6 +18,8 @@ mod native_bootstrap;
 
 use aifina_client_bridge::api::*;
 use aifina_core::{OrgId, TenantId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_sqlite::{
     adapters::apply_data_plane_migrations,
     rusqlite::{self, Connection, params},
@@ -45,30 +47,26 @@ fn rows(db: &Connection, sql: &str) -> Test<Vec<String>> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
-fn schema(db: &Connection, legacy_lines: bool) -> Test<Vec<String>> {
+fn schema(db: &Connection) -> Test<Vec<String>> {
     assert_eq!(
         db.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))?,
         1
     );
     assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
-    for (child, cols, parent, keys) in EDGES {
-        let pairs = rows(
-            db,
-            &format!(
+    let specs = aifina_schema_gen::seller_report_tables::tables();
+    for spec in specs.iter().take(5) {
+        let ddl =
+            aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)?.replace(' ', "");
+        for (child, cols, parent, keys) in edges().filter(|e| e.0 == spec.name) {
+            assert!(ddl.contains(&format!("FOREIGNKEY({cols})REFERENCES{parent}({keys})")));
+            let sql = format!(
                 "SELECT group_concat([from],',' ORDER BY seq)||'='||group_concat([to],',' ORDER BY seq) FROM pragma_foreign_key_list('{child}') WHERE [table]='{parent}' GROUP BY id"
-            ),
-        )?;
-        assert!(
-            pairs.contains(&format!("{cols}={keys}")),
-            "{child} {pairs:?}"
-        );
-    }
-    let origin = rows(db, "SELECT group_concat([from],',' ORDER BY seq)||'='||group_concat([to],',' ORDER BY seq)
-        FROM pragma_foreign_key_list('mkt_seller_report_line') WHERE [table]='inv_cost_consumption' GROUP BY id")?;
-    if legacy_lines && origin.is_empty() {
-        eprintln!("Missing mkt_seller_report_line origin_consumption_id FK");
-    } else {
-        assert_eq!(origin, ["org_id,origin_consumption_id=org_id,id"]);
+            );
+            assert!(
+                rows(db, &sql)?.contains(&format!("{cols}={keys}")),
+                "{child}"
+            );
+        }
     }
     // The historical named index is an inline UNIQUE in the fresh compiler.
     let keys = rows(
@@ -76,20 +74,6 @@ fn schema(db: &Connection, legacy_lines: bool) -> Test<Vec<String>> {
         "SELECT group_concat(k.name,',' ORDER BY k.seqno) FROM pragma_index_list('mkt_seller_report_line') i JOIN pragma_index_info(i.name) k WHERE i.[unique] AND NOT i.partial GROUP BY i.name",
     )?;
     assert!(keys.iter().any(|k| k == "org_id,seller_cabinet_id,id"));
-    for spec in aifina_schema_gen::seller_report_tables::tables()
-        .into_iter()
-        .take(5)
-    {
-        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?;
-        for (child, cols, parent, keys) in EDGES {
-            if child == spec.name {
-                assert!(
-                    ddl.replace(' ', "")
-                        .contains(&format!("FOREIGNKEY({cols})REFERENCES{parent}({keys})"))
-                );
-            }
-        }
-    }
     let schema = rows(
         db,
         "SELECT sql FROM sqlite_schema WHERE tbl_name GLOB 'mkt_*' AND name<>'mkt_line_cabinet_uq' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY name",
@@ -120,7 +104,7 @@ async fn upgrade(
     let db = tx.conn()?;
     let fresh = inspect(path, |src| {
         native_bootstrap::copy(src, db)?;
-        schema(src, false)
+        schema(src)
     })?;
     // A hardened writer forbids dropping ledger guards. On an empty file create
     // each protected trigger in its final predecessor form only.
@@ -163,18 +147,13 @@ async fn upgrade(
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
         apply_data_plane_migrations(db)?;
-        assert_eq!(schema(db, usn)?, fresh);
+        assert_eq!(schema(db)?, fresh);
         assert_eq!(jcs_sha256_hex(&rows(db, &history)?)?, digest);
         tx.commit()?;
     }
     let tx = host.begin_immediate_write().await?;
     tx.conn()?.execute_batch(&sources(org, usn)?)?;
     tx.commit()?;
-    host.with_reader(|db| {
-        assert!(db.is_autocommit());
-        Ok(())
-    })
-    .await?;
     host.suspend_or_shutdown(true).await?;
     drop(host);
     assert!(matches!(
@@ -200,21 +179,41 @@ async fn stop(core: Core) -> Test {
     Ok(())
 }
 
-async fn exercise(usn: bool) -> Test {
+struct Native<'a>(&'a Core);
+impl CommandBus for Native<'_> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let call = Call {
+                key: "sellers.report.stage",
+                idempotency: cmd.idempotency_key,
+                body: cmd.payload,
+            };
+            let (id, ack, replay) = send(self.0, &ctx.org_id, call)
+                .await
+                .map_err(|(s, c)| ProblemDetails::from_code(&c, "stage").with_status(s))?;
+            Ok(CommandReceipt {
+                cmd_receipt_id: ack
+                    .parse()
+                    .map_err(|_| ProblemDetails::from_code(INVALID, "receipt"))?,
+                status_code: 200,
+                data: serde_json::json!({"aggregateId":id}),
+                idempotency_replayed: replay,
+            })
+        })
+    }
+}
+async fn exercise(usn: bool, fail: bool) -> Test<Vec<String>> {
     let (root, dir, seal, org, init) = initialize().await?;
     stop(init.core).await?;
     let path = root.path().join("store");
     let (sibling, foreign) = (OrgId::generate(), OrgId::generate());
     let rel = release(jiff::Timestamp::now().as_second())?;
-    let digest = upgrade(
-        &path,
-        &org,
-        &sibling,
-        &foreign,
-        usn,
-        &catalog(&org, &rel, false)?,
-    )
-    .await?;
+    let seed = catalog(&org, &rel, false)?;
+    let digest = upgrade(&path, &org, &sibling, &foreign, usn, &seed).await?;
     let open = async || {
         open_local_core(
             dir.clone(),
@@ -235,11 +234,43 @@ async fn exercise(usn: bool) -> Test {
         if usn {
             db.execute_batch(&paid_lots(&org, &unit)?)?;
         }
-        db.execute_batch("CREATE TRIGGER reject_register BEFORE INSERT ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT,'book unavailable'); END;")?;
+        if fail {
+            db.execute_batch("CREATE TRIGGER reject_register BEFORE INSERT ON ru_vat_sales_book BEGIN SELECT RAISE(ABORT,'book unavailable'); END;")?;
+        }
         Ok(())
     })?;
+    let vault = root.path().join("vault");
+    if fail && !usn {
+        use aifina_core::*;
+        let ctx = TenantCtx {
+            org_id: org.clone(),
+            tenant_id: format!("ten_{}", &org.as_str()[4..]).parse()?,
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "standalone_owner".into(),
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+            correlation_id: CommandReceiptId::generate(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+        };
+        replay(async |i, next| {
+            let core = open().await?;
+            let writer = Native(&core);
+            resume(&writer, &ctx, &vault, &test_signing_key(), i, next).await?;
+            let view = if i == 0 {
+                Value::Null
+            } else {
+                callbacks!(query, core)(GET, connector_filter()).await?
+            };
+            stop(core).await?;
+            Ok(view)
+        })
+        .await?;
+    }
     let core = open().await?;
-    let scenario = before(&root.path().join("vault"), &org, &unit, usn, async |c| {
+    let scenario = before(&vault, fail, &org, &unit, usn, async |c| {
         send(&core, &org, c).await
     })
     .await?;
@@ -261,7 +292,9 @@ async fn exercise(usn: bool) -> Test {
     stop(core).await?;
     inspect(&path, |db| {
         assert_eq!(rows(db, &rollback(&org, false))?, ["0"]);
-        db.execute_batch("DROP TRIGGER reject_register")?;
+        if fail {
+            db.execute_batch("DROP TRIGGER reject_register")?;
+        }
         Ok(())
     })?;
     let core = open().await?;
@@ -274,11 +307,17 @@ async fn exercise(usn: bool) -> Test {
         )
         .await?;
     stop(core).await?;
-    inspect(&path, |db| {
+    let snapshot = inspect(&path, |db| {
         verify(&rows(db, &evidence(&org))?, usn, false)?;
-        db.execute_batch(&statement(&org, Some(&bank)))?;
-        Ok(())
+        let snapshot = rows(db, &snapshot_sql(&org, false))?;
+        if fail {
+            db.execute_batch(&statement(&org, &bank))?;
+        }
+        Ok(snapshot)
     })?;
+    if !fail {
+        return Ok(snapshot);
+    }
     let core = open().await?;
     let read = callbacks!(query, core);
     let (close, receipt) = scenario
@@ -302,16 +341,17 @@ async fn exercise(usn: bool) -> Test {
     stop(core).await?;
     inspect(&path, |db| {
         assert_eq!(jcs_sha256_hex(&rows(db, &history(&org, usn))?)?, digest);
-        schema(db, usn)?;
-        check_monthly(&rows(db, &monthly_entries(&org))?);
-        record_audit(&rows(db, &settlement_audit(&org))?, usn);
+        schema(db)?;
         verify(&rows(db, &evidence(&org))?, usn, true)
-    })
+    })?;
+    Ok(snapshot)
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settlement_across_encrypted_upgrades() -> Test {
     for usn in [false, true] {
-        Box::pin(exercise(usn)).await?;
+        let retry = Box::pin(exercise(usn, true)).await?;
+        assert_eq!(retry, Box::pin(exercise(usn, false)).await?);
+        eprintln!("snapshot {usn} {}", jcs_sha256_hex(&retry)?);
     }
     Ok(())
 }

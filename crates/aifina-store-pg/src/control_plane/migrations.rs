@@ -139,7 +139,19 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
         ADD COLUMN IF NOT EXISTS services_after_discount_minor BIGINT,
         ADD COLUMN IF NOT EXISTS redeemed_points_minor BIGINT,
         ADD COLUMN IF NOT EXISTS document_ref TEXT COLLATE \"C\",
-        ADD COLUMN IF NOT EXISTS origin_consumption_id TEXT COLLATE \"C\"",
+        ADD COLUMN IF NOT EXISTS origin_consumption_id TEXT COLLATE \"C\";
+        DO $$ DECLARE fk text;
+        BEGIN
+          SELECT conname INTO fk FROM pg_constraint
+          WHERE conrelid='public.mkt_seller_report_line'::regclass AND contype='f'
+            AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (org_id, origin_consumption_id) REFERENCES inv_cost_consumption(org_id, id)%';
+          IF fk IS NULL THEN
+            ALTER TABLE public.mkt_seller_report_line ADD FOREIGN KEY (org_id,origin_consumption_id)
+              REFERENCES public.inv_cost_consumption(org_id,id);
+          ELSE
+            EXECUTE format('ALTER TABLE public.mkt_seller_report_line VALIDATE CONSTRAINT %I', fk);
+          END IF;
+        END $$;",
     )
     .execute(&mut *tx)
     .await

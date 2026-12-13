@@ -2,20 +2,48 @@
 use super::Test;
 use aifina_core::{CurrencyCode, OrgId, WireMoney, canonicalize_jcs_bytes, jcs_sha256_hex};
 use aifina_ports::{CustodyHoldMode, FileCustodyPort};
+pub(super) use aifina_store_sqlite::adapters::seller_reports::gateway::resume;
 use aifina_store_sqlite::{
     engines::marketplaces::{Cabinet, Profile, Report, normalize_line},
     local_vault_cas_adapter::LocalVaultCasAdapter,
 };
+pub(super) use aifina_testkit::license::test_signing_key;
 use aifina_testkit::{
-    document_scenario::Call, journal_fixture::JournalFixture, license::test_signing_key,
-    seller_scenario::*,
+    document_scenario::Call, journal_fixture::JournalFixture, seller_scenario::*,
 };
 use ed25519_dalek::Signer;
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::path::Path;
+pub(super) fn connector_filter() -> Value {
+    json!({"cabinetId":CAB,"externalReportId":"73"})
+}
+pub(super) async fn replay(step: impl AsyncFn(usize, Option<String>) -> Test<Value>) -> Test {
+    assert!(step(0, None).await?.is_null());
+    let mut previous = Value::Null;
+    let mut next = None;
+    for index in 1..=4 {
+        let view = step(index, next.clone()).await?;
+        let lines = view["lines"].as_array().ok_or("lines")?;
+        assert_eq!(lines.len(), if index == 1 { 500 } else { 501 });
+        assert_eq!(view["complete"], index >= 3);
+        assert_eq!(view["pageAcknowledged"], index >= 2);
+        assert_eq!(view["documentId"], id("doc", 14));
+        if index == 2 {
+            assert_eq!(view["nextCursor"], "501");
+            next = serde_json::from_value(view["nextCursor"].clone())?;
+            previous = view["lines"].clone();
+        }
+        if index >= 2 {
+            assert_eq!(view["lines"], previous);
+            assert_eq!(view["reconciliationDelta"], json!(money(0)));
+        }
+    }
+    Ok(())
+}
 pub(super) const GET: &str = "sellers.report.get";
 pub(super) const POST: &str = "sellers.report.post";
+const PAYOUT: &str = "sellers.payout.reconcile";
 const STAGE: &str = "sellers.report.stage";
 pub(super) const INVALID: &str = "aifina.validation.invalid_payload";
 pub(super) type Response = Result<(String, String, bool), (u16, String)>;
@@ -44,25 +72,53 @@ pub(super) async fn install(
     usn: bool,
 ) -> Test<String> {
     accepted(send(Call::new("tax.install_pack", "install", request)).await)?;
-    let preset = if usn {
-        "ru_usn_vat_5"
-    } else {
-        "ru_osno_vat_22"
-    };
-    let (unit,_)=accepted(send(Call::new("tax.provision_filing_unit","unit",
-        json!({"packCode":"pack.ru.vat.2026","preset":preset,"period":"2026-Q2","start":"2026-04-01","end":"2026-06-30"}))).await)?;
+    let preset = ["ru_osno_vat_22", "ru_usn_vat_5"][usize::from(usn)];
+    // A live 100 µs CEL watchdog also measures host preemption. Retry only
+    // this rolled-back setup command, with the same signed input and receipt key.
+    let provision = Call::new(
+        "tax.provision_filing_unit",
+        "unit",
+        json!({"packCode":"pack.ru.vat.2026","preset":preset,"period":"2026-Q2","start":"2026-04-01","end":"2026-06-30"}),
+    );
+    let mut result = send(provision.clone()).await;
+    for _ in 0..2 {
+        if !matches!(&result,Err((422,code)) if code=="aifina.tax.cel_dos_limit_exceeded") {
+            break;
+        }
+        result = send(provision.clone()).await;
+    }
+    let (unit, _) = accepted(result)?;
     assert!(unit.starts_with("tax_"), "{unit}");
     Ok(unit)
+}
+#[tokio::test]
+async fn interrupted_eligibility_reuses_the_provision_request() -> Test {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let send = async |c: Call| {
+        if c.key == "tax.provision_filing_unit" {
+            calls.borrow_mut().push((c.idempotency, c.body));
+            if calls.borrow().len() == 1 {
+                return Err((422, "aifina.tax.cel_dos_limit_exceeded".into()));
+            }
+        }
+        Ok((id("tax", 1), String::new(), false))
+    };
+    install(send, Value::Null, false).await?;
+    let calls = calls.into_inner();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    Ok(())
 }
 fn rate(usn: bool) -> &'static str {
     if usn { "5/105" } else { "22/122" }
 }
 async fn stage(cas: &LocalVaultCasAdapter, org: &OrgId, i: usize, usn: bool) -> Test<Call> {
     let (name, day, total) = REPORTS[i];
+    let start = if i == 0 { "2026-04-09" } else { day };
     let rc = rate(usn);
     let controls = json!({"forPay":money(total),"bankPayout":money(total)});
     let report: Report = serde_json::from_value(
-        json!({"id":name,"dates":{"start":day,"end":day},"controls":controls}),
+        json!({"id":name,"dates":{"start":start,"end":day},"controls":controls}),
     )?;
     let cab = Cabinet {
         org: org.clone(),
@@ -94,7 +150,11 @@ async fn stage(cas: &LocalVaultCasAdapter, org: &OrgId, i: usize, usn: bool) -> 
     for (n, mut row) in raw.into_iter().enumerate() {
         let key = n.to_string();
         row["rrdId"] = json!(key);
-        row["economicDate"] = json!(day);
+        row["economicDate"] = json!(if row["operationType"] == "SALE" {
+            start
+        } else {
+            day
+        });
         if row["buyerSegment"].is_null() {
             row["buyerSegment"] = json!("B2C_KVO26");
         }
@@ -114,36 +174,25 @@ async fn stage(cas: &LocalVaultCasAdapter, org: &OrgId, i: usize, usn: bool) -> 
         .put_immutable_blob(org, &bytes, "application/json", &digest)
         .await?;
     assert_eq!(stored.sha256_hex, digest);
+    let blob = &stored.blob_ref;
     let hold = cas
-        .apply_retention_hold(
-            org,
-            &stored.blob_ref,
-            CustodyHoldMode::LegalHold,
-            2114380800,
-        )
+        .apply_retention_hold(org, blob, CustodyHoldMode::LegalHold, 2114380800)
         .await?;
     assert!(hold.locked_http_423);
-    assert_eq!(
-        cas.get_blob_stream(org, &stored.blob_ref, None, None)
-            .await?,
-        bytes
-    );
-
+    assert_eq!(cas.get_blob_stream(org, blob, None, None).await?, bytes);
     let body = json!({"cabinetId":CAB,"externalReportId":name,"controls":controls,"pageAcknowledged":true,"batchIndex":0,"cursor":"first","complete":true,"nextCursor":null,"custodySha256":digest,"custodyRef":stored.blob_ref,"lines":lines,
     "verifiedSource":{"documentId":id("doc",10+i),"period":report.dates,"payoutDueOn":day,"identities":identities,"custodySha256":digest}});
     signed_page(org, body)
 }
 fn signed_page(org: &OrgId, mut body: Value) -> Test<Call> {
-    let idempotency = jcs_sha256_hex(&(
-        (
-            org,
-            CAB,
-            &body["externalReportId"],
-            &body["cursor"],
-            &body["custodySha256"],
-        ),
-        0,
-    ))?;
+    let source = (
+        org,
+        CAB,
+        &body["externalReportId"],
+        &body["cursor"],
+        &body["custodySha256"],
+    );
+    let idempotency = jcs_sha256_hex(&(source, 0))?;
     let signature =
         test_signing_key().sign(&canonicalize_jcs_bytes(&(STAGE, org, &idempotency, &body))?);
     body["sourceSignature"] = json!(hex::encode(signature.to_bytes()));
@@ -171,6 +220,7 @@ pub(super) struct Scenario {
 }
 pub(super) async fn before(
     dir: &Path,
+    fail: bool,
     org: &OrgId,
     unit: &str,
     usn: bool,
@@ -201,7 +251,10 @@ pub(super) async fn before(
     let mut foreign = post.clone();
     foreign.body["cabinetId"] = json!(OTHER);
     denied(send(foreign).await, 422, INVALID)?;
-    denied(send(post.clone()).await, 500, "aifina.tax.storage_error")?;
+
+    if fail {
+        denied(send(post.clone()).await, 500, "aifina.tax.storage_error")?;
+    }
     let mut weeks = vec![];
     for (i, (name, _, _)) in REPORTS.into_iter().enumerate().skip(1) {
         accepted(send(stage(&cas, org, i, usn).await?).await)?;
@@ -247,19 +300,11 @@ impl Scenario {
         assert_eq!(data["controlForPay"], json!(money(84900000)));
         assert_eq!(data["calculatedLinesNet"], json!(money(84900000)));
         assert_eq!(data["reconciliationDelta"], json!(money(0)));
-        let mut net = data["lines"]
-            .as_array()
-            .ok_or("lines")?
-            .iter()
-            .map(|l| {
-                assert_eq!(l["netForPay"]["currency"], "RUB");
-                l["netForPay"]["minor"]
-                    .as_str()
-                    .ok_or("minor")?
-                    .parse::<i64>()
-                    .map_err(|_| "amount")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut net = Vec::new();
+        for row in data["lines"].as_array().ok_or("lines")? {
+            let paid: WireMoney = serde_json::from_value(row["netForPay"].clone())?;
+            net.push(paid.minor_in(CurrencyCode::RUB)?);
+        }
         net.sort();
         assert_eq!(
             net,
@@ -271,11 +316,12 @@ impl Scenario {
             id("acv", 10)
         };
         let credit = id("acv", 11);
+        let entry = id("jrn", 81);
         let mut bank = JournalFixture::new(
             org.as_str(),
             "operator",
-            "jrn_01J00000000000000000000081",
-            "2026-04-10",
+            &entry,
+            REPORTS[0].1,
             &version,
             &credit,
         );
@@ -286,15 +332,8 @@ impl Scenario {
         for entry in &mut posting.entries {
             entry.lines[1].leg.hot_slots.contract_id = Some(id("ctr", 1).parse()?);
         }
-        Ok(accepted(
-            send(Call::new(
-                "ledger.post_manual_memo",
-                "payment",
-                json!(posting),
-            ))
-            .await,
-        )?
-        .0)
+        let call = Call::new("ledger.post_manual_memo", "payment", json!(posting));
+        Ok(accepted(send(call).await)?.0)
     }
     pub(super) async fn settle(
         &self,
@@ -306,21 +345,16 @@ impl Scenario {
         let mut wrong = body.clone();
         wrong["cabinetId"] = json!(OTHER);
         denied(
-            send(Call::new(
-                "sellers.payout.reconcile",
-                "foreign-payout",
-                wrong,
-            ))
-            .await,
+            send(Call::new(PAYOUT, "foreign-payout", wrong)).await,
             422,
             INVALID,
         )?;
         for key in ["payout", "duplicate"] {
-            accepted(send(Call::new("sellers.payout.reconcile", key, body.clone())).await)?;
+            accepted(send(Call::new(PAYOUT, key, body.clone())).await)?;
         }
         body["bankStatementRowId"] = json!(id("bnk", 4));
         denied(
-            send(Call::new("sellers.payout.reconcile", "reused-seal", body)).await,
+            send(Call::new(PAYOUT, "reused-seal", body)).await,
             409,
             INVALID,
         )?;
@@ -333,7 +367,12 @@ impl Scenario {
         let (a, b) = race(&send, self.weeks[0].clone(), self.weeks[1].clone()).await;
         accepted(a)?;
         accepted(b)?;
+        accepted(send(check("age")).await)?;
         let interim = read(select(1)).await?;
+        let alerts = interim["notifications"].as_array().ok_or("alerts")?;
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["reason"], "OVERDUE");
+        assert_eq!(alerts[0]["residual"], json!(money(6100000)));
         let monthly = interim["rewardPeriods"]
             .as_array()
             .ok_or("periods")?
@@ -358,6 +397,11 @@ impl Scenario {
         Ok((close, receipt))
     }
 }
+pub(super) fn check(key: &str) -> Call {
+    let mut body = select(1);
+    body["checkOnly"] = json!(true);
+    Call::new(PAYOUT, key, body)
+}
 pub(super) async fn after(
     send: impl AsyncFn(Call) -> Response,
     mut close: Call,
@@ -366,6 +410,8 @@ pub(super) async fn after(
     usn: bool,
     conflict: &str,
 ) -> Test {
+    assert!(send(check("age")).await.map_err(|e| format!("{e:?}"))?.2);
+    accepted(send(check("recheck")).await)?;
     let (_, ack, replay) = send(close.clone()).await.map_err(|e| format!("{e:?}"))?;
     assert!(replay);
     assert_eq!(ack, receipt);
@@ -374,13 +420,8 @@ pub(super) async fn after(
     assert_eq!(view["payout"]["status"], "MATCHED_ZERO_DELTA");
     let periods = view["rewardPeriods"].as_array().ok_or("periods")?;
     assert_eq!(periods.len(), 2);
-    assert_eq!(
-        periods
-            .iter()
-            .filter(|p| p["periodKey"] == "2026-05")
-            .count(),
-        1
-    );
+    let may = periods.iter().filter(|p| p["periodKey"] == "2026-05");
+    assert_eq!(may.count(), 1);
     for p in periods {
         assert_eq!(p["vatRateCode"], rate(usn));
         if p["periodKey"] == "2026-05" {
@@ -398,36 +439,4 @@ pub(super) async fn after(
         }
     }
     Ok(())
-}
-
-/// Inspect the May posting groups independently of the period's reported net.
-pub(super) fn monthly_entries(org: &OrgId) -> String {
-    format!(
-        "SELECT j.book_code||':'||CASE WHEN j.is_red_storno THEN 'reversal' ELSE 'posting' END
-      ||':'||count(DISTINCT j.posting_group_id)||':'||count(DISTINCT j.id)||':'||count(*)
-      ||':'||sum(CASE WHEN d.code='76.09' AND c.code='91.01' THEN p.base_amount_minor ELSE 0 END)
-      ||':'||sum(CASE WHEN d.code='44.01' AND c.code='60.01' THEN p.base_amount_minor ELSE 0 END)
-      FROM fin_journal_entry j JOIN fin_entry_seal s ON s.org_id=j.org_id AND s.entry_id=j.id
-      JOIN fin_journal_corr_pair p ON p.org_id=j.org_id AND p.entry_id=j.id
-      JOIN fin_account_version d ON d.org_id=j.org_id AND d.id=p.debit_account_ver_id
-      JOIN fin_account_version c ON c.org_id=j.org_id AND c.id=p.credit_account_ver_id
-      WHERE j.org_id='{org}' AND j.occurred_on LIKE '2026-05-%' AND j.functional_currency='RUB'
-      GROUP BY j.book_code, j.is_red_storno ORDER BY 1"
-    )
-}
-
-pub(super) fn check_monthly(rows: &[String]) {
-    eprintln!("May sealed groups, journals, pairs, compensation and expense {rows:?}");
-    // Two 6100000 weeks need two reversals. Reproduce the current single
-    // reversal separately from the clean sales-book total and unique close.
-    eprintln!("OPEN reversal gap: expected -12200000 per book");
-    assert_eq!(
-        rows,
-        [
-            "MGMT:posting:3:3:5:12200000:2800000",
-            "MGMT:reversal:1:1:2:-6100000:0",
-            "RSBU:posting:3:3:5:12200000:2800000",
-            "RSBU:reversal:1:1:2:-6100000:0",
-        ]
-    );
 }

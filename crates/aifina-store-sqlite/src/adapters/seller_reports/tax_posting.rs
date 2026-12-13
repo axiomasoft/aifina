@@ -39,6 +39,8 @@ struct LoadedPack {
     jurisdiction_id: String,
     exponent: i64,
     deduction_mode: String,
+    usn: bool,
+    expenses: bool,
     module_bytes: Option<Vec<u8>>,
 }
 
@@ -65,34 +67,13 @@ impl LoadedPack {
 }
 
 fn verifying_key(trust_jcs: &str, sig_meta: Option<&str>) -> Result<String> {
-    let pick = |v: &Value| -> Option<String> {
-        for k in ["verifyingKeyHex", "publisherVerifyingKeyHex"] {
-            if let Some(s) = v
-                .get(k)
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                return Some(s.to_owned());
+    for raw in sig_meta.into_iter().chain([trust_jcs]) {
+        let v: Value = serde_json::from_str(raw).map_err(invalid)?;
+        for field in ["publisherVerifyingKeyHex", "verifyingKeyHex"] {
+            if let Some(key) = v[field].as_str().filter(|s| !s.trim().is_empty()) {
+                return Ok(key.into());
             }
         }
-        let root: Value = serde_json::from_str(v.get("root").and_then(Value::as_str)?).ok()?;
-        root.pointer("/signed/keys")?
-            .as_object()?
-            .values()
-            .find_map(|k| {
-                k.pointer("/keyval/public")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-    };
-    if let Some(k) = pick(&serde_json::from_str::<Value>(trust_jcs).map_err(invalid)?) {
-        return Ok(k);
-    }
-    if let Some(raw) = sig_meta
-        && let Ok(v) = serde_json::from_str::<Value>(raw)
-        && let Some(k) = pick(&v)
-    {
-        return Ok(k);
     }
     Err(invalid("missing verifying key for installed tax pack").with_status(403))
 }
@@ -107,8 +88,9 @@ async fn load_pack(
     let row = one(
         db,
         "SELECT i.id AS pack_id,i.semver,i.content_sha256,i.manifest_jcs,i.pack_data_jcs,i.trust_state_jcs,
-         u.jurisdiction_id,CAST(u.reporting_exponent AS TEXT) AS exponent,r.deduction_mode,CAST(p.signature_meta AS TEXT) AS sig_meta
-         FROM tax_filing_unit u JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id
+         u.jurisdiction_id,CAST(u.reporting_exponent AS TEXT) AS exponent,r.deduction_mode,r.code,
+         (json(o.settings) ->> 'taxRegimeCode') AS election,CAST(p.signature_meta AS TEXT) AS sig_meta
+         FROM tax_filing_unit u JOIN core_organization o ON o.id=u.org_id JOIN tax_regime r ON r.org_id=u.org_id AND r.id=u.regime_id
          JOIN tax_pack_install i ON i.org_id=u.org_id AND i.tenant_id=u.tenant_id AND i.id=r.pack_install_id
          LEFT JOIN regc_package p ON p.id=i.package_id
          WHERE u.org_id=$1 AND u.tenant_id=$2 AND u.id=$3 AND u.effective_from<=$4
@@ -149,6 +131,8 @@ async fn load_pack(
         semver: row["semver"].clone(),
         jurisdiction_id: row["jurisdiction_id"].clone(),
         exponent: field(&row, "exponent")?,
+        usn: row["code"].starts_with("ru_usn_"),
+        expenses: row.get("election").is_some_and(|v| v == "USN_15"),
         deduction_mode: row["deduction_mode"].clone(),
         module_bytes,
     })
@@ -238,7 +222,7 @@ pub(super) async fn post_with_tax(
         wb_reward: p_state.as_ref().map(|p| p.wb_input.clone()),
     };
     let snap = pack.installed.build_snapshot(&tax_req)?;
-    let deltas = if let Some(wasm) = &pack.module_bytes {
+    let mut deltas = if let Some(wasm) = &pack.module_bytes {
         let digest = pack
             .manifest
             .wasm_module_sha256
@@ -265,6 +249,7 @@ pub(super) async fn post_with_tax(
             ));
         }
     };
+    registers::logistics(&tax_req, &snap, &mut deltas)?;
     let st_out = if posted {
         stock_posting::StockOutcome::default()
     } else {
@@ -281,7 +266,7 @@ pub(super) async fn post_with_tax(
     let monthly = p_state
         .as_ref()
         .is_some_and(|p| p.wb_input.netting_period == "MONTHLY_UPD_TRUEUP");
-    let plan = journal::plan(&pack, &deltas, monthly, &st_out)?;
+    let plan = journal::plan(&pack, &deltas, monthly, &h["period_end"], &st_out)?;
     let mut rev_id = None;
     if plan.reverse_reward
         && let Some(ps) = &p_state
@@ -306,8 +291,18 @@ pub(super) async fn post_with_tax(
     }
     let main_e = seal_pairs(db, ctx, h, &plan.main, &format!("{receipt}:main"), now).await?;
     let wb_e = seal_pairs(db, ctx, h, &plan.reward, &format!("{receipt}:wb"), now).await?;
+    // Every non-lot cash entry requires its own statutory source journal.
+    let mut cash = Vec::new();
+    for ((day, expense), (pairs, amount)) in plan.cash {
+        let key = format!("{receipt}:cash:{day}:{expense}");
+        let entry = seal_pairs(db, ctx, h, &pairs, &key, now)
+            .await?
+            .ok_or_else(|| invalid("missing cash source"))?;
+        cash.push((day, expense, amount, entry));
+    }
     let primary = main_e
         .clone()
+        .or_else(|| cash.first().map(|v| v.3.clone()))
         .or_else(|| wb_e.clone())
         .or_else(|| rev_id.clone())
         .or_else(|| {
@@ -335,6 +330,7 @@ pub(super) async fn post_with_tax(
             period: &lock["reporting_period"],
             snapshot: &snap,
             source_entry_id: primary.as_str(),
+            cash: &cash,
             status: estatus,
             idempotency_key: &idem,
             deltas: &deltas,

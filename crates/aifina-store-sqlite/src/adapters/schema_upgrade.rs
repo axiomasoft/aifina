@@ -43,6 +43,49 @@ pub(super) fn table_indexes_and_triggers(
         .map_err(backend)
 }
 
+// Build the replacement without CDC triggers. Copy only the predecessor's columns by name.
+fn upgrade_seller_lines(conn: &Connection, ddl: &str) -> Result<(), SqliteOpenError> {
+    let backend = |e: rusqlite::Error| SqliteOpenError::Backend(e.to_string());
+    let present:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('mkt_seller_report_line')
+      WHERE [table]='inv_cost_consumption' GROUP BY id HAVING group_concat([from] ORDER BY seq)='org_id,origin_consumption_id'
+      AND group_concat([to] ORDER BY seq)='org_id,id')", [], |r|r.get(0)).map_err(backend)?;
+    if present {
+        return Ok(());
+    }
+    let objects = table_indexes_and_triggers(conn, "mkt_seller_report_line")?;
+    let cols:String=conn.query_row("SELECT group_concat(printf('%w',name)) FROM pragma_table_info('mkt_seller_report_line')",[], |r|r.get(0)).map_err(backend)?;
+    let deferred: bool = conn
+        .query_row("PRAGMA defer_foreign_keys", [], |r| r.get(0))
+        .map_err(backend)?;
+    let create = ddl
+        .split_once(';')
+        .ok_or_else(|| SqliteOpenError::Backend("missing line DDL".into()))?
+        .0
+        .replace("mkt_seller_report_line", "seller_lines_new");
+    conn.execute_batch(&format!(
+        "PRAGMA defer_foreign_keys=ON;
+        {create};
+        INSERT INTO seller_lines_new({cols}) SELECT {cols} FROM mkt_seller_report_line;
+        DROP TABLE mkt_seller_report_line;
+        ALTER TABLE seller_lines_new RENAME TO mkt_seller_report_line;"
+    ))
+    .map_err(backend)?;
+    for sql in objects {
+        conn.execute_batch(&sql).map_err(backend)?;
+    }
+    if conn
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut q| q.exists([]))
+        .map_err(backend)?
+    {
+        return Err(SqliteOpenError::Backend(
+            "seller line migration violates foreign key".into(),
+        ));
+    }
+    conn.pragma_update(None, "defer_foreign_keys", deferred)
+        .map_err(backend)
+}
+
 pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError> {
     let backend = |s: String| SqliteOpenError::Backend(s);
     if conn.is_autocommit() {
@@ -210,6 +253,9 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
     for spec in &tables {
         let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(spec)
             .map_err(|e| backend(e.to_string()))?;
+        if spec.name == "mkt_seller_report_line" && has(spec.name, "id")? {
+            upgrade_seller_lines(conn, &ddl)?;
+        }
         if legacy && spec.name == "agt_events" {
             let old = "id,org_id,run_id,tool_name,created_at_ms,arguments,result,metadata";
             conn.execute_batch(&ddl).and_then(|_|conn.execute_batch(&format!("INSERT INTO agt_events({old}) SELECT {old} FROM agt_events_legacy; DROP TABLE agt_events_legacy;"))).map_err(|e|backend(e.to_string()))?;
@@ -221,28 +267,6 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         .map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(&embeddings)
         .map_err(|e| backend(e.to_string()))?;
-    for (col, ty) in [
-        ("buyer_segment", "TEXT"),
-        ("economic_date", "TEXT"),
-        ("redemption_date", "TEXT"),
-        ("buyer_paid_minor", "INTEGER"),
-        ("vat_rate_code", "TEXT"),
-        ("buyer_tax_id", "TEXT"),
-        ("marketplace_buyout", "INTEGER"),
-        ("reward_minor", "INTEGER"),
-        ("services_before_discount_minor", "INTEGER"),
-        ("services_after_discount_minor", "INTEGER"),
-        ("redeemed_points_minor", "INTEGER"),
-        ("document_ref", "TEXT"),
-        ("origin_consumption_id", "TEXT"),
-    ] {
-        if has("mkt_seller_report_line", "id")? && !has("mkt_seller_report_line", col)? {
-            conn.execute_batch(&format!(
-                "ALTER TABLE mkt_seller_report_line ADD COLUMN {col} {ty}"
-            ))
-            .map_err(|e| backend(e.to_string()))?;
-        }
-    }
     install_cdc_if_enabled(conn, tables.iter().map(|spec| spec.name))
         .map_err(|e| backend(e.to_string()))?;
     conn.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)

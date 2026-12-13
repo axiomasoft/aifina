@@ -119,7 +119,10 @@ pub(super) async fn seal_pairs(
     db.seal_journal(ctx, group, key, now).await.map(Some)
 }
 
+type CashGroups = BTreeMap<(String, bool), (Vec<GlPair>, i64)>;
+
 pub(super) struct JournalPlan {
+    pub(super) cash: CashGroups,
     pub(super) main: Vec<GlPair>,
     pub(super) reward: Vec<GlPair>,
     pub(super) reverse_reward: bool,
@@ -129,6 +132,7 @@ pub(super) fn plan(
     pack: &LoadedPack,
     deltas: &[SellerTaxDelta],
     monthly: bool,
+    report_end: &str,
     st_out: &stock_posting::StockOutcome,
 ) -> Result<JournalPlan> {
     let mut roles = BTreeMap::new();
@@ -162,7 +166,9 @@ pub(super) fn plan(
             });
         }
     };
+    let mut cash = CashGroups::new();
     for d in deltas {
+        let start = main_p.len();
         let m: Value = serde_json::from_str(&d.metadata_json).map_err(invalid)?;
         let num = |k: &str| m[k].as_str().unwrap_or("0").parse::<i64>().map_err(invalid);
         match m["base_kind"].as_str().unwrap_or("") {
@@ -238,7 +244,17 @@ pub(super) fn plan(
                 d.base_minor,
                 true,
             ),
-            "OZON_SERVICES_UPD" => {
+            "LOGISTICS" | "OZON_SERVICES_UPD" => {
+                if m["base_kind"] == "LOGISTICS" {
+                    push(
+                        &mut main_p,
+                        "vat_payable",
+                        "vat_input_services",
+                        d.tax_minor,
+                        0,
+                        false,
+                    );
+                }
                 push(
                     &mut main_p,
                     "selling_expense",
@@ -326,6 +342,20 @@ pub(super) fn plan(
             }
             _ => {}
         }
+        let expense = m["base_kind"] == "LOGISTICS";
+        if pack.usn
+            && main_p.len() > start
+            && (m["base_kind"] == "SALE"
+                || (m["base_kind"] == "WB_NEGATIVE_REWARD_COMP" && !monthly)
+                || (expense && pack.expenses))
+        {
+            let day = m["economic_date"].as_str().unwrap_or(report_end).to_owned();
+            let (pairs, total) = cash.entry((day, expense)).or_default();
+            pairs.extend(main_p.drain(start..));
+            *total = total
+                .checked_add(d.base_minor - d.tax_minor)
+                .ok_or_else(|| invalid("cash total overflow"))?;
+        }
     }
     push(
         &mut main_p,
@@ -353,6 +383,7 @@ pub(super) fn plan(
     );
 
     Ok(JournalPlan {
+        cash,
         main: main_p,
         reward: wb_p,
         reverse_reward: wb_rev,
