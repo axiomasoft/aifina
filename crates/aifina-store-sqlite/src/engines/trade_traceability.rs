@@ -106,6 +106,14 @@ pub struct Evidence {
     pub scans: Vec<String>,
     /// Optional SSCC at receipt.
     pub sscc: Option<String>,
+    /// Optional volume accounting evidence with exactly one scale.
+    pub osu: Option<Volume>,
+    /// Nested receipt containers, mutually exclusive with flat scans and SSCC.
+    pub packing: Option<Vec<aifina_config_trade::marking::packing::Container>>,
+    /// Physical handoff being returned, with scans or identity-only damaged labels.
+    pub return_task_id: Option<PrefixedUlid>,
+    /// Observed replacement identities when the commission reports a mismatch.
+    pub regrade_scans: Option<Vec<String>>,
     /// Customs identity supplied on receipt.
     pub batch: Option<Batch>,
     /// Domestic purchase or intra-union import.
@@ -114,6 +122,25 @@ pub struct Evidence {
     pub task_id: Option<PrefixedUlid>,
     /// Authority signature for the specific transfer, sale or withdrawal.
     pub confirmation: Option<String>,
+}
+/// Alternative quantity representations of the same volume accounting line.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Volume {
+    /// Warehouse scale.
+    QtyMicro(QtyMicro),
+    /// Document scale.
+    QtyScaled11(QtyScaled11),
+}
+impl Volume {
+    pub(crate) fn matches(&self, qty: QtyMicro) -> bool {
+        match self {
+            Self::QtyMicro(x) => *x == qty,
+            Self::QtyScaled11(x) => {
+                x.raw() == i128::from(qty.0) * (QtyScaled11::SCALE / i128::from(QtyMicro::SCALE))
+            }
+        }
+    }
 }
 /// Imported goods identification at receipt.
 #[derive(Deserialize, Serialize)]
@@ -156,7 +183,8 @@ fn digits(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn route_traceability(
+/// Classify one validated source share independently of the movement adapter.
+pub fn route_traceability(
     profile: &str,
     operation: &str,
     ground: Option<&str>,

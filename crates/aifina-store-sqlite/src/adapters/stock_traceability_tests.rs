@@ -55,7 +55,7 @@ impl Fixture {
         let org = ctx.org_id.as_str();
         let (sku, item, wh, dest) = (id("sku")?, id("itm")?, id("whs")?, id("whs")?);
         let key = hex::encode(test_signing_key().verifying_key().as_bytes());
-        let policy = json!({"traceability":{"skus":{&sku:{"marked":channel.is_some(),"customs":customs,"channel":channel}},"taxProfiles":{"2026-01-01":"USN_VAT_5"},"accounts":{"agentInventory":["45.01","M.AGENT"],"goodsInventory":["41.01",INVENTORY]},"confirmationKeys":{"inventory.transfer":key,RECEIPT:key}}});
+        let policy = json!({"traceability":{"skus":{&sku:{"marked":channel.is_some(),"customs":customs,"channel":channel}},"taxProfiles":{"2026-01-01":"USN_VAT_5"},"accounts":{"agentInventory":["45.01","M.AGENT"],"goodsInventory":["41.01",INVENTORY]},"confirmationKeys":{"inventory.transfer":key,RECEIPT:key,"inventory.remark":key}}});
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE',?3)",params![org,ctx.tenant_id.as_str(),policy.to_string()])?;
         for (k, v, data) in [
             ("warehouse", &wh, json!({})),
@@ -298,3 +298,6 @@ fn routed_lot() -> Result {
     );
     Ok(())
 }
+
+#[path = "../../tests/stock_traceability/packing.rs"]
+mod packing;

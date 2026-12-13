@@ -8,7 +8,7 @@ use super::{
     stock_traceability_rows::{self as rows, Source},
 };
 use crate::engines::{
-    trade_traceability::{Evidence, Profile, WithdrawalTask, scan_required, scans},
+    trade_traceability::{Evidence, Profile, WithdrawalTask, identity, scan_required, scans},
     upd_503_ukd_502::agent_title,
 };
 use aifina_config_trade::{gs1::valid_sscc, marking::*, stocktake};
@@ -33,18 +33,103 @@ pub(super) fn split(raw: &str) -> Result<(Value, Evidence)> {
         .unwrap_or_default();
     Ok((Value::Object(body), evidence))
 }
-async fn receive(db: &mut impl TaxStorePort, e: &Evidence, plan: &PostingPlan) -> Result<()> {
+fn handoff(org: &OrgId, task: &PrefixedUlid) -> Result<PrefixedUlid> {
+    let seed = canonicalize_jcs_string(&(org, "SellerHandoff", task)).map_err(invalid)?;
+    PrefixedUlid::parse(&crate::licensing::SqliteEntitlementStore::deterministic_ulid("evt", &seed))
+        .map_err(invalid)
+}
+
+// Keep internal lot references out of the signed authority task. A physical handoff
+// pins the exact layers consumed, including when confirmation arrives after shipment.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Handoff {
+    task_id: PrefixedUlid,
+    movement_id: PrefixedUlid,
+    lots: BTreeMap<String, StockId>,
+}
+async fn issued(
+    db: &mut impl TaxStorePort,
+    org: &OrgId,
+    task: &PrefixedUlid,
+) -> Result<Option<Handoff>> {
+    let id = handoff(org, task)?;
+    let records=db.rows("SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND event_id=$2 AND topic='SellerHandoff'",vec![org.as_str().into(),id.as_str().into()]).await?;
+    records
+        .first()
+        .map(|r| serde_json::from_str(&r["payload_jcs"]).map_err(invalid))
+        .transpose()
+}
+async fn receive(
+    db: &mut impl TaxStorePort,
+    run: &Execution<'_>,
+    e: &Evidence,
+    plan: &PostingPlan,
+) -> Result<()> {
     let lot = &plan.created[0];
     let pos = &lot.pool.position;
     let org = pos.org.as_str();
-    let container = e.sscc.as_deref().unwrap_or_default();
-    if let Some(sscc) = &e.sscc {
+    let qty = lot.origin.initial.qty;
+    if let Some(task_id) = &e.return_task_id {
+        let sale = issued(db, &pos.org, task_id)
+            .await?
+            .ok_or_else(|| invalid("return requires physical handoff"))?;
+        for (id, scan) in scans(e, qty.0)? {
+            let old = sale
+                .lots
+                .get(&id)
+                .ok_or_else(|| invalid("unit outside return task"))?;
+            let state = if scan == id {
+                "QUARANTINE_DAMAGED_KIZ"
+            } else {
+                "IN_STOCK"
+            };
+            let n=db.execute("UPDATE inv_marking_unit SET cost_lot_id=$3,warehouse_id=$4,kiz_state=$5,container_id=NULL,withdrawal_sla_date=NULL
+                WHERE org_id=$1 AND kiz_sgtin=$2 AND cost_lot_id=$6 AND item_variant_id=$7 AND kiz_state='WITHDRAWN_SOLD' AND ($8=kiz_full_gs1 OR $8=kiz_sgtin)",
+                vec![org.into(),id.into(),lot.id.as_str().into(),pos.warehouse.as_str().into(),state.into(),old.as_str().into(),pos.variant.as_str().into(),scan.into()]).await?;
+            if n != 1 {
+                return Err(conflict("invalid returned unit or lot"));
+            }
+        }
+        return Ok(());
+    }
+    let mut boxes = Vec::new();
+    let units = if let Some(nodes) = &e.packing {
+        let units = packing::expand(nodes, qty)?;
+        let mut tree = Vec::new();
+        for node in nodes {
+            boxes.push(node.sscc.as_str());
+            let ids = node
+                .scans
+                .iter()
+                .map(|s| identity(s))
+                .collect::<Result<Vec<_>>>()?;
+            tree.push(json!({"sscc":node.sscc,"children":node.children,"units":ids}));
+        }
+        rows::event(
+            db,
+            run,
+            &new_id("evt")?,
+            "StockPackingAccepted",
+            &json!({"lotId":lot.id,"packing":tree,"hash":run.hash}),
+        )
+        .await?;
+        units
+    } else {
+        boxes.extend(e.sscc.as_deref());
+        scans(e, qty.0)?
+            .into_values()
+            .map(|scan| (scan, e.sscc.as_deref().unwrap_or_default()))
+            .collect()
+    };
+    for sscc in boxes {
         if !valid_sscc(sscc) {
             return Err(invalid("invalid SSCC"));
         }
-        db.execute("INSERT INTO inv_sscc_container(org_id,id,sscc) VALUES($1,$2,$3) ON CONFLICT(org_id,sscc) DO NOTHING",vec![org.into(),new_id("box")?.as_str().into(),sscc.as_str().into()]).await?;
+        db.execute("INSERT INTO inv_sscc_container(org_id,id,sscc) VALUES($1,$2,$3) ON CONFLICT(org_id,sscc) DO NOTHING",vec![org.into(),new_id("box")?.as_str().into(),sscc.into()]).await?;
     }
-    for (id, scan) in scans(e, lot.origin.initial.qty.0)? {
+    for (scan, container) in units {
+        let id = identity(scan)?;
         let n=db.execute("INSERT INTO inv_marking_unit(org_id,id,kiz_sgtin,kiz_full_gs1,container_id,warehouse_id,item_variant_id,cost_lot_id,kiz_state) VALUES($1,$2,$3,$4,(SELECT id FROM inv_sscc_container WHERE org_id=$1 AND sscc=$5),$6,$7,$8,'IN_STOCK') ON CONFLICT(org_id,kiz_sgtin) DO NOTHING",
             vec![org.into(),new_id("kiz")?.as_str().into(),id.into(),scan.into(),container.into(),pos.warehouse.as_str().into(),pos.variant.as_str().into(),lot.id.as_str().into()]).await?;
         if n != 1 {
@@ -70,8 +155,17 @@ pub(super) async fn confirm_receipt(
     rows::profile(db, org)
         .await?
         .confirm(org, RECEIPT, &task, Some(&r.signature))?;
+    let sale = issued(db, org, &task.id).await?;
     for unit in &task.units {
-        let n=db.execute("UPDATE inv_marking_unit SET kiz_state='WITHDRAWN_SOLD' WHERE org_id=$1 AND kiz_sgtin=$2 AND kiz_state='FBS_WITHDRAWAL_PENDING'",vec![org.as_str().into(),unit.as_str().into()]).await?;
+        let lot = match &sale {
+            Some(h) => h
+                .lots
+                .get(unit)
+                .ok_or_else(|| conflict("unit missing from handoff"))?
+                .as_str(),
+            None => "",
+        };
+        let n=db.execute("UPDATE inv_marking_unit SET kiz_state='WITHDRAWN_SOLD' WHERE org_id=$1 AND kiz_sgtin=$2 AND kiz_state='FBS_WITHDRAWAL_PENDING' AND ($3='' OR cost_lot_id=$3)",vec![org.as_str().into(),unit.as_str().into(),lot.into()]).await?;
         if n != 1 {
             return Err(conflict("unit no longer pending"));
         }
@@ -95,6 +189,18 @@ pub(super) async fn apply(
     let default = Default::default();
     let sku = profile.skus.get(&pos.variant).unwrap_or(&default);
     let (marked, customs) = (sku.marked, sku.customs);
+    let receiving = key == "inventory.receive" && marked;
+    if (e.sscc.is_some() || e.packing.is_some() || e.return_task_id.is_some()) && !receiving
+        || e.packing.is_some() && (e.sscc.is_some() || !e.scans.is_empty())
+        || e.return_task_id.is_some() && (e.packing.is_some() || e.sscc.is_some() || customs)
+        || e.regrade_scans.is_some() && (!marked || key != stocktake::APPROVE)
+        || e.import && (key != "inventory.receive" || !customs)
+        || e.osu
+            .as_ref()
+            .is_some_and(|v| key != "inventory.receive" || !v.matches(m.qty))
+    {
+        return Err(invalid("incompatible traceability evidence"));
+    }
     // Historical tracked layers must fail closed if configuration was removed.
     for lot in &plan.updated {
         let flags=one(db,"SELECT CASE WHEN EXISTS(SELECT 1 FROM inv_marking_unit WHERE org_id=$1 AND cost_lot_id=$2) THEN 'yes' END AS marked,CASE WHEN EXISTS(SELECT 1 FROM inv_customs_batch WHERE org_id=$1 AND root_lot_id=$3) THEN 'yes' END AS customs",
@@ -135,7 +241,7 @@ pub(super) async fn apply(
         return Ok(None);
     }
     if key == "inventory.receive" {
-        receive(db, e, plan).await?;
+        receive(db, run, e, plan).await?;
         return Ok(None);
     }
     let channel = sku.channel()?;
@@ -159,6 +265,8 @@ pub(super) async fn apply(
         let facts = (&source.doc, &source.line, origin, dest, &units);
         profile.confirm(org, key, &facts, e.confirmation.as_deref())?;
     }
+    let mut lots = BTreeMap::new();
+    let mut shipment = None;
     let mut receipt_required = false;
     if seller && key == "inventory.issue" {
         let id = e
@@ -170,6 +278,7 @@ pub(super) async fn apply(
             return Err(conflict("task does not match shipment"));
         }
         receipt_required = saved.receipt_before_handoff;
+        shipment = Some(saved.id);
     }
     let calendar = if key == PREPARE && channel != Channel::OzonFbs {
         rows::calendar(db, profile.calendar_id.as_ref(), source.date, run.now).await?
@@ -180,10 +289,46 @@ pub(super) async fn apply(
     for (id, scan) in scans {
         let r=one(db,"SELECT cost_lot_id,kiz_full_gs1,kiz_state FROM inv_marking_unit WHERE org_id=$1 AND kiz_sgtin=$2 AND item_variant_id=$3 AND warehouse_id=$4",
             vec![org.as_str().into(),id.as_str().into(),pos.variant.as_str().into(),pos.warehouse.as_str().into()]).await?;
-        let lot = field(&r, "cost_lot_id")?;
+        let lot: StockId = field(&r, "cost_lot_id")?;
+        lots.insert(id.clone(), lot.clone());
+        let mut r = r;
+        if key == PREPARE && r["kiz_state"] == "QUARANTINE_DAMAGED_KIZ" {
+            profile.confirm(
+                org,
+                "inventory.remark",
+                &(&lot, &source.doc, &source.line, scan),
+                e.confirmation.as_deref(),
+            )?;
+            if db.execute("UPDATE inv_marking_unit SET kiz_full_gs1=$3,kiz_state='IN_STOCK' WHERE org_id=$1 AND kiz_sgtin=$2 AND cost_lot_id=$4 AND kiz_state='QUARANTINE_DAMAGED_KIZ'",
+                vec![org.as_str().into(),id.as_str().into(),scan.into(),lot.as_str().into()]).await?!=1{return Err(conflict("quarantine changed"))}
+            r.insert("kiz_full_gs1".into(), scan.into());
+            r.insert("kiz_state".into(), "IN_STOCK".into());
+        }
         selected.entry(lot).or_default().push((id, scan, r));
     }
     let mut due = None;
+    let (shortage, observed) = if let Some(found) = &e.regrade_scans {
+        let ids = found
+            .iter()
+            .map(|x| identity(x))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if ids.len() != units.len() || ids.len() != found.len() || !ids.is_disjoint(&units) {
+            return Err(invalid("ambiguous regrade identities"));
+        }
+        ("REGRADE_KIZ_MISMATCH", ids)
+    } else {
+        ("WITHDRAWN_SHORTAGE", BTreeSet::new())
+    };
+    if key == stocktake::APPROVE {
+        rows::event(
+            db,
+            run,
+            &new_id("evt")?,
+            "MarkingCorrectionTask",
+            &json!({"basisId":m.basis,"reason":shortage,"observed":observed,"units":units,"lots":lots}),
+        )
+        .await?;
+    }
     for c in &plan.consumptions {
         let group = selected
             .remove(&c.lot)
@@ -210,7 +355,7 @@ pub(super) async fn apply(
                 }
                 (decision.state(), "IN_STOCK")
             }
-            stocktake::APPROVE => ("WITHDRAWN_SHORTAGE", "IN_STOCK"),
+            stocktake::APPROVE => (shortage, "IN_STOCK"),
             "inventory.issue" if !seller => {
                 ("WITHDRAWN_SOLD", MarkingDecision::AgentCustody.state())
             }
@@ -235,7 +380,7 @@ pub(super) async fn apply(
             .find(|edge| edge.parent.0 == c.lot)
             .map_or(&c.lot, |edge| &edge.child.0);
         for (id, _, _) in group {
-            let n=db.execute("UPDATE inv_marking_unit SET kiz_state=$3,withdrawal_sla_date=NULLIF($4,''),cost_lot_id=$5,warehouse_id=$6 WHERE org_id=$1 AND kiz_sgtin=$2 AND kiz_state=$7 AND cost_lot_id=$8",
+            let n=db.execute("UPDATE inv_marking_unit SET container_id=NULL,kiz_state=$3,withdrawal_sla_date=NULLIF($4,''),cost_lot_id=$5,warehouse_id=$6 WHERE org_id=$1 AND kiz_sgtin=$2 AND kiz_state=$7 AND cost_lot_id=$8",
                 vec![org.as_str().into(),id.into(),state.into(),due.map(|d|d.to_string()).unwrap_or_default().into(),child.as_str().into(),dest.unwrap_or(&pos.warehouse).as_str().into(),expected.into(),c.lot.as_str().into()]).await?;
             if n != 1 {
                 return Err(conflict("marked custody changed"));
@@ -243,6 +388,18 @@ pub(super) async fn apply(
         }
     }
 
+    if !selected.is_empty() {
+        return Err(invalid("unconsumed scan group"));
+    }
+    if let Some(task_id) = shipment {
+        let event = handoff(org, &task_id)?;
+        let sale = Handoff {
+            task_id,
+            movement_id: m.id.clone(),
+            lots,
+        };
+        rows::event(db, run, &event, "SellerHandoff", &sale).await?;
+    }
     if let Some(due) = due {
         let task = WithdrawalTask {
             id: new_id("tsk")?,

@@ -127,6 +127,9 @@ mod tests {
             ("USN_VAT_5", Knd1169010, Section9),
             ("USN_VAT_7", Knd1169010, Section9),
             ("OSNO", Section8, Section9),
+            ("GENERAL_10", Section8, Section9),
+            ("GENERAL_22", Section8, Section9),
+            ("PSN", Knd1169010, Knd1169010),
             ("EXEMPT_145", Knd1169010, Knd1169010),
         ] {
             for (operation, ground, expected) in [
@@ -134,6 +137,8 @@ mod tests {
                 ("TAXABLE_SALE", "null", sale_dest),
                 ("WRITE_OFF", r#""SHORTAGE""#, Knd1169010),
                 ("EAEU_IMPORT", "null", Knd1169008),
+                ("WRITE_OFF", r#""DEFECT""#, Knd1169010),
+                ("NON_TAXABLE_TRANSFER", "null", Knd1169010),
             ] {
                 let line = snapshot(profile, operation, ground);
                 assert_eq!(route(&line).expect("native route"), expected);

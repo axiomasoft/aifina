@@ -1,4 +1,5 @@
 //! Decisions for shipping individually marked goods from accepted inventory.
+pub mod packing;
 use crate::gs1::parse_kiz;
 use aifina_core::{BusinessDate, PrefixedUlid, ProblemDetails, QtyMicro};
 use std::collections::{BTreeMap, BTreeSet};
