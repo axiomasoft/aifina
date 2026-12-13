@@ -1,4 +1,4 @@
-SELECT o.name, o.settings, i.id, i.content_sha256, l.rule_snapshot_hash
+SELECT o.name, CAST(o.settings AS TEXT) AS settings, i.id, i.content_sha256, l.rule_snapshot_hash
 FROM tax_period_lock l
 JOIN tax_filing_unit u ON u.org_id=l.org_id AND u.id=l.filing_unit_id
 JOIN core_organization o ON o.id=u.org_id

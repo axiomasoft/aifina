@@ -133,3 +133,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "journal_compaction_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "statement_seal_sqlite"
+required-features = ["test-hooks"]

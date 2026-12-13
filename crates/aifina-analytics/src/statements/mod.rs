@@ -1,4 +1,5 @@
 //! Annual financial statements assembled from a complete, tenant-scoped journal.
+mod custody;
 pub mod mapping;
 pub mod projection;
 
@@ -6,9 +7,7 @@ use aifina_core::{
     BusinessDate, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string,
     canonicalize_jcs_value, jcs_sha256_hex,
 };
-use aifina_ports::{
-    CustodyBlobRef, CustodyHoldMode, FileCustodyPort, QueryPage, QueryRequest, SemanticQuery,
-};
+use aifina_ports::{FileCustodyPort, QueryPage, QueryRequest, SemanticQuery};
 use aifina_tax::ports::{Param, TaxStorePort};
 pub use mapping::{ReportMappingEntry, ReportMappings, StatementSpec, parse_report_mappings};
 use projection::{Lines, Source};
@@ -37,7 +36,8 @@ pub fn invalid(e: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.bfo.invalid_statement", e.to_string()).with_status(422)
 }
 
-pub(crate) fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+/// Require complete visibility, including before receipt replay.
+pub fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     if ctx.read_sensitive && ctx.visible_direction_ids == "*" {
         Ok(())
     } else {
@@ -93,6 +93,9 @@ pub struct Generate {
     pub document_date: BusinessDate,
     /// SHA-256 hex digest of the explanatory PDF attachment.
     pub notes_sha256: String,
+    /// Digest of the independent audit report when required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_sha256: Option<String>,
     /// Target snapshot identifier.
     pub snapshot_id: TaxId,
 }
@@ -148,51 +151,11 @@ pub struct Prepared {
     xml_sha: String,
     #[serde(rename = "pdfSha256")]
     pdf_sha: String,
+    lines: std::collections::BTreeMap<String, [String; 3]>,
     file_name: String,
     notes_name: String,
     #[serde(rename = "roundingTrace")]
     traces: Vec<String>,
-}
-
-async fn hold(
-    port: &dyn FileCustodyPort,
-    ctx: &TenantCtx,
-    sha: &str,
-) -> Result<(), ProblemDetails> {
-    let blob = CustodyBlobRef(format!("vault://sha256/{sha}"));
-    let verdict = port.verify_custody_integrity(&ctx.org_id, &blob).await?;
-    if !verdict.intact || verdict.actual_sha256_hex != sha {
-        return Err(invalid("custody digest mismatch"));
-    }
-    let receipt = port
-        .apply_retention_hold(&ctx.org_id, &blob, CustodyHoldMode::LegalHold, 0)
-        .await?;
-    if receipt.mode != CustodyHoldMode::LegalHold
-        || !receipt.locked_http_423
-        || receipt.blob_ref != blob
-    {
-        return Err(invalid("missing indefinite legal hold"));
-    }
-    Ok(())
-}
-
-async fn deposit(
-    port: &dyn FileCustodyPort,
-    ctx: &TenantCtx,
-    bytes: &[u8],
-    mime: &str,
-) -> Result<String, ProblemDetails> {
-    let sha = digest(bytes);
-    let receipt = port
-        .put_immutable_blob(&ctx.org_id, bytes, mime, &sha)
-        .await?;
-    if receipt.sha256_hex != sha
-        || receipt.size_bytes != u64::try_from(bytes.len()).map_err(invalid)?
-    {
-        return Err(invalid("unexpected custody receipt"));
-    }
-    hold(port, ctx, &sha).await?;
-    Ok(sha)
 }
 
 /// Build the transaction input from verified semantic facts and custody receipts.
@@ -208,11 +171,7 @@ pub async fn prepare(
     let req: Generate = serde_json::from_str(body).map_err(invalid)?;
     let year = req.selection.year;
     if req.document_date < BusinessDate::new(year, 12, 31).map_err(invalid)?
-        || req.notes_sha256.len() != 64
-        || !req
-            .notes_sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || req.audit_sha256.as_ref() == Some(&req.notes_sha256)
     {
         return Err(invalid("invalid statement date or explanatory PDF digest"));
     }
@@ -228,12 +187,13 @@ pub async fn prepare(
     }
     let source: Source = serde_json::from_value(page.data).map_err(invalid)?;
     let id = &source.identity;
-    if id.mandatory_audit
+    if id.mandatory_audit != req.audit_sha256.is_some()
+        || id.mandatory_audit != id.auditor.is_some()
         || id.authority.len() != 4
         || !id.authority.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(invalid(
-            "requires non-audited annual profile and tax authority",
+            "audit evidence or authority differs from annual profile",
         ));
     }
     let source_hash = jcs_sha256_hex(&source).map_err(invalid)?;
@@ -255,22 +215,18 @@ pub async fn prepare(
         .into_iter()
         .map(|(k, vals)| (k, vals.map(|n| n.to_string())))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let printed = display
+        .iter()
+        .filter(|(code, _)| !id.simplified || !code.starts_with(['3', '4']))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let inputs = canonicalize_jcs_value(
-        &json!({"name":source.name,"year":year.to_string(),"lines":display}),
+        &json!({"name":source.name,"year":year.to_string(),"lines":printed}),
     )
     .map_err(invalid)?;
     let pdf = renderer.render_pdf(req.snapshot_id.as_str(), &digest(&xml), inputs.into_bytes())?;
-    let notes = CustodyBlobRef(format!("vault://sha256/{}", req.notes_sha256));
-    if port
-        .get_blob_stream(&ctx.org_id, &notes, Some(0), Some(4))
-        .await?
-        != b"%PDF-"
-    {
-        return Err(invalid("explanatory attachment must be a PDF"));
-    }
-    hold(port, ctx, &req.notes_sha256).await?;
-    let xml_sha = deposit(port, ctx, &xml, "application/xml").await?;
-    let pdf_sha = deposit(port, ctx, &pdf, "application/pdf").await?;
+    custody::attachments(port, ctx, &req).await?;
+    let xml_sha = custody::deposit(port, ctx, &xml, "application/xml").await?;
+    let pdf_sha = custody::deposit(port, ctx, &pdf, "application/pdf").await?;
     Ok(Prepared {
         approval: ApprovalInputs {
             request: req,
@@ -279,6 +235,7 @@ pub async fn prepare(
         xml,
         xml_sha,
         pdf_sha,
+        lines: display,
         file_name,
         notes_name,
         traces,
@@ -322,7 +279,7 @@ pub async fn persist(
     })
     .map_err(invalid)?;
     let input_hash = digest(input.as_bytes());
-    let controls_json = serde_json::to_string(&spec.controls).map_err(invalid)?;
+    let controls_json = canonicalize_jcs_string(&spec.controls).map_err(invalid)?;
     db.execute(
         include_str!("insert_snapshot.sql"),
         vec![
@@ -385,7 +342,10 @@ pub async fn seal_commands(
     }
     let rows = db
         .rows(
-            "SELECT reporting_period,input_snapshot_jcs FROM tax_return_snapshot WHERE org_id=$1 AND id=$2 AND form_code=$3 AND status='READY_FOR_SIGN' AND xsd_sha256=$4 AND cel_critical_refusal_count=0",
+            "SELECT s.reporting_period,s.input_snapshot_jcs,s.input_snapshot_sha256,s.cel_rules_sha256
+             FROM tax_return_snapshot s JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id
+             WHERE s.org_id=$1 AND s.id=$2 AND s.form_code=$3 AND s.status='READY_FOR_SIGN'
+             AND s.xsd_sha256=$4 AND s.cel_critical_refusal_count=0",
             vec![
                 ctx.org_id.as_str().into(),
                 req.snapshot_id.as_str().into(),
@@ -397,6 +357,11 @@ pub async fn seal_commands(
     let [row] = rows.as_slice() else {
         return Err(invalid("validated annual snapshot required").with_status(409));
     };
+    if digest(row["input_snapshot_jcs"].as_bytes()) != row["input_snapshot_sha256"]
+        || jcs_sha256_hex(&spec.controls).map_err(invalid)? != row["cel_rules_sha256"]
+    {
+        return Err(invalid("snapshot or control digest mismatch").with_status(409));
+    }
     let stored: ApprovalInputs =
         serde_json::from_str(&row["input_snapshot_jcs"]).map_err(invalid)?;
     let year = stored.request.selection.year;
@@ -404,6 +369,11 @@ pub async fn seal_commands(
     {
         return Err(invalid("snapshot identity mismatch"));
     }
+    db.lock(
+        ctx.org_id.as_str(),
+        stored.request.selection.filing_unit_id.as_str(),
+    )
+    .await?;
     let months = db
         .rows(
             "SELECT period_id,CAST(lock_epoch AS TEXT) AS epoch,lock_status FROM fin_period_lock WHERE org_id=$1 AND book_code=$2 AND period_id BETWEEN $3 AND $4 ORDER BY period_id",

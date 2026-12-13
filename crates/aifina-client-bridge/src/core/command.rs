@@ -87,6 +87,7 @@ impl CommandBus for SqliteLocalCommandBus {
             if aifina_store_sqlite::engines::bank::storage::command_ability(&cmd.command_key)
                 .is_some()
                 || aifina_store_sqlite::adapters::scenario::command(&cmd.command_key)
+                || aifina_store_sqlite::engines::bfo::ability(&cmd.command_key).is_some()
             {
                 aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
             }

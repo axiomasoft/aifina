@@ -29,6 +29,7 @@ pub mod posting_guest;
 pub mod regcloud;
 pub mod regcloud_import;
 pub mod settlement_scenario;
+pub mod statement_seal_scenario;
 pub mod tax_bundle;
 pub mod tax_guards;
 pub mod tax_history;

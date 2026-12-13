@@ -1,5 +1,5 @@
 WITH entries AS (
-    SELECT v.code, e.functional_currency, e.posting_period, CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END AS signed_minor
+    SELECT v.code, l.party_id, l.contract_id, e.functional_currency, e.posting_period, CASE WHEN l.side='debit' THEN l.base_amount_minor ELSE -l.base_amount_minor END AS signed_minor
     FROM fin_journal_entry e
     JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
     JOIN fin_journal_line l ON l.org_id=e.org_id AND l.entry_id=e.id
@@ -9,6 +9,6 @@ WITH entries AS (
 SELECT code, CAST(SUM(signed_minor) AS TEXT) AS current,
     CAST(SUM(CASE WHEN posting_period<=$3 THEN signed_minor ELSE 0 END) AS TEXT) AS prior,
     CAST(SUM(CASE WHEN posting_period<=$4 THEN signed_minor ELSE 0 END) AS TEXT) AS opening,
-    CAST(MAX(CASE WHEN functional_currency<>$6 THEN 1 ELSE 0 END) AS TEXT) AS currency_mismatch,
-    CAST(MAX(CASE WHEN posting_period>$4 AND signed_minor<0 THEN 1 ELSE 0 END) AS TEXT) AS has_decrease
-FROM entries GROUP BY code ORDER BY code
+    CAST(MAX(CASE WHEN functional_currency<>$6 THEN 1 ELSE 0 END) AS TEXT) AS currency_mismatch
+FROM entries GROUP BY code,party_id,contract_id
+ORDER BY code,COALESCE(party_id,''),COALESCE(contract_id,'')

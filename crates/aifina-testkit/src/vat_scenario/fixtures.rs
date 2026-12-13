@@ -180,9 +180,35 @@ pub fn resolve_ru_wasm_bytes() -> Result<Vec<u8>, String> {
 /// Signs a test prerelease of the bundled files and the locally compiled guest under a delegated test publisher.
 #[cfg(feature = "ru-harness")]
 pub fn build_ru_vat_release(at_sec: i64) -> Result<Release, String> {
+    signed_release(at_sec, &[])
+}
+
+/// Sign the release candidate with the specified runtime form assets in its inventory.
+#[cfg(feature = "ru-harness")]
+pub fn signed_release(at_sec: i64, assets: &[&str]) -> Result<Release, String> {
     let version = "2026.9.1-test.1";
     let publisher = SigningKey::from_bytes(&[25; 32]);
-    let release = prepare_release(version, resolve_ru_wasm_bytes()?).map_err(|e| e.to_string())?;
+    let mut release =
+        prepare_release(version, resolve_ru_wasm_bytes()?).map_err(|e| e.to_string())?;
+    if !assets.is_empty() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/ru/atcp");
+        for &path in assets {
+            let bytes = std::fs::read(root.join(path)).map_err(|e| e.to_string())?;
+            release.files.insert(path.into(), bytes);
+        }
+        let mut manifest: Value =
+            serde_json::from_slice(&release.manifest).map_err(|e| e.to_string())?;
+        manifest["files"] = Value::Array(
+            release
+                .files
+                .iter()
+                .map(|(path, data)| json!({"path":path,"size_bytes":data.len(),"sha256":sha(data)}))
+                .collect(),
+        );
+        release.manifest =
+            aifina_core::canonicalize_jcs_bytes(&manifest).map_err(|e| e.to_string())?;
+        release.parse().map_err(|e| e.to_string())?;
+    }
     let wasm = release.module.ok_or("RU release has no companion")?;
     let signature = publisher.sign(&release.manifest).to_bytes();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));

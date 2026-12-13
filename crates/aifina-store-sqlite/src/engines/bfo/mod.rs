@@ -15,42 +15,69 @@ use std::sync::LazyLock;
 use crate::engines::bfo_0710099_v511::{XSD_SHA, build};
 use crate::engines::load_pack_asset;
 
-static CONTROLS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    load_pack_asset("forms/fns/0710099_511/ks_girbo_511.json")
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mapping {
+    accounts: BTreeMap<String, String>,
+    receipts: BTreeMap<String, String>,
+    payments: BTreeMap<String, String>,
+    expanded: BTreeMap<String, String>,
+    controls: Vec<String>,
+}
+
+static MAPPING: LazyLock<Result<Mapping, ProblemDetails>> = LazyLock::new(|| {
+    let parse = |path| {
+        let bytes = load_pack_asset(path)?;
+        aifina_core::scan_json_strict(&bytes).map_err(invalid)?;
+        Ok::<_, ProblemDetails>(bytes)
+    };
+    let mut m: Mapping =
+        serde_json::from_slice(&parse("forms/fns/0710099_511/mapping.json")?).map_err(invalid)?;
+    let rules: Vec<String> =
+        serde_json::from_slice(&parse("forms/fns/0710099_511/ks_girbo_511.json")?)
+            .map_err(invalid)?;
+    if rules.is_empty() || m.controls.is_empty() {
+        return Err(invalid("missing annual controls"));
+    }
+    for rule in rules {
+        m.controls.push(m.expanded.remove(&rule).unwrap_or(rule));
+    }
+    if !m.expanded.is_empty() {
+        return Err(invalid("incompatible control set"));
+    }
+    Ok(m)
 });
 
-static ACCOUNT_MAPPING: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    load_pack_asset("forms/fns/0710099_511/mapping.json")
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-});
-
-fn mapped_line(account: &str) -> Option<String> {
-    let mut code = account;
+fn lookup(map: &BTreeMap<String, String>, mut code: &str) -> Option<String> {
     loop {
-        if let Some(line) = ACCOUNT_MAPPING.get(code) {
+        if let Some(line) = map.get(code) {
             return Some(line.clone());
         }
         code = code.rsplit_once('.')?.0;
     }
 }
 
-fn ru_spec() -> StatementSpec<'static> {
-    StatementSpec {
+fn mapped_line(account: &str) -> Option<String> {
+    lookup(&MAPPING.as_ref().ok()?.accounts, account)
+}
+fn cash_flow(account: &str, incoming: bool) -> Option<String> {
+    let m = MAPPING.as_ref().ok()?;
+    lookup(if incoming { &m.receipts } else { &m.payments }, account)
+}
+
+fn ru_spec() -> Result<StatementSpec<'static>, ProblemDetails> {
+    Ok(StatementSpec {
         book_code: "RSBU",
         form_code: "0710099",
         iso_code: "RU",
         currency: CurrencyCode::RUB,
-        controls: CONTROLS.clone(),
+        controls: MAPPING.as_ref().map_err(Clone::clone)?.controls.clone(),
+        cash_flows: &cash_flow,
         map_account: &mapped_line,
         cash_line: "1250",
         capital_line: "1310",
         plug_line: "1230",
-    }
+    })
 }
 
 struct RuRenderer;
@@ -88,7 +115,7 @@ pub async fn query(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<QueryPage, ProblemDetails> {
-    aifina_analytics::statements::query(db, ctx, raw, &ru_spec()).await
+    aifina_analytics::statements::query(db, ctx, raw, &ru_spec()?).await
 }
 
 /// Build the transaction input from verified semantic facts and custody receipts.
@@ -98,7 +125,7 @@ pub async fn prepare(
     ctx: &TenantCtx,
     body: &str,
 ) -> Result<Prepared, ProblemDetails> {
-    aifina_analytics::statements::prepare(read, port, ctx, body, &ru_spec(), &RuRenderer).await
+    aifina_analytics::statements::prepare(read, port, ctx, body, &ru_spec()?, &RuRenderer).await
 }
 
 /// Commit prepared artifacts only if the authoritative facts still match the semantic read.
@@ -108,7 +135,7 @@ pub async fn persist(
     body: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    aifina_analytics::statements::persist(db, ctx, body, now, &ru_spec(), XSD_SHA).await
+    aifina_analytics::statements::persist(db, ctx, body, now, &ru_spec()?, XSD_SHA).await
 }
 
 /// Produce the twelve ledger transitions for an authenticated human recording owners' approval.
@@ -117,5 +144,5 @@ pub async fn seal_commands(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<(TaxId, Vec<String>), ProblemDetails> {
-    aifina_analytics::statements::seal_commands(db, ctx, raw, &ru_spec(), XSD_SHA).await
+    aifina_analytics::statements::seal_commands(db, ctx, raw, &ru_spec()?, XSD_SHA).await
 }

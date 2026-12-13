@@ -46,6 +46,8 @@ pub struct StatementSpec<'a> {
     pub controls: Vec<String>,
     /// Account code -> statement line code mapper.
     pub map_account: &'a (dyn Fn(&str) -> Option<String> + Sync),
+    /// Gross receipt and payment codes keyed by the opposing ledger account.
+    pub cash_flows: &'a (dyn Fn(&str, bool) -> Option<String> + Sync),
     /// Cash line code (must not allow negative gross decrease without cash-flow split).
     pub cash_line: &'a str,
     /// Capital line code.

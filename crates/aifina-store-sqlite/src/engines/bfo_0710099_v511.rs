@@ -47,10 +47,123 @@ impl Xml {
         let [a, b] = values.map(|n| n.to_string());
         self.tag(name, &[("СумОтч", &a), ("СумПред", &b)], true)
     }
-    fn equity(&mut self, name: &str, capital: i64) -> Result<(), ProblemDetails> {
-        let n = capital.to_string();
-        self.tag(name, &[("УстКапитал", &n), ("Итог", &n)], true)
+    fn equity(
+        &mut self,
+        name: &str,
+        [capital, oci, earnings]: [i64; 3],
+    ) -> Result<(), ProblemDetails> {
+        self.tag(
+            name,
+            &[
+                ("УстКапитал", &capital.to_string()),
+                ("НакопДооц", &oci.to_string()),
+                ("НераспПриб", &earnings.to_string()),
+                ("Итог", &(capital + oci + earnings).to_string()),
+            ],
+            true,
+        )
     }
+
+    fn section(
+        &mut self,
+        lines: &Lines,
+        name: &str,
+        code: &str,
+        children: &[(&str, &str)],
+    ) -> Result<(), ProblemDetails> {
+        self.balance(name, lines[code], false)?;
+        for &(tag, key) in children {
+            self.balance(tag, lines[key], true)?;
+        }
+        self.end(name)
+    }
+
+    fn group(
+        &mut self,
+        lines: &Lines,
+        name: &str,
+        children: &[(&str, &str)],
+    ) -> Result<(), ProblemDetails> {
+        if children.is_empty() {
+            return Ok(());
+        }
+        let total = |col: usize| {
+            children
+                .iter()
+                .map(|(code, _)| lines[*code][col])
+                .sum::<i64>()
+                .to_string()
+        };
+        self.tag(
+            name,
+            &[("СумОтч", &total(0)), ("СумПред", &total(1))],
+            false,
+        )?;
+        for &(key, tag) in children {
+            self.movement(tag, pair(lines, key))?;
+        }
+        self.end(name)
+    }
+}
+
+fn pair(lines: &Lines, code: &str) -> [i64; 2] {
+    let [a, b, _] = lines[code];
+    [a, b]
+}
+
+fn supplements(x: &mut Xml, lines: &Lines) -> Result<(), ProblemDetails> {
+    x.tag("ОтчетИзмКап", &[("ОКУД", "0710004")], false)?;
+    for (group, end, i) in [
+        ("ИзмКапПред", "НаДатуОкон", 1),
+        ("ИзмКапОтч", "НаОтчетДат", 0),
+    ] {
+        x.tag(group, &[], false)?;
+        let at = |j: usize| ["1310", "1340", "1370"].map(|k| lines[k][j]);
+        x.equity("Кап31ДекПред", at(i + 1))?;
+        let [capital, oci, profit] = std::array::from_fn(|j| at(i)[j] - at(i + 1)[j]);
+        x.equity("ЧистПриб", [0, 0, profit])?;
+        x.equity("ПереоцВнАкт", [0, oci, 0])?;
+        x.equity("ИнИзмОпСоб", [capital, 0, 0])?;
+        x.equity(end, at(i))?;
+        x.end(group)?;
+    }
+    x.end("ОтчетИзмКап")?;
+    x.tag("ДвижениеДен", &[("ОКУД", "0710005")], false)?;
+    x.tag("ТекОпер", &[], false)?;
+    x.movement("СальдоТек", pair(lines, "4100"))?;
+    x.group(
+        lines,
+        "Поступ",
+        &[("4111", "ПродПТРУ"), ("4114", "ПроцЗадолж")],
+    )?;
+    x.group(
+        lines,
+        "Платеж",
+        &[("4121", "ПоставСМРУ"), ("4122", "ОплатТрудРаб")],
+    )?;
+    x.end("ТекОпер")?;
+    x.tag("ИнвОпер", &[], false)?;
+    x.movement("СальдоИнв", pair(lines, "4200"))?;
+    x.group(lines, "Платеж", &[("4221", "ПриобрВнАктив")])?;
+    x.end("ИнвОпер")?;
+    x.tag("ФинОпер", &[], false)?;
+    x.movement("СальдоФин", pair(lines, "4300"))?;
+    x.group(
+        lines,
+        "Поступ",
+        &[("4311", "КредЗайм"), ("4312", "ВкладСоб")],
+    )?;
+    x.group(
+        lines,
+        "Платеж",
+        &[("4322", "УплДивИн"), ("4323", "ВыкВексКЗ")],
+    )?;
+    x.end("ФинОпер")?;
+    x.movement("СальдоОтч", pair(lines, "4400"))?;
+    let [current, prior, opening] = lines["4500"];
+    x.movement("ОстНачОтч", [prior, opening])?;
+    x.movement("ОстКонОтч", [current, prior])?;
+    x.end("ДвижениеДен")
 }
 
 pub(crate) fn build(
@@ -90,7 +203,7 @@ pub(crate) fn build(
             ("ОтчетГод", &req.selection.year.to_string()),
             ("НомКорр", "0"),
             ("ОКЕИ", "384"),
-            ("ПрАудит", "0"),
+            ("ПрАудит", if id.mandatory_audit { "1" } else { "0" }),
             ("ПрУтвер", "0"),
         ],
         false,
@@ -107,6 +220,17 @@ pub(crate) fn build(
         true,
     )?;
     x.end("СвНП")?;
+    if let Some(a) = &id.auditor {
+        x.tag(
+            "СвАудит",
+            &[
+                ("НаимОрг", &a.name),
+                ("ИННЮЛ", &a.tax_id),
+                ("ОГРН", &a.registration_id),
+            ],
+            true,
+        )?;
+    }
     x.tag("Подписант", &[("ПрПодп", "1")], false)?;
     x.tag(
         "ФИО",
@@ -116,64 +240,75 @@ pub(crate) fn build(
     x.end("Подписант")?;
     x.tag("Баланс", &[("ОКУД", "0710001")], false)?;
     x.balance("Актив", lines["1600"], false)?;
-    x.balance("ОбА", lines["1200"], false)?;
-    x.balance("ДебЗад", lines["1230"], true)?;
-    x.balance("ДенежнСр", lines["1250"], true)?;
-    x.end("ОбА")?;
+    x.section(
+        lines,
+        "ВнеОбА",
+        "1100",
+        &[("НематАкт", "1110"), ("ОснСр", "1150"), ("ФинВлож", "1170")],
+    )?;
+    x.section(
+        lines,
+        "ОбА",
+        "1200",
+        &[
+            ("Запасы", "1210"),
+            ("НДСПриобрЦен", "1220"),
+            ("ДебЗад", "1230"),
+            ("ДенежнСр", "1250"),
+            ("ПрочОбА", "1260"),
+        ],
+    )?;
     x.end("Актив")?;
     x.balance("Пассив", lines["1700"], false)?;
-    x.balance("Капитал", lines["1300"], false)?;
-    x.balance("УставКапитал", lines["1310"], true)?;
-    x.end("Капитал")?;
+    x.section(
+        lines,
+        "Капитал",
+        "1300",
+        &[
+            ("УставКапитал", "1310"),
+            ("НакОцВнеОбА", "1340"),
+            ("НераспПриб", "1370"),
+        ],
+    )?;
+    x.section(
+        lines,
+        "ДолгосрОбяз",
+        "1400",
+        &[
+            ("ЗаемСредств", "1410"),
+            ("ОтложНалОбяз", "1420"),
+            ("ПрочОбяз", "1450"),
+        ],
+    )?;
+    x.section(
+        lines,
+        "КраткосрОбяз",
+        "1500",
+        &[("ЗаемСредств", "1510"), ("КредитЗадолж", "1520")],
+    )?;
     x.end("Пассив")?;
     x.end("Баланс")?;
     x.tag("ФинРез", &[("ОКУД", "0710002")], false)?;
-    x.movement("ЧистПрибУб", [0; 2])?;
-    x.end("ФинРез")?;
-    let [current, prior, opening] = lines["3300"];
-    x.tag("ОтчетИзмКап", &[("ОКУД", "0710004")], false)?;
-    for (group, end, start, finish) in [
-        ("ИзмКапПред", "НаДатуОкон", opening, prior),
-        ("ИзмКапОтч", "НаОтчетДат", prior, current),
+    for (tag, code) in [
+        ("ЧистПрибУб", "2400"),
+        ("РезПрцВОАНеЧист", "2510"),
+        ("НалПрибОпНеЧист", "2530"),
+        ("СовФинРез", "2500"),
     ] {
-        x.tag(group, &[], false)?;
-        x.equity("Кап31ДекПред", start)?;
-        if finish != start {
-            x.equity("ИнИзмОпСоб", finish - start)?;
-        }
-        x.equity(end, finish)?;
-        x.end(group)?;
+        x.movement(tag, pair(lines, code))?;
     }
-    x.end("ОтчетИзмКап")?;
-    let [current, prior, opening] = lines["4500"];
-    let flow = [current - prior, prior - opening];
-    x.tag("ДвижениеДен", &[("ОКУД", "0710005")], false)?;
-    x.tag("ФинОпер", &[], false)?;
-    x.movement("СальдоФин", flow)?;
-    if flow.iter().any(|&v| v > 0) {
-        let incoming = flow.map(|v| v.max(0));
-        x.tag(
-            "Поступ",
-            &[
-                ("СумОтч", &incoming[0].to_string()),
-                ("СумПред", &incoming[1].to_string()),
-            ],
-            false,
-        )?;
-        x.movement("ВкладСоб", incoming)?;
-        x.end("Поступ")?;
+    x.end("ФинРез")?;
+    if !id.simplified {
+        supplements(&mut x, lines)?;
     }
-    if flow.iter().any(|&v| v < 0) {
-        return Err(invalid(
-            "capital distribution requires a payment classification",
-        ));
-    }
-    x.end("ФинОпер")?;
-    x.movement("СальдоОтч", flow)?;
-    x.movement("ОстНачОтч", [prior, opening])?;
-    x.movement("ОстКонОтч", [current, prior])?;
-    x.end("ДвижениеДен")?;
     x.tag("Пояснения", &[("НаимФайлПЗ", notes)], true)?;
+    if id.mandatory_audit {
+        x.tag(
+            "АудитОтчет",
+            &[("НаимФайлАО", &notes.replacen("NO_BUHPZ_", "NO_BUHAO_", 1))],
+            true,
+        )?;
+    }
     x.end("Документ")?;
     x.end("Файл")?;
     let text = String::from_utf8(x.0.into_inner()).map_err(invalid)?;
@@ -198,10 +333,21 @@ pub(crate) fn build(
     if crate::engines::bfo::digest(&schema) != XSD_SHA {
         return Err(invalid("bundled 5.11 schema digest mismatch"));
     }
-    std::fs::write(dir.path().join(filename), schema).map_err(invalid)?;
+    std::fs::write(dir.path().join(filename), &schema).map_err(invalid)?;
     let report =
         aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(dir.path().to_owned()))
             .validate(&bytes, SCHEMA_ID)?;
+    #[cfg(feature = "ci-shadow-uppsala")]
+    {
+        let mirror = aifina_xml_xsd::transcode::transcode_cp1251_xml(&schema);
+        let shadow = aifina_xml_xsd::validate_shadow_uppsala(&bytes, &mirror, SCHEMA_ID)?;
+        if shadow.valid != report.valid {
+            return Err(invalid(format!(
+                "shadow disagreement: {:?}",
+                shadow.violations
+            )));
+        }
+    }
     if !report.valid {
         return Err(invalid(format!(
             "5.11 validation failed: {:?}",
