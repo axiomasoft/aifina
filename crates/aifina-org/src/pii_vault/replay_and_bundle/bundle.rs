@@ -33,7 +33,7 @@ pub async fn export_pii_vault_bundle<S: PiiVaultStore>(
     let mut bundle = PiiVaultBundle {
         org_id: org_id.to_owned(),
         snapshot_cutoff_utc_ms,
-        subjects: Vec::new(),
+        subjects: Vec::with_capacity(subject_ids.len()),
         holds: Vec::new(),
         rewrapped_keys: Vec::new(),
         ciphers: Vec::new(),
@@ -89,25 +89,15 @@ pub async fn import_pii_vault_bundle_and_reapply<S: PiiVaultStore>(
     })?;
     history.verify_through_cutoff(required_cutoff_utc_ms, verifying_key)?;
 
+    // Index borrowed records only after checking history. Keep each subject's
+    // input order and bound owned copies to the current store call.
+    let keys_by_subject = by_subject(&bundle.rewrapped_keys, |k| &k.subject_id);
+    let ciphers_by_subject = by_subject(&bundle.ciphers, |c| &c.subject_id);
+    let indexes_by_subject = by_subject(&bundle.blind_indexes, |b| &b.subject_id);
     for subj in &bundle.subjects {
-        let keys: Vec<VaultKeyRecord> = bundle
-            .rewrapped_keys
-            .iter()
-            .filter(|k| k.subject_id == subj.id)
-            .cloned()
-            .collect();
-        let ciphers: Vec<VaultCipherRecord> = bundle
-            .ciphers
-            .iter()
-            .filter(|c| c.subject_id == subj.id)
-            .cloned()
-            .collect();
-        let indexes: Vec<BlindIndexRecord> = bundle
-            .blind_indexes
-            .iter()
-            .filter(|b| b.subject_id == subj.id)
-            .cloned()
-            .collect();
+        let keys = subject_records(&keys_by_subject, &subj.id);
+        let ciphers = subject_records(&ciphers_by_subject, &subj.id);
+        let indexes = subject_records(&indexes_by_subject, &subj.id);
         target_store
             .insert_subject_bundle(subj, &keys, &ciphers, &indexes)
             .await?;
@@ -125,4 +115,34 @@ pub async fn import_pii_vault_bundle_and_reapply<S: PiiVaultStore>(
         verifying_key,
     )
     .await
+}
+
+type SubjectIndex<'a, T> = std::collections::HashMap<&'a str, Vec<&'a T>>;
+
+fn by_subject<T>(records: &[T], id: impl Fn(&T) -> &str) -> SubjectIndex<'_, T> {
+    let mut groups = SubjectIndex::default();
+    for row in records {
+        groups.entry(id(row)).or_default().push(row);
+    }
+    groups
+}
+
+fn subject_records<T: Clone>(groups: &SubjectIndex<'_, T>, id: &str) -> Vec<T> {
+    groups
+        .get(id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn subject_records_preserve_input_order_and_repeat_reads() {
+    let rows = [("a", 9), ("b", 3), ("a", 2)];
+    let groups = by_subject(&rows, |r| r.0);
+    for _ in 0..2 {
+        assert_eq!(subject_records(&groups, "a"), [("a", 9), ("a", 2)]);
+    }
+    assert!(subject_records(&groups, "missing").is_empty());
 }
