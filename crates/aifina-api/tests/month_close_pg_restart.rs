@@ -446,3 +446,7 @@ mod regimes_contention;
 
 #[path = "month_close_pg_restart/ausn_redelivery.rs"]
 mod ausn_redelivery;
+
+#[cfg(test)]
+#[path = "month_close_pg_restart/insurance.rs"]
+mod insurance;

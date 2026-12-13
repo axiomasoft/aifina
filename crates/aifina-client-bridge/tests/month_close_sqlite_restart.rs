@@ -394,3 +394,7 @@ async fn month_close_pbu18_and_hr_lite_survive_encrypted_sqlite_restart() -> Res
 fn prior_schema_sqlite_upgrade_preserves_seals_fx_and_installs_guards() -> Result<(), String> {
     verify_p36_sqlite_upgrade()
 }
+
+#[cfg(test)]
+#[path = "month_close_sqlite_restart/insurance.rs"]
+mod insurance;

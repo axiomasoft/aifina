@@ -345,6 +345,7 @@ dependencies = [
  "aifina-parser-worker",
  "aifina-ports",
  "aifina-render",
+ "aifina-schema-gen",
  "aifina-store-sqlite",
  "aifina-studio",
  "aifina-testkit",

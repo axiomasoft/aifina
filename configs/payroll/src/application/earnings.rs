@@ -136,7 +136,8 @@ pub fn calculate<'a>(
             ("sickness", daily, total, days * 1000)
         }
     };
-    let climate = if total == 0 || key == "severance" {
+    // A minimum benefit can be payable with no historical gross to apportion.
+    let climate = if total == 0 || h.gross == 0 || key == "severance" {
         0
     } else {
         scale(total, h.climate, h.gross, mode)?

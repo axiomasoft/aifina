@@ -76,6 +76,17 @@ impl EgressPort for ReceiptJournal {
                         json!({"operationKey":key,"providerId":"receipt-1","text":"contact person@example.com","usage":[1,1,1,1001,21]}),
                     )?,
                 )
+            } else if r.connector_key == "SFR_SEDO" {
+                assert_eq!(body["messageType"], "10110");
+                assert_eq!(r.target_uri, "https://operator.test/inbox");
+                let key = body["effectKey"]
+                    .as_str()
+                    .ok_or_else(|| unavailable("missing effect key"))?;
+                assert!(!body["signature"].as_str().unwrap_or_default().is_empty());
+                (
+                    key.into(),
+                    response(json!({"effectKey":key,"caseId":body["caseId"],"status":"RECEIVED"}))?,
+                )
             } else {
                 let event = body["efs1Id"]
                     .as_str()
