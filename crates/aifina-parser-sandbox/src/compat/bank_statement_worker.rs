@@ -14,6 +14,17 @@ fn invalid(error: impl std::fmt::Display) -> ProblemDetails {
     ProblemDetails::from_code("aifina.bank.invalid_statement", error.to_string()).with_status(422)
 }
 
+// AFSB carries code and detail only. Restore the validation status without
+// converting infrastructure failures into invalid provider files.
+fn bank_problem(error: ProblemDetails) -> ProblemDetails {
+    match error.code.as_str() {
+        "aifina.bank.invalid_statement" | "aifina.bank.invalid_acquiring_registry" => {
+            error.with_status(422)
+        }
+        _ => error,
+    }
+}
+
 impl BankStatementParserPort for SandboxedParserHost {
     fn parse_statement(
         &self,
@@ -24,14 +35,7 @@ impl BankStatementParserPort for SandboxedParserHost {
             catalog: catalog.clone(),
         };
         let outcome = self.execute_raw(&SandboxQuota::default_spreadsheet(), &request, bytes)?;
-        // The worker envelope carries the code and detail, without an HTTP status.
-        let payload = extract_worker_payload(outcome).map_err(|error| {
-            if error.code == "aifina.bank.invalid_statement" {
-                error.with_status(422)
-            } else {
-                error
-            }
-        })?;
+        let payload = extract_worker_payload(outcome).map_err(bank_problem)?;
         serde_json::from_value(payload).map_err(invalid)
     }
 }
@@ -170,6 +174,7 @@ impl aifina_ports::tabular::AcquiringRegistryParserPort for SandboxedParserHost 
             quota: quota.clone(),
         };
         let outcome = self.execute_raw(&quota, &request, bytes)?;
-        serde_json::from_value(extract_worker_payload(outcome)?).map_err(invalid)
+        let payload = extract_worker_payload(outcome).map_err(bank_problem)?;
+        serde_json::from_value(payload).map_err(invalid)
     }
 }

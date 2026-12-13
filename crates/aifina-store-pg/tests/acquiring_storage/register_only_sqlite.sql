@@ -1,0 +1,50 @@
+-- Register-only deployment from 974f283f, before refunds and receipt tracking.
+CREATE TABLE IF NOT EXISTS bnk_acquiring_batch (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    account_id TEXT NOT NULL COLLATE BINARY CHECK (length(account_id) BETWEEN 30 AND 31),
+    settlement_date TEXT NOT NULL COLLATE BINARY CHECK (length(settlement_date) = 10 AND date(settlement_date, '+0 days') IS settlement_date),
+    settlement_tx_id TEXT COLLATE BINARY CHECK ((settlement_tx_id IS NULL OR (length(settlement_tx_id) BETWEEN 30 AND 31))),
+    journal_entry_id TEXT COLLATE BINARY CHECK ((journal_entry_id IS NULL OR (length(journal_entry_id) BETWEEN 30 AND 31))),
+    status TEXT NOT NULL COLLATE BINARY CHECK (status IN ('REGISTERED','RECONCILED','SUBSET_SUM_PROVISIONAL','DISCREPANCY_HOLD')),
+    currency_code TEXT NOT NULL COLLATE BINARY CHECK (length(currency_code) = 3 AND upper(currency_code) = currency_code),
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
+    fee_gross_minor INTEGER NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
+    fee_net_minor INTEGER NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
+    fee_vat_minor INTEGER NOT NULL CHECK (fee_vat_minor BETWEEN 0 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, account_id) REFERENCES bnk_account (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, settlement_tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (org_id, journal_entry_id) REFERENCES fin_journal_entry (org_id, id) ON DELETE RESTRICT,
+    CHECK (status <> 'RECONCILED' OR settlement_tx_id IS NOT NULL),
+    CHECK (status = 'RECONCILED' OR journal_entry_id IS NULL),
+    CHECK (gross_minor = net_minor + fee_gross_minor),
+    CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_settlement_uq ON bnk_acquiring_batch (org_id, settlement_tx_id);
+CREATE TABLE IF NOT EXISTS bnk_acquiring_slip (
+    id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    batch_id TEXT NOT NULL COLLATE BINARY CHECK (length(batch_id) BETWEEN 30 AND 31),
+    provider_slip_id TEXT NOT NULL COLLATE BINARY CHECK (length(trim(provider_slip_id)) > 0),
+    is_sbp INTEGER NOT NULL CHECK (is_sbp IN (0, 1)),
+    network_id TEXT COLLATE BINARY,
+    rrn TEXT COLLATE BINARY,
+    authorization_code TEXT COLLATE BINARY,
+    terminal_id TEXT COLLATE BINARY,
+    shift_ref TEXT COLLATE BINARY,
+    gross_minor INTEGER NOT NULL CHECK (gross_minor BETWEEN 1 AND 999999999999999),
+    net_minor INTEGER NOT NULL CHECK (net_minor BETWEEN 0 AND 999999999999999),
+    fee_gross_minor INTEGER NOT NULL CHECK (fee_gross_minor BETWEEN 0 AND 999999999999999),
+    fee_net_minor INTEGER NOT NULL CHECK (fee_net_minor BETWEEN 0 AND 999999999999999),
+    fee_vat_minor INTEGER NOT NULL CHECK (fee_vat_minor BETWEEN 0 AND 999999999999999),
+    PRIMARY KEY (org_id, id),
+    FOREIGN KEY (org_id, batch_id) REFERENCES bnk_acquiring_batch (org_id, id) ON DELETE RESTRICT,
+    CHECK (NOT is_sbp OR fee_vat_minor = 0),
+    CHECK (gross_minor = net_minor + fee_gross_minor),
+    CHECK (fee_gross_minor = fee_net_minor + fee_vat_minor),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS bnk_acquiring_batch_slip_uq ON bnk_acquiring_slip (org_id, batch_id, provider_slip_id);

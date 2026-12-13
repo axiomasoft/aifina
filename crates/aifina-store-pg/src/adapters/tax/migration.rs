@@ -30,6 +30,25 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         &aifina_schema_gen::archive_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
+    // Register-only deployments predate receipts. The slip upgrade references
+    // receipts before the general bank installer runs, so install that parent first.
+    let needs_receipts: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.bnk_acquiring_batch') IS NOT NULL
+            AND to_regclass('public.bnk_acquiring_receipt') IS NULL",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(backend)?;
+    if needs_receipts {
+        let receipt = aifina_schema_gen::bank_tables::tables()
+            .into_iter()
+            .find(|t| t.name == "bnk_acquiring_receipt")
+            .ok_or_else(|| PgStoreError::Backend("missing acquiring receipt spec".into()))?;
+        ddl.push_str(
+            &aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&receipt)
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+        );
+    }
     ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
     ddl.push_str(&aifina_schema_gen::bank_tables::payment_pg_upgrade());
     for column in aifina_schema_gen::bank_tables::connection_upgrades() {
