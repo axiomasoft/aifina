@@ -141,7 +141,7 @@ pub async fn apply(
     if taint != "n" {
         return Err(denied());
     }
-    let Some((choice, _, _)) = &a.choice else {
+    let Some(input) = &a.choice else {
         if p.initiator_actor_id != ctx.actor_id
             || p.source_session_id != ctx.session_id
             || now >= a.expires
@@ -154,7 +154,8 @@ pub async fn apply(
         one(db.execute(INSERT, row).await?)?;
         return Ok(None);
     };
-    a.verify(ctx, false, now)?;
+    let (verified, challenge) = a.verify_choice(ctx, now, &frozen, input)?;
+    let choice = &input.0;
     let (status, decision) = match choice {
         HitlDecision::Reject => ("rejected", "reject"),
         HitlDecision::Approve => ("committed", "approve"),
@@ -162,36 +163,41 @@ pub async fn apply(
     };
     one(db.execute("UPDATE agt_confirmation_tokens SET status=$7 WHERE org_id=$1 AND id=$2 AND plan_id=$2 AND revision=1 AND plan_sha256=$3 AND token_digest=$4 AND expires_at_ms>$5 AND initiator_actor_id=$6 AND status='pending'",vec![org.into(),id.into(),sha,Param::Bytes(a.token_digest.to_vec()),now.into(),p.initiator_actor_id.as_str().into(),status.into()]).await?)?;
     let mut confirmation = p.plan_id.clone();
-    let mut events = vec![];
-    if status == "superseded" {
+    let edited = matches!(choice, HitlDecision::EditAndCommit { .. });
+    if edited {
         use sha2::{Digest, Sha256};
         confirmation = PrefixedUlid::generate("cnf").map_err(invalid)?;
-        let next = frozen.decision(choice)?;
-        let digest = Param::Bytes(hex::decode(next.plan().plan_sha256()).map_err(invalid)?);
+        let ConfirmedDecision::Commit(next) = verified else {
+            return Err(denied());
+        };
+        let digest = Param::Bytes(hex::decode(next.plan_sha256()).map_err(invalid)?);
         let token = Sha256::digest(confirmation.as_str().as_bytes()).to_vec();
         let row = insert(
             confirmation.as_str(),
-            next.plan().proposal().revision,
+            next.proposal().revision,
             digest,
             token,
             "committed",
         );
         one(db.execute(INSERT, row).await?)?;
         db.execute("UPDATE org_categorization_memory SET confirmed_count=0 WHERE org_id=$1 AND party_id=(SELECT party_id FROM doc_header WHERE org_id=$1 AND id=$2) AND category=$3",bind![org,p.target_id.as_str(),a.initial_account.as_str()]).await?;
-        events.push("PROPOSAL_EDITED_BY_HUMAN");
     }
-    events.push(if rejecting {
+    let terminal = if rejecting {
         "ACTION_REJECTED"
     } else {
         "ACTION_COMMITTED"
-    });
+    };
+    let events = edited
+        .then_some("PROPOSAL_EDITED_BY_HUMAN")
+        .into_iter()
+        .chain([terminal]);
     let receipts=db.rows("SELECT id FROM cmd_receipt WHERE org_id=$1 AND idempotency_key=$2 AND status='IN_PROGRESS'",bind![org,key]).await?;
     let receipt_id = receipts
         .first()
         .and_then(|r| r.get("id"))
         .ok_or_else(denied)?;
     for event in events {
-        let meta=canonicalize_jcs_string(&json!({"event":event,"cmdReceiptId":receipt_id,"actor":ctx.actor_id,"previousAccount":a.initial_account,"account":a.account,"challenge":a.challenge(choice)?})).map_err(invalid)?;
+        let meta=canonicalize_jcs_string(&json!({"event":event,"cmdReceiptId":receipt_id,"actor":ctx.actor_id,"previousAccount":a.initial_account,"account":a.account,"challenge":challenge})).map_err(invalid)?;
         one(db.execute("INSERT INTO agt_events(org_id,id,run_id,tool_name,confirmation_id,hitl_decision,created_at_ms,arguments,result,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",vec![org.into(),PrefixedUlid::generate("evt").map_err(invalid)?.as_str().into(),id.into(),TOOL.into(),confirmation.as_str().into(),decision.into(),now.into(),"{}".into(),a.response.clone().into(),meta.into()]).await?)?;
     }
     Ok((!rejecting).then(

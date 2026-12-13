@@ -107,18 +107,7 @@ impl SqliteLocalCommandBus {
                 &action,
                 &cmd.idempotency_key,
                 jiff::Timestamp::now().as_millisecond(),
-            )
-            .map_err(|error| {
-                // SQLite's BEFORE INSERT guard runs even on ON CONFLICT DO NOTHING.
-                // Reusing a tainted or foreign session is an authorization failure.
-                if error.code == "aifina.tax.storage_error"
-                    && error.detail == "ERR_SESSION_IMMUTABLE"
-                {
-                    hitl::denied()
-                } else {
-                    error
-                }
-            })?;
+            )?;
             return action.receipt().map(Some);
         }
         if key == aifina_store_sqlite::adapters::agent_events::RECORD {

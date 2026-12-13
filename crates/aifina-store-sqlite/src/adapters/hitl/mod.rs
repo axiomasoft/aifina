@@ -3,7 +3,7 @@ pub mod lease;
 mod transaction;
 use aifina_authz::{
     TrustedMfaEvidence,
-    xpia::{FrozenPlanBounds, TwoSessionTaintAirlock},
+    xpia::{ConfirmedDecision, FrozenPlanBounds, TwoSessionTaintAirlock},
 };
 use aifina_core::{
     Money, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
@@ -94,29 +94,36 @@ impl Action {
     }
     /// Bind the human ceremony to the complete journal projection as well as the plan revision.
     pub fn challenge(&self, choice: &HitlDecision) -> Result<String, ProblemDetails> {
-        let digest = jcs_sha256_hex(&(&self.source, &self.account)).map_err(invalid)?;
         let plan = FrozenPlanBounds::freeze(self.proposal.clone())?;
-        Ok(format!("{}/{digest}", plan.decision(choice)?.challenge()))
+        self.bound_challenge(plan.decision(choice)?.challenge())
     }
-    fn verify(&self, ctx: &TenantCtx, tainted: bool, now: i64) -> Result<(), ProblemDetails> {
-        let Some((choice, proof, evidence)) = &self.choice else {
-            return Ok(());
-        };
-        let decision = FrozenPlanBounds::freeze(self.proposal.clone())?.decision(choice)?;
-        if evidence.bound_operation.as_deref() != Some(self.challenge(choice)?.as_str()) {
+    fn bound_challenge(&self, challenge: &str) -> Result<String, ProblemDetails> {
+        let digest = jcs_sha256_hex(&(&self.source, &self.account)).map_err(invalid)?;
+        Ok(format!("{challenge}/{digest}"))
+    }
+    fn verify_choice(
+        &self,
+        ctx: &TenantCtx,
+        now: i64,
+        plan: &FrozenPlanBounds,
+        (choice, proof, evidence): &(HitlDecision, HumanActorProof, TrustedMfaEvidence),
+    ) -> Result<(ConfirmedDecision, String), ProblemDetails> {
+        let decision = plan.decision(choice)?;
+        let challenge = self.bound_challenge(decision.challenge())?;
+        if evidence.bound_operation.as_deref() != Some(challenge.as_str()) {
             return Err(denied());
         }
         // The compound ceremony includes the frozen-plan challenge as its exact prefix.
         let mut plan_evidence = evidence.clone();
         plan_evidence.bound_operation = Some(decision.challenge().into());
-        decision.verify(
+        let verified = decision.verify(
             ctx,
-            &TwoSessionTaintAirlock::new(ctx.org_id.clone(), ctx.session_id.clone(), tainted),
+            &TwoSessionTaintAirlock::new(ctx.org_id.clone(), ctx.session_id.clone(), false),
             proof,
             &plan_evidence,
             now / 1000,
         )?;
-        Ok(())
+        Ok((verified, challenge))
     }
     /// Submit only a digest in the general-purpose outbox and idempotency payload.
     pub async fn dispatch(
@@ -125,7 +132,10 @@ impl Action {
         ctx: &TenantCtx,
         key: String,
     ) -> Result<Value, ProblemDetails> {
-        self.verify(ctx, false, jiff::Timestamp::now().as_millisecond())?;
+        if let Some(input) = &self.choice {
+            let plan = FrozenPlanBounds::freeze(self.proposal.clone())?;
+            self.verify_choice(ctx, jiff::Timestamp::now().as_millisecond(), &plan, input)?;
+        }
         let fingerprint = jcs_sha256_hex(&(
             &ctx.actor_id,
             &ctx.session_id,
@@ -141,11 +151,12 @@ impl Action {
             idempotency_key: key,
             payload: json!({"fingerprint":fingerprint}),
         };
-        let receipt: CommandReceipt = ACTIVE.scope(Arc::new(self), bus.dispatch(ctx, cmd)).await?;
+        let mut receipt: CommandReceipt =
+            ACTIVE.scope(Arc::new(self), bus.dispatch(ctx, cmd)).await?;
         receipt
             .data
-            .get("toolResult")
-            .cloned()
+            .get_mut("toolResult")
+            .map(Value::take)
             .ok_or_else(|| invalid("missing confirmation result"))
     }
     /// Durable receipt envelope shared by direct and routed commands.
@@ -176,9 +187,32 @@ pub fn sqlite(
         false,
     )
     .now_or_never()
-    .ok_or_else(|| invalid("SQLite transaction yielded"))??
+    .ok_or_else(|| invalid("SQLite transaction yielded"))?
+    .map_err(sqlite_error)?
     {
         super::metadata::dispatch(conn, ctx, "doc.primary.post", &payload, key, now, false)?;
     }
     Ok(())
+}
+
+// BEFORE INSERT runs even for ON CONFLICT DO NOTHING. Both SQLite hosts must
+// treat an immutable (tainted or foreign) session as an authorization failure.
+fn sqlite_error(error: ProblemDetails) -> ProblemDetails {
+    if error.code == "aifina.tax.storage_error" && error.detail == "ERR_SESSION_IMMUTABLE" {
+        denied()
+    } else {
+        error
+    }
+}
+
+#[test]
+fn only_immutable_session_storage_errors_are_denied() {
+    use aifina_tax::adapters::storage::failure;
+    assert_eq!(sqlite_error(failure("ERR_SESSION_IMMUTABLE")), denied());
+    for other in [
+        failure("ERR_SESSION_IMMUTABLE: unexpected detail"),
+        invalid("ERR_SESSION_IMMUTABLE"),
+    ] {
+        assert_eq!(sqlite_error(other.clone()), other);
+    }
 }
