@@ -2,8 +2,8 @@
 use crate::model::AssetError;
 use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow};
-use std::fmt::Write;
+pub(super) use aifina_ports::sql_batch::value_batches;
+use aifina_ports::{DualDbSqlTx, SqlRow};
 
 pub(super) type Result<T> = std::result::Result<T, ProblemDetails>;
 
@@ -66,34 +66,4 @@ pub(super) async fn statutory_book(db: &mut impl DualDbSqlTx, org: &str) -> Resu
         return Ok(book);
     }
     Ok(BookScope::Rsbu.as_str().to_owned())
-}
-
-/// Group fixed-width parameter rows below the shared SQLite/PostgreSQL bind limit.
-pub(super) fn value_batches<const N: usize>(
-    mut rows: impl Iterator<Item = Result<[SqlParam; N]>>,
-) -> impl Iterator<Item = Result<(String, Vec<SqlParam>)>> {
-    const { assert!(N > 0 && N <= 999) };
-    std::iter::from_fn(move || {
-        let mut values = String::new();
-        let mut args = Vec::new();
-        for row in rows.by_ref().take(999 / N) {
-            let row = match row {
-                Ok(row) => row,
-                Err(error) => return Some(Err(error)),
-            };
-            if !args.is_empty() {
-                values.push(',');
-            }
-            values.push('(');
-            for (column, param) in row.into_iter().enumerate() {
-                if column != 0 {
-                    values.push(',');
-                }
-                args.push(param);
-                let _ = write!(values, "${}", args.len());
-            }
-            values.push(')');
-        }
-        (!args.is_empty()).then_some(Ok((values, args)))
-    })
 }

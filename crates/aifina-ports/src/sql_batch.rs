@@ -1,17 +1,19 @@
 //! Bounded VALUES lists for the document and asset transaction adapters.
+use crate::SqlParam;
 use aifina_core::ProblemDetails;
-use aifina_tax::ports::Param;
 use std::fmt::Write;
 
 /// Group fixed-width parameter rows below the shared SQLite/PostgreSQL bind limit.
 /// Only placeholder indices enter the SQL. Each statement starts numbering at one.
 pub fn value_batches<const N: usize>(
-    mut rows: impl Iterator<Item = Result<[Param; N], ProblemDetails>>,
-) -> impl Iterator<Item = Result<(String, Vec<Param>), ProblemDetails>> {
+    mut rows: impl Iterator<Item = Result<[SqlParam; N], ProblemDetails>>,
+) -> impl Iterator<Item = Result<(String, Vec<SqlParam>), ProblemDetails>> {
     const { assert!(N > 0 && N <= 999) };
     std::iter::from_fn(move || {
-        let mut values = String::new();
-        let mut args = Vec::new();
+        // Even an unbounded iterator can reserve at most one batch.
+        let capacity = rows.size_hint().0.min(999 / N);
+        let mut values = String::with_capacity(capacity * (5 * N + 2));
+        let mut args = Vec::with_capacity(capacity * N);
         for row in rows.by_ref().take(999 / N) {
             let row = match row {
                 Ok(row) => row,
@@ -40,7 +42,8 @@ mod tests {
 
     #[test]
     fn new_batch_restarts_bind_numbers_and_keeps_remaining_values() -> Result<(), ProblemDetails> {
-        let mut batches = value_batches((0..501).map(|i| Ok([Param::Int(i), Param::Int(-i)])));
+        let mut batches =
+            value_batches((0..501).map(|i| Ok([SqlParam::Int(i), SqlParam::Int(-i)])));
         let (sql, args) = batches.next().expect("full batch")?;
         assert!(sql.starts_with("($1,$2),($3,$4)"));
         assert!(sql.ends_with("($997,$998)"));
@@ -50,13 +53,28 @@ mod tests {
         assert!(matches!(
             args.as_slice(),
             [
-                Param::Int(499),
-                Param::Int(-499),
-                Param::Int(500),
-                Param::Int(-500)
+                SqlParam::Int(499),
+                SqlParam::Int(-499),
+                SqlParam::Int(500),
+                SqlParam::Int(-500)
             ]
         ));
         assert!(batches.next().is_none());
         Ok(())
+    }
+
+    #[test]
+    fn empty_input_and_failed_row_never_emit_partial_sql() {
+        assert!(value_batches::<1>(std::iter::empty()).next().is_none());
+        let error = ProblemDetails::from_code("aifina.validation.invalid_payload", "bad row");
+        let mut batches = value_batches([Ok([SqlParam::Int(1)]), Err(error.clone())].into_iter());
+        assert_eq!(
+            batches
+                .next()
+                .expect("failed batch")
+                .expect_err("row error"),
+            error
+        );
+        assert!(batches.next().is_none());
     }
 }

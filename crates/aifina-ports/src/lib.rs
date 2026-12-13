@@ -17,6 +17,7 @@ pub mod crypto;
 pub mod edo;
 pub mod ports;
 pub mod render;
+pub mod sql_batch;
 pub mod tabular;
 pub mod tax_submission;
 pub mod wire;
