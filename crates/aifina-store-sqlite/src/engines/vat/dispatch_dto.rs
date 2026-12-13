@@ -237,6 +237,11 @@ pub trait RuVatDispatchPort:
         number: &str,
         accepted: BusinessDate,
     ) -> Result<(), ProblemDetails>;
+    /// Ordered RNPT codes and net amounts of traced shipment lines.
+    async fn shipment_traces(
+        &mut self,
+        doc: &DocumentId,
+    ) -> Result<Vec<(String, Money)>, ProblemDetails>;
     /// Stored capital purchase class for this invoice source, when commissioned.
     async fn asset_purchase_class(
         &mut self,

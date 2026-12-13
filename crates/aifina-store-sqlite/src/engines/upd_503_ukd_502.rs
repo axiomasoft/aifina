@@ -13,6 +13,7 @@ use std::fmt::Write;
 
 mod traceability;
 pub use traceability::agent_title;
+pub(crate) use traceability::is_rnpt;
 #[cfg(test)]
 mod title_corpus_tests;
 #[cfg(test)]

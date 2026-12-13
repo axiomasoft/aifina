@@ -123,8 +123,6 @@ pub struct AdvanceClearBookInput {
     pub ip_ogrnip: Option<String>,
     /// Optional IP OGRNIP date.
     pub ip_ogrnip_date: Option<BusinessDate>,
-    /// Traceable goods RNPT codes linked to the cleared shipment.
-    pub rnpt_traces: Vec<String>,
     /// Timestamp (Unix ms).
     pub now_ms: i64,
 }
@@ -320,7 +318,7 @@ pub fn plan_advance_clear_books(
     let (line_5b, col_11a) = build_line_5b_and_col_11a(&i.cleared_advance_refs)?;
     let col_7a = build_col_7a_shipment_ref(&i.shipment_sf_no, i.shipment_sf_date);
     let net = sub_money(i.shipment_gross, i.shipment_vat)?;
-    let (shipment_invoice, mut sales_row, sales_rate_row) = build_issue_and_sales(CommonIssue {
+    let (shipment_invoice, sales_row, sales_rate_row) = build_issue_and_sales(CommonIssue {
         ids: (
             i.org_id.clone(),
             i.filing_unit_id.clone(),
@@ -343,13 +341,6 @@ pub fn plan_advance_clear_books(
         ip: (i.ip_ogrnip, i.ip_ogrnip_date),
         refs: (line_5b, col_11a, i.now_ms),
     })?;
-    let rnpt_trace_jcs = if i.rnpt_traces.is_empty() {
-        "[]".to_owned()
-    } else {
-        sales_row.rnpt_trace_cost = net;
-        aifina_core::canonicalize_jcs_string(&i.rnpt_traces)
-            .map_err(|e| err("aifina.tax.invalid_input", e))?
-    };
     let advance_deduction_purchase_row =
         (i.advance_deducted_vat.minor > 0).then(|| RuVatPurchaseBookRow {
             id: TaxId::generate(),
@@ -365,7 +356,7 @@ pub fn plan_advance_clear_books(
             accepted_on_date: i.shipment_sf_date,
             purchase_gross: i.shipment_gross,
             deductible_vat: i.advance_deducted_vat,
-            rnpt_trace_jcs,
+            rnpt_trace_jcs: "[]".to_owned(),
             source_entry_id: i.source_entry_id,
             allocation_key: i.allocation_key,
             corrects_row_id: None,
@@ -377,6 +368,29 @@ pub fn plan_advance_clear_books(
         sales_rate_row,
         advance_deduction_purchase_row,
     })
+}
+
+/// Apply persisted shipment traces to both books in the clearing transaction.
+pub(crate) async fn plan_shipment_books(
+    repo: &mut impl super::dispatch_dto::RuVatDispatchPort,
+    doc: &aifina_core::DocumentId,
+    pack: &RuVatPackConfig,
+    input: AdvanceClearBookInput,
+) -> Result<AdvanceClearBookPlan, ProblemDetails> {
+    let mut plan = plan_advance_clear_books(pack, input)?;
+    let cost = &mut plan.sales_row.rnpt_trace_cost;
+    let mut codes = Vec::new();
+    for (code, net) in repo.shipment_traces(doc).await? {
+        *cost = cost
+            .checked_add(net)
+            .map_err(|e| err("aifina.tax.invalid_amount", e))?;
+        codes.push(code);
+    }
+    if let Some(row) = &mut plan.advance_deduction_purchase_row {
+        row.rnpt_trace_jcs = aifina_core::canonicalize_jcs_string(&codes)
+            .map_err(|e| err("aifina.tax.invalid_input", e))?;
+    }
+    Ok(plan)
 }
 
 fn sub_money(gross: Money, vat: Money) -> Result<Money, ProblemDetails> {

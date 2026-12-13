@@ -1,33 +1,35 @@
 use super::*;
 use crate::{BlueEsigStamp, GostSt00012Payload};
-use flate2::read::ZlibDecoder;
 use lopdf::{Document, Object};
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::time::Instant;
 
+const PAPER: [Form; 7] = [
+    Form::Torg12,
+    Form::Act,
+    Form::Ko1,
+    Form::Ko2,
+    Form::Ko4,
+    Form::Ao1,
+    Form::Transport,
+];
 const UPD_FILE: &str = "ON_NSCHFDOPPR_7707083893_7708004723_20260330_00000001.xml";
 const UKD_FILE: &str = "ON_NKORSCHFDOPPR_7707083893_7708004723_20260405_00000002.xml";
 const SIG: &[u8] = b"CADES-BES-DETACHED-SIGNATURE-SPECIMEN-W51B-0001";
 
-fn cp1251(head: &[u8], tail: &[u8]) -> Vec<u8> {
-    let mut x = br#"<?xml version="1.0" encoding="windows-1251"?>"#.to_vec();
-    x.extend_from_slice(head);
-    x.extend_from_slice(&[0x3C, 0xC4, 0xEE, 0xEA, 0xF3, 0xEC, 0xE5, 0xED, 0xF2]); // "<Документ"
-    x.extend_from_slice(tail);
+fn source_xml(id: &str, fields: &str) -> Vec<u8> {
+    let id = id.trim_end_matches(".xml");
+    let mut x =
+        format!(r#"<?xml version="1.0" encoding="windows-1251"?><File Id="{id}">"#).into_bytes();
+    x.extend_from_slice(b"<\xC4\xEE\xEA\xF3\xEC\xE5\xED\xF2 "); // Документ
+    x.extend_from_slice(format!("{fields}/></File>").as_bytes());
     x
 }
 fn upd_xml() -> Vec<u8> {
-    cp1251(
-        b"<File Id=\"ON_NSCHFDOPPR_7707083893_7708004723_20260330_00000001\">",
-        b" KND=\"1115131\" Advance=\"122000.00\"/></File>",
-    )
+    source_xml(UPD_FILE, r#"KND="1115131" Advance="122000.00""#)
 }
 fn ukd_xml() -> Vec<u8> {
-    cp1251(
-        b"<File Id=\"ON_NKORSCHFDOPPR_7707083893_7708004723_20260405_00000002\">",
-        b" KND=\"1115133\" Ver=\"5.02\"/></File>",
-    )
+    source_xml(UKD_FILE, r#"KND="1115133" Ver="5.02""#)
 }
 fn jcs(title: &str, adv: bool) -> Vec<u8> {
     let mut v: serde_json::Value = serde_json::from_str(
@@ -73,20 +75,7 @@ fn payment() -> GostSt00012Payload {
     }
 }
 fn decode(s: &lopdf::Stream) -> Vec<u8> {
-    if s.dict
-        .get(b"Filter")
-        .ok()
-        .is_some_and(|f| matches!(f, Object::Name(n) if n == b"FlateDecode"))
-    {
-        let mut out = Vec::new();
-        if ZlibDecoder::new(s.content.as_slice())
-            .read_to_end(&mut out)
-            .is_ok()
-        {
-            return out;
-        }
-    }
-    s.content.clone()
+    s.get_plain_content().expect("PDF stream")
 }
 type Attachments = BTreeMap<String, (Vec<u8>, Option<String>)>;
 fn inspect(pdf: &[u8]) -> (String, Attachments) {
@@ -126,12 +115,6 @@ fn assert_xmp(xmp: &str, part: &str) {
     assert!(xmp.contains("pdfaid:part") && xmp.contains(part));
     assert!(xmp.contains("pdfaid:conformance") && xmp.contains(">U<"));
 }
-fn pct(s: &[u128], p: usize) -> u128 {
-    s[(s.len() * p)
-        .div_ceil(100)
-        .saturating_sub(1)
-        .min(s.len() - 1)]
-}
 
 #[test]
 fn pdfa_3u_hybrid_forms_preserve_xmp_source_and_independent_blake3() {
@@ -139,10 +122,6 @@ fn pdfa_3u_hybrid_forms_preserve_xmp_source_and_independent_blake3() {
         (Form::Upd, UPD_FILE, upd_xml(), true),
         (Form::Ukd, UKD_FILE, ukd_xml(), false),
     ] {
-        let (xh, sh) = (
-            blake3::hash(&xml).to_hex().to_string(),
-            blake3::hash(SIG).to_hex().to_string(),
-        );
         let run = || {
             let mut inp = plain("doc_01J00000000000000000000007", "", adv);
             inp.xml = Some(EmbeddedXmlAttachment {
@@ -158,10 +137,10 @@ fn pdfa_3u_hybrid_forms_preserve_xmp_source_and_independent_blake3() {
         assert_eq!(blake3::hash(&a.pdf_bytes).to_hex().as_str(), a.blake3_hex);
         let (xmp, atts) = inspect(&a.pdf_bytes);
         assert_xmp(&xmp, ">3<");
-        for (name, h) in [(file, xh), ("source.sig", sh)] {
+        for (name, original) in [(file, xml.as_slice()), ("source.sig", SIG)] {
             let (bytes, rel) = atts.get(name).expect("att");
             assert_eq!(rel.as_deref(), Some("Source"));
-            assert_eq!(blake3::hash(bytes).to_hex().as_str(), h);
+            assert_eq!(bytes, original);
         }
     }
 }
@@ -185,24 +164,10 @@ fn pdfa_2u_archival_forms_determinism_xmp_and_invoice_qr() {
     assert_xmp(&xmp, ">2<");
     assert!(atts.is_empty());
 
-    for form in [
-        Form::Torg12,
-        Form::Act,
-        Form::Ko1,
-        Form::Ko2,
-        Form::Ko4,
-        Form::Ao1,
-        Form::Transport,
-    ] {
+    for form in PAPER {
         let title = format!("{form:?}");
-        let run = || {
-            render(
-                form,
-                StampMode::None,
-                plain("doc_01J00000000000000000000013", &title, false),
-            )
-            .expect("pdf")
-        };
+        let id = "doc_01J00000000000000000000013";
+        let run = || render(form, StampMode::None, plain(id, &title, false)).expect("pdf");
         let (a, b) = (run(), run());
         assert_eq!(a.profile, PdfaProfile::Pdfa2uArchival);
         assert_eq!(a.pdf_bytes, b.pdf_bytes);
@@ -217,23 +182,9 @@ fn negative_statutory_facsimile_and_attachment_guards() {
         signer_name: "Петров П.П.".into(),
         signer_title: "Директор".into(),
     };
-    for form in [
-        Form::Upd,
-        Form::Ukd,
-        Form::Torg12,
-        Form::Act,
-        Form::Ko1,
-        Form::Ko2,
-        Form::Ko4,
-        Form::Ao1,
-        Form::Transport,
-    ] {
-        let err = render(
-            form,
-            fac.clone(),
-            plain("doc_01J00000000000000000000014", "", false),
-        )
-        .expect_err("fac");
+    for form in [Form::Upd, Form::Ukd].into_iter().chain(PAPER) {
+        let inp = plain("doc_01J00000000000000000000014", "", false);
+        let err = render(form, fac.clone(), inp).expect_err("fac");
         assert!(matches!(
             err,
             RenderError::FacsimileForbiddenOnStatutoryDoc { .. }
@@ -255,11 +206,8 @@ fn negative_statutory_facsimile_and_attachment_guards() {
         render(Form::Upd, StampMode::None, empty_sig).expect_err("empty"),
         RenderError::PdfaConformanceFailed(_)
     ));
-    let no_pay = render(
-        Form::Invoice,
-        StampMode::None,
-        plain("doc_01J00000000000000000000017", "Счёт", false),
-    );
+    let inp = plain("doc_01J00000000000000000000017", "Счёт", false);
+    let no_pay = render(Form::Invoice, StampMode::None, inp);
     assert!(matches!(
         no_pay.expect_err("no payment"),
         RenderError::InvalidBarcodeInput(_)
@@ -268,13 +216,14 @@ fn negative_statutory_facsimile_and_attachment_guards() {
 
 #[test]
 fn fixed_machine_100_sample_render_latency() {
-    let (xml, raw_jcs, st) = (upd_xml(), jcs("", true), blue());
+    let (xml, st) = (upd_xml(), blue());
+    let input = plain("doc_01J00000000000000000000018", "", true);
     let run_one = || {
         let mut inp = PrintInput {
-            id: "doc_01J00000000000000000000018",
-            jcs: raw_jcs.clone(),
-            xml: None,
+            jcs: input.jcs.clone(),
             signature: Some(SIG.to_vec()),
+            id: input.id,
+            xml: None,
             payment: None,
             sbp: None,
         };
@@ -284,23 +233,21 @@ fn fixed_machine_100_sample_render_latency() {
         });
         render(Form::Upd, st.clone(), inp).expect("timed render")
     };
-    for _ in 0..3 {
-        let _ = run_one();
+    let expected = run_one().pdf_bytes;
+    for _ in 0..2 {
+        assert_eq!(run_one().pdf_bytes, expected);
     }
     let mut samples = Vec::with_capacity(100);
     for _ in 0..100 {
         let t0 = Instant::now();
         let art = run_one();
         samples.push(t0.elapsed().as_micros());
+        assert_eq!(art.pdf_bytes, expected);
         assert_eq!(art.profile, PdfaProfile::Pdfa3uHybridXml);
     }
     samples.sort_unstable();
-    let (p50, p95, p99) = (pct(&samples, 50), pct(&samples, 95), pct(&samples, 99));
-    let mode = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
+    let (p50, p95, p99) = (samples[49], samples[94], samples[98]);
+    let mode = ["release", "debug"][usize::from(cfg!(debug_assertions))];
     println!(
         "RENDER_BENCH mode={mode} renderer=Typst-0.15.1 fonts=Liberation-Sans-embedded-ignore-system-fonts percentile=nearest-rank samples=100 p50_us={p50} p95_us={p95} p99_us={p99}"
     );

@@ -2,10 +2,10 @@ use super::title_specimens::{exchange_specimens, load_bundled_xsds, primary_doc,
 use super::{SELLER_SCHEMA, Title, exchange, offline_validator, original, upd, validate};
 use aifina_docs::model::PrimaryKind;
 use aifina_pack_ru_wasm::edo::upd_503_ukd_502 as wasm_edo;
-use aifina_ports::{XsdValidationReport, XsdValidator, XsdViolation};
+use aifina_ports::{XsdValidationReport, XsdValidator};
 use aifina_tax::domain::pack::Archive;
 use aifina_xml_xsd::{
-    AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL, Libxml2XsdValidator, ZipGuardPolicy,
+    AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL as BAD_ZIP, Libxml2XsdValidator, ZipGuardPolicy,
     inspect_zip_archive, transcode_cp1251_xml, validate_shadow_uppsala,
 };
 use ed25519_dalek::{Signature, Signer, SigningKey};
@@ -17,35 +17,42 @@ use zip::{
     write::{SimpleFileOptions, ZipWriter},
 };
 
-// Exact closed allowlist for `uppsala =0.12.1` UTF-8 byte vs Unicode char `xs:maxLength`
-// on valid Cyrillic attributes: `СЧФДОП` (6c/12B), `КСЧФДИС` (7c/14B), `А001АА77` (8c/11B).
-fn verify_uppsala_parity(schema: &str, rep: &XsdValidationReport) -> Result<bool, String> {
+// Uppsala 0.12.1 counts UTF-8 bytes for these Cyrillic attributes.
+fn parity(xml: &[u8], rep: &XsdValidationReport) -> bool {
     if rep.valid && rep.violations.is_empty() {
-        return Ok(true);
+        return true;
     }
-    let allow = match schema {
-        SELLER_SCHEMA | "ON_NSCHFDOPPOK_1_997_02_05_03_01" => {
-            Some(": Value length 12 exceeds maxLength 6")
-        }
-        "ON_NKORSCHFDOPPR_1_996_03_05_02_01" | "ON_NKORSCHFDOPPOK_1_996_04_05_02_01" => {
-            Some(": Value length 14 exceeds maxLength 7")
-        }
-        "ON_TRNACLGROT_1_973_01_05_01_01_v1" => Some(": Value length 11 exceeds maxLength 9"),
-        _ => None,
+    let (col, attr, len, max) = match rep.schema_id.as_str() {
+        SELLER_SCHEMA => (175, r#"Функция="СЧФДОП""#, 12, 6),
+        "ON_NSCHFDOPPOK_1_997_02_05_03_01" => (492, r#"Функция="СЧФДОП""#, 12, 6),
+        "ON_NKORSCHFDOPPR_1_996_03_05_02_01" => (178, r#"Функция="КСЧФДИС""#, 14, 7),
+        "ON_NKORSCHFDOPPOK_1_996_04_05_02_01" => (494, r#"ФункцияПр="КСЧФДИС""#, 14, 7),
+        "ON_TRNACLGROT_1_973_01_05_01_01_v1" => (1972, r#"РегНомер="А001АА77""#, 11, 9),
+        _ => return false,
     };
-    if allow
-        .is_some_and(|sfx| rep.violations.len() == 1 && rep.violations[0].message.ends_with(sfx))
-    {
-        return Ok(false);
-    }
-    Err(format!("{schema} disagreed: {:?}", rep.violations))
-}
-
-fn pct(s: &[u128], p: usize) -> u128 {
-    s[(s.len() * p)
-        .div_ceil(100)
-        .saturating_sub(1)
-        .min(s.len() - 1)]
+    let bytes = transcode_cp1251_xml(xml);
+    let text = std::str::from_utf8(&bytes).expect("transcoded XML");
+    let has = |column: usize, value: &str| {
+        text.get(column - 1..)
+            .and_then(|s| s.split_once('>'))
+            .is_some_and(|(tag, _)| {
+                tag.starts_with('<') && tag.split_ascii_whitespace().any(|a| a == value)
+            })
+    };
+    // ОКЕИТип permits 3 OR 4 digits. Uppsala applies both patterns to 796.
+    let first = match rep.violations.as_slice() {
+        [v] if rep.schema_id != SELLER_SCHEMA => v,
+        [v, unit]
+            if rep.schema_id == SELLER_SCHEMA
+                && has(1151, r#"ЕдИзмПрослеж="796""#)
+                && unit.message == "1:1151: Value '796' does not match pattern '[0-9]{4}'" =>
+        {
+            v
+        }
+        _ => return false,
+    };
+    let expected = format!("1:{col}: Value length {len} exceeds maxLength {max}");
+    !rep.valid && has(col, attr) && first.message == expected
 }
 
 fn wasm_kind(k: PrimaryKind) -> wasm_edo::PrimaryKind {
@@ -60,29 +67,26 @@ fn wasm_kind(k: PrimaryKind) -> wasm_edo::PrimaryKind {
 fn all_bundled_titles_validate_offline_and_agree_with_uppsala_and_pack_emitter() {
     let xsds = load_bundled_xsds();
     let (host, _schemas) = offline_validator().expect("offline validator");
-    let (mut strict, mut allowed) = (0usize, 0usize);
-
-    let doc = primary_doc(PrimaryKind::Transfer, "2026-03-30");
+    let mut strict = 0usize;
+    let mut doc = primary_doc(PrimaryKind::Transfer, "2026-03-30");
     let fid = "ON_NSCHFDOPPR_7707083893_7708004723_20260330_00000001";
     let src = upd(&doc, &seller_title(fid), &host).expect("UPD 5.03 offline");
-    assert!(
-        src.bytes
-            .starts_with(br#"<?xml version="1.0" encoding="windows-1251"?>"#)
-    );
-
+    let declaration = br#"<?xml version="1.0" encoding="windows-1251"?>"#;
+    assert!(src.bytes.starts_with(declaration));
     let line = wasm_edo::UpdLine {
         vat_num: 22,
         vat_den: 100,
         net_minor: 10_000_000,
         gross_minor: 12_200_000,
         vat_minor: 2_200_000,
-        trace_codes: vec![],
+        qty_scaled_11: doc.lines[0].qty_scaled_11.raw(),
+        trace_codes: vec![doc.lines[0].traces[0].code.clone()],
     };
     let adv = wasm_edo::AdvanceLink {
         invoice_number: "АСЧФ-07".into(),
         invoice_date_iso: "2026-02-15".into(),
     };
-    let wdoc = wasm_edo::UpdDocument {
+    let mut wdoc = wasm_edo::UpdDocument {
         kind: wasm_edo::PrimaryKind::Transfer,
         minor_exponent: 2,
         currency: "RUB".into(),
@@ -117,15 +121,25 @@ fn all_bundled_titles_validate_offline_and_agree_with_uppsala_and_pack_emitter()
     let wout = wasm_edo::emit_upd_seller(&wdoc, &wtitle).expect("wasm emit_upd_seller");
     assert_eq!(src.filename, wout.filename);
     assert_eq!(src.bytes, wout.bytes);
-
     let seller_xsd = transcode_cp1251_xml(&xsds[SELLER_SCHEMA]);
     let up_seller = validate_shadow_uppsala(&src.bytes, &seller_xsd, SELLER_SCHEMA).expect("up");
-    if verify_uppsala_parity(SELLER_SCHEMA, &up_seller).expect("parity") {
-        strict += 1;
-    } else {
-        allowed += 1;
-    }
-
+    assert!(parity(&src.bytes, &up_seller), "{up_seller:?}");
+    let cp = encoding_rs::WINDOWS_1251;
+    let xml = cp.decode(&src.bytes).0.replace("СЧФДОП", "ABCDEFGHIJKL");
+    assert!(!parity(&cp.encode(&xml).0, &up_seller));
+    let mut bad = up_seller;
+    let v = bad.violations[0].clone();
+    bad.violations[0].message = "1:50: Value length 12 exceeds maxLength 6".into();
+    assert!(!parity(&src.bytes, &bad));
+    bad.violations[0] = v.clone();
+    bad.violations.push(v);
+    assert!(!parity(&src.bytes, &bad));
+    let mut other = doc.lines[0].traces[0].clone();
+    other.code = "00000001/000002/0000003/0005".into();
+    wdoc.lines[0].trace_codes.push(other.code.clone());
+    doc.lines[0].traces.push(other);
+    assert!(upd(&doc, &seller_title(fid), &host).is_err());
+    assert!(wasm_edo::emit_upd_seller(&wdoc, &wtitle).is_err());
     for (title, kind, signed_on, file_id, body, wt) in exchange_specimens() {
         let doc = primary_doc(kind, signed_on);
         let (_, sid) = title.profile();
@@ -136,33 +150,10 @@ fn all_bundled_titles_validate_offline_and_agree_with_uppsala_and_pack_emitter()
         assert_eq!(em.bytes, wem.bytes, "pack parity {sid}");
         let xsd = transcode_cp1251_xml(&xsds[sid]);
         let sh = validate_shadow_uppsala(&em.bytes, &xsd, sid).expect("up");
-        if verify_uppsala_parity(sid, &sh).unwrap_or_else(|m| panic!("{m}")) {
-            strict += 1;
-        } else {
-            allowed += 1;
-        }
+        assert!(parity(&em.bytes, &sh), "{sh:?}");
+        strict += usize::from(sh.valid);
     }
-    assert_eq!((strict, allowed), (6, 5));
-
-    // Negative proof: non-allowlisted or extra shadow violations MUST fail parity.
-    let v = XsdViolation {
-        line: 0,
-        column: 0,
-        code: 1,
-        message: "1:50: Value length 10 exceeds maxLength 6".into(),
-    };
-    let bad = XsdValidationReport {
-        valid: false,
-        schema_id: "ON_CHETOP_1_998_01_05_01_04".into(),
-        engine: "uppsala".into(),
-        elapsed_ms: 0,
-        violations: vec![v.clone()],
-    };
-    assert!(verify_uppsala_parity("ON_CHETOP_1_998_01_05_01_04", &bad).is_err());
-    assert!(verify_uppsala_parity(SELLER_SCHEMA, &bad).is_err());
-    let mut extra = up_seller;
-    extra.violations.push(v);
-    assert!(verify_uppsala_parity(SELLER_SCHEMA, &extra).is_err());
+    assert_eq!(strict, 6);
 }
 
 #[test]
@@ -183,7 +174,6 @@ fn ukd_legacy_buyer_cutoff_window_2027_03_31_inclusive() {
         (err.code.as_str(), err.status),
         ("aifina.validation.invalid_payload", 422)
     );
-
     let mut mock = Libxml2XsdValidator::new();
     let xsd = r#"<?xml version="1.0" encoding="UTF-8"?><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Файл"><xs:complexType><xs:sequence><xs:element name="ИнфПок" type="xs:string"/></xs:sequence><xs:attribute name="ИдФайл" type="xs:string" use="required"/><xs:attribute name="ВерсФорм" fixed="5.01" use="required"/><xs:attribute name="ВерсПрог" type="xs:string" use="required"/></xs:complexType></xs:element></xs:schema>"#;
     mock.register_schema(t.profile().1, xsd.as_bytes().to_vec());
@@ -201,14 +191,14 @@ fn negative_retired_formats_xxe_and_disallowed_archive_entries() {
         "DP_TOVTORGPR_7707083893_7708004723_20260330_00000001",
         "DP_REZRUISP_7707083893_7708004723_20260330_00000002",
     ] {
-        let e1 = upd(&doc, &seller_title(id), &host).err().expect("upd");
-        let e2 = exchange(&doc, id, Title::UpdSeller, "<Документ/>", &host)
-            .err()
-            .expect("ex");
-        let e3 = original(id, "<Файл/>".as_bytes().to_vec(), Title::UpdSeller, &host)
-            .err()
-            .expect("orig");
-        for e in [&e1, &e2, &e3] {
+        let t = Title::UpdSeller;
+        let xml = "<Файл/>";
+        for result in [
+            upd(&doc, &seller_title(id), &host),
+            exchange(&doc, id, t, xml, &host),
+            original(id, xml.as_bytes().to_vec(), t, &host),
+        ] {
+            let e = result.err().expect("retired format");
             assert_eq!(e.code, "aifina.validation.invalid_payload");
             assert_eq!(e.status, 422);
         }
@@ -234,12 +224,10 @@ fn negative_retired_formats_xxe_and_disallowed_archive_entries() {
         );
     }
 
-    let mk = |f: fn(&mut ZipWriter<&mut Cursor<Vec<u8>>>)| {
-        let mut buf = Cursor::new(Vec::new());
-        let mut w = ZipWriter::new(&mut buf);
+    let mk = |f: fn(&mut ZipWriter<Cursor<Vec<u8>>>)| {
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
         f(&mut w);
-        w.finish().expect("zip");
-        buf.into_inner()
+        w.finish().expect("zip").into_inner()
     };
     let trav = mk(|w| {
         w.start_file("../../evil.xml", SimpleFileOptions::default())
@@ -269,12 +257,8 @@ fn negative_retired_formats_xxe_and_disallowed_archive_entries() {
         (&sym, ZipGuardPolicy::default()),
         (&bomb, strict),
     ] {
-        assert_eq!(
-            inspect_zip_archive(b, &pol)
-                .expect_err("bad zip")
-                .ffi_status_code(),
-            AIFINA_RS_ERR_ZIP_BOMB_OR_PATH_TRAVERSAL
-        );
+        let err = inspect_zip_archive(b, &pol).expect_err("bad zip");
+        assert_eq!(err.ffi_status_code(), BAD_ZIP);
     }
 }
 
@@ -287,17 +271,14 @@ fn assemble_signed_pack(ver: &str, guest: Vec<u8>, key: &SigningKey, dt: DateTim
         .last_modified_time(dt)
         .unix_permissions(0o644);
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
-    let entries = rel
-        .files
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_slice()))
-        .chain([
-            ("manifest.jcs.json", rel.manifest.as_slice()),
-            ("manifest.jcs.sig", sig.as_slice()),
-        ]);
+    let mut entries = rel.files;
+    entries.extend([
+        ("manifest.jcs.json".into(), rel.manifest),
+        ("manifest.jcs.sig".into(), sig),
+    ]);
     for (name, data) in entries {
         z.start_file(name, opts).expect("entry");
-        z.write_all(data).expect("write");
+        z.write_all(&data).expect("write");
     }
     let bytes = z.finish().expect("finish").into_inner();
     let u = aifina_tax_host::atcp_archive::read_pack(&bytes).expect("read_pack");
@@ -323,7 +304,7 @@ fn reproducible_signed_pack_release_matches_byte_for_byte() {
     let guest = b"\x00asm\x01\x00\x00\x00reproducible-pack-guest-v1".to_vec();
     let a1 = assemble_signed_pack("2026.99.0", guest.clone(), &key, dt);
     let a2 = assemble_signed_pack("2026.99.0", guest, &key, dt);
-    assert_eq!(a1.signature.len(), 64);
+    assert_eq!(a1.signature.as_slice(), key.sign(&a1.manifest).to_bytes());
     assert_eq!(a1.signature, a2.signature);
     assert_eq!(a1.manifest, a2.manifest);
     assert_eq!(a1.files, a2.files);
@@ -353,12 +334,8 @@ fn fixed_machine_100_sample_xml_validation_latency() {
         assert!(rep.valid);
     }
     samples.sort_unstable();
-    let (p50, p95, p99) = (pct(&samples, 50), pct(&samples, 95), pct(&samples, 99));
-    let mode = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
+    let (p50, p95, p99) = (samples[49], samples[94], samples[98]);
+    let mode = ["release", "debug"][usize::from(cfg!(debug_assertions))];
     let eng = Libxml2XsdValidator::ENGINE;
     println!(
         "XML_BENCH mode={mode} validator={eng} schema={SELLER_SCHEMA} schema_sha256={sha} percentile=nearest-rank samples=100 p50_us={p50} p95_us={p95} p99_us={p99}"

@@ -1,61 +1,33 @@
-use super::{Party, Payment, SellerTitle, Title};
+use super::{SellerTitle, Title};
 use aifina_core::BusinessDate;
 use aifina_docs::model::{PrimaryDocument, PrimaryKind};
 use aifina_pack_ru_wasm::edo::upd_503_ukd_502::Title as WasmTitle;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 
-pub(super) type TitleSpecimen = (
-    Title,
-    PrimaryKind,
-    &'static str,
-    &'static str,
-    &'static str,
-    WasmTitle,
-);
-
-pub(super) fn business_date(iso: &str) -> BusinessDate {
-    let p: Vec<i32> = iso.split('-').map(|s| s.parse().expect("date")).collect();
-    BusinessDate::new(p[0] as i16, p[1] as i8, p[2] as i8).expect("valid BusinessDate")
-}
+type Text = &'static str;
+pub(super) type TitleSpecimen = (Title, PrimaryKind, Text, Text, Text, WasmTitle);
 
 pub(super) fn primary_doc(kind: PrimaryKind, signed_on: &str) -> PrimaryDocument {
     let mut doc: PrimaryDocument = serde_json::from_str(
-        r#"{"header":{"id":"doc_01J00000000000000000000007","kind":"UPD_503","economic_date":"2026-03-30","doc_signed_on":"2026-03-30","minor_exponent":2,"totals":{"net":{"currency":"RUB","minor":"10000000"},"vat":{"currency":"RUB","minor":"2200000"},"gross":{"currency":"RUB","minor":"12200000"}}},"lines":[{"id":"lin_01J00000000000000000000008","qty_scaled_11":"1000000000000","price_scaled_11":"1000000000000000","vat_rate":{"num":22,"den":100},"rounding":"HALF_UP","totals":{"net":{"currency":"RUB","minor":"10000000"},"vat":{"currency":"RUB","minor":"2200000"},"gross":{"currency":"RUB","minor":"12200000"}},"traces":[]}],"advance_invoices":[{"id":"lnk_01J00000000000000000000010","advance_invoice_id":"doc_01J00000000000000000000011","invoice_number":"АСЧФ-07","invoice_date":"2026-02-15"}]}"#,
+        r#"{"header":{"id":"doc_01J00000000000000000000007","kind":"UPD_503","economic_date":"2026-03-30","doc_signed_on":"2026-03-30","minor_exponent":2,"totals":{"net":{"currency":"RUB","minor":"10000000"},"vat":{"currency":"RUB","minor":"2200000"},"gross":{"currency":"RUB","minor":"12200000"}}},"lines":[{"id":"lin_01J00000000000000000000008","qty_scaled_11":"1000000000000","price_scaled_11":"1000000000000000","vat_rate":{"num":22,"den":100},"rounding":"HALF_UP","totals":{"net":{"currency":"RUB","minor":"10000000"},"vat":{"currency":"RUB","minor":"2200000"},"gross":{"currency":"RUB","minor":"12200000"}},"traces":[{"id":"trc_01J00000000000000000000009","code":"00000001/000002/0000003/0004"}]}],"advance_invoices":[{"id":"lnk_01J00000000000000000000010","advance_invoice_id":"doc_01J00000000000000000000011","invoice_number":"АСЧФ-07","invoice_date":"2026-02-15"}]}"#,
     )
     .expect("primary doc fixture");
-    let d = business_date(signed_on);
-    (
-        doc.header.kind,
-        doc.header.economic_date,
-        doc.header.doc_signed_on,
-    ) = (kind, d, d);
+    doc.header.kind = kind;
+    doc.header.economic_date = BusinessDate::parse(signed_on).expect("date");
+    doc.header.doc_signed_on = doc.header.economic_date;
     doc
 }
 
 pub(super) fn seller_title(file_id: &str) -> SellerTitle {
-    SellerTitle {
-        igk: None,
-        file_id: file_id.into(),
-        number: "УПД-07".into(),
-        time: "12.00.00".into(),
-        seller: Party {
-            name: "ООО Поставщик".into(),
-            inn: "7707083893".into(),
-        },
-        buyer: Party {
-            name: "ООО Покупатель".into(),
-            inn: "7708004723".into(),
-        },
-        signer_surname: "Иванов".into(),
-        signer_name: "Иван".into(),
-        transfer_only: false,
-        agent_transfer: false,
-        payment: Some(Payment {
-            number: "ПП-101".into(),
-            date: business_date("2026-02-14"),
-        }),
-    }
+    serde_json::from_value(serde_json::json!({
+        "fileId":file_id,"number":"УПД-07","time":"12.00.00",
+        "seller":{"name":"ООО Поставщик","inn":"7707083893"},
+        "buyer":{"name":"ООО Покупатель","inn":"7708004723"},
+        "signerSurname":"Иванов","signerName":"Иван",
+        "payment":{"number":"ПП-101","date":"2026-02-14"}
+    }))
+    .expect("seller")
 }
 
 pub(super) fn load_bundled_xsds() -> BTreeMap<String, Vec<u8>> {
@@ -64,15 +36,11 @@ pub(super) fn load_bundled_xsds() -> BTreeMap<String, Vec<u8>> {
     let mut map = BTreeMap::new();
     for i in 0..arc.len() {
         let mut e = arc.by_index(i).expect("entry");
-        if let Some(stem) = e
-            .name()
-            .expect("name")
-            .strip_suffix(".xsd")
-            .map(str::to_owned)
-        {
+        let name = e.name().expect("name").into_owned();
+        if let Some(stem) = name.strip_suffix(".xsd") {
             let mut buf = Vec::new();
             e.read_to_end(&mut buf).expect("read xsd");
-            map.insert(stem, buf);
+            map.insert(stem.to_owned(), buf);
         }
     }
     map

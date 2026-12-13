@@ -33,6 +33,7 @@ fn upd_503_seller_xml_validates_against_bundled_xsd() {
             net_minor: 10_000,
             gross_minor: 12_200,
             vat_minor: 2_200,
+            qty_scaled_11: 100_000_000_000,
             trace_codes: Vec::new(),
         }],
         advance_invoices: vec![AdvanceLink {

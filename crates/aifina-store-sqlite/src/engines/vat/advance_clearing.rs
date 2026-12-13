@@ -6,7 +6,7 @@ use aifina_core::{JournalEntryId, Money, OrgId, PrefixedUlid, ProblemDetails, Ta
 use serde_json::{Value, json};
 
 use super::advance_book_planner::{
-    AdvanceClearBookInput, plan_advance_clear_books, require_shipment_kvo,
+    AdvanceClearBookInput, plan_shipment_books, require_shipment_kvo,
 };
 use super::codec::validate_advance_clear;
 use super::dispatch::{gl_leg, nf, rej, require_open_main};
@@ -351,7 +351,9 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
         .or(posted.as_ref())
         .ok_or_else(|| rej("aifina.tax.invalid_amount", "missing shipment entry"))?
         .clone();
-    let mut plan = plan_advance_clear_books(
+    let mut plan = plan_shipment_books(
+        repo,
+        &src.source_doc_id,
         &pack,
         AdvanceClearBookInput {
             org_id: org_id.clone(),
@@ -374,10 +376,10 @@ pub(super) async fn handle_advance_clear<R: RuVatDispatchPort>(
             allocation_key: cmd.allocation_key.unwrap_or_else(|| "__DIRECT__".into()),
             ip_ogrnip: cmd.ip_ogrnip,
             ip_ogrnip_date: cmd.ip_ogrnip_date,
-            rnpt_traces: Vec::new(),
             now_ms,
         },
-    )?;
+    )
+    .await?;
     if !payments.is_empty() {
         let mut docs = payments
             .into_values()

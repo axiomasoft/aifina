@@ -83,6 +83,40 @@ pub(crate) fn push_elem(out: &mut String, tag: &str, attrs: &[(&str, &str)], emp
     }
 }
 
+fn push_rnpt(xml: &mut String, line: &upd_503_ukd_502::UpdLine, net: &str) -> Result<(), PackErr> {
+    let mut codes = line.trace_codes.iter().filter(|code| {
+        let mut fields = code.split('/');
+        [8, 6, 7, 3].into_iter().enumerate().all(|(i, n)| {
+            fields.next().is_some_and(|s| {
+                (s.len() == n || i == 3 && s.len() == 4) && s.bytes().all(|b| b.is_ascii_digit())
+            })
+        }) && fields.next().is_none()
+    });
+    let Some(code) = codes.next() else {
+        return Ok(());
+    };
+    if codes.next().is_some() {
+        return Err(PackErr::invalid("multiple RNPT require line allocations"));
+    }
+    let n = line.qty_scaled_11.unsigned_abs();
+    let sign = if line.qty_scaled_11 < 0 { "-" } else { "" };
+    let qty = format!("{sign}{}.{:011}", n / 100_000_000_000, n % 100_000_000_000);
+    let attrs = [
+        ("НомТовПрослеж", code.as_str()),
+        ("ЕдИзмПрослеж", "796"),
+        ("НаимЕдИзмПрослеж", "шт"),
+        (
+            "КолВЕдПрослеж",
+            qty.trim_end_matches('0').trim_end_matches('.'),
+        ),
+        ("СтТовБезНДСПрослеж", net),
+    ];
+    push_elem(xml, "ДопСведТов", &[], false);
+    push_elem(xml, "СведПрослеж", &attrs, true);
+    push_close(xml, "ДопСведТов");
+    Ok(())
+}
+
 pub(crate) fn push_close(out: &mut String, tag: &str) {
     out.push_str("</");
     out.push_str(tag);

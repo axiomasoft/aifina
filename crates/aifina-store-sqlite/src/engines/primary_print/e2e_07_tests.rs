@@ -2,7 +2,7 @@ use super::*;
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::ports::{AdvanceSfLink, RuVatInvoiceKind, RuVatPackConfig, RuVatSheetKind};
 use crate::engines::vat::advance_book_planner::{
-    AdvanceClearBookInput, AdvanceOpenBookInput, plan_advance_clear_books, plan_advance_open_books,
+    AdvanceClearBookInput, AdvanceOpenBookInput, plan_advance_open_books, plan_shipment_books,
 };
 use crate::engines::vat::vat_books_1137_service::{FourDateCutoffInput, VatBooks1137Service};
 use aifina_core::{
@@ -120,15 +120,10 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
     payload["renderData"]["signature"] = json!(STANDARD.encode(SIG));
 
     db.execute_batch("BEGIN IMMEDIATE;").expect("tx");
-    let created = crate::adapters::tax::command(
-        &db,
-        &ctx,
-        aifina_docs::storage::CREATE,
-        &payload,
-        "e2e07-create-0001",
-        1_800_000_000_000,
-    )
-    .expect("save");
+    use crate::adapters::tax::command;
+    use aifina_docs::storage::{CREATE, PRINT};
+    let now = 1_800_000_000_000;
+    let created = command(&db, &ctx, CREATE, &payload, "e2e07-create-0001", now).expect("save");
     db.execute_batch("COMMIT;").expect("commit");
     assert_eq!(
         serde_json::from_str::<Value>(&created).expect("rc")["aggregateId"],
@@ -136,15 +131,9 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
     );
 
     let mut store = Transaction(&db);
-    let page = query(
-        &mut store,
-        &ctx,
-        aifina_docs::storage::PRINT,
-        Some(DOC_ID),
-        1_800_000_000_000,
-    )
-    .await
-    .expect("query");
+    let page = query(&mut store, &ctx, PRINT, Some(DOC_ID), now)
+        .await
+        .expect("query");
     let doc: PrimaryDocument = serde_json::from_value(page.data["document"].clone()).expect("doc");
     assert_eq!(doc.header.totals.gross.minor, 12_200_000);
     assert_eq!(doc.lines[0].traces[0].code, RNPT);
@@ -162,6 +151,7 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
         r#"РеквНомерДок="АСЧФ-07""#,
         r#"РеквДатаДок="15.02.2026""#,
         r#"НомТовПрослеж="00000001/000002/0000003/0004""#,
+        r#"КолВЕдПрослеж="10""#,
         r#"СтТовБезНДСПрослеж="100000.00""#,
         r#"СтТовБезНДС="100000.00""#,
         r#"СтТовУчНал="122000.00""#,
@@ -202,27 +192,24 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
     // 3. Resolve persisted advance `ru_vat_invoice.id` via saved link + propagate RNPT to VAT books.
     let lnk = &doc.advance_invoices[0];
     let sql = "SELECT i.id FROM ru_vat_invoice i JOIN tax_event e ON e.org_id=i.org_id AND e.id=i.tax_event_id WHERE i.org_id=?1 AND e.source_doc_id=?2 AND i.number=?3 AND i.invoice_date=?4";
+    let (org, id, no, date) = (
+        ctx.org_id.as_str(),
+        lnk.advance_invoice_id.as_str(),
+        &lnk.invoice_number,
+        lnk.invoice_date.to_string(),
+    );
     let raw_id: String = db
-        .query_row(
-            sql,
-            params![
-                ctx.org_id.as_str(),
-                lnk.advance_invoice_id.as_str(),
-                &lnk.invoice_number,
-                lnk.invoice_date.to_string()
-            ],
-            |r| r.get(0),
-        )
-        .expect("resolve adv");
-    let resolved_id = TaxId::parse(&raw_id).expect("TaxId");
+        .query_row(sql, params![org, id, no, date], |r| r.get(0))
+        .expect("advance");
+    let resolved_id = TaxId::parse(&raw_id).expect("id");
     assert_eq!(resolved_id, adv_id);
 
-    let rnpt_traces = doc
-        .lines
-        .iter()
-        .flat_map(|l| l.traces.iter().map(|t| t.code.clone()))
-        .collect();
-    let plan = plan_advance_clear_books(
+    use crate::adapters::ru_vat::SqliteVatDriver;
+    use crate::engines::vat::sql_repo::SqlRuVatRepo;
+    let mut repo = SqlRuVatRepo(SqliteVatDriver::with_ctx(&db, &ctx, "e2e07"));
+    let plan = plan_shipment_books(
+        &mut repo,
+        &doc.header.id,
         &pack,
         AdvanceClearBookInput {
             org_id: ctx.org_id.clone(),
@@ -246,10 +233,10 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
             allocation_key: format!("e2e07:{DOC_ID}"),
             ip_ogrnip: None,
             ip_ogrnip_date: None,
-            rnpt_traces,
             now_ms: 1_800_000_000_000,
         },
     )
+    .await
     .expect("plan clear");
 
     let s = &plan.sales_row;
@@ -269,20 +256,23 @@ async fn e2e_07_advance_12200000_line_5b_rnpt_books_11a_7a_and_render_saved() {
     );
 
     let p = plan.advance_deduction_purchase_row.expect("purchase row");
-    assert_eq!(
-        (
-            p.vat_period.as_str(),
-            p.kvo_code.as_str(),
-            p.deductible_vat.minor
-        ),
-        ("2026-Q1", "22", 2_200_000)
-    );
+    assert_eq!(p.vat_period, "2026-Q1");
+    assert_eq!(p.kvo_code, "22");
+    assert_eq!(p.deductible_vat.minor, 2_200_000);
     assert_eq!(p.vat_invoice_id, resolved_id);
     assert_eq!(
         p.col_7a_shipment_sf_ref.as_deref(),
         Some("УПД-07 от 2026-03-30")
     );
     assert_eq!(p.rnpt_trace_jcs, format!(r#"["{RNPT}"]"#));
+    use crate::engines::vat::dispatch_dto::RuVatDispatchPort;
+    db.execute("INSERT INTO doc_line_marking_trace(org_id,line_id,id,trace_no,code) VALUES(?1,?2,'trc_01J00000000000000000000012',2,'00000001/000002/0000003/0005')",
+        params![org,doc.lines[0].id.as_str()]).expect("second RNPT");
+    let err = repo
+        .shipment_traces(&doc.header.id)
+        .await
+        .expect_err("unallocated");
+    assert_eq!(err.status, 422);
 }
 
 #[test]
@@ -309,11 +299,8 @@ fn quarter_boundary_both_receipt_date_variants_p61_s4() {
     let ok = svc
         .evaluate_four_date_cutoff(&cut(bdate(2026, 3, 31), 1_777_107_600_000))
         .expect("Q1 ok");
-    assert_eq!(
-        (ok.resolved_vat_period.as_str(), ok.resolved_sheet_kind),
-        ("2026-Q1", RuVatSheetKind::Main)
-    );
-
+    assert_eq!(ok.resolved_vat_period, "2026-Q1");
+    assert_eq!(ok.resolved_sheet_kind, RuVatSheetKind::Main);
     let pol = ReceiptPolicy {
         credit: CreditMode::FullCredit,
         registration: bdate(2026, 4, 25),

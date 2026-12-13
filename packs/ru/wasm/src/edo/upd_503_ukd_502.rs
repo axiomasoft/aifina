@@ -65,7 +65,9 @@ pub struct UpdLine {
     pub gross_minor: i64,
     /// VAT amount in RUB minor units.
     pub vat_minor: i64,
-    /// Traceability KIZ/SGTIN codes for agent transfer titles.
+    /// Quantity in units of 10^-11.
+    pub qty_scaled_11: i128,
+    /// KIZ/SGTIN for agents or RNPT for traced goods.
     pub trace_codes: Vec<String>,
 }
 
@@ -348,6 +350,8 @@ pub fn emit_upd_seller(doc: &UpdDocument, t: &SellerTitle) -> Result<SourceXml, 
             }
             push_close(&mut xml, "НомСредИдентТов");
             push_close(&mut xml, "ДопСведТов");
+        } else {
+            super::push_rnpt(&mut xml, l, &net_s)?;
         }
         push_vat(&mut xml, "СумНал", &format_minor_2(l.vat_minor));
         push_close(&mut xml, "СведТов");

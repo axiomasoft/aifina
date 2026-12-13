@@ -104,6 +104,39 @@ impl<D: VatSqlDriver> RuVatDispatchPort for SqlRuVatRepo<D> {
         Ok(())
     }
 
+    async fn shipment_traces(
+        &mut self,
+        doc: &DocumentId,
+    ) -> Result<Vec<(String, Money)>, ProblemDetails> {
+        let sql = "SELECT l.id,t.code,l.net_minor,h.currency_code FROM doc_primary_line l
+            JOIN doc_primary_header h ON h.org_id=l.org_id AND h.id=l.document_id
+            JOIN doc_line_marking_trace t ON t.org_id=l.org_id AND t.line_id=l.id
+            WHERE l.org_id=$1 AND l.document_id=$2 ORDER BY l.line_no,t.trace_no";
+        let args = Args::default()
+            .ts(&[self.0.org_id().as_str(), doc.as_str()])
+            .0;
+        let mut traces = Vec::new();
+        let mut last = None;
+        for r in self.0.fetch_all(sql, args).await? {
+            let code = r.s("code")?;
+            if crate::engines::upd_503_ukd_502::is_rnpt(&code) {
+                let id = r.s("id")?;
+                if last.as_ref() == Some(&id) {
+                    return Err(err_pd(
+                        422,
+                        "aifina.tax.invalid_input",
+                        "multiple RNPT require line allocations",
+                    ));
+                }
+                last = Some(id);
+                traces.push((
+                    code,
+                    super::codec::mk_money(r.i("net_minor")?, r.text("currency_code")?)?,
+                ));
+            }
+        }
+        Ok(traces)
+    }
     async fn asset_purchase_class(
         &mut self,
         doc: &DocumentId,

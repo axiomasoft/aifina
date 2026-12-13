@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 fn digits(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_digit())
 }
-fn is_rnpt(code: &str) -> bool {
+pub(crate) fn is_rnpt(code: &str) -> bool {
     let mut g = code.split('/');
     [8, 6, 7]
         .into_iter()
@@ -17,15 +17,11 @@ fn is_rnpt(code: &str) -> bool {
         && g.next().is_none()
 }
 fn qty_11(raw: i128) -> String {
-    let (w, f) = (
-        raw / aifina_core::QtyScaled11::SCALE,
-        (raw % aifina_core::QtyScaled11::SCALE).unsigned_abs(),
-    );
-    if f == 0 {
-        w.to_string()
-    } else {
-        format!("{w}.{}", format!("{f:011}").trim_end_matches('0'))
-    }
+    let n = raw.unsigned_abs();
+    let sign = if raw < 0 { "-" } else { "" };
+    let scale = aifina_core::QtyScaled11::SCALE.unsigned_abs();
+    let s = format!("{sign}{}.{:011}", n / scale, n % scale);
+    s.trim_end_matches('0').trim_end_matches('.').into()
 }
 
 impl Xml {
@@ -49,28 +45,24 @@ impl Xml {
         &mut self,
         line: &aifina_docs::model::DocPrimaryLine,
     ) -> Result<(), ProblemDetails> {
-        let rnpts: Vec<&str> = line
-            .traces
-            .iter()
-            .map(|t| t.code.as_str())
-            .filter(|c| is_rnpt(c))
-            .collect();
-        if rnpts.is_empty() {
+        let mut codes = line.traces.iter().filter(|t| is_rnpt(&t.code));
+        let Some(trace) = codes.next() else {
             return Ok(());
+        };
+        if codes.next().is_some() {
+            return Err(invalid("multiple RNPT require line allocations"));
         }
         let (qty, mut net) = (qty_11(line.qty_scaled_11.raw()), String::new());
         let cost = decimal(&mut net, line.totals.net.minor);
         self.element("ДопСведТов", &[], false)?;
-        for code in rnpts {
-            let attrs = [
-                ("НомТовПрослеж", code),
-                ("ЕдИзмПрослеж", "796"),
-                ("НаимЕдИзмПрослеж", "шт"),
-                ("КолВЕдПрослеж", &qty),
-                ("СтТовБезНДСПрослеж", cost),
-            ];
-            self.element("СведПрослеж", &attrs, true)?;
-        }
+        let attrs = [
+            ("НомТовПрослеж", trace.code.as_str()),
+            ("ЕдИзмПрослеж", "796"),
+            ("НаимЕдИзмПрослеж", "шт"),
+            ("КолВЕдПрослеж", &qty),
+            ("СтТовБезНДСПрослеж", cost),
+        ];
+        self.element("СведПрослеж", &attrs, true)?;
         self.close("ДопСведТов")
     }
 }

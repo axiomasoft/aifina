@@ -137,6 +137,11 @@ fn nz(p: *mut c_void, e: &str) -> Result<*mut c_void, String> {
 #[expect(unsafe_code, reason = "libxml2 schema parse FFI boundary")]
 pub(crate) fn compile_xsd_schema(xsd: &[u8]) -> Result<CompiledSchema, String> {
     precheck_xml_safety(xsd).map_err(str::to_owned)?;
+    // SAFETY: One-time global libxml2 initialization and external-entity loader lockdown.
+    INIT.call_once(|| unsafe {
+        xmlInitParser();
+        xmlSetExternalEntityLoader(deny_ext);
+    });
     let slen = c_int::try_from(xsd.len()).map_err(|_| "xml_size_out_of_bounds")?;
     // SAFETY: `xsd` is a valid non-empty buffer with `slen <= i32::MAX`.
     unsafe {
@@ -155,11 +160,6 @@ pub(crate) fn validate_with_compiled(
     schema: &CompiledSchema,
 ) -> Result<Vec<XsdViolation>, String> {
     precheck_xml_safety(xml).map_err(str::to_owned)?;
-    // SAFETY: One-time global libxml2 initialization and external-entity loader lockdown.
-    INIT.call_once(|| unsafe {
-        xmlInitParser();
-        xmlSetExternalEntityLoader(deny_ext);
-    });
     let xlen = c_int::try_from(xml.len()).map_err(|_| "xml_size_out_of_bounds")?;
     VIOLATIONS.with(|c| c.borrow_mut().clear());
     let p = xml.as_ptr().cast();
