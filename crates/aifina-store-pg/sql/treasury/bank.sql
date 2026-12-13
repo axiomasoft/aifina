@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS public.bnk_connection (
     refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1)),
     token_generation BIGINT NOT NULL DEFAULT 0 CHECK (token_generation >= 0),
     fencing_token_seq BIGINT NOT NULL DEFAULT 0 CHECK (fencing_token_seq >= 0),
+    refresh_job_id TEXT COLLATE "C" CHECK ((refresh_job_id IS NULL OR (refresh_job_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'))),
+    refresh_lease_until_ms BIGINT CHECK ((refresh_job_id IS NULL AND refresh_lease_until_ms IS NULL) OR (refresh_pending = 1 AND refresh_job_id IS NOT NULL AND refresh_lease_until_ms IS NOT NULL AND refresh_lease_until_ms > 0)),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 );

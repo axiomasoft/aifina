@@ -4132,6 +4132,8 @@ CREATE TABLE IF NOT EXISTS bnk_connection (
     refresh_pending INTEGER NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1)),
     token_generation INTEGER NOT NULL DEFAULT 0 CHECK (token_generation >= 0),
     fencing_token_seq INTEGER NOT NULL DEFAULT 0 CHECK (fencing_token_seq >= 0),
+    refresh_job_id TEXT COLLATE BINARY CHECK ((refresh_job_id IS NULL OR (length(refresh_job_id) BETWEEN 30 AND 31 AND instr(refresh_job_id, char(0)) = 0 AND (refresh_job_id GLOB '[a-z][a-z][a-z]_[0-7]*' OR refresh_job_id GLOB '[a-z][a-z][a-z][a-z]_[0-7]*') AND substr(refresh_job_id, -27, 1) = '_' AND substr(refresh_job_id, -26) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'))),
+    refresh_lease_until_ms INTEGER CHECK ((refresh_job_id IS NULL AND refresh_lease_until_ms IS NULL) OR (refresh_pending = 1 AND refresh_job_id IS NOT NULL AND refresh_lease_until_ms IS NOT NULL AND refresh_lease_until_ms > 0)),
     PRIMARY KEY (org_id, id),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;

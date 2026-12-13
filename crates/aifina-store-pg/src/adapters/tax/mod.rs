@@ -1,48 +1,6 @@
-//! Transactional upgrade from the previous shared rule catalog.
+mod migration;
 use crate::PgStoreError;
-use sqlx::{AssertSqlSafe, PgPool};
-
-/// Upgrade existing catalog rows and install the tax tables under the migration role.
-pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
-    let backend = |e: sqlx::Error| PgStoreError::Backend(e.to_string());
-    let mut tx = pool.begin().await.map_err(backend)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(7320040101)")
-        .execute(&mut *tx)
-        .await
-        .map_err(backend)?;
-    let legacy:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='rule_key') AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='tax_rule' AND column_name='org_id')").fetch_one(&mut *tx).await.map_err(backend)?;
-    let mut ddl = aifina_schema_gen::tax_tables::catalog_upgrade_sql(true, legacy)
-        .map_err(|e| PgStoreError::Backend(e.to_string()))?;
-    ddl.push_str(
-        &aifina_schema_gen::primary_doc_tables::upgrade_sql(true)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-    );
-    ddl.push_str(
-        &aifina_schema_gen::edo_tables::upgrade_sql(true)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-    );
-    ddl.push_str("ALTER TABLE doc_edo_envelope ALTER COLUMN document_id DROP NOT NULL;");
-    ddl.push_str(&super::ru_tks::migration().map_err(|e| PgStoreError::Backend(e.to_string()))?);
-    ddl.push_str("ALTER TABLE ru_tks_demand ADD COLUMN IF NOT EXISTS fns_authority_code TEXT COLLATE \"C\" CHECK (length(fns_authority_code)=4);");
-    ddl.push_str(
-        &aifina_schema_gen::archive_tables::upgrade_sql(true)
-            .map_err(|e| PgStoreError::Backend(e.to_string()))?,
-    );
-    ddl.push_str(&aifina_schema_gen::bank_tables::acquiring_pg_upgrade());
-    ddl.push_str(&aifina_schema_gen::bank_tables::payment_pg_upgrade());
-    ddl.push_str(crate::treasury::MIGRATION);
-    ddl.push_str("ALTER TABLE bnk_connection ADD COLUMN IF NOT EXISTS igk_contract_id TEXT COLLATE \"C\", ADD COLUMN IF NOT EXISTS expires_at_ms BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS refresh_pending BIGINT NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));");
-    sqlx::raw_sql(AssertSqlSafe(ddl))
-        .execute(&mut *tx)
-        .await
-        .map_err(backend)?;
-    sqlx::raw_sql(crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL)
-        .execute(&mut *tx)
-        .await
-        .map_err(backend)?;
-    tx.commit().await.map_err(backend)
-}
-
+pub use migration::migrate;
 pub(crate) mod transaction;
 use aifina_assets::adapters::sql as assets_repo;
 use aifina_bridges::sibling::deal;

@@ -1,4 +1,5 @@
 //! SQL shared by PostgreSQL TenantTx and SQLite LocalImmediateTx.
+use super::refresh_recovery as recovery;
 use aifina_core::{
     PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_string, canonicalize_jcs_value,
 };
@@ -6,9 +7,7 @@ use aifina_tax::{
     adapters::dispatch::verify_org,
     ports::{Param, TaxStorePort},
 };
-use aifina_treasury::{
-    OAuthRefreshFencingCoordinator as Coordinator, RefreshDecision, RefreshLease, sync_worker::*,
-};
+use aifina_treasury::sync_worker::*;
 use serde::Serialize;
 
 use crate::engines::bank::{payment_orders, statement, webhook_verifier::Notice};
@@ -245,94 +244,6 @@ pub async fn enqueue(
     }
     encode_value(&serde_json::json!({"aggregateId":id,"status":"QUEUED"}))
 }
-/// Atomically reserve a provider slot and the job or credential generation.
-async fn claim(
-    db: &mut impl statement::StatementStore,
-    ctx: &TenantCtx,
-    key: String,
-    now: i64,
-) -> Result<Progress, ProblemDetails> {
-    let org = ctx.org_id.as_str();
-    let lookup = super::proxyma::status_only();
-    let args: Vec<Param> = vec![org.into(), key.into(), Param::Bool(lookup)];
-    let rows=db.rows("SELECT j.id,j.connection_id,j.job_kind,j.request_jcs,c.provider_code,c.proxyma_secret_ref, CAST(c.token_generation AS TEXT) AS generation,CAST(c.fencing_token_seq AS TEXT) AS fence,CAST(c.expires_at_ms AS TEXT) AS expires FROM bnk_sync_job j JOIN bnk_connection c ON c.org_id=j.org_id AND c.id=j.connection_id WHERE j.org_id=$1 AND j.request_key=$2 AND ((NOT $3 AND j.state='QUEUED') OR ($3 AND j.state='DISPATCHING' AND j.job_kind='DRAFT')) AND c.refresh_pending=0",args).await?;
-    let Some(r) = rows.first() else {
-        return Ok(Progress::Idle);
-    };
-    let s = |k: &str| r.get(k).map(String::as_str).ok_or_else(|| invalid(k));
-    let provider = s("provider_code")?;
-    let profile = crate::engines::bank::router()
-        .select(provider)
-        .copied()
-        .ok_or_else(|| invalid("provider"))?;
-    let generation = s("generation")?.parse::<i64>().map_err(invalid)?;
-    let fence = s("fence")?.parse::<i64>().map_err(invalid)?;
-    let mut lease = RefreshLease {
-        expected_generation: generation.try_into().map_err(invalid)?,
-        fencing_token_seq: fence.try_into().map_err(invalid)?,
-    };
-    let connection = s("connection_id")?.parse::<PaymentId>().map_err(invalid)?;
-    let job = s("id")?.parse::<PaymentId>().map_err(invalid)?;
-    let credential = s("proxyma_secret_ref")?
-        .to_owned()
-        .try_into()
-        .map_err(invalid)?;
-    let ready = |operation, lease| {
-        Ok(Progress::Ready(Box::new(Reservation {
-            job: job.to_owned(),
-            connection: connection.to_owned(),
-            provider: provider.into(),
-            credential,
-            lease,
-            operation,
-        })))
-    };
-    if lookup {
-        let operation = payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?;
-        return ready(operation, lease);
-    }
-    // GCRA with burst one. Both the slot and the lease commit before network I/O.
-    let interval = match profile {
-        crate::engines::bank::BankProfile::VtbCbrFapi => 500,
-        crate::engines::bank::BankProfile::Tbank => 1000,
-        _ => 200,
-    };
-    let next = now.checked_add(interval).ok_or_else(|| invalid("clock"))?;
-    let quota=db.execute("INSERT INTO bnk_provider_quota (org_id,id,provider_code,next_ms) VALUES ($1,$2,$3,$4) ON CONFLICT(org_id,provider_code) DO UPDATE SET next_ms=excluded.next_ms WHERE bnk_provider_quota.next_ms <= $5",vec![org.into(),PaymentId::generate().as_str().into(),provider.into(),next.into(),now.into()]).await?;
-    if quota == 0 {
-        return Ok(Progress::WaitUntil(next));
-    }
-    let expires = s("expires")?.parse().map_err(invalid)?;
-    let op = if Coordinator::after_lease(lease, lease.expected_generation, expires, now, None)
-        == RefreshDecision::Refresh
-    {
-        let n=db.execute("UPDATE bnk_connection SET refresh_pending=1,fencing_token_seq=fencing_token_seq+1 WHERE org_id=$1 AND id=$2 AND token_generation=$3 AND fencing_token_seq=$4 AND refresh_pending=0",vec![org.into(),connection.as_str().into(),generation.into(),fence.into()]).await?;
-        if n == 0 {
-            return Ok(Progress::Idle);
-        }
-        lease.fencing_token_seq += 1;
-        Operation::Refresh
-    } else {
-        let n=db.execute("UPDATE bnk_sync_job SET state='DISPATCHING' WHERE org_id=$1 AND id=$2 AND state='QUEUED' AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3 AND token_generation=$4 AND fencing_token_seq=$5 AND refresh_pending=0)",vec![org.into(),job.as_str().into(),connection.as_str().into(),generation.into(),fence.into()]).await?;
-        if n == 0 {
-            return Ok(Progress::Idle);
-        }
-        if s("job_kind")? == "DRAFT" {
-            payment_orders::operation(db, ctx, &job, s("request_jcs")?).await?
-        } else if s("job_kind")? == "QR" {
-            Operation::Qr(serde_json::from_str(s("request_jcs")?).map_err(invalid)?)
-        } else {
-            let raw = s("request_jcs")?;
-            if raw.starts_with('{') {
-                Operation::Poll(serde_json::from_str(raw).map_err(invalid)?)
-            } else {
-                Operation::Statement(serde_json::from_str(raw).map_err(invalid)?)
-            }
-        }
-    };
-    ready(op, lease)
-}
-
 /// Perform a worker transition under the caller's short writer-fenced transaction.
 pub async fn transition(
     db: &mut impl statement::StatementStore,
@@ -342,23 +253,24 @@ pub async fn transition(
 ) -> Result<Progress, ProblemDetails> {
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
-    let changed = match step {
-        Transition::Claim(key) => return claim(db, ctx, key, now).await,
-        Transition::Complete(w, Reply::Rotated(new))
-            if matches!(w.operation, Operation::Refresh) && new.expires_at_ms > now =>
-        {
-            let (generation, fence) = numbers(&w)?;
-            db.execute("UPDATE bnk_connection SET token_generation=token_generation+1,refresh_pending=0,proxyma_secret_ref=$1,expires_at_ms=$2 WHERE org_id=$3 AND id=$4 AND token_generation=$5 AND fencing_token_seq=$6 AND refresh_pending=1",
-                vec![new.new_secret_ref.as_str().into(),new.expires_at_ms.into(),org.into(),w.connection.as_str().into(),generation.into(),fence.into()]).await?
+    let (w, reply) = match step {
+        Transition::Claim(key) => return recovery::claim(db, ctx, key, now).await,
+        Transition::Admit(w) => {
+            return Ok(if recovery::current(db, org, &w, now).await?.is_some() {
+                Progress::Ready(w)
+            } else {
+                Progress::Idle
+            });
         }
-        Transition::Complete(w, Reply::Unauthorized)
-            if !matches!(w.operation, Operation::Refresh) =>
-        {
-            let (generation, fence) = numbers(&w)?;
-            db.execute("UPDATE bnk_connection SET expires_at_ms=0 WHERE org_id=$1 AND id=$2 AND token_generation=$3 AND fencing_token_seq=$4",vec![org.into(),w.connection.as_str().into(),generation.into(),fence.into()]).await?;
-            db.execute("UPDATE bnk_sync_job SET state='QUEUED' WHERE org_id=$1 AND id=$2 AND state='DISPATCHING'",vec![org.into(),w.job.as_str().into()]).await?
-        }
-        Transition::Complete(w, Reply::Statement(batch)) => {
+        Transition::Complete(w, reply) => (w, reply),
+    };
+    let Some(key) = recovery::current(db, org, &w, now).await? else {
+        return Ok(Progress::Idle);
+    };
+    let changed = match reply {
+        reply if recovery::is_refresh(&w) => recovery::finish(db, org, &w, reply, now).await?,
+        Reply::Unauthorized => return recovery::unauthorized(db, ctx, &w, key, now).await,
+        Reply::Statement(batch) => {
             match &w.operation {
                 Operation::Statement(_) => (),
                 Operation::Poll(poll)
@@ -366,7 +278,7 @@ pub async fn transition(
                 _ => return Err(invalid("unexpected statement scope")),
             }
             // Win the reservation before applying any rows; import failure rolls the CAS back.
-            let (generation, fence) = numbers(&w)?;
+            let (generation, fence) = recovery::numbers(&w)?;
             let changed=db.execute(
                 "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING'
                  AND EXISTS (SELECT 1 FROM bnk_connection WHERE org_id=$1 AND id=$3 AND token_generation=$4 AND fencing_token_seq=$5)",
@@ -382,12 +294,10 @@ pub async fn transition(
             )
             .await?
         }
-        Transition::Complete(w, Reply::Draft(draft))
-            if matches!(w.operation, Operation::Draft { .. }) =>
-        {
+        Reply::Draft(draft) if matches!(w.operation, Operation::Draft { .. }) => {
             payment_orders::complete(db, org, &w, &draft).await?
         }
-        Transition::Complete(w, Reply::Ticket(t)) => {
+        Reply::Ticket(t) => {
             let Operation::Qr(q) = w.operation else {
                 return Err(invalid("job"));
             };
@@ -412,13 +322,6 @@ pub async fn transition(
         Progress::Idle
     })
 }
-fn numbers(w: &Reservation) -> Result<(i64, i64), ProblemDetails> {
-    Ok((
-        i64::try_from(w.lease.expected_generation).map_err(invalid)?,
-        i64::try_from(w.lease.fencing_token_seq).map_err(invalid)?,
-    ))
-}
-
 /// Route a bank projection using the caller's current store snapshot.
 pub async fn query(
     db: &mut impl statement::StatementStore,

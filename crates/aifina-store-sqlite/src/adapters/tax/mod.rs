@@ -34,11 +34,37 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     );
     payment_upgrade::rebuild(conn)?;
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
+    let mut upgraded_connection = false;
+    if conn.table_exists(None, "bnk_connection").map_err(backend)? {
+        for column in aifina_schema_gen::bank_tables::connection_upgrades() {
+            if !conn
+                .column_exists(None, "bnk_connection", column.name)
+                .map_err(backend)?
+            {
+                upgraded_connection = true;
+                conn.execute_batch(&format!(
+                    "ALTER TABLE bnk_connection ADD COLUMN {}",
+                    aifina_schema_gen::DualDbDdlCompiler::sqlite_strict_column(&column)
+                ))
+                .map_err(backend)?;
+            }
+        }
+    }
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
+    // Existing CDC triggers name each column explicitly. Recompile their payloads
+    // under the same migration lock as the lease columns.
+    if upgraded_connection && conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_core_organization_cdc_ins')",
+        [], |r| r.get::<_,bool>(0)).map_err(backend)? {
+        conn.execute_batch("DROP TRIGGER IF EXISTS trg_bnk_connection_cdc_ins;
+            DROP TRIGGER IF EXISTS trg_bnk_connection_cdc_upd;
+            DROP TRIGGER IF EXISTS trg_bnk_connection_cdc_del;").map_err(backend)?;
+    }
     super::schema_upgrade::install_cdc_if_enabled(
         conn,
         [
+            "bnk_connection",
             "procurement_contract",
             "procurement_event_log",
             "treasury_shield_incident",
@@ -52,14 +78,6 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         conn.execute_batch("ALTER TABLE ru_tks_demand ADD COLUMN fns_authority_code TEXT CHECK(length(fns_authority_code)=4)").map_err(backend)?;
     }
     crate::edo_repo::upgrade(conn)?;
-    let has_earmark:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='igk_contract_id')",[],|row|row.get(0)).map_err(backend)?;
-    if !has_earmark {
-        conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN igk_contract_id TEXT CHECK(igk_contract_id IS NULL OR length(igk_contract_id) BETWEEN 30 AND 31)").map_err(backend)?;
-    }
-    let legacy_bank:bool=conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('bnk_connection') WHERE name='refresh_pending')",[],|row|row.get(0)).map_err(backend)?;
-    if legacy_bank {
-        conn.execute_batch("ALTER TABLE bnk_connection ADD COLUMN expires_at_ms INTEGER NOT NULL DEFAULT 0; ALTER TABLE bnk_connection ADD COLUMN refresh_pending INTEGER NOT NULL DEFAULT 0 CHECK (refresh_pending IN (0,1));").map_err(backend)?;
-    }
     crate::standalone_db_opener::verify_foreign_keys_barrier(conn)
 }
 

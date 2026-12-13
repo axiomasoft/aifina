@@ -10,6 +10,7 @@ pub mod order_58n_loader;
 pub mod payment_orders;
 mod payment_preflight;
 pub mod proxyma;
+mod refresh_recovery;
 pub mod ru_acquiring_5703;
 pub mod ru_categorizer_rules;
 pub mod ru_preflight_checks;

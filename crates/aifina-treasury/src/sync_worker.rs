@@ -33,6 +33,43 @@ pub struct Rotation {
     pub expires_at_ms: i64,
 }
 
+/// Gateway journal evidence for one recovery request. The echoed fence
+/// identifies the lookup, including after several uncertain lookups.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefreshStatus {
+    /// Organization in the gateway journal.
+    pub org_id: aifina_core::OrgId,
+    /// Registered provider namespace.
+    pub provider: String,
+    /// Original connection.
+    pub connection_id: PaymentId,
+    /// Owner of the pending exchange.
+    pub job_id: PaymentId,
+    /// Generation of the single-use token.
+    pub generation: u64,
+    /// Recovery request sequence.
+    pub fence: u64,
+    /// Gateway's authoritative result.
+    pub outcome: RefreshOutcome,
+}
+
+/// A negative lookup alone is insufficient to release a pending exchange.
+#[derive(Clone, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RefreshOutcome {
+    /// A rotation is durably recorded.
+    Confirmed(Rotation),
+    /// No exchange succeeded and older attempts cannot execute in future.
+    Unused {
+        /// Inclusive gateway fence for the generation.
+        #[serde(rename = "fencedThrough")]
+        fenced_through: u64,
+    },
+    /// No definitive evidence.
+    Unknown,
+}
+
 /// Committed reservation for a single call to controlled egress.
 #[derive(Clone)]
 pub struct Reservation {
@@ -55,6 +92,8 @@ pub struct Reservation {
 pub enum Operation {
     /// Vault-managed token exchange.
     Refresh,
+    /// Read the gateway journal without exchanging a credential.
+    RefreshStatus,
     /// Register a QR for a previously validated account.
     Qr(QrRequest),
     /// Retrieve the statement identified by the signed notification.
@@ -99,6 +138,8 @@ pub struct QrRequest {
 pub enum Transition {
     /// Reserve pending work by its tenant-scoped command key.
     Claim(String),
+    /// Recheck authority and the reservation immediately before egress.
+    Admit(Box<Reservation>),
     /// Record the result against the committed reservation.
     Complete(Box<Reservation>, Reply),
 }
@@ -133,6 +174,8 @@ pub enum Reply {
     Draft(aifina_ports::BankDraftUploadReceipt),
     /// Credential exchange completed.
     Rotated(Rotation),
+    /// Read-only journal result, scoped to the recovery request.
+    Status(RefreshStatus),
     /// Registered QR.
     Ticket(SbpDynamicQrTicket),
     /// Normalized statement.
@@ -160,12 +203,30 @@ pub async fn process(
     key: &str,
     now: i64,
 ) -> Result<Progress, ProblemDetails> {
-    let claim = store.apply(ctx, Transition::Claim(key.into()), now).await?;
-    let Progress::Ready(work) = claim else {
-        return Ok(claim);
-    };
-    let reply = gateway.exchange(ctx, &work, now).await?;
-    store
-        .apply(ctx, Transition::Complete(work, reply), now)
-        .await
+    process_with_clock(store, gateway, ctx, key, || now).await
+}
+
+/// Production workers resample the clock across transaction and I/O boundaries.
+pub async fn process_with_clock(
+    store: &dyn BankWorkStore,
+    gateway: &dyn BankTransport,
+    ctx: &TenantCtx,
+    key: &str,
+    clock: impl Fn() -> i64,
+) -> Result<Progress, ProblemDetails> {
+    let mut progress = store
+        .apply(ctx, Transition::Claim(key.into()), clock())
+        .await?;
+    // Only a current non-refresh 401 can produce a second reservation.
+    while let Progress::Ready(work) = progress {
+        let admitted = store.apply(ctx, Transition::Admit(work), clock()).await?;
+        let Progress::Ready(work) = admitted else {
+            return Ok(admitted);
+        };
+        let reply = gateway.exchange(ctx, &work, clock()).await?;
+        progress = store
+            .apply(ctx, Transition::Complete(work, reply), clock())
+            .await?;
+    }
+    Ok(progress)
 }

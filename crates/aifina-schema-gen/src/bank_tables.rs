@@ -30,6 +30,24 @@ pub fn acquiring_pg_upgrade() -> String {
     acquiring_tables::pg_upgrade()
 }
 
+/// Additive changes shared by the two deployed connection schemas.
+pub fn connection_upgrades() -> impl Iterator<Item = crate::ColumnSpec> {
+    tables()
+        .into_iter()
+        .filter(|t| t.name == CONNECTION)
+        .flat_map(|t| t.columns)
+        .filter(|c| {
+            matches!(
+                c.name,
+                "igk_contract_id"
+                    | "expires_at_ms"
+                    | "refresh_pending"
+                    | "refresh_job_id"
+                    | "refresh_lease_until_ms"
+            )
+        })
+}
+
 /// Bank tables in parent-first installation order.
 pub fn tables() -> Vec<TableSpec> {
     let policy = MutabilityPolicy::MutableTenant {
@@ -54,6 +72,13 @@ pub fn tables() -> Vec<TableSpec> {
                 req("fencing_token_seq", Int)
                     .with_check("fencing_token_seq >= 0")
                     .with_default("0", "0"),
+                opt("refresh_job_id", PrefixedUlid),
+                // A legacy pending generation has neither field and cannot be retried.
+                opt("refresh_lease_until_ms", Int).with_check(
+                    "(refresh_job_id IS NULL AND refresh_lease_until_ms IS NULL) OR \
+                     (refresh_pending = 1 AND refresh_job_id IS NOT NULL AND \
+                      refresh_lease_until_ms IS NOT NULL AND refresh_lease_until_ms > 0)",
+                ),
             ],
             policy,
             vec![],
@@ -198,7 +223,9 @@ mod tests {
                             "expires_at_ms",
                             "refresh_pending",
                             "token_generation",
-                            "fencing_token_seq"
+                            "fencing_token_seq",
+                            "refresh_job_id",
+                            "refresh_lease_until_ms"
                         ]
                     );
                 } else if [QR, ACCOUNT].contains(&table.name) {

@@ -157,7 +157,11 @@ pub async fn deliver(
 ) -> Result<(), ProblemDetails> {
     for _ in 0..6 {
         let now = jiff::Timestamp::now().as_millisecond();
-        match process(store, transport, ctx, key, now).await? {
+        match process_with_clock(store, transport, ctx, key, || {
+            jiff::Timestamp::now().as_millisecond()
+        })
+        .await?
+        {
             Progress::Applied => continue,
             Progress::WaitUntil(t) => {
                 tokio::time::sleep(std::time::Duration::from_millis(
@@ -257,20 +261,32 @@ impl Connector<'_> {
         }
         Ok(())
     }
+    fn refresh_key(&self) -> String {
+        format!(
+            "{}-refresh-{}",
+            self.work.connection, self.work.lease.expected_generation
+        )
+    }
     async fn call(
         &self,
         operation: &str,
         data: &impl Serialize,
     ) -> Result<EgressResponse, ProblemDetails> {
         self.profile()?;
-        let body=canonicalize_jcs_bytes(&serde_json::json!({"operation":operation,"provider":self.work.provider,"connectionId":self.work.connection,"secretRef":self.work.credential,"data":data})).map_err(|_|upstream())?;
-        let key = if operation == "oauth.refresh" {
-            format!(
-                "{}-refresh-{}",
-                self.work.connection, self.work.lease.expected_generation
-            )
-        } else {
-            self.work.job.to_string()
+        let mut envelope = serde_json::json!({"operation":operation,"provider":self.work.provider,
+            "connectionId":self.work.connection,"data":data});
+        if operation != "oauth.refresh.status" {
+            envelope["secretRef"] = serde_json::json!(self.work.credential);
+        }
+        let body = canonicalize_jcs_bytes(&envelope).map_err(|_| upstream())?;
+        let key = match operation {
+            "oauth.refresh" => self.refresh_key(),
+            "oauth.refresh.status" => format!(
+                "{}-status-{}",
+                self.refresh_key(),
+                self.work.lease.fencing_token_seq
+            ),
+            _ => self.work.job.to_string(),
         };
         self.proxy
             .egress
@@ -303,22 +319,53 @@ impl BankTransport for Proxyma {
                 evidence: None,
                 now,
             };
-            let response=match &work.operation{
-                Operation::Draft{order,..}=>{
-                    let Approval {proof,evidence:ev,..}=approval(ctx,order,now/1000)?;
-                    let connector=Connector{evidence:Some(&ev),..c};
-                    return connector.push_payment_order_draft(&ctx.org_id,&BankConnectionId(work.connection.as_prefixed().clone()),&proof,order).await.map(Reply::Draft)
+            let response = match &work.operation {
+                Operation::Draft { order, .. } => {
+                    let Approval {
+                        proof,
+                        evidence: ev,
+                        ..
+                    } = approval(ctx, order, now / 1000)?;
+                    let connector = Connector {
+                        evidence: Some(&ev),
+                        ..c
+                    };
+                    return match connector
+                        .push_payment_order_draft(
+                            &ctx.org_id,
+                            &BankConnectionId(work.connection.as_prefixed().clone()),
+                            &proof,
+                            order,
+                        )
+                        .await
+                    {
+                        Err(e) if e.status == 401 => Ok(Reply::Unauthorized),
+                        r => r.map(Reply::Draft),
+                    };
                 }
-                Operation::Refresh=>c.call("oauth.refresh",&serde_json::json!({"generation":work.lease.expected_generation,"fence":work.lease.fencing_token_seq})).await?,
-                Operation::Qr(q)=>c.call("qr.register",q).await?,
-                Operation::Poll(poll)=>c.call("statement.fetch",poll).await?,
-                Operation::Statement(event)=>c.call("statement.fetch",&serde_json::json!({"eventId":event})).await?,
+                Operation::Refresh | Operation::RefreshStatus => {
+                    let mut data = serde_json::json!({"orgId":ctx.org_id, "jobId":work.job,
+                        "generation":work.lease.expected_generation,"fence":work.lease.fencing_token_seq});
+                    if matches!(work.operation, Operation::RefreshStatus) {
+                        data["exchangeKey"] = c.refresh_key().into();
+                        c.call("oauth.refresh.status", &data).await?
+                    } else {
+                        c.call("oauth.refresh", &data).await?
+                    }
+                }
+                Operation::Qr(q) => c.call("qr.register", q).await?,
+                Operation::Poll(poll) => c.call("statement.fetch", poll).await?,
+                Operation::Statement(event) => {
+                    c.call("statement.fetch", &serde_json::json!({"eventId":event}))
+                        .await?
+                }
             };
             if response.status_code == 401 {
                 return Ok(Reply::Unauthorized);
             }
             Ok(match &work.operation {
                 Operation::Draft { .. } => return Err(upstream()),
+                Operation::RefreshStatus => Reply::Status(decode(&response)?),
                 Operation::Refresh => Reply::Rotated(decode(&response)?),
                 Operation::Qr(q) => Reply::Ticket(
                     decode::<QrRegistration>(&response)?
@@ -412,7 +459,11 @@ impl BankConnectorPort for Connector<'_> {
             {
                 return Err(upstream());
             }
-            let receipt: BankDraftUploadReceipt = decode(&self.call("draft.upload", &data).await?)?;
+            let response = self.call("draft.upload", &data).await?;
+            if response.status_code == 401 {
+                return Err(upstream().with_status(401));
+            }
+            let receipt: BankDraftUploadReceipt = decode(&response)?;
             validate_receipt(&receipt)?;
             Ok(receipt)
         })

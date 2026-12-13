@@ -409,13 +409,21 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
     let notice = call(&app, path, Some(&event), &sig).await?;
     assert_eq!(notice.0, 202, "{}", String::from_utf8_lossy(&notice.1));
     assert_eq!(notice, call(&app, path, Some(&event), &sig).await?);
-    assert_eq!(call(&app, path, Some(&event), "bad").await?.0, 401);
+    let (status, body) = call(&app, path, Some(&event), "bad").await?;
+    assert_eq!(status, 401);
+    let error = serde_json::from_slice::<Value>(&body)?;
+    assert_eq!(error["code"], "aifina.auth.unauthenticated");
     // The test transport lost the refresh acknowledgement. Its persistent lease blocks a second call.
     wait_for(&host, "SELECT refresh_pending FROM bnk_connection").await?;
+    let tx = host.begin_immediate_write().await?;
+    let sql = "SELECT refresh_job_id, refresh_lease_until_ms FROM bnk_connection";
+    let (job, until): (String, i64) = tx
+        .conn()?
+        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    tx.commit()?;
+    let now = until - 1;
     assert!(matches!(
-        store
-            .apply(ctx, Transition::Claim(n.key()?), 4_000_000_000_000)
-            .await?,
+        store.apply(ctx, Transition::Claim(n.key()?), now).await?,
         Progress::Idle
     ));
     let mut w = Reservation {
@@ -425,32 +433,26 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
         credential: "sec_01J00000000000000000000001".to_string().try_into()?,
         lease: aifina_treasury::RefreshLease {
             expected_generation: 0,
-            fencing_token_seq: 0,
+            fencing_token_seq: 1,
         },
         operation: Operation::Refresh,
     };
-    let rotated = Rotation {
+    let rotated = Reply::Rotated(Rotation {
         new_secret_ref: "sec_01J00000000000000000000002".to_string().try_into()?,
         expires_at_ms: 4_000_000_000_000,
-    };
-    let ack = |w| {
-        store.apply(
-            ctx,
-            Transition::Complete(Box::new(w), Reply::Rotated(rotated.clone())),
-            42,
-        )
-    };
+    });
+    let ack = |w| store.apply(ctx, Transition::Complete(Box::new(w), rotated.clone()), now);
+    assert!(matches!(ack(w.clone()).await?, Progress::Idle));
+    w.job = job.parse()?;
+    w.lease.fencing_token_seq = 0;
     assert!(matches!(ack(w.clone()).await?, Progress::Idle));
     w.lease.fencing_token_seq = 1;
     assert!(matches!(ack(w.clone()).await?, Progress::Applied));
     assert!(matches!(ack(w).await?, Progress::Idle));
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM bnk_sync_job", [], |r| r
-            .get::<_, i64>(0))?,
-        2
-    );
+    let jobs: i64 = db.query_row("SELECT count(*) FROM bnk_sync_job", [], |r| r.get(0))?;
+    assert_eq!(jobs, 2);
     assert_eq!(db.query_row("SELECT token_generation FROM bnk_connection WHERE refresh_pending=0 AND proxyma_secret_ref='sec_01J00000000000000000000002'",[],|r|r.get::<_,i64>(0))?,1);
     Ok(())
 }
