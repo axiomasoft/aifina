@@ -15,6 +15,18 @@ const PATH: &str = "/api/v1/tax/regcontent/apply-bundle";
 const KEY: &str = "metadata-contract-retry";
 const ADMIN: &str = "manager";
 
+// Poll each Axum request as an independent task, so the SQL and amendment
+// futures don't share the test driver's stack during a concurrent delivery.
+async fn post_bundle(
+    app: &axum::Router,
+    token: &str,
+    key: &str,
+    body: &Value,
+) -> TestRes<(axum::http::StatusCode, bool, axum::body::Bytes)> {
+    let (app, token, key, body) = (app.clone(), token.to_owned(), key.to_owned(), body.clone());
+    Ok(tokio::spawn(async move { http_post_as(&app, &token, PATH, &key, &body).await }).await??)
+}
+
 #[tokio::test]
 async fn authenticated_publication_after_restart() -> TestRes {
     let pg = server()?;
@@ -77,7 +89,7 @@ pub(super) async fn exercise(
     };
     let (pool, app) = connect().await?;
     let body = b.call(0, "retry").body;
-    let post = async |token: &str, key: &str| http_post_as(&app, token, PATH, key, &body).await;
+    let post = async |token: &str, key: &str| post_bundle(&app, token, key, &body).await;
     for (token, status, code) in [
         ("absent", 401, "aifina.auth.unauthenticated"),
         ("viewer", 403, "aifina.auth.permission_denied"),
@@ -125,7 +137,7 @@ pub(super) async fn exercise(
     assert_eq!(receipt["data"]["outcome"], "Activated");
     let id = TaxId::parse(receipt["data"]["aggregateId"].as_str().ok_or("aggregate")?)?;
     assert_eq!(post("viewer", KEY).await?.0, 403);
-    let (st, _, raw) = http_post_as(&app, ADMIN, PATH, KEY, &b.call(1, "other").body).await?;
+    let (st, _, raw) = post_bundle(&app, ADMIN, KEY, &b.call(1, "other").body).await?;
     assert_eq!(st, 422);
     assert_eq!(
         serde_json::from_slice::<Value>(&raw)?["code"],
@@ -140,7 +152,7 @@ pub(super) async fn exercise(
     drop(app);
     pool.close().await;
     let (pool, app) = connect().await?;
-    let (st, dup, raw) = http_post_as(&app, ADMIN, PATH, KEY, &body).await?;
+    let (st, dup, raw) = post_bundle(&app, ADMIN, KEY, &body).await?;
     assert_eq!((st.as_u16(), dup), (201, true));
     assert_eq!(raw, win.2);
     let saved = audit(admin, c).await?;
@@ -158,10 +170,11 @@ pub(super) async fn exercise(
     assert_eq!(stored[1].0, KEY);
     assert_eq!(stored[1].1, receipt["meta"]["cmdReceiptId"]);
     assert_eq!(stored[1].2.as_bytes(), raw.as_ref());
-    let replay = b.correction(file, before, &saved)?;
+    assert_eq!(saved.counts, "2/2/1/2");
+    b.correction(file, before, &saved)?;
     check(admin, c, b, 1).await?;
     let short = b.short_quorum()?;
-    let (st, _, raw) = http_post_as(&app, ADMIN, PATH, &short.idempotency, &short.body).await?;
+    let (st, _, raw) = post_bundle(&app, ADMIN, &short.idempotency, &short.body).await?;
     assert_eq!(st, 422);
     assert_eq!(
         serde_json::from_slice::<Value>(&raw)?["code"],
@@ -170,7 +183,7 @@ pub(super) async fn exercise(
     check(admin, c, b, 1).await?;
     for i in 1..8 {
         let call = b.call(i, &format!("feed-{i}"));
-        let (st, dup, raw) = http_post_as(&app, ADMIN, PATH, &call.idempotency, &call.body).await?;
+        let (st, dup, raw) = post_bundle(&app, ADMIN, &call.idempotency, &call.body).await?;
         let result = serde_json::from_slice::<Value>(&raw)?;
         if i == 7 {
             assert_eq!((st.as_u16(), dup), (422, false), "{raw:?}");
@@ -180,14 +193,8 @@ pub(super) async fn exercise(
         assert_eq!((st.as_u16(), dup), (201, false), "{raw:?}");
         assert_eq!(result["data"]["outcome"], "Activated");
         if i == 1 {
-            let (st, dup, raw) = http_post_as(
-                &app,
-                ADMIN,
-                PATH,
-                "metadata-contract-root-replay",
-                &call.body,
-            )
-            .await?;
+            let (st, dup, raw) =
+                post_bundle(&app, ADMIN, "metadata-contract-root-replay", &call.body).await?;
             assert_eq!((st.as_u16(), dup), (201, false), "{raw:?}");
             let noop = serde_json::from_slice::<Value>(&raw)?;
             assert_eq!(noop["data"]["outcome"], "NoopAlreadyInstalled");
@@ -198,7 +205,7 @@ pub(super) async fn exercise(
     pool.close().await;
     let (pool, app) = connect().await?;
     for call in b.regressions()? {
-        let (st, _, raw) = http_post_as(&app, ADMIN, PATH, &call.idempotency, &call.body).await?;
+        let (st, _, raw) = post_bundle(&app, ADMIN, &call.idempotency, &call.body).await?;
         assert_eq!(st, 409);
         assert_eq!(
             serde_json::from_slice::<Value>(&raw)?["code"],
@@ -208,9 +215,9 @@ pub(super) async fn exercise(
     check(admin, c, b, 7).await?;
     let after = audit(admin, c).await?;
     assert_eq!(after.counts, "8/8/1/2");
-    assert_eq!(before.archive, after.archive);
+    assert_eq!(saved.drafts, after.drafts);
     pool.close().await;
-    Ok(replay)
+    b.correction(file, before, &after)
 }
 
 pub(super) async fn isolation(

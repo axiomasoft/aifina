@@ -203,18 +203,22 @@ async fn import(credit: bool, publish: bool) -> TestRes {
             receipt.aggregate_id
         )
     );
-    if let Some(batch) = series {
+    if let Some(batch) = &series {
+        assert_eq!(saved.counts, "2/2/1/2");
         let replay = batch.correction(&filed, &before, &saved)?;
         let old = dispatch_command(&core, envelope(&org, replay)?)
             .await
             .map_err(|e| e.to_string())?;
         assert!(old.idempotency_replayed);
-        assert!(
-            saved
-                .archive
-                .iter()
-                .any(|r| r.starts_with(&old.cmd_receipt_id) && r.contains(&old.aggregate_id))
-        );
+        let prefix = format!("{}/", old.cmd_receipt_id);
+        let archived = saved
+            .archive
+            .iter()
+            .find_map(|r| r.strip_prefix(&prefix))
+            .ok_or("March receipt")?;
+        let result: serde_json::Value = serde_json::from_str(archived)?;
+        assert_eq!(result["aggregateId"], old.aggregate_id);
+        assert_eq!(result["outcome"], "ReadyForSign");
         let err = dispatch_command(&core, envelope(&org, batch.short_quorum()?)?)
             .await
             .err()
@@ -242,7 +246,7 @@ async fn import(credit: bool, publish: bool) -> TestRes {
         );
         assert!(err.detail.contains("draft fault"));
         close(core).await?;
-        regcontent::check(&path, &org, &batch, 6)?;
+        regcontent::check(&path, &org, batch, 6)?;
         execute("DROP TRIGGER reject_draft")?;
         let core = reopen().await?;
         dispatch_command(&core, advance()?)
@@ -271,8 +275,19 @@ async fn import(credit: bool, publish: bool) -> TestRes {
         close(core).await?;
         let final_state = inspect()?;
         assert_eq!(final_state.counts, "8/8/1/2");
-        assert_eq!(final_state.archive, before.archive);
-        return regcontent::check(&path, &org, &batch, 7);
+        assert_eq!(final_state.drafts, saved.drafts);
+        batch.correction(&filed, &before, &final_state)?;
+        let core = reopen().await?;
+        Box::pin(s.verify(
+            &filed,
+            &final_state,
+            callbacks!(dispatch, core, org),
+            callbacks!(query, core),
+        ))
+        .await?;
+        close(core).await?;
+        assert_eq!(inspect()?, final_state);
+        return regcontent::check(&path, &org, batch, 7);
     }
     Box::pin(s.verify(
         &filed,

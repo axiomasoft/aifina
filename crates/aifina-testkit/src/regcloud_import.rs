@@ -5,10 +5,9 @@ use crate::{
     regcloud::filing::{Audit, Filed, Scenario},
     tax_bundle::{self, Release, envelope, link},
 };
-use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
+use aifina_core::{OrgId, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ports::FileCustodyPort;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 mod publisher;
 
@@ -113,6 +112,7 @@ impl Series {
             inputs
         };
         scenario.next.request = inputs[0].clone();
+        scenario.next.digest.clone_from(&releases[0].digest);
         Ok(Self {
             scenario,
             inputs,
@@ -191,17 +191,15 @@ impl Series {
     /// Check that the signed advisory alone selected a March return, with no change to March's liability.
     pub fn correction(&self, file: &Filed, before: &Audit, after: &Audit) -> Res<Call> {
         assert_eq!(before.archive, after.archive);
-        assert_eq!(after.counts, "2/2/1/2");
-        assert_eq!(after.drafts.len(), 1);
-        let mut parts = after.drafts[0].splitn(3, '/');
-        let id = TaxId::parse(parts.next().ok_or("proposal")?)?;
-        assert_eq!(parts.next(), Some(file.original_rule.as_str()));
-        let proposal: Value = serde_json::from_str(parts.next().ok_or("draft")?)?;
-        assert_eq!(proposal["baseSnapshotId"], file.snapshot);
-        assert_eq!(
-            proposal["adjustments"],
-            json!([{"eventId":file.event,"proposalId":id,"ruleSnapshotHash":file.original_rule,"liabilityDelta":{"minor":"0","currency":"USD"}}])
-        );
+        self.scenario.check_draft(file, after, "0")?;
+        self.trust_history(
+            after,
+            match after.counts.as_str() {
+                "2/2/1/2" => 1,
+                "8/8/1/2" => 7,
+                _ => return Err("unexpected advisory counts".into()),
+            },
+        )?;
         Ok(Call::new(
             "tax.compile_return",
             "file",
@@ -209,10 +207,57 @@ impl Series {
         ))
     }
 
+    fn trust_history(&self, after: &Audit, n: usize) -> Res<()> {
+        assert_eq!(after.installs.len(), n + 1);
+        let mut revoked = Vec::new();
+        for (i, row) in after.installs.iter().enumerate() {
+            let release = if i == 0 {
+                &self.scenario.first
+            } else {
+                &self.releases[i - 1]
+            };
+            let status = if i == n { "ACTIVE" } else { "SUPERSEDED" };
+            let prefix = format!("{}.0.0/{status}/{}/", i + 1, release.digest);
+            let (_, raw) = row
+                .strip_prefix(&prefix)
+                .and_then(|s| s.split_once('/'))
+                .ok_or("installed release")?;
+            let trust: Value = serde_json::from_str(raw)?;
+            let targets = signed(&release.request["metadata"]["targets"])?;
+            assert_eq!(
+                trust["versions"]["targets"],
+                json!([i + 1, jcs_sha256_hex(&targets)?])
+            );
+            let root = if i < 2 {
+                &self.scenario.first.root
+            } else {
+                &self.releases[2].root
+            };
+            assert_eq!(trust["root"], *root);
+            assert_eq!(trust["versions"]["root"][0], if i < 2 { 1 } else { 2 });
+            if i == 0 {
+                assert!(trust.get("revoked").is_none());
+            } else {
+                if i <= 2 {
+                    let original = if i == 1 {
+                        &self.scenario.first
+                    } else {
+                        &self.releases[0]
+                    };
+                    revoked.push(&original.digest);
+                    revoked.sort_unstable();
+                }
+                assert_eq!(trust["revoked"], json!(revoked));
+            }
+        }
+        Ok(())
+    }
+
     /// Check every chain against explicit fields and the separately retrieved immutable records.
     pub fn check(&self, rows: Vec<Vec<String>>, n: usize) -> Res<()> {
         if n == 7 {
             assert_eq!(rows[2], [self.releases[7].digest.as_str()]);
+            eprintln!("publication projection sha256={}", jcs_sha256_hex(&rows)?);
         } else {
             assert!(rows[2].is_empty());
         }

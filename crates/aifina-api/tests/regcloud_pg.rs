@@ -166,7 +166,11 @@ async fn import(
                 "{e:?}"
             );
         }
+        drop((bus, reads));
+        pool.close().await;
         let replay = Box::pin(regcontent::exercise(pg, &admin, &c, b, &filed, &before)).await?;
+        let (pool, bus, reads) = connect().await?;
+        let saved = audit(&admin, &c).await?;
         let receipt = bus.dispatch(&c, envelope(replay)).await?;
         assert!(receipt.idempotency_replayed);
         assert!(before.archive.contains(&format!(
@@ -174,6 +178,14 @@ async fn import(
             receipt.cmd_receipt_id,
             canonicalize_jcs_string(&receipt.data)?
         )));
+        Box::pin(s.verify(
+            &filed,
+            &saved,
+            async |call| command(&bus, &c, call).await,
+            async |k: &str, v| query(&reads, &c, k, v).await,
+        ))
+        .await?;
+        assert_eq!(audit(&admin, &c).await?, saved);
         regcontent::isolation(&admin, &c, &sibling, &foreign).await?;
         pool.close().await;
         admin.close().await;

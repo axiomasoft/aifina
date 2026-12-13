@@ -157,6 +157,11 @@ pub fn advance(org: &str) -> String {
 
 /// Query one text column per row, identically in either store.
 pub fn projections(org: &OrgId, pg: bool) -> [String; 6] {
+    let payload = if pg {
+        "encode(f.payload,'hex')"
+    } else {
+        "lower(hex(f.payload))"
+    };
     let (receipt, id, result, done) = if pg {
         ("cmd_receipt", "id", "result_json", "AND status='COMPLETED'")
     } else {
@@ -164,21 +169,21 @@ pub fn projections(org: &OrgId, pg: bool) -> [String; 6] {
     };
     [
         format!("SELECT s.input_snapshot_jcs FROM tax_return_snapshot s WHERE org_id='{org}' AND base_snapshot_id IS NULL
-          UNION ALL SELECT s.id||'/'||s.status||'/'||l.lock_status||'/'||s.pack_sha256||'/'||s.rule_snapshot_hash||'/'||s.input_snapshot_sha256||'/'||f.content_sha256||'/'||s.knowledge_cutoff_at
+          UNION ALL SELECT s.id||'/'||s.status||'/'||l.lock_status||'/'||s.pack_sha256||'/'||s.rule_snapshot_hash||'/'||s.input_snapshot_sha256||'/'||f.content_sha256||'/'||s.knowledge_cutoff_at||'/'||{payload}
           FROM tax_return_snapshot s JOIN tax_period_lock l ON (l.org_id,l.filing_unit_id,l.reporting_period)=(s.org_id,s.filing_unit_id,s.reporting_period)
           JOIN tax_return_file f ON (f.org_id,f.snapshot_id)=(s.org_id,s.id)
-          WHERE s.org_id='{org}' AND s.base_snapshot_id IS NULL
+          WHERE s.org_id='{org}' AND s.base_snapshot_id IS NULL AND s.pack_sha256=l.pack_sha256 AND s.rule_snapshot_hash=l.rule_snapshot_hash AND s.reporting_period='2026-03'
           UNION ALL SELECT e.source_doc_id||'/'||e.event_status||'/'||l.entry_kind||'/'||l.gl_account_code||'/'||l.sign||'/'||l.reporting_tax_minor||'/'||l.reporting_currency||'/'||e.id||'/'||l.id||'/'||e.pack_sha256||'/'||e.rule_snapshot_hash||'/'||e.context_snapshot_jcs
           FROM tax_event e JOIN tax_ledger_entry l ON l.org_id=e.org_id AND l.event_id=e.id WHERE e.org_id='{org}'
           UNION ALL SELECT {id}||'/'||{result} FROM {receipt} WHERE org_id='{org}' AND idempotency_key='metadata-contract-file' {done} ORDER BY 1"),
         format!("SELECT semver||'/'||status||'/'||content_sha256||'/'||id||'/'||trust_state_jcs FROM tax_pack_install WHERE org_id='{org}' ORDER BY semver"),
-        format!("SELECT p.id||'/'||p.proposed_snapshot_hash||'/'||d.input_snapshot_jcs FROM tax_amendment_proposal p
+        format!("SELECT p.id||'/'||p.proposed_snapshot_hash||'/'||d.id||'/'||d.pack_sha256||'/'||d.input_snapshot_sha256||'/'||d.input_snapshot_jcs FROM tax_amendment_proposal p
           JOIN tax_event e ON (e.org_id,e.id,e.pack_sha256,e.rule_snapshot_hash)=(p.org_id,p.event_id,p.pack_sha256,p.rule_snapshot_hash)
           JOIN tax_period_lock l ON (l.org_id,l.id,l.filing_unit_id,l.reporting_period)=(p.org_id,p.period_lock_id,e.filing_unit_id,e.reporting_period)
           JOIN tax_return_snapshot s ON (s.org_id,s.filing_unit_id,s.reporting_period)=(l.org_id,l.filing_unit_id,l.reporting_period)
           JOIN tax_return_snapshot d ON d.org_id=s.org_id AND d.base_snapshot_id=s.id
           JOIN tax_pack_install i ON (i.org_id,i.id,i.content_sha256)=(d.org_id,d.pack_id,d.pack_sha256)
-          WHERE p.org_id='{org}' AND d.status='DRAFT_CHECKED' AND i.status='ACTIVE'"),
+          WHERE p.org_id='{org}' AND d.status='DRAFT_CHECKED' AND i.status IN ('ACTIVE','SUPERSEDED') AND d.filing_unit_id=s.filing_unit_id AND d.reporting_period=s.reporting_period AND d.form_code=s.form_code"),
         format!("SELECT idempotency_key||'/'||{id}||'/'||{result} FROM {receipt} WHERE org_id='{org}' AND command_type='{APPLY}' {done} ORDER BY idempotency_key"),
         format!("SELECT CAST((SELECT count(*) FROM tax_pack_install WHERE org_id='{org}') AS TEXT)||'/'||
          (SELECT count(*) FROM tax_pack_apply_log WHERE org_id='{org}' AND golden_passed)||'/'||

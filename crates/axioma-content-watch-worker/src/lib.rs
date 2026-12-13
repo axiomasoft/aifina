@@ -273,7 +273,7 @@ pub async fn run() -> Result<()> {
     for (actor, sig) in &approvals.reviewers {
         let key = policy.reviewers.get(actor).ok_or("untrusted reviewer")?;
         let msg = canonicalize_jcs_bytes(&("approve", &actor, &statement))?;
-        if !keys.insert(verify(key, sig, &msg)?) {
+        if !keys.insert(verify(key, sig, &msg).map_err(|_| "invalid reviewer signature")?) {
             return Err("duplicate reviewer key".into());
         }
         votes.push(ReviewVote {
@@ -292,7 +292,7 @@ pub async fn run() -> Result<()> {
         if !policy.release_keys.contains(key) {
             return Err("untrusted release signer".into());
         }
-        verified.push(verify(key, sig, &msg)?);
+        verified.push(verify(key, sig, &msg).map_err(|_| "invalid release signature")?);
     }
     let role = TargetsRole {
         key_ids: policy

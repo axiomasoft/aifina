@@ -1,9 +1,10 @@
 //! Exercises real signed installations, postings, filing, staging and receipt replay.
+mod history;
 use crate::{
     document_scenario::Call,
     tax_bundle::{self, BILL_DOCUMENT, DOCUMENT, Release},
 };
-use aifina_core::{OrgId, TaxId, canonicalize_jcs_string, jcs_sha256_hex};
+use aifina_core::{OrgId, TaxId, canonicalize_jcs_string};
 use serde_json::{Value, json};
 
 /// Management command, distinct from initial publisher provisioning.
@@ -235,6 +236,7 @@ impl Scenario {
         } else {
             (DOCUMENT, "TAX_OUTPUT", "2100", "101")
         };
+        let mut legs = Vec::new();
         for (doc, kind, account, amount, id) in [
             (EARLY, "TAX_OUTPUT", "2100", "101", &file.reversed),
             (source, kind, account, minor, &file.event),
@@ -246,36 +248,33 @@ impl Scenario {
                     .iter()
                     .find_map(|r| r.strip_prefix(&prefix))
                     .ok_or_else(|| format!("missing {prefix}"))?;
+                let [event, entry, pack, rule, _]: [&str; 5] = row
+                    .splitn(5, '/')
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .map_err(|_| "ledger evidence")?;
+                TaxId::parse(entry).map_err(|e| e.to_string())?;
+                assert_eq!(pack, self.first.digest);
+                assert_eq!(rule, file.original_rule);
                 if status == "COMMITTED" {
-                    assert_eq!(row.split('/').next(), Some(id.as_str()));
+                    assert_eq!(event, id);
+                } else if doc == source {
+                    // This reversal occurred after the March knowledge cutoff.
+                    continue;
                 }
-                assert!(row.contains(&format!("/{}/{}/", self.first.digest, file.original_rule)));
+                legs.push(json!({"id":entry,"kind":"leg","tag":"net","currency":"USD",
+                    "minor":amount,"basis":if doc==BILL_DOCUMENT {"505"} else {"1005"},
+                    "sign":sign,"category":kind,"account":account}));
             }
         }
+        legs.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        let money = json!({"minor":minor,"currency":"USD"});
         let batch = before.batch()?;
         assert_eq!(
-            batch["boxes"],
-            json!({"net":{"minor":minor,"currency":"USD"}})
+            batch,
+            json!({"boxes":{"net":money},"cells":{"main":{"total":money}},"history":[],"rows":legs})
         );
-        assert_eq!(batch["rows"].as_array().map(Vec::len), Some(3));
-        let prefix = format!(
-            "{}/READY_FOR_SIGN/FILED_LOCKED/{}/",
-            file.snapshot, self.first.digest
-        );
-        let snapshot = before
-            .archive
-            .iter()
-            .find_map(|r| r.strip_prefix(&prefix))
-            .ok_or("filed snapshot")?;
-        let digest = jcs_sha256_hex(&batch).map_err(|e| e.to_string())?;
-        assert_eq!(snapshot.split('/').nth(1), Some(digest.as_str()));
-        assert!(
-            before
-                .archive
-                .iter()
-                .any(|r| r.starts_with("cmd_") && r.contains(&file.snapshot))
-        );
-        Ok(())
+        self.check_archive(file, before, &batch)
     }
 
     /// Recompute using pinned input, then inspect fresh and historical rule selection.
@@ -287,46 +286,20 @@ impl Scenario {
         read: impl AsyncFn(&str, Value) -> Result<Value, String>,
     ) -> Result<(), String> {
         let credit = self.future.is_some();
-        assert_eq!(after.counts, if credit { "3/3/1/2" } else { "2/2/1/2" });
-        assert_eq!(after.drafts.len(), 1);
-        assert!(after.installs[0].starts_with(&format!("1.0.0/SUPERSEDED/{}/", self.first.digest)));
-        let active = after.installs.last().ok_or("active")?;
-        let trust = active
-            .strip_prefix(&format!(
-                "{}/ACTIVE/{}/",
-                self.next.version, self.next.digest
-            ))
-            .ok_or("wrong active release")?;
-        let (installed, trust) = trust.split_once('/').ok_or("install id")?;
-        TaxId::parse(installed).map_err(|e| e.to_string())?;
-        let (winner, _, _) = after.winner()?;
-        if credit {
-            assert!(matches!(winner, "retry" | "other"));
-            let future = self.future.as_ref().ok_or("future pack")?;
-            assert!(after.installs[1].starts_with(&format!("2.0.0/SUPERSEDED/{}/", future.digest)));
+        let advisory = self.next.request.get("bundle").is_some();
+        if advisory {
+            assert_eq!(after.counts, "8/8/1/2");
         } else {
-            assert_eq!(winner, "retry");
+            self.check_installs(after, credit)?;
         }
-        for row in &after.receipts {
-            let raw = row.splitn(3, '/').nth(2).ok_or("receipt result")?;
-            let outcome = if row.starts_with(&format!("metadata-contract-{winner}/")) {
-                "Activated"
-            } else {
-                "NoopAlreadyInstalled"
-            };
-            assert_eq!(
-                raw,
-                format!(r#"{{"aggregateId":"{installed}","outcome":"{outcome}"}}"#)
-            );
-        }
-        let trust: Value = serde_json::from_str(trust).map_err(|e| e.to_string())?;
-        assert_eq!(trust["versions"]["targets"][0], if credit { 3 } else { 2 });
+        let body = json!({"filingUnitId":file.unit,"formCode":"general","period":"2026-03"});
+        let (snapshot, replayed) = write(Call::new("tax.compile_return", "file", body)).await?;
+        assert!(replayed);
+        assert_eq!(snapshot, file.snapshot);
         let pinned = json!({"filingUnitId":file.unit,"formCode":"general","period":"2026-03","baseSnapshotId":file.snapshot});
         assert_eq!(
-            write(Call::new("tax.compile_return", "pinned", pinned))
-                .await?
-                .0,
-            file.snapshot
+            write(Call::new("tax.compile_return", "pinned", pinned)).await?,
+            (file.snapshot.to_owned(), false)
         );
         let proposals = |id: &str| json!({"eventId":id});
         assert_eq!(
@@ -334,23 +307,21 @@ impl Scenario {
             json!([])
         );
         let p = read("tax.amendment_proposals", proposals(&file.event)).await?;
-        let mut parts = after.drafts[0].splitn(3, '/');
-        let id = parts.next().ok_or("proposal")?;
-        TaxId::parse(id).map_err(|e| e.to_string())?;
-        let rule = parts.next().ok_or("rule")?;
-        assert_ne!(rule, file.original_rule);
+        let delta = if advisory {
+            "0"
+        } else if credit {
+            "-50"
+        } else {
+            "100"
+        };
+        let (id, rule) = self.check_draft(file, after, delta)?;
         assert_eq!(
             p,
             json!([{"id":id,"pack_sha256":self.first.digest,"rule_snapshot_hash":file.original_rule,"proposed_snapshot_hash":rule}])
         );
-        let digest = jcs_sha256_hex(&after.batch()?).map_err(|e| e.to_string())?;
-        let adjustment = json!({"eventId":file.event,"proposalId":id,"ruleSnapshotHash":rule,
-            "liabilityDelta":{"minor":if credit{"-50"}else{"100"},"currency":"USD"}});
-        let expected = json!({"baseSnapshotId":file.snapshot,"baseSnapshotSha256":digest,"adjustments":[adjustment]});
-        assert_eq!(
-            parts.next().ok_or("draft")?,
-            canonicalize_jcs_string(&expected).map_err(|e| e.to_string())?
-        );
+        if advisory {
+            return Ok(());
+        }
         let cut = after
             .rules
             .iter()

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub(super) fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 pub(super) fn canonical(value: &Value) -> Result<String, String> {

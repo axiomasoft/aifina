@@ -103,8 +103,26 @@ pub(super) async fn ingest<'a>(
     selected: &str,
     cas: &impl FileCustodyPort,
 ) -> Result<(&'a str, &'a str, Vec<u8>)> {
+    read_feeds(
+        org,
+        feeds,
+        allowlisted_hosts,
+        selected,
+        cas,
+        &PinnedHttps { allowlisted_hosts },
+    )
+    .await
+}
+
+async fn read_feeds<'a>(
+    org: &OrgId,
+    feeds: &'a [Feed],
+    allowlisted_hosts: &[String],
+    selected: &str,
+    cas: &impl FileCustodyPort,
+    client: &impl EgressPort,
+) -> Result<(&'a str, &'a str, Vec<u8>)> {
     let mut source = None;
-    let client = PinnedHttps { allowlisted_hosts };
     for f in feeds {
         let host = allowlisted_host(&f.url, allowlisted_hosts).ok_or("invalid official URL")?;
         let req = EgressRequest {
@@ -119,6 +137,9 @@ pub(super) async fn ingest<'a>(
         };
         let response = client.send_signed_or_pinned_request(&req).await?;
         let bytes = response.body_bytes;
+        if response.status_code != 200 || bytes.is_empty() || bytes.len() > 4_194_304 {
+            return Err("invalid official response".into());
+        }
         cas.put_immutable_blob(
             org,
             &bytes,
