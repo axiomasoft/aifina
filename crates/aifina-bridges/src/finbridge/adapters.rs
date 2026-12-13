@@ -1,5 +1,6 @@
 pub(super) mod close;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use aifina_core::{OrgId, canonicalize_jcs_bytes, scan_json_strict};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -28,7 +29,24 @@ pub struct TrustedSource {
     pub keys: BTreeMap<String, VerifyingKey>,
 }
 
-pub(super) fn schema(prefix: &str) -> Result<Validator, FactError> {
+// Only fixed, trusted prefixes enter the cache. The validator carries no keys,
+// source binding, signed data or replay state.
+pub(super) fn schema(prefix: &str) -> Result<Arc<Validator>, FactError> {
+    static STANDARD: OnceLock<Arc<Validator>> = OnceLock::new();
+    static BILLING: OnceLock<Arc<Validator>> = OnceLock::new();
+    let slot = match prefix {
+        super::profile::FACT_SCHEMA_PREFIX => &STANDARD,
+        super::billium::FACT_SCHEMA_PREFIX => &BILLING,
+        _ => return compile_schema(prefix).map(Arc::new),
+    };
+    if let Some(compiled) = slot.get() {
+        return Ok(Arc::clone(compiled));
+    }
+    let compiled = Arc::new(compile_schema(prefix)?);
+    Ok(Arc::clone(slot.get_or_init(|| compiled)))
+}
+
+fn compile_schema(prefix: &str) -> Result<Validator, FactError> {
     let mut definition: Value = serde_json::from_str(SCHEMA)?;
     definition["properties"]["schema"]["const"] = format!("{prefix}1").into();
     definition["properties"]["externalLegalDocId"] =

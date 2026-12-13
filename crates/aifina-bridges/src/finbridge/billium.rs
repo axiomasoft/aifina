@@ -2,6 +2,8 @@
 use super::FinBridgeProducerProfile;
 use axioma_integrations::facts::FactTopic;
 
+pub(super) const FACT_SCHEMA_PREFIX: &str = "billium.accounting.fact.v";
+
 /// Canonical fact topic emitted for admitted billing captures from this profile.
 pub const CANONICAL_BILLING_TOPIC: FactTopic = FactTopic::BillingCaptureAdmitted;
 /// Profile for existing signed Billium feeds.
@@ -15,7 +17,7 @@ pub fn profile() -> FinBridgeProducerProfile {
         wakeup_schema: "billium.accounting.wakeup.v1".into(),
         page_schema: "billium.accounting.page.v1".into(),
         archive_schema: "billium.accounting.archive.v1".into(),
-        fact_schema_prefix: "billium.accounting.fact.v".into(),
+        fact_schema_prefix: FACT_SCHEMA_PREFIX.into(),
         recon_schema: "billium.reconciliation.subledger_balance.v1".into(),
         legal_doc_digest_field: "billiumLegalDocId".into(),
     }

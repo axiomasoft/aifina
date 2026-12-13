@@ -1,3 +1,5 @@
+pub(super) const FACT_SCHEMA_PREFIX: &str = "finbridge.accounting.fact.v";
+
 /// Wire contract and identity namespace for a provisioned FinBridge producer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinBridgeProducerProfile {
@@ -36,7 +38,7 @@ impl FinBridgeProducerProfile {
             wakeup_schema: "finbridge.accounting.wakeup.v1".into(),
             page_schema: "finbridge.accounting.page.v1".into(),
             archive_schema: "finbridge.accounting.archive.v1".into(),
-            fact_schema_prefix: "finbridge.accounting.fact.v".into(),
+            fact_schema_prefix: FACT_SCHEMA_PREFIX.into(),
             recon_schema: "finbridge.reconciliation.subledger_balance.v1".into(),
             legal_doc_digest_field: "externalLegalDocId".into(),
         }

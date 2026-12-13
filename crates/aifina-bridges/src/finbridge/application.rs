@@ -11,6 +11,7 @@ pub use posting::{ProjectionDecision, QuarantineReason, project, project_envelop
 use aifina_core::{WireMoney, canonicalize_jcs_string, jcs_sha256_hex};
 use jsonschema::Validator;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::{
     adapters::{self, TrustedSource},
@@ -19,16 +20,16 @@ use super::{
 
 /// Offline validator for the provisioned FinBridge fact schema.
 pub struct FactValidator {
-    schema: Validator,
+    schema: Arc<Validator>,
     profile: super::FinBridgeProducerProfile,
 }
 
 impl FactValidator {
-    /// Compile the embedded Draft 2020-12 schema once per validator.
+    /// Use the built-in Draft 2020-12 contract.
     pub fn new() -> Result<Self, FactError> {
         Self::for_profile(&super::FinBridgeProducerProfile::generic())
     }
-    /// Compile the fact contract for a provisioned producer.
+    /// Bind a provisioned producer to its versioned fact contract.
     pub fn for_profile(profile: &super::FinBridgeProducerProfile) -> Result<Self, FactError> {
         Ok(Self {
             profile: profile.clone(),
@@ -173,4 +174,22 @@ fn economic_digest(
         projection[field] = Value::Array(keyed.into_iter().map(|(_, item)| item).collect());
     }
     hash(&projection)
+}
+
+#[test]
+fn built_in_schemas_are_shared_without_retaining_custom_profiles() -> Result<(), FactError> {
+    let generic = FactValidator::new()?;
+    assert!(Arc::ptr_eq(&generic.schema, &FactValidator::new()?.schema));
+    let mut profile = super::billium::profile();
+    let provisioned = FactValidator::for_profile(&profile)?;
+    assert!(!Arc::ptr_eq(&generic.schema, &provisioned.schema));
+    assert!(Arc::ptr_eq(
+        &provisioned.schema,
+        &FactValidator::for_profile(&profile)?.schema
+    ));
+    profile.fact_schema_prefix = "custom.accounting.fact.v".into();
+    let first = FactValidator::for_profile(&profile)?;
+    let next = FactValidator::for_profile(&profile)?;
+    assert!(!Arc::ptr_eq(&first.schema, &next.schema));
+    Ok(())
 }
