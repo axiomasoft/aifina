@@ -39,6 +39,7 @@ pub mod regcloud_import;
 pub mod settlement_scenario;
 pub mod signature_claims_scenario;
 pub mod statement_seal_scenario;
+pub mod studio_revisions_scenario;
 pub mod tax_bundle;
 pub mod tax_guards;
 pub mod tax_history;

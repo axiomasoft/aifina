@@ -13,7 +13,7 @@ use aifina_tax::{
     ports::{Param, TaxStorePort},
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use overlay_sandbox::{PREVIEW, PUBLISH, ROLLBACK};
 /// Capability required by the trusted branch.
@@ -56,7 +56,7 @@ fn scope(ctx: &TenantCtx, sandbox: bool, module: &str) -> Vec<Param> {
 
 const ACTIVE: &str = "SELECT r.bundle_jcs,r.revision_id,r.parent_revision_id,CAST(h.generation AS TEXT) AS generation FROM studio_schema_head h JOIN studio_schema_revision r USING(org_id,is_sandbox,module_key,revision_id) WHERE h.org_id=$1 AND h.is_sandbox=$2 AND h.module_key=$3";
 const PEERS: &str = "SELECT r.bundle_jcs FROM studio_schema_head h JOIN studio_schema_revision r USING(org_id,is_sandbox,module_key,revision_id) WHERE h.org_id=$1 AND h.is_sandbox=$2 AND h.module_key<>$3";
-const REVISION: &str = "INSERT INTO studio_schema_revision(org_id,is_sandbox,module_key,revision_id,parent_revision_id,bundle_ast_sha256,bundle_jcs) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7)";
+const REVISION: &str = "INSERT INTO studio_schema_revision(org_id,is_sandbox,module_key,revision_id,parent_revision_id,bundle_ast_sha256,bundle_jcs) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7) ON CONFLICT(org_id,is_sandbox,module_key,revision_id) DO NOTHING";
 const CREATE: &str = "INSERT INTO studio_schema_head(org_id,is_sandbox,module_key,revision_id,generation) VALUES($1,$2,$3,$4,1) ON CONFLICT DO NOTHING";
 const ADVANCE: &str = "UPDATE studio_schema_head SET revision_id=$4,generation=generation+1 WHERE org_id=$1 AND is_sandbox=$2 AND module_key=$3 AND generation=$5";
 /// Idempotent scoped expression-index enqueue.
@@ -115,6 +115,50 @@ pub async fn read(
         .transpose()
 }
 
+// A slot accepts additive extensions, but two modules cannot own the same binding.
+// The SDK validates each individual page. Account for the combined slot here while
+// the branch lock protects the snapshot of published peers.
+#[derive(Default)]
+struct Mounts {
+    fields: BTreeSet<(String, String, String)>,
+    budgets: BTreeMap<(String, String), (usize, usize)>,
+}
+impl Mounts {
+    fn include(&mut self, jcs: &str) -> Result<(), ProblemDetails> {
+        let ast: Value = serde_json::from_str(jcs).map_err(invalid)?;
+        for link in ast["moduleLinks"].as_array().into_iter().flatten() {
+            let name = |v: &Value| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("missing extension identity"))
+            };
+            let target = name(&link["target"])?;
+            let slot = name(&link["slot"])?;
+            if !self.fields.insert((
+                target.clone(),
+                slot.clone(),
+                name(&link["module_link"]["field"])?,
+            )) {
+                return Err(invalid("duplicate slot binding"));
+            }
+            let (sections, widgets) = self.budgets.entry((target, slot)).or_insert((1, 0));
+            let mut pending: Vec<_> = link["ui_nodes"].as_array().into_iter().flatten().collect();
+            while let Some(node) = pending.pop() {
+                if node["component"] == "AfSection" {
+                    *sections += 1;
+                } else {
+                    *widgets += 1;
+                }
+                pending.extend(node["children"].as_array().into_iter().flatten());
+            }
+            aifina_studio::domain::catalog_guard::CatalogGuard::check_budget(
+                *sections, *widgets, 0,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Apply an admitted publication or rollback inside the caller’s transaction.
 pub async fn change(
     db: &mut impl TaxStorePort,
@@ -145,7 +189,28 @@ pub async fn change(
         return Err(conflict());
     }
     let mut lock = ReferenceLock::default();
+    // A movement is the durable posting evidence for the source of a CST edge.
+    let posted = "SELECT DISTINCT e.target_entity FROM cst_ref_edges e JOIN cst_reg_movements m
+        ON m.org_id=e.org_id AND m.is_sandbox=e.is_sandbox AND m.record_id=e.source_id
+        WHERE e.org_id=$1 AND e.is_sandbox=$2";
+    for row in db
+        .rows(
+            posted,
+            vec![ctx.org_id.as_str().into(), Param::Bool(sandbox)],
+        )
+        .await?
+    {
+        let target = field(&row, "target_entity")?;
+        if target
+            .rsplit_once('.')
+            .is_some_and(|(m, _)| m == cmd.module_key)
+        {
+            lock.retained.insert(target.into());
+        }
+    }
+    let mut mounts = Mounts::default();
     for r in db.rows(PEERS, args()).await? {
+        mounts.include(field(&r, "bundle_jcs")?)?;
         AxiomaIrBundle::parse(field(&r, "bundle_jcs")?.as_bytes())?
             .extend_lock(&cmd.module_key, &mut lock);
     }
@@ -175,6 +240,7 @@ pub async fn change(
             &lock,
             &GlBalancePublishValidator { accounts, indexed },
         )?;
+        mounts.include(&jcs)?;
         let mut params = args();
         let parent = current
             .as_ref()
@@ -187,7 +253,9 @@ pub async fn change(
             bundle.ast_digest()?.as_str().into(),
             jcs.as_str().into(),
         ]);
-        db.execute(REVISION, params).await?;
+        if db.execute(REVISION, params).await? != 1 {
+            return Err(conflict());
+        }
         for (entity, key) in bundle.indexes() {
             db.execute(
                 QUEUE,
@@ -216,6 +284,7 @@ pub async fn change(
         let jcs = field(&target, "bundle_jcs")?;
         let bundle = AxiomaIrBundle::parse(jcs.as_bytes())?;
         bundle.validate_references(&lock)?;
+        mounts.include(jcs)?;
         jcs.into()
     };
     let mut params = args();

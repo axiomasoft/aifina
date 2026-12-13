@@ -7,7 +7,6 @@ use crate::outbox::{
     enqueue_outbox_event_on_conn,
 };
 use crate::pool_factory::PgStoreError;
-use crate::sync::SyncChangelogDraft;
 use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
@@ -289,7 +288,7 @@ impl CommandBus for PgCommandBus {
                             let claim = claim_idempotency_lease_pg19(
                                 tx.conn(),
                                 oid,
-                                ck,
+                                &ev.topic,
                                 ik,
                                 &sha,
                                 now_secs,
@@ -337,16 +336,7 @@ impl CommandBus for PgCommandBus {
                                         &stored_result_jcs,
                                     )
                                     .await?;
-                                    tx.stage_sync_change(
-                                        SyncChangelogDraft {
-                                            entity_table: "cmd_receipt".to_owned(),
-                                            id: completed_id.clone(),
-                                            op_kind: "UPSERT".to_owned(),
-                                            row_version: 1,
-                                            payload_jcs: ev.payload_jcs,
-                                        },
-                                        ev.occurred_at_utc_ms,
-                                    );
+                                    crate::PlacementRouter::stage_receipt(tx, &completed_id, ev);
                                     Ok((completed_id, status, stored_result_jcs, false))
                                 }
                             }

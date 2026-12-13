@@ -75,7 +75,14 @@ pub(super) async fn dispatch(
             }
         };
 
-        let command_key = format!("{} {}", method.as_str(), route_template);
+        let command_key = if ctx.rls_prologue.sandbox
+            && let Some(key) = path.strip_prefix("/api/v1/metadata/commands/")
+            && key.starts_with("studio.")
+        {
+            aifina_studio::application::overlay_sandbox::effect_topic(key, true).into_owned()
+        } else {
+            format!("{} {}", method.as_str(), route_template)
+        };
         let mut route_params = extract_route_params(&route_template, path);
         if let Err(problem) = crate::routes::ukep::device::admit(
             &state,

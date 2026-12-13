@@ -187,6 +187,35 @@ CREATE INDEX IF NOT EXISTS sys_outbox_pending_tx_idx
 
 CALL axioma.install_paired_force_rls('public', 'sys_outbox', 'org_id', NULL, NULL, FALSE, FALSE, FALSE);
 
+-- Studio uses the existing receipt CAS and outbox with a distinct overlay topic.
+-- Keep axg_tenant and the normal production policies. Only authenticated publishers
+-- can create overlay rows. A branch cannot read, update or relabel the other's rows.
+DO $$
+DECLARE
+    rel TEXT;
+    discriminator TEXT;
+    scope TEXT;
+    editor TEXT := '(SELECT axioma.is_sandbox()) AND (SELECT axioma.current_actor_id()) IS NOT NULL
+        AND (SELECT axioma.current_active_persona()) IN (''org_admin'', ''instance_admin'')';
+BEGIN
+    FOREACH rel IN ARRAY ARRAY['cmd_receipt','sys_outbox'] LOOP
+        discriminator := CASE WHEN rel = 'cmd_receipt' THEN 'command_type' ELSE 'topic' END;
+        scope := format('(%I IN (''studio.overlay.schema.publish'', ''studio.overlay.schema.preview'',
+            ''studio.overlay.schema.rollback'', ''studio.overlay.record.create'', ''studio.overlay.link.create''))
+            = (SELECT axioma.is_sandbox())', discriminator);
+        EXECUTE format('DROP POLICY IF EXISTS studio_branch ON public.%I', rel);
+        EXECUTE format('CREATE POLICY studio_branch ON public.%I AS RESTRICTIVE FOR ALL TO axioma_app
+            USING (%s) WITH CHECK (%s)', rel, scope, scope);
+        EXECUTE format('DROP POLICY IF EXISTS studio_overlay_insert ON public.%I', rel);
+        EXECUTE format('CREATE POLICY studio_overlay_insert ON public.%I FOR INSERT TO axioma_app
+            WITH CHECK (%s)', rel, editor);
+    END LOOP;
+    DROP POLICY IF EXISTS studio_overlay_cas ON public.cmd_receipt;
+    EXECUTE format('CREATE POLICY studio_overlay_cas ON public.cmd_receipt FOR UPDATE TO axioma_app
+        USING (%s) WITH CHECK (%s)', editor, editor);
+END;
+$$;
+
 -- =============================================================================
 -- Data Plane `custody_blob` (Shared WORM / CAS File Custody Across Peers/Restarts)
 -- =============================================================================

@@ -5,6 +5,23 @@ use super::{
 };
 
 impl PlacementRouter {
+    // Direct commands and HTTP TX2 share the production delta feed. Overlay
+    // receipts stay on the branch, outside the live organization sequence.
+    pub(crate) fn stage_receipt(tx: &mut TenantTx<'_>, id: &str, event: OutboxEvent) {
+        if !tx.prologue().ctx.sandbox {
+            tx.stage_sync_change(
+                SyncChangelogDraft {
+                    entity_table: "cmd_receipt".to_owned(),
+                    id: id.into(),
+                    op_kind: "UPSERT".to_owned(),
+                    row_version: 1,
+                    payload_jcs: event.payload_jcs,
+                },
+                event.occurred_at_utc_ms,
+            );
+        }
+    }
+
     /// Executes Barrier 9 **atomic TX2 co-commit** in a SINGLE PostgreSQL transaction:
     /// 1. Acquires fenced `TenantTx` (8-GUC from verified `TenantCtx`, `FOR SHARE` on
     ///    `core_organization`, shared org advisory lock, `assert_write_admission`).
@@ -148,16 +165,7 @@ impl PlacementRouter {
                         let receipt_id =
                             complete_cmd_receipt_cas_pg19(tx.conn(), &org, &k, &t, status_code, &r)
                                 .await?;
-                        tx.stage_sync_change(
-                            SyncChangelogDraft {
-                                entity_table: "cmd_receipt".to_owned(),
-                                id: receipt_id.clone(),
-                                op_kind: "UPSERT".to_owned(),
-                                row_version: 1,
-                                payload_jcs: ev.payload_jcs.clone(),
-                            },
-                            ev.occurred_at_utc_ms,
-                        );
+                        Self::stage_receipt(tx, &receipt_id, ev);
                         Ok((receipt_id, r))
                     })
                 },

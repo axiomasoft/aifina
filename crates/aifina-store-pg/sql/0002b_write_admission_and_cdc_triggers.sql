@@ -5,7 +5,7 @@
 -- =============================================================================
 
 -- 1. Unified fail-closed Write Admission (sandbox, org, placement_epoch, local fence, authority)
-CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
+CREATE OR REPLACE FUNCTION axioma.assert_placement_admission(p_org_id TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -20,8 +20,11 @@ DECLARE
     v_recon_status TEXT;
     v_guc_epoch    BIGINT := axioma.current_placement_epoch();
 BEGIN
-    IF axioma.is_sandbox() THEN
-        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'
+    IF axioma.is_sandbox() AND (
+        axioma.current_actor_id() IS NULL OR p_org_id IS DISTINCT FROM axioma.current_org_id()
+        OR COALESCE(axioma.current_active_persona(), '') NOT IN ('org_admin', 'instance_admin')
+    ) THEN
+        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: Studio editor required'
             USING ERRCODE = '42501';
     END IF;
 
@@ -90,6 +93,22 @@ BEGIN
     END IF;
 END;
 $$;
+ALTER FUNCTION axioma.assert_placement_admission(TEXT) OWNER TO axioma_ledger_guard;
+REVOKE ALL ON FUNCTION axioma.assert_placement_admission(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION axioma.assert_placement_admission(TEXT) TO axioma_app, axioma_ledger_guard;
+
+-- Keep the production entrypoint closed to overlays, including unscoped callers.
+CREATE OR REPLACE FUNCTION axioma.assert_write_admission(p_org_id TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    IF axioma.is_sandbox() THEN
+        RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'
+            USING ERRCODE = '42501';
+    END IF;
+
+    PERFORM axioma.assert_placement_admission(p_org_id);
+END;
+$$;
 ALTER FUNCTION axioma.assert_write_admission(TEXT) OWNER TO axioma_ledger_guard;
 REVOKE ALL ON FUNCTION axioma.assert_write_admission(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION axioma.assert_write_admission(TEXT)
@@ -111,7 +130,14 @@ BEGIN
         END IF;
         RETURN NULL;
     END IF;
-    PERFORM axioma.assert_write_admission(axioma.current_org_id());
+    -- Only branch-protected Studio relations may use the sandbox writer.
+    IF axioma.is_sandbox() AND TG_TABLE_SCHEMA = 'public' AND TG_TABLE_NAME IN
+        ('studio_schema_revision','studio_schema_head','studio_index_job',
+         'cst_record','cst_module_link','cmd_receipt','sys_outbox') THEN
+        PERFORM axioma.assert_placement_admission(axioma.current_org_id());
+    ELSE
+        PERFORM axioma.assert_write_admission(axioma.current_org_id());
+    END IF;
     IF TG_LEVEL = 'ROW' THEN
         RETURN NEW;
     END IF;

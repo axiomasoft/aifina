@@ -43,7 +43,19 @@ pub async fn begin_write_tx_with_timeout<'a>(
             .await
             .map_err(PgStoreError::Metadata)?;
     }
-    if let Err(err) = tenant_tx.assert_write_admission().await {
+    // Sandbox writes still take all placement, authority and epoch fences. Statement
+    // guards admit only the Studio branch and its scoped receipts and events.
+    let admission = if ctx.sandbox {
+        sqlx::query("SELECT axioma.assert_placement_admission($1)")
+            .bind(&ctx.org_id)
+            .execute(tenant_tx.conn())
+            .await
+            .map(|_| ())
+            .map_err(|e| map_sqlx_error(e, &ctx.org_id))
+    } else {
+        tenant_tx.assert_write_admission().await
+    };
+    if let Err(err) = admission {
         let _ = tenant_tx.rollback().await;
         return Err(err);
     }
