@@ -21,6 +21,7 @@ aifina-tax.workspace = true
 aifina-org.workspace = true
 aifina-core = { workspace = true }
 aifina-xml-xsd.workspace = true
+quick-xml.workspace = true
 jsonschema.workspace = true
 zip.workspace = true
 aifina-olap = { workspace = true }

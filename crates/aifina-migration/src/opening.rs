@@ -2,6 +2,7 @@
 mod balances;
 mod certificate;
 mod documents;
+mod enterprise_export;
 mod registers;
 use crate::ingest::staging::authorize;
 use aifina_core::{
@@ -82,8 +83,44 @@ struct Package {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Mapping {
     target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    historic_fx: Option<HistoricFx>,
     source_class: crate::mapper::ai_coa_mapper::EconomicClass,
     target_class: crate::mapper::ai_coa_mapper::EconomicClass,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoricFx {
+    closing: [Money; 2],
+    quote: aifina_ledger::domain::fx::ExchangeQuote,
+    rounding: aifina_core::RoundingMode,
+}
+impl HistoricFx {
+    fn verify(
+        &self,
+        control: [Money; 2],
+        currency: CurrencyCode,
+        date: BusinessDate,
+    ) -> Result<(), ProblemDetails> {
+        use aifina_ledger::domain::fx::FxRateResolver;
+        let q = &self.quote;
+        if q.currency_to != currency
+            || q.currency_from == currency
+            || q.rate_date > date
+            || q.e_fx != q.currency_from.scale().decimals()
+            || q.e_func != currency.scale().decimals()
+            || q.source.trim().is_empty()
+            || q.rate_ref.trim().is_empty()
+        {
+            return Err(invalid("invalid historical exchange quote"));
+        }
+        for (foreign, base) in self.closing.into_iter().zip(control) {
+            if FxRateResolver::convert_money_to_base(foreign, q, self.rounding)? != base {
+                return Err(invalid("historical valuation differs from control"));
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -233,6 +270,8 @@ pub async fn query(
     verify_org(db, ctx).await?;
     let data = if key == DIFF {
         documents::diff(db, ctx, raw).await?
+    } else if let Ok(export) = serde_json::from_str::<enterprise_export::Quarter>(raw) {
+        enterprise_export::project(db, ctx, export).await?
     } else if let Ok(page) = serde_json::from_str::<BatchPage>(raw) {
         let after = page.after.as_ref().map_or("", PrefixedUlid::as_str);
         let rows=db.rows("SELECT id,raw FROM imp_row WHERE org_id=$1 AND batch_id=$2 AND id>$3 AND NOT is_sensitive ORDER BY id LIMIT 500",vec![ctx.org_id.as_str().into(),page.batch_id.as_str().into(),after.into()]).await?;

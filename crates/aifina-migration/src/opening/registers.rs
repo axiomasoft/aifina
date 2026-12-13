@@ -120,6 +120,8 @@ pub(super) async fn apply(
                         "76.ВА" | "76.VA" => "ISSUED_76VA",
                         _ => return Err(invalid("unknown advance VAT account")),
                     };
+                    // The VAT reader decodes the ledger key as TaxId, independently of the staging row.
+                    a[1] = new_id("tax")?;
                     a.pop();
                     a.extend([
                         invoice.as_str().into(),

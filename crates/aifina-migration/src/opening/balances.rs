@@ -204,12 +204,24 @@ pub(super) async fn post(
     }
     let mut positions = vec![];
     let mut control = vec![];
+    let mut fx = BTreeMap::new();
     for (source, [debit, credit]) in &donors {
         let d = decisions
             .get(source)
             .ok_or_else(|| invalid("mapping confirmation missing"))?;
         let target = &d.mapping().target;
-        for (side, amount) in [(LegSide::Debit, *debit), (LegSide::Credit, *credit)] {
+        let mut original = [*debit, *credit];
+        if let Some(pin) = &p.mappings[source].historic_fx {
+            if fx.insert(source, pin).is_some() {
+                return Err(invalid("ambiguous historical exchange quote"));
+            }
+            pin.verify([*debit, *credit], p.currency, date)?;
+            original = pin.closing;
+        }
+        for ((side, base_amount), amount) in [(LegSide::Debit, *debit), (LegSide::Credit, *credit)]
+            .into_iter()
+            .zip(original)
+        {
             if amount.minor < 0 {
                 return Err(invalid("negative sided control"));
             }
@@ -223,7 +235,7 @@ pub(super) async fn post(
                     AccountClass::Balance
                 },
                 amount,
-                base_amount: amount,
+                base_amount,
                 qty: None,
                 archive_vat: None,
                 is_tax_tracked_nu: false,
@@ -353,5 +365,14 @@ pub(super) async fn post(
         .map(|(e, id)| ((e.account.clone(), e.side == LegSide::Debit), id.clone()))
         .collect();
     registers::apply(db, ctx, p, date, &booked, now).await?;
-    Ok(Certificate{run:p.run_id.clone(),evidence:canonicalize_jcs_string(&serde_json::json!({"runId":p.run_id,"orgId":ctx.org_id,"donorId":p.donor_id,"reviewer":reviewer,"openingDate":date,"entries":posted,"gates":recon.gates,"subledgers":status})).map_err(failure)?})
+    let accounts: BTreeSet<_> = plan.entries().iter().map(|e| &e.account).collect();
+    let evidence = serde_json::json!({
+        "runId":p.run_id,"orgId":ctx.org_id,"donorId":p.donor_id,"reviewer":reviewer,
+        "openingDate":date,"entries":posted,"accounts":accounts,"historicFx":fx,
+        "gates":recon.gates,"subledgers":status
+    });
+    Ok(Certificate {
+        run: p.run_id.clone(),
+        evidence: canonicalize_jcs_string(&evidence).map_err(failure)?,
+    })
 }

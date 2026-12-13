@@ -131,6 +131,9 @@ pub(super) async fn sync<S: OpeningStore>(
             }
         }
     }
+    if run["status"] == "RECONCILED" {
+        db.execute("UPDATE imp_migration_run SET status='PARALLEL_RUN' WHERE tenant_id=$1 AND org_id=$2 AND id=$3 AND status='RECONCILED'",scoped(ctx,&r.run_id)).await?;
+    }
     receipt(&r.run_id)
 }
 #[derive(Deserialize)]
