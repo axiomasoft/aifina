@@ -216,9 +216,9 @@
 
 - [ ] `L208` (Tier A [Hydrogen xHigh]): - [PASS-2] P7.4b §6b.3 — apps/aifina-client/lib/src/shell/af_dual_persona_shell.dart:1 and apps/aifina-web/src/workbench/DetailSplitDocWorkbench.tsx:1. Measure the ten-document keyboard trace, 50 ms advance, 300 ms p95 paint and 10 s cold offline cockpit. Exercise MDI eviction, bookmarks, mobile layout and device-bound bank proof.
 - [ ] `L209` (Tier B [Neon High]): - [PASS-2] P7.4b §6b.4 — crates/aifina-docs/src/workbench.rs:1. Exercise disconnect before/after commit, same-key replay, duplicate/out-of-order receipts, RFC 9457 edit recovery, SQLite restart/upgrade and concurrent PostgreSQL 19 tenant isolation. *(dev-hardened W5.10b sha=d89490e5)*
-- [ ] `L210` (Tier B [Neon High]): - [PASS-2] P7.5a · `crates/aifina-schema-gen/src/metadata_tables/studio.rs:13` · Exercise installed SQLite and PostgreSQL scope isolation, upgrades, concurrent head CAS and immutable revision replay with the store adapters.
-- [ ] `L211` (Tier B [Neon Medium]): - [PASS-2] P7.5a · `crates/aifina-studio/src/application/publish_gatekeeper.rs:1` · Extend the fast admission cases to large dependency graphs, historical promotion sequences and multi-module overlay conflicts.
-- [ ] `L212` (Tier B [Neon High]): - **[PASS-2] P7.5a (Studio IR v2 & Zero-DDL CST Core):** Store adapters are wired in P7.5b. Concurrent head CAS/upgrade/RLS isolation E2E and large-graph/multi-module overlay conflict matrices remain for PASS-2.
+- [x] `L210` (Tier B [Neon High]): - [PASS-2] P7.5a · `crates/aifina-schema-gen/src/metadata_tables/studio.rs:13` · Exercise installed SQLite and PostgreSQL scope isolation, upgrades, concurrent head CAS and immutable revision replay with the store adapters. *(closed W5.10c sha=aab8503b)*
+- [x] `L211` (Tier B [Neon Medium]): - [PASS-2] P7.5a · `crates/aifina-studio/src/application/publish_gatekeeper.rs:1` · Extend the fast admission cases to large dependency graphs, historical promotion sequences and multi-module overlay conflicts. *(closed W5.10c sha=aab8503b)*
+- [x] `L212` (Tier B [Neon High]): - **[PASS-2] P7.5a (Studio IR v2 & Zero-DDL CST Core):** Store adapters are wired in P7.5b. Concurrent head CAS/upgrade/RLS isolation E2E and large-graph/multi-module overlay conflict matrices remain for PASS-2. *(closed W5.10c sha=aab8503b)*
 
 ### Card W5.11 — Tier B [Neon High] `[PG19 Docker]`
 
