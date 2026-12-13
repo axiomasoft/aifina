@@ -43,8 +43,8 @@ pub(crate) async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost,
     crate::apply_month_close_migration(db)?;
     db.execute_batch(aifina_org::SQLITE_STRICT_PII_VAULT_DDL)?;
     let jur = PrefixedUlid::generate("jur")?;
-    db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
-        VALUES(?1,1,'Company',?2,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}')", (ctx.org_id.as_str(), jur.as_str()))?;
+    db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+        VALUES(?1,?2,1,'Company',?3,'RUB','LEGAL_ENTITY',1,'ACTIVE','{}')", (ctx.org_id.as_str(), ctx.tenant_id.as_str(), jur.as_str()))?;
     db.execute("INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path)
         VALUES(?1,?2,1,'Main','main',1,'/')", (ctx.org_id.as_str(),DIRECTION))?;
     db.execute("INSERT INTO org_setting(id,org_id,created_at,key,value,value_type,declaration_version,updated_at)
