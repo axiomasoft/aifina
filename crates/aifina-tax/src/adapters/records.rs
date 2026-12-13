@@ -102,21 +102,16 @@ pub(super) async fn resolve(
         ),
         ("currency".into(), cur.to_string().into()),
     ]);
-    let rows = db.rows("SELECT CAST(amount_minor AS TEXT) AS amount,product_ref,qty_scaled11,CAST(line_no AS TEXT) AS line_no FROM doc_line WHERE org_id=$1 AND document_id=$2 ORDER BY line_no,id", vec![org.into(), input.source_doc_id.as_str().into()]).await?;
+    // Legacy PostgreSQL quantities are NUMERIC(28,0). Both adapters consume text.
+    let rows = db
+        .rows(
+            include_str!("../../sql/document_lines.sql"),
+            vec![org.into(), input.source_doc_id.as_str().into()],
+        )
+        .await?;
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
-        let value = Money::new(amount(&row, "amount")?, cur).map_err(missing)?;
-        let mut line = facts.clone();
-        line.insert("base_minor".into(), cel::Value::Int(value.minor));
-        line.insert("line_no".into(), cel::Value::Int(amount(&row, "line_no")?));
-        line.insert(
-            "qty_scaled11".into(),
-            field(&row, "qty_scaled11")?.to_owned().into(),
-        );
-        if let Some(product) = row.get("product_ref") {
-            line.insert("product_ref".into(), product.clone().into());
-        }
-        lines.push((value, line));
+        lines.push(line_facts(row, cur, &facts)?);
     }
     if lines.is_empty() {
         lines.push((base, facts));
@@ -152,4 +147,50 @@ pub async fn quote_document(
     now: i64,
 ) -> Result<Quote, ProblemDetails> {
     Ok(resolve(db, ctx, input, now).await?.quote)
+}
+
+type Facts = BTreeMap<String, cel::Value>;
+
+fn line_facts(
+    mut row: Row,
+    currency: CurrencyCode,
+    common: &Facts,
+) -> Result<(Money, Facts), ProblemDetails> {
+    let value = Money::new(amount(&row, "amount")?, currency).map_err(missing)?;
+    let mut line = common.clone();
+    line.insert("base_minor".into(), cel::Value::Int(value.minor));
+    line.insert("line_no".into(), cel::Value::Int(amount(&row, "line_no")?));
+    let quantity = row
+        .remove("qty_scaled11")
+        .ok_or_else(|| missing("qty_scaled11"))?;
+    line.insert("qty_scaled11".into(), quantity.into());
+    if let Some(product) = row.remove("product_ref") {
+        line.insert("product_ref".into(), product.into());
+    }
+    Ok((value, line))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_quantity_stays_decimal_text_beyond_i64() -> Result<(), Box<dyn std::error::Error>> {
+        let cur = CurrencyCode::parse("USD")?;
+        let mut row = Row::from([
+            ("amount".into(), "73".into()),
+            ("line_no".into(), "2".into()),
+        ]);
+        let common = Facts::from([("base_minor".into(), cel::Value::Int(100))]);
+        let err = line_facts(row.clone(), cur, &common).unwrap_err();
+        assert_eq!((err.status, err.detail.as_str()), (422, "qty_scaled11"));
+        let quantity = "1234567890123456789012345678";
+        row.insert("qty_scaled11".into(), quantity.into());
+        let (amount, facts) = line_facts(row, cur, &common)?;
+        assert_eq!(amount.minor, 73);
+        assert_eq!(facts["base_minor"], cel::Value::Int(73));
+        assert_eq!(facts["qty_scaled11"], cel::Value::from(quantity.to_owned()));
+        assert!(!facts.contains_key("product_ref"));
+        Ok(())
+    }
 }
