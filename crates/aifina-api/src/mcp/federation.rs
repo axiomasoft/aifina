@@ -86,5 +86,9 @@ pub(super) fn scrub(
         .with_lock(|st| st.scrub_json_for_session(&ctx.org_id, &ctx.session_id, data))?;
     let text = String::from_utf8(JcsBudget::Result.encode(&value).map_err(budget_problem)?)
         .map_err(invalid)?;
-    Ok(json!({"content":[{"type":"text","text":text}],"isError":false}))
+    Ok(json!({
+        "structuredContent": value,
+        "content": [{"type":"text","text":text}],
+        "isError": false
+    }))
 }

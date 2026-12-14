@@ -219,6 +219,15 @@ impl ToolDefinition<'_> {
                     "idempotentCommit":self.annotations.idempotent_hint},"ai_forbidden":self.ai_forbidden(),"annotations":self.annotations},
             "x-provenance":self.provenance,
         });
+        if self.id == ToolId::Federation(1) {
+            descriptor["outputSchema"] =
+                serde_json::from_str(federation_6_tools::SETTLEMENT_SCHEMA)
+                    .map_err(|_| CatalogError::InvalidDescriptor(self.logical_name.into()))?;
+            let action = &mut descriptor["_meta"]["dev.agentools/action"];
+            action["side_effect"] = action["sideEffect"].clone();
+            action["idempotent_commit"] = action["idempotentCommit"].clone();
+        }
+        // Hash the full descriptor including _meta, before inserting only the pin.
         let digest = aifina_core::jcs_sha256_hex(&descriptor)
             .map_err(|_| CatalogError::InvalidDescriptor(self.logical_name.into()))?;
         descriptor["_meta"]["com.axioma/schemaPin"] = json!(format!("sha256:{digest}"));

@@ -1,6 +1,9 @@
 //! Canonical Sibling facade declarations from S03.04.
 use super::{ToolDefinition, ToolId::Federation, arguments::*, declaration};
 
+pub(super) const SETTLEMENT_SCHEMA: &str =
+    include_str!("../../../../../contracts/schemas/f01-deal-settlement.v1.schema.json");
+
 #[rustfmt::skip]
 pub(super) const TOOLS: [ToolDefinition<'static>; 6] = [
     // federation
