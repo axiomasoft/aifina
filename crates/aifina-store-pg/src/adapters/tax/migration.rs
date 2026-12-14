@@ -30,6 +30,22 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         &aifina_schema_gen::archive_tables::upgrade_sql(true)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?,
     );
+    // Pre-VAT installations need the parent of the acquiring fee invoice FK
+    // before treasury runs. The full VAT migration follows this transaction.
+    if sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.ru_vat_invoice') IS NULL")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(backend)?
+    {
+        let invoice = aifina_schema_gen::ru_vat_tables::new_tables()
+            .into_iter()
+            .find(|t| t.name == "ru_vat_invoice")
+            .ok_or_else(|| PgStoreError::Backend("missing VAT invoice spec".into()))?;
+        ddl.push_str(
+            &aifina_schema_gen::DualDbDdlCompiler::compile_pg19(&invoice)
+                .map_err(|e| PgStoreError::Backend(e.to_string()))?,
+        );
+    }
     // Register-only deployments predate receipts. The slip upgrade references
     // receipts before the general bank installer runs, so install that parent first.
     let needs_receipts: bool = sqlx::query_scalar(
