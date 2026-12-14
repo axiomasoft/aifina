@@ -37,7 +37,7 @@ pub async fn begin_write_tx_with_timeout<'a>(
         TenantTxPrologue::write(ctx.clone()).with_statement_timeout_ms(statement_timeout_ms);
     let mut tenant_tx = TenantTx::begin(pool, prologue).await?;
     if let Ok(Some(period)) = DOCUMENT_PERIOD.try_with(|day| *day) {
-        use aifina_store_sqlite::adapters::hitl::lock_periods;
+        use aifina_docs::adapters::hitl::lock_periods;
         let mut db = crate::adapters::tax::transaction::Transaction(tenant_tx.conn());
         lock_periods(&mut db, &ctx.org_id, period, true)
             .await

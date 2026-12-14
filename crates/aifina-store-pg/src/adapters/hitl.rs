@@ -3,8 +3,8 @@ use crate::{PgCommandBus, PgStoreError, outbox::IdempotentClaimOutcome as Claim}
 use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
+use aifina_docs::adapters::hitl::{self, Action, COMMAND, denied, invalid};
 use aifina_ports::{CommandEnvelope, CommandReceipt, HitlDecision, OutboxEvent};
-use aifina_store_sqlite::adapters::hitl::{self, Action, COMMAND, denied, invalid};
 impl PgCommandBus {
     pub(crate) async fn confirm(
         &self,

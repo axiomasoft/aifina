@@ -1,8 +1,10 @@
 //! Only a digest-pinned ATCP with an externally registered signing key can add global sources.
 use super::*;
+use aifina_docs::legal_rag::sources::LegalSources;
 use aifina_docs::legal_rag::{LegalPeriod, NormKey};
 use aifina_tax::ports::Param;
 use ed25519_dalek::{Signature, VerifyingKey};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]

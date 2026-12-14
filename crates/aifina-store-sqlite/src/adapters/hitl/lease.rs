@@ -41,5 +41,5 @@ pub fn finish(
     now: i64,
 ) -> Result<(), ProblemDetails> {
     let changed=db.execute("UPDATE cmd_receipt SET status='COMPLETED',result_json=?4,status_code=200,updated_at=?5 WHERE org_id=?1 AND idempotency_key=?2 AND lease_token=?3 AND lease_until_epoch_secs>?6 AND status='IN_PROGRESS'",params![ctx.org_id.as_str(),key,token,result,now,now/1000]).map_err(invalid)?;
-    super::transaction::one(changed.try_into().map_err(invalid)?)
+    super::require_single_decision(changed.try_into().map_err(invalid)?)
 }

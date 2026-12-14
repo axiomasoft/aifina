@@ -37,7 +37,7 @@ impl PgCommandBus {
                 .map(|(receipt, _)| Some(receipt))
                 .map_err(|e| e.to_problem_details());
         }
-        if cmd.command_key == aifina_store_sqlite::adapters::hitl::COMMAND {
+        if cmd.command_key == aifina_docs::adapters::hitl::COMMAND {
             return self.confirm(ctx, cmd).await.map(Some);
         }
         if cmd.command_key == "lic.envelope.override" {

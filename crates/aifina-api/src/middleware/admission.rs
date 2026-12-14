@@ -178,8 +178,7 @@ pub(super) async fn execute_barriers_2_to_9(
         if key == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT {
             return jcs_problem_response(&aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }
-        if let Some(ability) = aifina_store_sqlite::adapters::legal_evidence::command_ability(&key)
-        {
+        if let Some(ability) = aifina_docs::adapters::legal_evidence::command_ability(&key) {
             match state.authz.evaluate_and_record_trace(
                 &tenant_ctx,
                 ability,

@@ -1,7 +1,7 @@
 //! Shared journal transitions on the routed transaction after the tenant prologue.
 use crate::{PgStoreError, TenantTx};
 use aifina_core::{OrgId, ProblemDetails, TenantCtx, TenantId};
-use aifina_store_sqlite::adapters::hitl::invalid;
+use aifina_docs::adapters::hitl::invalid;
 pub(crate) async fn apply(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
@@ -14,7 +14,7 @@ pub(crate) async fn apply(
         now,
         |action| async move {
             use aifina_store_sqlite::adapters::assistant_metering::Billing;
-            let store = store.ok_or_else(aifina_store_sqlite::adapters::hitl::denied)?;
+            let store = store.ok_or_else(aifina_docs::adapters::hitl::denied)?;
             match action {
                 Billing::Local(lic) => lic.verify(
                     &store.config.verifying_keys,

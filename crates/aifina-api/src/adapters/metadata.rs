@@ -23,7 +23,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/metadata/views/{key}", get(read))
 }
 pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
-    if let Some(a) = aifina_store_sqlite::adapters::legal_evidence::command_ability(key) {
+    if let Some(a) = aifina_docs::adapters::legal_evidence::command_ability(key) {
         return Some(a);
     }
     aifina_store_pg::adapters::metadata::command_ability(
@@ -32,7 +32,7 @@ pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
     )
 }
 pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
-    if let Some(a) = aifina_store_sqlite::adapters::legal_evidence::query_ability(key) {
+    if let Some(a) = aifina_docs::adapters::legal_evidence::query_ability(key) {
         return Some(a);
     }
     if let Some(a) = aifina_ledger::adapters::coa::query_ability(key)
@@ -95,7 +95,7 @@ async fn command(
     ) {
         return crate::routes::treasury::command(s, ctx, &key, StatusCode::CREATED).await;
     }
-    if aifina_store_sqlite::adapters::legal_evidence::command_ability(&key).is_some() {
+    if aifina_docs::adapters::legal_evidence::command_ability(&key).is_some() {
         return dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, |_| {
             serde_json::json!({})
         })

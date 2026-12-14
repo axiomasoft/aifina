@@ -1,12 +1,11 @@
 //! PG 19 `TenantTx` (8-GUC) holding elimination writer and `ROLLUP`/`CUBE` consolidation reads.
 
 use aifina_core::{CurrencyCode, OrgId, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
-use aifina_ledger::domain::coa::{BookScope, LegSide};
-use aifina_org::tenancy_hierarchy::OrgKind;
-use aifina_store_sqlite::adapters::holding::{
-    ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF, EliminationLedgerLeg, EliminationPostInput,
-    EliminationPostReceipt,
+use aifina_ledger::adapters::holding::{
+    EliminationLedgerLeg, EliminationPostInput, EliminationPostReceipt, require_reconciled,
 };
+use aifina_ledger::domain::coa::LegSide;
+use aifina_org::tenancy_hierarchy::OrgKind;
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::{PgStoreError, TenantTx};
@@ -133,41 +132,17 @@ pub async fn post_elimination_snapshot(
             .fetch_optional(tx.conn())
             .await
             .map_err(pg_err)?;
-    if in_.book_scope != BookScope::MgmtElim
-        || kind.as_deref() != Some(OrgKind::VirtualElimination.as_sql_str())
-    {
-        return Err(ProblemDetails::from_code(
-            ERR_RSBU_WRITE_FORBIDDEN,
-            "VIRTUAL_ELIMINATION + MGMT_ELIM required",
-        )
-        .with_status(403));
-    }
+    in_.authorize(kind.as_deref() == Some(OrgKind::VirtualElimination.as_sql_str()))?;
     let ((snap, pair), (per, cls, _), (_, rev_on, _, ts)) = (&in_.refs, &in_.labels, &in_.meta);
     let unresolved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.grp_intercompany_pair WHERE org_id=$1 AND posting_period=$2 AND match_status='UNRESOLVED_DIFF'").bind(in_.org_id.as_str()).bind(per).fetch_one(tx.conn()).await.map_err(pg_err)?;
-    if unresolved > 0 {
-        return Err(ProblemDetails::from_code(
-            ERR_UNRESOLVED_ICMR_DIFF,
-            format!("blocked by {unresolved} UNRESOLVED_DIFF pair(s)"),
-        )
-        .with_status(409));
-    }
+    require_reconciled(unresolved)?;
     let prior: Option<(String, String)> = sqlx::query_as("SELECT snapshot_id,eliminated_entry_id FROM public.grp_vgo_elimination WHERE org_id=$1 AND posting_period=$2 AND ic_pair_id=$3 AND vgo_class=$4 ORDER BY created_at_ms DESC,id DESC LIMIT 1").bind(in_.org_id.as_str()).bind(per).bind(pair.as_str()).bind(cls).fetch_optional(tx.conn()).await.map_err(pg_err)?;
     let (prior_snapshot_reversal_id, reversal_entry_id) = if let Some((ps, pe)) = prior {
         let rows: Vec<(String, String, i64)> = sqlx::query_as("SELECT account_version_id,side,amount_minor FROM public.fin_journal_line WHERE org_id=$1 AND entry_id=$2 ORDER BY line_no ASC").bind(in_.org_id.as_str()).bind(&pe).fetch_all(tx.conn()).await.map_err(pg_err)?;
-        let legs: Vec<_> = rows
+        let legs = rows
             .into_iter()
-            .map(|(a, s, amt)| {
-                Ok(EliminationLedgerLeg {
-                    account_version_id: PrefixedUlid::parse(&a).map_err(pg_err)?,
-                    side: if s == "debit" {
-                        LegSide::Credit
-                    } else {
-                        LegSide::Debit
-                    },
-                    amount_minor: amt,
-                })
-            })
-            .collect::<Result<_, ProblemDetails>>()?;
+            .map(EliminationLedgerLeg::reverse)
+            .collect::<Result<Vec<_>, _>>()?;
         let rid = PrefixedUlid::generate("jrn").map_err(pg_err)?;
         seal_pg(tx, in_, &rid, "Prior VGO snapshot reversal", &legs).await?;
         (Some(PrefixedUlid::parse(&ps).map_err(pg_err)?), Some(rid))

@@ -5,8 +5,8 @@ use aifina_core::{
     PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string,
     jcs_sha256_hex,
 };
+use aifina_docs::adapters::hitl::{Action, Source, TOOL, denied, invalid};
 use aifina_ports::{HitlDecision, HumanActorProof, Proposal, StructuredDiffPreview};
-use aifina_store_sqlite::adapters::hitl::{Action, Source, TOOL, denied, invalid};
 use codec::{Codec, State};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};

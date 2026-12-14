@@ -91,7 +91,7 @@ impl Repository<'_> {
                 .unwrap_or(Value::Null)),
             MetadataQuery::Studio(module, report) => {
                 let mut tx = crate::adapters::tax::transaction::Transaction(self.conn);
-                aifina_store_sqlite::adapters::metadata::studio_revision::view(
+                aifina_docs::adapters::studio_revision::view(
                     &mut tx,
                     self.ctx,
                     self.sandbox,

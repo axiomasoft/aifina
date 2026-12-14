@@ -2,8 +2,8 @@
 use super::tax::transaction::Transaction;
 use crate::{PgStoreError, PlacementRouter, TenantTx};
 use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_docs::adapters::legal_evidence;
 use aifina_ports::{QueryPage, QueryRequest};
-use aifina_store_sqlite::adapters::legal_evidence;
 pub(crate) async fn query(
     router: &PlacementRouter,
     ctx: &TenantCtx,
@@ -50,21 +50,29 @@ pub(crate) async fn write(
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
-    legal_evidence::write(&mut Transaction(tx.conn()), ctx, k, payload, req, c, false)
-        .await
-        .map_err(|error| {
-            if k == legal_evidence::IMPORT && error.code == "aifina.tax.conflict" {
-                PgStoreError::Metadata(
-                    ProblemDetails::from_code(
-                        "aifina.idempotency.payload_mismatch",
-                        "Immutable legal source differs",
-                    )
-                    .with_status(409),
+    aifina_store_sqlite::adapters::legal_evidence::write(
+        &mut Transaction(tx.conn()),
+        ctx,
+        k,
+        payload,
+        req,
+        c,
+        false,
+    )
+    .await
+    .map_err(|error| {
+        if k == legal_evidence::IMPORT && error.code == "aifina.tax.conflict" {
+            PgStoreError::Metadata(
+                ProblemDetails::from_code(
+                    "aifina.idempotency.payload_mismatch",
+                    "Immutable legal source differs",
                 )
-            } else {
-                PgStoreError::Metadata(error)
-            }
-        })
+                .with_status(409),
+            )
+        } else {
+            PgStoreError::Metadata(error)
+        }
+    })
 }
 
 pub mod seal;

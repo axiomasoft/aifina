@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use aifina_core::{CurrencyCode, Money, ProblemDetails, WireMoney};
+use aifina_ledger::adapters::holding::{ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF};
 use aifina_ledger::domain::coa::BookScope;
 use aifina_licensing::op_registry::{OperationLicenseClass, classify_http_operation};
 use aifina_org::tenancy_hierarchy::OrgKind;
 use aifina_ports::QueryRequest;
-use aifina_store_sqlite::adapters::holding::{ERR_RSBU_WRITE_FORBIDDEN, ERR_UNRESOLVED_ICMR_DIFF};
 use axum::{
     Router,
     extract::{Extension, State},

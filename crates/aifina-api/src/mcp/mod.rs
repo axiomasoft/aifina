@@ -310,7 +310,7 @@ async fn dispatch(
                 ("aifina_bank_post_tx_categorization", _) => {
                     Some(tool_execution::categorize(state, ctx, &req.params, key).await)
                 }
-                (aifina_store_sqlite::adapters::hitl::TOOL, Some(tool)) => {
+                (aifina_docs::adapters::hitl::TOOL, Some(tool)) => {
                     Some(hitl::invoke(state, ctx, tool, &req.params, &id, now_secs).await)
                 }
                 (
@@ -336,7 +336,7 @@ async fn dispatch(
                 };
             }
             // Route EVERY MCP read strictly through `SemanticQuery` with `channel = "mcp_tool"`.
-            use aifina_store_sqlite::adapters::legal_evidence::{CHECK, SEARCH};
+            use aifina_docs::adapters::legal_evidence::{CHECK, SEARCH};
             let evidence_view = definition.and_then(|t| match t.id {
                 catalog::ToolId::Business(124) => Some(SEARCH),
                 catalog::ToolId::Business(45) => Some(CHECK),
@@ -358,7 +358,7 @@ async fn dispatch(
                     use aifina_store_sqlite::adapters::scenario::sibling::{ACTS, SETTLEMENT};
                     if matches!(
                         view.as_str(),
-                        SETTLEMENT | ACTS | aifina_store_sqlite::adapters::legal_evidence::SUMMARY
+                        SETTLEMENT | ACTS | aifina_docs::adapters::legal_evidence::SUMMARY
                     ) {
                         return crate::wire::jcs_problem_response(&federation::denied());
                     }

@@ -10,8 +10,9 @@ use crate::pool_factory::PgStoreError;
 use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
+use aifina_docs::adapters::legal_evidence;
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, OutboxEvent};
-use aifina_store_sqlite::adapters::{legal_evidence, metadata::pre_enrich};
+use aifina_store_sqlite::adapters::metadata::pre_enrich;
 mod admission;
 use serde_json::{Value, json};
 use std::sync::Arc;

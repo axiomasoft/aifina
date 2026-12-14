@@ -1,7 +1,7 @@
 //! Studio product checks run on the command's admitted TenantTx connection.
 use super::db;
 use aifina_core::{ProblemDetails, TenantCtx};
-use aifina_store_sqlite::adapters::metadata::studio_revision as shared;
+use aifina_docs::adapters::studio_revision as shared;
 use aifina_studio::application::overlay_sandbox::{ActiveRevision, RevisionCommand};
 use serde_json::Value;
 

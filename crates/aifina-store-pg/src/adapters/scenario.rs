@@ -20,7 +20,7 @@ impl ScenarioJournal for Transaction<'_> {
     ) -> Result<String, ProblemDetails> {
         super::journal::dispatch(self.0, ctx, command, payload, key, now)
             .await?
-            .ok_or_else(|| aifina_store_sqlite::adapters::hitl::invalid("missing journal handler"))
+            .ok_or_else(|| aifina_docs::adapters::hitl::invalid("missing journal handler"))
     }
 }
 pub(crate) async fn write(

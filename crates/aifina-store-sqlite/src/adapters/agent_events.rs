@@ -98,10 +98,7 @@ impl Evidence {
 
 /// Parent ownership also supports legacy standalone databases with a derived tenant ID.
 pub const ORG: &str = "SELECT functional_currency FROM core_organization WHERE id=$1 AND (tenant_account_id=$2 OR (tenant_account_id IS NULL AND substr(id,5)=substr($2,5)))";
-/// Create the agent's execution session on first authorized call.
-pub const SESSION: &str = "INSERT INTO agt_session(org_id,id,actor_id,created_at_ms) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,id) DO NOTHING";
-/// Start a run for this direct invocation.
-pub const RUN: &str = "INSERT INTO agt_run(org_id,id,session_id,started_at_ms,disclosed_tools_count) SELECT org_id,$2,id,$4,0 FROM agt_session WHERE org_id=$1 AND id=$3 AND actor_id=$5";
+pub use aifina_docs::adapters::hitl::{RUN, SESSION};
 /// Append the immutable arguments, result and claim-check.
 pub const EVENT: &str = "INSERT INTO agt_events(org_id,id,run_id,tool_name,created_at_ms,arguments,result,metadata) VALUES($1,$2,$2,$3,$4,$5,$6,$7)";
 fn denied() -> ProblemDetails {

@@ -178,6 +178,11 @@ impl FrozenPlanBounds {
         &self.plan_sha256
     }
 
+    /// Binary form of the same frozen JCS digest for transaction-bound comparisons.
+    pub fn plan_digest(&self) -> Result<Vec<u8>, ProblemDetails> {
+        hex::decode(&self.plan_sha256).map_err(invalid)
+    }
+
     /// Derive the exact plan and challenge to present at the human step-up ceremony.
     pub fn decision(&self, choice: &HitlDecision) -> Result<PendingDecision, ProblemDetails> {
         let (action, plan) = match choice {

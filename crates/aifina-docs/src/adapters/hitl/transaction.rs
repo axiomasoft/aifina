@@ -1,5 +1,5 @@
 use super::*;
-use aifina_tax::ports::{Param, TaxStorePort};
+use aifina_ports::{DualDbSqlTx, SqlParam as Param};
 
 macro_rules! bind { ($($value:expr),* $(,)?) => {vec![$(Param::from($value)),*]} }
 fn conflict(field: &str) -> ProblemDetails {
@@ -10,7 +10,8 @@ fn conflict(field: &str) -> ProblemDetails {
     .with_status(409)
     .with_hint("Refresh the document and request a new proposal.")
 }
-pub(super) fn one(count: u64) -> Result<(), ProblemDetails> {
+/// A consumed or expired decision cannot acquire another lease or change the journal.
+pub fn require_single_decision(count: u64) -> Result<(), ProblemDetails> {
     if count == 1 {
         Ok(())
     } else {
@@ -24,19 +25,16 @@ pub(super) fn one(count: u64) -> Result<(), ProblemDetails> {
 }
 /// Lock and validate both accounting calendars before placement admission.
 pub async fn lock_periods(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     org: &str,
     day: aifina_core::BusinessDate,
     pg: bool,
 ) -> Result<(), ProblemDetails> {
     let period = day.to_string();
     let share = if pg { " FOR SHARE" } else { "" };
-    let mut rows=db.rows(&format!("SELECT lock_status FROM fin_period_lock WHERE org_id=$1 AND period_id=$2 AND book_code IN ('MGMT','RSBU') ORDER BY book_code{share}"),vec![org.into(),period[..7].into()]).await?;
-    rows.extend(db.rows(&format!("SELECT lock_status FROM tax_period_lock WHERE org_id=$1 AND period_start<=$2 AND period_end>=$2 ORDER BY id{share}"),bind![org,period]).await?);
-    if rows
-        .iter()
-        .any(|r| r.get("lock_status").is_none_or(|s| s != "OPEN"))
-    {
+    let mut rows=db.query_rows(&format!("SELECT lock_status FROM fin_period_lock WHERE org_id=$1 AND period_id=$2 AND book_code IN ('MGMT','RSBU') ORDER BY book_code{share}"),vec![org.into(),period.get(..7).ok_or_else(denied)?.into()]).await?;
+    rows.extend(db.query_rows(&format!("SELECT lock_status FROM tax_period_lock WHERE org_id=$1 AND period_start<=$2 AND period_end>=$2 ORDER BY id{share}"),bind![org,period]).await?);
+    if rows.iter().any(|r| r.text("lock_status") != Ok("OPEN")) {
         return Err(conflict("period_lock"));
     }
     Ok(())
@@ -45,14 +43,13 @@ const INSERT: &str = "INSERT INTO agt_confirmation_tokens(org_id,id,run_id,plan_
 /// Compare stored facts and consume the exact token on the caller's receipt transaction.
 /// A returned primary posting is executed before that same transaction commits.
 pub async fn apply(
-    db: &mut impl TaxStorePort,
+    db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     a: &Action,
     now: i64,
     key: &str,
     pg: bool,
 ) -> Result<Option<Value>, ProblemDetails> {
-    use crate::adapters::agent_events::{RUN, SESSION};
     let p = &a.proposal;
     let org = ctx.org_id.as_str();
     if p.org_id != ctx.org_id
@@ -88,13 +85,13 @@ pub async fn apply(
     if !pg && !rejecting {
         lock_periods(db, org, group.occurred_on, false).await?;
     }
-    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
-    let placement=db.rows(&format!("SELECT id FROM core_organization WHERE id=$1 AND placement_epoch=$2 AND write_fence_state='ACTIVE'{share}"),vec![org.into(),a.source.placement_epoch.into()]).await?;
+    db.verify_org(ctx).await?;
+    let placement=db.query_rows(&format!("SELECT id FROM core_organization WHERE id=$1 AND placement_epoch=$2 AND write_fence_state='ACTIVE'{share}"),vec![org.into(),a.source.placement_epoch.into()]).await?;
     if placement.len() != 1 {
         return Err(conflict("placement_epoch"));
     }
     if !rejecting {
-        let facts=db.rows(&format!("SELECT currency,CAST(total_minor AS TEXT) AS gross,CAST(total_tax_minor AS TEXT) AS vat,CAST(draft_revision AS TEXT) AS revision,CAST(economic_date AS TEXT) AS economic FROM doc_header WHERE org_id=$1 AND id=$2 AND status='DRAFT'{lock}"),vec![org.into(),p.target_id.as_str().into()]).await?;
+        let facts=db.query_rows(&format!("SELECT currency,CAST(total_minor AS TEXT) AS gross,CAST(total_tax_minor AS TEXT) AS vat,CAST(draft_revision AS TEXT) AS revision,CAST(economic_date AS TEXT) AS economic FROM doc_header WHERE org_id=$1 AND id=$2 AND status='DRAFT'{lock}"),vec![org.into(),p.target_id.as_str().into()]).await?;
         let row = facts.first().ok_or_else(|| conflict("doc_id"))?;
         for (field, expected) in [
             ("gross", a.source.gross.minor.to_string()),
@@ -103,7 +100,7 @@ pub async fn apply(
             ("revision", a.source.revision.to_string()),
             ("economic", group.economic_date.to_string()),
         ] {
-            if row.get(field) != Some(&expected) {
+            if row.text(field)? != expected {
                 return Err(conflict(field));
             }
         }
@@ -115,7 +112,7 @@ pub async fn apply(
         }
     }
     let id = p.plan_id.as_str();
-    let sha = Param::Bytes(hex::decode(frozen.plan_sha256()).map_err(invalid)?);
+    let sha = Param::Bytes(frozen.plan_digest()?);
     let actor = ctx.actor_id.as_str();
     let session_id = ctx.session_id.as_str();
     let insert = |confirm: &str, rev: u32, sha: Param, token: Vec<u8>, status: &str| {
@@ -133,11 +130,8 @@ pub async fn apply(
     };
     db.execute(SESSION, bind![org, session_id, actor, now])
         .await?;
-    let session=db.rows(&format!("SELECT CASE WHEN is_tainted THEN 'y' ELSE 'n' END AS taint FROM agt_session WHERE org_id=$1 AND id=$2 AND actor_id=$3{lock}"),vec![org.into(),ctx.session_id.as_str().into(),ctx.actor_id.as_str().into()]).await?;
-    let taint = session
-        .first()
-        .and_then(|r| r.get("taint"))
-        .ok_or_else(denied)?;
+    let session=db.query_rows(&format!("SELECT CASE WHEN is_tainted THEN 'y' ELSE 'n' END AS taint FROM agt_session WHERE org_id=$1 AND id=$2 AND actor_id=$3{lock}"),vec![org.into(),ctx.session_id.as_str().into(),ctx.actor_id.as_str().into()]).await?;
+    let taint = session.first().ok_or_else(denied)?.text("taint")?;
     if taint != "n" {
         return Err(denied());
     }
@@ -149,9 +143,9 @@ pub async fn apply(
             return Err(denied());
         }
         let run = bind![org, id, session_id, now, actor];
-        one(db.execute(RUN, run).await?)?;
+        require_single_decision(db.execute(RUN, run).await?)?;
         let row = insert(id, 1, sha, a.token_digest.to_vec(), "pending");
-        one(db.execute(INSERT, row).await?)?;
+        require_single_decision(db.execute(INSERT, row).await?)?;
         return Ok(None);
     };
     let (verified, challenge) = a.verify_choice(ctx, now, &frozen, input)?;
@@ -161,7 +155,7 @@ pub async fn apply(
         HitlDecision::Approve => ("committed", "approve"),
         HitlDecision::EditAndCommit { .. } => ("superseded", "edit_and_commit"),
     };
-    one(db.execute("UPDATE agt_confirmation_tokens SET status=$7 WHERE org_id=$1 AND id=$2 AND plan_id=$2 AND revision=1 AND plan_sha256=$3 AND token_digest=$4 AND expires_at_ms>$5 AND initiator_actor_id=$6 AND status='pending'",vec![org.into(),id.into(),sha,Param::Bytes(a.token_digest.to_vec()),now.into(),p.initiator_actor_id.as_str().into(),status.into()]).await?)?;
+    require_single_decision(db.execute("UPDATE agt_confirmation_tokens SET status=$7 WHERE org_id=$1 AND id=$2 AND plan_id=$2 AND revision=1 AND plan_sha256=$3 AND token_digest=$4 AND expires_at_ms>$5 AND initiator_actor_id=$6 AND status='pending'",vec![org.into(),id.into(),sha,Param::Bytes(a.token_digest.to_vec()),now.into(),p.initiator_actor_id.as_str().into(),status.into()]).await?)?;
     let mut confirmation = p.plan_id.clone();
     let edited = matches!(choice, HitlDecision::EditAndCommit { .. });
     if edited {
@@ -170,7 +164,7 @@ pub async fn apply(
         let ConfirmedDecision::Commit(next) = verified else {
             return Err(denied());
         };
-        let digest = Param::Bytes(hex::decode(next.plan_sha256()).map_err(invalid)?);
+        let digest = Param::Bytes(next.plan_digest()?);
         let token = Sha256::digest(confirmation.as_str().as_bytes()).to_vec();
         let row = insert(
             confirmation.as_str(),
@@ -179,7 +173,7 @@ pub async fn apply(
             token,
             "committed",
         );
-        one(db.execute(INSERT, row).await?)?;
+        require_single_decision(db.execute(INSERT, row).await?)?;
         db.execute("UPDATE org_categorization_memory SET confirmed_count=0 WHERE org_id=$1 AND party_id=(SELECT party_id FROM doc_header WHERE org_id=$1 AND id=$2) AND category=$3",bind![org,p.target_id.as_str(),a.initial_account.as_str()]).await?;
     }
     let terminal = if rejecting {
@@ -191,14 +185,11 @@ pub async fn apply(
         .then_some("PROPOSAL_EDITED_BY_HUMAN")
         .into_iter()
         .chain([terminal]);
-    let receipts=db.rows("SELECT id FROM cmd_receipt WHERE org_id=$1 AND idempotency_key=$2 AND status='IN_PROGRESS'",bind![org,key]).await?;
-    let receipt_id = receipts
-        .first()
-        .and_then(|r| r.get("id"))
-        .ok_or_else(denied)?;
+    let receipts=db.query_rows("SELECT id FROM cmd_receipt WHERE org_id=$1 AND idempotency_key=$2 AND status='IN_PROGRESS'",bind![org,key]).await?;
+    let receipt_id = receipts.first().ok_or_else(denied)?.text("id")?;
     for event in events {
         let meta=canonicalize_jcs_string(&json!({"event":event,"cmdReceiptId":receipt_id,"actor":ctx.actor_id,"previousAccount":a.initial_account,"account":a.account,"challenge":challenge})).map_err(invalid)?;
-        one(db.execute("INSERT INTO agt_events(org_id,id,run_id,tool_name,confirmation_id,hitl_decision,created_at_ms,arguments,result,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",vec![org.into(),PrefixedUlid::generate("evt").map_err(invalid)?.as_str().into(),id.into(),TOOL.into(),confirmation.as_str().into(),decision.into(),now.into(),"{}".into(),a.response.clone().into(),meta.into()]).await?)?;
+        require_single_decision(db.execute("INSERT INTO agt_events(org_id,id,run_id,tool_name,confirmation_id,hitl_decision,created_at_ms,arguments,result,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",vec![org.into(),PrefixedUlid::generate("evt").map_err(invalid)?.as_str().into(),id.into(),TOOL.into(),confirmation.as_str().into(),decision.into(),now.into(),"{}".into(),a.response.clone().into(),meta.into()]).await?)?;
     }
     Ok((!rejecting).then(
         || json!({"docId":p.target_id,"expectedDraftRevision":a.source.revision,"journal":group}),

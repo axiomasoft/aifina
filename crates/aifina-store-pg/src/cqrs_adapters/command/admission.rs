@@ -23,13 +23,13 @@ impl PgCommandBus {
         use aifina_store_sqlite::adapters::scenario;
         if let Some(ability) = legal_evidence::command_ability(&cmd.command_key) {
             if current_pg_sandbox_mode() {
-                return Err(aifina_store_sqlite::adapters::hitl::denied());
+                return Err(aifina_docs::adapters::hitl::denied());
             }
             aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
         }
         if scenario::command(&cmd.command_key) {
             if current_pg_sandbox_mode() {
-                return Err(aifina_store_sqlite::adapters::hitl::denied());
+                return Err(aifina_docs::adapters::hitl::denied());
             }
             aifina_tax::adapters::dispatch::authorize(
                 ctx,
@@ -72,9 +72,7 @@ impl PgCommandBus {
             "studio.schema.preview" | "studio.schema.publish" | "studio.schema.rollback"
         ) {
             let sandbox = current_pg_sandbox_mode();
-            aifina_store_sqlite::adapters::metadata::studio_revision::authorize_write(
-                ctx, sandbox, false,
-            )?;
+            aifina_docs::adapters::studio_revision::authorize_write(ctx, sandbox, false)?;
             aifina_studio::application::overlay_sandbox::RevisionCommand::parse(
                 &cmd.command_key,
                 &cmd.payload,

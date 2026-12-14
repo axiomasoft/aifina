@@ -68,7 +68,7 @@ pub async fn dispatch(
         now,
         sandbox,
     };
-    let ns = aifina_store_sqlite::adapters::metadata::studio_revision::namespaces(
+    let ns = aifina_docs::adapters::studio_revision::namespaces(
         &mut crate::adapters::tax::transaction::Transaction(repo.conn),
         ctx,
         sandbox,

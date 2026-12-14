@@ -60,7 +60,7 @@ pub(crate) fn authorize(ctx: &TenantCtx, key: &str) -> Result<(), ProblemDetails
     if (key == service::LOOKUP || service::mutation(key))
         && crate::cqrs_adapters::current_pg_sandbox_mode()
     {
-        return Err(aifina_store_sqlite::adapters::hitl::denied());
+        return Err(aifina_docs::adapters::hitl::denied());
     }
     service::authorize(ctx, key)
 }
@@ -75,7 +75,7 @@ fn verify_principal(tx: &TenantTx<'_>, ctx: &TenantCtx) -> Result<(), ProblemDet
         || bound.sandbox
         || bound.active_persona != crate::canonicalize_active_persona(&ctx.active_role_id)
     {
-        return Err(aifina_store_sqlite::adapters::hitl::denied());
+        return Err(aifina_docs::adapters::hitl::denied());
     }
     Ok(())
 }

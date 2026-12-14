@@ -50,9 +50,7 @@ impl SemanticQuery for PgSemanticQuery {
                 )
                 .await;
             }
-            if aifina_store_sqlite::adapters::legal_evidence::query_ability(&query.view_key)
-                .is_some()
-            {
+            if aifina_docs::adapters::legal_evidence::query_ability(&query.view_key).is_some() {
                 return crate::adapters::legal_evidence::query(
                     &self.router,
                     ctx,
@@ -70,7 +68,7 @@ impl SemanticQuery for PgSemanticQuery {
                 let verified = ctx.clone();
                 let view = query.view_key;
                 let raw = aifina_core::canonicalize_jcs_string(&query.filters)
-                    .map_err(aifina_store_sqlite::adapters::hitl::invalid)?;
+                    .map_err(aifina_docs::adapters::hitl::invalid)?;
                 return self
                     .router
                     .execute_consistent_read(

@@ -6,8 +6,9 @@ use aifina_bridges::sibling::{
     saga::{ClosingRequest, Step},
 };
 use aifina_core::{ProblemDetails, TenantCtx};
+use aifina_docs::adapters::legal_evidence::SUMMARY;
 use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery, scenario::Direction};
-use aifina_store_sqlite::adapters::{legal_evidence::SUMMARY, scenario::sibling as saga};
+use aifina_store_sqlite::adapters::scenario::sibling as saga;
 use serde_json::{Value, json};
 
 pub(super) fn denied() -> ProblemDetails {
