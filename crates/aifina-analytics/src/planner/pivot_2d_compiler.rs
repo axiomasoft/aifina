@@ -26,6 +26,49 @@ pub struct CellKey {
     pub currency: CurrencyCode,
 }
 
+/// Keep exact wide totals across input batches, narrowing only the final cells.
+#[derive(Default)]
+pub(crate) struct PivotTotals(BTreeMap<CellKey, [i128; 2]>);
+
+impl PivotTotals {
+    pub(crate) fn add(
+        &mut self,
+        key: CellKey,
+        branch: usize,
+        amount: i64,
+        limit: u64,
+    ) -> Result<(), &'static str> {
+        let sum = self
+            .0
+            .entry(key)
+            .or_default()
+            .get_mut(branch)
+            .ok_or("ERR_QUERY_COST")?;
+        *sum = sum
+            .checked_add(i128::from(amount))
+            .ok_or("ERR_QUERY_OVERFLOW")?;
+        if self.0.len() as u64 > limit {
+            return Err("ERR_QUERY_COST");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<BTreeMap<CellKey, [i64; 2]>, &'static str> {
+        self.0
+            .into_iter()
+            .map(|(key, [a, b])| {
+                Ok((
+                    key,
+                    [
+                        i64::try_from(a).map_err(|_| "ERR_QUERY_OVERFLOW")?,
+                        i64::try_from(b).map_err(|_| "ERR_QUERY_OVERFLOW")?,
+                    ],
+                ))
+            })
+            .collect()
+    }
+}
+
 /// Cardinality-checked pivot plan. Each branch reads its own facts at their native grain.
 #[derive(Debug)]
 pub struct PivotPlan {
@@ -51,6 +94,17 @@ impl PivotPlan {
         })
     }
 
+    pub(crate) fn limits(&self, parent: Option<&PrefixedUlid>) -> Result<(u64, u64), &'static str> {
+        if self.expansion == Expansion::LazyChildren && parent.is_none() {
+            return Err("ERR_QUERY_PARENT_REQUIRED");
+        }
+        let cell_limit = match self.expansion {
+            Expansion::Eager => self.budget.max_cells.min(EAGER_CELLS),
+            Expansion::LazyChildren => self.budget.max_cells,
+        };
+        Ok((self.budget.max_scan_rows, cell_limit))
+    }
+
     /// Aggregate an eager matrix or the cells of one expanded row. Missing branch values stay zero.
     pub fn cells<I>(
         &self,
@@ -61,15 +115,8 @@ impl PivotPlan {
     where
         I: IntoIterator<Item = PivotFact>,
     {
-        if self.expansion == Expansion::LazyChildren && parent.is_none() {
-            return Err("ERR_QUERY_PARENT_REQUIRED");
-        }
-        let cell_limit = match self.expansion {
-            Expansion::Eager => self.budget.max_cells.min(EAGER_CELLS),
-            Expansion::LazyChildren => self.budget.max_cells,
-        };
-        let mut remaining = self.budget.max_scan_rows;
-        let mut cells = BTreeMap::new();
+        let (mut remaining, cell_limit) = self.limits(parent)?;
+        let mut cells = PivotTotals::default();
         for (index, facts) in branches.into_iter().enumerate() {
             for PivotFact {
                 org: owner,
@@ -90,27 +137,10 @@ impl PivotPlan {
                     column,
                     currency: amount.currency,
                 };
-                let sums = cells.entry(key).or_insert([0_i128; 2]);
-                sums[index] = sums[index]
-                    .checked_add(i128::from(amount.minor))
-                    .ok_or("ERR_QUERY_OVERFLOW")?;
-                if cells.len() as u64 > cell_limit {
-                    return Err("ERR_QUERY_COST");
-                }
+                cells.add(key, index, amount.minor, cell_limit)?;
             }
         }
-        cells
-            .into_iter()
-            .map(|(key, [a, b])| {
-                Ok((
-                    key,
-                    [
-                        i64::try_from(a).map_err(|_| "ERR_QUERY_OVERFLOW")?,
-                        i64::try_from(b).map_err(|_| "ERR_QUERY_OVERFLOW")?,
-                    ],
-                ))
-            })
-            .collect()
+        cells.finish()
     }
 }
 

@@ -191,12 +191,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("ledger.sqlite");
         let org = OrgId::generate();
+        let tenant_id = TenantId::generate();
         let db = rusqlite::Connection::open(&path)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE")?;
         db.execute_batch(include_str!(
             "../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
         ))?;
-        db.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','DE','EUR','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;
+        db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','DE','EUR','LEGAL_ENTITY',1,'ACTIVE','{}')",rusqlite::params![org.as_str(),tenant_id.as_str()])?;
         seed(&db, &org)?;
         db.execute_batch("COMMIT")?;
         let pool = PgPool::connect_lazy("postgres://unused@localhost/unused")?;
@@ -240,7 +241,7 @@ mod tests {
             "reader",
             BearerSession {
                 org_id: org,
-                tenant_id: TenantId::generate(),
+                tenant_id,
                 actor_id: actor,
                 actor_kind: ActorKind::Human,
                 session_id: SessionId::generate(),
@@ -252,6 +253,33 @@ mod tests {
             },
         );
         Ok((dir, build_router(Arc::new(state))))
+    }
+
+    #[tokio::test]
+    async fn placed_grid_denies_another_tenant_even_with_matching_epoch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = seeded_router(|db, org| {
+            db.execute_batch(&aifina_testkit::journal_grid::seed(org)?)?;
+            let changed = db.execute(
+                "UPDATE core_organization SET tenant_account_id=?2 WHERE id=?1",
+                rusqlite::params![org.as_str(), TenantId::generate().as_str()],
+            )?;
+            assert_eq!(changed, 1);
+            Ok(())
+        })?;
+        let req = Request::post("/api/v1/analytics/grid-window")
+            .header("Authorization", "Bearer reader")
+            .header("Content-Type", "application/json")
+            .body(Body::from(canonicalize_jcs_bytes(
+                &aifina_testkit::journal_grid::request(200),
+            )?))?;
+        let reply = app.oneshot(req).await?;
+        assert_eq!(reply.status(), 403);
+        let bytes = reply.into_body().collect().await?.to_bytes();
+        let problem: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(problem["code"], "aifina.authz.access_denied");
+        assert!(problem.get("rows").is_none());
+        Ok(())
     }
 
     #[tokio::test]

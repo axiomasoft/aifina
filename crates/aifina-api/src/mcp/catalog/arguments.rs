@@ -75,7 +75,7 @@ impl ArgumentKind {
         use aifina_core::{BusinessDate, Money, PrefixedUlid};
         let text = v.as_str();
         match self {
-            Self::Scenario => aifina_store_sqlite::adapters::reports::copilot::valid_scenario(v),
+            Self::Scenario => aifina_analytics::adapters::reports::copilot::valid_scenario(v),
             Self::Postings => v.as_array().is_some_and(|a| {
                 a.iter().all(|p| {
                     p.as_object().is_some_and(|m| m.len() == 3)

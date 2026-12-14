@@ -31,3 +31,9 @@ pub mod drilldown;
 pub mod month_close;
 pub mod reports;
 pub mod statements;
+
+/// Driver-independent adapters shared by native and hosted reporting.
+pub mod adapters {
+    pub mod month_close;
+    pub mod reports;
+}

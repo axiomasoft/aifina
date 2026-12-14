@@ -17,19 +17,7 @@ fn analytics_smoke_report_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn 
         "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
     ))?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let mut ctx = TenantCtx {
-        org_id: OrgId::generate(),
-        tenant_id: TenantId::generate(),
-        actor_id: ActorId::generate(),
-        actor_kind: ActorKind::Human,
-        session_id: SessionId::generate(),
-        correlation_id: CommandReceiptId::generate(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        active_role_id: "owner".into(),
-        visible_direction_ids: "*".into(),
-        read_sensitive: true,
-    };
+    let mut ctx = aifina_testkit::human_ctx("owner");
     conn.execute_batch(&cash_and_receivable_accounts(ctx.org_id.as_str(), "EUR"))?;
     let dir = PrefixedUlid::generate("dir")?;
     conn.execute("INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Unit','unit',1,'/')",params![ctx.org_id.as_str(),dir.as_str()])?;
@@ -108,10 +96,32 @@ fn analytics_smoke_report_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn 
     let osv = report(&ctx, "reports.osv", filters.clone())?;
     filters["accountId"] = osv.data["rows"][0]["accountId"].clone();
     filters["token"] = osv.data["rows"][0]["debitToken"].clone();
-    let drill = |ctx, filters| report(ctx, "reports.drilldown", filters);
+    let drill = |ctx: &TenantCtx, filters| report(ctx, "reports.drilldown", filters);
     assert_eq!(
         drill(&restricted, filters.clone())
             .expect_err("hidden corresponding leg")
+            .status,
+        403
+    );
+    let mut changed = ctx.clone();
+    changed.policy_epoch += 1;
+    assert_eq!(
+        drill(&changed, filters.clone())
+            .expect_err("stale policy")
+            .status,
+        403
+    );
+    changed = ctx.clone();
+    changed.staff_epoch += 1;
+    assert_eq!(
+        drill(&changed, filters.clone())
+            .expect_err("stale staff")
+            .status,
+        403
+    );
+    assert_eq!(
+        drill(&ctx, json!({"token":false}))
+            .expect_err("malformed scope")
             .status,
         403
     );
@@ -139,3 +149,6 @@ fn analytics_smoke_report_smoke_two_leg_scope_and_audit() -> Result<(), Box<dyn 
     assert_eq!(query(&conn, &ctx, &sealed)?.data["rows"], json!([]));
     Ok(())
 }
+
+#[path = "report_windows.rs"]
+mod report_windows;

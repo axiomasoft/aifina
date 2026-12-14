@@ -1,6 +1,6 @@
 //! Read-only projections over the same sealed, authorized rows as the OSV.
 use super::{Report, invalid, scope, session_key};
-use aifina_analytics::{
+use crate::{
     cfo_whatif::{
         ephemeral_ledger_overlay::EphemeralLedgerOverlay,
         verified_narrative_assembler::{
@@ -11,9 +11,8 @@ use aifina_analytics::{
             TaxRegimeShock,
         },
     },
-    drilldown::uri_codec::DrilldownToken,
     month_close::osv_before_after_simulator::{TrialBalance, TrialBalanceRow, simulate},
-    reports::{ReportLine, Snapshot, Unit, trial_balance_osv::Accounts},
+    reports::{Snapshot, Unit, trial_balance_osv::Accounts},
 };
 use aifina_core::{AccountId, ProblemDetails, RationalRate, RoundingMode, TenantCtx, WireMoney};
 use aifina_ledger::domain::coa::LegSide;
@@ -91,7 +90,7 @@ pub(super) enum Scenario {
 }
 
 impl Scenario {
-    fn accounts(&self) -> (&AccountId, &AccountId) {
+    pub(super) fn accounts(&self) -> (&AccountId, &AccountId) {
         match self {
             Self::HireStaff { debit, credit, .. }
             | Self::PriceVolume { debit, credit, .. }
@@ -207,7 +206,7 @@ impl Scenario {
 
 /// Validate the same typed scenario shape advertised at the MCP boundary.
 pub fn valid_scenario(value: &Value) -> bool {
-    serde_json::from_value::<Scenario>(value.clone()).is_ok()
+    Scenario::deserialize(value).is_ok()
 }
 
 impl Report {
@@ -274,7 +273,7 @@ pub(super) fn trial_balance(
 pub(super) fn close_balances(
     p: &Report,
     base: &TrialBalance,
-    booked: &BTreeMap<&AccountId, i128>,
+    booked: &BTreeMap<AccountId, i128>,
     account: &AccountId,
     after: TrialBalanceRow,
 ) -> Result<(WireMoney, WireMoney), ProblemDetails> {
@@ -315,7 +314,7 @@ pub(super) fn project(
     p: &Report,
     snapshot: &Snapshot,
     accounts: Accounts,
-    lines: &[ReportLine],
+    cells: &super::balances::Cells,
 ) -> Result<Vec<Value>, ProblemDetails> {
     let base = trial_balance(p, &accounts)?;
     let money = |n| WireMoney::new(n, base.currency);
@@ -344,17 +343,7 @@ pub(super) fn project(
             (credit, LegSide::Credit)
         };
         let scope = scope(ctx, &p.f, account, p.f.period);
-        let members = lines
-            .iter()
-            .filter(|l| {
-                l.account == *account
-                    && l.side == side
-                    && (p.f.period.start()..=p.f.period.end()).contains(&l.occurred_on)
-            })
-            .map(|l| (l, true))
-            .collect::<Vec<_>>();
-        let uri = DrilldownToken::issue(scope.clone(), snapshot.pinned_watermark, &members, &key)
-            .map_err(invalid)?;
+        let uri = cells.sign(scope.clone(), side, snapshot.pinned_watermark, &key)?;
         let amount = money(change.after.closing_minor().map_err(invalid)?);
         let slot = NumberSlot::from_trace(amount, uri, &scope, &key).map_err(invalid)?;
         let slots = BTreeMap::from([("projected".into(), slot)]);
@@ -379,48 +368,4 @@ pub(super) fn project(
         rows.push(json!({"account":account,"before":before,"after":amount,"narrative":parts}));
     }
     Ok(rows)
-}
-
-// Proposed postings have no party. Only change the unassigned leaf, keeping
-// receivables and payables expanded. Without any booked rows the projection
-// has a signed net balance and no historical normal side.
-pub(super) fn project_closing(
-    row: &mut aifina_analytics::reports::trial_balance_osv::OsvRow,
-    lines: &[&ReportLine],
-    (before, after): (WireMoney, WireMoney),
-) -> Result<(), ProblemDetails> {
-    use aifina_ledger::domain::coa::AccountKind;
-    let kind = lines
-        .first()
-        .map_or(AccountKind::ActivePassive, |line| line.kind);
-    let mut leaves = BTreeMap::new();
-    for line in lines {
-        let n = i128::from(line.bu.minor);
-        *leaves.entry(line.party.as_ref()).or_insert(0_i128) +=
-            if line.side == LegSide::Debit { n } else { -n };
-    }
-    *leaves.entry(None).or_default() += i128::from(after.minor) - i128::from(before.minor);
-    let (mut dr, mut cr, mut warning) = (0_i128, 0_i128, None);
-    for net in leaves.into_values() {
-        match kind {
-            AccountKind::Active => {
-                dr += net;
-                if net < 0 {
-                    warning = Some("SYS_ACTIVE_RED_SALDO");
-                }
-            }
-            AccountKind::Passive => {
-                cr -= net;
-                if net > 0 {
-                    warning = Some("SYS_PASSIVE_RED_SALDO");
-                }
-            }
-            _ if net >= 0 => dr += net,
-            _ => cr -= net,
-        }
-    }
-    row.closing.dr = i64::try_from(dr).map_err(invalid)?;
-    row.closing.cr = i64::try_from(cr).map_err(invalid)?;
-    row.closing.warning = warning;
-    Ok(())
 }

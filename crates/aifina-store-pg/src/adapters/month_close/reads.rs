@@ -21,7 +21,7 @@ pub(crate) async fn query(
     let org = ctx.org_id.as_str();
     let copilot = matches!(q, MonthCloseQuery::Copilot { .. });
     if copilot && (ctx.visible_direction_ids != "*" || !ctx.read_sensitive) {
-        return Err(aifina_store_sqlite::adapters::reports::partial_error());
+        return Err(aifina_analytics::adapters::reports::partial_error());
     }
     let cur = load_org_currency(conn, org).await?;
     match q {
@@ -78,7 +78,7 @@ pub(crate) async fn query(
             )
             .await?;
             let Some(pol) = policy else {
-                use aifina_store_sqlite::adapters::month_close::copilot;
+                use aifina_analytics::adapters::month_close as copilot;
                 let digest = copilot::schedule(&sd)?.pack_sha256.as_str();
                 let bytes: Option<Vec<u8>> = sqlx::query_scalar(copilot::PACK_SQL)
                     .bind(org)
@@ -89,7 +89,16 @@ pub(crate) async fn query(
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_err)?;
-                return copilot::findings(&posting_period, cur, sd, live, bytes.as_deref());
+                return copilot::findings(
+                    &posting_period,
+                    cur,
+                    sd,
+                    live,
+                    bytes.as_deref(),
+                    |archive| {
+                        aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files)
+                    },
+                );
             };
             let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,

@@ -3,11 +3,15 @@ use crate::standalone_db_opener::{LocalImmediateTx, SqliteLifecycleHost, SqliteO
 pub use aifina_analytics::turnover::VIEW;
 use aifina_analytics::turnover::{COST, Turnover, cost_error};
 use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, TenantCtx};
-use aifina_ports::{QueryPage, QueryRequest};
+use aifina_ports::{DualDbSqlTx, QueryPage, QueryRequest};
 use rusqlite::{Connection, params};
 
-fn backend(e: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string()).with_status(503)
+fn backend(_: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.infra.sqlite_read_failed",
+        "Unable to read the ledger snapshot",
+    )
+    .with_status(503)
 }
 
 /// Publish one bounded batch under the caller's single writer lock.
@@ -77,6 +81,18 @@ impl LedgerRead {
             Ok(Self::Turnover(Turnover::compile(&q)?))
         }
     }
+    /// Verify a routed pod against both the placement and tenant in the same snapshot.
+    pub fn execute_placed(
+        &self,
+        conn: &Connection,
+        ctx: &TenantCtx,
+        epoch: i64,
+    ) -> Result<QueryPage, ProblemDetails> {
+        crate::standalone_db_opener::dual_db_sql::verify_org_sqlite(conn, ctx)?;
+        verify_placement(conn, ctx.org_id.as_str(), epoch)?;
+        self.execute(conn, ctx)
+    }
+
     /// Read and audit inside the calling transaction.
     pub fn execute(&self, conn: &Connection, ctx: &TenantCtx) -> Result<QueryPage, ProblemDetails> {
         let page = match self {
@@ -99,20 +115,14 @@ pub async fn read(
 ) -> Result<QueryPage, ProblemDetails> {
     let plan = LedgerRead::compile(ctx, q)?;
     if ctx.read_sensitive {
-        let tx = host.begin_immediate_write().await.map_err(backend)?;
+        let mut tx = host.begin_immediate_write().await.map_err(backend)?;
+        tx.verify_org(ctx).await?;
         let result = plan.execute(tx.conn().map_err(backend)?, ctx)?;
         tx.commit().map_err(|_| audit_error())?;
         Ok(result)
     } else {
-        let ctx = ctx.clone();
-        host.with_reader(move |conn| {
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(super::migration::backend)?;
-            Ok(plan.execute(&tx, &ctx))
-        })
-        .await
-        .map_err(backend)?
+        host.with_tenant_reader(ctx, backend, move |conn, ctx| plan.execute(conn, ctx))
+            .await
     }
 }
 
@@ -138,8 +148,8 @@ pub fn query(
     // immutable delta, even after compaction. Stop at the first excess fact.
     if conn
         .prepare_cached(
-            "SELECT 1 FROM rpt_bucket_delta WHERE org_id=?1 AND book_code=?2
-        AND currency=?3 AND period_id BETWEEN ?4 AND ?5 AND committed_seq<=?6 LIMIT 1 OFFSET ?7",
+            "SELECT count(*) FROM (SELECT 1 FROM rpt_bucket_delta WHERE org_id=?1 AND book_code=?2
+        AND currency=?3 AND period_id BETWEEN ?4 AND ?5 AND committed_seq<=?6 LIMIT (?7+1)) HAVING count(*)>?7",
         )
         .map_err(backend)?
         .exists(params![

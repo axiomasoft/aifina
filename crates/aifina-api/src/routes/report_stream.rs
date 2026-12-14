@@ -128,7 +128,7 @@ pub(super) async fn produce(
     let initial = scope(s, &c.tenant_ctx)?;
     let check = || {
         if scope(s, &c.tenant_ctx)? != initial {
-            return Err(aifina_store_sqlite::adapters::reports::partial_error());
+            return Err(aifina_analytics::adapters::reports::partial_error());
         }
         Ok(())
     };

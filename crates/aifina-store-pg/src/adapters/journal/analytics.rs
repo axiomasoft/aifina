@@ -136,14 +136,8 @@ pub(crate) async fn execute(
             use crate::migration::snapshot_and_cdc_sqlite::{
                 open_sqlite_migrator, open_sqlite_migrator_ro,
             };
-            let query = |conn: &rusqlite::Connection| {
-                aifina_store_sqlite::adapters::journal::analytics::verify_placement(
-                    conn,
-                    ctx.org_id.as_str(),
-                    route.placement_epoch,
-                )?;
-                p.execute(conn, &ctx)
-            };
+            let query =
+                |conn: &rusqlite::Connection| p.execute_placed(conn, &ctx, route.placement_epoch);
             if ctx.read_sensitive {
                 let mut writer = open_sqlite_migrator(&path, key.as_ref())
                     .map_err(|e| e.to_problem_details())?;

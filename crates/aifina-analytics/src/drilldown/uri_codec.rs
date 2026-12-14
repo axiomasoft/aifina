@@ -1,10 +1,7 @@
 //! Versioned, URL-safe HMAC-SHA256 tokens over canonical report-cell selections.
-use crate::{
-    reports::ReportLine,
-    security::sealed_contour_projector::{Contribution, PartialPolicy, project},
-};
+use crate::reports::ReportLine;
 use aifina_core::{
-    AccountId, ActorId, CurrencyCode, DateRange, OrgId, PrefixedUlid, canonicalize_jcs_bytes,
+    AccountId, ActorId, CurrencyCode, DateRange, Money, OrgId, PrefixedUlid, canonicalize_jcs_bytes,
 };
 use aifina_ledger::domain::coa::{AccountKind, BookScope};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
@@ -56,6 +53,69 @@ struct Payload {
     line_ids: BTreeSet<PrefixedUlid>,
 }
 
+/// Keep the v1 signed ID set, never a second copy of the contributing journal.
+/// This is the complete-visibility case only. A partial cell cannot be signed.
+pub(crate) struct DrilldownCell {
+    payload: Payload,
+    horizon: u64,
+    total: i128,
+}
+
+impl DrilldownCell {
+    pub(crate) fn new(scope: DrilldownScope, horizon: u64) -> Self {
+        Self {
+            payload: Payload {
+                scope,
+                pinned_watermark: horizon.to_string(),
+                line_ids: BTreeSet::new(),
+            },
+            horizon,
+            total: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, row: &ReportLine, visible: bool) -> Result<(), &'static str> {
+        if !visible
+            || !self.payload.scope.admits(row, self.horizon)
+            || !self.payload.line_ids.insert(row.line_id.clone())
+        {
+            return Err(SCOPE);
+        }
+        self.total = self
+            .total
+            .checked_add(i128::from(row.bu.minor))
+            .ok_or(SCOPE)?;
+        Ok(())
+    }
+
+    pub(crate) fn sign(&self, key: &[u8; 32]) -> Result<String, &'static str> {
+        let scope = &self.payload.scope;
+        if scope.period.start() > scope.period.end() {
+            return Err(SCOPE);
+        }
+        Money::new(
+            i64::try_from(self.total).map_err(|_| SCOPE)?,
+            scope.currency,
+        )
+        .map_err(|_| SCOPE)?;
+        let payload = canonicalize_jcs_bytes(&self.payload).map_err(|_| INVALID)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| INVALID)?;
+        mac.update(&payload);
+        // A cell can include tens of thousands of IDs. Encode directly into
+        // the URI so its complete base64 payload never needs a second buffer.
+        let signature = BASE64.encode(mac.finalize().into_bytes());
+        let capacity = base64::encoded_len(payload.len(), false)
+            .and_then(|n| n.checked_add(PREFIX.len() + "&sig=".len() + signature.len()))
+            .ok_or(INVALID)?;
+        let mut uri = String::with_capacity(capacity);
+        uri.push_str(PREFIX);
+        BASE64.encode_string(payload, &mut uri);
+        uri.push_str("&sig=");
+        uri.push_str(&signature);
+        Ok(uri)
+    }
+}
+
 /// Verified cell membership. Only successful signature verification constructs this type.
 pub struct DrilldownToken {
     payload: Payload,
@@ -76,42 +136,11 @@ impl DrilldownToken {
         rows: &[(&ReportLine, bool)],
         key: &[u8; 32],
     ) -> Result<String, &'static str> {
-        let mut line_ids = BTreeSet::new();
-        let mut contributors = Vec::with_capacity(rows.len());
+        let mut cell = DrilldownCell::new(scope, pinned_watermark);
         for &(row, visible) in rows {
-            if !scope.admits(row, pinned_watermark) || !line_ids.insert(row.line_id.clone()) {
-                return Err(SCOPE);
-            }
-            contributors.push(Contribution {
-                org: row.org.clone(),
-                contributor: row.line_id.clone(),
-                amount: row.bu,
-                visible,
-            });
+            cell.push(row, visible)?;
         }
-        project(
-            &scope.org,
-            scope.currency,
-            PartialPolicy::RejectOnPartial,
-            &contributors,
-        )
-        .map_err(|_| SCOPE)?;
-        if scope.period.start() > scope.period.end() {
-            return Err(SCOPE);
-        }
-        let token = Payload {
-            scope,
-            pinned_watermark: pinned_watermark.to_string(),
-            line_ids,
-        };
-        let payload = canonicalize_jcs_bytes(&token).map_err(|_| INVALID)?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|_| INVALID)?;
-        mac.update(&payload);
-        Ok(format!(
-            "{PREFIX}{}&sig={}",
-            BASE64.encode(&payload),
-            BASE64.encode(mac.finalize().into_bytes())
-        ))
+        cell.sign(key)
     }
 
     /// Authenticate original bytes before parsing, and check the caller's current scope.
@@ -143,16 +172,14 @@ impl DrilldownToken {
         })
     }
 
+    pub(crate) fn admits(&self, row: &ReportLine) -> bool {
+        self.payload.scope.admits(row, self.horizon) && self.payload.line_ids.contains(&row.line_id)
+    }
+
     /// Intersect signed cell membership with rows authorized by the current
     /// SemanticQuery read. Newly committed lines cannot enter the result.
     pub fn contributing_rows<'a>(&self, visible_rows: &'a [ReportLine]) -> Vec<&'a ReportLine> {
-        visible_rows
-            .iter()
-            .filter(|row| {
-                self.payload.scope.admits(row, self.horizon)
-                    && self.payload.line_ids.contains(&row.line_id)
-            })
-            .collect()
+        visible_rows.iter().filter(|row| self.admits(row)).collect()
     }
 }
 
@@ -183,6 +210,32 @@ mod tests {
         let key = [73; 32];
         let horizon = u64::MAX - 1;
         assert!(DrilldownToken::issue(scope.clone(), horizon, &[(&first, false)], &key).is_err());
+        assert!(
+            DrilldownToken::issue(
+                scope.clone(),
+                horizon,
+                &[(&first, true), (&first, true)],
+                &key
+            )
+            .is_err()
+        );
+        let foreign = ReportLine {
+            bu: Money::new(80, CurrencyCode::EUR)?,
+            ..first.clone()
+        };
+        assert!(DrilldownToken::issue(scope.clone(), horizon, &[(&foreign, true)], &key).is_err());
+        let mut cell = DrilldownCell::new(scope.clone(), horizon);
+        cell.push(&omitted, true)?;
+        cell.push(&first, true)?;
+        assert_eq!(
+            cell.sign(&key)?,
+            DrilldownToken::issue(
+                scope.clone(),
+                horizon,
+                &[(&first, true), (&omitted, true)],
+                &key
+            )?
+        );
         let uri = DrilldownToken::issue(scope.clone(), horizon, &[(&first, true)], &key)?;
         let token = DrilldownToken::verify(&uri, &scope, &key)?;
         let id = first.line_id.clone();

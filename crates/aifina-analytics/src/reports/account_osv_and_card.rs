@@ -49,6 +49,27 @@ pub fn key(line: &ReportLine, watermark: u64) -> KeysetCursor {
     }
 }
 
+/// Parse the same canonical tuple for an in-memory page or a bound SQL seek.
+pub(crate) fn position(
+    after: &KeysetCursor,
+    pin: u64,
+) -> Result<(BusinessDate, u64), &'static str> {
+    const INVALID: &str = "ERR_QUERY_CURSOR";
+    let mut parts = after.sort_key.split('/');
+    let day = parts
+        .nth(1)
+        .and_then(|s| BusinessDate::parse(s).ok())
+        .ok_or(INVALID)?;
+    let seq = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or(INVALID)?;
+    if after.sort_key != format!("{pin}/{day}/{seq:020}") {
+        return Err(INVALID);
+    }
+    Ok((day, seq))
+}
+
 /// Compile the server's period grant before selecting rows. Continuations must
 /// carry the original horizon; newer commits are invisible on every page.
 pub fn account_card<'a>(
@@ -60,19 +81,7 @@ pub fn account_card<'a>(
 ) -> Result<CardPage<'a>, &'static str> {
     let plan = SemanticQueryPlan::compile(request, Metric::Simple, AccountingLayer::Bu, access)?;
     if let Some(after) = &plan.after {
-        let mut parts = after.sort_key.split('/');
-        if parts.next() != Some(snapshot.pinned_watermark.to_string().as_str())
-            || parts
-                .next()
-                .and_then(|s| BusinessDate::parse(s).ok())
-                .is_none()
-            || !parts.next().is_some_and(|s| {
-                s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok()
-            })
-            || parts.next().is_some()
-        {
-            return Err("ERR_QUERY_CURSOR");
-        }
+        position(after, snapshot.pinned_watermark)?;
     }
     let mut matched = Vec::new();
     for line in lines {

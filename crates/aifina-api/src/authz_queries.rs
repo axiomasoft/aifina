@@ -150,7 +150,7 @@ impl SemanticQuery for AuthzSemanticQuery {
             }
 
             if let Some(ability) =
-                aifina_store_sqlite::adapters::reports::copilot::ability(&query.view_key)
+                aifina_analytics::adapters::reports::copilot::ability(&query.view_key)
             {
                 let (_, denial) = self.authz.evaluate_and_record_trace(
                     ctx,

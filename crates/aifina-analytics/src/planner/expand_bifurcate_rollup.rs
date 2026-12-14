@@ -51,7 +51,10 @@ pub struct Balance {
 
 const OVERFLOW: &str = "ERR_QUERY_OVERFLOW";
 
-fn split(net: i128, kind: AccountKind) -> Result<(i128, i128, Option<&'static str>), &'static str> {
+pub(crate) fn split(
+    net: i128,
+    kind: AccountKind,
+) -> Result<(i128, i128, Option<&'static str>), &'static str> {
     match kind {
         AccountKind::Active => Ok((net, 0, (net < 0).then_some("SYS_ACTIVE_RED_SALDO"))),
         AccountKind::ActivePassive if net >= 0 => Ok((net, 0, None)),

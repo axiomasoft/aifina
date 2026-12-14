@@ -1,9 +1,9 @@
 //! Sealed reports on the already-routed, eight-GUC TenantTx snapshot.
 use crate::{PgStoreError, TenantTx};
+pub use aifina_analytics::adapters::reports::registered;
+use aifina_analytics::adapters::reports::{self, Report};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::QueryPage;
-pub use aifina_store_sqlite::adapters::reports::registered;
-use aifina_store_sqlite::adapters::reports::{self, Report};
 use sqlx::AssertSqlSafe;
 
 fn backend(e: sqlx::Error) -> ProblemDetails {
@@ -26,7 +26,7 @@ pub(crate) async fn query(
     )?;
     let requested = p.projection_accounts();
     if !requested.is_empty() {
-        use aifina_store_sqlite::adapters::reports::copilot;
+        use aifina_analytics::adapters::reports::copilot;
         let sql = AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM ({}) AS eligible WHERE id = ANY($5::text[])",
             copilot::ACCOUNTS
@@ -47,8 +47,6 @@ pub(crate) async fn query(
             .map_err(backend)?;
         copilot::check_accounts(p, found)?;
     }
-    let mut lines = Vec::new();
-    let mut pairs = Vec::new();
     for book in p.books() {
         if (!ctx.read_sensitive || ctx.visible_direction_ids != "*")
             && sqlx::query_scalar::<_, bool>(
@@ -65,27 +63,8 @@ pub(crate) async fn query(
         {
             return Err(reports::partial_error());
         }
-        for (source, out) in [(reports::LINES, &mut lines), (reports::PAIRS, &mut pairs)] {
-            if source == reports::PAIRS && !p.needs_pairs() {
-                continue;
-            }
-            // json_build_array preserves SQL NULL positions in the typed projection.
-            let sql = AssertSqlSafe(source.replace("json_array(", "json_build_array("));
-            out.extend(
-                sqlx::query_scalar::<_, String>(sql)
-                    .bind(org)
-                    .bind(book)
-                    .bind(p.currency())
-                    .bind(p.start())
-                    .bind(p.end())
-                    .bind(seq)
-                    .fetch_all(tx.conn())
-                    .await
-                    .map_err(backend)?,
-            );
-        }
     }
-    reports::evaluate(ctx, p, seq, lines, pairs)
+    reports::JournalScan::POSTGRES.read(tx, ctx, p, seq).await
 }
 
 #[cfg(test)]
