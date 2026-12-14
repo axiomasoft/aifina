@@ -3,6 +3,7 @@ use aifina_core::{
     BusinessDate, OrgId, PartyId, PrefixedUlid,
     domain::temporal::{TemporalSlice, ValidInterval},
 };
+use aifina_parties::adapters::catalog_name;
 use aifina_parties::domain::{
     Party,
     contracts::{Identifier, IdentifierSchemeConfig},
@@ -12,8 +13,16 @@ fn person_uses_only_vault_reference_and_surrogate() -> Result<(), String> {
     let id = PartyId::generate();
     let mut p:Party=serde_json::from_value(serde_json::json!({"id":id,"kind":"person","name":"Private person","piiSubjectId":"sub_01J00000000000000000000000"})).map_err(|e|e.to_string())?;
     assert!(p.validate().is_err());
-    p.name = format!("Физлицо #{}", id);
+    assert!(catalog_name(&p).is_err());
+    p.name = format!("Person #{id}");
     assert!(p.validate().is_ok());
+    assert_eq!(
+        catalog_name(&p).map_err(|e| e.code)?,
+        format!("Физлицо #{id}")
+    );
+    p.pii_subject_id = None;
+    assert!(p.validate().is_err());
+    assert!(catalog_name(&p).is_err());
     assert!(PartyId::parse(OrgId::generate().as_str()).is_err());
     Ok(())
 }

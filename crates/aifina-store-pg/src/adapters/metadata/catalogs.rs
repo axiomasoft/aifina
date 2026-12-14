@@ -9,14 +9,20 @@ use aifina_studio::{
 };
 impl PartyRepository for Repository<'_> {
     async fn create_party(&mut self, p: &Party) -> Result<(), ProblemDetails> {
+        let name = aifina_parties::adapters::catalog_name(p)?;
         if sqlx::query(include_str!(
             "../../../sql/queries/metadata/create_party.sql"
         ))
         .bind(self.ctx.org_id.as_str())
         .bind(p.id.as_str())
         .bind(p.kind.as_str())
-        .bind(p.name.as_str())
-        .bind(p.name.to_lowercase())
+        .bind(name.as_ref())
+        .bind(if p.kind == "person" {
+            // chk_party_person_privacy uses lower(name) with the C collation.
+            name.to_ascii_lowercase()
+        } else {
+            name.to_lowercase()
+        })
         .bind(p.kind == "folder")
         .bind(format!("/{}/{}/", self.ctx.org_id, p.id))
         .bind(p.pii_subject_id.as_ref().map(PrefixedUlid::as_str))

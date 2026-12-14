@@ -80,7 +80,7 @@ impl Pkcs11TokenBridge {
     pub fn load(module_path: &Path) -> Result<Self, Pkcs11BridgeError> {
         #[cfg(feature = "pkcs11-hardware")]
         {
-            use cryptoki::context::{CInitializeArgs, Pkcs11};
+            use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
             if !module_path.exists() {
                 return Err(Pkcs11BridgeError::ModuleInitFailed(format!(
                     "PKCS#11 library not found at '{}'",
@@ -93,9 +93,10 @@ impl Pkcs11TokenBridge {
                     module_path.display()
                 ))
             })?;
-            ctx.initialize(CInitializeArgs::OsThreads).map_err(|err| {
-                Pkcs11BridgeError::ModuleInitFailed(format!("C_Initialize failed: {err}"))
-            })?;
+            ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
+                .map_err(|err| {
+                    Pkcs11BridgeError::ModuleInitFailed(format!("C_Initialize failed: {err}"))
+                })?;
             Ok(Self {
                 ctx,
                 module_path: module_path.display().to_string(),
@@ -167,7 +168,7 @@ impl Pkcs11TokenBridge {
             Pkcs11BridgeError::TokenOperationFailed(format!("C_OpenSession failed: {err}"))
         })?;
 
-        let auth_pin = AuthPin::new(pin.as_str().to_owned());
+        let auth_pin = AuthPin::new(pin.as_str().into());
         drop(pin);
 
         session

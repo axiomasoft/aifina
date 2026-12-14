@@ -13,6 +13,8 @@ aifina-core.workspace = true
 aifina-ports.workspace = true
 axioma-parties.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
 
 [lints]

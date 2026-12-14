@@ -1,6 +1,25 @@
 //! Parties metadata services (thin product facade over [`axioma_parties`]).
 #![forbid(unsafe_code)]
 
-pub use axioma_parties::{adapters, application};
+pub use axioma_parties::application;
+
+/// Product catalog bindings alongside the shared command adapter.
+pub mod adapters {
+    use crate::domain::Party;
+    pub use axioma_parties::adapters::*;
+    use std::borrow::Cow;
+
+    /// The installed catalogs require a different surrogate from the SDK.
+    /// Never copy a person's supplied display name into the ledger.
+    pub fn catalog_name(party: &Party) -> Result<Cow<'_, str>, aifina_core::ProblemDetails> {
+        if party.kind == "person" {
+            party.validate()?;
+            Ok(Cow::Owned(format!("Физлицо #{}", party.id)))
+        } else {
+            Ok(Cow::Borrowed(&party.name))
+        }
+    }
+}
+
 pub mod domain;
 pub mod ports;

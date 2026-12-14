@@ -10,6 +10,7 @@ use aifina_studio::{
 use rusqlite::OptionalExtension;
 impl PartyRepository for Repository<'_> {
     async fn create_party(&mut self, p: &Party) -> Result<(), ProblemDetails> {
+        let name = aifina_parties::adapters::catalog_name(p)?;
         if self
             .conn
             .execute(
@@ -18,8 +19,8 @@ impl PartyRepository for Repository<'_> {
                     self.ctx.org_id.as_str(),
                     p.id.as_str(),
                     p.kind.as_str(),
-                    p.name.as_str(),
-                    p.name.to_lowercase(),
+                    name.as_ref(),
+                    name.to_lowercase(),
                     p.kind == "folder",
                     format!("/{}/{}/", self.ctx.org_id, p.id),
                     p.pii_subject_id.as_ref().map(PrefixedUlid::as_str),
@@ -240,4 +241,71 @@ impl CatalogRepository for Repository<'_> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn person_surrogate_obeys_installed_catalog_trigger() -> Result<(), Box<dyn std::error::Error>> {
+    use aifina_core::*;
+    use futures_util::FutureExt;
+    use serde_json::json;
+
+    let conn = rusqlite::Connection::open_in_memory()?;
+    conn.execute_batch(include_str!(
+        "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
+    ))?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let ctx = TenantCtx {
+        org_id: OrgId::generate(),
+        tenant_id: TenantId::generate(),
+        actor_id: ActorId::generate(),
+        actor_kind: ActorKind::Human,
+        session_id: SessionId::generate(),
+        correlation_id: CommandReceiptId::generate(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        active_role_id: "owner".into(),
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+    };
+    let mut repo = Repository {
+        conn: &conn,
+        ctx: &ctx,
+        now: 1,
+        sandbox: false,
+    };
+    let party = PartyId::generate();
+    let subject = PrefixedUlid::generate("sub")?;
+    let mut input = json!({"id":party,"kind":"person","name":format!("Person #{party}")});
+    let mut create = |payload: &str| {
+        aifina_parties::adapters::dispatch(
+            &mut repo,
+            &ctx,
+            &super::PARTY_IDENTIFIER_SCHEMES,
+            "party.create",
+            payload,
+            1,
+        )
+        .now_or_never()
+        .ok_or("pending party write")
+    };
+    assert!(create(&canonicalize_jcs_string(&input)?)?.is_err());
+    input["piiSubjectId"] = json!(subject);
+    assert!(create(&canonicalize_jcs_string(&input)?)??);
+    let persisted = conn.query_row(
+        "SELECT name,name_sort_key,pii_subject_id FROM party_party WHERE org_id=?1 AND id=?2",
+        [ctx.org_id.as_str(), party.as_str()],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    let label = format!("Физлицо #{party}");
+    assert_eq!(
+        persisted,
+        (label.clone(), label.to_lowercase(), subject.to_string())
+    );
+    Ok(())
 }
