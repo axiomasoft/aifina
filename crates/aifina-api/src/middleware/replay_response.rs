@@ -28,7 +28,9 @@ pub(super) async fn build_replayed_response(
             status_code,
             cached_response_jcs,
         } => {
-            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+            let Ok(status) = StatusCode::from_u16(status_code) else {
+                return crate::wire::wire_error_response("invalid stored receipt status");
+            };
             let mut builder = Response::builder()
                 .status(status)
                 .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
@@ -40,7 +42,7 @@ pub(super) async fn build_replayed_response(
             }
             builder
                 .body(Body::from(cached_response_jcs.into_bytes()))
-                .unwrap_or_else(|_| Response::new(Body::empty()))
+                .unwrap_or_else(crate::wire::wire_error_response)
         }
         StoredReceiptOutcome::StreamingArtifact(desc) => {
             if !desc.continuation.is_empty() {
@@ -53,81 +55,32 @@ pub(super) async fn build_replayed_response(
                     commit_wal_lsn,
                 );
             }
-            let range_hdr = req_headers.get(RANGE).and_then(|v| v.to_str().ok());
-            if let Some(rh) = range_hdr {
-                if let Some((start, end)) = parse_single_byte_range(rh, desc.content_length) {
-                    match with_pg_custody_context(
-                        ctx.clone(),
-                        held_shared_pod_permit,
-                        state.custody.get_blob_stream(
-                            &ctx.org_id,
-                            &desc.blob_ref,
-                            Some(start),
-                            Some(end),
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(slice) => {
-                            let content_range =
-                                format!("bytes {start}-{end}/{}", desc.content_length);
-                            let mut builder = Response::builder()
-                                .status(StatusCode::PARTIAL_CONTENT)
-                                .header(CONTENT_TYPE, &desc.content_type)
-                                .header(ACCEPT_RANGES, "bytes")
-                                .header(CONTENT_RANGE, content_range)
-                                .header(CONTENT_LENGTH, slice.len().to_string())
-                                .header("X-Idempotency-Replayed", "true")
-                                .header("X-Pinned-Watermark", &desc.pinned_watermark);
-                            if let Ok(hv) = HeaderValue::from_str(&desc.sha256) {
-                                builder = builder.header("X-Artifact-Sha256", hv);
-                            }
-                            if let Some(lsn) = commit_wal_lsn
-                                && let Ok(hv) = HeaderValue::from_str(lsn)
-                            {
-                                builder = builder.header("X-Wal-Lsn", hv);
-                            }
-                            return builder
-                                .body(Body::from(slice))
-                                .unwrap_or_else(|_| Response::new(Body::empty()));
-                        }
-                        Err(prob) => return jcs_problem_response(&prob),
-                    }
-                }
-                return Response::builder()
-                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(CONTENT_RANGE, format!("bytes */{}", desc.content_length))
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| Response::new(Body::empty()));
-            }
-
+            let range = match crate::wire::requested_byte_range(req_headers, desc.content_length) {
+                Ok(range) => range,
+                Err(response) => return response,
+            };
+            let (start, end, len) = range.map_or((None, None, desc.content_length), |(a, b)| {
+                (Some(a), Some(b), b - a + 1)
+            });
             match with_pg_custody_context(
                 ctx.clone(),
                 held_shared_pod_permit,
                 state
                     .custody
-                    .get_blob_stream(&ctx.org_id, &desc.blob_ref, None, None),
+                    .get_blob_stream(&ctx.org_id, &desc.blob_ref, start, end),
             )
             .await
             {
-                Ok(all_bytes) => {
-                    let mut builder = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_TYPE, &desc.content_type)
-                        .header(ACCEPT_RANGES, "bytes")
-                        .header(CONTENT_LENGTH, all_bytes.len().to_string())
-                        .header("X-Idempotency-Replayed", "true")
-                        .header("X-Pinned-Watermark", &desc.pinned_watermark)
-                        .header("X-Artifact-Sha256", &desc.sha256);
-                    if let Some(lsn) = commit_wal_lsn
-                        && let Ok(hv) = HeaderValue::from_str(lsn)
-                    {
-                        builder = builder.header("X-Wal-Lsn", hv);
-                    }
-                    builder
-                        .body(Body::from(all_bytes))
-                        .unwrap_or_else(|_| Response::new(Body::empty()))
+                Ok(bytes) if u64::try_from(bytes.len()) == Ok(len) => {
+                    crate::router::export::response(
+                        &desc,
+                        range,
+                        Body::from(bytes),
+                        true,
+                        commit_wal_lsn,
+                    )
                 }
+                Ok(_) => crate::wire::wire_error_response("incomplete custody range"),
                 Err(prob) => jcs_problem_response(&prob),
             }
         }

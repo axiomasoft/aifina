@@ -33,7 +33,7 @@ pub(super) fn replay(
     };
     if key != cmd.command_key || payload != payload_jcs || version != expected_version {
         return Err(ProblemDetails::from_code("aifina.idempotency.payload_mismatch",
-            format!("Idempotency-Key '{}' was already committed with a different command, payload, or expected_version", cmd.idempotency_key))
+            "Idempotency-Key was already committed with a different command, payload, or expected_version")
             .with_status(409).with_hint("Use a fresh Idempotency-Key for distinct command parameters."));
     }
     Ok(Some(PortsCommandReceipt {
@@ -54,14 +54,20 @@ pub(super) fn replay(
 }
 
 pub(super) fn validate_key(key: &str) -> Result<(), ProblemDetails> {
-    let idem_len = key.len();
-    if !(16..=128).contains(&idem_len) || !key.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
-        return Err(ProblemDetails::from_code(
-            "aifina.idempotency.invalid_key",
-            "Idempotency-Key must be 16..=128 printable ASCII characters",
-        )
-        .with_status(400));
-    }
+    aifina_api::validate_idempotency_key(Some(key)).map(|_| ())
+}
 
-    Ok(())
+#[test]
+fn local_receipts_follow_http_key_policy() {
+    for key in [
+        "a b123456789012345",
+        "short",
+        "1234567890123456",
+        &"x".repeat(129),
+    ] {
+        assert_eq!(
+            validate_key(key),
+            aifina_api::validate_idempotency_key(Some(key)).map(|_| ())
+        );
+    }
 }

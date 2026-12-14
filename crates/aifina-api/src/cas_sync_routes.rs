@@ -29,10 +29,9 @@ pub(crate) fn tenant_hmac_cas_oid(tenant_id: &str, content_blake3_hex: &str) -> 
 }
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 
-use crate::idempotency::parse_single_byte_range;
 use crate::middleware::PipelineRequestContext;
 use crate::middleware::fenced_write_retry::RawCasChunkBytes;
 use crate::router::ApiState;
@@ -111,7 +110,7 @@ pub(crate) async fn handle_cas_head_upload(
                 .header("X-Upload-Blake3", meta.expected_blake3_hex)
                 .header("X-Tenant-Cas-Oid", cas_oid)
                 .body(Body::empty())
-                .unwrap_or_else(|_| Response::new(Body::empty()))
+                .unwrap_or_else(crate::wire::wire_error_response)
         }
         Err(prob) => jcs_problem_response(&prob),
     }
@@ -157,7 +156,7 @@ pub(crate) async fn handle_cas_patch_chunk(
             .header("Upload-Offset", meta.confirmed_offset.to_string())
             .header("Upload-Complete", meta.complete.to_string())
             .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty())),
+            .unwrap_or_else(crate::wire::wire_error_response),
         Err(prob) => jcs_problem_response(&prob),
     }
 }
@@ -177,14 +176,11 @@ pub(crate) async fn handle_cas_get_blob(
         Err(prob) => return jcs_problem_response(&prob),
     };
 
-    if let Some(range_hdr) = headers.get(RANGE).and_then(|v| v.to_str().ok()) {
-        let Some((start, end_inc)) = parse_single_byte_range(range_hdr, total_len) else {
-            return Response::builder()
-                .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                .header(CONTENT_RANGE, format!("bytes */{total_len}"))
-                .body(Body::empty())
-                .unwrap_or_else(|_| Response::new(Body::empty()));
-        };
+    let range = match crate::wire::requested_byte_range(&headers, total_len) {
+        Ok(range) => range,
+        Err(response) => return response,
+    };
+    if let Some((start, end_inc)) = range {
         return match state
             .cas_store
             .read_blob_slice(org_id, &blob_id, start, end_inc)
@@ -200,7 +196,7 @@ pub(crate) async fn handle_cas_get_blob(
                 .header(CONTENT_LENGTH, slice.len().to_string())
                 .header("X-Tenant-Cas-Oid", tenant_cas_oid.as_str())
                 .body(Body::from(slice))
-                .unwrap_or_else(|_| Response::new(Body::empty())),
+                .unwrap_or_else(crate::wire::wire_error_response),
             Err(prob) => jcs_problem_response(&prob),
         };
     }
@@ -212,7 +208,7 @@ pub(crate) async fn handle_cas_get_blob(
             .header(ACCEPT_RANGES, "bytes")
             .header(CONTENT_LENGTH, "0")
             .body(Body::empty())
-            .unwrap_or_else(|_| Response::new(Body::empty()));
+            .unwrap_or_else(crate::wire::wire_error_response);
     }
     match state
         .cas_store
@@ -225,7 +221,7 @@ pub(crate) async fn handle_cas_get_blob(
             .header(CONTENT_LENGTH, all.len().to_string())
             .header("X-Tenant-Cas-Oid", tenant_cas_oid.as_str())
             .body(Body::from(all))
-            .unwrap_or_else(|_| Response::new(Body::empty())),
+            .unwrap_or_else(crate::wire::wire_error_response),
         Err(prob) => jcs_problem_response(&prob),
     }
 }
@@ -347,7 +343,7 @@ pub(crate) async fn handle_sync_push(
                 .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
                 .header("X-Idempotency-Replayed", hv)
                 .body(Body::from(jcs.into_bytes()))
-                .unwrap_or_else(|_| Response::new(Body::empty()))
+                .unwrap_or_else(crate::wire::wire_error_response)
         }
         Err(prob) => jcs_problem_response(&prob),
     }

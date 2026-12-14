@@ -121,7 +121,7 @@ fn build_static_500_problem_response(body_bytes: Vec<u8>) -> Response<Body> {
     resp
 }
 
-fn wire_error_response(err: impl std::fmt::Display) -> Response<Body> {
+pub(crate) fn wire_error_response(err: impl std::fmt::Display) -> Response<Body> {
     let mut problem =
         ProblemDetails::from_code("aifina.infra.upstream_unavailable", err.to_string());
     redact_internal_detail(&mut problem);
@@ -158,8 +158,8 @@ pub fn jcs_json_response<T: Serialize>(
         .unwrap_or_else(wire_error_response)
 }
 
-/// Keep driver diagnostics in the server log under the same ID the client receives.
-fn redact_internal_detail(problem: &mut ProblemDetails) {
+/// Remove driver and request diagnostics before crossing HTTP or the native bridge.
+pub fn redact_internal_detail(problem: &mut ProblemDetails) {
     let correlation_id = problem.correlation_id.get_or_insert_with(|| {
         REQUEST_CORRELATION_ID
             .try_with(ToString::to_string)
@@ -168,9 +168,11 @@ fn redact_internal_detail(problem: &mut ProblemDetails) {
     tracing::error!(
         code = %problem.code,
         correlation_id = %correlation_id,
-        detail = %problem.detail,
         "internal error returned to client"
     );
+    problem.instance = None;
+    problem.hint = None;
+    problem.violations.clear();
     problem.status = 500;
     problem.detail = INTERNAL_ERROR_DETAIL.to_owned();
 }
@@ -243,6 +245,35 @@ pub fn jcs_problem_response_with_headers(
         .unwrap_or_else(wire_error_response)
 }
 
+/// Enforce the same single-range contract on original downloads and receipt replay.
+pub(crate) fn requested_byte_range(
+    headers: &HeaderMap,
+    len: u64,
+) -> Result<Option<(u64, u64)>, Response<Body>> {
+    use axum::http::header::{CONTENT_RANGE, RANGE};
+
+    let mut values = headers.get_all(RANGE).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_none()
+        && let Ok(raw) = value.to_str()
+        && let Some(range) = crate::idempotency::parse_single_byte_range(raw, len)
+    {
+        return Ok(Some(range));
+    }
+    let problem = ProblemDetails::from_code(
+        "aifina.http.range_not_satisfiable",
+        "Expected one satisfiable byte range",
+    )
+    .with_status(416);
+    let mut response = jcs_problem_response(&problem);
+    if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+        response.headers_mut().insert(CONTENT_RANGE, value);
+    }
+    Err(response)
+}
+
 /// Runs the strict lexical JSON scanner BEFORE `serde_json` deserialization (`P1.5 §3.4`).
 pub fn parse_json_body_strict(raw: &[u8]) -> Result<Value, ProblemDetails> {
     if raw.is_empty() {
@@ -250,13 +281,14 @@ pub fn parse_json_body_strict(raw: &[u8]) -> Result<Value, ProblemDetails> {
     }
     if let Err(err) = scan_json_strict(raw) {
         return Err(match err {
-            LexicalJsonError::UnsafeIntegerLiteral(tok) => ProblemDetails::from_code(
+            LexicalJsonError::UnsafeIntegerLiteral(_) => ProblemDetails::from_code(
                 "aifina.validation.unsafe_integer",
-                format!("unquoted integer `{tok}` exceeds I-JSON ±(2^53 - 1)"),
+                "unquoted integer exceeds I-JSON ±(2^53 - 1)",
             ),
-            other => {
-                ProblemDetails::from_code("aifina.validation.invalid_payload", other.to_string())
-            }
+            _ => ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "invalid I-JSON payload",
+            ),
         });
     }
     serde_json::from_slice(raw).map_err(|e| {
@@ -302,15 +334,50 @@ mod problem_response_tests {
     }
 
     #[tokio::test]
+    async fn invalid_and_repeated_byte_ranges_have_one_canonical_response()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use axum::http::header::{CONTENT_RANGE, RANGE};
+        let mut headers = HeaderMap::new();
+        assert!(matches!(requested_byte_range(&headers, 12), Ok(None)));
+        headers.append(RANGE, HeaderValue::from_static("bytes=-2"));
+        assert!(matches!(
+            requested_byte_range(&headers, 12),
+            Ok(Some((10, 11)))
+        ));
+        headers.append(RANGE, HeaderValue::from_static("bytes=1-3"));
+        for bad in [
+            None,
+            Some(HeaderValue::from_static("bytes=12-")),
+            Some(HeaderValue::from_bytes(&[255])?),
+        ] {
+            if let Some(value) = bad {
+                headers.insert(RANGE, value);
+            }
+            let response = requested_byte_range(&headers, 12).expect_err("invalid single range");
+            assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+            assert_eq!(response.headers()[CONTENT_RANGE], "bytes */12");
+            assert_eq!(response.headers()[CONTENT_TYPE], PROBLEM_JSON_CONTENT_TYPE);
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let body: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(body["status"], 416);
+            assert_eq!(canonicalize_jcs_bytes(&body)?, bytes);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn internal_error_detail_stays_on_the_server() -> Result<(), Box<dyn std::error::Error>> {
         let leaked =
             "error returned from database: invalid input syntax for type bigint: \"7701234567\"";
-        let response = jcs_problem_response(
-            &ProblemDetails::from_code("aifina.ledger.storage_error", leaked).with_status(500),
-        );
+        let mut problem =
+            ProblemDetails::from_code("aifina.ledger.storage_error", leaked).with_status(500);
+        problem.hint = Some(leaked.to_owned());
+        problem.instance = Some(leaked.to_owned());
+        let response = jcs_problem_response(&problem);
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = body_json(response).await?;
         assert_eq!(body["detail"], "Internal server error");
+        assert!(!body.to_string().contains("7701234567"));
         assert!(
             body["correlationId"]
                 .as_str()
@@ -318,6 +385,17 @@ mod problem_response_tests {
         );
         assert_eq!(body["code"], "aifina.ledger.storage_error");
         Ok(())
+    }
+
+    #[test]
+    fn lexical_diagnostics_do_not_repeat_request_fields() {
+        for raw in [
+            r#"{"value":98765432101234567}"#,
+            r#"{"98765432101234567":0,"98765432101234567":1}"#,
+        ] {
+            let problem = parse_json_body_strict(raw.as_bytes()).expect_err("invalid I-JSON");
+            assert!(!problem.detail.contains("98765432101234567"));
+        }
     }
 
     #[tokio::test]

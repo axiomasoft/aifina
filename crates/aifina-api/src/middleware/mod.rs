@@ -41,7 +41,7 @@ use aifina_ports::{EntitlementMode, HumanActorProof};
 use aifina_store_pg::{IdempotentClaimOutcome, PgStoreError, with_pg_custody_context};
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, MatchedPath, Path, Request, State};
-use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::middleware::Next;
 use http_body_util::BodyExt;
@@ -50,7 +50,7 @@ use serde_json::Value;
 use crate::idempotency::{
     DEFAULT_LEASE_TTL_SECONDS, IN_PROGRESS_RETRY_AFTER_SECONDS, ReplayProbeResult,
     RequestTupleFingerprint, StoredReceiptOutcome, canonicalize_query_map,
-    compute_request_fingerprint, parse_single_byte_range, validate_idempotency_key,
+    compute_request_fingerprint, required_key,
 };
 use crate::router::ApiState;
 use crate::wire::{
@@ -99,6 +99,55 @@ pub struct PipelineRequestContext {
     /// Verified active partner mandate/lane context (derived from `X-Partner-Assertion` or
     /// `PartnerSessionBinding`, propagated via task-local to `CommandBus`/`SemanticQuery`/`TX2`).
     pub partner_context: Option<crate::partner_runtime::ActivePartnerContext>,
+}
+
+impl PipelineRequestContext {
+    fn dispatch_span(&self) -> tracing::Span {
+        tracing::info_span!("cqrs.dispatch",
+            org_id = %self.tenant_ctx.org_id,
+            tenant_id = %self.tenant_ctx.tenant_id,
+            correlation_id = %self.tenant_ctx.correlation_id,
+            cmd_receipt_id = self.idempotency_claim.as_ref().map(|c| c.cmd_receipt_id.as_str()))
+    }
+}
+
+fn trace_header(headers: &axum::http::HeaderMap, correlation: &CommandReceiptId) -> String {
+    use sha2::{Digest, Sha256};
+    let mut values = headers.get_all("traceparent").iter();
+    let valid =
+        |v: &str, len| v.len() == len && v.bytes().all(|b| matches!(b,b'0'..=b'9' | b'a'..=b'f'));
+    if let Some(raw) = values.next().and_then(|v| v.to_str().ok())
+        && values.next().is_none()
+        && let Some(rest) = raw.strip_prefix("00-")
+        && let Some((trace, rest)) = rest.split_once('-')
+        && let Some((span, flags)) = rest.split_once('-')
+        && valid(trace, 32)
+        && valid(span, 16)
+        && valid(flags, 2)
+        && !trace.trim_matches('0').is_empty()
+        && !span.trim_matches('0').is_empty()
+    {
+        return raw.to_owned();
+    }
+    let digest = hex::encode(Sha256::digest(correlation.as_str().as_bytes()));
+    format!("00-{}-{}-01", &digest[..32], &digest[32..48])
+}
+
+#[test]
+fn trace_identity_is_request_scoped_and_only_valid_parents_are_echoed() {
+    let mut h = axum::http::HeaderMap::new();
+    let id = next_correlation_id();
+    let first = trace_header(&h, &id);
+    assert_ne!(first, trace_header(&h, &next_correlation_id()));
+    h.insert(
+        "traceparent",
+        HeaderValue::from_static("00-00000000000000000000000000000000-0011223344556677-01"),
+    );
+    assert_eq!(first, trace_header(&h, &id));
+    h.insert("traceparent", HeaderValue::from_str(&first).unwrap());
+    assert_eq!(first, trace_header(&h, &next_correlation_id()));
+    h.append("traceparent", HeaderValue::from_static("invalid"));
+    assert_ne!(first, trace_header(&h, &next_correlation_id()));
 }
 
 /// Active `TX1` idempotency lease held across Barrier 9 handler execution.
@@ -258,10 +307,10 @@ async fn read_body_bounded_streaming(
 ) -> Result<Bytes, ProblemDetails> {
     let mut acc = Vec::new();
     while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|e| {
+        let frame = frame_res.map_err(|_| {
             ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
-                format!("error reading HTTP request body stream: {e}"),
+                "error reading HTTP request body stream",
             )
         })?;
         if let Ok(chunk) = frame.into_data() {
@@ -286,20 +335,7 @@ pub async fn nine_barrier_pipeline(
 ) -> Response<Body> {
     // --- BARRIER 1: OtelTraceLayer (W3C traceparent + CorrelationId) ---
     let correlation_id = next_correlation_id();
-    let traceparent = req
-        .headers()
-        .get("traceparent")
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(
-            || {
-                format!(
-                    "00-{:032x}-00f067aa0ba902b7-01",
-                    correlation_id.as_str().len()
-                )
-            },
-            str::to_owned,
-        );
+    let traceparent = trace_header(req.headers(), &correlation_id);
 
     let deadline = Duration::from_millis(state.config.request_deadline_ms);
     // Boxed so the barrier future lives on the heap rather than in this frame.

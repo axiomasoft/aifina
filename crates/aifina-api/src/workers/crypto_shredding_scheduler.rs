@@ -254,7 +254,7 @@ pub fn spawn_crypto_shredding_scheduler(
                             }
                         }
                         Err(err) => {
-                            tracing::error!(error = %err, "crypto_shredding_scheduler sweep failed");
+                            tracing::error!(code = %err.to_problem_details().code, "crypto_shredding_scheduler sweep failed");
                         }
                     }
                 }

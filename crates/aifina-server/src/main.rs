@@ -63,10 +63,11 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         enable_migrations: false,
         ..ApiConfig::default()
     };
-    let pg_config = PgServerConfig::from_env()?;
+    let pg_config = PgServerConfig::from_env()
+        .map_err(|p| format!("invalid server configuration ({})", p.code))?;
     let default_pod_id = pg_config.default_pod_id.clone();
     let composed = ComposedPlatform::compose(&CompositionConfig::from_env())
-        .map_err(|p| format!("composition root failed: {} ({})", p.code, p.detail))?;
+        .map_err(|p| format!("composition root failed ({})", p.code))?;
     tracing::info!(
         active_packs = ?composed.active_packs,
         edo_operators = ?composed.edo.registered_codes(),
@@ -74,9 +75,15 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         submission_gateways = ?composed.submission.codes(),
         "composed platform transport registries"
     );
-    let state = Arc::new(
-        composed.apply(ApiState::new_production_pg(config, pg_config, ws_shutdown).await?),
-    );
+    let runtime = ApiState::new_production_pg_with_upload(
+        config,
+        pg_config,
+        ws_shutdown,
+        composed.attachment_upload(),
+    )
+    .await
+    .map_err(|p| format!("production bootstrap failed ({})", p.code))?;
+    let state = Arc::new(composed.apply(runtime));
 
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
     // hosted organizations (plus any explicitly pinned AIFINA_BOOT_AUTHORITY_ORG_ID) strictly
@@ -92,7 +99,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     let verified_count = state
         .verify_all_hosted_orgs_on_boot(default_pod_id.as_deref(), now_ms)
         .await
-        .map_err(|p| format!("runtime authority boot fence: {} ({})", p.code, p.detail))?;
+        .map_err(|p| format!("runtime authority boot fence ({})", p.code))?;
     tracing::info!(
         verified_count,
         "authority boot admission passed for hosted orgs"
@@ -110,12 +117,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
                 now_ms / 1000,
             )
             .await
-            .map_err(|p| {
-                format!(
-                    "licensing boot CP outbox sync failed: {} ({})",
-                    p.code, p.detail
-                )
-            })?;
+            .map_err(|p| format!("licensing boot CP outbox sync failed ({})", p.code))?;
             if synced > 0 {
                 tracing::info!(
                     synced,
@@ -129,8 +131,8 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|p| {
                 format!(
-                    "initial ControLLM credit lease recovery failed: {} ({})",
-                    p.code, p.detail
+                    "initial ControLLM credit lease recovery failed ({})",
+                    p.code
                 )
             })?;
         if released > 0 {
@@ -168,7 +170,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         state
             .verify_authority_boot_admission(&boot_ctx, route.placement_epoch, None, now_ms)
             .await
-            .map_err(|p| format!("runtime authority boot fence: {} ({})", p.code, p.detail))?;
+            .map_err(|p| format!("runtime authority boot fence ({})", p.code))?;
     }
     serve_admitted(
         state,

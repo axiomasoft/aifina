@@ -60,11 +60,7 @@ pub(super) async fn dispatch(
             return jcs_problem_response(&e);
         }
     } else if mutating && path != crate::routes::procurement::PATH {
-        let raw_key = request
-            .headers()
-            .get("Idempotency-Key")
-            .and_then(|v| v.to_str().ok());
-        let idemp_key = match validate_idempotency_key(raw_key) {
+        let idemp_key = match required_key(request.headers()) {
             Ok(k) => k.to_owned(),
             Err(prob) => {
                 return jcs_problem_response(
@@ -459,6 +455,7 @@ pub(super) async fn dispatch(
     if let Some(receipt) = local_receipt {
         request.extensions_mut().insert(receipt);
     }
+    let span = ctx.dispatch_span();
     request.extensions_mut().insert(ctx);
     let host = state.sibling.sqlite.clone();
     let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
@@ -468,6 +465,7 @@ pub(super) async fn dispatch(
             next.run(request).await
         }
     });
+    let dispatch = tracing::Instrument::instrument(dispatch, span);
     match sibling {
         Some(subject) => sibling_saga::scope(subject, host, dispatch).await,
         None => dispatch.await,

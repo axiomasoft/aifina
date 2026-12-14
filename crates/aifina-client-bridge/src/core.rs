@@ -133,7 +133,10 @@ fn validate_master_password(password: &[u8]) -> Result<(), ProblemDetailsDto> {
     Ok(())
 }
 
-pub(crate) fn problem_from_core(p: ProblemDetails) -> ProblemDetailsDto {
+pub(crate) fn problem_from_core(mut p: ProblemDetails) -> ProblemDetailsDto {
+    if p.status == 500 {
+        aifina_api::wire::redact_internal_detail(&mut p);
+    }
     ProblemDetailsDto {
         r#type: p.problem_type,
         code: p.code,

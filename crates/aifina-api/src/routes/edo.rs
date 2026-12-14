@@ -87,7 +87,11 @@ async fn enqueue(s: Arc<ApiState>, c: PipelineRequestContext, command: &str) -> 
     }
     r
 }
-pub(crate) fn open(path: &Path, store: PgEdoStore) -> Result<Arc<Relay>, ProblemDetails> {
+pub(crate) fn open(
+    path: &Path,
+    store: PgEdoStore,
+    upload: Option<crate::production::AttachmentUpload>,
+) -> Result<Arc<Relay>, ProblemDetails> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Config {
@@ -101,7 +105,7 @@ pub(crate) fn open(path: &Path, store: PgEdoStore) -> Result<Arc<Relay>, Problem
             "invalid operator configuration or missing parser worker",
         )
     };
-    let config: Config =
+    let mut config: Config =
         serde_json::from_slice(&std::fs::read(path).map_err(|_| bad())?).map_err(|_| bad())?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let worker = aifina_parser_sandbox::resolve_parser_worker_binary().ok_or_else(bad)?;
@@ -111,6 +115,9 @@ pub(crate) fn open(path: &Path, store: PgEdoStore) -> Result<Arc<Relay>, Problem
         .map_err(|_| bad())?;
     let validator = aifina_parser_sandbox::SandboxedParserHost::new(worker, Some(schema_dir));
     let gateway = PayrollGateway::open(&dir.join(config.gateway_config))?;
+    for mailbox in &mut config.mailboxes {
+        mailbox.attachment_upload = upload;
+    }
     let runtime = EdoRuntime {
         mailboxes: config.mailboxes,
         egress: Arc::new(Gateway(gateway)),

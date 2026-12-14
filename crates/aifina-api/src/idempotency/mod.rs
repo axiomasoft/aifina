@@ -7,7 +7,7 @@ pub use fingerprint::RequestTupleFingerprint;
 pub use fingerprint::canonicalize_query_map;
 pub use fingerprint::compute_request_fingerprint;
 pub use fingerprint::validate_idempotency_key;
-pub(crate) use fingerprint::{key_or_receipt, unique_key};
+pub(crate) use fingerprint::{key_or_receipt, required_key, unique_key};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;

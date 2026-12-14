@@ -26,6 +26,7 @@ use crate::router::{ApiConfig, ApiState};
 pub(crate) mod catering;
 mod config;
 pub(crate) mod sibling;
+pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
 pub use config::PgServerConfig;
 use config::load_verifying_key_ring;
 
@@ -37,6 +38,17 @@ impl ApiState {
         config: ApiConfig,
         pg_config: PgServerConfig,
         shutdown_token: CancellationToken,
+    ) -> Result<Self, ProblemDetails> {
+        Self::new_production_pg_with_upload(config, pg_config, shutdown_token, None).await
+    }
+
+    /// Build the same hosted runtime with the deployment's optional attachment transport.
+    /// The callback is installed before sharing the mailbox configuration with any worker.
+    pub async fn new_production_pg_with_upload(
+        config: ApiConfig,
+        pg_config: PgServerConfig,
+        shutdown_token: CancellationToken,
+        upload: Option<AttachmentUpload>,
     ) -> Result<Self, ProblemDetails> {
         if config.enable_migrations {
             return Err(ProblemDetails::from_code(
@@ -261,6 +273,7 @@ impl ApiState {
                 crate::routes::edo::open(
                     std::path::Path::new(&p),
                     aifina_store_pg::edo_repo::PgEdoStore(router.clone(), admission.clone()),
+                    upload,
                 )
             })
             .transpose()?;

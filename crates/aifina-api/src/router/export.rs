@@ -2,15 +2,13 @@ use super::{
     ApiState,
     command_dispatch::{ActiveTxCommitGuard, map_pg_store_error_to_response},
 };
-use crate::idempotency::{
-    StoredReceiptOutcome, StreamingArtifactDescriptor, parse_single_byte_range,
-};
+use crate::idempotency::{StoredReceiptOutcome, StreamingArtifactDescriptor};
 use crate::middleware::PipelineRequestContext;
-use crate::wire::jcs_problem_response;
+use crate::wire::{jcs_problem_response, requested_byte_range, wire_error_response};
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
 use aifina_store_pg::with_pg_custody_context;
 use axum::body::Body;
-use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use axum::http::{HeaderMap, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -70,8 +68,11 @@ pub(crate) async fn serve_file(
     .await
 }
 
-fn io_error(e: std::io::Error) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
+fn io_error(_: std::io::Error) -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.infra.upstream_unavailable",
+        "Unable to deliver the export",
+    )
 }
 
 async fn retain(
@@ -268,14 +269,21 @@ async fn deliver(
     tx_guard.disarm();
     drop(tx_guard);
 
-    let range = match requested(&headers, desc.content_length) {
+    let range = match requested_byte_range(&headers, desc.content_length) {
         Ok(r) => r,
         Err(r) => return r,
     };
     let (start, len) = range.map_or((0, desc.content_length), |(a, b)| (a, b - a + 1));
     let body = match source {
         Source::Bytes(bytes) => {
-            Body::from(bytes::Bytes::from(bytes).slice(start as usize..(start + len) as usize))
+            let bounds = start.checked_add(len).and_then(|end| {
+                let range = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
+                (range.end <= bytes.len()).then_some(range)
+            });
+            let Some(bounds) = bounds else {
+                return wire_error_response("inconsistent export size");
+            };
+            Body::from(bytes::Bytes::from(bytes).slice(bounds))
         }
         Source::File(mut file) => {
             if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
@@ -287,25 +295,7 @@ async fn deliver(
     response(&desc, range, body, false, export_wal_lsn.as_deref())
 }
 
-fn requested(headers: &HeaderMap, len: u64) -> Result<Option<(u64, u64)>, Response<Body>> {
-    headers
-        .get(RANGE)
-        .map(|h| {
-            h.to_str()
-                .ok()
-                .and_then(|v| parse_single_byte_range(v, len))
-                .ok_or_else(|| {
-                    Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header(CONTENT_RANGE, format!("bytes */{len}"))
-                        .body(Body::empty())
-                        .unwrap_or_default()
-                })
-        })
-        .transpose()
-}
-
-fn response(
+pub(crate) fn response(
     desc: &StreamingArtifactDescriptor,
     range: Option<(u64, u64)>,
     body: Body,
@@ -332,7 +322,7 @@ fn response(
     } else {
         builder = builder.header(CONTENT_LENGTH, desc.content_length);
     }
-    builder.body(body).unwrap_or_default()
+    builder.body(body).unwrap_or_else(wire_error_response)
 }
 
 pub(crate) fn replay_chunks(
@@ -343,7 +333,7 @@ pub(crate) fn replay_chunks(
     desc: StreamingArtifactDescriptor,
     lsn: Option<&str>,
 ) -> Response<Body> {
-    let range = match requested(headers, desc.content_length) {
+    let range = match requested_byte_range(headers, desc.content_length) {
         Ok(r) => r,
         Err(r) => return r,
     };
@@ -357,7 +347,10 @@ pub(crate) fn replay_chunks(
     let stream = futures_util::StreamExt::then(stream, move |i| {
         let ctx = ctx.clone();
         let custody = custody.clone();
-        let blob = refs.get(i as usize).cloned();
+        let blob = usize::try_from(i)
+            .ok()
+            .and_then(|index| refs.get(index))
+            .cloned();
         async move {
             let blob = blob.ok_or_else(|| std::io::Error::other("missing custody chunk"))?;
             let a = start.saturating_sub(i * CHUNK);

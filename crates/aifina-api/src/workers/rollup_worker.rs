@@ -25,11 +25,13 @@ pub fn spawn(state: Arc<ApiState>, pod: Option<String>, stop: CancellationToken)
                         )
                         .await
                         {
-                            tracing::warn!(%error,"turnover compaction failed");
+                            tracing::warn!(code = %error.to_problem_details().code, "turnover compaction failed");
                         }
                     }
                 }
-                Err(error) => tracing::warn!(%error,"could not enumerate turnover placements"),
+                Err(error) => {
+                    tracing::warn!(code = %error.to_problem_details().code, "could not enumerate turnover placements")
+                }
             }
         }
     })

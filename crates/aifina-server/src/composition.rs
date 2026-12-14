@@ -111,6 +111,16 @@ impl ComposedPlatform {
         })
     }
 
+    /// Return the transport only when the pack was registered by this host.
+    #[must_use]
+    pub fn attachment_upload(&self) -> Option<aifina_api::production::AttachmentUpload> {
+        #[cfg(feature = "pack-ru")]
+        if self.active_packs.contains(&"ru") {
+            return Some(aifina_pack_ru_transport_edo::DiadocV8Plugin::upload_attachment);
+        }
+        None
+    }
+
     /// Attaches all composed registries and ports onto `state`.
     #[must_use]
     pub fn apply(self, state: ApiState) -> ApiState {
@@ -163,6 +173,7 @@ mod tests {
         #[cfg(feature = "pack-ru")]
         {
             assert_eq!(composed.active_packs, vec!["ru"]);
+            assert!(composed.attachment_upload().is_some());
             let edo_codes = composed.edo.registered_codes();
             assert!(edo_codes.contains(&"diadoc"));
             assert!(edo_codes.contains(&"saby"));
@@ -175,6 +186,7 @@ mod tests {
         #[cfg(not(feature = "pack-ru"))]
         {
             assert!(composed.active_packs.is_empty());
+            assert!(composed.attachment_upload().is_none());
             assert_eq!(composed.edo.registered_codes(), vec!["offline_zip"]);
             assert!(composed.bank.provider_codes().is_empty());
             assert!(composed.submission.is_empty());
@@ -190,6 +202,7 @@ mod tests {
         };
         let composed = ComposedPlatform::compose(&cfg)?;
         assert!(composed.active_packs.is_empty());
+        assert!(composed.attachment_upload().is_none());
         assert_eq!(composed.edo.registered_codes(), vec!["offline_zip"]);
         assert!(composed.bank.provider_codes().is_empty());
         assert!(composed.submission.is_empty());

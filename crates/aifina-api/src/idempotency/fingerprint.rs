@@ -9,8 +9,7 @@ pub fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, ProblemDetail
             "Idempotency-Key header is required on mutating requests",
         ));
     };
-    let bytes = key.as_bytes();
-    if !(16..=128).contains(&bytes.len()) || !bytes.iter().all(|b| (0x21..=0x7E).contains(b)) {
+    if key.len() < 16 || axioma_api::validate_idempotency_key(key).is_err() {
         return Err(ProblemDetails::from_code(
             "aifina.idempotency.key_missing",
             "Idempotency-Key must be 16..=128 printable ASCII chars without whitespace",
@@ -79,6 +78,16 @@ pub(crate) fn key_or_receipt(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| CommandReceiptId::generate().as_str().to_owned())
 }
 
+pub(crate) fn required_key(headers: &HeaderMap) -> Result<&str, ProblemDetails> {
+    unique_key(headers, || {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "ambiguous Idempotency-Key",
+        )
+        .with_status(400)
+    })
+}
+
 pub(crate) fn unique_key(
     headers: &HeaderMap,
     ambiguous: impl FnOnce() -> ProblemDetails,
@@ -106,4 +115,11 @@ fn duplicate_keys_and_invalid_first_value_keep_their_error_precedence() {
     assert_eq!(unique_key(&h, ambiguous).unwrap(), "abcdefghijklmnop");
     h.append("Idempotency-Key", "abcdefghijklmnop".parse().unwrap());
     assert_eq!(unique_key(&h, ambiguous).unwrap_err(), ambiguous());
+    assert_eq!(required_key(&h).unwrap_err().status, 400);
+    for bad in ["123456789012345", "12345678901234 6", &"x".repeat(129)] {
+        assert!(validate_idempotency_key(Some(bad)).is_err());
+    }
+    for n in [16, 128] {
+        assert!(validate_idempotency_key(Some(&"x".repeat(n))).is_ok());
+    }
 }

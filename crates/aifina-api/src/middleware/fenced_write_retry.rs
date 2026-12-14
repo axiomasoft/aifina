@@ -26,7 +26,7 @@ use axum::http::Response;
 use http_body_util::BodyExt;
 use tower::{Layer, Service, ServiceExt};
 
-use crate::idempotency::validate_idempotency_key;
+use crate::idempotency::required_key;
 use crate::middleware::ActiveIdempotencyClaim;
 use crate::router::ApiState;
 use crate::wire::jcs_problem_response;
@@ -164,14 +164,7 @@ where
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        let raw_idem = req
-            .headers()
-            .get("Idempotency-Key")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let retry_eligible = validate_idempotency_key(raw_idem.as_deref()).is_ok();
-
-        if !retry_eligible {
+        if required_key(req.headers()).is_err() {
             return Box::pin(self.inner.clone().oneshot(req));
         }
 

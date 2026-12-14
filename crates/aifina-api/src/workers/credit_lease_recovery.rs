@@ -44,7 +44,7 @@ pub fn spawn_credit_lease_recovery_worker(
                             }
                             Ok(_) => {}
                             Err(prob) => {
-                                tracing::warn!(code = %prob.code, detail = %prob.detail, "ControLLM credit lease recovery pass failed");
+                                tracing::warn!(code = %prob.code, "ControLLM credit lease recovery pass failed");
                             }
                         }
                     }

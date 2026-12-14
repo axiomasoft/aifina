@@ -1,7 +1,7 @@
 //! Sibling-only saga boundary. Its writer validates the durable plan before receipt replay.
 use crate::{
     ApiState,
-    idempotency::validate_idempotency_key,
+    idempotency::unique_key,
     middleware::{PipelineRequestContext, current_epoch_secs},
     wire::{jcs_json_response, jcs_problem_response},
 };
@@ -50,12 +50,7 @@ pub(crate) fn local() -> Option<Arc<SqliteLifecycleHost>> {
     LOCAL.try_with(Clone::clone).ok().flatten()
 }
 fn header(h: &HeaderMap) -> Result<&str, ProblemDetails> {
-    let mut values = h.get_all("Idempotency-Key").iter();
-    let raw = values.next().and_then(|v| v.to_str().ok());
-    if values.next().is_some() {
-        return Err(invalid("ambiguous Idempotency-Key"));
-    }
-    validate_idempotency_key(raw)
+    unique_key(h, || invalid("ambiguous Idempotency-Key"))
 }
 pub(crate) fn check(
     s: &ApiState,
