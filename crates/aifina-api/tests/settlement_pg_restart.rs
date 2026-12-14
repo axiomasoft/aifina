@@ -1,18 +1,17 @@
 //! PostgreSQL 19 settlement restart E2E, paired FORCE RLS, P3.3 upgrade, HTTP pre-admitted route,
 //! and `PROP-P3.4-02` (F01 concurrent double-clearing race — 20 concurrent tasks).
 
-use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::TenantCtx;
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
-use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
-    PlacementRouter, PodRoute, PodTierKind,
-};
+use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
 use aifina_testkit::{
     TestPg19, document_scenario::Call, settlement_scenario::exercise_before_restart,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
+#[path = "support/placement.rs"]
+mod placement;
 use aifina_store_pg::metadata_database as database;
 #[path = "settlement_pg_restart/direct_rls_and_upgrade.rs"]
 mod direct_rls_and_upgrade;
@@ -28,37 +27,11 @@ mod http_host;
 const DB: &str = "settlement_restart";
 
 fn ctx() -> TenantCtx {
-    TenantCtx {
-        org_id: OrgId::generate(),
-        actor_id: ActorId::generate(),
-        actor_kind: ActorKind::Human,
-        tenant_id: TenantId::generate(),
-        session_id: SessionId::generate(),
-        active_role_id: "chief_accountant".into(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: CommandReceiptId::generate(),
-        visible_direction_ids: "*".into(),
-        read_sensitive: true,
-    }
+    aifina_testkit::human_ctx("chief_accountant")
 }
 
 pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {
-    let router = Arc::new(PlacementRouter::new_empty());
-    router.register_pod_pools(DB, pool.clone(), pool.clone());
-    for c in contexts {
-        router.seed_l1_route(PodRoute {
-            org_id: c.org_id.to_string(),
-            pod_id: DB.into(),
-            db_name: DB.into(),
-            tier_kind: PodTierKind::DedicatedDb,
-            placement_epoch: 1,
-            freeze_state: PlacementFreezeState::Active,
-            rw_pool: pool.clone(),
-            ro_pool: pool.clone(),
-        });
-    }
-    router
+    placement::placement_in(pool, contexts, DB)
 }
 
 pub(crate) async fn open(

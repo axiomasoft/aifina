@@ -67,3 +67,22 @@ pub mod workbench_receipts_scenario;
 pub mod finbridge;
 #[cfg(feature = "ru-harness")]
 pub mod ru_harness;
+
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+
+/// Fresh organization and human session with full visibility for a specific role.
+pub fn human_ctx(role: &str) -> TenantCtx {
+    TenantCtx {
+        org_id: OrgId::generate(),
+        actor_id: ActorId::generate(),
+        actor_kind: ActorKind::Human,
+        tenant_id: TenantId::generate(),
+        session_id: SessionId::generate(),
+        active_role_id: role.into(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+    }
+}
