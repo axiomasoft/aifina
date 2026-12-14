@@ -61,6 +61,7 @@ pub(super) async fn call(
         }
         _ => return Err(denied()),
     };
+    let deal = args["dealUuid"].clone();
     let q = QueryRequest {
         view_key: view.into(),
         filters: args,
@@ -74,7 +75,94 @@ pub(super) async fn call(
     } else {
         s.semantic_query.execute(ctx, q).await?
     };
+    if id == 1 {
+        return settlement(&ctx.org_id.to_string(), &deal, page.data, now);
+    }
     Ok(page.data)
+}
+
+// LocalSaga exposes paid and remaining money per invoice. Never turn a
+// missing deal, mixed currencies or incomplete amounts into a zero balance.
+fn settlement(org: &str, deal: &Value, data: Value, now: i64) -> Result<Value, ProblemDetails> {
+    if data.get("orgId").is_some_and(|id| id != org)
+        || data.get("dealUuid").is_some_and(|id| id != deal)
+    {
+        return Err(denied());
+    }
+    if let Some(version) = data.get("schema_version") {
+        if version != "aifina.federation.f01_settlement_status.v1"
+            || data["orgId"] != org
+            || &data["dealUuid"] != deal
+        {
+            return Err(denied());
+        }
+        return Ok(data);
+    }
+    let rows = data["invoices"].as_array().ok_or_else(denied)?;
+    let currency = rows
+        .first()
+        .and_then(|row| row["paid"]["currency"].as_str())
+        .ok_or_else(denied)?;
+    let amount = |money: &Value| {
+        if money["currency"] != currency {
+            return Err(denied());
+        }
+        money["minor"]
+            .as_str()
+            .ok_or_else(denied)?
+            .parse::<i64>()
+            .map_err(invalid)
+    };
+    let add = |a: i64, b: i64| {
+        a.checked_add(b)
+            .filter(|value| value.unsigned_abs() < 1_000_000_000_000_000_000)
+            .ok_or_else(|| invalid("settlement overflow"))
+    };
+    let mut paid = 0;
+    let mut outstanding = 0;
+    let mut invoices = Vec::new();
+    for row in rows {
+        let payment = amount(&row["paid"])?;
+        let balance = amount(&row["balance"])?;
+        paid = add(paid, payment)?;
+        outstanding = add(outstanding, balance)?;
+        invoices.push(json!({
+            "docId": row["invoiceId"],
+            "status": if balance <= 0 { "paid" } else if payment > 0 { "partially_paid" } else { "issued" },
+            "totalMinor": add(payment, balance)?.to_string(),
+            "paidMinor": payment.to_string()
+        }));
+    }
+    let state = match outstanding.cmp(&0) {
+        std::cmp::Ordering::Less => "overpaid",
+        std::cmp::Ordering::Equal => "paid",
+        std::cmp::Ordering::Greater if paid > 0 => "partially_paid",
+        std::cmp::Ordering::Greater => "open",
+    };
+    let locked = match data.get("advanceLockApplied") {
+        Some(flag) => flag.as_bool().ok_or_else(denied)?,
+        None => false,
+    };
+    let mut result = json!({
+        "schema_version": "aifina.federation.f01_settlement_status.v1",
+        "dealUuid": deal, "orgId": org, "currency": currency,
+        "settlementState": state, "invoicedMinor": add(paid, outstanding)?.to_string(),
+        "paidMinor": paid.to_string(), "outstandingMinor": outstanding.to_string(),
+        "advanceLockApplied": locked,
+        "asOfUtc": jiff::Timestamp::from_second(now).map_err(invalid)?.to_string()
+    });
+    if let Some(rate) = data.get("advanceLockRate") {
+        result["advanceLockRate"] = rate.clone();
+    }
+    // A saga invoice identifier need not be a primary document identifier.
+    if invoices.len() <= 100
+        && invoices
+            .iter()
+            .all(|i| i["docId"].as_str().is_some_and(|id| id.starts_with("doc_")))
+    {
+        result["invoices"] = Value::Array(invoices);
+    }
+    Ok(result)
 }
 pub(super) fn scrub(
     s: &McpServices<'_>,
@@ -91,4 +179,31 @@ pub(super) fn scrub(
         "content": [{"type":"text","text":text}],
         "isError": false
     }))
+}
+
+#[test]
+fn settlement_projects_local_invoice_and_rejects_mismatched_scope()
+-> Result<(), Box<dyn std::error::Error>> {
+    let org = "org_01JFX000000000000000000001";
+    let deal = json!("01945000-0000-7000-8000-000000000007");
+    let mut data = json!({"invoices":[{
+        "invoiceId":"doc_01JFX000000000000000000099",
+        "paid":{"minor":"9000000","currency":"RUB"},
+        "balance":{"minor":"6000000","currency":"RUB"}
+    }],"paymentEvents":[]});
+    let result = settlement(org, &deal, data.clone(), 0)?;
+    let schema = serde_json::from_str(include_str!(
+        "../../../../contracts/schemas/f01-deal-settlement.v1.schema.json"
+    ))?;
+    assert!(jsonschema::validator_for(&schema)?.is_valid(&result));
+    assert_eq!(result["invoicedMinor"], "15000000");
+    assert_eq!(result["paidMinor"], "9000000");
+    assert_eq!(result["outstandingMinor"], "6000000");
+    assert_eq!(result["settlementState"], "partially_paid");
+    assert_eq!(result["invoices"][0]["totalMinor"], "15000000");
+    assert!(settlement("org_01JFX000000000000000000002", &deal, result, 0).is_err());
+    data["invoices"][0]["paid"]["currency"] = json!("USD");
+    assert!(settlement(org, &deal, data, 0).is_err());
+    assert!(settlement(org, &deal, json!({"invoices":[]}), 0).is_err());
+    Ok(())
 }

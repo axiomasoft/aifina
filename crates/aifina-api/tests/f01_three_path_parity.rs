@@ -31,6 +31,9 @@ fn settlement_descriptor_keeps_metadata_in_pin() -> TestResult {
 #[test]
 fn settlement_golden_preserves_minor_units_and_canonical_bytes() -> TestResult {
     let settlement: Value = serde_json::from_str(GOLDEN)?;
+    let schema: Value = serde_json::from_str(SCHEMA)?;
+    let validator = jsonschema::validator_for(&schema)?;
+    assert!(validator.is_valid(&settlement));
     assert_eq!(settlement["outstandingMinor"], "6000000");
     assert_eq!(canonicalize_jcs_string(&settlement)?, GOLDEN);
     assert_eq!(
