@@ -1,7 +1,7 @@
 //! Schema and persisted value expectations independent of both drivers.
 use super::bank_day::*;
 pub(super) const TABLES: [(&str, i64); 5] = [
-    ("bnk_statement_import", 9),
+    ("bnk_statement_import", 10),
     ("bnk_statement_tx", 8),
     ("bnk_daily_balance", 4),
     ("bnk_cat_rule", 1),
@@ -100,8 +100,8 @@ pub(super) const IDENTITIES: &str = "
     UNION ALL SELECT id FROM fin_journal_entry WHERE org_id=$1 ORDER BY 1";
 
 pub(super) fn check_ids(first: &mut Option<Vec<String>>, current: Vec<String>) {
-    // 9 imports, 8 movements, 4 balances, 1 rule, 2 orders, 1 draft, 10 sealed entries.
-    assert_eq!(current.len(), 35);
+    // 10 imports, 8 movements, 4 balances, 1 rule, 2 orders, 1 draft, 10 sealed entries.
+    assert_eq!(current.len(), 36);
     if let Some(expected) = first {
         assert_eq!(&current, expected);
     } else {
