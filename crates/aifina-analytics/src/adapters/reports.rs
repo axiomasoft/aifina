@@ -343,13 +343,19 @@ impl Projection {
             book: p.f.book_code,
             pinned_watermark: u64::try_from(seq).map_err(invalid)?,
         };
+        if p.request.view_key == "reports.reconciliation" {
+            statement::validate_reconciliation(p, &snapshot)?;
+        }
+        let totals = management::supports(&p.request.view_key)
+            .then(|| management::Totals::new(p))
+            .transpose()?;
         Ok(Self {
             balances: balances::Balances::new(p, &snapshot)?,
             snapshot,
             origins: BTreeMap::new(),
             lines: Vec::new(),
             pairs: JournalChess::default(),
-            totals: management::supports(&p.request.view_key).then(management::Totals::default),
+            totals,
         })
     }
 

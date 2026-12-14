@@ -69,6 +69,13 @@ fn role(p: &Report, id: &AccountId) -> Result<Role, ProblemDetails> {
 }
 
 impl Totals {
+    pub(super) fn new(p: &Report) -> Result<Self, ProblemDetails> {
+        if !matches!(p.f.book_code, BookScope::Mgmt | BookScope::MgmtElim) {
+            return Err(invalid("management book required"));
+        }
+        Ok(Self::default())
+    }
+
     pub(super) fn line(
         &mut self,
         p: &Report,

@@ -20,6 +20,19 @@ impl Report {
     }
 }
 
+pub(super) fn validate_reconciliation(p: &Report, s: &Snapshot) -> Result<(), ProblemDetails> {
+    p.f.party_id
+        .as_ref()
+        .ok_or_else(|| invalid("partyId required"))?;
+    p.f.contract_id
+        .as_ref()
+        .ok_or_else(|| invalid("contractId required"))?;
+    if s.book != BookScope::Rsbu || p.f.roles.is_empty() {
+        return Err(invalid("statutory settlement accounts required"));
+    }
+    Ok(())
+}
+
 pub(super) fn page(
     ctx: &TenantCtx,
     p: &Report,
@@ -57,16 +70,7 @@ pub(super) fn page(
     match key {
         "reports.reconciliation" | "reports.drilldown" => {
             if key == "reports.reconciliation" {
-                p.f.party_id
-                    .as_ref()
-                    .ok_or_else(|| invalid("partyId required"))?;
-
-                p.f.contract_id
-                    .as_ref()
-                    .ok_or_else(|| invalid("contractId required"))?;
-                if s.book != BookScope::Rsbu || p.f.roles.is_empty() {
-                    return Err(invalid("statutory settlement accounts required"));
-                }
+                validate_reconciliation(p, s)?;
             }
             // Projection retained only members of the requested settlement or signed cell.
             for line in lines {
