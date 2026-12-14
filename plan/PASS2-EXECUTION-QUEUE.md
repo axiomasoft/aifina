@@ -100,11 +100,11 @@
 
 ### Card W4.3 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
-- [ ] `L122` (Tier B [Neon High]): - [PASS-2] P5.2a — `aifina-xml-xsd/src/iso20022_camt_pain.rs:1`, `aifina-treasury/src/dedup.rs:1`, `aifina-schema-gen/src/bank_statement_tables.rs:1`. Extend bank/vendor format, identity-conflict, closed-day and restriction boundary matrices. Verify generated DDL through upgrade/restart, tenant isolation and concurrent replay in the adapter slice.
+- [x] `L122` (Tier B [Neon High]): - [PASS-2] P5.2a — `aifina-xml-xsd/src/iso20022_camt_pain.rs:1`, `aifina-treasury/src/dedup.rs:1`, `aifina-schema-gen/src/bank_statement_tables.rs:1`. Extend bank/vendor format, identity-conflict, closed-day and restriction boundary matrices. Verify generated DDL through upgrade/restart, tenant isolation and concurrent replay in the adapter slice. *(closed W4.3c sha=c78a7b3f)*
 - [ ] `L125` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `crates/aifina-xml-xsd/src/iso20022_camt_pain.rs:171`: extract `RltdPties` counterparty name/tax ID from `TxDtls` and add vendor XML/encoding boundary matrix.
 - [x] `L126` (Tier A [Hydrogen xHigh]): - `[PASS-2]` `crates/aifina-treasury/src/dedup.rs:85`: exercise incremental partial-batch `occurrence_seq` seeding against persisted prior rows and `EXPIRED_HOLD` persistence mapping. *(closed W4.3b sha=3a87a8ee)*
-- [ ] `L127` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/bank_statement_tables.rs:17`: execute live PG19 `axioma_app` Paired FORCE RLS, SQLite3MC upgrade/restart/FK, and concurrent replay suites.
-- [ ] `L129` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.2b §6b.4–5 — `packs/ru/connector/bank/src/statement/mod.rs:1`. Run E2E-13 (88,510,000 minor), PG19 and SQLite3MC restart/upgrade, indexes/FKs, two-org RLS, concurrent poll/file, rollback and lost-ack matrices. Cover partial poll occurrence ordering and cross-date holds with the slice-a engine.
+- [x] `L127` (Tier B [Neon High] [PG19 Docker]): - `[PASS-2]` `crates/aifina-schema-gen/src/bank_statement_tables.rs:17`: execute live PG19 `axioma_app` Paired FORCE RLS, SQLite3MC upgrade/restart/FK, and concurrent replay suites. *(closed W4.3c sha=c78a7b3f)*
+- [x] `L129` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P5.2b §6b.4–5 — `packs/ru/connector/bank/src/statement/mod.rs:1`. Run E2E-13 (88,510,000 minor), PG19 and SQLite3MC restart/upgrade, indexes/FKs, two-org RLS, concurrent poll/file, rollback and lost-ack matrices. Cover partial poll occurrence ordering and cross-date holds with the slice-a engine. *(closed W4.3c sha=c78a7b3f)*
 
 ### Card W4.4 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
