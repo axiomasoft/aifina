@@ -32,7 +32,57 @@ class _Api implements PersonaTransport {
     final ack=Completer<PersonaJson>();acks.add(ack);return ack.future;
   }
 }
+class _DelayedApi extends _Api {
+  final activation = Completer<void>();
+  final screens = <String>[];
+  int switches = 0;
+
+  @override
+  Future<void> activate(String role) {
+    switches++;
+    return activation.future;
+  }
+
+  @override
+  Future<PersonaJson> load(String screen, [String term = '']) {
+    screens.add(screen);
+    return super.load(screen, term);
+  }
+}
+
 void main(){
+  testWidgets('A pending activation cannot open a screen in a replacement session', (t) async {
+    final first = _DelayedApi();
+    final second = _DelayedApi();
+    final document = (first.fixture['owner'] as PersonaJson)['document'] as PersonaJson;
+    final schema = UiSchemaV2.fromValidatedJson(document['schemaJson'] as PersonaJson);
+    Future<void> open(_DelayedApi api, String org) async {
+      await t.pumpWidget(AifinaApp(session: BootstrappedAifinaClient(
+        personaTransport: api, orgId: org, initialSchema: schema,
+      )));
+      await t.pumpAndSettle();
+    }
+    const original = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0';
+    await open(first, original);
+    await t.tap(find.text('Chief Accountant Workbench'));
+    await t.pump();
+    expect(first.switches, 1);
+    await open(second, original);
+    first.activation.complete();
+    await t.pumpAndSettle();
+    expect(first.screens, ['studio.shell', 'studio.owner_cockpit']);
+    expect(second.screens, first.screens);
+    expect(find.byKey(const ValueKey('free_cash')), findsOneWidget);
+    await t.tap(find.text('Chief Accountant Workbench'));
+    await t.pump();
+    expect(second.switches, 1);
+    await open(second, 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W1');
+    second.activation.complete();
+    await t.pumpAndSettle();
+    expect(second.screens, [...first.screens, ...first.screens]);
+    expect(find.byKey(const ValueKey('free_cash')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('Migration navigation opens the reviewed mapping and document comparison', (t) async {
     final api = _Api();
     final document = (api.fixture['owner'] as PersonaJson)['document'] as PersonaJson;

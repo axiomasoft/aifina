@@ -45,7 +45,7 @@ export function App(props?: { personaApi?:PersonaTransport; readonly brandContex
       {approval && <AfHitlApprovalDrawer/>}
       <button onClick={()=>setMigration(v=>!v)}>{migration?'Close migration':'Migration'}</button>
       {migration?<MigrationWizardSlot/>:<><button onClick={()=>setWorkspace(v=>!v)}>{workspace?'Account card':'Workspace'}</button>
-      {workspace?<AfDualPersonaShell api={props?.personaApi??personaTransport}/>:<>
+      {workspace?<AfDualPersonaShell key={ctx?.orgId} api={props?.personaApi??personaTransport}/>:<>
       <h1>{(props?.schema ?? BOOTSTRAP_SCHEMA).title}</h1>
       <p data-testid="money-preview">{formatMoneyDto(sampleAmount)}</p>
       <AfFormRenderer schema={props?.schema ?? BOOTSTRAP_SCHEMA} transport={props?.transport ?? apiTransport} initialFilters={props?.initialFilters}/>

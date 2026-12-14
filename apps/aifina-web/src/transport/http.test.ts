@@ -24,6 +24,19 @@ describe('fetchWithTimeout', () => {
     await expect(pending).rejects.toThrow('cancelled by caller');
   });
 
+  it('takes retryability from a typed problem and status from HTTP', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({
+      status: 200, code: 'axioma.storage.busy', detail: 'private', retryable: true,
+    }, {status: 503}));
+    await expect(fetchWithTimeout('/x')).rejects.toMatchObject({
+      status: 503, message: 'axioma.storage.busy', retryable: true,
+    });
+    vi.stubGlobal('fetch', async () => Response.json({
+      code: 'private data', retryable: 'true',
+    }, {status: 502}));
+    await expect(fetchWithTimeout('/x')).rejects.toMatchObject({message: 'HTTP 502', retryable: false});
+  });
+
   it('passes the response through when it arrives in time', async () => {
     vi.stubGlobal('fetch', async () => new Response('ok'));
     const res = await fetchWithTimeout('/x', {}, 1_000);

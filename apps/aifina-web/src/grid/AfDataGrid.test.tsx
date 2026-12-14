@@ -4,7 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {App} from '../App';
 import {AfDataGrid} from './AfDataGrid';
-import {GridWindows, type Edit, type Filters, type FormTransport, type Receipt,
+import {GridWindowError, GridWindows, type Edit, type Filters, type FormTransport, type Receipt,
   type WindowInput, type WindowPage} from './gridTransport';
 
 const filters: Filters = {accountId: 'acc_01J00000000000000000000051', currency: 'EUR', bookCode: 'MGMT',
@@ -132,6 +132,14 @@ it('keeps selection, virtual rows and pinned server totals through density, pivo
   expect(button('Previous').disabled).toBe(true);
 });
 
+it('keeps transport diagnostics out of grid alerts', async () => {
+  const api = transport(async () => { throw new Error('private diagnostic'); });
+  await act(async () => root.render(
+    <AfDataGrid transport={api} columns={columns} filters={filters} epoch={1}/>));
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('Unable to load grid');
+  expect(host.textContent).not.toContain('private diagnostic');
+});
+
 it('ignores a late failure after a newer failure and retries only the current epoch', async () => {
   const old = pending<WindowPage>(), latest = pending<WindowPage>();
   const calls: number[] = [];
@@ -143,8 +151,8 @@ it('ignores a late failure after a newer failure and retries only the current ep
     <AfDataGrid transport={api} columns={columns} filters={filters} epoch={epoch}/>));
   await render(1);
   await render(2);
-  await act(async () => latest.reject(Error('current failure')));
-  await act(async () => old.reject(Error('obsolete failure')));
+  await act(async () => latest.reject(new GridWindowError('current failure')));
+  await act(async () => old.reject(new GridWindowError('obsolete failure')));
   expect(host.querySelector('[role=alert]')?.textContent).toContain('current failure');
   await click('Retry');
   expect(host.querySelector('[role=alert]')).toBeNull();
@@ -181,4 +189,19 @@ it('suppresses IME submit and preserves the live selection across reversed ackno
   expect(document.activeElement).toBe(input);
   expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
   expect(host.querySelector('[role=alert]')).toBeNull();
+});
+
+it('does not pin or cache a cancelled grid reply even if the transport resolves', async () => {
+  const request = pending<WindowPage>();
+  const controller = new AbortController();
+  const windows = new GridWindows(transport(async (_, signal) => {
+    expect(signal).toBe(controller.signal);
+    return request.promise;
+  }), filters, 1);
+  const result = windows.page(0, controller.signal);
+  controller.abort();
+  request.resolve(page(1, 0));
+  await expect(result).rejects.toMatchObject({name: 'AbortError'});
+  expect(windows.residentRows).toBe(0);
+  expect(windows.lastWindow).toBe(0);
 });

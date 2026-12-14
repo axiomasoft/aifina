@@ -234,7 +234,18 @@ final class _AifinaAppState extends State<AifinaApp> {
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
         );
       final api=widget.session.personaTransport;
-      return AfWhitelabelThemeScope(theme:brandTheme,child:api==null?account:AfDualPersonaShell(api:api,account:account,orgId:widget.session.orgId));
+      final orgId = widget.session.orgId;
+      return AfWhitelabelThemeScope(
+        theme: brandTheme,
+        child: api == null
+            ? account
+            : AfDualPersonaShell(
+                key: ValueKey((api, orgId)),
+                api: api,
+                account: account,
+                orgId: orgId,
+              ),
+      );
     }
     final ProblemDetails? err = widget.session.unlockProblem;
     return Directionality(

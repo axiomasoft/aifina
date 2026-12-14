@@ -1,7 +1,40 @@
+import 'dart:async';
+
 import 'package:aifina_client/aifina_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('only one activation reaches the server and late replies leave a disposed shell alone', () async {
+    final initial = AfPersonaDescriptor.fromServerJson({'personaId': 'owner'});
+    final controller = AfPersonaSwitcherController(initialDescriptor: initial);
+    final pending = Completer<Map<String, Object?>>();
+    final first = controller.switchPersona('accountant', (_) => pending.future);
+    await expectLater(
+      controller.switchPersona('owner', (_) async => fail('duplicate activation')),
+      throwsStateError,
+    );
+    controller.dispose();
+    pending.complete({'personaId': 'accountant'});
+    expect((await first).personaId, 'accountant');
+    expect(controller.activeDescriptor, same(initial));
+  });
+
+  test('only the problem code reaches shell state', () async {
+    final initial = AfPersonaDescriptor.fromServerJson({'personaId': 'owner'});
+    final controller = AfPersonaSwitcherController(initialDescriptor: initial);
+    addTearDown(controller.dispose);
+    final problem = ProblemDetails.fromJson({'code': 'aifina.auth.denied', 'detail': 'private'});
+    for (final (error, code) in <(Object, String)>[
+      (problem, problem.code),
+      (StateError('private'), 'aifina.client.activation_failed'),
+    ]) {
+      await expectLater(controller.switchPersona('accountant', (_) async => throw error), throwsA(same(error)));
+      expect(controller.lastErrorCode, code);
+      expect(controller.isSwitching, isFalse);
+      expect(controller.activeDescriptor, same(initial));
+    }
+  });
+
   test('AfPersonaSwitcherController switches Owner (44px) -> Accountant (28px) in < 20 ms from server descriptor', () async {
     final ownerDesc = AfPersonaDescriptor.fromServerJson(<String, Object?>{
       'personaId': 'owner',

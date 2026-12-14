@@ -14,13 +14,23 @@ class AfHitlApprovalDrawer extends StatefulWidget {
 
 class _ApprovalState extends State<AfHitlApprovalDrawer> {
   Json? handoff;
-  String account = '', proof = '', challenge = '', review = '', message = '';
+  final _prepared = TextEditingController();
+  final _proof = TextEditingController();
+  String account = '', challenge = '', review = '', message = '';
   bool busy = false;
+  @override
+  void dispose() {
+    _prepared.dispose();
+    _proof.dispose();
+    super.dispose();
+  }
+
   void open(String text) {
+    if (busy) return;
     setState(() {
       handoff = null;
       challenge = '';
-      proof = '';
+      _proof.clear();
       review = '';
       try {
         final v = jsonDecode(text) as Json;
@@ -28,10 +38,15 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
         MoneyDto.fromJson(preview['before'] as Json);
         MoneyDto.fromJson(preview['after'] as Json);
         account = (v['arguments'] as Json)['cost_account'] as String;
+        if (v['requestState'] is! String ||
+            (v['requestState'] as String).isEmpty ||
+            (v['proposal'] as Json)['targetId'] is! String) {
+          throw const FormatException();
+        }
         handoff = v;
         message = '';
-      } catch (e) {
-        message = e.toString();
+      } catch (_) {
+        message = 'A prepared result is required.';
       }
     });
   }
@@ -39,7 +54,12 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
   Future<void> send(String action) async {
     final v = handoff;
     if (v == null || busy) return;
-    setState(() => busy = true);
+    final proof = _proof.text;
+    _proof.clear();
+    setState(() {
+      busy = true;
+      message = '';
+    });
     try {
       final native = widget.transport is FrbNativeTransport;
       final submit = review == action && proof.isNotEmpty;
@@ -63,26 +83,31 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
       };
       final reply = await widget.transport.confirmation(rpc);
       final result = reply['result'] as Json?;
-      if (result == null)
-        throw FormatException(
-          (reply['hint'] ?? reply['detail'] ?? 'Confirmation failed')
-              .toString(),
-        );
+      if (result == null) throw const FormatException();
+      final completed = result['resultType'] == 'completed';
+      final next = result['challenge'];
+      if (!completed &&
+          (result['resultType'] != 'input_required' ||
+              next is! String ||
+              next.isEmpty)) {
+        throw const FormatException();
+      }
       if (!mounted) return;
       setState(() {
-        if (result['resultType'] == 'completed') {
+        if (completed) {
+          _prepared.clear();
           handoff = null;
           review = '';
-          proof = '';
+          _proof.clear();
           message = action == 'reject' ? 'Rejected' : 'Committed';
         } else {
-          challenge = result['challenge'] as String;
+          challenge = next as String;
           review = action;
           handoff = {...v, 'journal': result['journal']};
         }
       });
-    } catch (e) {
-      if (mounted) setState(() => message = e.toString());
+    } catch (_) {
+      if (mounted) setState(() => message = 'Confirmation failed.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -97,6 +122,8 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
       title: const Text('Review proposal'),
       children: [
         TextField(
+          enabled: !busy,
+          controller: _prepared,
           decoration: const InputDecoration(labelText: 'Prepared result'),
           onChanged: open,
         ),
@@ -112,24 +139,26 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
           SelectableText(jsonEncode(v['journal'])),
           TextFormField(
             key: ValueKey(v['requestState']),
+            enabled: !busy,
             initialValue: account,
             decoration: const InputDecoration(labelText: 'Expense account'),
             onChanged: (s) => setState(() {
               account = s;
               review = '';
-              proof = '';
+              _proof.clear();
             }),
           ),
           if (review.isNotEmpty) ...[
             SelectableText(challenge),
             TextField(
+              enabled: !busy,
+              controller: _proof,
               obscureText: true,
               decoration: InputDecoration(
                 labelText: widget.transport is FrbNativeTransport
                     ? 'Signed native approval'
                     : 'Verified proof token',
               ),
-              onChanged: (s) => proof = s,
             ),
           ],
           for (final action in ['approve', 'edit_and_commit', 'reject'])

@@ -86,85 +86,58 @@ final class FrbNativeTransport implements AifinaTransport, ManagedFormTransport,
 
   final NativeRustBridgeInvoker _invoker;
 
-  @override
-  Future<Map<String,Object?>> confirmation(Map<String,Object?> rpc)=>(_invoker as FrbNativeRustBridgeInvoker).readMigration('/mcp/v1',_formJson(rpc));
-  @override
-  Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) =>
-      (_invoker as FrbNativeRustBridgeInvoker).formRequest(edit,_formJson(input));
-
-  @override
-  Future<CommandReceipt> dispatchCommand(CommandEnvelope envelope) async {
+  Future<T> _invoke<T>(Future<T> Function() call) async {
     try {
-      final Map<String, Object?> raw =
-          await _invoker.dispatchCommand(envelope.toJson());
-      return CommandReceipt.fromJson(raw);
-    } on ProblemDetails {
-      rethrow;
+      return await call();
     } on RustPanicContainedException catch (err) {
       throw err.toProblemDetails();
     }
   }
 
   @override
-  Future<UiSchemaV2> fetchUiSchemaV2(String schemaId) async {
-    try {
-      final Map<String, Object?> raw = await _invoker.fetchUiSchemaV2(schemaId);
-      return UiSchemaV2.fromValidatedJson(raw);
-    } on ProblemDetails {
-      rethrow;
-    } on RustPanicContainedException catch (err) {
-      throw err.toProblemDetails();
-    }
-  }
+  Future<Map<String, Object?>> confirmation(Map<String, Object?> rpc) =>
+      _invoke(() => (_invoker as FrbNativeRustBridgeInvoker).readMigration('/mcp/v1', _formJson(rpc)));
+
+  @override
+  Future<Map<String, Object?>> formRequest(bool edit, Map<String, Object?> input) =>
+      _invoke(() => (_invoker as FrbNativeRustBridgeInvoker).formRequest(edit, _formJson(input)));
+
+  @override
+  Future<CommandReceipt> dispatchCommand(CommandEnvelope envelope) async =>
+      CommandReceipt.fromJson(await _invoke(() => _invoker.dispatchCommand(envelope.toJson())));
+
+  @override
+  Future<UiSchemaV2> fetchUiSchemaV2(String schemaId) async =>
+      UiSchemaV2.fromValidatedJson(await _invoke(() => _invoker.fetchUiSchemaV2(schemaId)));
 
   @override
   Future<({BinaryDocumentMeta meta, Uint8List bytes})> renderDocumentPdfA({
     required String templateId,
     required String documentId,
     required String standard,
-  }) async {
-    try {
-      return await _invoker.renderDocumentPdfA(
-        templateId: templateId,
-        documentId: documentId,
-        standard: standard,
-      );
-    } on ProblemDetails {
-      rethrow;
-    } on RustPanicContainedException catch (err) {
-      throw err.toProblemDetails();
-    }
-  }
+  }) => _invoke(() => _invoker.renderDocumentPdfA(
+        templateId: templateId, documentId: documentId, standard: standard,
+      ));
 
   @override
-  Future<Uint8List> loadAttachmentBytes(String attachmentId, {int? maxWidthPx}) async {
-    try {
-      return await _invoker.loadAttachmentBytes(
-        attachmentId,
-        maxWidthPx: maxWidthPx,
-      );
-    } on ProblemDetails {
-      rethrow;
-    } on RustPanicContainedException catch (err) {
-      throw err.toProblemDetails();
-    }
-  }
+  Future<Uint8List> loadAttachmentBytes(String attachmentId, {int? maxWidthPx}) =>
+      _invoke(() => _invoker.loadAttachmentBytes(attachmentId, maxWidthPx: maxWidthPx));
 
   @override
   Stream<IntentEvent> watchIntents() => _invoker.subscribeIntents();
 
   @override
   Future<ShutdownReport?> suspendStorage() async {
-    final Map<String, Object?> raw = await _invoker.suspendStorage();
+    final Map<String, Object?> raw = await _invoke(_invoker.suspendStorage);
     return ShutdownReport.fromJson(raw);
   }
 
   @override
-  Future<void> resumeStorage() => _invoker.resumeStorage();
+  Future<void> resumeStorage() => _invoke(_invoker.resumeStorage);
 
   @override
   Future<ShutdownReport?> shutdownGraceful({int timeoutMs = 2500}) async {
-    final Map<String, Object?> raw = await _invoker.shutdownGraceful(timeoutMs);
+    final Map<String, Object?> raw = await _invoke(() => _invoker.shutdownGraceful(timeoutMs));
     return ShutdownReport.fromJson(raw);
   }
 
@@ -233,12 +206,13 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
     };
 
     if (_httpExecutor != null) {
-      return _httpExecutor(
+      final result = await _httpExecutor(
         method: method,
         uri: uri,
         headers: headers,
         bodyJson: bodyJson,
       );
+      return _checked(result.statusCode, result.body);
     }
 
     final HttpClientRequest req = await _client.openUrl(method, uri);
@@ -272,27 +246,25 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
     }
     final Map<String, Object?> map =
         decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    return (statusCode: res.statusCode, body: map);
+    return _checked(res.statusCode, map);
   }
 
-  void _throwIfError(int statusCode, Map<String, Object?> body) {
-    if (statusCode >= 200 && statusCode < 300) return;
+  ({int statusCode, Map<String, Object?> body}) _checked(int statusCode, Map<String, Object?> body) {
+    if (statusCode >= 200 && statusCode < 300) return (statusCode: statusCode, body: body);
     throw ProblemDetails.fromJson(<String, Object?>{
       ...body,
-      'status': body['status'] ?? statusCode,
+      'status': statusCode,
     });
   }
 
   @override
   Future<Map<String,Object?>> confirmation(Map<String,Object?> rpc) async {
     final reply=await _sendJson(method:'POST',path:'/mcp/v1',extraHeaders:{'MCP-Protocol-Version':'2026-07-28','MCP-Method':'tools/call','MCP-Name':'aifina_edo_post_primary_doc'},bodyJson:_formJson(rpc));
-    _throwIfError(reply.statusCode,reply.body);
     return reply.body;
   }
   @override
   Future<Map<String,Object?>> formRequest(bool edit,Map<String,Object?> input) async {
     final reply=await _sendJson(method:'POST',path:edit?'/api/v1/ui/form-preview':'/api/v1/analytics/grid-window', bodyJson:_formJson(input));
-    _throwIfError(reply.statusCode,reply.body);
     return reply.body;
   }
 
@@ -306,7 +278,6 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
       },
       bodyJson: jsonEncode(envelope.toJson()),
     );
-    _throwIfError(res.statusCode, res.body);
     return CommandReceipt.fromJson(res.body);
   }
 
@@ -316,7 +287,6 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
       method: 'GET',
       path: '/api/v1/ui/screens/${Uri.encodeComponent(schemaId)}',
     );
-    _throwIfError(res.statusCode, res.body);
     return UiSchemaV2.fromValidatedJson(res.body);
   }
 
@@ -335,7 +305,6 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
         'standard': standard,
       }),
     );
-    _throwIfError(res.statusCode, res.body);
     final String b64 = (res.body['pdfBase64'] ?? '') as String;
     final Uint8List bytes = Uint8List.fromList(base64Decode(b64));
     return (
@@ -355,7 +324,6 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
       method: 'GET',
       path: '/api/v1/attachments/${Uri.encodeComponent(attachmentId)}',
     );
-    _throwIfError(res.statusCode, res.body);
     final String b64 = (res.body['bytesBase64'] ?? '') as String;
     return Uint8List.fromList(base64Decode(b64));
   }
@@ -375,6 +343,6 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
 
   @override
   Future<void> dispose() async {
-    _client.close();
+    _client.close(force: true);
   }
 }

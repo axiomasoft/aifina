@@ -27,6 +27,13 @@ class _Shell extends State<AfDualPersonaShell> {
     open();
   }
 
+  String _message(Object failure) {
+    if (failure is ProblemDetails && RegExp(r'^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$').hasMatch(failure.code)) {
+      return failure.code;
+    }
+    return 'Unable to open workspace';
+  }
+
   Future<void> open() async {
     try {
       final nav = await widget.api.load('studio.shell');
@@ -36,7 +43,7 @@ class _Shell extends State<AfDualPersonaShell> {
         await select(d, false);
       }
     } catch (e) {
-      error = e.toString();
+      if (mounted) error = _message(e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -50,18 +57,21 @@ class _Shell extends State<AfDualPersonaShell> {
       error = '';
     });
     try {
-      if (switchRole) await widget.api.activate(d['role'] as String);
+      if (switchRole) {
+        await widget.api.activate(d['role'] as String);
+        if (!mounted) return;
+      }
       final page = await widget.api.load(
         d['screenKey'] as String,
         d['role'] == 'chief_accountant' && lastDraft.isNotEmpty ? '=$lastDraft' : '',
       );
+      if (!mounted) return;
       final screen = page['screen'] as PersonaJson;
       UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
-      if (!mounted) return;
       active = d['role'] as String;
       pages[active] = page;
     } catch (e) {
-      error = e.toString();
+      if (mounted) error = _message(e);
     } finally {
       if (mounted) setState(() => busy = false);
     }

@@ -14,7 +14,7 @@ class NativePersonaTransport implements PersonaTransport {
   String activeRole = 'owner';
   @override
   Future<PersonaJson> load(String screen, [String term = '']) async {
-    final page = await host._invoker.fetchUiSchemaV2(term.isEmpty ? screen : '$screen?$term');
+    final page = await host._invoke(() => host._invoker.fetchUiSchemaV2(term.isEmpty ? screen : '$screen?$term'));
     if (screen == 'studio.shell') {
       final choices = (page['destinations'] as List<Object?>).cast<PersonaJson>();
       page['active'] = choices.firstWhere((d) => d['role'] == activeRole);
@@ -56,7 +56,6 @@ class HttpPersonaTransport implements PersonaTransport {
       bodyJson: body == null ? null : _formJson(body),
       extraHeaders: {if (key != null) 'Idempotency-Key': key},
     );
-    host._throwIfError(reply.statusCode, reply.body);
     return reply.body;
   }
 
@@ -102,7 +101,7 @@ extension MigrationWizardTransport on PersonaTransport {
           orgId:orgId,commandType:key,payloadJcs:_formJson(input)));
         return {'aggregateId':receipt.aggregateId,'cmdReceiptId':receipt.cmdReceiptId};
       }
-      return (owner.host._invoker as FrbNativeRustBridgeInvoker).readMigration(key,_formJson(input));
+      return owner.host._invoke(() => (owner.host._invoker as FrbNativeRustBridgeInvoker).readMigration(key,_formJson(input)));
     }
     throw StateError('Migration transport unavailable');
   }

@@ -1,0 +1,96 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:aifina_client/src/renderers/af_hitl_approval_drawer.dart';
+import 'package:aifina_client/src/transport/aifina_transport.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+typedef _Json = Map<String, Object?>;
+
+class _Transport implements ConfirmationTransport {
+  late Completer<_Json> pending;
+  late _Json confirmationArgs;
+
+  @override
+  Future<_Json> confirmation(_Json rpc) {
+    final meta = (rpc['params'] as _Json)['_meta'] as _Json;
+    confirmationArgs = meta['confirmation'] as _Json;
+    pending = Completer<_Json>();
+    return pending.future;
+  }
+
+  void challenge(String id) {
+    pending.complete({
+      'result': {'resultType': 'input_required', 'challenge': id},
+    });
+  }
+}
+
+void main() {
+  testWidgets(
+    'binds confirmation to one proposal and clears each submitted proof',
+    (t) async {
+      final transport = _Transport();
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AfHitlApprovalDrawer(transport: transport),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Review proposal'));
+      await t.pumpAndSettle();
+      final fields = find.byType(TextField);
+      await t.enterText(fields.first, 'private-payload');
+      await t.pump();
+      expect(find.text('A prepared result is required.'), findsOneWidget);
+      const money = {'currency': 'EUR', 'minor': '9007199254740993'};
+      await t.enterText(
+        fields.first,
+        jsonEncode({
+          'requestState': 'state',
+          'arguments': {'cost_account': 'account'},
+          'proposal': {
+            'targetId': 'doc',
+            'preview': {'before': money, 'after': money},
+          },
+        }),
+      );
+      await t.pump();
+      Future<void> send() async {
+        final approve = find.text('approve');
+        await t.ensureVisible(approve);
+        await t.tap(approve);
+        await t.pump();
+        expect(
+          t.widgetList<TextField>(fields).every((f) => f.enabled == false),
+          isTrue,
+        );
+      }
+
+      await send();
+      transport.challenge('first');
+      await t.pump();
+      await t.enterText(fields.last, 'private-proof');
+      await send();
+      expect(transport.confirmationArgs['proofToken'], 'private-proof');
+      transport.challenge('second');
+      await t.pump();
+      expect(t.widget<TextField>(fields.last).controller!.text, isEmpty);
+      await send();
+      expect(transport.confirmationArgs.containsKey('proofToken'), isFalse);
+      transport.pending.complete({'detail': 'private-error'});
+      await t.pump();
+      expect(find.text('Confirmation failed.'), findsOneWidget);
+      expect(find.textContaining('private-error'), findsNothing);
+      await send();
+      await t.pumpWidget(const SizedBox.shrink());
+      transport.challenge('late');
+      await t.pump();
+      expect(t.takeException(), isNull);
+    },
+  );
+}

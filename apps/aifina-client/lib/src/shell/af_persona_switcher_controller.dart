@@ -2,6 +2,7 @@
 /// (`0%` business logic, `0%` local authz evaluation; consumes server `PersonaDescriptor`).
 library;
 
+import 'package:aifina_contracts/aifina_contracts.dart' show ProblemDetails;
 import 'package:flutter/foundation.dart';
 
 /// UI density profile driven strictly by the server persona descriptor (`44px` vs `28px`).
@@ -90,6 +91,7 @@ final class AfPersonaSwitcherController extends ChangeNotifier {
   AfPersonaDescriptor _active;
   List<AfPersonaDescriptor> _available;
   bool _switching = false;
+  bool _disposed = false;
   String? _lastErrorCode;
 
   /// Currently active server-verified persona descriptor.
@@ -120,6 +122,7 @@ final class AfPersonaSwitcherController extends ChangeNotifier {
 
   /// Applies an updated list of server-allowed persona descriptors.
   void setAvailableFromServer(List<Map<String, Object?>> rawList) {
+    if (_disposed) return;
     _available = List<AfPersonaDescriptor>.unmodifiable(
       rawList.map((m) => AfPersonaDescriptor.fromServerJson(m)),
     );
@@ -132,6 +135,8 @@ final class AfPersonaSwitcherController extends ChangeNotifier {
     String targetPersona,
     PersonaActivateInvoker activateOnServer,
   ) async {
+    if (_disposed) throw StateError('Persona controller is disposed');
+    if (_switching) throw StateError('Persona activation in progress');
     _switching = true;
     _lastErrorCode = null;
     notifyListeners();
@@ -142,14 +147,22 @@ final class AfPersonaSwitcherController extends ChangeNotifier {
       final next = rawDesc is Map<String, Object?>
           ? AfPersonaDescriptor.fromServerJson(rawDesc, catalogMerkleRoot: merkle)
           : AfPersonaDescriptor.fromServerJson(response, catalogMerkleRoot: merkle);
-      _active = next;
+      if (!_disposed) _active = next;
       return next;
     } catch (err) {
-      _lastErrorCode = err.toString();
+      if (!_disposed) {
+        _lastErrorCode = err is ProblemDetails ? err.code : 'aifina.client.activation_failed';
+      }
       rethrow;
     } finally {
       _switching = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

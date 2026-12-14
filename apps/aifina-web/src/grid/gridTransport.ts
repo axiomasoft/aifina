@@ -9,8 +9,11 @@ export type WindowPage = {rows: GridRow[]; pinnedFooterRows: Cells[]; queryEpoch
 export type WindowInput = {pinnedWatermark:string|null; cursor: Cursor | null; filters: Filters; limit: number; queryEpoch: number};
 export type Edit = {clientOpId: string; value:{currency:string; minor:string}; field: string; rowId: string};
 export type Receipt = {ackClientOpId: string; patch: {value: unknown}[]};
+/** Only locally authored messages may be displayed by the grid. */
+export class GridWindowError extends Error {}
+
 export interface FormTransport {
-  window(input: WindowInput): Promise<WindowPage>;
+  window(input: WindowInput, signal?: AbortSignal): Promise<WindowPage>;
   edit(input: Edit): Promise<Receipt>;
 }
 
@@ -22,26 +25,25 @@ export function ordered(value: unknown): unknown {
     .map(([k,v]) => [k,ordered(v)]));
 }
 
-async function post<T>(path: string, input: WindowInput | Edit): Promise<T> {
+async function post<T>(path: string, input: WindowInput | Edit, signal?: AbortSignal): Promise<T> {
   const token = sessionStorage.getItem('aifina.bearer');
-  const res = await fetchWithTimeout(path, {method: 'POST', credentials: 'same-origin',
+  const res = await fetchWithTimeout(path, {method: 'POST', ...(signal ? {signal} : {}), credentials: 'same-origin',
     headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
     body: JSON.stringify(ordered(input))});
-  if (!res.ok) throw new Error('HTTP '+res.status);
   return res.json() as Promise<T>;
 }
 export const apiTransport: FormTransport = {
-  window: input => post('/api/v1/analytics/grid-window', input),
+  window: (input, signal) => post('/api/v1/analytics/grid-window', input, signal),
   edit: input => post('/api/v1/ui/form-preview', input),
 };
 export function siblingFormTransport(client: AifinaApiClient): FormTransport {
-  const send = async <T>(path: string, input: WindowInput | Edit): Promise<T> => {
-    const response = await client.request(path, { method: 'POST',
+  const send = async <T>(path: string, input: WindowInput | Edit, signal?: AbortSignal): Promise<T> => {
+    const response = await client.request(path, { method: 'POST', ...(signal ? {signal} : {}),
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ordered(input)) });
     return response.json() as Promise<T>;
   };
   return {
-    window: input => send('/api/v1/analytics/grid-window', input),
+    window: (input, signal) => send('/api/v1/analytics/grid-window', input, signal),
     edit: input => send('/api/v1/ui/form-preview', input),
   };
 }
@@ -66,7 +68,8 @@ export class GridWindows {
     return [...this.pages.values()].reduce((total, page) => total + page.rows.length, 0);
   }
 
-  async page(index: number) {
+  async page(index: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const issued = ++this.request;
     const cached = this.pages.get(index);
     if (cached) {
@@ -75,13 +78,14 @@ export class GridWindows {
       return cached;
     }
     const cursor = this.anchors[index];
-    if (cursor === undefined) throw new Error('Unknown cursor');
+    if (cursor === undefined) throw new GridWindowError('Unknown cursor');
     const page = await this.transport.window({
       cursor, filters: this.filters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
-    });
+    }, signal);
+    signal?.throwIfAborted();
     if (page.queryEpoch !== this.epoch || (this.pin !== null && this.pin !== page.pinnedWatermark))
-      throw new Error('Window snapshot changed');
-    if (page.rows.length > 80) throw new Error('Oversized window');
+      throw new GridWindowError('Window snapshot changed');
+    if (page.rows.length > 80) throw new GridWindowError('Oversized window');
     // Late seeks must not evict the displayed window from the LRU.
     if (issued !== this.request) return page;
     this.pin = page.pinnedWatermark;

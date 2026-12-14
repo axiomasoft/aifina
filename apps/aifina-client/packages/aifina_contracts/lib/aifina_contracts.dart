@@ -1,6 +1,8 @@
 /// Pure Dart wire contracts for Thin Flutter Native client (`0%` business logic, `0` `double` for money).
 library;
 
+part 'problem_details.dart';
+
 final RegExp _canonicalMinorRe = RegExp(r'^(?:0|-?[1-9][0-9]{0,18})$');
 final RegExp _iso4217Re = RegExp(r'^[A-Z]{3}$');
 
@@ -148,109 +150,6 @@ final class MoneyDto {
 
   @override
   String toString() => 'MoneyDto($minorString $currency)';
-}
-
-/// Field-level violation matching RFC 6901 JSON Pointer.
-final class FieldViolationDto {
-  const FieldViolationDto({
-    required this.fieldPointer,
-    required this.code,
-    required this.message,
-  });
-
-  final String fieldPointer;
-  final String code;
-  final String message;
-
-  factory FieldViolationDto.fromJson(Map<String, Object?> json) {
-    return FieldViolationDto(
-      fieldPointer: (json['fieldPointer'] ?? json['field_pointer'] ?? '') as String,
-      code: (json['code'] ?? '') as String,
-      message: (json['message'] ?? '') as String,
-    );
-  }
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'fieldPointer': fieldPointer,
-        'code': code,
-        'message': message,
-      };
-}
-
-/// Canonical RFC 9457 Problem Details envelope shared identically by FRB Native and HTTP/WS transports.
-final class ProblemDetails implements Exception {
-  const ProblemDetails({
-    required this.type,
-    required this.code,
-    required this.status,
-    required this.title,
-    required this.detail,
-    this.hint,
-    this.instance = '',
-    this.traceId = '',
-    this.fieldErrors = const <FieldViolationDto>[],
-  });
-
-  final String type;
-  final String code;
-  final int status;
-  final String title;
-  final String detail;
-  final String? hint;
-  final String instance;
-  final String traceId;
-  final List<FieldViolationDto> fieldErrors;
-
-  factory ProblemDetails.fromJson(Map<String, Object?> json) {
-    final Object? rawErrors = json['fieldErrors'] ?? json['field_errors'];
-    final List<FieldViolationDto> parsedErrors = <FieldViolationDto>[];
-    if (rawErrors is List<Object?>) {
-      for (final Object? item in rawErrors) {
-        if (item is Map<String, Object?>) {
-          parsedErrors.add(FieldViolationDto.fromJson(item));
-        }
-      }
-    }
-    return ProblemDetails(
-      type: (json['type'] ?? 'urn:aifina:problem:unknown:error') as String,
-      code: (json['code'] ?? 'aifina.unknown.error') as String,
-      status: (json['status'] as num?)?.toInt() ?? 500,
-      title: (json['title'] ?? 'Error') as String,
-      detail: (json['detail'] ?? '') as String,
-      hint: json['hint'] as String?,
-      instance: (json['instance'] ?? '') as String,
-      traceId: (json['traceId'] ?? json['trace_id'] ?? '') as String,
-      fieldErrors: parsedErrors,
-    );
-  }
-
-  Map<String, Object?> toJson() => <String, Object?>{
-        'type': type,
-        'code': code,
-        'status': status,
-        'title': title,
-        'detail': detail,
-        if (hint != null) 'hint': hint,
-        'instance': instance,
-        'traceId': traceId,
-        'fieldErrors': fieldErrors.map((e) => e.toJson()).toList(),
-      };
-
-  @override
-  bool operator ==(Object other) =>
-      other is ProblemDetails &&
-      other.type == type &&
-      other.code == code &&
-      other.status == status &&
-      other.title == title &&
-      other.detail == detail &&
-      other.hint == hint;
-
-  @override
-  int get hashCode => Object.hash(type, code, status, title, detail, hint);
-
-  @override
-  String toString() => 'ProblemDetails([$status] $code: $detail)';
 }
 
 /// Hardware-backed cryptographic actor proof (`0` boolean `local_auth` shortcuts).

@@ -1,7 +1,8 @@
 import {useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {cellSelectionFeature, cellSpanningFeature, useTable} from '@tanstack/react-table';
 import {useVirtualizer} from '@tanstack/react-virtual';
-import {cellText, GridWindows, type GridRow, type Filters, type FormTransport, type WindowPage} from './gridTransport';
+import {HttpProblem} from '../transport/http';
+import {cellText, GridWindowError, GridWindows, type GridRow, type Filters, type FormTransport, type WindowPage} from './gridTransport';
 
 export type GridColumn = {key: string; title: string};
 type Props = {columns: readonly GridColumn[]; transport: FormTransport; filters: Filters; epoch: number};
@@ -51,13 +52,16 @@ function WindowGrid({columns, transport, filters, epoch}: Props) {
   const id = useId();
 
   useEffect(() => {
-    let current = true;
+    const controller = new AbortController();
     setError('');
     setPage(undefined);
-    void source.page(index).then(result => {
-      if (current) setPage(result);
-    }).catch((e: unknown) => { if (current) setError(String(e)); });
-    return () => { current = false; };
+    void source.page(index, controller.signal).then(result => {
+      if (!controller.signal.aborted) setPage(result);
+    }).catch((e: unknown) => {
+      if (controller.signal.aborted) return;
+      setError(e instanceof HttpProblem || e instanceof GridWindowError ? e.message : 'Unable to load grid');
+    });
+    return () => controller.abort();
   }, [source, index, retry]);
 
   const data = useMemo(() => {

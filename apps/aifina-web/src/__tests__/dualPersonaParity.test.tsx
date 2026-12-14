@@ -5,7 +5,7 @@ import {expect,it} from 'vitest';
 import fixture from '../../../../crates/aifina-studio/tests/fixtures/dual_persona.json';
 import shortfall from '../../../../crates/aifina-studio/tests/fixtures/owner_shortfall.json';
 import {App} from '../App';
-import {type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
+import {PersonaProblem,type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
 
 it('renders Rust signals and posts the focused draft only on a matching receipt',async()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
@@ -68,4 +68,55 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
     await click(chief.title);
     expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Paper 2');
   }finally{await act(async()=>root.unmount());host.remove();}
+});
+
+it('cancels the old workspace and ignores late activation after transport replacement',async()=>{
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const owner={role:'owner',screenKey:'studio.owner_cockpit',title:'Previous owner'};
+  const chief={role:'chief_accountant',screenKey:'studio.chief_workbench',title:'Previous accountant'};
+  const calls:string[]=[];
+  let release=()=>{};
+  const activation=new Promise<void>(resolve=>{release=resolve;});
+  let previous:AbortSignal|undefined,current:AbortSignal|undefined;
+  const api:PersonaTransport={
+    shell:async()=>({active:owner,destinations:[owner,chief]}),
+    activate:(_,signal)=>{previous=signal;return activation;},
+    screen:async key=>{calls.push(key);return {screen:fixture.owner as unknown as Screen};},
+    search:async()=>[],post:async()=>{throw new Error('unexpected post');},
+  };
+  const replacement:PersonaTransport={
+    ...api,
+    shell:async signal=>{current=signal;return {active:null,destinations:[{...owner,title:'New owner'}]};},
+    activate:async()=>{throw new Error('private transport detail');},
+  };
+  const host=document.createElement('div');document.body.append(host);
+  const root=createRoot(host);
+  const click=async(title:string)=>act(async()=>{
+    Array.from(host.querySelectorAll('button')).find(b=>b.textContent===title)!.click();
+  });
+  try{
+    await act(async()=>root.render(<App personaApi={api}/>));
+    await click(chief.title);
+    expect(previous?.aborted).toBe(false);
+    await act(async()=>root.render(<App personaApi={replacement}/>));
+    expect(previous?.aborted).toBe(true);
+    await act(async()=>release());
+    expect(calls).toEqual([owner.screenKey]);
+    expect(host.querySelector('article')).toBeNull();
+    expect(host.textContent).not.toContain('Previous');
+    await click('New owner');
+    expect(host.querySelector('[role=alert]')?.textContent).toBe('Unable to open workspace');
+  }finally{await act(async()=>root.unmount());host.remove();}
+  expect(current?.aborted).toBe(true);
+});
+
+it('displays the problem code only and falls back to status for malformed errors',async()=>{
+  for(const [code,expected] of [
+    ['aifina.studio.invalid_session','aifina.studio.invalid_session'],
+    ['not a public code','HTTP 422'],
+  ]){
+    const response=new Response(JSON.stringify({code,detail:'private transport detail'}),{status:422});
+    expect((await PersonaProblem.from(response)).message).toBe(expected);
+  }
+  expect((await PersonaProblem.from(new Response('offline',{status:503}))).message).toBe('HTTP 503');
 });

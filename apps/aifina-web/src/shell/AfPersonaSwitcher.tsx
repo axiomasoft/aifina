@@ -1,5 +1,5 @@
-import { useState, type JSX } from 'react';
-import { fetchWithTimeout } from '../transport/http';
+import { useEffect, useRef, useState, type JSX } from 'react';
+import { fetchWithTimeout, HttpProblem } from '../transport/http';
 
 export type UiDensity = 'comfortable' | 'compact';
 
@@ -38,12 +38,24 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setBusy(false);
+    setErrorMsg(null);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [props.apiBaseUrl, props.authHeader, props.active.personaId]);
+
   const visibleSections = props.active.navSections.slice(0, props.active.navRailLimit);
 
   async function handleSelect(targetPersona: string): Promise<void> {
-    if (targetPersona === props.active.personaId || busy) {
+    if (targetPersona === props.active.personaId || pending.current || busy) {
       return;
     }
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -56,22 +68,23 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
         headers['Authorization'] = props.authHeader;
       }
       const res = await fetchWithTimeout(`${base}/api/v1/personas/activate`, {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         headers,
         body: JSON.stringify({ targetPersona }),
       });
-      if (!res.ok) {
-        setErrorMsg(`Switch rejected (${res.status})`);
-        return;
-      }
       const body = (await res.json()) as { readonly data?: ActivatePersonaResponse };
-      if (body.data !== undefined) {
+      if (!controller.signal.aborted && body.data !== undefined) {
         props.onActivated(body.data);
       }
-    } catch {
-      setErrorMsg('Network error switching persona');
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setErrorMsg(error instanceof HttpProblem ? error.message : 'Network error switching persona');
+      }
     } finally {
-      setBusy(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
 

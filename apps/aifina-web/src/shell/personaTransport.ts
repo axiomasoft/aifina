@@ -16,28 +16,30 @@ export type Page = {screen:Screen; drafts?:Draft[];dimensions?:{warehouse:string
 export type Ack = {aggregateId:string; cmdReceiptId:string; journalEntryId?:string|null};
 export type Item = {id:string; label:string};
 export interface PersonaTransport {
-  shell():Promise<Navigation>;
-  activate(role:string):Promise<void>;
-  screen(key:string,after?:string):Promise<Page>;
+  shell(signal?:AbortSignal):Promise<Navigation>;
+  activate(role:string,signal?:AbortSignal):Promise<void>;
+  screen(key:string,after?:string,signal?:AbortSignal):Promise<Page>;
   search(query:string):Promise<Item[]>;
   post(draft:Draft):Promise<Ack>;
 }
-export async function request<T>(path:string,body?:object,key?:string):Promise<T>{
+export {HttpProblem as PersonaProblem} from '../transport/http';
+
+export async function request<T>(path:string,body?:object,key?:string,signal?:AbortSignal):Promise<T>{
   const token=sessionStorage.getItem('aifina.bearer');
   const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
   if(token) headers.Authorization='Bearer '+token;
   if(key) headers['Idempotency-Key']=key;
   const init:RequestInit={headers,credentials:'same-origin'};
+  if(signal)init.signal=signal;
   if(body){headers['Content-Type']='application/json';init.method='POST';init.body=JSON.stringify(ordered(body));}
   const response=await fetchWithTimeout('/api/v1/'+path,init);
-  if(!response.ok)throw new Error('HTTP '+response.status);
   return response.json() as Promise<T>;
 }
 export const personaTransport:PersonaTransport={
-  shell:()=>request('ui/shell'),
-  activate:async role=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID());},
-  screen:async(key,after='')=>{
-    const page=await request<Page>('ui/screens/'+encodeURIComponent(key)+'?after='+encodeURIComponent(after));
+  shell:signal=>request('ui/shell',undefined,undefined,signal),
+  activate:async(role,signal)=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID(),signal);},
+  screen:async(key,after='',signal)=>{
+    const page=await request<Page>('ui/screens/'+encodeURIComponent(key)+'?after='+encodeURIComponent(after),undefined,undefined,signal);
     validateUiSchemaCatalog(page.screen.document.schemaJson);
     return page;
   },
