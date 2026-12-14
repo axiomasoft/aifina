@@ -197,7 +197,10 @@ mod tests {
         )?;
         assert_eq!(
             (pg.as_str(), sqlite.as_str()),
-            (pg_sql.as_str(), sq_sql.as_str())
+            (
+                pg_sql.as_str(),
+                crate::release_identifiers::strict(&sq_sql, 10).as_str()
+            )
         );
         for t in [
             "ru_tax_loss_pool",

@@ -5,7 +5,7 @@ use crate::{DualDbDdlCompiler, SchemaGenError};
 fn benefit_tables_in_both_dialects() -> Result<(), SchemaGenError> {
     let pg =
         include_str!("../../../../../migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql");
-    let lite = include_str!("../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
+    let lite = crate::release_parity::SQLITE.as_str();
     for (name, key) in NAMES.into_iter().zip([
         "org_id, employment_id, year_start, source_id",
         "org_id, external_eln_id",

@@ -8,6 +8,10 @@
 
 pub mod dual_db_ddl_generator;
 pub mod promote_ddl;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod release_identifiers;
+#[cfg(test)]
+mod release_parity;
 pub mod rls_compiler;
 pub mod rls_manifest;
 pub mod schemas;

@@ -225,7 +225,29 @@ async fn staffing_capacity_at_turnover() -> Result<(), Error> {
     )
     .await?;
     write(&host, &ctx, hire("2026-04-10", 5000, "PRIMARY_TD")?.1).await?;
-    assert_eq!(counts(&host).await?, (5, 5, 6));
+    // Five ordinary versions and one distinct, already retired successor.
+    let (employments, versions, events) = counts(&host).await?;
+    assert_eq!((employments, versions, events), (5, 6, 6));
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    let ordinary: i64 = db.query_row(
+        "SELECT count(*) FROM hr_position_occupancy WHERE superseded_by_id IS NOT id",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!((employments, ordinary, events), (5, 5, 6));
+    let terminal: (i64, i64, i64) = db.query_row(
+        "SELECT count(*),count(*) FILTER(WHERE prev.superseded_by_id IS NULL),
+                count(*) FILTER(WHERE prev.id<>succ.id AND succ.superseded_by_id=succ.id
+                  AND succ.valid_from=?3 AND succ.valid_to IS NULL AND succ.superseded_at=42
+                  AND succ.fte_fraction_bps=5000 AND prev.superseded_at=42)
+         FROM hr_position_occupancy prev LEFT JOIN hr_position_occupancy succ
+           ON (succ.org_id,succ.employment_id,succ.id)=(prev.org_id,prev.employment_id,prev.superseded_by_id)
+         WHERE prev.org_id=?1 AND prev.employment_id=?2",
+        (ctx.org_id.as_str(),same_day.as_str(),end.to_string()),
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    assert_eq!(terminal, (2, 0, 1));
+    tx.commit()?;
     let (_, mut january) = hire("2026-01-01", 5001, "EXTERNAL_CONCURRENT")?;
     if let PayrollRepoMutation::InsertEmploymentAndEfs1(ref mut employment, _) = january {
         employment.terminated_on = Some(BusinessDate::parse("2026-02-01")?);

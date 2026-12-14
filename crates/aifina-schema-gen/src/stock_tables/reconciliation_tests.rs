@@ -24,7 +24,10 @@ fn reconciliation_schema_parity() -> Result<(), SchemaGenError> {
         ),
     ] {
         assert!(
-            std::fs::read_to_string(base.join(path)).expect("baseline") == *expected,
+            crate::release_parity::baseline(
+                std::fs::read_to_string(base.join(path)).expect("baseline"),
+                !path.starts_with("migrations/sqlite/")
+            )? == *expected,
             "{path}"
         );
     }

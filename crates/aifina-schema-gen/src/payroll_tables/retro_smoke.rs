@@ -5,7 +5,7 @@ use crate::{DualDbDdlCompiler, baseline_table_specs};
 fn payroll_retro_schema_parity() {
     let pg =
         include_str!("../../../../migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql");
-    let sqlite = include_str!("../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql");
+    let sqlite = crate::release_parity::SQLITE.as_str();
     let installer = include_str!(
         "../../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
     );

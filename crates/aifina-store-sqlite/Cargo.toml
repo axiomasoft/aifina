@@ -105,6 +105,7 @@ ndk-context = { workspace = true }
 jni = { workspace = true }
 
 [dev-dependencies]
+aifina-schema-gen = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
 aifina-bridges = { workspace = true, features = ["finbridge-test-fixtures"] }
 aifina-client-bridge.workspace = true

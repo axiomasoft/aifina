@@ -288,6 +288,20 @@ mod tests {
             assert!(pg.contains(&format!(
                 "CALL axioma.install_paired_force_rls('public', '{table}', 'org_id'"
             )));
+            // The forward cash extension is absent from both published baselines.
+            // Check its contract independently of the compiler used by the installer.
+            if table == CASH {
+                for (ddl, prefix, amount) in [(&pg, "public.", "BIGINT"), (&sqlite, "", "INTEGER")]
+                {
+                    assert!(ddl.contains(&format!("paid_minor {amount} CHECK (paid_minor > 0)")));
+                    assert!(ddl.contains(&format!(
+                        "CREATE INDEX IF NOT EXISTS doc_primary_cash_agreement_idx ON {prefix}doc_primary_cash (org_id, agreement_id);"
+                    )));
+                }
+                assert!(pg.contains(
+                    "install_paired_force_rls('public', 'doc_primary_cash', 'org_id', NULL, NULL, false, false, false)"
+                ));
+            }
             if table == LINE {
                 for col in ["qty_scaled_11", "price_scaled_11"] {
                     assert!(pg.contains(&format!("{col} NUMERIC(28, 0) NOT NULL")));

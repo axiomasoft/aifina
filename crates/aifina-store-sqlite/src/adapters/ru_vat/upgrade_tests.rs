@@ -27,6 +27,30 @@ fn catalog(db: &Connection) -> rusqlite::Result<Vec<Vec<Value>>> {
     )
 }
 
+// Only rebuilt tables acquire the SDK's stronger ULID checks. All other
+// table declarations, indexes, CDC and triggers must match frozen 0003 exactly.
+fn upgraded_catalog(fresh: &Connection, old_snapshot: bool) -> TestResult<Vec<Vec<Value>>> {
+    let mut expected = catalog(fresh)?;
+    for (name, count) in [(ADVANCE, 5), ("tax_vat_170_proportion_snap", 4)] {
+        if name != ADVANCE && !old_snapshot {
+            continue;
+        }
+        let sql = expected
+            .iter_mut()
+            .find_map(|row| match row.as_mut_slice() {
+                [Value::Text(kind), Value::Text(table), Value::Text(sql)]
+                    if kind == "table" && table == name =>
+                {
+                    Some(sql)
+                }
+                _ => None,
+            })
+            .ok_or("missing VAT table in published catalog")?;
+        *sql = aifina_schema_gen::release_identifiers::strict(sql, count);
+    }
+    Ok(expected)
+}
+
 fn evidence(db: &Connection) -> TestResult<Vec<Vec<Vec<Value>>>> {
     let mut result = Vec::new();
     for sql in [
@@ -176,8 +200,8 @@ fn populated_advance_survives_atomic_upgrade_and_encrypted_reopen() -> TestResul
         crate::adapters::schema_upgrade::install_baseline_cdc,
     )?;
     values(&fresh, false)?;
-    let fresh_catalog = catalog(&fresh)?;
     for old_snapshot in [false, true] {
+        let fresh_catalog = upgraded_catalog(&fresh, old_snapshot)?;
         let deployed = populated(
             &baseline,
             old_snapshot,

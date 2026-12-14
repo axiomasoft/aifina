@@ -317,18 +317,22 @@ pub(super) fn execute_mutation(
                 .with_status(409));
             }
             let successor = PrefixedUlid::generate("occ").map_err(db_err)?;
-            // The deferred self-FK allows retiring the current version before inserting its successor.
+            // Always retire the old version into a distinct successor. A same-day
+            // exit inserts the same already-retired marker as an empty initial hire.
+            // No current interval remains and the SDK forbids self-links on UPDATE.
             repo.conn.execute("UPDATE hr_position_occupancy
-                 SET superseded_at=?3, superseded_by_id=CASE WHEN valid_from=?4 THEN id ELSE ?5 END
+                 SET superseded_at=?3, superseded_by_id=?4
                  WHERE org_id=?1 AND employment_id=?2 AND valid_to IS NULL AND superseded_by_id IS NULL",
-            params![org, eid.as_str(), now_ms, term.to_string(), successor.as_str()]).map_err(db_err)?;
+            params![org, eid.as_str(), now_ms, successor.as_str()]).map_err(db_err)?;
             repo.conn
                 .execute(
                     "INSERT INTO hr_position_occupancy
                     (org_id,id,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
-                     valid_from,valid_to,recorded_at)
+                     valid_from,valid_to,recorded_at,superseded_by_id,superseded_at)
                  SELECT org_id,?3,employment_id,staffing_slot_id,direction_id,fte_fraction_bps,
-                        valid_from,?4,?5 FROM hr_position_occupancy
+                        valid_from,NULLIF(?4,valid_from),?5,
+                        CASE WHEN valid_from=?4 THEN ?3 END,
+                        CASE WHEN valid_from=?4 THEN ?5 END FROM hr_position_occupancy
                  WHERE org_id=?1 AND employment_id=?2 AND superseded_by_id=?3",
                     params![
                         org,

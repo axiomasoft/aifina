@@ -63,7 +63,7 @@ fn occupancy_schema_parity() -> Result<(), SchemaGenError> {
         (
             &sqlite,
             SQLITE_GUARDS,
-            include_str!("../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
+            crate::release_parity::SQLITE.as_str(),
         ),
     ] {
         assert!(baseline.contains(ddl.trim()));

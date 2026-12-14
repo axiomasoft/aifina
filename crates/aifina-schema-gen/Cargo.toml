@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+test-hooks = []
+
 [dependencies]
 axioma-schema-gen = { workspace = true }
 thiserror = { workspace = true }

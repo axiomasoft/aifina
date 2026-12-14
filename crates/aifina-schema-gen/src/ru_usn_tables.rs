@@ -124,9 +124,12 @@ mod tests {
         );
         assert_eq!(
             sqlite,
-            std::fs::read_to_string(
-                root.join("migrations/sqlite/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"),
-            )?
+            crate::release_identifiers::strict(
+                &std::fs::read_to_string(
+                    root.join("migrations/sqlite/0014_ru_usn_20m_thresholds_and_kudir_lattice.sql"),
+                )?,
+                18
+            )
         );
         for table in [
             "ru_usn_kudir_lot_lattice",
