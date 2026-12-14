@@ -106,7 +106,9 @@ pub async fn dispatch_stateless_mcp(
     dispatch_scoped_mcp(state, ctx, req, now_secs, false).await
 }
 
-pub(crate) async fn dispatch_scoped_mcp(
+/// Dispatch after host admission. Derive `sibling` from the verified launch,
+/// never from caller-supplied JSON-RPC parameters.
+pub async fn dispatch_scoped_mcp(
     state: &ApiState,
     ctx: &TenantCtx,
     req: McpJsonRpcRequest,

@@ -51,10 +51,16 @@ impl McpServices<'_> {
             )
             .with_status(403));
         }
-        // Only the CRM summary is available to the authenticated standalone owner.
-        let crm = req.method == "tools/call"
-            && req.params["name"] == "aifina_federation_check_counterparty_compliance_54_1";
-        let response = super::dispatch(self, ctx, req, now, crm, false, None, None).await;
+        // Only these two read facades are available to the standalone owner.
+        let sibling = req.method == "tools/call"
+            && matches!(
+                req.params["name"].as_str(),
+                Some(
+                    "aifina_federation_get_deal_settlement_status"
+                        | "aifina_federation_check_counterparty_compliance_54_1"
+                )
+            );
+        let response = super::dispatch(self, ctx, req, now, sibling, false, None, None).await;
         let body = response
             .into_body()
             .collect()
@@ -133,7 +139,8 @@ pub(crate) async fn dispatch_versioned(
 }
 
 impl<'a> McpServices<'a> {
-    pub(crate) fn from_state(state: &'a ApiState) -> Self {
+    /// Borrow the active host bindings for in-process MCP calls.
+    pub fn from_state(state: &'a ApiState) -> Self {
         Self {
             authz: &state.authz,
             assistant: state.assistant.as_deref(),

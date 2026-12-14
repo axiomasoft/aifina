@@ -8,7 +8,7 @@ use aifina_bridges::sibling::{
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_docs::adapters::legal_evidence::SUMMARY;
 use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery, scenario::Direction};
-use aifina_store_sqlite::adapters::scenario::sibling as saga;
+use aifina_store_sqlite::adapters::{agent_events, scenario::sibling as saga};
 use serde_json::{Value, json};
 
 pub(super) fn denied() -> ProblemDetails {
@@ -68,15 +68,32 @@ pub(super) async fn call(
         limit: 50,
         cursor: None,
     };
-    let page = if let Some(host) = sibling_saga::local() {
-        saga::LocalSaga(&host, now.saturating_mul(1000))
+    let local = sibling_saga::local();
+    let mut page = if let Some(host) = &local {
+        saga::LocalSaga(host, now.saturating_mul(1000))
             .execute(ctx, q)
             .await?
     } else {
         s.semantic_query.execute(ctx, q).await?
     };
     if id == 1 {
-        return settlement(&ctx.org_id.to_string(), &deal, page.data, now);
+        // LocalSaga has already checked deal ownership. An empty register
+        // carries no money from which to infer the organization's currency.
+        if page.data.get("currency").is_none()
+            && page.data.get("schema_version").is_none()
+            && page.data["invoices"].as_array().is_some_and(Vec::is_empty)
+        {
+            let org = if let Some(host) = local {
+                host.with_tenant_reader(ctx, invalid, |db, ctx| {
+                    agent_events::lookup(db, ctx, saga::SETTLEMENT)
+                })
+                .await?
+            } else {
+                agent_events::project(s.semantic_query, ctx, saga::SETTLEMENT).await?
+            };
+            page.data["currency"] = org.data["currency"].clone();
+        }
+        return settlement(ctx.org_id.as_str(), &deal, page.data, now);
     }
     Ok(page.data)
 }
@@ -99,10 +116,12 @@ fn settlement(org: &str, deal: &Value, data: Value, now: i64) -> Result<Value, P
         return Ok(data);
     }
     let rows = data["invoices"].as_array().ok_or_else(denied)?;
-    let currency = rows
-        .first()
-        .and_then(|row| row["paid"]["currency"].as_str())
-        .ok_or_else(denied)?;
+    let currency = match rows.first() {
+        Some(row) => row["paid"]["currency"].as_str(),
+        None => data["currency"].as_str(),
+    }
+    .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
+    .ok_or_else(denied)?;
     let amount = |money: &Value| {
         if money["currency"] != currency {
             return Err(denied());
@@ -134,6 +153,7 @@ fn settlement(org: &str, deal: &Value, data: Value, now: i64) -> Result<Value, P
         }));
     }
     let state = match outstanding.cmp(&0) {
+        std::cmp::Ordering::Equal if rows.is_empty() => "unbilled",
         std::cmp::Ordering::Less => "overpaid",
         std::cmp::Ordering::Equal => "paid",
         std::cmp::Ordering::Greater if paid > 0 => "partially_paid",
@@ -205,5 +225,9 @@ fn settlement_projects_local_invoice_and_rejects_mismatched_scope()
     data["invoices"][0]["paid"]["currency"] = json!("USD");
     assert!(settlement(org, &deal, data, 0).is_err());
     assert!(settlement(org, &deal, json!({"invoices":[]}), 0).is_err());
+    assert!(settlement(org, &deal, json!({"currency":"EUR"}), 0).is_err());
+    let empty = settlement(org, &deal, json!({"invoices":[],"currency":"EUR"}), 0)?;
+    assert_eq!(empty["settlementState"], "unbilled");
+    assert_eq!(empty["currency"], "EUR");
     Ok(())
 }

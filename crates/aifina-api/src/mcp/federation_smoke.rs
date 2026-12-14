@@ -135,14 +135,29 @@ async fn exercise(descriptors: &[Value], auditor: bool) -> Result<(), Error> {
     let call = async |i: usize, args: Value| -> Result<Value, Error> {
         let (status, out) = rpc("tools/call", name(i), args).await?;
         assert_eq!(status, 200, "tool={} auditor={auditor} {out}", name(i));
-        Ok(serde_json::from_str(
-            out["result"]["content"][0]["text"]
-                .as_str()
-                .ok_or("missing result")?,
-        )?)
+        let result = &out["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(
+            result["content"][0]["text"],
+            aifina_core::canonicalize_jcs_string(&result["structuredContent"])?
+        );
+        Ok(result["structuredContent"].clone())
     };
     for (i, input, expected) in [
-        (0, args.clone(), json!({"invoices":[],"paymentEvents":[]})),
+        (
+            0,
+            args.clone(),
+            json!({
+                "schema_version": "aifina.federation.f01_settlement_status.v1",
+                "dealUuid": args["dealUuid"],
+                "orgId": "org_01J00000000000000000000001",
+                "currency": "RUB",
+                "settlementState": "unbilled",
+                "invoicedMinor": "0", "paidMinor": "0", "outstandingMinor": "0",
+                "advanceLockApplied": false, "invoices": [],
+                "asOfUtc": "2027-01-15T08:00:00Z"
+            }),
+        ),
         (1, json!({"party_id":party}), json!({"documents":[]})),
         (
             2,
