@@ -18,6 +18,15 @@ impl JournalRepository for Repository<'_> {
             .await?
             .ok_or_else(|| db("unknown account version"))
     }
+    async fn account_versions(
+        &mut self,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        SqliteCoaRepository::new(self.conn)
+            .posting_versions(self.ctx, ids, db)
+            .await
+    }
+
     async fn original_group(&mut self, id: &JournalEntryId) -> Result<SealedGroup, ProblemDetails> {
         self.read_original(id).await
     }

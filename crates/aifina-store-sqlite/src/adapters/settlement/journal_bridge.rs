@@ -203,6 +203,15 @@ impl JournalRepository for SqliteSettlementRepository<'_> {
             .ok_or_else(|| db_err("unknown account version"))
     }
 
+    async fn account_versions(
+        &mut self,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        SqliteCoaRepository::new(self.conn)
+            .posting_versions(self.ctx, ids, db_err)
+            .await
+    }
+
     async fn original_group(&mut self, id: &JournalEntryId) -> Result<SealedGroup, ProblemDetails> {
         let raw: String = self
             .conn

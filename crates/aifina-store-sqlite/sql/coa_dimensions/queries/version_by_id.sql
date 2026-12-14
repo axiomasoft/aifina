@@ -6,4 +6,4 @@ SELECT
     av.superseded_at, av.superseded_by_id
 FROM fin_account_version av
 JOIN fin_account a ON a.org_id = av.org_id AND a.id = av.account_id
-WHERE av.org_id = ?1 AND av.id = ?2;
+WHERE av.org_id = ?1 AND av.id IN (SELECT value FROM json_each(?2));

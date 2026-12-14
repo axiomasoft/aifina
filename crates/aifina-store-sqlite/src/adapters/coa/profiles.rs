@@ -263,16 +263,10 @@ impl CoaRepository for SqliteCoaRepository<'_> {
         ctx: &TenantCtx,
         version_id: &PrefixedUlid,
     ) -> Result<Option<AccountVersion>, ProblemDetails> {
-        let row = self
-            .conn
-            .query_row(
-                include_str!("../../../sql/coa_dimensions/queries/version_by_id.sql"),
-                rusqlite::params![ctx.org_id.as_str(), version_id.as_str()],
-                decode_account_version_row,
-            )
-            .optional()
-            .map_err(db_err)?;
-        row.transpose()
+        Ok(self
+            .fetch_versions(ctx, &[version_id.as_str()])
+            .await?
+            .pop())
     }
 
     async fn list_active_versions(
@@ -334,5 +328,43 @@ impl CoaRepository for SqliteCoaRepository<'_> {
             )
             .map_err(db_err)?;
         Ok(exists != 0)
+    }
+}
+
+impl SqliteCoaRepository<'_> {
+    async fn fetch_versions(
+        &mut self,
+        ctx: &TenantCtx,
+        ids: &[&str],
+    ) -> Result<Vec<AccountVersion>, ProblemDetails> {
+        const SQL: &str = include_str!("../../../sql/coa_dimensions/queries/version_by_id.sql");
+        let encoded = aifina_core::canonicalize_jcs_string(&ids).map_err(invalid)?;
+        self.conn
+            .prepare_cached(SQL)
+            .map_err(db_err)?
+            .query_map(
+                rusqlite::params![ctx.org_id.as_str(), encoded],
+                decode_account_version_row,
+            )
+            .map_err(db_err)?
+            .map(|row| row.map_err(db_err)?)
+            .collect()
+    }
+
+    pub(crate) async fn posting_versions(
+        &mut self,
+        ctx: &TenantCtx,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+        missing: impl FnOnce(&'static str) -> ProblemDetails,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        let keys = ids.iter().map(PrefixedUlid::as_str).collect::<Vec<_>>();
+        let rows = self.fetch_versions(ctx, &keys).await?;
+        if rows.len() != keys.len() {
+            return Err(missing("unknown account version"));
+        }
+        Ok(rows
+            .into_iter()
+            .map(|version| (version.id.clone(), version))
+            .collect())
     }
 }

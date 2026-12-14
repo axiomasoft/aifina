@@ -240,16 +240,26 @@ pub(super) async fn prepare(
     // A report may also have an unrelated main journal. Match the reward seal to
     // the exact posting receipt persisted by the tax event, once across all rates.
     if is_closing_upd && !provisional.is_empty() {
-        for report in &posted {
-            let entries=db.rows("SELECT j.id FROM mkt_seller_report r
+        let keys = posted
+            .iter()
+            .map(|report| Ok([org.into(), cab.into(), report.as_str().into()]));
+        for batch in aifina_ports::sql_batch::value_batches(keys) {
+            let (values, args) = batch?;
+            let sql = format!("WITH batch(org,cab,report) AS (VALUES {values})
+              SELECT j.id FROM batch b JOIN mkt_seller_report r
+              ON r.org_id=b.org AND r.seller_cabinet_id=b.cab AND r.id=b.report
               JOIN tax_event e ON e.org_id=r.org_id AND e.source_doc_id=r.document_id
               JOIN fin_journal_entry j ON j.org_id=r.org_id AND j.document_id=r.document_id
-              WHERE r.org_id=$1 AND r.seller_cabinet_id=$2 AND r.id=$3 AND j.book_code='RSBU'
+              WHERE j.book_code='RSBU'
               AND e.source_doc_type='SELLER_REPORT' AND e.event_status='COMMITTED'
               AND 'mkt_seller_tax:'||r.id||':'||coalesce(json(e.context_snapshot_jcs)->'wb_reward'->>'documentRef','post')||':'||j.idempotency_key=e.idempotency_key||':wb'
-              AND NOT EXISTS (SELECT 1 FROM fin_journal_entry v WHERE v.org_id=j.org_id AND v.reversal_of_id=j.id)",
-              bind![org,cab,report.as_str()]).await?;
-            prior_js.extend(entries.into_iter().map(|r| r["id"].clone()));
+              AND NOT EXISTS (SELECT 1 FROM fin_journal_entry v WHERE v.org_id=j.org_id AND v.reversal_of_id=j.id)");
+            for mut row in db.rows(&sql, args).await? {
+                prior_js.insert(
+                    row.remove("id")
+                        .ok_or_else(|| invalid("missing journal identity"))?,
+                );
+            }
         }
         require(!prior_js.is_empty(), "missing provisional journals")?;
     }

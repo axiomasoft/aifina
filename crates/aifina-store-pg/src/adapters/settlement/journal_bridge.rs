@@ -201,6 +201,15 @@ impl JournalRepository for PgSettlementRepository<'_> {
             .ok_or_else(|| db_err("unknown account version"))
     }
 
+    async fn account_versions(
+        &mut self,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        PgCoaRepository::new(self.conn)
+            .posting_versions(self.ctx, ids, db_err)
+            .await
+    }
+
     async fn original_group(&mut self, id: &JournalEntryId) -> Result<SealedGroup, ProblemDetails> {
         let raw: String = sqlx::query_scalar(include_str!(
             "../../../sql/universal_journal/queries/original_group.sql"

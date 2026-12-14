@@ -5,7 +5,6 @@ use crate::domain::journal::sealed::{
 use crate::domain::journal::{JournalBuilder, PostingGroup, invalid, storno::Reversal};
 use crate::ports::journal::JournalRepository;
 use aifina_core::{JournalEntryId, PrefixedUlid, ProblemDetails};
-use std::collections::BTreeMap;
 
 /// Transaction-bound posting pipeline.
 pub struct PostingPipeline;
@@ -335,17 +334,13 @@ impl PostingPipeline {
         force_sensitive: bool,
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
-        let mut accounts = BTreeMap::new();
-        for entry in &posting.entries {
-            for line in &entry.lines {
-                if let std::collections::btree_map::Entry::Vacant(slot) =
-                    accounts.entry(line.leg.account_version_id.clone())
-                {
-                    let av = repo.account_version(slot.key()).await?;
-                    slot.insert(av);
-                }
-            }
-        }
+        let ids = posting
+            .entries
+            .iter()
+            .flat_map(|entry| &entry.lines)
+            .map(|line| line.leg.account_version_id.clone())
+            .collect();
+        let accounts = repo.account_versions(&ids).await?;
         let red_flags: Vec<Vec<bool>> = per_entry_line_reversals
             .iter()
             .map(|refs| refs.iter().map(Option::is_some).collect())

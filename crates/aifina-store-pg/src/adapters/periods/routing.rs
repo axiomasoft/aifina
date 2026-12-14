@@ -73,6 +73,13 @@ impl JournalRepository for PgPeriodRoutingRepo<'_> {
         self.journal_repo().account_version(id).await
     }
 
+    async fn account_versions(
+        &mut self,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        self.journal_repo().account_versions(ids).await
+    }
+
     async fn original_group(&mut self, id: &JournalEntryId) -> Result<SealedGroup, ProblemDetails> {
         self.journal_repo().original_group(id).await
     }

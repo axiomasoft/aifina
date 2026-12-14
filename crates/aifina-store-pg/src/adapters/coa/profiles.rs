@@ -246,15 +246,10 @@ impl CoaRepository for PgCoaRepository<'_> {
         ctx: &TenantCtx,
         version_id: &PrefixedUlid,
     ) -> Result<Option<AccountVersion>, ProblemDetails> {
-        let row = sqlx::query(include_str!(
-            "../../../sql/coa_dimensions/queries/version_by_id.sql"
-        ))
-        .bind(ctx.org_id.as_str())
-        .bind(version_id.as_str())
-        .fetch_optional(&mut *self.conn)
-        .await
-        .map_err(db_err)?;
-        row.as_ref().map(decode_account_version_row).transpose()
+        Ok(self
+            .fetch_versions(ctx, &[version_id.as_str()])
+            .await?
+            .pop())
     }
 
     async fn list_active_versions(
@@ -302,5 +297,41 @@ impl CoaRepository for PgCoaRepository<'_> {
             .fetch_one(&mut *self.conn)
             .await
             .map_err(db_err)
+    }
+}
+
+impl PgCoaRepository<'_> {
+    async fn fetch_versions(
+        &mut self,
+        ctx: &TenantCtx,
+        ids: &[&str],
+    ) -> Result<Vec<AccountVersion>, ProblemDetails> {
+        const SQL: &str = include_str!("../../../sql/coa_dimensions/queries/version_by_id.sql");
+        sqlx::query(SQL)
+            .bind(ctx.org_id.as_str())
+            .bind(ids)
+            .fetch_all(&mut *self.conn)
+            .await
+            .map_err(db_err)?
+            .iter()
+            .map(decode_account_version_row)
+            .collect()
+    }
+
+    pub(crate) async fn posting_versions(
+        &mut self,
+        ctx: &TenantCtx,
+        ids: &std::collections::BTreeSet<PrefixedUlid>,
+        missing: impl FnOnce(&'static str) -> ProblemDetails,
+    ) -> Result<aifina_ledger::ports::journal::AccountVersions, ProblemDetails> {
+        let keys = ids.iter().map(PrefixedUlid::as_str).collect::<Vec<_>>();
+        let rows = self.fetch_versions(ctx, &keys).await?;
+        if rows.len() != keys.len() {
+            return Err(missing("unknown account version"));
+        }
+        Ok(rows
+            .into_iter()
+            .map(|version| (version.id.clone(), version))
+            .collect())
     }
 }
