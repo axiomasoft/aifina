@@ -82,7 +82,7 @@ class _FormState extends State<AfFormRenderer> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.schema.title),
-              if(widget.confirmation case final ConfirmationTransport transport) AfHitlApprovalDrawer(transport:transport),
+              if(widget.confirmation case final ConfirmationTransport transport) AfHitlApprovalDrawer(key: ValueKey(transport), transport: transport),
               if (widget.preview != null) Text(widget.preview!.formatDisplay()),
               node(widget.schema.rawJson['root'] as Json),
             ],

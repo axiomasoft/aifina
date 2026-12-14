@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:aifina_client/src/renderers/af_hitl_approval_drawer.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
+import 'package:aifina_client/src/ui_schema/af_form_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,6 +91,45 @@ void main() {
       await t.pumpWidget(const SizedBox.shrink());
       transport.challenge('late');
       await t.pump();
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'replacing confirmation transport resets the approval drawer and ignores late challenges',
+    (t) async {
+      final first = _Transport();
+      final second = _Transport();
+      final schema = UiSchemaV2.fromValidatedJson(const <String, Object?>{
+        'schemaVersion': 'aifina.ui/v2',
+        'schemaId': 'ledger.manual_memo',
+        'title': 'Ledger Memo',
+        'root': <String, Object?>{'id': 'root', 'component': 'AfPage'},
+      });
+      await t.pumpWidget(AfFormRenderer(schema: schema, confirmation: first));
+      await t.tap(find.text('Review proposal'));
+      await t.pumpAndSettle();
+      const money = {'currency': 'EUR', 'minor': '100'};
+      await t.enterText(
+        find.byType(TextField).first,
+        jsonEncode({
+          'requestState': 'org1-state',
+          'arguments': {'cost_account': 'account'},
+          'proposal': {
+            'targetId': 'doc-org1',
+            'preview': {'before': money, 'after': money},
+          },
+        }),
+      );
+      await t.pump();
+      expect(find.text('doc-org1'), findsOneWidget);
+      await t.tap(find.text('approve'));
+      await t.pump();
+      await t.pumpWidget(AfFormRenderer(schema: schema, confirmation: second));
+      first.challenge('late-org1-challenge');
+      await t.pumpAndSettle();
+      expect(find.text('doc-org1'), findsNothing);
+      expect(find.text('late-org1-challenge'), findsNothing);
       expect(t.takeException(), isNull);
     },
   );

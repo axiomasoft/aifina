@@ -42,7 +42,7 @@ export function App(props?: { personaApi?:PersonaTransport; readonly brandContex
   return (
     <main data-af-red-storno={brand.redStorno} data-af-brand-accent={brand.accent}>
       <button onClick={()=>setApproval(v=>!v)}>{approval?"Close approval":"Review proposal"}</button>
-      {approval && <AfHitlApprovalDrawer/>}
+      {approval && <AfHitlApprovalDrawer key={ctx?.orgId}/>}
       <button onClick={()=>setMigration(v=>!v)}>{migration?'Close migration':'Migration'}</button>
       {migration?<MigrationWizardSlot/>:<><button onClick={()=>setWorkspace(v=>!v)}>{workspace?'Account card':'Workspace'}</button>
       {workspace?<AfDualPersonaShell key={ctx?.orgId} api={props?.personaApi??personaTransport}/>:<>

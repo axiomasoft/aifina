@@ -225,8 +225,10 @@ final class _AifinaAppState extends State<AifinaApp> {
         : AfWhitelabelThemeConsumer.reset(brightness: brightness);
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
-      final forms=widget.session.formTransport;
+      final forms = widget.session.formTransport;
+      final orgId = widget.session.orgId;
       final account = AfFormRenderer(
+          key: ValueKey((forms, orgId)),
           schema: schema,
           confirmation: forms is ConfirmationTransport ? forms as ConfirmationTransport : null,
           preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
@@ -234,7 +236,6 @@ final class _AifinaAppState extends State<AifinaApp> {
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
         );
       final api=widget.session.personaTransport;
-      final orgId = widget.session.orgId;
       return AfWhitelabelThemeScope(
         theme: brandTheme,
         child: api == null

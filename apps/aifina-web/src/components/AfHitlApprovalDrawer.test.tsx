@@ -2,6 +2,7 @@
 import {act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect, it, vi} from 'vitest';
+import {App} from '../App';
 import {AfHitlApprovalDrawer} from './AfHitlApprovalDrawer';
 
 it('keeps confirmations on one proposal, forgets submitted proofs and aborts on close', async () => {
@@ -56,4 +57,50 @@ it('keeps confirmations on one proposal, forgets submitted proofs and aborts on 
     vi.unstubAllGlobals();
   }
   expect(requests.at(-1)?.signal?.aborted).toBe(true);
+});
+
+it('resets the open approval drawer and aborts pending confirmation when org changes', async () => {
+  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const requests: RequestInit[] = [];
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    requests.push(init);
+    return new Promise<Response>(() => {});
+  });
+  const enter = (el: HTMLTextAreaElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  const renderOrg = (orgId: string) => act(async () => root.render(
+    <App
+      brandContext={{partnerFirmId: null, orgId, dtcgBrandTokensJcs: null}}
+      transport={{window: () => new Promise(() => {}), edit: () => new Promise(() => {})}}
+    />,
+  ));
+  try {
+    await renderOrg('org_01J9Z8K4M2N6P8Q0R2S4T6V8W0');
+    await act(async () => {
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Review proposal')!.click();
+    });
+    const before = {minor: '100', currency: 'EUR'};
+    await enter(host.querySelector('textarea')!, JSON.stringify({
+      requestState: 'org1-state', arguments: {cost_account: 'account'},
+      proposal: {targetId: 'doc-org1', preview: {before, after: before}},
+    }));
+    expect(host.textContent).toContain('doc-org1');
+    await act(async () => {
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Approve')!.click();
+    });
+    expect(requests.at(-1)?.signal?.aborted).toBe(false);
+    await renderOrg('org_01J9Z8K4M2N6P8Q0R2S4T6V8W1');
+    expect(requests.at(-1)?.signal?.aborted).toBe(true);
+    expect(host.textContent).not.toContain('doc-org1');
+    expect(host.querySelector('textarea')!.value).toBe('');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
 });
