@@ -1,0 +1,19 @@
+# Stock Flutter desktop scaffolding is materialized by tool/desktop.dart.
+/linux/
+/windows/*
+!/windows/runner/
+/windows/runner/*
+!/windows/runner/main.cpp
+!/windows/runner/CMakeLists.txt
+!/windows/runner/gpu_probe.*
+!/windows/runner/flutter_window.*
+!/windows/runner/utils.h
+/macos/*
+!/macos/Runner/
+/macos/Runner/*
+!/macos/Runner/MainFlutterWindow.swift
+!/macos/Vibrancy.h
+!/macos/ffigen.dart
+/.flutter-plugins-dependencies
+!/windows/CMakeLists.txt
+!/windows/runner/win32_window.h

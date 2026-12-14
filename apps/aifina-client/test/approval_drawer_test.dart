@@ -5,7 +5,7 @@ import 'package:aifina_client/src/renderers/af_hitl_approval_drawer.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_client/src/ui_schema/af_form_renderer.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 
 typedef _Json = Map<String, Object?>;
 
@@ -34,8 +34,8 @@ void main() {
     (t) async {
       final transport = _Transport();
       await t.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
+        AfAppRoot(
+          home: AfPage(
             body: SingleChildScrollView(
               child: AfHitlApprovalDrawer(transport: transport),
             ),
@@ -44,7 +44,7 @@ void main() {
       );
       await t.tap(find.text('Review proposal'));
       await t.pumpAndSettle();
-      final fields = find.byType(TextField);
+      final fields = find.byType(AfTextField);
       await t.enterText(fields.first, 'private-payload');
       await t.pump();
       expect(find.text('A prepared result is required.'), findsOneWidget);
@@ -67,7 +67,7 @@ void main() {
         await t.tap(approve);
         await t.pump();
         expect(
-          t.widgetList<TextField>(fields).every((f) => f.enabled == false),
+          t.widgetList<AfTextField>(fields).every((f) => f.enabled == false),
           isTrue,
         );
       }
@@ -80,7 +80,7 @@ void main() {
       expect(transport.confirmationArgs['proofToken'], 'private-proof');
       transport.challenge('second');
       await t.pump();
-      expect(t.widget<TextField>(fields.last).controller!.text, isEmpty);
+      expect(t.widget<AfTextField>(fields.last).controller!.text, isEmpty);
       await send();
       expect(transport.confirmationArgs.containsKey('proofToken'), isFalse);
       transport.pending.complete({'detail': 'private-error'});
@@ -111,7 +111,7 @@ void main() {
       await t.pumpAndSettle();
       const money = {'currency': 'EUR', 'minor': '100'};
       await t.enterText(
-        find.byType(TextField).first,
+        find.byType(AfTextField).first,
         jsonEncode({
           'requestState': 'org1-state',
           'arguments': {'cost_account': 'account'},

@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../routes/migration_wizard_slot.dart';
@@ -78,8 +78,8 @@ class _Shell extends State<AfDualPersonaShell> {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    home: Scaffold(
+  Widget build(BuildContext context) => AfAppRoot(
+    home: AfPage(
       body: SafeArea(
         child: CallbackShortcuts(
           bindings: {
@@ -92,18 +92,18 @@ class _Shell extends State<AfDualPersonaShell> {
             children: [
               Wrap(
                 children: [
-                  TextButton(
+                  AfButton(
                     onPressed: () => setState(() => account = !account),
                     child: Text(account ? 'Workspace' : 'Account card'),
                   ),
                   if (widget.orgId case final String org)
-                    Builder(builder: (ctx) => TextButton(
-                      onPressed: () => Navigator.of(ctx).push(MaterialPageRoute<void>(
-                        builder: (_) => MigrationWizardSlot(api:widget.api, orgId:org))),
+                    Builder(builder: (ctx) => AfButton(
+                      onPressed: () => Navigator.of(ctx).push(PageRouteBuilder<void>(
+                        pageBuilder: (_, _, _) => AfSelection(child: MigrationWizardSlot(api:widget.api, orgId:org)))),
                       child: const Text('Migration'))),
                   if (!account)
                     for (final d in choices)
-                      TextButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),
+                      AfButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),
                 ],
               ),
               if (error.isNotEmpty && !account) Text(error),

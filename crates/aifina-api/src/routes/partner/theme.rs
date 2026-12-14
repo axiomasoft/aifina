@@ -139,6 +139,8 @@ struct PutThemeRequest {
     partner_firm_id: String,
     brand_name: String,
     primary_hex: String,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 async fn handle_put_whitelabel_theme(
@@ -198,13 +200,9 @@ async fn handle_put_whitelabel_theme(
         Err(e) => return jcs_problem_response(&e.to_problem_details()),
     }
 
-    let compiled = match OklchBrandCompiler::compile_from_hex(
-        &req.partner_firm_id,
-        &req.brand_name,
-        &req.primary_hex,
-    ) {
+    let compiled = match compile_theme(&req) {
         Ok(c) => c,
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
+        Err(response) => return response,
     };
 
     let idemp_key = crate::idempotency::key_or_receipt(&headers);
@@ -241,3 +239,18 @@ async fn handle_put_whitelabel_theme(
 
     jcs_json_response(StatusCode::OK, &compiled, &[])
 }
+
+fn compile_theme(
+    req: &PutThemeRequest,
+) -> Result<aifina_partners::oklch_brand_compiler::CompiledBrandTheme, Response<Body>> {
+    OklchBrandCompiler::compile_update(
+        &req.partner_firm_id,
+        &req.brand_name,
+        &req.primary_hex,
+        req.extra.keys(),
+    )
+    .map_err(|e| jcs_problem_response(&e.to_problem_details()))
+}
+
+#[cfg(test)]
+mod protected_tokens;

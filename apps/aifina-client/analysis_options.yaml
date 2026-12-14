@@ -8,6 +8,8 @@ analyzer:
     - '**/*.freezed.dart'
     - 'build/**'
     - '.dart_tool/**'
+    - macos/**
+    - windows/**
 
 linter:
   rules:
@@ -38,3 +40,9 @@ linter:
     - unrelated_type_equality_checks
     - use_super_parameters
     - valid_regexps
+
+# Enforced by the AST pass in test/import_policy_test.dart and flutter-test.
+aifina_imports:
+  forbidden: [material_ui, cupertino_ui, flutter/material.dart, flutter/cupertino.dart, flutter/src/material, flutter/src/cupertino]
+  private:
+    naked_ui: packages/aifina_ui/lib/src/primitives/

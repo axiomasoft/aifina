@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 
 import '../transport/aifina_transport.dart';
 import '../grid/ax_windowed_grid_source.dart' show Json;
@@ -118,17 +118,17 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
     final v = handoff;
     final p = v?['proposal'] as Json?;
     final preview = p?['preview'] as Json?;
-    return ExpansionTile(
+    return AfDisclosure(
       title: const Text('Review proposal'),
       children: [
-        TextField(
+        AfTextField(
           enabled: !busy,
           controller: _prepared,
-          decoration: const InputDecoration(labelText: 'Prepared result'),
+          label: 'Prepared result',
           onChanged: open,
         ),
         if (v != null && preview != null) ...[
-          Text(p!['targetId'].toString()),
+          AfIdentifier(p!['targetId'].toString()),
           for (final k in ['before', 'after'])
             Text(
               '$k (minor units) ' +
@@ -136,12 +136,12 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
                   ' ' +
                   (preview[k] as Json)['currency'].toString(),
             ),
-          SelectableText(jsonEncode(v['journal'])),
-          TextFormField(
+          Text(jsonEncode(v['journal'])),
+          AfTextField(
             key: ValueKey(v['requestState']),
             enabled: !busy,
             initialValue: account,
-            decoration: const InputDecoration(labelText: 'Expense account'),
+            label: 'Expense account',
             onChanged: (s) => setState(() {
               account = s;
               review = '';
@@ -149,20 +149,18 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
             }),
           ),
           if (review.isNotEmpty) ...[
-            SelectableText(challenge),
-            TextField(
+            Text(challenge),
+            AfTextField(
               enabled: !busy,
               controller: _proof,
               obscureText: true,
-              decoration: InputDecoration(
-                labelText: widget.transport is FrbNativeTransport
+              label: widget.transport is FrbNativeTransport
                     ? 'Signed native approval'
                     : 'Verified proof token',
-              ),
             ),
           ],
           for (final action in ['approve', 'edit_and_commit', 'reject'])
-            TextButton(
+            AfButton(
               onPressed: busy ? null : () => send(action),
               child: Text(action.replaceAll('_', ' ')),
             ),

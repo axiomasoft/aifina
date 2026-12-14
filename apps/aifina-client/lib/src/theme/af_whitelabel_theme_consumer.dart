@@ -1,86 +1,30 @@
-/// Thin Flutter Native White-Label Theme Consumer (`apps/aifina-client/lib/src/theme/af_whitelabel_theme_consumer.dart`).
-///
-/// Consumes pre-compiled `DTCG 2025.10 oklch` JSON (`dtcg_brand_tokens_jcs`) from
-/// `GET /api/v1/partner/whitelabel/theme` with 0% color math or business logic in UI.
-/// Strictly protects immutable semantic tokens `ax.color.accounting.red_storno` and
-/// `ax.color.status.danger` (never overridden by partner JSON, zero `#RRGGBB` literals).
+/// Consume scoped DTCG brand patches. Only brand roles may come from the tenant.
 library;
 
 import 'dart:convert';
+import 'dart:ui' show ColorSpace;
+import 'package:aifina_ui/aifina_ui.dart';
 
-import 'package:flutter/widgets.dart';
+final kImmutableRedStornoColor = const AfThemeData().color('ax.color.accounting.red_storno');
+final kImmutableStatusDangerColor = const AfThemeData().color('ax.color.status.danger');
+final kDefaultBrandAccentLight = const AfThemeData().color('ax.color.accent');
 
-/// Immutable semantic red storno color (`oklch(0.55 0.22 27.0)` sRGB equivalent).
-const Color kImmutableRedStornoColor = Color.fromARGB(255, 198, 40, 40);
-
-/// Immutable semantic danger status color (`oklch(0.55 0.22 27.0)` sRGB equivalent).
-const Color kImmutableStatusDangerColor = Color.fromARGB(255, 198, 40, 40);
-
-/// Default neutral brand accent when no partner theme is bound.
-const Color kDefaultBrandAccentLight = Color.fromARGB(255, 29, 78, 216);
-const Color kDefaultBrandOnAccentLight = Color.fromARGB(255, 255, 255, 255);
-const Color kDefaultBrandSurfaceLight = Color.fromARGB(255, 248, 250, 252);
-
-const Color kDefaultBrandAccentDark = Color.fromARGB(255, 96, 165, 250);
-const Color kDefaultBrandOnAccentDark = Color.fromARGB(255, 15, 23, 42);
-const Color kDefaultBrandSurfaceDark = Color.fromARGB(255, 15, 23, 42);
-
-/// Immutable white-label theme data carrying partner-scoped brand colors and protected `red_storno`.
 @immutable
 final class AfWhitelabelThemeExtension {
-  const AfWhitelabelThemeExtension({
-    required this.partnerFirmId,
-    required this.orgId,
-    required this.brandAccent,
-    required this.brandOnAccent,
-    required this.brandSurface,
-    this.redStorno = kImmutableRedStornoColor,
-    this.statusDanger = kImmutableStatusDangerColor,
-  });
+  AfWhitelabelThemeExtension._(this.data, this.partnerFirmId, this.orgId, Map<String, Color> patch)
+      : colors = data.enforceProtectedInvariants(patch);
+  factory AfWhitelabelThemeExtension.defaults({required Brightness brightness, ColorSpace gamut = ColorSpace.sRGB}) =>
+      AfWhitelabelThemeExtension._(AfThemeData(brightness: brightness, gamut: gamut), null, null, const {});
 
-  factory AfWhitelabelThemeExtension.defaults({required Brightness brightness}) {
-    final bool dark = brightness == Brightness.dark;
-    return AfWhitelabelThemeExtension(
-      partnerFirmId: null,
-      orgId: null,
-      brandAccent: dark ? kDefaultBrandAccentDark : kDefaultBrandAccentLight,
-      brandOnAccent: dark ? kDefaultBrandOnAccentDark : kDefaultBrandOnAccentLight,
-      brandSurface: dark ? kDefaultBrandSurfaceDark : kDefaultBrandSurfaceLight,
-      redStorno: kImmutableRedStornoColor,
-      statusDanger: kImmutableStatusDangerColor,
-    );
-  }
-
-  final String? partnerFirmId;
-  final String? orgId;
-  final Color brandAccent;
-  final Color brandOnAccent;
-  final Color brandSurface;
-
-  /// Protected accounting red storno token (`ax.color.accounting.red_storno`).
-  final Color redStorno;
-
-  /// Protected status danger token (`ax.color.status.danger`).
-  final Color statusDanger;
-
-  AfWhitelabelThemeExtension copyWith({
-    String? partnerFirmId,
-    String? orgId,
-    Color? brandAccent,
-    Color? brandOnAccent,
-    Color? brandSurface,
-  }) {
-    // `redStorno` and `statusDanger` are intentionally NOT overridable.
-    return AfWhitelabelThemeExtension(
-      partnerFirmId: partnerFirmId ?? this.partnerFirmId,
-      orgId: orgId ?? this.orgId,
-      brandAccent: brandAccent ?? this.brandAccent,
-      brandOnAccent: brandOnAccent ?? this.brandOnAccent,
-      brandSurface: brandSurface ?? this.brandSurface,
-      redStorno: kImmutableRedStornoColor,
-      statusDanger: kImmutableStatusDangerColor,
-    );
-  }
+  final AfThemeData data;
+  final String? partnerFirmId, orgId;
+  final Map<String,Color> colors;
+  Color get brandAccent => colors['ax.color.accent']!;
+  Color get brandOnAccent => colors['ax.color.on.accent']!;
+  Color get brandSurface => colors['ax.color.surface']!;
+  Color get accentText => colors['ax.color.accent.text']!;
+  Color get redStorno => colors['ax.color.accounting.red_storno']!;
+  Color get statusDanger => colors['ax.color.status.danger']!;
 }
 
 /// InheritedWidget propagating [`AfWhitelabelThemeExtension`] down the thin Flutter widget tree.
@@ -115,9 +59,10 @@ final class AfWhitelabelThemeConsumer {
     required String? activePartnerFirmId,
     required String? activeOrgId,
     required Brightness brightness,
+    ColorSpace gamut = ColorSpace.sRGB,
   }) {
     final AfWhitelabelThemeExtension fallback =
-        AfWhitelabelThemeExtension.defaults(brightness: brightness);
+        AfWhitelabelThemeExtension.defaults(brightness: brightness, gamut: gamut);
     if (activePartnerFirmId == null ||
         activePartnerFirmId.isEmpty ||
         activeOrgId == null ||
@@ -126,14 +71,20 @@ final class AfWhitelabelThemeConsumer {
       return fallback;
     }
 
-    final Object? decoded = jsonDecode(dtcgBrandTokensJcs);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(dtcgBrandTokensJcs);
+    } on FormatException {
+      return fallback;
+    }
     if (decoded is! Map<String, Object?>) {
       return fallback;
     }
     final Object? metaObj = decoded['meta'];
     if (metaObj is Map<String, Object?>) {
       final Object? tokenFirm = metaObj['partnerFirmId'];
-      if (tokenFirm is String && tokenFirm != activePartnerFirmId) {
+      if ((tokenFirm != null && tokenFirm != activePartnerFirmId) ||
+          (metaObj['orgId'] != null && metaObj['orgId'] != activeOrgId)) {
         return fallback;
       }
     }
@@ -156,15 +107,8 @@ final class AfWhitelabelThemeConsumer {
     final Color surface =
         _extractSrgbFallback(modeObj['surface']) ?? fallback.brandSurface;
 
-    return AfWhitelabelThemeExtension(
-      partnerFirmId: activePartnerFirmId,
-      orgId: activeOrgId,
-      brandAccent: accent,
-      brandOnAccent: onAccent,
-      brandSurface: surface,
-      redStorno: kImmutableRedStornoColor,
-      statusDanger: kImmutableStatusDangerColor,
-    );
+    return AfWhitelabelThemeExtension._(fallback.data, activePartnerFirmId, activeOrgId,
+      afBrandPatch(fallback.data, accent, surface, onAccent, _extractSrgbFallback(modeObj['accent_text'])));
   }
 
   /// Resets to default neutral theme on logout / handover / client disconnect.

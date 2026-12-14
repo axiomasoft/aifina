@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:ulid/ulid.dart';
 
 import '../transport/aifina_transport.dart';
@@ -55,14 +55,14 @@ class _Wizard extends State<MigrationWizardSlot> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Migration')),
+  Widget build(BuildContext context) => AfPage(
+    title: 'Migration',
     body: FutureBuilder<UiSchemaV2>(
       future: schema,
       builder: (ctx, snap) {
         if (snap.hasError) return Text(snap.error.toString());
         final doc = snap.data;
-        if (doc == null) return const CircularProgressIndicator();
+        if (doc == null) return Semantics(liveRegion: true, child: const Text('Loading…'));
         final root = doc.rawJson['root'] as PersonaJson;
         final ops = doc.rawJson['operations'] as PersonaJson;
         return ListView(
@@ -72,7 +72,7 @@ class _Wizard extends State<MigrationWizardSlot> {
               children: [
                 for (final node
                     in (root['children'] as List<Object?>).cast<PersonaJson>())
-                  TextButton(
+                  AfButton(
                     onPressed: busy
                         ? null
                         : () => setState(() {
@@ -87,19 +87,19 @@ class _Wizard extends State<MigrationWizardSlot> {
               ],
             ),
             if (operation != null) ...[
-              TextField(
+              AfTextField(
                 controller: input,
                 enabled: !busy,
                 maxLines: 10,
                 onChanged: (_) => retry = '',
-                decoration: const InputDecoration(labelText: 'Request JSON'),
+                label: 'Request JSON',
               ),
-              TextButton(
+              AfButton(
                 onPressed: busy ? null : submit,
                 child: Text(operation?['write'] == true ? 'Submit' : 'Read'),
               ),
             ],
-            SelectableText(result),
+            Text(result),
           ],
         );
       },

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub use axioma_partners::{
-    PartnerError, assertion, client_handover, conveyor, epoch_cache, oklch_brand_compiler,
-    radar_projector, staff_epoch_revoker,
+    PartnerError, assertion, client_handover, conveyor, epoch_cache, radar_projector,
+    staff_epoch_revoker,
 };
+pub mod oklch_brand_compiler;

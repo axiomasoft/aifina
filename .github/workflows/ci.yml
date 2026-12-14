@@ -25,7 +25,7 @@ env:
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: short
   MANIFEST: Cargo.toml
-  FLUTTER_VERSION: "3.50.2"
+  FLUTTER_VERSION: "3.50.3"
   NODE_VERSION: "26.14.0"
   # Same image the Rust PG19 fixtures start (aifina-testkit TestPg19); pinned by digest.
   PG19_IMAGE: postgres:19.0-trixie
@@ -468,6 +468,7 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       # The bridge hook skips Cargo unless AIFINA_BUILD_NATIVE_RUST=1; the FRB round-trip
       # test loads the library built above through AIFINA_NATIVE_BRIDGE_LIB instead.
+      - run: test -s "$AIFINA_NATIVE_BRIDGE_LIB"
       - run: flutter test --no-pub
 
   web-test:

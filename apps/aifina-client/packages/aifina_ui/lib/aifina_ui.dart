@@ -3,6 +3,11 @@ library;
 
 import 'package:aifina_contracts/aifina_contracts.dart';
 import 'package:flutter/widgets.dart';
+export 'package:flutter/widgets.dart';
+export 'src/atelier.dart';
+export 'src/aifina_tokens.g.dart';
+export 'src/primitives/controls.dart';
+export 'src/overlays.dart';
 
 /// Stateless renderer displaying a validated [`UiSchemaV2`] title and money preview.
 final class ManagedFormShellView extends StatelessWidget {

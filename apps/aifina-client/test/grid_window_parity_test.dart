@@ -8,7 +8,7 @@ import 'package:aifina_client/src/ui_schema/af_form_renderer.dart';
 import 'package:aifina_contracts/aifina_contracts.dart' show UiSchemaV2;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 
 const filters = <String, Object?>{
@@ -42,8 +42,8 @@ Json page(int epoch, {int start = 0, int count = 80, int size = 160}) => {
   ),
 };
 
-Widget grid(GridCall fetch) => MaterialApp(
-  home: Scaffold(
+Widget grid(GridCall fetch) => AfAppRoot(
+  home: AfPage(
     body: AxDataGrid(
       initialFilters: filters,
       fetch: fetch,

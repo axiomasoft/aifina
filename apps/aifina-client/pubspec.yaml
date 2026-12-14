@@ -5,11 +5,12 @@ publish_to: none
 
 environment:
   sdk: ^3.14.0
-  flutter: ">=3.47.0 <4.0.0"
+  flutter: ">=3.50.3 <4.0.0"
 
 workspace:
   - packages/aifina_contracts
   - packages/aifina_ui
+  - packages/aifina_ui_gallery
   - packages/aifina_bridge
 
 hooks:
@@ -20,17 +21,33 @@ hooks:
       build_from_source: false
 
 dependencies:
+  objective_c: ^9.6.0
+  flutter_localizations:
+    sdk: flutter
   ulid: ^2.2.0
   flutter:
     sdk: flutter
   aifina_contracts: any
   aifina_ui: any
   aifina_bridge: any
-  two_dimensional_scrollables: ^0.5.7
+  two_dimensional_scrollables: ^0.5.8
   window_manager: ^0.7.2
-  material_ui: ^1.13.0
-  telosnex_inappwebview: ^1.0.5
+  telosnex_inappwebview: ^1.1.5
 
 dev_dependencies:
+  ffigen: ^20.1.1
+  analyzer: ^14.3.0
+  yaml: ^3.1.3
   flutter_test:
     sdk: flutter
+
+flutter:
+  fonts:
+    - family: Inter Variable v4.1
+      fonts: [{asset: packages/aifina_ui/fonts/Inter.ttf}]
+    - family: Onest
+      fonts: [{asset: packages/aifina_ui/fonts/Onest.ttf}]
+    - family: JetBrains Mono NL
+      fonts: [{asset: packages/aifina_ui/fonts/Mono.ttf}]
+    - family: Noto Sans Arabic
+      fonts: [{asset: packages/aifina_ui/fonts/Arabic.ttf}]

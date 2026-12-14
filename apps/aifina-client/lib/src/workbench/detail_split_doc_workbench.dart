@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../cockpit/af_owner_cockpit_view.dart';
@@ -172,7 +172,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               const Text('Source document'),
               for (final box in (d['ocrBoxes'] as List<Object?>).whereType<PersonaJson>())
                 if (fields.containsKey(box['field']))
-                  TextButton(
+                  AfButton(
                     onPressed: () => fields[box['field']]?.requestFocus(),
                     child: Text(box['label'] as String),
                   ),
@@ -185,18 +185,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             children: [
               Text(d['id'] as String),
               for (final n in nodes.where((n) => fields.containsKey(n['id'])))
-                TextFormField(
+                AfTextField(
                   focusNode: fields[n['id']],
                   readOnly: true,
                   initialValue: d[n['id'] == 'doc_date' ? 'date' : 'number'] as String,
-                  decoration: InputDecoration(labelText: n['label'] as String),
+                  label: n['label'] as String,
                 ),
               for (final line in (d['lines'] as List<Object?>).cast<PersonaJson>()) ...[
                 Text('${line['id']} ${MoneyDto.fromJson(line['amount'] as PersonaJson).formatDisplay()}'),
                 if (lookup) ...[
                   const Text('Line dimensions'),
                   for (final r in (widget.page['dimensions'] as List<Object?>? ?? []).cast<PersonaJson>())
-                    TextButton(
+                    AfButton(
                       onPressed: () => setState(() {
                         (d['resources'] as PersonaJson)[line['id'] as String] = {
                           'scopeKind': 'STOCK_SKU',
@@ -219,7 +219,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                     "${row['debit_account']} · ${row['credit_account']} · ${MoneyDto.fromJson(row['amount'] as PersonaJson).formatDisplay()}",
                   ),
               ],
-              if (canPost) TextButton(onPressed: post, child: const Text('Post document')),
+              if (canPost) AfButton(onPressed: post, child: const Text('Post document')),
             ],
           ),
         ),
@@ -239,7 +239,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         child: Column(
           children: [
             Text(schema['title'] as String),
-            TextButton(
+            AfButton(
               onPressed: () {
                 setState(() => palette = true);
                 search('');
@@ -247,13 +247,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               child: const Text('Command palette'),
             ),
             if (palette) ...[
-              TextField(
+              AfTextField(
                 autofocus: true,
-                decoration: const InputDecoration(labelText: 'Search drafts'),
+                label: 'Search drafts',
                 onChanged: search,
               ),
               for (final i in results)
-                TextButton(
+                AfButton(
                   onPressed: () {
                     setState(() => palette = false);
                     fetch('=${i['id']}', true);

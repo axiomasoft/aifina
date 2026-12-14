@@ -12,7 +12,7 @@ import 'dart:io';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
-import 'package:flutter/widgets.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 
 import 'main_desktop.dart';
 import 'src/theme/af_whitelabel_theme_consumer.dart';
@@ -238,14 +238,14 @@ final class _AifinaAppState extends State<AifinaApp> {
       final api=widget.session.personaTransport;
       return AfWhitelabelThemeScope(
         theme: brandTheme,
-        child: api == null
+        child: AfBrand(brandTheme.partnerFirmId == null ? null : brandTheme.colors, child: api == null
             ? account
             : AfDualPersonaShell(
                 key: ValueKey((api, orgId)),
                 api: api,
                 account: account,
                 orgId: orgId,
-              ),
+              )),
       );
     }
     final ProblemDetails? err = widget.session.unlockProblem;
@@ -268,5 +268,6 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final AifinaLaunchConfig config = AifinaLaunchConfig.fromArgsAndEnv(args);
   final BootstrappedAifinaClient session = await bootstrapAifinaClient(config);
-  runApp(AifinaApp(session: session));
+  if (args.contains('--aifina-effect-tier=flat')) AfAppRoot.effects = AfEffectTier.flat;
+  runApp(AfAppRoot(home: AifinaApp(session: session)));
 }

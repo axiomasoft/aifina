@@ -10,20 +10,11 @@
 #include "flutter_window.h"
 #include "utils.h"
 
-namespace {
-void EnforceWindowsSkiaOptOut() {
-  // Explicit Skia opt-out until Windows native Vulkan compositor stabilizes
-  // (flutter#183495, #191860, #197347): guarantees < 400 ms cold start and
-  // eliminates ANGLE D3D11 StateManager11 0xC0000005 crashes.
-  SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCHES", L"1");
-  SetEnvironmentVariableW(L"FLUTTER_ENGINE_SWITCH_1", L"enable-impeller=false");
-}
-}  // namespace
+#include <algorithm>
+#include "gpu_probe.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t* command_line, _In_ int show_command) {
-  EnforceWindowsSkiaOptOut();
-
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
@@ -31,8 +22,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
   std::vector<std::string> command_line_arguments = GetCommandLineArguments();
-  // Mirror flag into Dart entrypoint arguments for CI telemetry verification.
-  command_line_arguments.emplace_back("--no-enable-impeller");
+  const bool flat = GetSystemMetrics(SM_REMOTESESSION) ||
+      std::find(command_line_arguments.begin(), command_line_arguments.end(), "--skia") !=
+          command_line_arguments.end() ||
+      ReadStartupWatchdogExceededMs(1200) || ProbeDxgiSoftwareOrLegacyGpu();
+  project.set_impeller_switch(flat ? flutter::ImpellerSwitch::Disabled
+                                  : flutter::ImpellerSwitch::Enabled);
+  if (flat) command_line_arguments.emplace_back("--aifina-effect-tier=flat");
+  StartWatchdog(flat);
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);

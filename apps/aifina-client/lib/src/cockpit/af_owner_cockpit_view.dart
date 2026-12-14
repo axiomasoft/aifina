@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 
 import '../transport/aifina_transport.dart';
 
@@ -28,9 +28,9 @@ class AfOwnerCockpitView extends StatelessWidget {
             else if (b['kind'] == 'AxfSignalData')
               Semantics(
                 label: b['intent'] as String,
-                child: Card(
+                child: AfCard(
                   key: ValueKey(n['id'] as String),
-                  child: ListTile(
+                  child: AfListTile(
                     title: Text(n['label'] as String),
                     subtitle: Text(
                       'Comparison ${money(b['comparison'])}${b['scheduledDays'] == null ? '' : ' · ${(b['scheduledDays'] as List<Object?>).join(' / ')}'}',

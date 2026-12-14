@@ -1,0 +1,10 @@
+name: aifina_ui_gallery
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.3 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  aifina_ui: any

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
 
@@ -195,7 +195,7 @@ class _GridState extends State<AxDataGrid> {
   }
 
   Widget label(String text) =>
-      FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(text));
+      FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: AfIdentifier(text));
 
   TableViewCell bodyCell(List<Object> rows, int r, int c) {
     final entry = rows[r];
@@ -217,13 +217,13 @@ class _GridState extends State<AxDataGrid> {
           },
           child: Container(
             alignment: Alignment.centerLeft,
-            color: selected ? Theme.of(context).colorScheme.secondaryContainer : null,
+            color: selected ? afColor(context, 'focus').withValues(alpha: .18) : null,
             padding: EdgeInsets.only(left: (heading?.depth ?? 0) * 14),
             child: heading == null
                 ? label(value(entry, c))
                 : Row(
                     children: [
-                      Icon(collapsed.contains(heading.label) ? Icons.arrow_right : Icons.arrow_drop_down),
+                      Text(collapsed.contains(heading.label) ? '▸' : '▾'),
                       Flexible(child: label(heading.label)),
                     ],
                   ),
@@ -266,13 +266,13 @@ class _GridState extends State<AxDataGrid> {
             for (final k in ['accountId', 'bookCode', 'currency', 'start', 'end'])
               SizedBox(
                 width: 145,
-                child: TextFormField(
-                  decoration: InputDecoration(labelText: k),
+                child: AfTextField(
+                  label: k,
                   initialValue: initial(k),
                   onChanged: (v) => filters[k] = v,
                 ),
               ),
-            TextButton(
+            AfButton(
               onPressed: () {
                 final initial = widget.initialFilters;
                 setState(
@@ -291,7 +291,7 @@ class _GridState extends State<AxDataGrid> {
         ),
         Wrap(
           children: [
-            FilterChip(
+            AfFilterChip(
               label: const Text('Compact'),
               selected: compact,
               onSelected: (v) {
@@ -299,7 +299,7 @@ class _GridState extends State<AxDataGrid> {
                 reveal();
               },
             ),
-            FilterChip(
+            AfFilterChip(
               label: const Text('Date pivot'),
               selected: pivot,
               onSelected: (v) {
@@ -329,22 +329,22 @@ class _GridState extends State<AxDataGrid> {
                   child: ready ? table(window, rows) : const SizedBox.shrink(),
                 ),
                 if (snapshot.hasError)
-                  TextButton(onPressed: () => move(index), child: Text('Retry: ${snapshot.error}')),
+                  AfButton(onPressed: () => move(index), child: Text('Retry: ${snapshot.error}')),
                 Row(
                   children: [
-                    TextButton(
+                    AfButton(
                       onPressed: index > 0 ? () => move(index - 1) : null,
                       child: const Text('Previous'),
                     ),
                     Expanded(
-                      child: Slider(
+                      child: AfSlider(
                         label: 'Window ${index + 1}',
                         max: source.lastWindow.toDouble(),
                         value: index.toDouble(),
                         onChanged: source.lastWindow == 0 ? null : (v) => move(v.round()),
                       ),
                     ),
-                    TextButton(
+                    AfButton(
                       onPressed: ready && window['cursor'] != null ? () => move(index + 1) : null,
                       child: const Text('Next'),
                     ),

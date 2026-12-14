@@ -1,4 +1,4 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
 
@@ -75,8 +75,8 @@ class _FormState extends State<AfFormRenderer> {
   @override
   Widget build(BuildContext context) {
     ClientCatalogGuard.assertValidTree(widget.schema.rawJson);
-    return MaterialApp(
-      home: Scaffold(
+    return AfAppRoot(
+      home: AfPage(
         body: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -164,10 +164,10 @@ class _MoneyState extends State<_MoneyField> {
         setState(() => error = null);
       },
     },
-    child: TextField(
+    child: AfTextField(
       controller: controller,
       focusNode: focus,
-      decoration: InputDecoration(labelText: widget.label, errorText: error),
+      label: widget.label, error: error,
       onChanged: (_) => revision++,
       onEditingComplete: submit,
     ),

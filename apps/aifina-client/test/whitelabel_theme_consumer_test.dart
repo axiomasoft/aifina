@@ -184,7 +184,7 @@ void main() {
       expect(observed?.brandAccent, const Color.fromARGB(255, 110, 186, 250));
       expect(observed?.brandSurface, const Color.fromARGB(255, 18, 24, 34));
       expect(observed?.redStorno, kImmutableRedStornoColor);
-      expect(observed?.statusDanger, kImmutableStatusDangerColor);
+      expect(observed?.statusDanger, const Color(0xFFFF9892));
 
       // Logout / direct client reset in dark mode.
       await tester.pumpWidget(
@@ -197,7 +197,7 @@ void main() {
       );
       expect(observed?.partnerFirmId, isNull);
       expect(observed?.redStorno, kImmutableRedStornoColor);
-      expect(observed?.statusDanger, kImmutableStatusDangerColor);
+      expect(observed?.statusDanger, const Color(0xFFFF9892));
     },
   );
 }
