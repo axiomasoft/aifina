@@ -1,0 +1,114 @@
+{
+  "schema_version": "seams.v1",
+  "description": "Machine-readable registry of the 12 structural Wave-1 seams verified across slices and audited at W1-M8c (Layer 1 GREEN).",
+  "seams": [
+    {
+      "id": 1,
+      "name": "Identity",
+      "contract": "identifier-registry.v1.json (ten_, acc_, pac_, inst_, org_, usr_, act_, pyr_, bil_, lse_, nod_, sau_, dom_, op_, pord_, cns_, prj_, ctr_, csg_, ord_, arm_, thr_, msg_, tcl_, uid_, ail_, mref_, fms_, onb_, ext_, vnd_, lst_, rel_, dlv_)",
+      "owner_slice": "W1-M1b",
+      "secondary_slices": ["W1-M1c", "W1-M2a"],
+      "test_target": "paritone-conformance::identifier_registry_no_collisions",
+      "evidence": "0 prefix collisions; .axlic.accountId == ten_; GL account == acc_; Tariffler UUID->PrefixedUlid bridge"
+    },
+    {
+      "id": 2,
+      "name": "Authority",
+      "contract": "Table-level owner_runtime + GRANT matrix (21 live aifina_cp tables) + 11 independent authority revisions",
+      "owner_slice": "W1-M2c",
+      "secondary_slices": ["W1-M1c"],
+      "test_target": "aifina-api::cp_entitlement_cas + paritone-conformance::owner_runtime_grant_matrix",
+      "evidence": "21-table GRANT matrix checked with negative unauthorized-writer tests + xid8 watermark commit-reorder test"
+    },
+    {
+      "id": 3,
+      "name": "Events",
+      "contract": "Canonical event envelope: event_version, aggregate_revision, causation_id, correlation_id, payload_sha256 digest, idempotent dedup",
+      "owner_slice": "W1-M1b",
+      "secondary_slices": ["W1-M2d"],
+      "test_target": "paritone-conformance::event_envelope_contract + aifina-host-deployer::event_dedup",
+      "evidence": "Schema validated in PHP+Rust; duplicate event delivery produces 0 duplicate side effects"
+    },
+    {
+      "id": 4,
+      "name": "Money",
+      "contract": "WireMoney { minor: string, currency }, iso4217-active.json, explicit RoundingMode, carry_ticks Floor rule",
+      "owner_slice": "W1-M1b",
+      "secondary_slices": ["W1-M2c", "W1-M5b", "W1-M7a"],
+      "test_target": "paritone-conformance::wire_money_9007199254740993 + billium-rust::quote_snapshot_lifecycle",
+      "evidence": "0 float/double/number across Rust/PHP/Vue/Flutter; exact 9007199254740993 round-trip"
+    },
+    {
+      "id": 5,
+      "name": "License",
+      "contract": "Separate account_policy_epoch, instance_envelope_seq, revocation_epoch, placement_epoch + unified AxiomaEntitlementEnvelopeV1 (v1.1 additive)",
+      "owner_slice": "W1-M3a",
+      "secondary_slices": ["W1-M2c", "W1-M3b"],
+      "test_target": "aifina-api::cp_entitlement_cas + tariffler::axlic_golden_php_to_rust_parity",
+      "evidence": "Golden signed envelope passes PHP issuer -> Rust verifier -> CP -> LAN/offline consumer"
+    },
+    {
+      "id": 6,
+      "name": "SchemaEvolution",
+      "contract": "min_reader_version, min_writer_version, ax_schema_fingerprint(pg_get_functiondef), baseline, release-compatibility.json, N-1 rollback",
+      "owner_slice": "W1-M1b",
+      "secondary_slices": ["W1-M1c", "W1-M4c"],
+      "test_target": "paritone-conformance::schema_fingerprint_parity + aifina-launcher::slot_ab_rollback_vacuum_into",
+      "evidence": "Identical ax_schema_fingerprint() from PHP & Rust runners on PG19; Slot B schema failure rolls back <= 15s"
+    },
+    {
+      "id": 7,
+      "name": "Offline",
+      "contract": "command_id, local receipt, idempotent replay, row_version, sync_class, client_draft_outbox, axioma_ref_tombstone",
+      "owner_slice": "W1-M3b",
+      "secondary_slices": ["W1-M4b", "W1-M6a"],
+      "test_target": "aifina-store-sqlite::offline_draft_outbox_replay + aifina-api::enterprise_vertical_dual_db",
+      "evidence": "Offline client drafts replay idempotently on reconnect; deactivated modules stay READ_ONLY with 0 HTTP 500"
+    },
+    {
+      "id": 8,
+      "name": "Execution",
+      "contract": "Transactional CommandBus verify_write_admission(lease_id, fencing_seq, pool_epoch, placement_epoch) across all PgCommandBus paths",
+      "owner_slice": "W1-M3b",
+      "secondary_slices": ["W1-M2c"],
+      "test_target": "aifina-api::seat_lease_admission_and_inv_bill2",
+      "evidence": "Stale fencing_seq / placement_epoch rejected inside TX; 5-client race enforces count <= cap"
+    },
+    {
+      "id": 9,
+      "name": "Migration",
+      "contract": "Immutable 1C source identity, mig_3gate_recon, abstract MigrationSuspense role (mapped to 76.* strictly in packs/ru)",
+      "owner_slice": "W1-M4b",
+      "secondary_slices": [],
+      "test_target": "aifina-migration::opening_balance_3gate_and_suspense + tools/bin/check-clean-core.sh",
+      "evidence": "0 hardcoded 76.* in core/migration; Gate 1 mismatch posts to MigrationSuspense and blocks period close"
+    },
+    {
+      "id": 10,
+      "name": "Plugins",
+      "contract": "extension_ulid (ext_) vs extension_slug, IR/WIT digest, reghub_capability_tokens (digest-only + grants), install_receipt, plg_module_epoch",
+      "owner_slice": "W1-M6a",
+      "secondary_slices": ["W1-M6c", "W1-M8a", "W1-M8b"],
+      "test_target": "aifina-api::reghub_pubhub_install_and_revoke",
+      "evidence": "Tourism .afpkg passes aifina check, SoD moderation, 0-ALTER-TABLE install, idempotent receipt, <50ms revoke"
+    },
+    {
+      "id": 11,
+      "name": "AI",
+      "contract": "WireMoney in MetricLedger, monotonic Provenance/Taint, server-issued one-time approval_token (403 without), immutable billing_period on RESERVE, unified HELD->DISPATCHING->SETTLED/PENDING_RECONCILIATION",
+      "owner_slice": "W1-M7a",
+      "secondary_slices": ["W1-M7b", "W1-M7c"],
+      "test_target": "aifina-store-pg::ai_budget_and_chat_rls + aifina-api::dual_mcp_security_and_j4",
+      "evidence": "403 without approval_token; 0 PII outbound; exact Dec 31->Jan 1 immutable billing_period; NFKC anti-bypass"
+    },
+    {
+      "id": 12,
+      "name": "Recovery",
+      "contract": "5-step PITR recovery & fenced_pitr_quarantine exit (external watermark + cp_bump_writer_epoch_for_pitr + session generation++ + reconciliation)",
+      "owner_slice": "W1-M2d",
+      "secondary_slices": ["W1-M8c"],
+      "test_target": "aifina-host-deployer::provisioning_saga_and_pitr + aifina-api::golden_journeys_e2e",
+      "evidence": "Revoked sessions return 401 after restore; 0 duplicate payments or AI settlements; quarantine lifts only post-reconcile"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": "owner-decisions.v1",
+  "description": "Commercial/product owner parameters B1..B7 with explicit gating slices so W2/commercial choices never falsely block W1-M1.",
+  "decisions": [
+    {
+      "id": "B1",
+      "topic": "Ecosystem domains",
+      "default_value": "aifina.ru, portal.aifina.ru, *.aifina.ru, pubhub.axiomasoft.ru",
+      "required_before_slice": "W1-M2a",
+      "status": "DEFAULT_ACTIVE"
+    },
+    {
+      "id": "B2",
+      "topic": "Desktop box entry threshold",
+      "default_value": "demo_forever (Gorizont) + trial_30d (30 days)",
+      "required_before_slice": "W1-M3a",
+      "status": "DEFAULT_ACTIVE"
+    },
+    {
+      "id": "B3",
+      "topic": "Commercial RUB price list",
+      "default_value": "dev-catalog prices in W1; owner sets final RUB prices prior to public pilot",
+      "required_before_slice": "COMMERCIAL_PILOT",
+      "status": "DEFERRED_TO_PILOT"
+    },
+    {
+      "id": "B4",
+      "topic": "Box key hardware rebind quotas",
+      "default_value": "3 normal self-service transfers/year (.axtomb) + 2 emergency rebinds/year (without .axtomb)",
+      "required_before_slice": "W1-M3a",
+      "status": "DEFAULT_ACTIVE"
+    },
+    {
+      "id": "B5",
+      "topic": "PSP & 54-FZ fiscalization",
+      "default_value": "Test PSP + PDF B2B invoice in W1-M2; production RU PSP (YooKassa/T-Bank + 54-FZ) in W2-08",
+      "required_before_slice": "W2-08",
+      "status": "DEFAULT_ACTIVE"
+    },
+    {
+      "id": "B6",
+      "topic": "PubHub marketplace & partner referral %",
+      "default_value": "0% up to 1M RUB / 15% above (ADR-070); referral % & holdback before W2-07",
+      "required_before_slice": "W2-07",
+      "status": "DEFERRED_TO_W2"
+    },
+    {
+      "id": "B7",
+      "topic": "Wave 1 client platform priority",
+      "default_value": "100% Desktop (Win/macOS/Linux) + Vue 3.5 Web in W1; Mobile iOS/Android cockpit in W2-04",
+      "required_before_slice": "W1-M4a",
+      "status": "DEFAULT_ACTIVE"
+    }
+  ]
+}

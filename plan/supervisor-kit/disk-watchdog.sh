@@ -7,7 +7,7 @@
 #   - Hard stop sentinel DISK_STOP at < 18GB (clears at >= 22GB hysteresis).
 set -u
 
-STATE_DIR="${AIFINA_SUPERVISOR_STATE_DIR:-/home/vostrikov/.local/state/aifina-supervisor}"
+STATE_DIR="${AIFINA_SUPERVISOR_STATE_DIR:-$HOME/.local/state/aifina-supervisor}"
 LOG="$STATE_DIR/logs/disk-watchdog.log"
 SOFT_GB="${DISK_WATCHDOG_SOFT_GB:-30}"
 STOP_GB="${DISK_WATCHDOG_STOP_GB:-18}"
