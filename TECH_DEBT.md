@@ -12,9 +12,9 @@
 
 ## P4.3a · PASS-1
 
-- [PASS-2] P4.3a §6a.4 — `packs/ru/wasm/tests/kudir_lattice.rs:80`. Extend the six receipt/payment/sale replays with 24 four-event permutations and a seeded 1,000-lot oracle covering half-minor ties, retroactive discounts, returns and both directions of VAT regime change.
-- [PASS-2] P4.3a §6a.2–5 — `packs/ru/wasm/tests/usn_thresholds.rs:43`. Complete the cross-period advance, relocation, lock and error-precedence matrix, including carry-forwards and asset disposal anniversaries.
-- [PASS-2] P4.3a — `packs/ru/atcp/manifest.jcs.sig` is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
+- [PASS-2: CLOSED W1.1 sha=9c8b6df9] P4.3a §6a.4 — `packs/ru/wasm/tests/kudir_lattice.rs:80`. Extend the six receipt/payment/sale replays with 24 four-event permutations and a seeded 1,000-lot oracle covering half-minor ties, retroactive discounts, returns and both directions of VAT regime change.
+- [PASS-2: CLOSED W1.1 sha=9c8b6df9] P4.3a §6a.2–5 — `packs/ru/wasm/tests/usn_thresholds.rs:43`. Complete the cross-period advance, relocation, lock and error-precedence matrix, including carry-forwards and asset disposal anniversaries.
+- [PASS-2: DEV-HARDENED W1.1 sha=9c8b6df9] P4.3a — `packs/ru/atcp/manifest.jcs.sig` is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
 
 ### P4.3a (USN 20M / 5-7% / Commutative KUDIR Lattice) — [PASS-1: CORE] Deferred [PASS-2] Notes
 - `[PASS-2]` `packs/ru/wasm/tests/kudir_lattice.rs:80` & `kudir_category_lattice.rs:110`: add 24 4-event permutations and seeded 1,000-lot oracle (half-minor ties, retro-UKD, post-cut returns, reverse VAT transition).
@@ -23,8 +23,8 @@
 
 ### P4.3b USN and KUDIR persistence
 
-- [PASS-2] P4.3b §6b.1,5,6 · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC.
-- [PASS-2] P4.3b §6b.3 · `packs/ru/connector/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories.
+- [PASS-2: CLOSED W1.1 sha=9c8b6df9] P4.3b §6b.1,5,6 · `crates/aifina-rs/crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC.
+- [PASS-2: CLOSED W1.1 sha=9c8b6df9] P4.3b §6b.3 · `packs/ru/connector/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories.
 - [PASS-2: DEV-HARDENED W1.2a sha=28130828] P4.3b §6b.3–4 · `packs/ru/connector/src/usn/lot.rs:112`. Exercise the automatic all-lot transition, reverse VAT restoration, four-event and 1,000-lot batches, quarter-end asset scheduling and period locks. PASS-1 applies the forward VAT cut on its posted source line through the purchase-book writer.
 
 ### P4.3b (USN/KUDIR Dual-DB Wiring & Adapters) — [PASS-1: CORE] Deferred [PASS-2] Notes

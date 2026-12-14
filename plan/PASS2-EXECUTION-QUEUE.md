@@ -22,11 +22,11 @@
 
 ### Card W1.1 — Tier A [Hydrogen xHigh], Tier B [Neon High], Tier B [Neon Medium] `[PG19 Docker]`
 
-- [ ] `L15` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a §6a.4 — `packs/ru/wasm/tests/kudir_lattice.rs:80`. Extend the six receipt/payment/sale replays with 24 four-event permutations and a seeded 1,000-lot oracle covering half-minor ties, retroactive discounts, returns and both directions of VAT regime change.
-- [ ] `L16` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a §6a.2–5 — `packs/ru/wasm/tests/usn_thresholds.rs:43`. Complete the cross-period advance, relocation, lock and error-precedence matrix, including carry-forwards and asset disposal anniversaries.
-- [ ] `L17` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a — `packs/ru/atcp/manifest.jcs.sig` is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release.
-- [ ] `L26` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P4.3b §6b.1,5,6 · `crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC.
-- [ ] `L27` (Tier B [Neon Medium]): - [PASS-2] P4.3b §6b.3 · `packs/ru/wasm/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories.
+- [x] `L15` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a §6a.4 — `packs/ru/wasm/tests/kudir_lattice.rs:80`. Extend the six receipt/payment/sale replays with 24 four-event permutations and a seeded 1,000-lot oracle covering half-minor ties, retroactive discounts, returns and both directions of VAT regime change. *(closed W1.1 sha=9c8b6df9)*
+- [x] `L16` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a §6a.2–5 — `packs/ru/wasm/tests/usn_thresholds.rs:43`. Complete the cross-period advance, relocation, lock and error-precedence matrix, including carry-forwards and asset disposal anniversaries. *(closed W1.1 sha=9c8b6df9)*
+- [ ] `L17` (Tier A [Hydrogen xHigh]): - [PASS-2] P4.3a — `packs/ru/atcp/manifest.jcs.sig` is signed with a deterministic dev publisher key (`RU_PACK_PUBLISHER_PUBKEY_HEX`) and must be re-signed by the release HSM publisher key before production release. *(dev-hardened W1.1 sha=9c8b6df9)*
+- [x] `L26` (Tier B [Neon High] [PG19 Docker]): - [PASS-2] P4.3b §6b.1,5,6 · `crates/aifina-schema-gen/src/ru_usn_tables.rs:10`. Run the populated predecessor upgrade, role isolation, fault/rollback, concurrent natural-key and host restart matrices against PG19 and encrypted SQLite3MC. *(closed W1.1 sha=9c8b6df9)*
+- [x] `L27` (Tier B [Neon Medium]): - [PASS-2] P4.3b §6b.3 · `packs/ru/wasm/src/usn/cash.rs:17`. Extend effective-dated book decisions to universal filing-unit supersession and the catch-up invoice work queue on loss of USN. Cover backdated reassessment, non-exempt cash refunds, special-election exit, multi-period and overlay histories. *(closed W1.1 sha=9c8b6df9)*
 
 ### Card W1.2 — Tier A [Hydrogen xHigh], Tier B [Neon High] `[PG19 Docker]`
 
