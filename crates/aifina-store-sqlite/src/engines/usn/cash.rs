@@ -257,7 +257,7 @@ pub(super) async fn commit(
         return receipt(event).map(Some);
     }
     let active = effective_mode(db, org, unit, date, initial).await?;
-    let current = active.as_str();
+    let current = assessment_mode(&active, initial);
     let settings: Value = parse(field(source, "settings")?)?;
     let elected = settings["usnVatElection"].as_str();
     let choice = if current == "EXEMPT_145" {
@@ -372,7 +372,7 @@ pub(super) async fn commit(
         (p0, current, date, id, entry, ccy, now),
     );
     supersession::on(db)
-        .after_commit(host, &cc, decision)
+        .after_commit(host, &cc, decision, selected.is_some())
         .await?;
     canonicalize_jcs_string(&event).map(Some).map_err(invalid)
 }

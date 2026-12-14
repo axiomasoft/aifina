@@ -4,8 +4,8 @@ mod book;
 mod cash;
 mod lot;
 mod onboarding;
-mod thresholds;
 mod supersession;
+mod thresholds;
 mod vat_cut;
 pub use cash::{SelectedCash, commit_selected_cash};
 pub use vat_cut::UsnStore;
@@ -66,7 +66,7 @@ pub(crate) async fn one(db: &mut impl TaxStorePort, sql: &str, args: Vec<Param>)
 fn receipt(id: &str) -> Result<String> {
     canonicalize_jcs_string(&json!({"aggregateId":id})).map_err(invalid)
 }
-fn mode(code: &str) -> Option<&'static str> {
+pub(crate) fn mode(code: &str) -> Option<&'static str> {
     match code.strip_suffix("_2027").unwrap_or(code) {
         "ru_usn_vat_5" => Some("USN_VAT_5"),
         "ru_usn_vat_7" => Some("USN_VAT_7"),
@@ -74,6 +74,11 @@ fn mode(code: &str) -> Option<&'static str> {
         "ru_usn_vat_exempt" => Some("EXEMPT_145"),
         _ => None,
     }
+}
+// Loss is an assessment outcome. Until the filing unit changes, signed
+// settlements and refunds still use its installed terms as the pack input.
+pub(crate) fn assessment_mode<'a>(active: &'a str, installed: &'a str) -> &'a str {
+    if active == "OSNO" { installed } else { active }
 }
 pub(crate) struct Installed {
     id: String,

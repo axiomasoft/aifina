@@ -153,7 +153,6 @@ impl Case {
             "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
         ))?;
         crate::adapters::journal::apply_journal_migration(&db)?;
-        db.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
         let ctx = TenantCtx {
             tenant_id: TenantId::generate(),
             org_id: OrgId::generate(),
@@ -305,6 +304,9 @@ async fn split_capture_books_cash_entry() -> TestResult {
             (after.0, after.1, after.2, after.3),
             (1, 1, before.2 + 1, before.3 + cash.income.minor)
         );
+        let staged: i64 = case.db.query_row("SELECT COUNT(*) FROM tax_amendment_proposal p JOIN tax_filing_unit u ON u.org_id=p.org_id AND u.id=?2 WHERE p.event_id=?1 AND u.superseded_by_id IS NULL",
+            params![result["aggregateId"].as_str().ok_or("missing event")?,cash.filing_unit.as_str()], |r|r.get(0))?;
+        assert_eq!(staged, i64::from(!combined));
         if !combined {
             assert_eq!((after.4.as_str(), after.5), ("BREACHED", Some(case.now)));
         }

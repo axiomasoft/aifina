@@ -136,14 +136,23 @@ impl<D: TaxStorePort> Store<'_, D> {
         h: &impl PackHost,
         c: &C<'_>,
         d: &Decision,
+        pinned: bool,
     ) -> Result<()> {
         let (m, p) = (c.6, c.4);
         let (sha, rh) = (field(p, "pack_sha256")?, field(p, "rule_snapshot_hash")?);
         let tr = (m.2, m.3, m.4, sha, rh);
         if d.vat_mode != m.1 {
-            self.apply(c, c.1, d, tr).await?;
+            // Signed journal captures own a cash projection on the admitted unit.
+            // Stage a change against that event without replacing its settlement policy.
+            if pinned && d.lost_usn {
+                let next = (d.vat_mode.as_str(), d.effective_from);
+                self.propose(c, c.1.as_str(), tr, m.1, next, d.ytd_income_ex_vat.minor)
+                    .await?;
+            } else {
+                self.apply(c, c.1, d, tr).await?;
+            }
         }
-        self.reassess(h, c, d, tr).await
+        self.reassess(h, c, d, tr, pinned).await
     }
     async fn isf(&mut self, c: &C<'_>, u: [I<'_>; 2], es: &str, tr: Tr<'_>) -> Result<()> {
         let org = c.0.org_id.as_str();
@@ -240,6 +249,7 @@ impl<D: TaxStorePort> Store<'_, D> {
         c: &C<'_>,
         d: &Decision,
         tr: Tr<'_>,
+        pinned: bool,
     ) -> Result<()> {
         let (org, ten, ccy, now) = (c.0.org_id.as_str(), c.0.tenant_id.as_str(), c.6.5, c.6.6);
         let ch = self.lineage(c.0, c.1).await?;
@@ -250,6 +260,7 @@ impl<D: TaxStorePort> Store<'_, D> {
         let (mut ytd, mut m_now) = (d.ytd_income_ex_vat.minor, d.vat_mode.clone());
         let (mut pend, mut cur_u) = (None::<(Dt, String)>, c.1.clone());
         let elected = c.5["usnVatElection"].as_str();
+        let mut loss = d.lost_usn.then_some(d.effective_from);
         for row in &rows {
             let row_u = field(row, "filing_unit_id")?;
             if !ch.iter().any(|x| x.as_str() == row_u) {
@@ -258,6 +269,21 @@ impl<D: TaxStorePort> Store<'_, D> {
             let rd = Dt::parse(field(row, "operation_date")?).map_err(invalid)?;
             let (rm, inc) = (field(row, "vat_mode")?, number(row, "income")?);
             ytd = ytd.checked_add(inc).ok_or_else(|| invalid("overflow"))?;
+            let event = (
+                rd,
+                field(row, "tax_event_id")?,
+                field(row, "source_entry_id")?,
+                field(row, "pack_sha256")?,
+                field(row, "rule_snapshot_hash")?,
+            );
+            // Loss is terminal for the year. Later sealed USN movements still need review.
+            if let Some(effective) = loss {
+                if rm != "OSNO" {
+                    self.propose(c, row_u, event, rm, ("OSNO", effective), ytd)
+                        .await?;
+                }
+                continue;
+            }
             if let Some((_, m)) = pend.as_ref().filter(|(e, _)| rd >= *e) {
                 m_now = m.clone();
             }
@@ -274,11 +300,11 @@ impl<D: TaxStorePort> Store<'_, D> {
             let [recalc] = res.as_slice() else {
                 return Err(invalid("expected one"));
             };
-            let (ev, sha) = (field(row, "tax_event_id")?, field(row, "pack_sha256")?);
-            let rh = field(row, "rule_snapshot_hash")?;
             if recalc.vat_mode != m_now {
-                let se = field(row, "source_entry_id")?;
-                cur_u = self.apply(c, &cur_u, recalc, (rd, ev, se, sha, rh)).await?;
+                if !(pinned && recalc.lost_usn) {
+                    cur_u = self.apply(c, &cur_u, recalc, event).await?;
+                }
+                loss = recalc.lost_usn.then_some(recalc.effective_from);
                 pend = Some((recalc.effective_from, recalc.vat_mode.clone()));
                 if recalc.effective_from <= rd {
                     m_now = recalc.vat_mode.clone();
@@ -290,16 +316,29 @@ impl<D: TaxStorePort> Store<'_, D> {
             if !(chg || recalc.vat_mode != rm) {
                 continue;
             }
-            let rds = rd.to_string();
-            if let Some(lock) = self.qr("dlk", &[org, row_u, &rds]).await?.first() {
-                let pb = json!({"backdatedTriggerEventId":tr.1,"eventId":ev,"priorVatMode":rm,"recalculatedVatMode":recalc.vat_mode,"effectiveFrom":recalc.effective_from,"recalculatedYtdMinor":ytd.to_string()});
-                let prop = jcs_sha256_hex(&pb).map_err(invalid)?;
-                if self.qr("pex", &[org, ev, &prop]).await?.is_empty() {
-                    let id = TaxId::generate().to_string();
-                    let a = [id.as_str(), org, ev, field(lock, "id")?, sha, rh, &prop];
-                    self.ex("pin", &a, &[now]).await?;
-                }
-            }
+            let next = (recalc.vat_mode.as_str(), recalc.effective_from);
+            self.propose(c, row_u, event, rm, next, ytd).await?;
+        }
+        Ok(())
+    }
+    async fn propose(
+        &mut self,
+        c: &C<'_>,
+        unit: &str,
+        event: Tr<'_>,
+        prior: &str,
+        next: (&str, Dt),
+        ytd: i64,
+    ) -> Result<()> {
+        let org = c.0.org_id.as_str();
+        let (day, ev, _, sha, rh) = event;
+        let lock = one(self.0, sq("dlk")?, sv(&[org, unit, &day.to_string()], &[])).await?;
+        let pb = json!({"backdatedTriggerEventId":c.6.3,"eventId":ev,"priorVatMode":prior,"recalculatedVatMode":next.0,"effectiveFrom":next.1,"recalculatedYtdMinor":ytd.to_string()});
+        let prop = jcs_sha256_hex(&pb).map_err(invalid)?;
+        if self.qr("pex", &[org, ev, &prop]).await?.is_empty() {
+            let id = TaxId::generate().to_string();
+            let a = [id.as_str(), org, ev, field(&lock, "id")?, sha, rh, &prop];
+            self.ex("pin", &a, &[c.6.6]).await?;
         }
         Ok(())
     }

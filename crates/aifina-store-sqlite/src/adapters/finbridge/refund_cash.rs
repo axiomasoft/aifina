@@ -61,7 +61,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         let data: PackData = serde_json::from_str(&row["pack_data_jcs"]).map_err(invalid)?;
         let manifest: Manifest = serde_json::from_str(&row["manifest_jcs"]).map_err(invalid)?;
         let settings: Value = serde_json::from_str(&row["settings"]).map_err(invalid)?;
-        let current = &row["mode"];
+        let installed = crate::engines::usn::mode(&row["regime"])
+            .ok_or_else(|| invalid("refund requires simplified filing unit"))?;
+        let current = crate::engines::usn::assessment_mode(&row["mode"], installed);
         let choice = if current == "EXEMPT_145" {
             settings["usnVatElection"].as_str().unwrap_or(current)
         } else {

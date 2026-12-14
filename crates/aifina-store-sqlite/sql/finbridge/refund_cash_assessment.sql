@@ -1,5 +1,5 @@
 SELECT p.id AS pack,p.pack_data_jcs,p.manifest_jcs,CAST(o.settings AS TEXT) AS settings,
-    h.number,period.reporting_period AS window,
+    h.number,g.code AS regime,period.reporting_period AS window,
     COALESCE((SELECT k.vat_mode FROM ru_usn_kudir_entry k
         WHERE k.org_id=u.org_id AND k.filing_unit_id=u.id AND k.effective_from<=h.economic_date
           AND k.vat_mode IS NOT NULL ORDER BY k.effective_from DESC,k.operation_date DESC,k.id DESC LIMIT 1),
@@ -25,4 +25,4 @@ WHERE u.tenant_id=$1 AND u.org_id=$2 AND u.id=$3 AND u.reporting_currency=h.curr
   AND h.total_tax_minor=-$10 AND u.effective_from<=h.economic_date AND (u.effective_to IS NULL OR u.effective_to>h.economic_date)
   AND u.recorded_at_ms<=$8 AND (u.superseded_at_ms IS NULL OR u.superseded_at_ms>$8)
 GROUP BY p.org_id,p.id,p.pack_data_jcs,p.manifest_jcs,o.settings,h.number,period.reporting_period,h.economic_date,
-         u.org_id,u.id,original.vat_mode
+         u.org_id,u.id,g.code,original.vat_mode
