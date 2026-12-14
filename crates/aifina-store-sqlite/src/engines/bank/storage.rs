@@ -12,56 +12,9 @@ use serde::Serialize;
 
 use crate::engines::bank::{payment_orders, statement, webhook_verifier::Notice};
 
-/// CQRS key for unsigned draft upload.
-pub const DRAFT: &str = "bank.push_payment_order_draft";
-/// Dynamic QR registration command.
-pub const QR: &str = "bank.generate_sbp_qr";
-/// Internal command admitted only from verified ingress.
-pub const NOTICE: &str = "bank.statement_notification";
-/// Read model with no vault handles.
-pub const CONNECTIONS: &str = "bank.connections";
-
-/// Capability checked before command replay and on mutation.
-pub fn command_ability(key: &str) -> Option<&'static str> {
-    match key {
-        crate::engines::bank::forecast::GENERATE => {
-            Some(crate::engines::bank::treasury_requests::CREATE)
-        }
-        DRAFT => Some("bank.draft.push_unsigned"),
-        QR | payment_orders::CREATE => Some("bank.draft.create"),
-        crate::engines::bank::acquiring::RECONCILE
-        | statement::CATEGORIZE
-        | statement::resolution::COMMAND => Some("bank.statement.post"),
-        statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
-        _ => crate::engines::bank::treasury_requests::command_ability(key),
-    }
-}
-/// Capability protecting the connection projection.
-pub fn query_ability(key: &str) -> Option<&'static str> {
-    if key == crate::engines::bank::treasury_requests::BINDING {
-        return Some(crate::engines::bank::treasury_requests::APPROVE);
-    }
-    if matches!(
-        key,
-        crate::engines::bank::forecast::VIEW
-            | crate::engines::bank::forecast::cockpit::VIEW
-            | crate::engines::bank::treasury_requests::CALENDAR
-            | crate::engines::bank::treasury_requests::LIMITS
-    ) {
-        return Some(crate::engines::bank::treasury_requests::READ);
-    }
-    if key == statement::model::PREVIEW {
-        return Some("bank.statement.post");
-    }
-    matches!(
-        key,
-        CONNECTIONS
-            | payment_orders::VIEW
-            | statement::TRANSACTIONS
-            | crate::engines::bank::acquiring::VIEW
-    )
-    .then_some("bank.statement.read")
-}
+pub use aifina_treasury::adapters::bank::{
+    CONNECTIONS, DRAFT, NOTICE, QR, command_ability, full_scope, query_ability,
+};
 
 /// Translate a durable decision after its state and receipt have committed.
 pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
@@ -141,17 +94,6 @@ pub(crate) fn bind_ids<'a>(args: &mut Vec<Param>, ids: impl Iterator<Item = &'a 
         let _ = write!(markers, "${}", args.len());
     }
     markers
-}
-/// Organization-wide operations require full direction visibility.
-pub fn full_scope(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    if ctx.visible_direction_ids != "*" {
-        return Err(ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "organization-wide bank scope required",
-        )
-        .with_status(403));
-    }
-    Ok(())
 }
 pub(crate) async fn scope(
     db: &mut impl TaxStorePort,

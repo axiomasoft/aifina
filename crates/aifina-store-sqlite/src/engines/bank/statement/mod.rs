@@ -78,14 +78,7 @@ pub trait StatementStore:
     > + Send;
 }
 
-/// Import a sandboxed file into the authenticated organization.
-pub const IMPORT: &str = "bank.statements.import_file";
-/// Queue a pull from a registered connection.
-pub const SYNC: &str = "bank.connections.sync";
-/// Create an accounting draft for a settled transaction.
-pub const CATEGORIZE: &str = "bank.transactions.categorize";
-/// Scoped statement transaction projection.
-pub const TRANSACTIONS: &str = "bank.transactions";
+pub use aifina_treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, SYNC, TRANSACTIONS};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -355,21 +348,7 @@ pub(crate) async fn transactions(
     encode(&list.iter().map(rows::view).collect::<Vec<_>>())
 }
 
-/// Guard a book hard close against both stored bank variances in its month.
-pub async fn check_close(
-    db: &mut impl TaxStorePort,
-    ctx: &TenantCtx,
-    date: aifina_core::BusinessDate,
-) -> Result<(), ProblemDetails> {
-    let month = &date.to_string()[..7];
-    if !db.rows("SELECT t.id FROM bnk_statement_tx t JOIN treasury_shield_incident i ON i.org_id=t.org_id AND i.statement_tx_id=t.id WHERE t.org_id=$1 AND substr(CAST(t.booking_date AS TEXT),1,7)=$2 AND i.status='OPEN' LIMIT 1",vec![ctx.org_id.as_str().into(),month.into()]).await?.is_empty(){
-        return Err(ProblemDetails::from_code("aifina.ledger.period_close_blocked_by_bank_gap","IGK_EXTERNAL_VIOLATION").with_status(409));
-    }
-    if !db.rows("SELECT id FROM bnk_daily_balance WHERE org_id=$1 AND substr(balance_date,1,7)=$2 AND (movement_variance_minor<>0 OR variance_minor<>0) LIMIT 1",vec![ctx.org_id.as_str().into(),month.into()]).await?.is_empty(){
-        return Err(ProblemDetails::from_code("aifina.ledger.period_close_blocked_by_bank_gap","Unreconciled bank balance in closing month").with_status(409));
-    }
-    Ok(())
-}
+pub use aifina_treasury::adapters::bank::check_close;
 pub(crate) use draft::categorize;
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
             .execute(
                 &other,
                 QueryRequest {
-                    view_key: aifina_store_sqlite::engines::bank::payment_orders::VIEW.into(),
+                    view_key: aifina_treasury::adapters::bank::payment_orders::VIEW.into(),
                     filters: json!({"orderId":id}),
                     cursor: None,
                     limit: 1

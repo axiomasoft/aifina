@@ -364,16 +364,16 @@ where
                 | aifina_store_sqlite::engines::ocr::INTAKE
                 | aifina_store_sqlite::engines::archive::PACKAGE
                 | aifina_store_sqlite::engines::archive::SEAL
-                | aifina_store_sqlite::engines::bank::treasury_requests::CREATE
-                | aifina_store_sqlite::engines::bank::treasury_requests::APPROVE
-                | aifina_store_sqlite::engines::bank::treasury_requests::CANCEL
-                | aifina_store_sqlite::engines::bank::treasury_requests::SETTLE
-                | aifina_store_sqlite::engines::bank::treasury_requests::BATCH
-                | aifina_store_sqlite::engines::bank::treasury_requests::MANAGE
-                | aifina_store_sqlite::engines::bank::forecast::GENERATE
-                | aifina_store_sqlite::engines::bank::acquiring::RECONCILE
-                | aifina_store_sqlite::engines::bank::statement::IMPORT
-                | aifina_store_sqlite::engines::bank::statement::CATEGORIZE
+                | aifina_treasury::adapters::sql::treasury_requests::CREATE
+                | aifina_treasury::adapters::sql::treasury_requests::APPROVE
+                | aifina_treasury::adapters::sql::treasury_requests::CANCEL
+                | aifina_treasury::adapters::sql::treasury_requests::SETTLE
+                | aifina_treasury::adapters::sql::treasury_requests::BATCH
+                | aifina_treasury::adapters::sql::treasury_requests::MANAGE
+                | aifina_treasury::adapters::sql::forecast::GENERATE
+                | aifina_treasury::adapters::bank::acquiring::RECONCILE
+                | aifina_treasury::adapters::bank::statement::IMPORT
+                | aifina_treasury::adapters::bank::statement::CATEGORIZE
         ) {
         match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,

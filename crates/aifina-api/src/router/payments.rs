@@ -156,7 +156,7 @@ pub(crate) async fn handle_push_payment_draft(
             crate::routes::bank_connections::enqueue(
                 state,
                 pctx,
-                aifina_store_sqlite::engines::bank::storage::DRAFT,
+                aifina_treasury::adapters::bank::DRAFT,
             ),
         )
         .await;

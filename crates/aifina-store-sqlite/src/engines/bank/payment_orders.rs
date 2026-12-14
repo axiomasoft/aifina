@@ -13,10 +13,7 @@ use aifina_treasury::{payments::commands::PaymentOrderState, sync_worker::Operat
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// Create an immutable local draft.
-pub const CREATE: &str = "bank.payment_order.create";
-/// Tenant payment order and its bank receipt.
-pub const VIEW: &str = "bank.payment_order";
+pub use aifina_treasury::adapters::bank::payment_orders::{CREATE, VIEW};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

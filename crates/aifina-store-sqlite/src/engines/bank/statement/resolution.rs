@@ -5,7 +5,7 @@ use aifina_treasury::adapters::sql::treasury_shield::check_debit;
 use serde::Deserialize;
 use serde_json::json;
 
-pub(in crate::engines::bank) const COMMAND: &str = "bank.statement.resolve_shield_incident";
+pub(in crate::engines::bank) use aifina_treasury::adapters::bank::RESOLVE_INCIDENT as COMMAND;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

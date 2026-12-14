@@ -5,7 +5,7 @@ use crate::{
     router::{ApiState, dispatch_idempotent_command},
 };
 use aifina_core::PaymentId;
-use aifina_store_sqlite::engines::bank::acquiring;
+use aifina_treasury::adapters::bank::acquiring;
 use axum::{
     Router,
     extract::{Extension, Path, State},

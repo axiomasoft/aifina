@@ -6,7 +6,7 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::{PaymentId, ProblemDetails};
-use aifina_store_sqlite::engines::bank::statement;
+use aifina_treasury::adapters::bank::statement;
 use axum::{
     Router,
     extract::{Extension, Path, State},
@@ -100,9 +100,12 @@ pub(crate) async fn categorize(
     if let Err(e) = bind_path(&mut ctx, "txId", id.clone()) {
         return jcs_problem_response(&e);
     }
-    let prediction =
-        statement::model::Prediction::request(state.semantic_query.as_ref(), &ctx.tenant_ctx, &id)
-            .await;
+    let prediction = aifina_treasury::adapters::bank::model::Prediction::request(
+        state.semantic_query.as_ref(),
+        &ctx.tenant_ctx,
+        &id,
+    )
+    .await;
     let command =
         dispatch_idempotent_command(state, ctx, statement::CATEGORIZE, StatusCode::OK, |_| {
             json!({})

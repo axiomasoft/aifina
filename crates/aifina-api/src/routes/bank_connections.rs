@@ -6,10 +6,8 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
-use aifina_store_sqlite::engines::bank::{
-    storage,
-    webhook_verifier::{Notice, Verified, denied},
-};
+use aifina_store_sqlite::engines::bank::webhook_verifier::{Notice, Verified, denied};
+use aifina_treasury::adapters::bank as storage;
 use axum::{
     Router,
     extract::{Extension, State},

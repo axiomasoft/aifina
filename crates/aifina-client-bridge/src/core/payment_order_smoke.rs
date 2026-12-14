@@ -1,8 +1,8 @@
 use super::journal_host::{envelope, initialize};
 use crate::api::dispatch_command;
 use aifina_core::PaymentId;
-use aifina_store_sqlite::engines::bank::storage::DRAFT;
 use aifina_testkit::document_scenario::Call;
+use aifina_treasury::adapters::bank::DRAFT;
 use serde_json::json;
 
 #[tokio::test]

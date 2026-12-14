@@ -136,28 +136,27 @@ impl LocalCoreEngine {
         } else {
             None
         };
-        let draft_approval =
-            if envelope.command_type == aifina_store_sqlite::engines::bank::storage::DRAFT {
-                let approval = super::tks_approval::payment(&ctx, &envelope, &payload_val)
-                    .map_err(problem_from_core)?;
-                if crate::BANK_CONNECTOR.try_with(|_| ()).is_err() {
-                    return Err(problem_from_core(
-                        ProblemDetails::from_code(
-                            "aifina.bank.unavailable",
-                            "native bank gateway unavailable",
-                        )
-                        .with_status(503),
-                    ));
-                }
-                Some(approval)
-            } else {
-                None
-            };
+        let draft_approval = if envelope.command_type == aifina_treasury::adapters::bank::DRAFT {
+            let approval = super::tks_approval::payment(&ctx, &envelope, &payload_val)
+                .map_err(problem_from_core)?;
+            if crate::BANK_CONNECTOR.try_with(|_| ()).is_err() {
+                return Err(problem_from_core(
+                    ProblemDetails::from_code(
+                        "aifina.bank.unavailable",
+                        "native bank gateway unavailable",
+                    )
+                    .with_status(503),
+                ));
+            }
+            Some(approval)
+        } else {
+            None
+        };
         let prediction = if envelope.command_type
-            == aifina_store_sqlite::engines::bank::statement::CATEGORIZE
+            == aifina_treasury::adapters::bank::statement::CATEGORIZE
             && let Some(id) = payload_val["txId"].as_str().and_then(|s| s.parse().ok())
         {
-            aifina_store_sqlite::engines::bank::statement::model::Prediction::request(
+            aifina_treasury::adapters::bank::model::Prediction::request(
                 &crate::adapters::NativeSemanticQuery(self.host.clone()),
                 &ctx,
                 &id,
@@ -210,9 +209,9 @@ impl LocalCoreEngine {
         }
         if matches!(
             envelope.command_type.as_str(),
-            aifina_store_sqlite::engines::bank::storage::QR
-                | aifina_store_sqlite::engines::bank::statement::SYNC
-                | aifina_store_sqlite::engines::bank::storage::DRAFT
+            aifina_treasury::adapters::bank::QR
+                | aifina_treasury::adapters::bank::statement::SYNC
+                | aifina_treasury::adapters::bank::DRAFT
         ) && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
         {
             let store = aifina_store_sqlite::treasury::SqliteBankStore(
@@ -220,9 +219,7 @@ impl LocalCoreEngine {
                 self.authority.clone(),
             );
             let result = async {
-                if replay
-                    && envelope.command_type == aifina_store_sqlite::engines::bank::storage::DRAFT
-                {
+                if replay && envelope.command_type == aifina_treasury::adapters::bank::DRAFT {
                     aifina_store_sqlite::engines::bank::proxyma::reconcile_draft(
                         &store,
                         &proxy,

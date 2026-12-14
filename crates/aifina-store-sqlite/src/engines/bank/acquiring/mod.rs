@@ -24,10 +24,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Command key shared by HTTP and the native bridge.
-pub const RECONCILE: &str = "treasury.reconcile_acquiring_settlement";
-/// Read back a batch in its owning organization.
-pub const VIEW: &str = "bank.acquiring.batch";
+pub use aifina_treasury::adapters::bank::acquiring::{RECONCILE, VIEW};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
