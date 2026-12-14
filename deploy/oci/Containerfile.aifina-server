@@ -2,7 +2,7 @@
 # Reproducible, rootless OCI container for `aifina-server` (`USER 65532:65532`,
 # `readOnlyRootFilesystem`-safe, `cargo auditable build --release --locked`).
 
-FROM docker.io/library/rust:1.99.1-slim-bookworm AS builder
+FROM docker.io/library/rust:1.99.1-slim-bookworm AS chef
 
 ARG SOURCE_DATE_EPOCH=1765000000
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
@@ -10,20 +10,62 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
     CARGO_TERM_COLOR=never \
     RUSTFLAGS="--remap-path-prefix=/src=/aifina -C strip=none"
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates git g++ make pkg-config libssl-dev \
+    && rm -r /var/lib/apt/lists/*
+RUN --mount=type=cache,id=aifina-registry,target=/usr/local/cargo/registry \
+    cargo install --locked cargo-chef@0.1.78 cargo-auditable@0.7.8
+
 WORKDIR /src
-COPY Cargo.toml Cargo.lock rust-toolchain.toml deny.toml clippy.toml ./
-COPY .cargo/ .cargo/
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock deny.toml clippy.toml ./
+COPY .cargo/config.toml .cargo/config.toml
 COPY crates/ crates/
 COPY configs/ configs/
 COPY packs/ packs/
+RUN cargo chef prepare --recipe-path recipe.json
 
-RUN cargo auditable build \
-      --manifest-path Cargo.toml \
-      --release \
-      --locked \
-      --bin aifina-server
+FROM chef AS builder
+ARG CARGO_BUILD_JOBS=12
+COPY --from=planner /src/recipe.json .
+RUN cargo chef cook --no-build --recipe-path recipe.json
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+# Only dependency fetching can read credentials. Compile offline without the secrets.
+RUN --mount=type=secret,id=git_credentials \
+    --mount=type=secret,id=axioma_cargo_token \
+    --mount=type=cache,id=aifina-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=aifina-registry,target=/usr/local/cargo/registry \
+    set -eu; \
+    if [ -f /run/secrets/axioma_cargo_token ]; then \
+      export CARGO_REGISTRIES_AXIOMA_TOKEN="$(cat /run/secrets/axioma_cargo_token)"; \
+    fi; \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper \
+    GIT_CONFIG_VALUE_0='store --file=/run/secrets/git_credentials' \
+    GIT_TERMINAL_PROMPT=0 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+
+RUN --network=none --mount=type=cache,id=aifina-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=aifina-registry,target=/usr/local/cargo/registry \
+    cargo chef cook --release --frozen -p aifina-server --bin aifina-server --recipe-path recipe.json
+
+# Use the same verified source as setup-rust for the patched static XML library.
+RUN apt-get update && apt-get install -y --no-install-recommends cmake patch xz-utils \
+    && rm -r /var/lib/apt/lists/*
+ENV AIFINA_LIBXML2_TARBALL=/vendor/libxml2-2.15.4.tar.xz
+ADD --checksum=sha256:98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821 \
+    https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz /vendor/
+
+COPY --from=planner /src/ ./
+COPY contracts/ contracts/
+COPY docs/ docs/
+COPY infra/pg19/migrations/ infra/pg19/migrations/
+COPY migrations/ migrations/
+COPY plan/examples/ plan/examples/
+RUN --network=none --mount=type=cache,id=aifina-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=aifina-registry,target=/usr/local/cargo/registry \
+    cargo auditable build --release --locked --offline -p aifina-server --bin aifina-server
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
 ARG SOURCE_DATE_EPOCH=1765000000
 LABEL org.opencontainers.image.title="aifina-server" \
@@ -32,10 +74,11 @@ LABEL org.opencontainers.image.title="aifina-server" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 ENV RUST_LOG="info" \
-    AIFINA_LISTEN_ADDR="0.0.0.0:8080"
+    AIFINA_BIND_ADDR=0.0.0.0:8080
 
 USER 65532:65532
 COPY --from=builder --chown=65532:65532 /src/target/release/aifina-server /usr/local/bin/aifina-server
 
 EXPOSE 8080
+HEALTHCHECK --timeout=5s CMD ["/usr/local/bin/aifina-server", "--healthcheck"]
 ENTRYPOINT ["/usr/local/bin/aifina-server"]

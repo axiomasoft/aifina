@@ -33,6 +33,7 @@ aifina-pack-ru-transport-gov = { workspace = true, optional = true }
 aifina-pack-ru-transport-skzi = { workspace = true, optional = true }
 axum = { workspace = true }
 futures-util = { workspace = true }
+reqwest = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

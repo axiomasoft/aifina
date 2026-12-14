@@ -1,3 +1,5 @@
+include = [{ path = "config.local.toml", optional = true }]
+
 [build]
 # Keep incremental enabled (debug = 0 in Cargo.toml prevents multi-GB DWARF bloat).
 incremental = true

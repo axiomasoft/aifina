@@ -11,3 +11,4 @@ apps/aifina-web/dist-embed/
 /.schemathesis/
 /tmp/
 crates/aifina-xml-xsd/vendor/libxml2-2.15.4/
+/.cargo/config.local.toml

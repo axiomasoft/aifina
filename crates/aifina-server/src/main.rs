@@ -23,7 +23,42 @@ use aifina_wasm_host::{DeploymentProfile, OS_WORKER_STACK_BYTES, WasmHostRuntime
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+mod healthcheck_tests;
+
+fn bind_addr() -> Result<SocketAddr, std::net::AddrParseError> {
+    std::env::var("AIFINA_BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+        .parse()
+}
+
+async fn healthcheck(port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    let status = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()?
+        .get(format!("http://127.0.0.1:{port}/healthz"))
+        .send()
+        .await?
+        .status();
+    if status != reqwest::StatusCode::OK {
+        return Err(format!("GET /healthz returned {status}").into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--healthcheck")
+    {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(healthcheck(bind_addr()?.port()));
+    }
+
     aifina_core::ensure_product_catalog_registered();
     if std::env::args().any(|arg| arg == "--dump-openapi") {
         let jcs = build_canonical_openapi_jcs();
@@ -49,9 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
-    let bind_addr: SocketAddr = std::env::var("AIFINA_BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
-        .parse()?;
+    let bind_addr = bind_addr()?;
 
     let wasm_runtime = Arc::new(WasmHostRuntime::new(
         DeploymentProfile::CloudPod4vCpu,
