@@ -1,6 +1,8 @@
 //! Transactional filing admission and rollback through the shared seller writer.
 #[path = "support/eaeu.rs"]
 mod fixture;
+#[path = "../../aifina-api/tests/export_compliance_restart/signed.rs"]
+mod signed;
 use aifina_core::{ActorKind, OrgId, PrefixedUlid, SessionId};
 use aifina_store_sqlite as store;
 use aifina_store_sqlite::adapters::tax;

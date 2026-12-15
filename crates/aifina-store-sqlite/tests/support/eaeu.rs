@@ -1,4 +1,5 @@
 //! Shared SQLite STRICT fixture for seller compliance filings.
+use super::signed;
 use super::store::adapters::{journal, tax};
 use super::store::engines::tks::approval::ABILITY;
 use aifina_authz::TrustedMfaEvidence;
@@ -8,8 +9,9 @@ use aifina_core::*;
 use aifina_ports::HumanActorProof;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
-#[path = "../../../aifina-api/tests/export_compliance_restart/signed.rs"]
-mod signed;
+
+#[path = "filing_archive.rs"]
+mod filing_archive;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 pub(super) type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -24,6 +26,13 @@ pub(super) struct Fx {
 }
 impl Fx {
     pub(super) fn new() -> Test<Self> {
+        // The default filing has recalculated VAT but no outstanding principal on day one.
+        let mut schedule = signed::schedule();
+        schedule["segments"][0]["outstanding"] = json!({"minor":"0","currency":"RUB"});
+        Self::with_pack(&signed::release(Some(schedule))?)
+    }
+
+    fn with_pack(pack: &signed::Signed) -> Test<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON")?;
         let base_sql =
@@ -42,11 +51,6 @@ impl Fx {
         let (party, jur) = (PartyId::generate(), TaxId::generate());
         let (pkg, pid) = (PrefixedUlid::generate("pkg")?, TaxId::generate());
         let src = PrefixedUlid::generate("law")?;
-        // The expiry command reopens the signed ZIP. The default filing has
-        // recalculated VAT but no outstanding principal on the first day.
-        let mut schedule = signed::schedule();
-        schedule["segments"][0]["outstanding"] = json!({"minor":"0","currency":"RUB"});
-        let pack = signed::release(Some(schedule))?;
         db.execute_batch(&format!(
             "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES('{org}','{ten}',1,'OOO EAEU Seller','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{{}}');
              INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES('{org}','{party}',1,'org','MP','mp','{{}}',1,0,'/');
