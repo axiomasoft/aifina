@@ -1,15 +1,18 @@
 //! Docker and Caddy adapters for one dedicated host.
-use crate::{Config, Result, protocol::Order};
+use crate::{
+    Config, Result,
+    protocol::{Action, Order},
+};
+use aifina_store_pg::{PgPool, control_plane::dedicated::DedicatedPlacement};
 use axioma_core::canonicalize_jcs_bytes;
 use reqwest::{Client, StatusCode};
 use serde_json::json;
-use sqlx::PgPool;
 use std::time::Duration;
 use tokio::process::Command;
 
 pub(crate) struct Host {
-    pub(super) config: Config,
-    pub(super) cp: PgPool,
+    config: Config,
+    cp: PgPool,
     admin: Client,
 }
 
@@ -57,8 +60,34 @@ impl Host {
         })
     }
 
-    pub(super) async fn admit(&self, o: &Order) -> Result<()> {
-        self.check_delivery(o).await?;
+    pub(super) async fn execute(&self, o: &Order, action: Action, replay: bool) -> Result<()> {
+        let cfg = &self.config;
+        let placement = DedicatedPlacement::new(
+            &self.cp,
+            &o.release.control_plane_schema,
+            &o.tenant_id,
+            &o.org_id,
+            &o.instance_id,
+        )?;
+        let dsn = |template: &str| template.replace("{database}", &o.database());
+        if matches!(action, Action::AdmitRuntime | Action::PublishRoute) {
+            placement.check_delivery().await?;
+        }
+        match action {
+            Action::ReserveInstance => Ok(()),
+            Action::CreateDatabase => placement.create_database(&cfg.template_db, replay).await,
+            Action::CommitPlacement => placement.commit(&dsn(&cfg.migration_dsn)).await,
+            Action::ApplyEntitlement => {
+                placement
+                    .entitle(&dsn(&cfg.dp_dsn), &cfg.license_keys)
+                    .await
+            }
+            Action::AdmitRuntime => self.admit(o).await,
+            Action::PublishRoute => self.publish(o).await,
+        }
+    }
+
+    async fn admit(&self, o: &Order) -> Result<()> {
         if docker(&["info", "--format", "{{.CgroupVersion}}"]).await? != "2" {
             return Err("cgroups v2 required".into());
         }
@@ -141,8 +170,7 @@ impl Host {
         Ok(())
     }
 
-    pub(super) async fn publish(&self, o: &Order) -> Result<()> {
-        self.check_delivery(o).await?;
+    async fn publish(&self, o: &Order) -> Result<()> {
         let fqdn = format!("{}.{}", o.slug, o.release.base_domain);
         let upstreams =
             [1, 2].map(|i| json!({"dial":format!("{}:{}",o.replica(i),o.release.port)}));

@@ -7,9 +7,9 @@ fn payment_replay_is_bound_to_the_original_order() -> Result<()> {
     let path = dir.path().join("host.sqlite");
     let mut journal = Journal::open(&path)?;
     let mut cmd: protocol::HostDeployCommandV1 = serde_json::from_value(serde_json::json!({
-        "action":"RESERVE_INSTANCE","operation_id":"cmd_01J00000000000000000000001",
+        "action":"RESERVE_INSTANCE","operation_id":"op_01J00000000000000000000001",
         "order":{"tenant_id":"ten_01J00000000000000000000001","org_id":"org_01J00000000000000000000001",
-        "origin_order_line_id":"ord_01J00000000000000000000001","instance_id":"inst_01J00000000000000000000001",
+        "origin_order_line_id":"pord_01J00000000000000000000001","instance_id":"inst_01J00000000000000000000001",
         "slug":"demo","release":{"product_code":"demo","image_ref":"demo","env_prefix":"DEMO_",
         "base_domain":"example.org","control_plane_schema":"demo","env_template":{},"port":80,
         "health_program":"server","health_argument":"check"}}}))?;
@@ -25,8 +25,8 @@ fn payment_replay_is_bound_to_the_original_order() -> Result<()> {
         journal.claim(&cmd, "two", true),
         Err(Fault::Conflict)
     ));
-    cmd.operation_id = "cmd_01J00000000000000000000002".into();
-    cmd.action = Action::AdmitRuntime;
+    cmd.operation_id = "op_01J00000000000000000000002".into();
+    cmd.action = protocol::Action::AdmitRuntime;
     assert!(matches!(
         journal.claim(&cmd, "two", true),
         Err(Fault::Sequence)

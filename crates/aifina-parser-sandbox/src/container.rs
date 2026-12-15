@@ -90,7 +90,7 @@ pub(crate) fn run(
         .spawn()
         .map_err(|e| e.to_string())?;
     let result = bwrap_runner::exchange(child, None, quota, request, body);
-    if result.as_ref().map_or(true, |r| r.watchdog_killed) {
+    if !result.as_ref().is_ok_and(|r| !r.watchdog_killed) {
         let _ = Command::new("docker").args(["rm", "-f", &name]).output();
     }
     result

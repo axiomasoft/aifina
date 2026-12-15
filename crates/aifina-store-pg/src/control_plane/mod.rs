@@ -3,6 +3,7 @@
 
 pub mod affinity_allocator;
 pub mod auth_epochs;
+pub mod dedicated;
 pub mod migrations;
 pub mod office;
 pub mod pod_maintenance;

@@ -1,10 +1,10 @@
 //! Dedicated host command endpoint. One exclusive owner per on-disk journal.
 #![forbid(unsafe_code)]
-mod control;
 mod journal;
 mod protocol;
 mod runtime;
 
+use aifina_store_pg::control_plane::pod_maintenance::validate_pg_ident;
 use axioma_core::{
     PrefixedUlid, ProblemDetails, canonicalize_jcs_bytes, jcs_sha256_hex, scan_json_strict,
 };
@@ -18,7 +18,7 @@ use axum::{
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 use journal::{Claim, Journal};
-use protocol::{Action, Envelope, HostDeployReceiptV1, Release};
+use protocol::{Envelope, HostDeployReceiptV1, Release};
 use serde::Deserialize;
 use std::{
     path::{Path, PathBuf},
@@ -105,9 +105,11 @@ fn permitted(r: &Release) -> bool {
     label(&r.product_code)
         && r.base_domain.split('.').all(label)
         && r.port > 0
-        && [&r.control_plane_schema, &r.env_prefix]
-            .iter()
-            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        && validate_pg_ident(&r.control_plane_schema).is_ok()
+        && !r.env_prefix.is_empty()
+        && r.env_prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && r.image_ref
             .split_once("@sha256:")
             .is_some_and(|(image, hash)| {
@@ -158,31 +160,27 @@ async fn deploy(
         .key
         .verify_strict(&canonicalize_jcs_bytes(c)?, &sig)
         .map_err(|_| Fault::Signature)?;
-    let hash = jcs_sha256_hex(c)?;
     let o = &c.order;
+    // The SDK requires 3–4 prefix letters. Adapt only for its Crockford body check.
+    let body = c
+        .operation_id
+        .strip_prefix("op_")
+        .ok_or(Fault::BadRequest)?;
+    PrefixedUlid::parse(&format!("opid_{body}")).map_err(|_| Fault::BadRequest)?;
     for (prefix, id) in [
-        ("cmd", &c.operation_id),
-        ("ord", &o.origin_order_line_id),
+        ("pord", &o.origin_order_line_id),
         ("inst", &o.instance_id),
         ("org", &o.org_id),
         ("ten", &o.tenant_id),
     ] {
         PrefixedUlid::parse_with_prefix(prefix, id).map_err(|_| Fault::BadRequest)?;
     }
+    let hash = jcs_sha256_hex(c)?;
     let allowed = label(&o.slug) && agent.releases.contains(&o.release);
     let (state, replay) = match agent.journal.claim(c, &hash, allowed)? {
         Claim::Done(state) => (state, true),
         Claim::Execute { replay } => {
-            let host = &agent.host;
-            match c.action {
-                Action::ReserveInstance => Ok(()),
-                Action::CreateDatabase => host.database(o, replay).await,
-                Action::CommitPlacement => host.placement(o).await,
-                Action::ApplyEntitlement => host.entitle(o).await,
-                Action::AdmitRuntime => host.admit(o).await,
-                Action::PublishRoute => host.publish(o).await,
-            }
-            .map_err(|e| {
+            agent.host.execute(o, c.action, replay).await.map_err(|e| {
                 eprintln!("deployment dependency: {e}");
                 Fault::Dependency
             })?;

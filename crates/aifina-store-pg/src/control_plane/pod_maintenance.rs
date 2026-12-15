@@ -196,7 +196,8 @@ impl Pg19PodMaintenanceCoordinator {
     }
 }
 
-fn validate_pg_ident(ident: &str) -> Result<(), PgStoreError> {
+/// Require a lowercase, unquoted PostgreSQL identifier within the server length limit.
+pub fn validate_pg_ident(ident: &str) -> Result<(), PgStoreError> {
     let valid = !ident.is_empty()
         && ident.len() <= 63
         && ident

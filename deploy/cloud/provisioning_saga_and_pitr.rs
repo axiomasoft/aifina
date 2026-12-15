@@ -1,12 +1,14 @@
 //! Signed host HTTP entrypoint, PG19 recovery and Caddy on a private Docker network.
+mod deploy_identifiers;
 mod recovery;
 use aifina_host_deployer::router;
-use aifina_licensing::{PlaneAState, TrustedKeyRing, parse_and_verify_axlic};
+use aifina_licensing::{PlaneAState, TrustedKeyRing, verify_installed_axlic};
 use aifina_store_pg::{
     apply_control_plane_migrations,
     licensing::state_cp::{CpApplyEnvelopeOutcome, apply_envelope_to_cp},
     metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts},
 };
+use aifina_store_sqlite::rusqlite;
 use aifina_testkit::{
     TestPg19, human_ctx,
     license::{signed_license_for_account, test_signing_key},
@@ -33,51 +35,36 @@ const CADDY: &str = "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e2
 fn docker(args: &[&str]) -> Res<String> {
     let out = Command::new("docker").args(args).output()?;
     if !out.status.success() {
-        return Err(format!(
-            "{} {}",
-            String::from_utf8_lossy(&out.stderr),
-            String::from_utf8_lossy(&out.stdout)
-        )
-        .into());
+        let message = [out.stderr, out.stdout].concat();
+        return Err(String::from_utf8_lossy(&message).into_owned().into());
     }
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 fn server() -> Res<&'static TestPg19> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/cloud");
-    docker(&[
-        "build",
-        "-q",
-        "-f",
-        &format!("{dir}/Containerfile.postgres"),
-        "-t",
-        "dedicated-postgres:19",
-        dir,
-    ])?;
-    Ok(PG
-        .get_or_init(|| {
-            TestPg19::start_recovery_image(
-                "dedicated",
-                "control",
-                "testpw",
-                "dedicated-postgres:19",
-                &[
-                    "archive_mode=on",
-                    "archive_command=pgbackrest --stanza=dedicated archive-push %p",
-                ],
-            )
-        })
-        .as_ref()
-        .map_err(String::to_owned)?)
+    let file = format!("{dir}/Containerfile.postgres");
+    let image = "dedicated-postgres:19";
+    docker(&["build", "-q", "-f", &file, "-t", image, dir])?;
+    let settings = [
+        "archive_mode=on",
+        "archive_command=pgbackrest --stanza=dedicated archive-push %p",
+    ];
+    let pg = PG.get_or_init(|| {
+        TestPg19::start_recovery_image("dedicated", "control", "testpw", image, &settings)
+    });
+    Ok(pg.as_ref().map_err(String::to_owned)?)
 }
 
-async fn activate(cp: &PgPool, tenant: &str, seq: i64) -> Res<String> {
-    let key = test_signing_key();
+fn license_keys() -> TrustedKeyRing {
     let mut keys = TrustedKeyRing::empty();
-    keys.insert(KEY_ID, key.verifying_key());
-    let raw = signed_license_for_account(&key, tenant, seq, "2029-12-31T23:59:59Z")?;
+    keys.insert(KEY_ID, test_signing_key().verifying_key());
+    keys
+}
+async fn activate(cp: &PgPool, tenant: &str, seq: i64) -> Res<String> {
+    let raw = signed_license_for_account(&test_signing_key(), tenant, seq, "2029-12-31T23:59:59Z")?;
     let envelope =
         axioma_core::canonicalize_jcs_string(&serde_json::from_str::<Value>(&raw)?["envelope"])?;
-    let license = parse_and_verify_axlic(&envelope, &keys, None)?;
+    let license = verify_installed_axlic(&envelope, &license_keys(), None)?;
     let result = apply_envelope_to_cp(cp, &license, PlaneAState::Valid, NOW, NOW).await?;
     assert_eq!(
         result,
@@ -94,13 +81,10 @@ struct Stack {
 impl Drop for Stack {
     fn drop(&mut self) {
         let prefix = format!("sample-{}", self.inst.to_lowercase().replace('_', "-"));
-        let _ = docker(&[
-            "rm",
-            "-fv",
-            &self.net,
-            &format!("{prefix}-1"),
-            &format!("{prefix}-2"),
-        ]);
+        for i in [1, 2] {
+            let _ = docker(&["rm", "-fv", &format!("{prefix}-{i}")]);
+        }
+        let _ = docker(&["rm", "-fv", &self.net]);
         let _ = docker(&["network", "rm", &self.net]);
     }
 }
@@ -144,10 +128,8 @@ impl Stack {
             "network":stack.net,"caddy_socket":path.join("admin.sock"),"runtime_env":env,
             "template_db":"dedicated_template","migration_dsn":pg.dsn("{database}","aifina_migrator","migrate"),"dp_dsn":pg.dsn("{database}","aifina_runtime","runtime")});
         std::fs::write(path.join("host.json"), canonicalize_jcs_bytes(&cfg)?)?;
-        std::fs::write(
-            path.join("release_allowlist.json"),
-            canonicalize_jcs_bytes(&[release()])?,
-        )?;
+        let releases = canonicalize_jcs_bytes(&[release()])?;
+        std::fs::write(path.join("release_allowlist.json"), releases)?;
         Ok(stack)
     }
 }
@@ -181,6 +163,12 @@ async fn post(app: &Router, cmd: &Value, key: &SigningKey, status: u16) -> Res<V
         assert_eq!(v["status"], status);
     }
     Ok(v)
+}
+
+async fn reject(app: &Router, cmd: &Value, key: &SigningKey, status: u16, code: &str) -> Res {
+    let problem = post(app, cmd, key, status).await?;
+    assert_eq!(problem["code"], code);
+    Ok(())
 }
 
 async fn bootstrap(pg: &TestPg19, ctx: &TenantCtx, inst: &str) -> Res<PgPool> {
@@ -223,15 +211,7 @@ async fn bootstrap(pg: &TestPg19, ctx: &TenantCtx, inst: &str) -> Res<PgPool> {
 #[tokio::test]
 async fn signed_provisioning_restart_and_physical_restore() -> Res {
     let pg = server()?;
-    docker(&[
-        "exec",
-        "-u",
-        "postgres",
-        pg.container_name(),
-        "pgbackrest",
-        "--stanza=dedicated",
-        "stanza-create",
-    ])?;
+    recovery::pg_command(pg, "pgbackrest --stanza=dedicated stanza-create")?;
     let ctx = human_ctx("builtin.owner");
     let stack = Stack::start(pg)?;
     let inst = &stack.inst;
@@ -250,8 +230,8 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
     let dir = stack.dir.path();
     let mut app = router(dir, &dsn).await?;
     let command = |n: u8, action: &str| {
-        json!({"operation_id":format!("cmd_01J0000000000000000000000{n}"),"action":action,
-        "order":{"origin_order_line_id":"ord_01J00000000000000000000001","tenant_id":tenant,"org_id":ctx.org_id.as_str(),
+        json!({"operation_id":format!("op_01J0000000000000000000000{n}"),"action":action,
+        "order":{"origin_order_line_id":"pord_01J00000000000000000000001","tenant_id":tenant,"org_id":ctx.org_id.as_str(),
         "instance_id":inst,"slug":"blue","release":release()}})
     };
     let db = rusqlite::Connection::open(dir.join("host.sqlite"))?;
@@ -263,34 +243,24 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
         CREATE TRIGGER capture_payment AFTER INSERT ON orders BEGIN INSERT INTO transitions VALUES(NEW.state); END;
         CREATE TRIGGER capture_step AFTER UPDATE OF state ON orders BEGIN INSERT INTO transitions VALUES(NEW.state); END;")?;
     let key = signer();
+    deploy_identifiers::reject_invalid(&app, &db, || command(1, "RESERVE_INSTANCE")).await?;
     let payment = command(1, "RESERVE_INSTANCE");
-    assert_eq!(
-        post(&app, &payment, &test_signing_key(), 401).await?["code"],
-        "INVALID_SIGNATURE"
-    );
+    let wrong_key = test_signing_key();
+    reject(&app, &payment, &wrong_key, 401, "INVALID_SIGNATURE").await?;
     let mut denied = command(1, "RESERVE_INSTANCE");
     denied["order"]["release"]["image_ref"] = json!("sample:latest");
-    assert_eq!(
-        post(&app, &denied, &key, 403).await?["code"],
-        "RELEASE_DENIED"
-    );
-    assert_eq!(
-        post(&app, &payment, &key, 200).await?["state"],
-        "INSTANCE_RESERVED"
-    );
-    assert_eq!(
-        post(&app, &command(6, "ADMIT_RUNTIME"), &key, 409).await?["code"],
-        "INVALID_TRANSITION"
-    );
+    reject(&app, &denied, &key, 403, "RELEASE_DENIED").await?;
+    let receipt = post(&app, &payment, &key, 200).await?;
+    assert_eq!(receipt["operation_id"], "op_01J00000000000000000000001");
+    assert_eq!(receipt["state"], "INSTANCE_RESERVED");
+    let early = command(6, "ADMIT_RUNTIME");
+    reject(&app, &early, &key, 409, "INVALID_TRANSITION").await?;
     db.execute_batch(
         "CREATE TRIGGER simulated_disk_failure BEFORE UPDATE OF state ON operations
         WHEN NEW.state='DATABASE_READY' BEGIN SELECT RAISE(ABORT,'lost response'); END;",
     )?;
     let create = command(2, "CREATE_DATABASE");
-    assert_eq!(
-        post(&app, &create, &key, 503).await?["code"],
-        "HOST_UNAVAILABLE"
-    );
+    reject(&app, &create, &key, 503, "HOST_UNAVAILABLE").await?;
     drop(app);
     let count = || {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_database WHERE datname LIKE 'inst_%'")
@@ -299,13 +269,16 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
     assert_eq!(count().await?, 1);
     db.execute_batch("DROP TRIGGER simulated_disk_failure")?;
     app = router(dir, &dsn).await?;
-    for c in [&create, &payment, &command(8, "RESERVE_INSTANCE")] {
+    let saved = "SELECT origin_order_line_id FROM operations WHERE operation_id='op_01J00000000000000000000001'";
+    let line: String = db.query_row(saved, [], |row| row.get(0))?;
+    assert_eq!(line, "pord_01J00000000000000000000001");
+    let mut redelivery = command(8, "RESERVE_INSTANCE");
+    redelivery["operation_id"] = json!("op_7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+    for c in [&create, &payment, &redelivery] {
         assert_eq!(post(&app, c, &key, 200).await?["idempotent_replay"], true);
     }
-    assert_eq!(
-        post(&app, &command(2, "COMMIT_PLACEMENT"), &key, 409).await?["code"],
-        "OPERATION_PAYLOAD_CONFLICT"
-    );
+    let drift = command(2, "COMMIT_PLACEMENT");
+    reject(&app, &drift, &key, 409, "OPERATION_PAYLOAD_CONFLICT").await?;
     assert_eq!(count().await?, 1);
     let name = inst.to_lowercase();
     let admin = PgPool::connect(&pg.dsn(&name, "postgres", "testpw")).await?;

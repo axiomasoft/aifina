@@ -3,8 +3,8 @@ use crate::{
     Fault,
     protocol::{Action, HostDeployCommandV1},
 };
+use aifina_store_sqlite::rusqlite::{Connection, OptionalExtension, params};
 use axioma_core::jcs_sha256_hex;
-use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 pub(crate) struct Journal {

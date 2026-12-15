@@ -1,12 +1,14 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
 use aifina_api::{ApiState, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
-use aifina_ports::{BoxFuture, HumanActorProof};
+use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
 use aifina_store_pg::{
     ClaimDisasterRecoveryWriterCommand, CpRuntimeAuthorityIssuer, EffectDispatchGateway,
-    ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome, PgStoreError,
-    RuntimeAuthorityGuard, SignedReconciliationClearance, cp_bump_auth_epoch,
-    generate_lineage_uuid_v4,
+    ExternalEffectGatewayPort, ExternalEffectSendRequest, ExternalGatewayOutcome, PgCommandBus,
+    PgEntitlementStore, PgLicensingConfig, PgStoreError, PlacementRouter,
+    RuntimeAuthorityGuard as Guard, RuntimeAuthorityTokenV1, SignedReconciliationClearance,
+    cp_bump_auth_epoch, generate_lineage_uuid_v4,
+    licensing::{seat_lease_repo::with_seat_grant, state_cp::sync_account_org_quotas_cp_and_pod},
 };
 use std::sync::{
     Arc,
@@ -42,16 +44,9 @@ impl ExternalEffectGatewayPort for Gateway {
     }
 }
 
-fn pg_command(pg: &TestPg19, script: &str) -> Res<String> {
-    docker(&[
-        "exec",
-        "-u",
-        "postgres",
-        pg.container_name(),
-        "sh",
-        "-ec",
-        script,
-    ])
+pub(super) fn pg_command(pg: &TestPg19, script: &str) -> Res<String> {
+    let name = pg.container_name();
+    docker(&["exec", "-u", "postgres", name, "sh", "-ec", script])
 }
 
 async fn snapshot(pg: &TestPg19, cp: &PgPool) -> Res {
@@ -69,11 +64,10 @@ async fn restore(pg: &TestPg19) -> Res<PgPool> {
         pg_ctl -D $path -l /var/lib/postgresql/recovery.log -o '-p 5433 -c archive_mode=off -c hot_standby=off' -w start || { cat /var/lib/postgresql/recovery.log; exit 1; }")?;
     let addr = docker(&["port", pg.container_name(), "5433/tcp"])?;
     let cp = PgPool::connect(&format!("postgres://postgres:testpw@{addr}/control")).await?;
-    assert!(
-        !sqlx::query_scalar::<_, bool>("SELECT pg_is_in_recovery()")
-            .fetch_one(&cp)
-            .await?
-    );
+    let recovering: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
+        .fetch_one(&cp)
+        .await?;
+    assert!(!recovering);
     Ok(cp)
 }
 
@@ -124,18 +118,16 @@ pub(super) async fn exercise(
     let gateway = Gateway(dir.path().into(), AtomicUsize::new(0));
     let original = issuer(cp);
     let at = NOW * 1000;
-    let token = original.issue_token(org, inst, at, 120000).await?;
-    let boot = RuntimeAuthorityGuard::verify_boot_admission(
-        dp,
-        ctx,
-        1,
-        &original,
-        Some(&token),
-        original.trusted_keys(),
-        at,
-    )
-    .await?;
-    assert!(boot.allow_workers);
+    sync_account_org_quotas_cp_and_pod(cp, dp, ctx, 1, tenant, 10, NOW).await?;
+    let boot = async |issuer: &CpRuntimeAuthorityIssuer| -> Res<RuntimeAuthorityTokenV1> {
+        let token = issuer.issue_token(org, inst, at, 120000).await?;
+        let keys = issuer.trusted_keys();
+        let admission =
+            Guard::verify_boot_admission(dp, ctx, 1, issuer, Some(&token), keys, at).await?;
+        assert!(admission.allow_workers);
+        Ok(token)
+    };
+    let token = boot(&original).await?;
     session(cp, ctx, 1, 201, "").await?;
     snapshot(pg, cp).await?;
     let payment = ExternalEffectSendRequest {
@@ -145,42 +137,29 @@ pub(super) async fn exercise(
         gateway_kind: "BANK".into(),
         payload_jcs: r#"{"amount":{"currency":"USD","minor":"2500"}}"#.into(),
     };
-    let sent = EffectDispatchGateway::dispatch_effect(
-        dp,
-        ctx,
-        &original,
-        &token,
-        original.trusted_keys(),
-        &gateway,
-        &payment,
-        at,
-    )
-    .await?;
+    let send = async |issuer: &CpRuntimeAuthorityIssuer, token: &RuntimeAuthorityTokenV1| {
+        let keys = issuer.trusted_keys();
+        EffectDispatchGateway::dispatch_effect(dp, ctx, issuer, token, keys, &gateway, &payment, at)
+            .await
+    };
+    let sent = send(&original, &token).await?;
     assert_eq!(sent.state, "SENT");
     let paid = activate(ap, tenant, 2).await?;
-    assert_eq!(
-        cp_bump_auth_epoch(cp, "staff", staff, false).await?.counter,
-        2
-    );
+    let revoked = cp_bump_auth_epoch(cp, "staff", staff, false).await?;
+    assert_eq!(revoked.counter, 2);
     session(cp, ctx, 1, 401, "aifina.auth.partner_staff_revoked").await?;
     original.bump_writer_epoch_for_pitr(org, 1).await?;
 
     let restored = restore(pg).await?;
     let auth = issuer(&restored);
-    let ledger = auth
-        .load_ledger(org)
-        .await?
-        .ok_or("restore missing ledger")?;
+    let ledger = auth.load_ledger(org).await?.ok_or("missing ledger")?;
     assert_eq!(
         (ledger.expected_writer_epoch, ledger.high_water_effect_seq),
         (1, 0)
     );
     // 1. Independent gateway receipt survives the physical rewind.
-    let watermark: i64 = gateway
-        .query_receipt(&sent.idempotency_key)
-        .await?
-        .ok_or("receipt")?
-        .parse()?;
+    let receipt = gateway.query_receipt(&sent.idempotency_key).await?;
+    let watermark: i64 = receipt.ok_or("receipt")?.parse()?;
     assert_eq!(watermark, 1);
     // 2. Fence before accepting traffic. A stale writer CAS cannot clear the fence.
     assert_eq!(auth.bump_writer_epoch_for_pitr(org, 1).await?, 2);
@@ -190,10 +169,8 @@ pub(super) async fn exercise(
         .await
         .err()
         .ok_or("stale CAS accepted")?;
-    assert_eq!(
-        stale.as_database_error().and_then(|e| e.code()).as_deref(),
-        Some("55000")
-    );
+    let state = stale.as_database_error().and_then(|e| e.code());
+    assert_eq!(state.as_deref(), Some("55000"));
     for (kind, id) in [("policy", org), ("staff", staff)] {
         let pair = cp_bump_auth_epoch(&restored, kind, id, true).await?;
         assert_eq!((pair.generation, pair.counter), (2, 1));
@@ -207,28 +184,20 @@ pub(super) async fn exercise(
         sqlx::query_scalar::<_,String>("SELECT payload_sha256 FROM aifina_cp.cp_account_entitlement WHERE tenant_account_id=$1").bind(tenant).fetch_one(&restored)
     };
     assert_ne!(hash().await?, paid);
-    assert!(
-        auth.load_ledger(org)
-            .await?
-            .ok_or("missing fence")?
-            .fenced_pitr_quarantine
-    );
+    let fenced = async || {
+        Ok::<_, PgStoreError>(
+            auth.load_ledger(org)
+                .await?
+                .is_some_and(|l| l.fenced_pitr_quarantine),
+        )
+    };
+    assert!(fenced().await?);
     assert_eq!(activate(&restored, tenant, 2).await?, paid);
     assert_eq!(hash().await?, paid);
     // 4. Probe both stale dimensions and the still-unexpired zombie token while quarantined.
     session(&restored, ctx, 1, 401, "aifina.auth.policy_epoch_stale").await?;
     session(&restored, ctx, 2, 401, "aifina.auth.partner_staff_revoked").await?;
-    let retry = EffectDispatchGateway::dispatch_effect(
-        dp,
-        ctx,
-        &auth,
-        &token,
-        auth.trusted_keys(),
-        &gateway,
-        &payment,
-        at,
-    )
-    .await;
+    let retry = send(&auth, &token).await;
     assert!(matches!(retry, Err(PgStoreError::WriterSuperseded(_))));
     assert_eq!(gateway.1.load(Ordering::SeqCst), 1);
     // 5. Only after all checks pass, explicitly promote and retry through the real gateway.
@@ -261,51 +230,45 @@ pub(super) async fn exercise(
     let migrator =
         PgPool::connect(&pg.dsn(&inst.to_lowercase(), "aifina_migrator", "migrate")).await?;
     let owner_key = owner.verifying_key();
-    let denied = RuntimeAuthorityGuard::claim_disaster_recovery_writer(
-        dp, &migrator, ctx, 1, &auth, &gateway, &owner_key, &command, at,
-    )
-    .await;
-    assert!(
-        matches!(denied,Err(PgStoreError::AuthorityFenced(ref e)) if e.contains("signed reconciliation clearance required"))
-    );
-    assert!(
-        auth.load_ledger(org)
-            .await?
-            .ok_or("lost ledger")?
-            .fenced_pitr_quarantine
-    );
-    command.signed_clearance = Some(clearance);
-    let promoted = RuntimeAuthorityGuard::claim_disaster_recovery_writer(
-        dp, &migrator, ctx, 1, &auth, &gateway, &owner_key, &command, at,
-    )
-    .await?;
+    let promote = async |cmd: &ClaimDisasterRecoveryWriterCommand| {
+        Guard::claim_disaster_recovery_writer(
+            dp, &migrator, ctx, 1, &auth, &gateway, &owner_key, cmd, at,
+        )
+        .await
+    };
+    let err = promote(&command).await.err().ok_or("seat required")?;
+    assert_eq!(err.to_problem_details().code, "SEAT_LEASE_INVALID");
+    let routes = Arc::new(PlacementRouter::with_control_plane(restored.clone()));
+    routes.register_pod_pools(inst, dp.clone(), dp.clone());
+    let store = PgEntitlementStore::try_new(
+        routes.clone(),
+        Some(restored.clone()),
+        PgLicensingConfig {
+            verifying_keys: license_keys(),
+            custom_schema_json: None,
+            local_instance_id: None,
+            local_hw_traits: None,
+        },
+    )?;
+    let bus = PgCommandBus::new(routes, Default::default()).with_entitlement_store(store.into());
+    let seat = bus.dispatch(ctx, CommandEnvelope {
+        command_key: "lic.seat.acquire".into(),
+        idempotency_key: axioma_core::CommandReceiptId::generate().to_string(),
+        payload: json!({"productCode":aifina_licensing::PRODUCT_CODE,"executionContextId":"recovery","clientKind":"web_browser"}),
+    }).await?;
+    let promoted = with_seat_grant(Some(serde_json::from_value(seat.data)?), async {
+        let denied = promote(&command).await;
+        assert!(matches!(&denied,Err(PgStoreError::AuthorityFenced(e)) if e=="signed reconciliation clearance required before activating DR writer"), "{denied:?}");
+        assert!(fenced().await?);
+        command.signed_clearance = Some(clearance);
+        promote(&command).await
+    }).await?;
     assert_eq!(
         (promoted.promoted_writer_epoch, promoted.quarantined_count),
         (3, 0)
     );
-    let live = auth.issue_token(org, inst, at, 120000).await?;
-    let boot = RuntimeAuthorityGuard::verify_boot_admission(
-        dp,
-        ctx,
-        1,
-        &auth,
-        Some(&live),
-        auth.trusted_keys(),
-        at,
-    )
-    .await?;
-    assert!(boot.allow_workers);
-    let replay = EffectDispatchGateway::dispatch_effect(
-        dp,
-        ctx,
-        &auth,
-        &live,
-        auth.trusted_keys(),
-        &gateway,
-        &payment,
-        at,
-    )
-    .await?;
+    let live = boot(&auth).await?;
+    let replay = send(&auth, &live).await?;
     assert_eq!(replay.external_receipt_ref.as_deref(), Some("paid"));
     assert_eq!(gateway.1.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
