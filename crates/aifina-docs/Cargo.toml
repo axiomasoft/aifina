@@ -26,11 +26,16 @@ tokio.workspace = true
 
 [dev-dependencies]
 aifina-schema-gen.workspace = true
+aifina-store-pg = { workspace = true, features = ["test-support"] }
+aifina-store-sqlite = { workspace = true, features = ["storage-safety-gate"] }
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+hex.workspace = true
 rusqlite.workspace = true
 sqlx.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 wasm-encoder.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

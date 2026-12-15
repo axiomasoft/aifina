@@ -4,10 +4,13 @@ use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, ExtensionId, ProblemDetails, TenantCtx, WireMoney,
     canonicalize_jcs_string,
 };
-use aifina_docs::posting_sandbox::{PostingEvent, PostingSandbox};
+use aifina_docs::posting_pipeline::{
+    PostingHookRegistration, PostingPipelineInput, SixPhasePostingPipeline,
+};
+use aifina_docs::posting_sandbox::PostingSandbox;
 use aifina_docs::transaction::PrimaryTransaction;
 use aifina_ledger::domain::journal::PostingGroup;
-use aifina_studio::hooks::lifecycle_runner::{Hook, HookFailure, PostingLine, ordered_hooks};
+use aifina_studio::hooks::lifecycle_runner::{Hook, HookFailure, ordered_hooks};
 use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
 use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
 use serde::Deserialize;
@@ -31,11 +34,16 @@ static HOST: LazyLock<Result<WasmHostRuntime, String>> = LazyLock::new(|| {
 struct Manifest {
     posting_hook: Option<Installed>,
 }
+fn default_critical() -> bool {
+    true
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
     priority: i32,
     component_hex: String,
+    #[serde(default = "default_critical")]
+    accounting_critical: bool,
 }
 
 const INSTALLS:&str = " FROM doc_header d JOIN ext_plugin_org o ON o.org_id=d.org_id AND o.enabled
@@ -63,6 +71,7 @@ fn prefetch_sql(pg: bool) -> String {
 struct Guest {
     sandbox: PostingSandbox<'static>,
     total: WireMoney,
+    accounting_critical: bool,
 }
 
 fn prepare(
@@ -106,6 +115,7 @@ fn prepare(
             Guest {
                 sandbox,
                 total: WireMoney::new(field(&row, "total")?.parse().map_err(invalid)?, currency),
+                accounting_critical: install.accounting_critical,
             },
         );
         order.push(Hook {
@@ -161,6 +171,7 @@ pub async fn post<T: PrimaryTransaction>(
     currency: CurrencyCode,
     base: Option<PostingGroup>,
     key: &str,
+    now_ms: i64,
 ) -> Result<(), ProblemDetails> {
     if sandbox {
         return Err(ProblemDetails::from_code(
@@ -181,7 +192,7 @@ pub async fn post<T: PrimaryTransaction>(
             ],
         )
         .await?;
-    let (order, mut guests) = prepare(rows, currency)?;
+    let (order, guests) = prepare(rows, currency)?;
     if order.is_empty() {
         if let Some(group) = base {
             tx.commit_journal(group, key).await?
@@ -190,40 +201,42 @@ pub async fn post<T: PrimaryTransaction>(
     }
     savepoint(tx, "SAVEPOINT sp_module_hook").await?;
     let result = async {
-        let mut lines: Vec<PostingLine> = Vec::new();
-        for hook in order {
-            let guest = guests
-                .remove(&hook.extension_id)
-                .ok_or_else(|| invalid("Posting component missing"))?;
-            let event = PostingEvent {
-                extension: &hook.extension_id,
-                org: &ctx.org_id,
-                document: id,
-                total: guest.total,
+        let mut regs = Vec::with_capacity(order.len());
+        let mut total = None;
+        for hook in &order {
+            let g = guests
+                .get(&hook.extension_id)
+                .ok_or_else(|| invalid("hook"))?;
+            total.get_or_insert(g.total);
+            regs.push(PostingHookRegistration {
+                hook: hook.clone(),
+                accounting_critical: g.accounting_critical,
+                sandbox: &g.sandbox,
                 kill_state: Arc::default(),
-            };
-            guest
-                .sandbox
-                .before_post(&event)
-                .map_err(HookFailure::problem)?;
-            let delta = guest
-                .sandbox
-                .on_post(&event)
-                .map_err(HookFailure::problem)?;
-            delta.validate(&lines).map_err(HookFailure::problem)?;
-            lines.extend(delta.lines);
+            });
         }
+        let inp = PostingPipelineInput {
+            tenant_id: &ctx.tenant_id,
+            org_id: &ctx.org_id,
+            document_id: id,
+            total: total.ok_or_else(|| invalid("hook"))?,
+            now_ms,
+        };
+        let mut data = tx.data();
+        let out =
+            SixPhasePostingPipeline::execute_hooks(&mut data, T::POSTGRES, &inp, &regs).await?;
         let group = journal::augment(
-            &mut tx.data(),
+            &mut data,
             T::POSTGRES,
             ctx,
             id,
             date,
             currency,
             base,
-            lines,
+            out.lines,
         )
         .await?;
+        drop(data);
         if let Some(group) = group {
             tx.commit_journal(group, key).await?
         }

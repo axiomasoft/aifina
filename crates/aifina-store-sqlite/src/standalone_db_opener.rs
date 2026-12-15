@@ -28,6 +28,11 @@ pub use axioma_store_sqlite::standalone_db_opener::{
 };
 
 fn apply_aifina_connection_guards(conn: &mut Connection) -> Result<(), SqliteOpenError> {
+    crate::tenant_isolation::register_context_udfs(
+        conn,
+        crate::tenant_isolation::SqliteSecurityContext::default(),
+    )
+    .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     crate::adapters::journal::protect_ceiling(conn)?;
     crate::adapters::settlement::install_connection_authorizer(conn)?;
     Ok(())

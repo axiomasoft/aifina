@@ -158,6 +158,7 @@ pub(super) fn verify_binding(
         .and_then(|mut stmt| stmt.exists([org, tenant]))
         .map_err(|_| outside_tenant())?;
     if registered {
+        crate::tenant_isolation::bind_tenant_context(conn, ctx).map_err(|_| outside_tenant())?;
         return Ok(());
     }
 
@@ -173,6 +174,7 @@ pub(super) fn verify_binding(
             .and_then(|mut stmt| stmt.exists([]))
             .map_err(|_| outside_tenant())?
     {
+        crate::tenant_isolation::bind_tenant_context(conn, ctx).map_err(|_| outside_tenant())?;
         return Ok(());
     }
     Err(outside_tenant())

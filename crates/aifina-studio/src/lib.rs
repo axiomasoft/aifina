@@ -13,7 +13,7 @@ pub use personas::{chief_workbench_schema, owner_cockpit_schema};
 /// Re-exported product-level persona shells moved out of generic `axioma-studio` core.
 pub use product_shells::personas;
 
-/// Product Studio application services bound to canonical `aifina:docs/doc-posting-hook@1.0.0`.
+/// Studio application services bound to canonical `aifina:docs/doc-posting-hook@1.0.0`.
 pub mod application {
     pub use axioma_studio::application::{
         StudioConfig, StudioMetadataKernel, custom_report_compiler, form_session,

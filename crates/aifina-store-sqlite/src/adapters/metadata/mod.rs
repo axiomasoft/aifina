@@ -54,7 +54,8 @@ pub fn dispatch(
     sandbox: bool,
 ) -> Result<(), ProblemDetails> {
     use futures_util::FutureExt;
-    async {
+    crate::tenant_isolation::bind_tenant_context(conn, ctx).map_err(db)?;
+    let res = async {
         let mut repo = Repository {
             conn,
             ctx,
@@ -146,7 +147,9 @@ pub fn dispatch(
         Ok(())
     }
     .now_or_never()
-    .ok_or_else(|| invalid("SQLite operation unexpectedly yielded"))?
+    .ok_or_else(|| invalid("SQLite operation unexpectedly yielded"))?;
+    let _ = crate::tenant_isolation::clear_tenant_context(conn);
+    res
 }
 pub mod studio_index;
 pub mod studio_promote;

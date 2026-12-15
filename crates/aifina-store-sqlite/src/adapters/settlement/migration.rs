@@ -17,10 +17,10 @@ thread_local! {
     static IN_SETTLEMENT_MIGRATION: Cell<bool> = const { Cell::new(false) };
 }
 
-struct MigrationScopeGuard;
+pub(crate) struct MigrationScopeGuard;
 
 impl MigrationScopeGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         IN_SETTLEMENT_MIGRATION.with(|flag| flag.set(true));
         Self
     }
@@ -39,8 +39,12 @@ fn backend(e: impl ToString) -> SqliteOpenError {
 /// Installs the hardened SQLite connection authorizer protecting `fin_storno_ceiling`,
 /// `fin_soft_post_admission`, `fin_open_item` (trigger-only UPDATE, no DELETE), and critical triggers.
 pub fn install_connection_authorizer(conn: &mut Connection) -> Result<(), SqliteOpenError> {
-    conn.authorizer(Some(|ctx: AuthContext<'_>| {
+    let ddl = std::sync::Mutex::new(None::<String>);
+    conn.authorizer(Some(move |ctx: AuthContext<'_>| {
         let migrating = IN_SETTLEMENT_MIGRATION.with(Cell::get);
+        if let Some(a) = crate::tenant_isolation::authorize_envelope(&ctx, &ddl, migrating) {
+            return a;
+        }
         match ctx.action {
             AuthAction::Insert { .. }
                 if ctx.accessor.is_none()

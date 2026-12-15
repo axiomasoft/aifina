@@ -34,10 +34,11 @@ pub const WASM_FLOAT_FORBIDDEN_CODE: &str = "WASM_FLOAT_FORBIDDEN";
 /// Maps a static [`PolicyViolation`] into a canonical RFC 9457 [`aifina_core::ProblemDetails`].
 #[must_use]
 pub fn map_policy_violation_to_problem(v: &PolicyViolation) -> aifina_core::ProblemDetails {
-    let code = match v {
-        PolicyViolation::FloatOpcodeForbidden { .. }
-        | PolicyViolation::FloatTypeForbidden { .. } => WASM_FLOAT_FORBIDDEN_CODE,
-        _ => "aifina.wasm.policy_violation",
+    use PolicyViolation::{FloatOpcodeForbidden, FloatTypeForbidden};
+    let code = if matches!(v, FloatOpcodeForbidden { .. } | FloatTypeForbidden { .. }) {
+        WASM_FLOAT_FORBIDDEN_CODE
+    } else {
+        "aifina.wasm.policy_violation"
     };
     aifina_core::ProblemDetails::from_code(code, v.to_string()).with_status(422)
 }
@@ -51,18 +52,18 @@ pub fn validate_posting_hook_module(bytes: &[u8]) -> Result<(), aifina_core::Pro
 #[cfg(test)]
 mod float_guard_tests {
     use super::*;
-
     #[test]
     fn wasmparser_rejects_f32_and_f64_opcodes_with_422_float_forbidden()
     -> Result<(), Box<dyn std::error::Error>> {
-        for op in [(0x41_u8, 0xbe_u8), (0x42_u8, 0xbf_u8)] {
-            let w = [
-                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, op.0,
-                1, op.1, 26, 11,
+        for (a, b) in [(0x41_u8, 0xbe_u8), (0x42_u8, 0xbf_u8)] {
+            let mut w = [
+                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 0, 1,
+                0, 26, 11,
             ];
-            let err = validate_posting_hook_module(&w).err().ok_or("float")?;
+            (w[23], w[25]) = (a, b);
+            let e = validate_posting_hook_module(&w).err().ok_or("float")?;
             assert_eq!(
-                (err.status, err.code.as_str()),
+                (e.status, e.code.as_str()),
                 (422, WASM_FLOAT_FORBIDDEN_CODE)
             );
         }

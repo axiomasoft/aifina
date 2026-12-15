@@ -1,397 +1,384 @@
-//! Dual-DB (SQLite 3.54+ STRICT & PG 19 FORCE RLS) verification of `422 WASM_FLOAT_FORBIDDEN`,
-//! 6-phase posting savepoints, quarantine backlog, and UI L1 Kill-Switch.
+//! Dual-DB (SQLite 3.54+ STRICT & PG 19 FORCE RLS) production verification of
+//! `422 WASM_FLOAT_FORBIDDEN`, 6-phase posting savepoints, quarantine backlog, and UI L1 Kill-Switch.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicU8, Ordering},
-};
+use std::sync::{Arc, OnceLock, atomic::AtomicU8, atomic::Ordering};
 use std::time::Instant;
 
-use aifina_core::{
-    CurrencyCode, DocumentId, ExtensionId, Money, OrgId, PrefixedUlid, ProblemDetails, TenantId,
-    WireMoney,
-};
-use aifina_docs::posting_pipeline::{
-    PostingHookRegistration, PostingPipelineInput, PostingSavepointTx, QuarantineStatus,
-    SixPhasePostingPipeline,
-};
+use aifina_core::*;
 use aifina_docs::posting_sandbox::PostingSandbox;
-use aifina_ports::{BoxFuture, SqlParam};
-use aifina_schema_gen::entity_envelope;
-use aifina_studio::hooks::lifecycle_runner::{Hook, PostingLine};
-use aifina_studio::ui_plugin_l1::{
-    ContributionRegistry, FALLBACK_EXTRA_ATTRIBUTES_SLOT, FORBIDDEN_THIRD_PARTY_SLOT,
-    KILL_SWITCH_HARD_REVOKED, ModuleEpochStatus, PlgModuleEpoch, PluginTrustTier,
-    UiPluginContributionV1,
-};
+use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_store_pg::{adapters::metadata::apply_metadata_migration as pg_mig, *};
+use aifina_store_sqlite::adapters::metadata::{apply_metadata_migration as sq_mig, dispatch};
+use aifina_store_sqlite::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+use aifina_studio::ui_plugin_l1::*;
+use aifina_testkit::journal_fixture::*;
 use aifina_testkit::{TestPg19, posting_guest};
-use aifina_wasm_host::{DeploymentProfile, WASM_FLOAT_FORBIDDEN_CODE, WasmHostRuntime};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params, types::Value as SqlVal};
-use serde_json::json;
-use sqlx::{AssertSqlSafe, PgPool, Postgres};
+use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+use wasm_encoder::{Instruction::*, MemArg};
+use zeroize::Zeroizing;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
-type PRes<T> = Result<T, ProblemDetails>;
 static PG19: OnceLock<Result<TestPg19, String>> = OnceLock::new();
+const SQ_ST: &str = "SELECT (SELECT status FROM doc_header WHERE id=?1)||','||(SELECT COUNT(*) FROM fin_journal_entry)||','||(SELECT COUNT(*) FROM fin_journal_line)||','||(SELECT COUNT(*) FROM fin_entry_seal)||','||(SELECT COUNT(*) FROM ext_quarantine_backlog)";
+const PG_ST: &str = "SELECT (SELECT status FROM public.doc_header WHERE id=$1)||','||(SELECT COUNT(*) FROM public.fin_journal_entry)||','||(SELECT COUNT(*) FROM public.fin_journal_line)||','||(SELECT COUNT(*) FROM public.fin_entry_seal)||','||(SELECT COUNT(*) FROM public.ext_quarantine_backlog)";
+const T_HDR: &str = "INSERT INTO public.axioma_ref_tombstone (tenant_id,ref_id,entity_type,display_code,display_name,archived_at,is_sensitive,direction_scope) VALUES";
+const SQ_RSBU: &str = "SELECT group_concat(x,'|') FROM (SELECT side||','||account_version_id||','||amount_minor||','||currency AS x FROM fin_journal_line WHERE book_code='RSBU' ORDER BY line_no)";
+const PG_RSBU: &str = "SELECT string_agg(side||','||account_version_id||','||amount_minor||','||currency,'|' ORDER BY line_no) FROM public.fin_journal_line WHERE book_code='RSBU'";
+const SQ_Q1: &str = "SELECT substr(id,1,4)||','||hook_phase||','||status||','||failure_count FROM ext_quarantine_backlog";
+const SQ_LQ: &str = "SELECT status||','||failure_count FROM ext_quarantine_backlog ORDER BY created_at_ms DESC LIMIT 1";
+const SQ_RQ: &str =
+    "SELECT status||','||row_version FROM ext_quarantine_backlog WHERE document_id=?1";
+const PG_QQ: &str =
+    "SELECT hook_phase||','||status||','||failure_count FROM public.ext_quarantine_backlog";
+const PG_QN: &str = "SELECT CAST(COUNT(*) AS TEXT) FROM public.ext_quarantine_backlog";
+const PG_RLS: &str = "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname=$1";
+const PG_INIT: &str = include_str!("../../../infra/pg19/init/00_cluster_roles_and_extensions.sql");
 
-fn inp<'a>(
-    tenant_id: &'a TenantId,
-    org_id: &'a OrgId,
-    document_id: &'a DocumentId,
-    base_lines: &'a [PostingLine],
-    now_ms: i64,
-) -> PostingPipelineInput<'a> {
-    let total = WireMoney::new(43, CurrencyCode::USD);
-    PostingPipelineInput {
-        tenant_id,
-        org_id,
-        document_id,
-        total,
-        base_lines,
-        now_ms,
+fn err(e: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.storage.error", e.to_string())
+}
+fn is_err(e: ProblemDetails, st: u16, code: &str) {
+    assert_eq!((e.status, e.code.as_str()), (st, code));
+}
+fn sc(c: &TenantCtx) -> Res<TenantPrologueCtx> {
+    Ok(TenantPrologueCtx::from_verified_tenant_ctx(c, 1, false)?)
+}
+fn man(w: &[u8], p: i32, c: bool) -> Res<String> {
+    let h = hex::encode(w);
+    let v = json!({"postingHook":{"priority":p,"componentHex":h,"accountingCritical":c}});
+    Ok(canonicalize_jcs_string(&v)?)
+}
+fn post_v(c: &TenantCtx, d: &DocumentId) -> Res<Value> {
+    let e = JournalEntryId::generate();
+    let (o, a, ei) = (c.org_id.as_str(), c.actor_id.as_str(), e.as_str());
+    let mut f = JournalFixture::new(o, a, ei, "2026-03-15", CASH_VERSION, RECEIVABLE_VERSION);
+    (f.amount, f.currency, f.statutory, f.document) = (43, "USD", true, Some(d.clone()));
+    Ok(json!({"docId":d,"expectedDraftRevision":1,"journal":f.posting()?}))
+}
+fn drafts(d: &DocumentId) -> Res<[(&'static str, Value); 2]> {
+    let l = PrefixedUlid::generate("lin")?;
+    let c = json!({"docId":d,"directionId":"dir_01J00000000000000000000011","currency":"USD","docType":"REGISTER_AND_JOURNAL","economicDate":"2026-03-15"});
+    let p = json!({"docId":d,"expectedDraftRevision":0,"updatedLines":[],"removedLineIds":[],"addedLines":[{"id":l,"lineNo":1,"quantity":"10000000","amount":{"minor":"43","currency":"USD"},"tax":{"minor":"0","currency":"USD"},"resource":{"scopeKind":"STOCK_SKU","warehouseId":"whs_01J00000000000000000000011","itemVariantId":"sku_01J00000000000000000000011"}}]});
+    Ok([("doc.draft.create", c), ("doc.draft.patch_lines", p)])
+}
+async fn sq(
+    h: &SqliteLifecycleHost,
+    c: &TenantCtx,
+    k: &str,
+    v: &Value,
+    t: i64,
+) -> Result<(), ProblemDetails> {
+    let tx = h.begin_immediate_write().await.map_err(err)?;
+    let mut x = c.clone();
+    x.correlation_id = CommandReceiptId::generate();
+    let (cn, id) = (tx.conn().map_err(err)?, x.correlation_id.as_str());
+    dispatch(cn, &x, k, v, id, t, false)?;
+    tx.commit().map_err(err)
+}
+async fn sq_draft(h: &SqliteLifecycleHost, c: &TenantCtx, d: &DocumentId, t: i64) -> Res {
+    for (k, v) in drafts(d)? {
+        sq(h, c, k, &v, t).await?;
     }
+    Ok(())
 }
-fn db_err(e: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.storage.error", e.to_string()).with_status(500)
-}
-fn reg<'a>(p: i32, id: u64, c: bool, sb: &'a PostingSandbox<'a>) -> PostingHookRegistration<'a> {
-    let hook = Hook {
-        priority: p,
-        extension_id: ExtensionId::from_parts(1, 0, id),
+async fn sq1(h: &SqliteLifecycleHost, c: &TenantCtx, s: &'static str, a: &str) -> Res<String> {
+    let arg = (!a.is_empty()).then(|| a.to_owned());
+    let f = move |cn: &rusqlite::Connection, _: &TenantCtx| match arg {
+        Some(v) => cn.query_row(s, [v], |r| r.get(0)).map_err(err),
+        None => cn.query_row(s, [], |r| r.get(0)).map_err(err),
     };
-    PostingHookRegistration {
-        hook,
-        accounting_critical: c,
-        sandbox: sb,
-        kill_state: Arc::new(AtomicU8::new(0)),
-    }
+    Ok(h.with_tenant_reader(c, err, f).await?)
 }
-fn sq_vals(p: &[SqlParam]) -> Vec<SqlVal> {
-    p.iter()
-        .map(|x| match x {
-            SqlParam::Text(s) | SqlParam::Json(s) => SqlVal::Text(s.clone()),
-            SqlParam::Int(i) => SqlVal::Integer(*i),
-            _ => SqlVal::Null,
-        })
-        .collect()
+async fn pg(
+    b: &PgCommandBus,
+    c: &TenantCtx,
+    k: &str,
+    payload: Value,
+) -> Result<(), ProblemDetails> {
+    let mut x = c.clone();
+    x.correlation_id = CommandReceiptId::generate();
+    let idempotency_key = x.correlation_id.to_string();
+    let env = CommandEnvelope {
+        command_key: k.into(),
+        idempotency_key,
+        payload,
+    };
+    b.dispatch(&x, env).await.map(|_| ())
 }
-
-struct SqliteTx<'a>(&'a Transaction<'a>);
-impl PostingSavepointTx for SqliteTx<'_> {
-    const IS_POSTGRES: bool = false;
-    const STAGE_LINE_SQL: &'static str = "INSERT INTO t_lines VALUES (?1,?2,?3,?4,?5)";
-    const SEAL_DOC_SQL: &'static str = "INSERT INTO t_seals VALUES (?1,?2)";
-    fn exec<'a>(&'a mut self, sql: &'a str, p: Vec<SqlParam>) -> BoxFuture<'a, PRes<()>> {
-        let r = if p.is_empty() {
-            self.0.execute_batch(sql)
-        } else {
-            self.0
-                .execute(sql, rusqlite::params_from_iter(sq_vals(&p)))
-                .map(|_| ())
-        };
-        Box::pin(std::future::ready(r.map_err(db_err)))
+async fn pg_exec(p: &PgPool, c: Option<&TenantCtx>, sql: String) -> Res {
+    if let Some(c) = c {
+        let mut tx = begin_write_tx(p, &sc(c)?).await?;
+        sqlx::raw_sql(AssertSqlSafe(sql)).execute(tx.conn()).await?;
+        tx.commit().await?;
+    } else {
+        sqlx::raw_sql(AssertSqlSafe(sql)).execute(p).await?;
     }
-    fn query_i64<'a>(&'a mut self, sql: &'a str, p: Vec<SqlParam>) -> BoxFuture<'a, PRes<i64>> {
-        let ps = rusqlite::params_from_iter(sq_vals(&p));
-        Box::pin(std::future::ready(
-            self.0.query_row(sql, ps, |r| r.get(0)).map_err(db_err),
-        ))
-    }
+    Ok(())
 }
-
-macro_rules! pg_bind {
-    ($q:expr, $ps:expr) => {{
-        let mut q = $q;
-        for v in $ps {
-            q = match v {
-                SqlParam::Text(s) | SqlParam::Json(s) => q.bind(s),
-                SqlParam::Int(i) => q.bind(i),
-                _ => q.bind(Option::<String>::None),
-            };
-        }
-        q
-    }};
-}
-
-struct PgTx<'a>(&'a mut sqlx::Transaction<'static, Postgres>);
-impl PostingSavepointTx for PgTx<'_> {
-    const IS_POSTGRES: bool = true;
-    const STAGE_LINE_SQL: &'static str = "INSERT INTO public.t_pg_lines VALUES ($1,$2,$3,$4,$5)";
-    const SEAL_DOC_SQL: &'static str = "INSERT INTO public.t_pg_seals VALUES ($1,$2)";
-    fn exec<'a>(&'a mut self, sql: &'a str, p: Vec<SqlParam>) -> BoxFuture<'a, PRes<()>> {
-        let s = AssertSqlSafe(sql.to_owned());
-        Box::pin(async move {
-            let r = if p.is_empty() {
-                sqlx::raw_sql(s).execute(&mut **self.0).await
-            } else {
-                pg_bind!(sqlx::query(s), p).execute(&mut **self.0).await
-            };
-            r.map(|_| ()).map_err(db_err)
-        })
-    }
-    fn query_i64<'a>(&'a mut self, sql: &'a str, p: Vec<SqlParam>) -> BoxFuture<'a, PRes<i64>> {
-        let s = AssertSqlSafe(sql.to_owned());
-        Box::pin(async move {
-            pg_bind!(sqlx::query_scalar::<_, i64>(s), p)
-                .fetch_one(&mut **self.0)
-                .await
-                .map_err(db_err)
-        })
-    }
-}
-
-async fn pg_tx(
-    app: &PgPool,
-    t: &TenantId,
-    o: &OrgId,
-    d: &str,
-    s: &str,
-) -> Res<sqlx::Transaction<'static, Postgres>> {
-    let mut tx = app.begin().await?;
-    let q = "SELECT set_config('axioma.tenant_id',$1,true),set_config('axioma.org_id',$2,true),set_config('axioma.actor_id','act_01J00000000000000000000001',true),set_config('axioma.active_persona','owner',true),set_config('axioma.visible_direction_ids',$3,true),set_config('axioma.read_sensitive',$4,true),set_config('axioma.sandbox','false',true)";
-    sqlx::query(q)
-        .bind(t.as_str())
-        .bind(o.as_str())
-        .bind(d)
-        .bind(s)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+async fn pg1(p: &PgPool, c: &TenantCtx, sql: &'static str, a: &str) -> Res<String> {
+    let mut tx = begin_read_tx(p, &sc(c)?).await?;
+    let q = sqlx::query_scalar::<_, String>(sql);
+    let r = if a.is_empty() {
+        q.fetch_one(tx.conn()).await?
+    } else {
+        q.bind(a).fetch_one(tx.conn()).await?
+    };
+    tx.commit().await?;
+    Ok(r)
 }
 
 #[tokio::test]
 async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res {
-    let rt = WasmHostRuntime::new(DeploymentProfile::OfficeDesktop4GiB, false)?;
-    let w: &[u8] = &[
-        0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 66, 1, 191, 26,
-        11,
+    let prof = aifina_wasm_host::DeploymentProfile::OfficeDesktop4GiB;
+    let rt = aifina_wasm_host::WasmHostRuntime::new(prof, false)?;
+    let fw = [
+        0u8, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 66, 1, 191,
+        26, 11,
     ];
-    let fe = PostingSandbox::prepare_checked(&rt, w, "{}".into())
+    let fe = PostingSandbox::prepare_checked(&rt, &fw, "{}".into())
         .err()
-        .ok_or("f")?;
-    assert_eq!(
-        (fe.status, fe.code.as_str()),
-        (422, WASM_FLOAT_FORBIDDEN_CODE)
-    );
-
-    let ok_g =
-        PostingSandbox::prepare_checked(&rt, &posting_guest::guest(43, "USD")?, "{}".into())?;
-    let fail_g =
-        PostingSandbox::prepare_checked(&rt, &posting_guest::guest(99, "USD")?, "{}".into())?;
-    let c = CurrencyCode::USD;
-    let mk_l = |n, d, r| -> Res<PostingLine> {
-        let lid = PrefixedUlid::from_parts("jln", 1, 0, n)?;
-        let aid = PrefixedUlid::from_parts("acc", 1, 0, n)?;
-        Ok(PostingLine {
-            line_id: lid,
-            account_id: aid,
-            debit: Money::new(d, c)?,
-            credit: Money::new(r, c)?,
-        })
+        .ok_or("float")?;
+    is_err(fe, 422, "WASM_FLOAT_FORBIDDEN");
+    let m0 = MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: 0,
     };
-    let base = vec![mk_l(1, 43, 0)?, mk_l(2, 0, 43)?];
+    let ops = [I32Const(112), I64Const(16), I64Store(m0)];
+    let ok_w = posting_guest::guest(43, "USD")?;
+    let bad_b = posting_guest::guest(99, "USD")?;
+    let bad_o = posting_guest::metered_guest(43, "USD", 1, &ops)?;
+    let ca = aifina_testkit::human_ctx("chief_accountant");
+    let mut ca2 = aifina_testkit::human_ctx("chief_accountant");
+    ca2.tenant_id = ca.tenant_id.clone();
+    let cb = aifina_testkit::human_ctx("chief_accountant");
+    let (e1, e2) = (ExtensionId::generate(), ExtensionId::generate());
+    let (mc1, mc2) = (man(&bad_b, 1, false)?, man(&bad_o, 2, true)?);
+    let (md1, md2) = (man(&bad_o, 1, false)?, man(&ok_w, 2, true)?);
+    let (oa, ta, tb) = (
+        ca.org_id.as_str(),
+        ca.tenant_id.as_str(),
+        cb.tenant_id.as_str(),
+    );
+    let ins_p = format!(
+        "INSERT INTO ext_plugin VALUES('{e1}',1,'nc','1','1','{mc1}','ACTIVE','third_party_wasm',FALSE),('{e2}',1,'cr','1','1','{mc2}','ACTIVE','third_party_wasm',FALSE);"
+    );
+    let ins_o = format!(
+        "INSERT INTO ext_plugin_org VALUES('{e1}','{oa}',1,'nc',TRUE,NULL,NULL),('{e2}','{oa}',1,'cr',TRUE,NULL,NULL);"
+    );
+    let upd_p = format!(
+        "UPDATE ext_plugin SET manifest='{md1}' WHERE id='{e1}'; UPDATE ext_plugin SET manifest='{md2}' WHERE id='{e2}';"
+    );
+    let rsbu = format!(
+        "debit,{CASH_VERSION},43,USD|credit,{RECEIVABLE_VERSION},43,USD|debit,{CASH_VERSION},17,USD|credit,{RECEIVABLE_VERSION},17,USD"
+    );
+    let open = json!({"date":"2026-03-01"});
 
-    // SQLite 3.54+ STRICT: critical rollback, non-critical quarantine, 3-trap escalation, replay.
-    let mut conn = Connection::open_in_memory()?;
-    conn.execute_batch(&entity_envelope::compile_extension_isolation_ddl(false)?)?;
-    conn.execute_batch("CREATE TABLE t_lines (id TEXT PRIMARY KEY, acc TEXT NOT NULL, dr INTEGER NOT NULL, cr INTEGER NOT NULL, ccy TEXT NOT NULL) STRICT; CREATE TABLE t_seals (id TEXT PRIMARY KEY, n INTEGER NOT NULL) STRICT;")?;
-    let (ta, tb) = (TenantId::generate(), TenantId::generate());
-    let (oa, ob) = (OrgId::generate(), OrgId::generate());
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let d1 = DocumentId::generate();
-    let i1 = inp(&ta, &oa, &d1, &base, 1_700_000_001_000);
-    let h1 = [reg(1, 10, false, &ok_g), reg(2, 20, true, &fail_g)];
-    let e = SixPhasePostingPipeline::execute(&mut SqliteTx(&tx), &i1, &h1)
-        .await
-        .err()
-        .ok_or("c")?;
-    assert_eq!((e.status, e.code.as_str()), (422, "posting-error"));
-    tx.rollback()?;
-    let q0 = "SELECT (SELECT COUNT(*) FROM t_lines)+(SELECT COUNT(*) FROM t_seals)+(SELECT COUNT(*) FROM ext_quarantine_backlog)";
-    assert_eq!(conn.query_row(q0, [], |r| r.get::<_, i64>(0))?, 0);
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let doc_ok = DocumentId::generate();
-    let i2 = inp(&ta, &oa, &doc_ok, &base, 1_700_000_002_000);
-    let h2 = [reg(1, 10, false, &fail_g), reg(2, 20, true, &ok_g)];
-    let out = SixPhasePostingPipeline::execute(&mut SqliteTx(&tx), &i2, &h2).await?;
+    // 1. SQLite 3.54+ STRICT production host (`SqliteLifecycleHost` + `LocalImmediateTx`).
+    let dir = tempfile::tempdir()?;
+    let (dp, dek) = (dir.path().join("p.aifina"), Zeroizing::new([0x44; 32]));
+    let host = SqliteLifecycleHost::open(dp, &dek, SyncProfile::Normal, DeviceProfile::Desktop, 1)?;
+    let acc = cash_and_receivable_accounts(oa, "USD");
+    let seed = format!(
+        "CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,active_lineage_id TEXT NOT NULL) STRICT; INSERT INTO _aifina_authority_state VALUES(1,'NODE_A'); CREATE TABLE sys_doc_sequence(series_key TEXT PRIMARY KEY,last_number INTEGER NOT NULL) STRICT; INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES('{oa}','{ta}',1,'Co','US','USD','LEGAL_ENTITY',1,'ACTIVE','{{}}'); {acc} {ins_p} {ins_o}"
+    );
+    let tx = host.begin_immediate_write().await?;
+    sq_mig(tx.conn()?)?;
+    aifina_store_sqlite::apply_journal_migration(tx.conn()?)?;
+    tx.conn()?.execute_batch(&seed)?;
     tx.commit()?;
-    assert_eq!(
-        (out.http_status, out.completed_phases[0]),
-        (200, "PRE_ENRICH")
-    );
-    assert_eq!(out.quarantine_entries[0].1, QuarantineStatus::Pending);
-    assert!(
-        out.savepoint_trace
-            .iter()
-            .any(|s| s == "ROLLBACK TO SAVEPOINT hook_1")
-    );
-    assert!(
-        out.savepoint_trace
-            .iter()
-            .any(|s| s == "RELEASE SAVEPOINT hook_2")
-    );
-    let sums: (i64, i64, i64) =
-        conn.query_row("SELECT SUM(dr),SUM(cr),COUNT(*) FROM t_lines", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-    assert_eq!(sums, (60, 60, 4));
-
-    for step in 2_i64..=3 {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let doc = DocumentId::generate();
-        let i3 = inp(&ta, &oa, &doc, &[], 1_700_000_002_000 + step * 1_000);
-        let h3 = [reg(1, 10, false, &fail_g)];
-        let o = SixPhasePostingPipeline::execute(&mut SqliteTx(&tx), &i3, &h3).await?;
-        tx.commit()?;
-        let exp = if step == 3 {
-            QuarantineStatus::Quarantined
-        } else {
-            QuarantineStatus::Pending
-        };
-        assert_eq!(o.quarantine_entries[0].1, exp);
-    }
-    let up = "UPDATE ext_quarantine_backlog SET status='REPLAYED',row_version=row_version+1 WHERE tenant_id=?1 AND document_id=?2";
-    assert_eq!(conn.execute(up, params![ta.as_str(), doc_ok.as_str()])?, 1);
-
-    // PG 19 Docker: InitPlan FORCE RLS + 6-phase per-hook savepoints + cross-tenant isolation.
-    let pg = PG19
-        .get_or_init(|| TestPg19::start("posting_savepoint", "aifina", "aifina_test"))
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let admin = PgPool::connect(&pg.dsn("aifina", "postgres", "aifina_test")).await?;
-    let boot = "CREATE SCHEMA IF NOT EXISTS axioma; DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='aifina_owner') THEN CREATE ROLE aifina_owner NOLOGIN; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='axioma_app') THEN CREATE ROLE axioma_app LOGIN PASSWORD 'app_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='axioma_ledger_guard') THEN CREATE ROLE axioma_ledger_guard NOLOGIN NOBYPASSRLS; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='aifina_runtime') THEN CREATE ROLE aifina_runtime NOLOGIN; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='aifina_worker') THEN CREATE ROLE aifina_worker NOLOGIN; END IF; END $$; GRANT USAGE ON SCHEMA axioma, public TO axioma_app, axioma_ledger_guard; CREATE TABLE IF NOT EXISTS public.t_pg_lines (id TEXT PRIMARY KEY, acc TEXT NOT NULL, dr BIGINT NOT NULL, cr BIGINT NOT NULL, ccy TEXT NOT NULL); CREATE TABLE IF NOT EXISTS public.t_pg_seals (id TEXT PRIMARY KEY, n BIGINT NOT NULL); GRANT SELECT, INSERT, UPDATE, DELETE ON public.t_pg_lines, public.t_pg_seals TO axioma_app;";
-    sqlx::raw_sql(boot).execute(&admin).await?;
-    let m2 = include_str!(
-        "../../../infra/pg19/migrations/0002_8guc_initplan_helpers_and_paired_rls_installer.sql"
-    );
-    sqlx::raw_sql(m2).execute(&admin).await?;
-    let ddl = entity_envelope::compile_extension_isolation_ddl(true)?;
-    sqlx::raw_sql(AssertSqlSafe(ddl)).execute(&admin).await?;
-    for tbl in ["axioma_ref_tombstone", "ext_quarantine_backlog"] {
-        let q = "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname=$1";
-        let f: (bool, bool) = sqlx::query_as(q).bind(tbl).fetch_one(&admin).await?;
-        assert_eq!(f, (true, true));
-    }
-    let app = PgPool::connect(&pg.dsn("aifina", "axioma_app", "app_pass")).await?;
-    let ins = "INSERT INTO public.axioma_ref_tombstone (tenant_id,ref_id,entity_type,display_code,display_name,archived_at,is_sensitive,direction_scope) VALUES ($1,$2,'ent_project','P1',$3,1700000000000,$4,$5)";
-    for (k, name, sens, dir) in [
-        (1, "A-Pub", false, "dir_A"),
-        (2, "A-Sec", true, "dir_A"),
-        (3, "B-Pub", false, "dir_B"),
-    ] {
-        let (t, o) = if k < 3 { (&ta, &oa) } else { (&tb, &ob) };
-        let mut tx = pg_tx(&app, t, o, "*", "true").await?;
-        sqlx::query(ins)
-            .bind(t.as_str())
-            .bind(format!("prj_01J0000000000000000000000{k}"))
-            .bind(name)
-            .bind(sens)
-            .bind(dir)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-    }
-    let mut tx_a = pg_tx(&app, &ta, &oa, "dir_A", "false").await?;
-    let vis: Vec<String> =
-        sqlx::query_scalar("SELECT display_name FROM public.axioma_ref_tombstone ORDER BY ref_id")
-            .fetch_all(&mut *tx_a)
-            .await?;
-    assert_eq!(vis, vec!["A-Pub"]);
-    let bad = "INSERT INTO public.axioma_ref_tombstone (tenant_id,ref_id,entity_type,display_code,display_name,archived_at) VALUES ($1,'prj_01J00000000000000000000099','ent_project','X','Cross',1700000000000)";
-    let err = sqlx::query(bad)
-        .bind(tb.as_str())
-        .execute(&mut *tx_a)
+    sq(&host, &ca, "register.period.open", &open, 1_700_000_000_000).await?;
+    let d1 = DocumentId::generate();
+    sq_draft(&host, &ca, &d1, 1_700_000_000_100).await?;
+    let pv = post_v(&ca, &d1)?;
+    let se = sq(&host, &ca, "doc.primary.post", &pv, 1_700_000_001_000)
         .await
-        .err()
-        .ok_or("RLS")?;
+        .unwrap_err();
+    is_err(se, 422, "posting-error");
+    assert_eq!(sq1(&host, &ca, SQ_ST, d1.as_str()).await?, "DRAFT,0,0,0,0");
+    let tx = host.begin_immediate_write().await?;
+    tx.conn()?.execute_batch(&upd_p)?;
+    tx.commit()?;
+    sq(
+        &host,
+        &ca,
+        "doc.primary.post",
+        &post_v(&ca, &d1)?,
+        1_700_000_002_000,
+    )
+    .await?;
+    assert_eq!(sq1(&host, &ca, SQ_ST, d1.as_str()).await?, "POSTED,2,8,2,1");
+    assert_eq!(sq1(&host, &ca, SQ_RSBU, "").await?, rsbu);
     assert_eq!(
-        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        sq1(&host, &ca, SQ_Q1, "").await?,
+        "qbl_,delta_validate,PENDING,1"
+    );
+    for step in 2_i64..=3 {
+        let (d, ts) = (DocumentId::generate(), 1_700_000_002_000 + step * 1_000);
+        sq_draft(&host, &ca, &d, ts - 500).await?;
+        sq(&host, &ca, "doc.primary.post", &post_v(&ca, &d)?, ts).await?;
+    }
+    assert_eq!(sq1(&host, &ca, SQ_LQ, "").await?, "QUARANTINED,3");
+    let tx = host.begin_immediate_write().await?;
+    aifina_store_sqlite::tenant_isolation::bind_tenant_context(tx.conn()?, &ca)?;
+    let uq = format!(
+        "UPDATE ext_quarantine_backlog SET status='REPLAYED',row_version=row_version+1 WHERE tenant_id='{ta}' AND document_id='{d1}'"
+    );
+    tx.conn()?.execute(&uq, [])?;
+    tx.commit()?;
+    assert_eq!(sq1(&host, &ca, SQ_RQ, d1.as_str()).await?, "REPLAYED,2");
+
+    // 2. PG 19 production host (`PgCommandBus` + `TenantTx` + `aifina_runtime` NOBYPASSRLS).
+    let start = || TestPg19::start("posting_savepoint", "aifina", "aifina_test");
+    let pg19 = PG19.get_or_init(start).as_ref().map_err(Clone::clone)?;
+    let adm = PgPool::connect(&pg19.dsn("aifina", "postgres", "aifina_test")).await?;
+    let pg_init = format!("{PG_INIT}\nALTER ROLE aifina_runtime PASSWORD 'app_pass';");
+    pg_exec(&adm, None, pg_init).await?;
+    metadata_database::apply_dp_ddl(&adm).await?;
+    pg_mig(&adm).await?;
+    for c in [&ca, &ca2, &cb] {
+        let (t, o) = (c.tenant_id.as_str(), c.org_id.as_str());
+        metadata_database::seed_pg_org_and_accounts(&adm, t, o, 1, "ACTIVE", false).await?;
+    }
+    pg_exec(&adm, Some(&ca), acc).await?;
+    for t in ["axioma_ref_tombstone", "ext_quarantine_backlog"] {
+        let fl: (bool, bool) = sqlx::query_as(PG_RLS).bind(t).fetch_one(&adm).await?;
+        assert_eq!(fl, (true, true));
+    }
+    let app = PgPool::connect(&pg19.dsn("aifina", "aifina_runtime", "app_pass")).await?;
+    let (da, db) = (
+        "dir_01J00000000000000000000011",
+        "dir_01J00000000000000000000022",
+    );
+    let s1 = format!(
+        "{T_HDR} ('{ta}','prj_01J00000000000000000000001','ent_project','P1','A-Pub',1700000000000,false,'{da}'),('{ta}','prj_01J00000000000000000000002','ent_project','P1','A-Sec',1700000000000,true,'{da}')"
+    );
+    let s2 = format!(
+        "{T_HDR} ('{tb}','prj_01J00000000000000000000003','ent_project','P1','B-Pub',1700000000000,false,'{db}')"
+    );
+    pg_exec(&app, Some(&ca), s1).await?;
+    pg_exec(&app, Some(&cb), s2).await?;
+    let mut sca = ca.clone();
+    (sca.read_sensitive, sca.visible_direction_ids) = (false, da.into());
+    let mut txa = begin_write_tx(&app, &sc(&sca)?).await?;
+    let q_t = "SELECT display_name FROM public.axioma_ref_tombstone ORDER BY ref_id";
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(q_t)
+            .fetch_all(txa.conn())
+            .await?,
+        vec!["A-Pub"]
+    );
+    let bad_t = format!(
+        "{T_HDR} ('{tb}','prj_01J00000000000000000000099','ent_project','P1','X',1700000000000,false,'{da}')"
+    );
+    let re = sqlx::raw_sql(AssertSqlSafe(bad_t))
+        .execute(txa.conn())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        re.as_database_error().and_then(|e| e.code()).as_deref(),
         Some("42501")
     );
-    tx_a.rollback().await?;
-
-    let mut tx_p = pg_tx(&app, &ta, &oa, "*", "true").await?;
-    let dp = DocumentId::generate();
-    let ip = inp(&ta, &oa, &dp, &base, 1_700_000_010_000);
-    let hp = [reg(1, 31, false, &fail_g), reg(2, 32, true, &ok_g)];
-    let out = SixPhasePostingPipeline::execute(&mut PgTx(&mut tx_p), &ip, &hp).await?;
-    tx_p.commit().await?;
-    assert_eq!((out.http_status, out.quarantine_entries.len()), (200, 1));
-    let mut tx_b = pg_tx(&app, &tb, &ob, "*", "true").await?;
-    let cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.ext_quarantine_backlog")
-        .fetch_one(&mut *tx_b)
-        .await?;
-    assert_eq!(cnt, 0);
-    tx_b.rollback().await?;
+    drop(txa);
+    let rtr = Arc::new(PlacementRouter::new_empty());
+    rtr.register_pod_pools("aifina", app.clone(), app.clone());
+    rtr.seed_l1_route(PodRoute {
+        org_id: oa.into(),
+        pod_id: "aifina".into(),
+        db_name: "aifina".into(),
+        tier_kind: PodTierKind::DedicatedDb,
+        placement_epoch: 1,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: app.clone(),
+        ro_pool: app.clone(),
+    });
+    let bus = PgCommandBus::new(rtr, Arc::new(PerOrgTokenBucket::new()));
+    pg_exec(&adm, None, ins_p).await?;
+    pg_exec(&adm, Some(&ca), ins_o).await?;
+    pg(&bus, &ca, "register.period.open", open).await?;
+    let pd = DocumentId::generate();
+    for (k, v) in drafts(&pd)? {
+        pg(&bus, &ca, k, v).await?;
+    }
+    let (p1, p2) = (post_v(&ca, &pd)?, post_v(&ca, &pd)?);
+    is_err(
+        pg(&bus, &ca, "doc.primary.post", p1).await.unwrap_err(),
+        422,
+        "posting-error",
+    );
+    assert_eq!(pg1(&app, &ca, PG_ST, pd.as_str()).await?, "DRAFT,0,0,0,0");
+    pg_exec(&adm, None, upd_p).await?;
+    pg(&bus, &ca, "doc.primary.post", p2).await?;
+    assert_eq!(pg1(&app, &ca, PG_ST, pd.as_str()).await?, "POSTED,2,8,2,1");
+    assert_eq!(pg1(&app, &ca, PG_RSBU, "").await?, rsbu);
+    assert_eq!(pg1(&app, &ca, PG_QQ, "").await?, "delta_validate,PENDING,1");
+    for o in [&ca2, &cb] {
+        assert_eq!(pg1(&app, o, PG_QN, "").await?, "0");
+    }
     Ok(())
 }
 
 #[test]
 fn ui_plugin_l1_forbids_sidebar_for_third_party_and_kill_switch_under_50ms() -> Res {
+    use ModuleEpochStatus::{Active, Parked, SecurityRevoked};
+    use PluginTrustTier::{Community, Verified};
     let reg = ContributionRegistry::default();
     let ok = json!({"component":"AfSection","id":"sec","children":[{"component":"AfCard","id":"c","children":[]}]});
-    let mk = |id, trust_tier, slot: &str, ui_schema_v2| UiPluginContributionV1 {
+    let bad = json!({"component":"AfSection","id":"s1","tenant_id":"forged"});
+    let (tab, wb) = ("doc.sales_invoice.tabs", "doc.waybill.tabs");
+    let (fb, ban) = (FALLBACK_EXTRA_ATTRIBUTES_SLOT, FORBIDDEN_THIRD_PARTY_SLOT);
+    let mk = |id, trust_tier, slot: &str, v: &Value| UiPluginContributionV1 {
         extension_ulid: ExtensionId::from_parts(1, 0, id),
         extension_slug: format!("pubhub.acme.e{id}"),
         module_id: format!("mod.acme.e{id}"),
         trust_tier,
         target_slot: slot.into(),
         priority: 5,
-        ui_schema_v2,
+        ui_schema_v2: v.clone(),
     };
-    let bad = json!({"component":"AfSection","id":"s1","tenant_id":"forged"});
-    let tab = "doc.sales_invoice.tabs";
-    let deny = [
-        (
-            71,
-            PluginTrustTier::Community,
-            FORBIDDEN_THIRD_PARTY_SLOT,
-            ok.clone(),
-            "aifina.ui_plugin.slot_forbidden",
-        ),
-        (
-            72,
-            PluginTrustTier::Verified,
-            tab,
-            bad,
-            "aifina.ui_plugin.forbidden_boundary_key",
-        ),
-    ];
-    for (id, t, s, v, code) in deny {
-        let e = reg.register(mk(id, t, s, v)).err().ok_or(code)?;
-        assert_eq!((e.status, e.code.as_str()), (403, code));
-    }
-    let allow = [
-        (73, PluginTrustTier::Verified, tab, ok.clone(), tab),
-        (
-            74,
-            PluginTrustTier::Community,
-            "doc.removed.extra",
-            ok,
-            FALLBACK_EXTRA_ATTRIBUTES_SLOT,
-        ),
-    ];
-    for (id, t, s, v, want) in allow {
-        assert_eq!(reg.register(mk(id, t, s, v))?, want);
+    is_err(
+        reg.register(mk(71, Community, ban, &ok)).unwrap_err(),
+        403,
+        "aifina.ui_plugin.slot_forbidden",
+    );
+    is_err(
+        reg.register(mk(72, Verified, tab, &bad)).unwrap_err(),
+        403,
+        "aifina.ui_plugin.forbidden_boundary_key",
+    );
+    for (id, t, s, x) in [
+        (73, Verified, tab, tab),
+        (74, Community, "doc.x", fb),
+        (75, Verified, wb, wb),
+    ] {
+        assert_eq!(reg.register(mk(id, t, s, &ok))?, x);
     }
     let flag = Arc::new(AtomicU8::new(0));
     reg.bind_kill_flag("mod.acme.e73", Arc::clone(&flag));
-    let ep = |generation, state| PlgModuleEpoch {
-        module_id: "mod.acme.e73".into(),
-        generation,
+    let ep = |m: &str, g, state| PlgModuleEpoch {
+        module_id: m.into(),
+        generation: g,
         state,
     };
-    reg.apply_module_epoch(ep(1, ModuleEpochStatus::Active));
-    let exp = BTreeMap::from([("mod.acme.e73".into(), 1)]);
-    assert_eq!(reg.resolve_slot("doc.sales_invoice.tabs", &exp).len(), 1);
+    let exp = |m: &str, g| BTreeMap::from([(m.into(), g)]);
+    reg.apply_module_epoch(ep("mod.acme.e73", 1, Active));
+    assert_eq!(reg.resolve_slot(tab, &exp("mod.acme.e73", 1)).len(), 1);
     let t0 = Instant::now();
-    reg.apply_module_epoch(ep(2, ModuleEpochStatus::SecurityRevoked));
-    assert!(reg.resolve_slot("doc.sales_invoice.tabs", &exp).is_empty());
-    assert_eq!(flag.load(Ordering::Acquire), KILL_SWITCH_HARD_REVOKED);
-    assert!(t0.elapsed().as_millis() < 50);
+    reg.apply_module_epoch(ep("mod.acme.e73", 2, SecurityRevoked));
+    assert!(reg.resolve_slot(tab, &exp("mod.acme.e73", 1)).is_empty());
+    let killed = flag.load(Ordering::Acquire) == KILL_SWITCH_HARD_REVOKED;
+    assert!(killed && t0.elapsed().as_millis() < 50);
+    for (m, g, s, sl, eg) in [
+        ("mod.acme.e73", 1, Active, tab, 1),
+        ("mod.acme.e73", 3, Active, tab, 3),
+        ("mod.acme.e75", 2, Parked, wb, 2),
+        ("mod.acme.e75", 1, Active, wb, 2),
+    ] {
+        reg.apply_module_epoch(ep(m, g, s));
+        assert!(reg.resolve_slot(sl, &exp(m, eg)).is_empty());
+    }
     Ok(())
 }

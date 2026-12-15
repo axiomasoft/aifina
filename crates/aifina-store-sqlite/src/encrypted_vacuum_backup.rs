@@ -42,6 +42,10 @@ pub(crate) fn snapshot_destination(database: Option<&str>) -> bool {
             .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+pub(crate) fn is_copying_snapshot() -> bool {
+    COPYING_SNAPSHOT.get()
+}
+
 struct StagingDirGuard {
     path: PathBuf,
     armed: bool,

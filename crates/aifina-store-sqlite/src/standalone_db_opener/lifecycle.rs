@@ -198,6 +198,7 @@ impl SqliteLifecycleHost {
             let tx = conn.unchecked_transaction().map_err(backend)?;
             let result = dual_db_sql::verify_binding(&tx, &ctx, bootstrap.as_deref())
                 .and_then(|()| read(&tx, &ctx));
+            crate::tenant_isolation::clear_tenant_context(&tx).map_err(backend)?;
             if result.is_ok() {
                 tx.commit().map_err(backend)?;
             }

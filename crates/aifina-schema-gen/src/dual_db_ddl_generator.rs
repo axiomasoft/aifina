@@ -218,29 +218,31 @@ pub struct DualDbDdlCompiler;
 const ENV_SENTINEL: &str = "ext_axioma_envelope_sentinel_tbl";
 fn bridge_sql(
     t: &TableSpec,
+    dst: &str,
     run: impl FnOnce(&TableSpec) -> Result<String, SchemaGenError>,
 ) -> Result<String, SchemaGenError> {
-    if !is_valid_sql_ident(t.name) || !(t.name.starts_with("axioma_") || t.name.starts_with("ent_"))
-    {
+    let keep = dst == t.name && !(t.name.starts_with("axioma_") || t.name.starts_with("ent_"));
+    if !is_valid_sql_ident(t.name) || keep {
         return run(t);
     }
     let mut b = t.clone();
     b.name = ENV_SENTINEL;
-    run(&b).map(|s| s.replace(ENV_SENTINEL, t.name)).map_err(
-        |SchemaGenError::InvalidTableSpec { detail, .. }| SchemaGenError::InvalidTableSpec {
+    run(&b).map(|s| s.replace(ENV_SENTINEL, dst)).map_err(|e| {
+        let SchemaGenError::InvalidTableSpec { detail, .. } = e;
+        SchemaGenError::InvalidTableSpec {
             table: t.name.to_owned(),
             detail,
-        },
-    )
+        }
+    })
 }
 
 impl DualDbDdlCompiler {
     /// Validates structural, namespace, `SyncClass`, PII Vault, and parity invariants.
     pub fn validate(t: &TableSpec) -> Result<(), SchemaGenError> {
-        bridge_sql(t, |s| {
+        let f = |s: &TableSpec| {
             axioma_schema_gen::DualDbDdlCompiler::validate(s).map(|()| String::new())
-        })
-        .map(|_| ())
+        };
+        bridge_sql(t, t.name, f).map(|_| ())
     }
 
     /// Column declaration used for PostgreSQL installation and additive upgrades.
@@ -257,23 +259,34 @@ impl DualDbDdlCompiler {
 
     /// Compiles a single [`TableSpec`] into PostgreSQL 19.0 DDL with AiFina hooks.
     pub fn compile_pg19(t: &TableSpec) -> Result<String, SchemaGenError> {
-        bridge_sql(t, |s| {
+        bridge_sql(t, t.name, |s| {
             axioma_schema_gen::DualDbDdlCompiler::compile_pg19_with_hooks(s, &AifinaDdlHooks)
         })
     }
 
     /// Compiles a single [`TableSpec`] into SQLite 3.54+ `STRICT` DDL with AiFina hooks.
     pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
-        bridge_sql(t, |s| {
+        let env = crate::entity_envelope::AxiomaEntityEnvelope::validate_table(t).is_ok();
+        let dst = if env {
+            format!("_raw_{}", t.name)
+        } else {
+            t.name.into()
+        };
+        let f = |s: &TableSpec| {
             axioma_schema_gen::DualDbDdlCompiler::compile_sqlite_strict_with_hooks(
                 s,
                 &AifinaDdlHooks,
             )
-        })
+        };
+        let mut sql = bridge_sql(t, &dst, f)?;
+        if env {
+            crate::entity_envelope::AxiomaEntityEnvelope::append_sqlite_isolated_view(t, &mut sql);
+        }
+        Ok(sql)
     }
 
     pub(crate) fn sqlite_table(t: &TableSpec) -> Result<String, SchemaGenError> {
-        bridge_sql(t, |s| {
+        bridge_sql(t, t.name, |s| {
             axioma_schema_gen::DualDbDdlCompiler::sqlite_table_with_hooks(s, &AifinaDdlHooks)
         })
     }

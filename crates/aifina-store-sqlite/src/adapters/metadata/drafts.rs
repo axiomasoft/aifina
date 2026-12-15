@@ -20,9 +20,9 @@ impl DocumentRepository for Repository<'_> {
         base: Option<aifina_ledger::domain::journal::PostingGroup>,
         key: &str,
     ) -> Result<(), ProblemDetails> {
-        let ctx = self.ctx;
-        let sandbox = self.sandbox;
-        super::posting_hooks::post(self, ctx, sandbox, document, date, currency, base, key).await
+        let (ctx, sandbox, now) = (self.ctx, self.sandbox, self.now);
+        super::posting_hooks::post(self, ctx, sandbox, document, date, currency, base, key, now)
+            .await
     }
 
     async fn commit_journal(

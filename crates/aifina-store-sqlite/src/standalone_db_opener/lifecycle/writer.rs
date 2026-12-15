@@ -20,6 +20,7 @@ impl LocalImmediateTx {
     pub fn commit(mut self) -> Result<(), SqliteOpenError> {
         let guard = self.guard.take().ok_or(SqliteOpenError::Unavailable)?;
         let (conn, _) = guard.as_ref().ok_or(SqliteOpenError::Unavailable)?;
+        let _ = crate::tenant_isolation::clear_tenant_context(conn);
         conn.execute_batch("COMMIT;").map_err(|e| {
             if !conn.is_autocommit() {
                 let _ = conn.execute_batch("ROLLBACK;");
@@ -33,9 +34,11 @@ impl Drop for LocalImmediateTx {
     fn drop(&mut self) {
         if let Some(guard) = self.guard.take()
             && let Some((conn, _)) = guard.as_ref()
-            && !conn.is_autocommit()
         {
-            let _ = conn.execute_batch("ROLLBACK;");
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK;");
+            }
+            let _ = crate::tenant_isolation::clear_tenant_context(conn);
         }
     }
 }

@@ -11,6 +11,9 @@ mod repo_helpers;
 mod repository;
 
 pub use migration::{apply_settlement_migration, install_connection_authorizer};
+pub(crate) fn migration_scope_guard() -> migration::MigrationScopeGuard {
+    migration::MigrationScopeGuard::enter()
+}
 pub(crate) use reads::query;
 pub(crate) use repository::SqliteSettlementRepository;
 

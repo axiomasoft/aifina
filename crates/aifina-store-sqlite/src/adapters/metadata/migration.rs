@@ -12,6 +12,7 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             "metadata upgrade requires an active write transaction",
         ));
     }
+    let _mig = crate::adapters::settlement::migration_scope_guard();
     let installed: bool = conn
         .query_row(
             include_str!("../../../sql/metadata/is_installed.sql"),
@@ -24,7 +25,9 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_index_job') \
                  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_promote_run') \
-                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ext_physical_name_map')",
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ext_physical_name_map') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='axioma_ref_tombstone') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ext_quarantine_backlog')",
                 [],
                 |row| row.get(0),
             )
@@ -33,7 +36,10 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             for table in baseline_table_specs().into_iter().filter(|t| {
                 t.name.starts_with("studio_")
                     || t.name.starts_with("cst_")
-                    || t.name == "ext_physical_name_map"
+                    || matches!(
+                        t.name,
+                        "ext_physical_name_map" | "axioma_ref_tombstone" | "ext_quarantine_backlog"
+                    )
             }) {
                 let ddl = DualDbDdlCompiler::compile_sqlite_strict(&table).map_err(backend)?;
                 conn.execute_batch(&ddl).map_err(backend)?;
