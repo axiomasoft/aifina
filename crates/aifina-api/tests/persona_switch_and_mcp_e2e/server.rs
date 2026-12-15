@@ -17,7 +17,7 @@ pub(super) async fn boot_server() -> Result<LiveServer, String> {
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let token = shutdown.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -108,7 +108,7 @@ pub(super) fn register_user(
             )
             .map_err(|e| e.to_string())?;
     }
-    srv.state.register_bearer_session(
+    crate::jwt_harness::on(&srv.state).reg(
         token,
         BearerSession {
             tenant_id: srv.tenant_id.clone(),

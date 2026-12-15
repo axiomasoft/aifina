@@ -11,6 +11,8 @@
 //!    - Read with `X-Min-Wal-Lsn` executes top-level `WAIT FOR LSN` (`standby_replay`) -> `standby_replica`
 //!    - Pausing standby WAL replay forces `500 ms` timeout and transparent `primary_fallback` (`0` stale reads).
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,9 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use aifina_api::{
-    ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig, build_router,
-};
+use aifina_api::{ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, PgServerConfig};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, SessionId,

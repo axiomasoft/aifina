@@ -52,7 +52,8 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)
         &[("finance", "cfo")],
         |state| {
             let setup = || -> Check {
-                let session = state.lookup_bearer_session("finance").ok_or("finance")?;
+                let session =
+                    authenticated_http::jwt_harness::lookup(state, "finance").ok_or("finance")?;
                 let grant = |n: u64, role: aifina_authz::PersonaId| -> Check<_> {
                     let mut s = session.clone();
                     s.actor_id = auth(n).principal;
@@ -82,7 +83,7 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)
                         limited.clone()
                     };
                     s.visible_direction_ids = dir.into();
-                    state.register_bearer_session(name, s);
+                    authenticated_http::jwt_harness::on(state).reg(name, s);
                 }
                 for n in 1..=HELD {
                     let s = if n == AUDIT {
@@ -97,7 +98,7 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)
                         issued_at_epoch_seconds: jiff::Timestamp::now().as_second(),
                         max_age_seconds: 300,
                     });
-                    state.register_bearer_session(format!("user-{n}"), s);
+                    authenticated_http::jwt_harness::on(state).reg(format!("user-{n}"), s);
                 }
                 state
                     .authz

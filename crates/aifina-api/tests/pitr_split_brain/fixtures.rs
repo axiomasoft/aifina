@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_ports::{BoxFuture, CommandBus, HumanActorProof, SemanticQuery};
@@ -160,7 +160,7 @@ pub(crate) async fn setup_http_with_authority(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         bearer.clone(),
         BearerSession {
             tenant_id: ten,
@@ -190,7 +190,7 @@ pub(crate) async fn setup_http_with_authority(
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let stop = token.clone();
     let h = tokio::spawn(async move {
         let _ = axum::serve(listener, app)

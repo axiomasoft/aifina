@@ -137,6 +137,9 @@ pub(super) async fn handle_issue_ws_ticket(
         partner_mandate,
     ) {
         Ok((ticket, expires_at)) => {
+            if let Some(ep) = pctx.distributed_epochs {
+                state.ws_hub.bind_distributed_epochs(&ticket, ep);
+            }
             if state
                 .authz
                 .evaluate_and_record_trace(ctx, "studio.package.read", &Default::default(), now)
@@ -179,18 +182,12 @@ pub(super) async fn handle_ws_intents(
     let state_for_clock = Arc::clone(&state);
     let rctx = crate::ws::WsRevocationContext {
         hub: Arc::clone(&state.ws_hub),
-        check_local_epoch: Arc::new(move |actor| {
-            let loc = state_for_epoch.current_staff_epoch(actor);
-            loc.max(
-                state_for_epoch
-                    .auth_epochs
-                    .cached_flat_epoch("staff", actor.as_str()),
-            )
-        }),
+        check_local_epoch: Arc::new(move |actor| state_for_epoch.current_staff_epoch(actor)),
         clock_fn: Arc::new(move || current_epoch_secs(&state_for_clock)),
         partner_epoch_cache: Some(Arc::clone(&state.partner_epoch_cache)),
         partner_epoch_repo: state.partner_epoch_repo.clone(),
         partner_signal_delivery_paused: Some(Arc::clone(&state.partner_signal_delivery_paused)),
+        auth_epochs: Some(Arc::clone(&state.auth_epochs)),
     };
     handle_ws_intents_upgrade(&uri, &headers, ws, rctx, now).await
 }

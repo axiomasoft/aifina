@@ -1,6 +1,8 @@
 //! Exercise the HTTP compatibility counter in a dedicated process.
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use aifina_api::{
-    ApiConfig, ApiState, BearerSession, build_router,
+    ApiConfig, ApiState, BearerSession,
     mcp::legacy_2025_11_25_shim::mcp_legacy_2025_11_25_calls_total as calls,
 };
 use aifina_core::{
@@ -61,7 +63,7 @@ async fn mcp_stateless_pipeline() -> Result<(), Box<dyn std::error::Error>> {
         },
         aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "mcp-smoke",
         BearerSession {
             tenant_id: state.default_tenant_id.clone(),
@@ -77,7 +79,7 @@ async fn mcp_stateless_pipeline() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
     let state = Arc::new(state);
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let call = async |id: u32,
                       verb: &str,
                       version: &str,

@@ -83,7 +83,7 @@ pub(super) async fn verify(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    rej_state.register_bearer_session(
+    crate::jwt_harness::on(&rej_state).reg(
         "tok_bus_rej",
         BearerSession {
             tenant_id: tenants.c.tenant.clone(),
@@ -103,7 +103,7 @@ pub(super) async fn verify(
         .map_err(|e| e.to_string())?;
     let rej_addr = rej_listener.local_addr().map_err(|e| e.to_string())?;
     tokio::spawn(async move {
-        let _ = axum::serve(rej_listener, build_router(rej_state)).await;
+        let _ = axum::serve(rej_listener, crate::jwt_harness::router(rej_state)).await;
     });
 
     let outbox_before_rej: i64 =
@@ -175,7 +175,7 @@ pub(super) async fn verify(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    wrap_state.register_bearer_session(
+    crate::jwt_harness::on(&wrap_state).reg(
         "tok_bus_wrap",
         BearerSession {
             tenant_id: tenants.c.tenant.clone(),
@@ -195,7 +195,7 @@ pub(super) async fn verify(
         .map_err(|e| e.to_string())?;
     let wrap_addr = wrap_listener.local_addr().map_err(|e| e.to_string())?;
     tokio::spawn(async move {
-        let _ = axum::serve(wrap_listener, build_router(wrap_state)).await;
+        let _ = axum::serve(wrap_listener, crate::jwt_harness::router(wrap_state)).await;
     });
 
     let (st_wrap, hdr_wrap, body_wrap) = send_http(

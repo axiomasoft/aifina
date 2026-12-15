@@ -122,7 +122,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
             )
             .map_err(|e| e.to_string())?;
     }
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_r3_pg_owner",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -142,7 +142,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let tok_srv = shutdown.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)

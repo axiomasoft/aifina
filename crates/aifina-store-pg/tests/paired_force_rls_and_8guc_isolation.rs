@@ -4,12 +4,14 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+mod jwt_harness;
 pub mod support;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};

@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "persona_switch_and_mcp_e2e/server.rs"]
 mod server;
 use server::boot_server;
@@ -16,7 +18,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{
     McpToolDescriptor, McpToolRegistry, PayrollAccrualInput, SodGovernanceMode, TrustedMfaEvidence,
     UserRoleAssignment,

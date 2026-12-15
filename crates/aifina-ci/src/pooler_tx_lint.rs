@@ -116,19 +116,21 @@ pub fn scan_sql_fragment_for_pooler_violations(
                 });
             }
         }
+        let up = line_no_comment.to_ascii_uppercase();
         if !prev_is_func_attr
             && !session_set_reported
             && patterns.inline_axioma_set.is_match(line_no_comment)
+            && !up.contains("ALTER ROLE ")
+            && !up.contains("ALTER DATABASE ")
         {
-            let up = line_no_comment.to_ascii_uppercase();
-            if !up.contains("ALTER ROLE ") && !up.contains("ALTER DATABASE ") {
-                hits.push(LintHit {
-                    line: line_num,
-                    relative_file: rel_path.to_owned(),
-                    rule_code: "T13".to_owned(),
-                    message: "session-level SET axioma.* is forbidden under transaction pooling; use SET LOCAL or set_config('axioma.*', ..., true)".to_owned(),
-                });
-            }
+            hits.push(LintHit {
+                line: line_num,
+                relative_file: rel_path.to_owned(),
+                rule_code: "T13".to_owned(),
+                message:
+                    "session-level SET axioma.* forbidden; use SET LOCAL or set_config(..., true)"
+                        .to_owned(),
+            });
         }
         if patterns.bare_prepare.is_match(line_no_comment) {
             hits.push(LintHit {
@@ -208,6 +210,7 @@ struct RustSqlLiteralVisitor<'a> {
     rel_path: &'a str,
     hits: &'a mut Vec<LintHit>,
     first_err: Option<CiError>,
+    direct_migrator_concurrent_ddl: bool,
 }
 
 impl<'ast> Visit<'ast> for RustSqlLiteralVisitor<'_> {
@@ -236,11 +239,19 @@ impl<'ast> Visit<'ast> for RustSqlLiteralVisitor<'_> {
                 || upper.contains("PG_TRY_ADVISORY_LOCK")
             {
                 let line = u32::try_from(lit_str.span().start().line).unwrap_or(1);
+                let before = self.hits.len();
                 if let Err(e) =
                     scan_sql_fragment_for_pooler_violations(self.rel_path, line, &s, self.hits)
                 {
                     self.first_err = Some(e);
                     return;
+                }
+                if self.direct_migrator_concurrent_ddl && upper.contains("PG_TRY_ADVISORY_LOCK(") {
+                    let tail = self.hits.split_off(before);
+                    self.hits.extend(
+                        tail.into_iter()
+                            .filter(|h| !h.message.contains("pg_advisory_lock")),
+                    );
                 }
             }
         }
@@ -278,10 +289,14 @@ pub fn scan_file_for_pooler_tx(
                 path: rel.clone(),
                 detail: e.to_string(),
             })?;
+            let direct_migrator_concurrent_ddl = content.contains("connect_direct_migrator")
+                && content.contains("PgConnection::connect_with")
+                && content.contains("INDEX CONCURRENTLY");
             let mut visitor = RustSqlLiteralVisitor {
                 rel_path: &rel,
                 hits,
                 first_err: None,
+                direct_migrator_concurrent_ddl,
             };
             visitor.visit_file(&parsed);
             if let Some(err) = visitor.first_err {

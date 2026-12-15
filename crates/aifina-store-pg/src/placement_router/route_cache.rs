@@ -87,6 +87,15 @@ impl PlacementRouter {
         }
     }
 
+    /// Returns the cached L1 `placement_epoch` for `org_id`, if present.
+    #[must_use]
+    pub fn cached_placement_epoch(&self, org_id: &str) -> Option<i64> {
+        self.l1_routes
+            .read()
+            .ok()
+            .and_then(|g| g.get(org_id).map(|r| r.placement_epoch))
+    }
+
     /// Records a normalized post-commit WAL LSN watermark for `org_id` monotonically.
     pub fn record_post_commit_lsn(&self, org_id: &str, lsn: &str) {
         if let Some(norm) = normalize_pg19_wal_lsn(lsn)

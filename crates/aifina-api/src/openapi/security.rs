@@ -65,18 +65,13 @@ fn security_requirements(path: &str, method: &str) -> Value {
             by(&[SCHEME_BEARER, SCHEME_PROXYMA]),
             by(&[SCHEME_SIBLING, SCHEME_PROXYMA])
         ])
-    } else if matches!(method, "get" | "head" | "options") {
-        json!([
-            by(&[SCHEME_BEARER]),
-            by(&[SCHEME_BFF_COOKIE]),
-            by(&[SCHEME_SIBLING])
-        ])
     } else {
-        json!([
-            by(&[SCHEME_BEARER]),
-            by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF]),
-            by(&[SCHEME_SIBLING])
-        ])
+        let bff = if matches!(method, "get" | "head" | "options") {
+            by(&[SCHEME_BFF_COOKIE])
+        } else {
+            by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF])
+        };
+        json!([by(&[SCHEME_BEARER]), bff, by(&[SCHEME_SIBLING])])
     }
 }
 

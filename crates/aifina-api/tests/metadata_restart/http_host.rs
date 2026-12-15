@@ -1,6 +1,8 @@
 //! Exercise the real Axum pipeline, its leased TX2 and the cached wire response.
+#[path = "../support/jwt_harness.rs"]
+pub(crate) mod jwt_harness;
 use super::{DB, placement};
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
@@ -50,7 +52,7 @@ pub(super) async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Rout
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    jwt_harness::on(&state).reg(
         "metadata-session",
         BearerSession {
             tenant_id: ctx.tenant_id.clone(),
@@ -65,7 +67,7 @@ pub(super) async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Rout
             read_sensitive: false,
         },
     );
-    Ok((pool, build_router(Arc::new(state))))
+    Ok((pool, jwt_harness::router(Arc::new(state))))
 }
 pub(super) async fn post(
     app: &Router,

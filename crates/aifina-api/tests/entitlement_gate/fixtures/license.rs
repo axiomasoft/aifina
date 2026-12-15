@@ -62,7 +62,7 @@ pub(crate) fn register_test_actors(
             "builtin.chief_accountant",
         ),
     ] {
-        state.register_bearer_session(
+        crate::jwt_harness::on(state).reg(
             tok,
             BearerSession {
                 tenant_id: ten_id.clone(),

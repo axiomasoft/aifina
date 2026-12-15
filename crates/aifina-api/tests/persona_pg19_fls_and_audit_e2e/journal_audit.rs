@@ -210,7 +210,7 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
             false,
         ),
     ] {
-        state.register_bearer_session(
+        crate::jwt_harness::on(&state).reg(
             tok,
             BearerSession {
                 tenant_id: ten_id.clone(),
@@ -231,7 +231,7 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let tok_srv = shutdown.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -265,9 +265,8 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
     .map_err(|e| e.to_string())?;
     assert_eq!(persisted, "primary_accountant");
 
-    let sess = state
-        .lookup_bearer_session("tok_pg_owner")
-        .ok_or_else(|| "missing".to_owned())?;
+    let sess =
+        crate::jwt_harness::lookup(&state, "tok_pg_owner").ok_or_else(|| "missing".to_owned())?;
     assert_eq!(sess.active_role_id, "primary_accountant");
     assert!(!sess.read_sensitive);
     let next_ctx = TenantCtx {

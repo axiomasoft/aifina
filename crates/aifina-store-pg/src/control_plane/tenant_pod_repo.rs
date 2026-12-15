@@ -258,10 +258,13 @@ impl TenantPodRepo {
     ) -> Result<Option<TenantPlacementRecord>, PgStoreError> {
         let row = sqlx::query(
             "SELECT p.org_id, p.tenant_account_id, p.pod_id, p.db_name, p.affinity_bucket,
-                    p.quota_rank, p.placement_epoch, p.freeze_state,
+                    p.quota_rank,
+                    COALESCE(op.placement_epoch, p.placement_epoch) AS placement_epoch,
+                    COALESCE(op.freeze_state, p.freeze_state) AS freeze_state,
                     c.odyssey_rw_endpoint, c.odyssey_ro_endpoint, c.tier_kind
              FROM aifina_cp.cp_tenant_placement p
              JOIN aifina_cp.cp_pod_catalog c ON c.pod_id = p.pod_id
+             LEFT JOIN aifina_cp.org_placement op ON op.org_id = p.org_id
              WHERE p.org_id = $1",
         )
         .bind(org_id)

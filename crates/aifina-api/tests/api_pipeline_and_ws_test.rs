@@ -16,6 +16,8 @@
 
 #[path = "api_pipeline_and_ws_test/http_server.rs"]
 mod http_server;
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use http_server::http_request;
 use http_server::sign_sibling_jws;
 use http_server::spawn_test_server;
@@ -40,7 +42,7 @@ use std::time::Duration;
 
 use aifina_api::{
     ApiConfig, ApiState, BearerSession, KillSwitchSnapshot, SiblingJwsClaims, SiblingJwsHeader,
-    WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED, WS_INTENTS_SUBPROTOCOL, build_router,
+    WS_CLOSE_POLICY_VIOLATION, WS_CLOSE_STAFF_EPOCH_REVOKED, WS_INTENTS_SUBPROTOCOL,
     fill_ticket_entropy_with, jcs_json_response,
 };
 use aifina_authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};

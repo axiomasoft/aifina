@@ -1,8 +1,9 @@
 //! Shared authenticated HTTP + license harness for multi-org/multi-tenant VAT restart E2E.
 
+use super::jwt_harness;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use aifina_ports::HumanActorProof;
@@ -60,7 +61,7 @@ pub(super) async fn open_http(
             },
             SodGovernanceMode::SoloFasttrack,
         )?;
-        state.register_bearer_session(
+        jwt_harness::on(&state).reg(
             tok,
             BearerSession {
                 tenant_id: c.tenant_id.clone(),
@@ -83,7 +84,7 @@ pub(super) async fn open_http(
             max_age_seconds: 300,
         });
     }
-    Ok((pool, build_router(Arc::new(state)), bus))
+    Ok((pool, jwt_harness::router(Arc::new(state)), bus))
 }
 
 pub(super) async fn http_post(

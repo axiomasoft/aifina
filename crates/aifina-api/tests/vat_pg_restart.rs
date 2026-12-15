@@ -17,6 +17,8 @@ use aifina_store_pg::metadata_database as database;
 #[expect(dead_code, reason = "shared journal_host test fixtures")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
 #[path = "support/vat_http.rs"]

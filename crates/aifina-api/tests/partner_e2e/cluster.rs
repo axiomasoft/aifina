@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, PgServerConfig, build_router};
+use aifina_api::{ApiConfig, ApiState, PgServerConfig};
 use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL,
@@ -207,6 +207,8 @@ impl PgPartnerCluster {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
+            cp_entitlement_applier_dsn: None,
+            oidc: Default::default(),
             default_pod_id: Some("pod_01".to_owned()),
             default_pod_rw_dsn: Some(self.pod1_dsn.clone()),
             default_pod_ro_dsn: Some(self.pod1_dsn.clone()),
@@ -279,7 +281,7 @@ impl PgPartnerCluster {
             .await
             .map_err(|e| e.to_string())?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let app = build_router(Arc::clone(&state));
+        let app = crate::jwt_harness::router(Arc::clone(&state));
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });

@@ -47,7 +47,7 @@ async fn wire_kid_authenticates_only_its_bound_org() {
         .insert("kid-unbound".to_owned(), unbound_key.verifying_key());
 
     let mut parts = signed_parts("kid-bound", "bound-org-nonce-0001", &bound_key);
-    let (ctx, partner) = authenticate_and_verify_persona(
+    let (ctx, partner, _) = authenticate_and_verify_persona(
         &state,
         &mut parts,
         PATH,

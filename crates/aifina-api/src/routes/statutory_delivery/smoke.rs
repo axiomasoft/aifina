@@ -95,6 +95,7 @@ async fn signed_reply_requires_bound_human() -> std::result::Result<(), Error> {
         held_shared_pod_permit: false,
         partner_binding: None,
         partner_context: None,
+        distributed_epochs: None,
     };
     let s = Arc::new(ApiState::new(Default::default(), Default::default()));
     assert_eq!(reply(s.clone(), c.clone()).await.unwrap_err().status, 403);

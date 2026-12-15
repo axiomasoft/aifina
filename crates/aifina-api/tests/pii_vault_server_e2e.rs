@@ -25,6 +25,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -34,7 +36,7 @@ use aifina_api::pii_vault_runtime::{
     RegisteredRkn179Signer, Rkn179SignerConfigEntry, ServerPiiVaultStore,
 };
 use aifina_api::workers::crypto_shredding_scheduler::run_scheduled_expiry_tick;
-use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_core::{ActorId, ActorKind, OrgId, PrefixedUlid, SessionId, TenantId};
 use aifina_ports::{CommandBus, SemanticQuery};
 use aifina_store_pg::{
@@ -355,7 +355,7 @@ pub(crate) async fn start_live_http_multi(
                 aifina_authz::SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
-        state.register_bearer_session(
+        crate::jwt_harness::on(&state).reg(
             bearer.clone(),
             BearerSession {
                 tenant_id: ten_id,
@@ -377,7 +377,7 @@ pub(crate) async fn start_live_http_multi(
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(state);
+    let app = crate::jwt_harness::router(state);
     let stop = token.clone();
     let h = tokio::spawn(async move {
         let _ = axum::serve(listener, app)

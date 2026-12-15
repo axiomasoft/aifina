@@ -3,13 +3,30 @@ use aifina_licensing::{HwTraitKind, TrustedKeyRing, parse_hw_traits_json};
 use aifina_org::pii_vault::Rkn179EntityDetails;
 use std::{collections::BTreeMap, path::PathBuf};
 
+/// Production OIDC Ed25519 JWKS configuration loaded into [`crate::router::ApiState::new_production_pg`].
+#[derive(Clone, Default, Debug)]
+pub struct OidcServerConfig {
+    /// Optional OIDC JWKS HTTP URL (`/.well-known/jwks.json`).
+    pub jwks_url: Option<String>,
+    /// Optional inline OIDC JWKS JSON (`{"keys":[...]}`).
+    pub jwks_json: Option<String>,
+    /// Optional expected OIDC `iss` claim.
+    pub issuer: Option<String>,
+    /// Optional expected OIDC `aud` claim.
+    pub audience: Option<String>,
+}
+
 /// Fail-closed PostgreSQL runtime configuration for production [`crate::router::ApiState::new_production_pg`].
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PgServerConfig {
     /// Optional JSON configuration of the mTLS payroll egress gateway.
     pub payroll_egress_config_path: Option<PathBuf>,
     /// Control Plane PostgreSQL 19 DSN (`aifina_cp_runtime`).
     pub cp_dsn: String,
+    /// Dedicated Control Plane entitlement applier DSN (`cp_entitlement_applier`).
+    pub cp_entitlement_applier_dsn: Option<String>,
+    /// Production OIDC JWKS / issuer / audience configuration.
+    pub oidc: OidcServerConfig,
     /// Optional pre-warmed Data Plane pod ID.
     pub default_pod_id: Option<String>,
     /// Optional pre-warmed Data Plane RW Odyssey DSN (`aifina_runtime`).
@@ -77,6 +94,11 @@ impl std::fmt::Debug for PgServerConfig {
                 &self.payroll_egress_config_path,
             )
             .field("cp_dsn", &REDACTED)
+            .field(
+                "cp_applier",
+                &self.cp_entitlement_applier_dsn.as_ref().map(|_| REDACTED),
+            )
+            .field("oidc", &self.oidc)
             .field("default_pod_id", &self.default_pod_id)
             .field(
                 "default_pod_rw_dsn",
@@ -235,6 +257,13 @@ impl PgServerConfig {
         Ok(Self {
             payroll_egress_config_path: opt_var("AIFINA_PAYROLL_EGRESS_CONFIG").map(PathBuf::from),
             cp_dsn,
+            cp_entitlement_applier_dsn: opt_var("AIFINA_CP_ENTITLEMENT_APPLIER_DSN"),
+            oidc: OidcServerConfig {
+                jwks_url: opt_var("AIFINA_OIDC_JWKS_URL"),
+                jwks_json: opt_var("AIFINA_OIDC_JWKS_JSON"),
+                issuer: opt_var("AIFINA_OIDC_ISSUER"),
+                audience: opt_var("AIFINA_OIDC_AUDIENCE"),
+            },
             default_pod_id: opt_var("AIFINA_DP_POD_ID"),
             default_pod_rw_dsn: opt_var("AIFINA_DP_RW_DSN"),
             default_pod_ro_dsn: opt_var("AIFINA_DP_RO_DSN"),
@@ -308,6 +337,8 @@ mod tests {
         let config = PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: "postgres://cp_user:cp-secret@db:5432/cp".to_owned(),
+            cp_entitlement_applier_dsn: Some("postgres://ap:applier-secret@db:5432/cp".to_owned()),
+            oidc: OidcServerConfig::default(),
             default_pod_id: Some("pod-1".to_owned()),
             default_pod_rw_dsn: Some("postgres://rt:rw-secret@db:6432/dp".to_owned()),
             default_pod_ro_dsn: Some("postgres://rt:ro-secret@db:6433/dp".to_owned()),
@@ -338,6 +369,7 @@ mod tests {
         let printed = format!("{config:?} {config:#?}");
         for secret in [
             "cp-secret",
+            "applier-secret",
             "rw-secret",
             "ro-secret",
             "worker-secret",

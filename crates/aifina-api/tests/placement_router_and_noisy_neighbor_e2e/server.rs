@@ -37,6 +37,8 @@ pub(super) async fn open(
     let pg_cfg = PgServerConfig {
         payroll_egress_config_path: None,
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
+        cp_entitlement_applier_dsn: None,
+        oidc: Default::default(),
         default_pod_id: Some(POD_ID.to_owned()),
         default_pod_rw_dsn: Some(pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw")),
         default_pod_ro_dsn: Some(pg.odyssey_ro_dsn("aifina_runtime", "aifina_rt_pw")),
@@ -249,7 +251,7 @@ pub(super) async fn open(
                 SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
-        prod_state.register_bearer_session(
+        crate::jwt_harness::on(&prod_state).reg(
             tok,
             BearerSession {
                 tenant_id: ten.clone(),
@@ -266,7 +268,7 @@ pub(super) async fn open(
         );
     }
 
-    let app = build_router(Arc::clone(&prod_state));
+    let app = crate::jwt_harness::router(Arc::clone(&prod_state));
     let listener = TokioTcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;

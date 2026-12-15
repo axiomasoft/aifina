@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+mod jwt_harness;
 pub mod support;
 
 #[path = "online_mode_migration_cutover/fixtures.rs"]

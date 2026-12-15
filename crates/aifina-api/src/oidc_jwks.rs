@@ -1,225 +1,190 @@
-//! OIDC Ed25519 JWKS verifier (`ArcSwap<JwksKeyRing>`): unknown `kty` skip, strict `EdDSA`,
-//! single-flight refresh (`503` fail-closed) & unknown-`kid` rate-limit shield.
+//! OIDC Ed25519 JWKS verifier (`ArcSwap<JwksKeyRing>`), HTTP fetcher, single-flight refresh.
 use crate::router::BearerSession;
-use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails, SessionId, TenantId};
-use aifina_store_pg::EpochPair;
+use aifina_core::{ActorId, ActorKind, OrgId, ProblemDetails as P, SessionId, TenantId};
+use aifina_store_pg::EpochPair as Ep;
 use arc_swap::ArcSwap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey as Sk, VerifyingKey as Vk};
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-use std::{
-    collections::{HashMap, VecDeque},
-    future::Future,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
-/// Boxed future returned by [`JwksFetcher`].
-pub type JwksFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
-/// Pluggable JWKS JSON source (HTTP endpoint or deterministic test fixture).
-pub trait JwksFetcher: Send + Sync {
-    /// Fetches raw RFC 7517 JWKS JSON (`{"keys":[...]}`).
-    fn fetch_jwks_json(&self) -> JwksFuture<'_>;
-}
+
 /// Immutable Ed25519 verifying key ring swapped atomically via `ArcSwap`.
 #[derive(Debug, Clone, Default)]
-pub struct JwksKeyRing(HashMap<String, VerifyingKey>);
+pub struct JwksKeyRing(pub HashMap<String, Vk>);
 impl JwksKeyRing {
-    /// Inserts an Ed25519 verifying key directly.
-    pub fn insert(&mut self, kid: impl Into<String>, key: VerifyingKey) {
-        self.0.insert(kid.into(), key);
-    }
     /// Parses RFC 7517 JWKS JSON, keeping `OKP`/`Ed25519` keys and skipping unknown `kty`/`crv`.
-    pub fn from_jwks_json(raw: &str) -> Result<Self, ProblemDetails> {
-        let doc: Value = serde_json::from_str(raw).map_err(|e| err503(e.to_string()))?;
-        let arr = doc["keys"]
-            .as_array()
-            .ok_or_else(|| err503("missing keys".into()))?;
-        let mut keys = HashMap::new();
-        for e in arr {
+    pub fn from_jwks_json(raw: &str) -> Result<Self, P> {
+        let doc: Value = serde_json::from_str(raw).map_err(e503)?;
+        let arr = doc["keys"].as_array().ok_or_else(|| e503("keys"))?;
+        let parse = |e: &Value| {
             let s = |k| e.get(k).and_then(Value::as_str);
-            if s("kty") == Some("OKP")
-                && s("crv") == Some("Ed25519")
-                && s("alg").is_none_or(|a| a == "EdDSA")
-                && s("use").is_none_or(|u| u == "sig")
-                && let (Some(k), Some(x)) = (s("kid"), s("x"))
-                && let Ok(b) = B64.decode(x)
-                && let Ok(raw_k) = <[u8; 32]>::try_from(b.as_slice())
-                && let Ok(vk) = VerifyingKey::from_bytes(&raw_k)
-            {
-                keys.insert(k.to_owned(), vk);
-            }
-        }
-        Ok(Self(keys))
-    }
-    /// Returns active Ed25519 key count.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-    /// Returns `true` when the key ring has no active Ed25519 keys.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+            let ok = s("kty") == Some("OKP") && s("crv") == Some("Ed25519");
+            let ok2 = s("alg").is_none_or(|a| a == "EdDSA") && s("use").is_none_or(|u| u == "sig");
+            let (k, x) = (ok && ok2).then(|| s("kid").zip(s("x")))??;
+            let rk: [u8; 32] = B64.decode(x).ok()?.try_into().ok()?;
+            Some((k.to_owned(), Vk::from_bytes(&rk).ok()?))
+        };
+        Ok(Self(arr.iter().filter_map(parse).collect()))
     }
 }
-/// Lock-free Ed25519 JWKS verifier (`ArcSwap`) with single-flight refresh & unknown-`kid` shield.
+/// Lock-free Ed25519 JWKS verifier (`ArcSwap`) with single-flight refresh & rate-limit shield.
 #[derive(Default)]
 pub struct Ed25519JwksVerifier {
     ring: ArcSwap<JwksKeyRing>,
-    fetcher: Option<Arc<dyn JwksFetcher>>,
+    http: Option<(String, reqwest::Client)>,
     lock: AsyncMutex<()>,
     lim: Mutex<(HashMap<String, i64>, VecDeque<i64>)>,
-    refreshes: AtomicU64,
     iss: Option<String>,
     aud: Option<String>,
 }
-fn err401(m: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.auth.unauthenticated", m)
+fn e401(m: &str) -> P {
+    P::from_code("aifina.auth.unauthenticated", m)
 }
-fn err503(m: String) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.infra.upstream_unavailable", m).with_status(503)
+fn e503(m: impl ToString) -> P {
+    P::from_code("aifina.infra.upstream_unavailable", m.to_string()).with_status(503)
 }
+type TokOut = (BearerSession, Ep, Ep, i64);
 impl Ed25519JwksVerifier {
-    /// Creates a verifier seeded with `ring` and optional `fetcher`.
-    #[must_use]
-    pub fn new(ring: JwksKeyRing, fetcher: Option<Arc<dyn JwksFetcher>>) -> Self {
-        Self {
-            ring: ArcSwap::from_pointee(ring),
-            fetcher,
+    /// Builds a production verifier from [`crate::OidcServerConfig`].
+    pub fn from_config(cfg: crate::OidcServerConfig) -> Result<Self, P> {
+        let r = cfg.jwks_json.as_deref().map(JwksKeyRing::from_jwks_json);
+        let mut s = Self {
+            iss: cfg.issuer,
+            aud: cfg.audience,
             ..Self::default()
+        };
+        s.ring.store(Arc::new(r.transpose()?.unwrap_or_default()));
+        if let Some(u) = cfg.jwks_url {
+            let p = reqwest::redirect::Policy::none();
+            let cli = reqwest::Client::builder().no_proxy().redirect(p);
+            let cli = cli.timeout(std::time::Duration::from_secs(5)).build();
+            s.http = Some((u, cli.map_err(e503)?));
         }
+        Ok(s)
     }
-    /// Configures expected `iss` and `aud` claims.
-    #[must_use]
-    pub fn with_issuer_audience(mut self, iss: Option<String>, aud: Option<String>) -> Self {
-        (self.iss, self.aud) = (iss, aud);
-        self
-    }
-    /// Returns total upstream JWKS refresh attempts performed.
-    #[must_use]
-    pub fn refresh_attempts(&self) -> u64 {
-        self.refreshes.load(Ordering::Acquire)
+    /// Atomically registers an additional trusted Ed25519 verifying key in the active ring.
+    pub fn register_verifying_key(&self, kid: impl Into<String>, key: Vk) {
+        let mut next = (**self.ring.load()).clone();
+        next.0.insert(kid.into(), key);
+        self.ring.store(Arc::new(next));
     }
     /// Verifies a compact `EdDSA` JWS (`header.payload.sig`).
-    pub async fn verify_jws<T: DeserializeOwned>(
-        &self,
-        jws: &str,
-        now: i64,
-    ) -> Result<T, ProblemDetails> {
+    pub async fn verify_jws<T: DeserializeOwned>(&self, jws: &str, now: i64) -> Result<T, P> {
         let segs: Vec<&str> = jws.split('.').collect();
         let [h, p, s] = segs.as_slice() else {
-            return Err(err401("malformed JWS"));
+            return Err(e401("JWS"));
         };
-        let hb = B64.decode(h).map_err(|_| err401("hdr"))?;
-        let hdr: Value = serde_json::from_slice(&hb).map_err(|_| err401("hdr"))?;
+        let b64 = |v: &str| B64.decode(v).map_err(|_| e401("b64"));
+        let hdr: Value = serde_json::from_slice(&b64(h)?).map_err(|_| e401("hdr"))?;
         let kid = hdr["kid"].as_str().map(str::trim).unwrap_or_default();
-        if hdr["alg"] != "EdDSA" || kid.is_empty() {
-            return Err(err401("EdDSA only"));
-        }
+        (hdr["alg"] == "EdDSA" && !kid.is_empty())
+            .then_some(())
+            .ok_or_else(|| e401("EdDSA"))?;
         let vk = self.resolve_key(kid, now).await?;
-        let sig: [u8; 64] = B64
-            .decode(s)
-            .map_err(|_| err401("sig"))?
-            .try_into()
-            .map_err(|_| err401("sig"))?;
-        vk.verify_strict(format!("{h}.{p}").as_bytes(), &Signature::from_bytes(&sig))
-            .map_err(|_| err401("sig"))?;
-        let pb = B64.decode(p).map_err(|_| err401("payload"))?;
-        serde_json::from_slice(&pb).map_err(|_| err401("claims"))
+        let sig = Signature::from_bytes(&b64(s)?.try_into().map_err(|_| e401("sig"))?);
+        let msg = format!("{h}.{p}");
+        vk.verify_strict(msg.as_bytes(), &sig)
+            .map_err(|_| e401("sig"))?;
+        serde_json::from_slice(&b64(p)?).map_err(|_| e401("claims"))
     }
     /// Verifies an OIDC `at+jwt` access token and maps it to `(BearerSession, pol, stf, exp)`.
-    pub async fn verify_access_token(
-        &self,
-        jws: &str,
-        now: i64,
-    ) -> Result<(BearerSession, EpochPair, EpochPair, i64), ProblemDetails> {
+    pub async fn verify_access_token(&self, jws: &str, now: i64) -> Result<TokOut, P> {
         let c: Value = self.verify_jws(jws, now).await?;
         let exp = c["exp"].as_i64().unwrap_or(0);
-        if now >= exp || c["nbf"].as_i64().is_some_and(|n| now < n.saturating_sub(5)) {
-            return Err(err401("exp"));
-        }
-        if self.iss.as_deref().is_some_and(|i| c["iss"] != i)
-            || self.aud.as_deref().is_some_and(|a| c["aud"] != a)
-        {
-            return Err(err401("iss/aud"));
-        }
+        let ok_t = now < exp && !c["nbf"].as_i64().is_some_and(|n| now < n - 5);
+        let ok_i = self.iss.as_deref().is_none_or(|i| c["iss"] == i);
+        let ok_a = self.aud.as_deref().is_none_or(|a| c["aud"] == a);
+        (ok_t && ok_i && ok_a)
+            .then_some(())
+            .ok_or_else(|| e401("claims"))?;
         let u = |k: &str| c[k].as_u64().unwrap_or(1);
         let s = |k: &str| c[k].as_str().unwrap_or("");
-        let pol = EpochPair::new(u("policy_epoch_gen"), u("policy_epoch"));
-        let stf = EpochPair::new(u("staff_epoch_gen"), u("staff_epoch"));
-        let actor_kind = match c["actor_kind"].as_str() {
-            Some("ai") => ActorKind::Ai,
-            Some("service") => ActorKind::Service,
+        let pol = Ep::new(u("policy_epoch_gen"), u("policy_epoch"));
+        let stf = Ep::new(u("staff_epoch_gen"), u("staff_epoch"));
+        let actor_kind = match s("actor_kind") {
+            "ai" => ActorKind::Ai,
+            "service" => ActorKind::Service,
             _ => ActorKind::Human,
         };
         let sess = BearerSession {
-            tenant_id: TenantId::parse(s("ten")).map_err(|_| err401("ten"))?,
-            org_id: OrgId::parse(s("org")).map_err(|_| err401("org"))?,
-            actor_id: ActorId::parse(s("sub")).map_err(|_| err401("sub"))?,
+            tenant_id: TenantId::parse(s("ten")).map_err(|_| e401("ten"))?,
+            org_id: OrgId::parse(s("org")).map_err(|_| e401("org"))?,
+            actor_id: ActorId::parse(s("sub")).map_err(|_| e401("sub"))?,
             actor_kind,
-            session_id: SessionId::parse(s("sid")).map_err(|_| err401("sid"))?,
-            active_role_id: s("role").to_owned(),
+            session_id: SessionId::parse(s("sid")).map_err(|_| e401("sid"))?,
+            active_role_id: s("role").into(),
             policy_epoch: pol.counter,
             staff_epoch: stf.counter,
-            visible_direction_ids: s("visible_direction_ids").to_owned(),
+            visible_direction_ids: s("visible_direction_ids").into(),
             read_sensitive: c["read_sensitive"].as_bool().unwrap_or(false),
         };
         Ok((sess, pol, stf, exp))
     }
-    async fn resolve_key(&self, kid: &str, now: i64) -> Result<VerifyingKey, ProblemDetails> {
+    async fn resolve_key(&self, kid: &str, now: i64) -> Result<Vk, P> {
         if let Some(&vk) = self.ring.load().0.get(kid) {
             return Ok(vk);
         }
-        let Some(ref f) = self.fetcher else {
-            return Err(err401("unknown kid"));
+        let Some((ref url, ref cli)) = self.http else {
+            return Err(e401("kid"));
         };
         let _g = self.lock.lock().await;
         if let Some(&vk) = self.ring.load().0.get(kid) {
             return Ok(vk);
         }
         let ok = self.lim.lock().is_ok_and(|mut g| {
-            while g.1.front().is_some_and(|&t| now.saturating_sub(t) >= 60) {
-                g.1.pop_front();
+            g.1.retain(|&t| now - t < 60);
+            g.0.retain(|_, t| now - *t < 60);
+            let hit = g.1.len() < 5 && !g.0.get(kid).is_some_and(|&t| now - t < 10);
+            if hit {
+                g.0.insert(kid.to_owned(), now);
+                g.1.push_back(now);
             }
-            g.0.retain(|_, t| now.saturating_sub(*t) < 60);
-            if g.1.len() >= 5 || g.0.get(kid).is_some_and(|&t| now - t < 10) {
-                return false;
-            }
-            g.0.insert(kid.to_owned(), now);
-            g.1.push_back(now);
-            true
+            hit
         });
-        if !ok {
-            return Err(err401("rate-limited"));
+        ok.then_some(()).ok_or_else(|| e401("rate-limited"))?;
+        let r = cli.get(url).send().await.map_err(e503)?;
+        if !r.status().is_success() {
+            return Err(e503(r.status().as_u16()));
         }
-        self.refreshes.fetch_add(1, Ordering::AcqRel);
-        let ring = JwksKeyRing::from_jwks_json(&f.fetch_jwks_json().await.map_err(err503)?)?;
+        let ring = JwksKeyRing::from_jwks_json(&r.text().await.map_err(e503)?)?;
         let found = ring.0.get(kid).copied();
         self.ring.store(Arc::new(ring));
-        found.ok_or_else(|| err401("unknown kid"))
+        found.ok_or_else(|| e401("unknown kid"))
     }
 }
 /// Signs a compact `EdDSA` JWS (`header.payload.sig`).
 pub fn sign_ed25519_jws<T: Serialize>(
-    kid: &str,
-    typ: Option<&str>,
-    claims: &T,
-    sk: &SigningKey,
-) -> Result<String, ProblemDetails> {
-    let bad = |e: serde_json::Error| {
-        ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
-    };
-    let h = serde_json_canonicalizer::to_vec(
-        &serde_json::json!({"alg": "EdDSA", "kid": kid, "typ": typ}),
-    )
-    .map_err(bad)?;
-    let p = serde_json_canonicalizer::to_vec(claims).map_err(bad)?;
+    k: &str,
+    t: Option<&str>,
+    c: &T,
+    s: &Sk,
+) -> Result<String, P> {
+    let bad =
+        |e: serde_json::Error| P::from_code("aifina.validation.invalid_payload", e.to_string());
+    let hv = json!({"alg":"EdDSA","kid":k,"typ":t});
+    let h = serde_json_canonicalizer::to_vec(&hv).map_err(bad)?;
+    let p = serde_json_canonicalizer::to_vec(c).map_err(bad)?;
     let inp = format!("{}.{}", B64.encode(h), B64.encode(p));
-    let sig = B64.encode(sk.sign(inp.as_bytes()).to_bytes());
+    let sig = B64.encode(s.sign(inp.as_bytes()).to_bytes());
     Ok(format!("{inp}.{sig}"))
+}
+/// Signs an OIDC `at+jwt` access token for `s` using `sk` under `kid`.
+pub fn sign_session_jwt(
+    k: &str,
+    sk: &Sk,
+    s: &BearerSession,
+    p: Ep,
+    f: Ep,
+    exp: i64,
+) -> Result<String, P> {
+    let ak = match s.actor_kind {
+        ActorKind::Ai => "ai",
+        ActorKind::Service => "service",
+        ActorKind::Human => "human",
+    };
+    let cl = json!({"sub":s.actor_id.as_str(),"ten":s.tenant_id.as_str(),"org":s.org_id.as_str(),"sid":s.session_id.as_str(),"role":s.active_role_id,"actor_kind":ak,"policy_epoch_gen":p.generation,"policy_epoch":p.counter,"staff_epoch_gen":f.generation,"staff_epoch":f.counter,"visible_direction_ids":s.visible_direction_ids,"read_sensitive":s.read_sensitive,"exp":exp});
+    sign_ed25519_jws(k, Some("at+jwt"), &cl, sk)
 }

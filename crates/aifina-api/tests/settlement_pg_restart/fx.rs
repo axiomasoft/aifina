@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string};
 use aifina_store_pg::{
@@ -304,7 +304,7 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::http_host::jwt_harness::on(&state).reg(
         "junior-session",
         BearerSession {
             tenant_id: c.tenant_id.clone(),
@@ -319,7 +319,7 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
             read_sensitive: false,
         },
     );
-    let app = build_router(Arc::new(state));
+    let app = crate::http_host::jwt_harness::router(Arc::new(state));
     let req = Request::post("/api/v1/ledger/fx/revalue")
         .header("Authorization", "Bearer junior-session")
         .header("Content-Type", "application/json")

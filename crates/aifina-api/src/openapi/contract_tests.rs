@@ -42,12 +42,14 @@ fn every_operation_declares_security_with_known_schemes() {
         .as_object()
         .map(|m| m.keys().map(String::as_str).collect())
         .unwrap_or_default();
-    assert!(
-        schemes.contains("bearerAuth")
-            && schemes.contains("bffSessionCookie")
-            && schemes.contains("bffCsrfToken")
-            && schemes.contains("wireSignature")
-    );
+    for s in [
+        "bearerAuth",
+        "bffSessionCookie",
+        "bffCsrfToken",
+        "wireSignature",
+    ] {
+        assert!(schemes.contains(s), "missing {s}");
+    }
     for (path, method, op) in operations(&doc) {
         let reqs = op["security"]
             .as_array()

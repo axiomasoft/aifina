@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "authorization_checks/session_admission.rs"]
 mod session_admission;
 
@@ -21,7 +23,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{
     JournalLineRow, PayrollAccrualInput, SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment,
 };
@@ -193,7 +195,7 @@ async fn session_and_org_authorization_enforces_approval_and_sensitive_read_boun
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let tok_srv = shutdown.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -270,7 +272,7 @@ async fn session_and_org_authorization_enforces_approval_and_sensitive_read_boun
         ("tok_aud", &org_a, &usr_aud, &ses_aud, "external_auditor"),
         ("tok_orgb", &org_b, &usr_orgb, &ses_orgb, "owner"),
     ] {
-        state.register_bearer_session(
+        crate::jwt_harness::on(&state).reg(
             tok,
             BearerSession {
                 tenant_id: ten_a.clone(),

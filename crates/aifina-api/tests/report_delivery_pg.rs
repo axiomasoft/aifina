@@ -1,6 +1,8 @@
 //! Exercise report delivery through the public HTTP router.
 #![forbid(unsafe_code)]
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_core::{
     ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes,
 };
@@ -8,6 +10,7 @@ use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use aifina_testkit::journal_compaction_scenario::Check;
 use axum::{body::Body, http::Request, response::Response};
 use http_body_util::BodyExt;
+use jwt_harness::router as build_router;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -113,7 +116,7 @@ fn host(pages: Arc<Pages>) -> Check<(Arc<ApiState>, axum::Router)> {
     state.custody = Arc::new(custody::Counted(state.custody.clone(), pages.clone()));
     state.semantic_query = pages;
     let state = Arc::new(state);
-    Ok((state.clone(), build_router(state)))
+    Ok((state.clone(), crate::jwt_harness::router(state)))
 }
 
 fn state_for(org: aifina_core::OrgId) -> Check<ApiState> {
@@ -137,7 +140,7 @@ fn authorize(state: &ApiState, actor_id: ActorId, session_id: SessionId) -> Chec
         },
         aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(state).reg(
         "reader",
         BearerSession {
             org_id: state.default_org_id.clone(),

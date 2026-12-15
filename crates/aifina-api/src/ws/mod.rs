@@ -68,6 +68,8 @@ pub struct WsTicketRecord {
     pub expires_at_epoch_secs: i64,
     /// Optional partner mandate / lane epochs bound at ticket issuance (`P2.7`).
     pub partner_mandate: Option<WsPartnerMandate>,
+    /// Optional distributed `(policy_epoch, staff_epoch)` pairs bound at ticket issuance.
+    pub distributed_epochs: Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
 }
 
 /// Live intent event stored in [`RingBuffer`] and fanned out to org-scoped WS subscribers.
@@ -209,9 +211,22 @@ impl WsIntentHub {
                 staff_epoch,
                 expires_at_epoch_secs: expires_at,
                 partner_mandate,
+                distributed_epochs: None,
             },
         );
         Ok((token, expires_at))
+    }
+
+    pub(crate) fn bind_distributed_epochs(
+        &self,
+        k: &str,
+        ep: (aifina_store_pg::EpochPair, aifina_store_pg::EpochPair),
+    ) {
+        if let Ok(mut t) = self.tickets.lock()
+            && let Some(r) = t.get_mut(k)
+        {
+            r.distributed_epochs = Some(ep);
+        }
     }
 
     pub(crate) fn bind_studio(&self, ticket: &str, tenant: String, sandbox: bool) {

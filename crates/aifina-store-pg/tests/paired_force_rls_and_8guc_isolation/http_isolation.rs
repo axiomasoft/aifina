@@ -199,7 +199,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
             .map_err(|e| e.to_string())?;
     }
 
-    api_state.register_bearer_session(
+    crate::jwt_harness::on(&api_state).reg(
         "tok_alpha_dir1_plain",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -214,7 +214,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
             read_sensitive: false,
         },
     );
-    api_state.register_bearer_session(
+    crate::jwt_harness::on(&api_state).reg(
         "tok_beta_full",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -231,7 +231,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     );
 
     let auditor_session_id = SessionId::generate();
-    api_state.register_bearer_session(
+    crate::jwt_harness::on(&api_state).reg(
         "tok_alpha_auditor",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -248,7 +248,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     );
     let sandbox_session_id = SessionId::generate();
     api_state.set_session_sandbox(&sandbox_session_id, true);
-    api_state.register_bearer_session(
+    crate::jwt_harness::on(&api_state).reg(
         "tok_alpha_sandbox",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -268,7 +268,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&api_state));
+    let app = crate::jwt_harness::router(Arc::clone(&api_state));
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

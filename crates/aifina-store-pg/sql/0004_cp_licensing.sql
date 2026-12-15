@@ -223,6 +223,28 @@ GRANT SELECT ON
 TO cp_entitlement_applier;
 
 -- SECURITY DEFINER: P0-02 hardened monotonic .axlic applier (parent FOR UPDATE + split epochs)
+CREATE OR REPLACE FUNCTION aifina_cp.fn_guard_cp_account_entitlement_monotonic()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.account_policy_epoch < OLD.account_policy_epoch THEN
+        RAISE EXCEPTION 'ERR_CP_ENTITLEMENT_ROLLBACK: account_policy_epoch cannot decrease'
+            USING ERRCODE = '55000';
+    END IF;
+    IF (NEW.account_policy_epoch = OLD.account_policy_epoch
+        OR NEW.instance_id IS NOT DISTINCT FROM OLD.instance_id)
+       AND NEW.last_accepted_envelope_seq < OLD.last_accepted_envelope_seq THEN
+        RAISE EXCEPTION 'ERR_CP_ENTITLEMENT_ROLLBACK: last_accepted_envelope_seq cannot decrease'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+ALTER FUNCTION aifina_cp.fn_guard_cp_account_entitlement_monotonic() OWNER TO aifina_cp_owner;
+DROP TRIGGER IF EXISTS trg_cp_entitlement_monotonic ON aifina_cp.cp_account_entitlement;
+CREATE TRIGGER trg_cp_entitlement_monotonic
+    BEFORE UPDATE ON aifina_cp.cp_account_entitlement
+    FOR EACH ROW EXECUTE FUNCTION aifina_cp.fn_guard_cp_account_entitlement_monotonic();
+
 CREATE OR REPLACE FUNCTION aifina_cp.cp_apply_entitlement_envelope(
     p_account_id                TEXT,
     p_scope_key                 TEXT,
@@ -262,6 +284,7 @@ DECLARE
     v_existing_state TEXT;
     v_existing_epoch BIGINT := 0;
     v_acct_epoch     BIGINT := 0;
+    v_acct_seq       BIGINT;
     v_stored_epoch   BIGINT := 0;
     v_exp_ts         TIMESTAMPTZ := CASE WHEN p_expires_at_epoch IS NULL THEN NULL ELSE to_timestamp(p_expires_at_epoch) END;
     v_grace_ts       TIMESTAMPTZ := CASE WHEN p_grace_until_epoch IS NULL THEN NULL ELSE to_timestamp(p_grace_until_epoch) END;
@@ -308,8 +331,8 @@ BEGIN
         END IF;
     END IF;
 
-    SELECT GREATEST(e.tariffler_policy_epoch, e.account_policy_epoch)
-    INTO v_acct_epoch
+    SELECT GREATEST(e.tariffler_policy_epoch, e.account_policy_epoch), e.last_accepted_envelope_seq
+    INTO v_acct_epoch, v_acct_seq
     FROM aifina_cp.cp_account_entitlement e
     WHERE e.tenant_account_id = p_account_id
     FOR UPDATE;
@@ -338,64 +361,74 @@ BEGIN
         tamper_reason = NULL,
         updated_at = now();
 
-    INSERT INTO aifina_cp.cp_account_entitlement (
-        tenant_account_id, last_accepted_envelope_seq, payload_sha256, envelope_jcs,
-        ed25519_signature_hex, plane_a_state, paid_through_period, slot_paid_through_jcs,
-        plane_b_updates_until, plane_c_active_slots_json, tariffler_policy_epoch,
-        account_policy_epoch, max_active_orgs, max_concurrent_seats, monthly_ai_credits_minor,
-        grace_until, verified_at, envelope_id, key_id, instance_id, contour, expires_at,
-        grace_days, warn_before_days, monotonic_clock_anchor_epoch, clock_hwm_epoch,
-        tamper_reason, updated_at
-    ) VALUES (
-        p_account_id, p_envelope_seq, p_payload_sha256, p_envelope_jcs,
-        p_ed25519_sig_b64, p_plane_a_state, p_paid_through_period, p_slot_paid_through_jcs,
-        p_plane_b_updates_until, p_plane_c_active_slots_json, p_tariffler_policy_epoch,
-        p_tariffler_policy_epoch, p_max_active_orgs, p_max_concurrent_seats, p_monthly_ai_credits_minor,
-        v_grace_ts, now(), p_envelope_id, p_key_id, p_instance_id, p_contour, v_exp_ts,
-        p_grace_days, p_warn_before_days, p_clock_anchor_epoch, p_clock_hwm_epoch,
-        NULL, now()
-    )
-    ON CONFLICT (tenant_account_id) DO UPDATE SET
-        last_accepted_envelope_seq = GREATEST(aifina_cp.cp_account_entitlement.last_accepted_envelope_seq, EXCLUDED.last_accepted_envelope_seq),
-        payload_sha256 = EXCLUDED.payload_sha256,
-        envelope_jcs = EXCLUDED.envelope_jcs,
-        ed25519_signature_hex = EXCLUDED.ed25519_signature_hex,
-        plane_a_state = EXCLUDED.plane_a_state,
-        paid_through_period = EXCLUDED.paid_through_period,
-        slot_paid_through_jcs = EXCLUDED.slot_paid_through_jcs,
-        plane_b_updates_until = EXCLUDED.plane_b_updates_until,
-        plane_c_active_slots_json = EXCLUDED.plane_c_active_slots_json,
-        tariffler_policy_epoch = GREATEST(aifina_cp.cp_account_entitlement.tariffler_policy_epoch, EXCLUDED.tariffler_policy_epoch),
-        account_policy_epoch = GREATEST(aifina_cp.cp_account_entitlement.account_policy_epoch, EXCLUDED.account_policy_epoch),
-        max_active_orgs = EXCLUDED.max_active_orgs,
-        max_concurrent_seats = EXCLUDED.max_concurrent_seats,
-        monthly_ai_credits_minor = EXCLUDED.monthly_ai_credits_minor,
-        grace_until = EXCLUDED.grace_until,
-        verified_at = now(),
-        envelope_id = EXCLUDED.envelope_id,
-        key_id = EXCLUDED.key_id,
-        instance_id = EXCLUDED.instance_id,
-        contour = EXCLUDED.contour,
-        expires_at = EXCLUDED.expires_at,
-        grace_days = EXCLUDED.grace_days,
-        warn_before_days = EXCLUDED.warn_before_days,
-        monotonic_clock_anchor_epoch = GREATEST(aifina_cp.cp_account_entitlement.monotonic_clock_anchor_epoch, EXCLUDED.monotonic_clock_anchor_epoch),
-        clock_hwm_epoch = GREATEST(aifina_cp.cp_account_entitlement.clock_hwm_epoch, EXCLUDED.clock_hwm_epoch),
-        tamper_reason = NULL,
-        updated_at = now();
+    IF v_acct_seq IS NULL
+       OR p_tariffler_policy_epoch > v_acct_epoch
+       OR (p_tariffler_policy_epoch = v_acct_epoch AND p_envelope_seq >= v_acct_seq) THEN
+        INSERT INTO aifina_cp.cp_account_entitlement (
+            tenant_account_id, last_accepted_envelope_seq, payload_sha256, envelope_jcs,
+            ed25519_signature_hex, plane_a_state, paid_through_period, slot_paid_through_jcs,
+            plane_b_updates_until, plane_c_active_slots_json, tariffler_policy_epoch,
+            account_policy_epoch, max_active_orgs, max_concurrent_seats, monthly_ai_credits_minor,
+            grace_until, verified_at, envelope_id, key_id, instance_id, contour, expires_at,
+            grace_days, warn_before_days, monotonic_clock_anchor_epoch, clock_hwm_epoch,
+            tamper_reason, updated_at
+        ) VALUES (
+            p_account_id, p_envelope_seq, p_payload_sha256, p_envelope_jcs,
+            p_ed25519_sig_b64, p_plane_a_state, p_paid_through_period, p_slot_paid_through_jcs,
+            p_plane_b_updates_until, p_plane_c_active_slots_json, p_tariffler_policy_epoch,
+            p_tariffler_policy_epoch, p_max_active_orgs, p_max_concurrent_seats, p_monthly_ai_credits_minor,
+            v_grace_ts, now(), p_envelope_id, p_key_id, p_instance_id, p_contour, v_exp_ts,
+            p_grace_days, p_warn_before_days, p_clock_anchor_epoch, p_clock_hwm_epoch,
+            NULL, now()
+        )
+        ON CONFLICT (tenant_account_id) DO UPDATE SET
+            last_accepted_envelope_seq = EXCLUDED.last_accepted_envelope_seq,
+            payload_sha256 = EXCLUDED.payload_sha256,
+            envelope_jcs = EXCLUDED.envelope_jcs,
+            ed25519_signature_hex = EXCLUDED.ed25519_signature_hex,
+            plane_a_state = EXCLUDED.plane_a_state,
+            paid_through_period = EXCLUDED.paid_through_period,
+            slot_paid_through_jcs = EXCLUDED.slot_paid_through_jcs,
+            plane_b_updates_until = EXCLUDED.plane_b_updates_until,
+            plane_c_active_slots_json = EXCLUDED.plane_c_active_slots_json,
+            tariffler_policy_epoch = EXCLUDED.tariffler_policy_epoch,
+            account_policy_epoch = EXCLUDED.account_policy_epoch,
+            max_active_orgs = EXCLUDED.max_active_orgs,
+            max_concurrent_seats = EXCLUDED.max_concurrent_seats,
+            monthly_ai_credits_minor = EXCLUDED.monthly_ai_credits_minor,
+            grace_until = EXCLUDED.grace_until,
+            verified_at = now(),
+            envelope_id = EXCLUDED.envelope_id,
+            key_id = EXCLUDED.key_id,
+            instance_id = EXCLUDED.instance_id,
+            contour = EXCLUDED.contour,
+            expires_at = EXCLUDED.expires_at,
+            grace_days = EXCLUDED.grace_days,
+            warn_before_days = EXCLUDED.warn_before_days,
+            monotonic_clock_anchor_epoch = GREATEST(aifina_cp.cp_account_entitlement.monotonic_clock_anchor_epoch, EXCLUDED.monotonic_clock_anchor_epoch),
+            clock_hwm_epoch = GREATEST(aifina_cp.cp_account_entitlement.clock_hwm_epoch, EXCLUDED.clock_hwm_epoch),
+            tamper_reason = NULL,
+            updated_at = now();
 
-    INSERT INTO aifina_cp.cp_account_ai_credit_budget (
-        tenant_account_id, period_ym, configured_limit_minor, limit_minor, reserved_minor, spent_minor, updated_at
-    ) VALUES (
-        p_account_id, p_period_ym, p_monthly_ai_credits_minor, p_monthly_ai_credits_minor, 0, 0, now()
-    )
-    ON CONFLICT (tenant_account_id, period_ym) DO UPDATE SET
-        configured_limit_minor = EXCLUDED.configured_limit_minor,
-        limit_minor = GREATEST(
-            EXCLUDED.configured_limit_minor,
-            aifina_cp.cp_account_ai_credit_budget.reserved_minor + aifina_cp.cp_account_ai_credit_budget.spent_minor
-        ),
-        updated_at = now();
+        INSERT INTO aifina_cp.cp_account_ai_credit_budget (
+            tenant_account_id, period_ym, configured_limit_minor, limit_minor, reserved_minor, spent_minor, updated_at
+        ) VALUES (
+            p_account_id, p_period_ym, p_monthly_ai_credits_minor, p_monthly_ai_credits_minor, 0, 0, now()
+        )
+        ON CONFLICT (tenant_account_id, period_ym) DO UPDATE SET
+            configured_limit_minor = EXCLUDED.configured_limit_minor,
+            limit_minor = GREATEST(
+                EXCLUDED.configured_limit_minor,
+                aifina_cp.cp_account_ai_credit_budget.reserved_minor + aifina_cp.cp_account_ai_credit_budget.spent_minor
+            ),
+            updated_at = now();
+    ELSE
+        UPDATE aifina_cp.cp_account_entitlement
+        SET monotonic_clock_anchor_epoch = GREATEST(monotonic_clock_anchor_epoch, p_clock_anchor_epoch),
+            clock_hwm_epoch = GREATEST(clock_hwm_epoch, p_clock_hwm_epoch),
+            updated_at = now()
+        WHERE tenant_account_id = p_account_id;
+    END IF;
 
     FOR v_pod_id IN
         SELECT DISTINCT p.pod_id FROM aifina_cp.cp_tenant_placement p WHERE p.tenant_account_id = p_account_id
@@ -481,6 +514,12 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'ERR_CP_ORG_PLACEMENT_CAS: stale placement_epoch % for org %',
             p_expected_epoch, p_org_id USING ERRCODE = '40001';
+    END IF;
+    IF EXISTS (SELECT 1 FROM aifina_cp.cp_pod_catalog WHERE pod_id = p_pod_id) THEN
+        UPDATE aifina_cp.cp_tenant_placement
+        SET pod_id = p_pod_id, db_name = p_db_name, placement_epoch = v_next,
+            freeze_state = p_freeze_state, updated_at = now()
+        WHERE org_id = p_org_id AND placement_epoch < v_next;
     END IF;
     RETURN v_next;
 END;

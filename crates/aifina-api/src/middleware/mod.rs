@@ -100,6 +100,8 @@ pub struct PipelineRequestContext {
     /// Verified active partner mandate/lane context (derived from `X-Partner-Assertion` or
     /// `PartnerSessionBinding`, propagated via task-local to `CommandBus`/`SemanticQuery`/`TX2`).
     pub partner_context: Option<crate::partner_runtime::ActivePartnerContext>,
+    /// Verified distributed `(policy_epoch, staff_epoch)` pairs for OIDC / BFF sessions.
+    pub distributed_epochs: Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
 }
 
 impl PipelineRequestContext {

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, build_router};
+use aifina_api::{ApiConfig, ApiState};
 use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId, TenantCtx};
 use aifina_licensing::{HwTraitKind, build_hw_binding_from_traits, probe_local_hw_traits};
 use aifina_ports::CommandEnvelope;
@@ -278,7 +278,7 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         );
         drift_state.enable_authority_enforcement(false);
         register_test_actors(&drift_state, &h.ten_id, &h.org_1, "")?;
-        let drift_app = build_router(Arc::clone(&drift_state));
+        let drift_app = crate::jwt_harness::router(Arc::clone(&drift_state));
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| e.to_string())?;

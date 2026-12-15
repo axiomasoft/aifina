@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession, PgServerConfig};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_ci::pg19_odyssey::IsolatedPg19WithOdyssey;
 use aifina_core::{
@@ -264,6 +264,8 @@ impl EntitlementPgHarness {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
+            cp_entitlement_applier_dsn: None,
+            oidc: Default::default(),
             default_pod_id: Some(self.pod_id.clone()),
             default_pod_rw_dsn: Some(self.pg.odyssey_runtime_dsn()),
             default_pod_ro_dsn: Some(self.pg.odyssey_runtime_dsn()),
@@ -306,7 +308,7 @@ impl EntitlementPgHarness {
         state.enable_authority_enforcement(false);
         register_test_actors(&state, &self.ten_id, &self.org_1, "")?;
         register_test_actors(&state, &self.ten_id, &self.org_2, "_2")?;
-        let app = build_router(Arc::clone(&state));
+        let app = crate::jwt_harness::router(Arc::clone(&state));
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| e.to_string())?;

@@ -223,7 +223,8 @@ pub struct ApiState {
     pub bff_sessions: Arc<bff_auth::BffSessionStore>,
     /// Distributed `(generation, counter)` auth epoch cache (`policy_epoch` / `staff_epoch`).
     pub auth_epochs: Arc<bff_auth::DistributedAuthEpochCache>,
-    #[cfg(any(test, feature = "test-support"))]
+    active_session_personas: Mutex<HashMap<String, (String, bool)>>,
+    #[cfg(test)]
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
     partner_session_bindings: Mutex<HashMap<String, PartnerSessionBinding>>,
     human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,

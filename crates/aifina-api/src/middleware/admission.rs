@@ -51,7 +51,7 @@ pub(super) async fn execute_barriers_2_to_9(
     let now_secs = current_epoch_secs(&state);
 
     // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
-    let (tenant_ctx, partner_context) = match authenticate_and_verify_persona(
+    let (tenant_ctx, partner_context, distributed_epochs) = match authenticate_and_verify_persona(
         &state,
         &mut parts,
         &path,
@@ -354,20 +354,22 @@ pub(super) async fn execute_barriers_2_to_9(
         held_shared_pod_permit,
         partner_binding: None,
         partner_context,
+        distributed_epochs,
     };
     // Boxed: the command future is large, and this function would otherwise hold it in both
     // match arms below, which overflowed 2 MiB stacks in debug builds.
+    let f = authorized::dispatch(
+        state,
+        request,
+        next,
+        ctx,
+        route_template,
+        preserved_fenced_claim,
+        now_secs,
+    );
     let dispatch = Box::pin(aifina_store_pg::with_pg_sandbox_mode(
         sandbox,
-        authorized::dispatch(
-            state,
-            request,
-            next,
-            ctx,
-            route_template,
-            preserved_fenced_claim,
-            now_secs,
-        ),
+        placement_guard::with_expected_placement_epoch(placement_epoch, f),
     ));
     match bank_notice {
         Some(v) => v.run(dispatch).await,

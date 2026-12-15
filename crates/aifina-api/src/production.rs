@@ -27,8 +27,8 @@ pub(crate) mod catering;
 mod config;
 pub(crate) mod sibling;
 pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
-pub use config::PgServerConfig;
 use config::load_verifying_key_ring;
+pub use config::{OidcServerConfig, PgServerConfig};
 
 impl ApiState {
     /// Production fail-closed server constructor wiring PostgreSQL Control Plane,
@@ -209,7 +209,7 @@ impl ApiState {
         let resolved_hw_traits = pg_config
             .local_hw_traits
             .unwrap_or_else(probe_local_hw_traits);
-        let entitlement_store = Arc::new(PgEntitlementStore::try_new(
+        let mut entitlement_store = PgEntitlementStore::try_new(
             Arc::clone(&router),
             Some(cp_pool.clone()),
             PgLicensingConfig {
@@ -218,7 +218,13 @@ impl ApiState {
                 local_instance_id: pg_config.local_instance_id,
                 local_hw_traits: Some(resolved_hw_traits),
             },
-        )?);
+        )?;
+        if let Some(dsn) = pg_config.cp_entitlement_applier_dsn {
+            let p = DataPlanePoolFactory::connect_cp_entitlement_applier(&dsn, 8, 2_000).await;
+            entitlement_store =
+                entitlement_store.with_applier_pool(p.map_err(|e| e.to_problem_details())?);
+        }
+        let entitlement_store = Arc::new(entitlement_store);
 
         let keyring_path = pg_config.pii_retention_keyring_path.ok_or_else(|| {
             ProblemDetails::from_code(
@@ -295,6 +301,9 @@ impl ApiState {
         if let Some(path) = std::env::var_os("AIFINA_UKEP_CONFIG") {
             crate::routes::ukep::open(std::path::Path::new(&path), &mut state)?;
         }
+        state.oidc_jwks = Arc::new(crate::oidc_jwks::Ed25519JwksVerifier::from_config(
+            pg_config.oidc,
+        )?);
         state.configure_sibling_pg(&cp_pool).await?;
         state.edo = edo;
         state.bank = bank;
@@ -352,6 +361,9 @@ impl ApiState {
         ));
         state.configure_authority_anchor(cp_anchor, trusted);
         state.enable_authority_enforcement(true);
+
+        let stop = shutdown_token.clone();
+        crate::router::bff_auth::spawn_auth_epoch_listener(&state, cp_pool.clone(), stop).await?;
 
         if let Some(ref epoch_repo) = state.partner_epoch_repo {
             use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;

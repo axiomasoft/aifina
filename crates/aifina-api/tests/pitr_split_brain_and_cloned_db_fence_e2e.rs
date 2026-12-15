@@ -6,6 +6,8 @@
 
 #[path = "pitr_split_brain/fixtures.rs"]
 mod fixtures;
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "support/pg_database.rs"]
 mod pg_database;
 

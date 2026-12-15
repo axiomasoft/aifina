@@ -39,7 +39,7 @@ pub(super) async fn assert_staff_epoch(ctx: AssertStaffEpochContext<'_>) -> Resu
     .await
     .map_err(|e| e.to_string())?
     .ok_or("missing partner binding")?;
-    state.register_bearer_session(
+    let jwt = crate::jwt_harness::on(state).reg(
         "tok_partner_staff_rev_live",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -55,7 +55,7 @@ pub(super) async fn assert_staff_epoch(ctx: AssertStaffEpochContext<'_>) -> Resu
         },
     );
     state.register_partner_session_binding(
-        "tok_partner_staff_rev_live",
+        jwt,
         PartnerSessionBinding {
             partner_firm_id: live_firm_id.to_owned(),
             assignment_epoch: epochs.assignment_epoch,

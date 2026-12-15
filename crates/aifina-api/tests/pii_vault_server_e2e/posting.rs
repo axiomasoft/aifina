@@ -16,7 +16,7 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
         .await
         .map_err(|e| e.to_string())?;
     let addr1 = listener1.local_addr().map_err(|e| e.to_string())?;
-    let app1 = build_router(Arc::clone(&state1));
+    let app1 = crate::jwt_harness::router(Arc::clone(&state1));
     let srv1 = tokio::spawn(async move {
         let _ = axum::serve(listener1, app1).await;
     });

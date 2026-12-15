@@ -6,13 +6,13 @@
 //! 4. `WsClosedGoingAway` (live WebSocket client receives RFC 6455 `1001 Going Away`!)
 //! 5. `PoolsClosed` (`close_pools` callback runs strictly last).
 
+#[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+mod jwt_harness;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use aifina_api::{
-    ApiConfig, ApiState, BearerSession, WS_CLOSE_GOING_AWAY, WS_INTENTS_SUBPROTOCOL, build_router,
-};
+use aifina_api::{ApiConfig, ApiState, BearerSession, WS_CLOSE_GOING_AWAY, WS_INTENTS_SUBPROTOCOL};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_server::shutdown::{GracefulShutdown, ShutdownPhase};
 use futures_util::StreamExt;
@@ -43,7 +43,7 @@ async fn graceful_shutdown_executes_exact_5_phases_drains_tx_and_closes_ws_1001(
     let actor_id = ActorId::parse("usr_01J00000000000000000000001").map_err(|e| e.to_string())?;
     let session_id =
         SessionId::parse("ses_01J00000000000000000000001").map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_shutdown_test",
         BearerSession {
             tenant_id,
@@ -59,7 +59,7 @@ async fn graceful_shutdown_executes_exact_5_phases_drains_tx_and_closes_ws_1001(
         },
     );
 
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;

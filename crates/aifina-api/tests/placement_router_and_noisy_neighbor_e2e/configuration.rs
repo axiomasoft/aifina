@@ -55,6 +55,8 @@ pub(super) async fn check() -> Result<(), String> {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: "postgres://aifina_cp_runtime:bad@127.0.0.1:1/nonexistent".to_owned(),
+            cp_entitlement_applier_dsn: None,
+            oidc: Default::default(),
             default_pod_id: None,
             default_pod_rw_dsn: None,
             default_pod_ro_dsn: None,
@@ -99,6 +101,8 @@ pub(super) async fn check() -> Result<(), String> {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: "postgres://aifina_cp_runtime:bad@127.0.0.1:5432/db".to_owned(),
+            cp_entitlement_applier_dsn: None,
+            oidc: Default::default(),
             default_pod_id: None,
             default_pod_rw_dsn: None,
             default_pod_ro_dsn: None,

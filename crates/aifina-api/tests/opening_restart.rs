@@ -19,6 +19,7 @@ mod donor;
 mod evidence;
 #[path = "support/authenticated_http.rs"]
 mod http;
+use http::jwt_harness;
 #[expect(
     dead_code,
     reason = "Read and write sessions use the upgraded database"

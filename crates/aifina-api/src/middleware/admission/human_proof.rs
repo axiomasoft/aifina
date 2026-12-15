@@ -75,22 +75,21 @@ pub(super) async fn extract(
             return Err(prob);
         };
         let ability = route_ability_for_human_proof(path);
-        if token.matches('.').count() == 2 {
-            let action_cmd = ability.unwrap_or(path);
-            let verified = crate::router::bff_auth::verify_and_consume_stepup_jws(
+        if token.starts_with("eyJ") && token.matches('.').count() == 2 {
+            let act = ability.unwrap_or(path);
+            let r = crate::router::bff_auth::verify_and_consume_stepup_jws(
                 state,
                 tenant_ctx,
-                action_cmd,
+                act,
                 parsed_body,
                 token,
                 now_secs,
             )
-            .await
-            .map_err(|p| {
+            .await;
+            return r.map(Some).map_err(|p| {
                 p.with_instance(path)
                     .with_correlation_id(correlation_id.to_string())
-            })?;
-            return Ok(Some(verified));
+            });
         }
         let Some(proof) = crate::routes::bank_payment_orders::lookup_proof(
             state,

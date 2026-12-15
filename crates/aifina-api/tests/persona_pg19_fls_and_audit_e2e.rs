@@ -11,6 +11,8 @@
 
 #[path = "persona_pg19_fls_and_audit_e2e/http.rs"]
 mod http;
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "support/pg_database.rs"]
 mod pg_database;
 use http::http_call;
@@ -22,7 +24,7 @@ mod journal_audit;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,

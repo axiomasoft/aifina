@@ -107,7 +107,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
             false,
         ),
     ] {
-        state.register_bearer_session(
+        crate::jwt_harness::on(&state).reg(
             tok,
             BearerSession {
                 tenant_id: ten_id.clone(),
@@ -181,7 +181,7 @@ async fn live_axum_pii_vault_423_ai_403_sanitizer_422_person_surrogate_and_sched
         .await
         .map_err(|e| e.to_string())?;
 
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;

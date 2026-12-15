@@ -144,27 +144,17 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
         },
         aifina_authz::SodGovernanceMode::SoloFasttrack,
     )?;
-    state.register_bearer_session(
-        "legal-reader",
-        aifina_api::BearerSession {
-            tenant_id: ctx.tenant_id.clone(),
-            org_id: org.clone(),
-            actor_id: ctx.actor_id.clone(),
-            actor_kind: ctx.actor_kind,
-            session_id: ctx.session_id.clone(),
-            active_role_id: "chief_accountant".into(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            visible_direction_ids: String::new(),
-            read_sensitive: false,
-        },
-    );
+    let vk = signer.verifying_key();
+    state.oidc_jwks.register_verifying_key("legal-k1", vk);
+    let cl = json!({"sub":ctx.actor_id.as_str(),"ten":ctx.tenant_id.as_str(),"org":org.as_str(),"sid":ctx.session_id.as_str(),"role":"chief_accountant","actor_kind":"human","exp":4_102_444_800i64});
+    let bearer = aifina_api::sign_ed25519_jws("legal-k1", Some("at+jwt"), &cl, &signer)
+        .map_err(|e| e.detail)?;
     let app = aifina_api::build_router(Arc::new(state));
     let report =
         json!({"name":"aifina_skd_close_export_osv_xlsx","arguments":{"period":"2026-03"}});
     let direct = async || -> Result<Value> {
         let req = Request::post("/api/v1/assistant/report")
-            .header("Authorization", "Bearer legal-reader")
+            .header("Authorization", format!("Bearer {bearer}"))
             .header("Content-Type", "application/json")
             .header("Idempotency-Key", "assistant-march-report");
         let reply = app

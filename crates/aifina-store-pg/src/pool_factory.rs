@@ -50,4 +50,22 @@ impl DataPlanePoolFactory {
         .await?;
         Ok(axioma_store_pg::pool_factory::WorkerPool::from_pool(pool))
     }
+
+    /// Connects a dedicated Control Plane `cp_entitlement_applier` pool (zero migrations).
+    pub async fn connect_cp_entitlement_applier(
+        dsn: &str,
+        max_connections: u32,
+        acquire_timeout_ms: u64,
+    ) -> Result<PgPool, PgStoreError> {
+        let mut r = aifina_pg_roles();
+        r.cp_runtime_role = "cp_entitlement_applier".into();
+        let cfg = PoolFactoryConfig {
+            dsn: dsn.into(),
+            profile: PoolProfile::ControlPlaneRuntime,
+            max_connections,
+            acquire_timeout_ms,
+            enable_migrations: false,
+        };
+        axioma_store_pg::DataPlanePoolFactory::connect_with_roles(&cfg, &r).await
+    }
 }

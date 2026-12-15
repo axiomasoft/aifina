@@ -11,7 +11,7 @@ pub(super) async fn assert_unassigned_denied(
         ActorId::parse("usr_01J00000000000000000000090").map_err(|e| e.to_string())?;
     let ses_unassigned =
         SessionId::parse("ses_01J00000000000000000000090").map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(state).reg(
         "tok_unassigned",
         BearerSession {
             tenant_id: ten_a.clone(),

@@ -173,7 +173,7 @@ pub(super) async fn replay(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    prod_state_2.register_bearer_session(
+    crate::jwt_harness::on(&prod_state_2).reg(
         "tok_org_c_srv2",
         BearerSession {
             tenant_id: tenants.c.tenant.clone(),
@@ -193,7 +193,7 @@ pub(super) async fn replay(
         reason: "peer_server_freeze".to_owned(),
         retryable: true,
     });
-    let app2 = build_router(Arc::clone(&prod_state_2));
+    let app2 = crate::jwt_harness::router(Arc::clone(&prod_state_2));
     let listener2 = TokioTcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;

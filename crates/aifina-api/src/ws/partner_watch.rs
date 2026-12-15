@@ -73,6 +73,8 @@ pub struct WsRevocationContext {
     pub partner_epoch_repo: Option<Arc<PgPartnerEpochRepository>>,
     /// Optional test flag simulating paused invalidation signal delivery.
     pub partner_signal_delivery_paused: Option<Arc<AtomicBool>>,
+    /// Distributed `(generation, counter)` auth epoch cache (`policy_epoch` & `staff_epoch`).
+    pub auth_epochs: Option<Arc<crate::router::bff_auth::DistributedAuthEpochCache>>,
 }
 
 impl WsRevocationContext {
@@ -88,7 +90,13 @@ impl WsRevocationContext {
 ///
 /// Fails closed (returns `true`) whenever a partner mandate cannot be confirmed against CP.
 pub async fn is_session_revoked_live(rctx: &WsRevocationContext, rec: &WsTicketRecord) -> bool {
-    if (rctx.check_local_epoch)(&rec.actor_id) > rec.staff_epoch
+    if let (Some(ep), Some((pol, stf))) = (&rctx.auth_epochs, rec.distributed_epochs) {
+        let p = ep.verify_epoch("policy", rec.org_id.as_str(), pol).await;
+        let f = ep.verify_epoch("staff", rec.actor_id.as_str(), stf).await;
+        if p.is_err() || f.is_err() {
+            return true;
+        }
+    } else if (rctx.check_local_epoch)(&rec.actor_id) > rec.staff_epoch
         || rctx.hub.recorded_staff_epoch(&rec.actor_id) > rec.staff_epoch
     {
         return true;

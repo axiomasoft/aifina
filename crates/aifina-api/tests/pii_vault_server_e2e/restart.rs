@@ -17,7 +17,7 @@ pub(super) async fn verify_persisted(
         .await
         .map_err(|e| e.to_string())?;
     let addr2 = listener2.local_addr().map_err(|e| e.to_string())?;
-    let app2 = build_router(Arc::clone(&state2));
+    let app2 = crate::jwt_harness::router(Arc::clone(&state2));
     let srv2 = tokio::spawn(async move {
         let _ = axum::serve(listener2, app2).await;
     });

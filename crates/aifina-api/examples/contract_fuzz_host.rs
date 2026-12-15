@@ -17,7 +17,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+#[path = "../tests/support/jwt_harness.rs"]
+mod jwt_harness;
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
 use aifina_store_pg::metadata_database::{apply_dp_ddl, seed_pg_org_and_accounts};
@@ -134,11 +136,12 @@ async fn serve() -> Result<(), HostError> {
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| format!("grant {PERSONA}: {e}"))?;
-    state.register_bearer_session(token, session);
+    jwt_harness::on(&state).reg(token, session);
+    let app = jwt_harness::router(Arc::new(state));
 
     let listener = TcpListener::bind(bind).await?;
     tracing::info!(%bind, "contract fuzz host listening");
-    axum::serve(listener, build_router(Arc::new(state)))
+    axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             shutdown.cancel();

@@ -1,12 +1,11 @@
-#[cfg(any(test, feature = "test-support"))]
-use super::BearerSession;
-use super::{ApiState, PartnerSessionBinding, WireKeyBinding};
+use super::{ApiState, BearerSession, PartnerSessionBinding, WireKeyBinding};
 use crate::middleware::KillSwitchSnapshot;
 use crate::tenancy::{
     PartnerClientGrantRecord, TaxHygieneAdvisorySignal, TreasurerSessionObservation,
 };
 use aifina_core::{ActorId, OrgId, ProblemDetails, SessionId, TenantId};
 use aifina_ports::{EntitlementMode, HumanActorProof};
+use aifina_store_pg::EpochPair as Ep;
 use ed25519_dalek::VerifyingKey;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -32,8 +31,8 @@ impl ApiState {
             .insert(kid, WireKeyBinding { tenant_id, org_id });
     }
 
-    /// Registers an authenticated OAuth 2.1 Bearer token session (test-only harness; prod uses OIDC Ed25519 JWKS).
-    #[cfg(any(test, feature = "test-support"))]
+    /// Registers an authenticated OAuth 2.1 Bearer token session (unit-test only; prod uses OIDC Ed25519 JWKS).
+    #[cfg(test)]
     pub fn register_bearer_session(&self, token: impl Into<String>, session: BearerSession) {
         if let Ok(mut guard) = self.policy_epochs.lock() {
             guard
@@ -56,21 +55,14 @@ impl ApiState {
         }
     }
 
-    /// Looks up a Bearer session by raw token string (test-only harness).
-    #[cfg(any(test, feature = "test-support"))]
+    /// Looks up a Bearer session by raw token string (unit-test only).
+    #[cfg(test)]
     #[must_use]
     pub fn lookup_bearer_session(&self, token: &str) -> Option<BearerSession> {
         self.bearer_sessions
             .lock()
             .ok()
             .and_then(|g| g.get(token).cloned())
-    }
-
-    /// Installs a production OIDC [`crate::oidc_jwks::Ed25519JwksVerifier`] onto [`ApiState`].
-    #[must_use]
-    pub fn with_oidc_jwks(mut self, verifier: Arc<crate::oidc_jwks::Ed25519JwksVerifier>) -> Self {
-        self.oidc_jwks = verifier;
-        self
     }
 
     /// Updates `active_role_id` and `read_sensitive` on matching active bearer sessions after
@@ -81,8 +73,10 @@ impl ApiState {
         active_persona: &str,
         read_sensitive: bool,
     ) {
-        let _ = (session_id, active_persona, read_sensitive);
-        #[cfg(any(test, feature = "test-support"))]
+        let v = (active_persona.to_owned(), read_sensitive);
+        let m = &self.active_session_personas;
+        let _ = m.lock().map(|mut g| g.insert(session_id.to_string(), v));
+        #[cfg(test)]
         if let Ok(mut guard) = self.bearer_sessions.lock() {
             for sess in guard.values_mut() {
                 if &sess.session_id == session_id {
@@ -90,6 +84,18 @@ impl ApiState {
                     sess.read_sensitive = read_sensitive;
                 }
             }
+        }
+    }
+
+    /// Returns server-side active persona override for `session_id`, if switched.
+    #[must_use]
+    pub fn session_active_persona(&self, id: &SessionId) -> Option<(String, bool)> {
+        let g = self.active_session_personas.lock().ok()?;
+        g.get(id.as_str()).cloned()
+    }
+    pub(crate) fn apply_session_persona_override(&self, s: &mut BearerSession) {
+        if let Some((r, rs)) = self.session_active_persona(&s.session_id) {
+            (s.active_role_id, s.read_sensitive) = (r, rs);
         }
     }
 
@@ -101,7 +107,7 @@ impl ApiState {
         binding: PartnerSessionBinding,
     ) {
         let tok = token.into();
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if let Some(sess) = self.lookup_bearer_session(&tok) {
             self.authz.register_partner_session(
                 sess.session_id.as_str(),
@@ -232,6 +238,9 @@ impl ApiState {
         if let Ok(mut g) = self.policy_epochs.lock() {
             g.insert(org_id.to_string(), epoch);
         }
+        self.auth_epochs
+            .observe_epoch("policy", org_id.as_str(), Ep::new(1, epoch));
+        self.ws_hub.notify_partner_invalidation();
     }
 
     /// Returns the active `policy_epoch` for `org_id` (defaults to `1`).
@@ -254,6 +263,8 @@ impl ApiState {
             2
         };
         self.ws_hub.bump_staff_epoch(actor_id, new_epoch);
+        self.auth_epochs
+            .observe_epoch("staff", actor_id.as_str(), Ep::new(1, new_epoch));
         let _ = self.authz.with_lock(|st| {
             st.staff_epochs.insert(actor_id.to_string(), new_epoch);
             Ok(())

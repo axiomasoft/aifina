@@ -104,7 +104,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
             )
             .map_err(|e| e.to_string())?;
     }
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_pg_acct",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -119,7 +119,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
             read_sensitive: true,
         },
     );
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_pg_admin",
         BearerSession {
             tenant_id: ten_id,

@@ -90,7 +90,7 @@ pub(crate) fn register_actor_session(
         },
         SodGovernanceMode::ControlledMatrix,
     );
-    state.register_bearer_session(
+    crate::jwt_harness::on(state).reg(
         token,
         BearerSession {
             tenant_id: TenantId::parse(tenant_id).map_err(|e| e.to_string())?,

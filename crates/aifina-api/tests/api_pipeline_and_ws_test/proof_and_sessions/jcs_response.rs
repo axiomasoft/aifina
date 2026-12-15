@@ -66,7 +66,7 @@ pub(super) async fn assert_serialization_failures(
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    bad_state.register_bearer_session(
+    crate::jwt_harness::on(&bad_state).reg(
         "tok_bad_query",
         BearerSession {
             tenant_id: TenantId::parse("ten_01J00000000000000000000001")
@@ -87,7 +87,7 @@ pub(super) async fn assert_serialization_failures(
         .map_err(|e| e.to_string())?;
     let bad_addr = bad_listener.local_addr().map_err(|e| e.to_string())?;
     tokio::spawn(async move {
-        let _ = axum::serve(bad_listener, build_router(bad_state)).await;
+        let _ = axum::serve(bad_listener, crate::jwt_harness::router(bad_state)).await;
     });
     let (st_q500, h_q500, b_q500) = http_request(
         bad_addr,

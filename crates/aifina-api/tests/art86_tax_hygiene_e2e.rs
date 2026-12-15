@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 #[path = "art86_tax_hygiene_e2e/mandate.rs"]
 mod mandate;
 #[path = "support/pg_database.rs"]
@@ -24,8 +26,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aifina_api::{
-    ApiConfig, ApiState, BearerSession, PartnerSessionBinding, build_router,
-    build_validated_8guc_prologue,
+    ApiConfig, ApiState, BearerSession, PartnerSessionBinding, build_validated_8guc_prologue,
 };
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
@@ -175,7 +176,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_owner_solo",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -190,7 +191,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
             read_sensitive: true,
         },
     );
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_chief_solo",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -232,7 +233,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_beta_owner",
         BearerSession {
             tenant_id: ten_id.clone(),
@@ -259,7 +260,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

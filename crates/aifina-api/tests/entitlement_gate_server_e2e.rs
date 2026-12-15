@@ -3,3 +3,5 @@
 #![forbid(unsafe_code)]
 
 mod entitlement_gate;
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;

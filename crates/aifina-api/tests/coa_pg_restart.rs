@@ -2,6 +2,8 @@
 //! expanded settlement balances (FSBU 4/2023 p.12), `BLAKE3` dimension interning, replay,
 //! concurrency, tenant isolation, RLS catalog checks, DB guards, and HTTP lease replay.
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 

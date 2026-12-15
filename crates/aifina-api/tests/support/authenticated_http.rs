@@ -1,7 +1,9 @@
 //! Shared Axum host with authenticated roles and the production fenced command bus.
+#[path = "jwt_harness.rs"]
+pub(crate) mod jwt_harness;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery};
@@ -72,7 +74,7 @@ pub(super) async fn open_http_host<B: aifina_ports::CommandBus + 'static>(
                 SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
-        state.register_bearer_session(
+        jwt_harness::on(&state).reg(
             tok,
             BearerSession {
                 tenant_id: ctx.tenant_id.clone(),
@@ -89,7 +91,7 @@ pub(super) async fn open_http_host<B: aifina_ports::CommandBus + 'static>(
         );
     }
     configure_state(&state);
-    Ok((pool, build_router(Arc::new(state))))
+    Ok((pool, jwt_harness::router(Arc::new(state))))
 }
 
 /// Sends a JCS-canonicalized HTTP POST with Bearer token and `Idempotency-Key`.

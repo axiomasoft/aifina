@@ -227,7 +227,14 @@ impl PgEntitlementStore {
             all_paid_periods_closed: false,
         })?;
 
-        if let Some(cp_pool) = self.applier_pool.as_ref().or(self.cp_pool.as_ref()) {
+        if self.cp_pool.is_some() || self.applier_pool.is_some() {
+            let cp_pool = self.applier_pool.as_ref().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "dedicated cp_entitlement_applier pool is required for Control Plane entitlement writes",
+                )
+                .with_status(503)
+            })?;
             match apply_envelope_to_cp(cp_pool, &verified, eval.plane_a_state, next_hwm, now_secs)
                 .await?
             {

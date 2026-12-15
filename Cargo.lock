@@ -97,7 +97,6 @@ name = "aifina-api"
 version = "0.1.0"
 dependencies = [
  "aifina-analytics",
- "aifina-api",
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
@@ -1014,6 +1013,7 @@ dependencies = [
  "axioma-edo",
  "axioma-submission",
  "axum",
+ "ed25519-dalek",
  "futures-util",
  "http-body-util",
  "hyper",

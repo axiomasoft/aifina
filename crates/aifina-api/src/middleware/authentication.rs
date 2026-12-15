@@ -12,6 +12,7 @@ pub(super) async fn authenticate_and_verify_persona(
     (
         TenantCtx,
         Option<crate::partner_runtime::ActivePartnerContext>,
+        Option<(aifina_store_pg::EpochPair, aifina_store_pg::EpochPair)>,
     ),
     ProblemDetails,
 > {
@@ -23,7 +24,7 @@ pub(super) async fn authenticate_and_verify_persona(
     if path.starts_with("/api/v1/seams/") {
         let ctx =
             wire::authenticate(state, parts, path, raw_body, correlation_id, now_secs).await?;
-        return Ok((ctx, None));
+        return Ok((ctx, None, None));
     }
     let headers = &parts.headers;
     // Federated `X-Axioma-Sibling-Token` (or transitional `X-Sibling-Token`) Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
@@ -33,24 +34,20 @@ pub(super) async fn authenticate_and_verify_persona(
                 .with_hint("Use the registered Sibling seam for writes."));
         }
         let ctx = wire::sibling(state, parts, correlation_id).await?;
-        return Ok((ctx, None));
+        return Ok((ctx, None, None));
     }
 
     let (session, distributed_epochs, bearer_token_for_partner) =
-        crate::router::bff_auth::resolve_bearer_or_bff(state, headers, &parts.method, now_secs)
-            .await?;
+        crate::router::bff_auth::resolve_auth(state, headers, &parts.method, now_secs).await?;
 
     // Barrier 4: PersonaContext (`|active_persona| == 1`, live grant check, policy_epoch, staff_epoch).
     let resolved_persona =
         persona_and_entitlement::resolve_persona_and_sensitivity(state, &session, now_secs)?;
-    if let Some((pol_pair, stf_pair)) = distributed_epochs {
-        state
-            .auth_epochs
-            .verify_epoch("policy", session.org_id.as_str(), pol_pair)
+    if let Some((pol, stf)) = distributed_epochs {
+        let ep = &state.auth_epochs;
+        ep.verify_epoch("policy", session.org_id.as_str(), pol)
             .await?;
-        state
-            .auth_epochs
-            .verify_epoch("staff", session.actor_id.as_str(), stf_pair)
+        ep.verify_epoch("staff", session.actor_id.as_str(), stf)
             .await?;
     }
     let active_policy_epoch = state.current_policy_epoch(&session.org_id);
@@ -276,6 +273,7 @@ pub(super) async fn authenticate_and_verify_persona(
             read_sensitive: effective_read_sensitive,
         },
         active_partner_ctx,
+        distributed_epochs,
     ))
 }
 

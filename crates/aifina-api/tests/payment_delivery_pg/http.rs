@@ -1,5 +1,5 @@
 use super::*;
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, PaymentId, SessionId};
 use aifina_licensing::TrustedKeyRing;
@@ -101,7 +101,7 @@ pub(super) async fn host(
         SodGovernanceMode::SoloFasttrack,
     )?;
     for (token, kind) in [("operator", ActorKind::Human), ("agent", ActorKind::Ai)] {
-        state.register_bearer_session(
+        crate::authenticated_http::jwt_harness::on(&state).reg(
             token,
             BearerSession {
                 tenant_id: c.tenant_id.to_owned(),
@@ -118,7 +118,10 @@ pub(super) async fn host(
         );
     }
     let state = Arc::new(state);
-    Ok((state.clone(), build_router(state)))
+    Ok((
+        state.clone(),
+        crate::authenticated_http::jwt_harness::router(state),
+    ))
 }
 
 fn claims(c: &TenantCtx, at: i64) -> Value {

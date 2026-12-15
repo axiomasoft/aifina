@@ -4,10 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/jwt_harness.rs"]
+mod jwt_harness;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, TrustedMfaEvidence, UserRoleAssignment};
 use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId, canonicalize_jcs_string};
 use aifina_ports::HumanActorProof;
@@ -36,7 +38,7 @@ async fn boot_server() -> Result<LiveServer, String> {
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     let token = shutdown.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -125,7 +127,7 @@ fn register_user(
             )
             .map_err(|e| e.to_string())?;
     }
-    srv.state.register_bearer_session(
+    crate::jwt_harness::on(&srv.state).reg(
         token,
         BearerSession {
             tenant_id: srv.tenant_id.clone(),

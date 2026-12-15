@@ -95,7 +95,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), Strin
                 SodGovernanceMode::SoloFasttrack,
             )
             .map_err(|e| e.to_string())?;
-        nn_state.register_bearer_session(
+        crate::jwt_harness::on(&nn_state).reg(
             tok,
             BearerSession {
                 tenant_id: ten.clone(),
@@ -112,7 +112,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), Strin
         );
     }
 
-    let nn_app = build_router(Arc::clone(&nn_state));
+    let nn_app = crate::jwt_harness::router(Arc::clone(&nn_state));
     let nn_listener = TokioTcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;

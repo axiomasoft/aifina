@@ -69,7 +69,7 @@ async fn cancelled_dispatch_after_commit_cannot_duplicate_write() -> Result<(), 
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "tok_cancel_test",
         BearerSession {
             tenant_id,
@@ -89,7 +89,7 @@ async fn cancelled_dispatch_after_commit_cannot_duplicate_write() -> Result<(), 
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = build_router(Arc::clone(&state));
+    let app = crate::jwt_harness::router(Arc::clone(&state));
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use aifina_api::{ApiConfig, ApiState, BearerSession, build_router};
+use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{AccountId, PrefixedUlid, TenantCtx, canonicalize_jcs_string};
 use aifina_store_pg::{
@@ -168,7 +168,7 @@ async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Router), String
             SodGovernanceMode::SoloFasttrack,
         )
         .map_err(|e| e.to_string())?;
-    state.register_bearer_session(
+    crate::jwt_harness::on(&state).reg(
         "coa-http-session",
         BearerSession {
             tenant_id: ctx.tenant_id.clone(),
@@ -183,7 +183,7 @@ async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Router), String
             read_sensitive: false,
         },
     );
-    Ok((pool, build_router(Arc::new(state))))
+    Ok((pool, crate::jwt_harness::router(Arc::new(state))))
 }
 
 async fn http_post(
