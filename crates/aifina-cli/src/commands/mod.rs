@@ -1,5 +1,6 @@
 //! Extended CLI subcommands (`aifina studio promote`, `aifina sdk package`).
 
+pub(crate) mod addon;
 pub(crate) mod pack_build;
 mod pack_build_l3;
 pub(crate) mod sdk_package;

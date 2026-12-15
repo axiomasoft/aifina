@@ -5,3 +5,37 @@ Run aifina init in an empty extension directory. Add a form with aifina add page
 The local developer server runs with aifina mcp dev and uses stdio. List tools after initialization. For an authenticated accounting operation, use /mcp/v1. A response with resultType input_required carries an opaque requestState. Send the original arguments when continuing the request. The approver uses a separate authenticated session and a proof bound to the returned challenge.
 
 Use aifina test --dual-db with an application-role PostgreSQL connection before packaging. Use aifina upgrade OLD NEW --explain to inspect a schema change.
+
+# Enterprise add-ons
+
+Run `aifina init --template=enterprise-addon journey` in the parent directory. Change into `journey`. Use a fresh project name each time.
+
+Edit `addon.json` to define the catalog, voucher, CEL visibility and the `doc.sales_invoice.tabs` contribution. Keep UUIDv7 identities stable in the IR key ledger. The starter derives physical names from those identities and permits zero-DDL storage only. Use decimal strings for money in `fixture.json`. Replace the demo account IDs before using a real chart.
+
+Run `aifina check --json` after each edit. Read RFC 9457 failures from stderr and review `suggested_patch`. The voucher must post equal debits and credits in the document currency and cover the total. Check the one-kopeck case at fixtures[1].
+
+Run `aifina dev` for local reloads or `aifina dev --once` for one preview. Open `dist/preview.pdf`. The SQLite overlay is disposable. The Rust component runs in Wasmtime. No database server is needed.
+
+After changing hooks/src/lib.rs, run `cargo build --manifest-path hooks/Cargo.toml --release --locked --target wasm32-wasip2`. Copy voucher.wasm from the target directory under wasm32-wasip2/release into hooks/hook.wasm and update sha256Wasm in addon.json. The CLI uses the pinned component and never runs project build scripts.
+
+Run `aifina mcp dev` in the project or its parent. Pass projectPath to select a child. Use aifina_introspect_enterprise for declarations, aifina_simulate_sandbox for posting fixtures and aifina_preview_artifact for a base64 PDF.
+
+Run `aifina pack` to write the signed .afpkg into dist. Files including release-compatibility.json are base64 in payload.files. Verify signatureEd25519 over RFC 8785 payload bytes against an independently trusted public key. Local builds use an ephemeral key unless AIFINA_ADDON_SIGNING_KEY supplies a 32-byte hex Ed25519 seed. Never put signing keys in project files or MCP arguments.
+
+# Developer MCP v1
+
+aifina_search_docs(query, section, limit)
+aifina_get_schema(schemaName)
+aifina_inspect_sdk(target, includeSlots, includeCommands)
+aifina_plan_extension(goal, preferredLevel, targetEntities)
+aifina_validate_studio_yaml(yamlPath, checkCelZeroFloat)
+aifina_validate_ui_schema(schemaJson, enforceAxfBudget)
+aifina_validate_wit(witPath, wasmPath, forbidFloatOpcodes)
+aifina_check_double_entry(lines)
+aifina_run_tests(scope, filter, measureWasmMetrics)
+aifina_replay_hook(docId, wasmPath, disableMemoryCow)
+aifina_explain_error(problemCode, problemTypeUri)
+aifina_generate_fixture(fixtureKind, currency, seed)
+aifina_introspect_enterprise(projectPath)
+aifina_simulate_sandbox(projectPath)
+aifina_preview_artifact(projectPath)

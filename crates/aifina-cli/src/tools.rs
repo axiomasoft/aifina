@@ -54,6 +54,22 @@ fn balanced(lines: &Value) -> Result<Value> {
 pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
     let field = |k: &str| a[k].as_str().ok_or_else(|| invalid(k));
     match name {
+        "aifina_introspect_enterprise" | "aifina_simulate_sandbox" | "aifina_preview_artifact" => {
+            let path = Path::new(a["projectPath"].as_str().unwrap_or("."))
+                .canonicalize()
+                .map_err(invalid)?;
+            if !path.starts_with(std::env::current_dir().map_err(invalid)?) {
+                return Err(invalid(
+                    "Expected an add-on inside the MCP project directory",
+                ));
+            }
+            let action = match name {
+                "aifina_introspect_enterprise" => "inspect",
+                "aifina_preview_artifact" => "preview",
+                _ => "check",
+            };
+            commands::addon::run(action, &path)
+        }
         "aifina_search_docs" => {
             let needle = field("query")?.to_lowercase();
             Ok(
@@ -80,19 +96,7 @@ pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
         }
         "aifina_validate_ui_schema" => {
             let doc = parse(field("schemaJson")?)?;
-            let s = schema("ui-schema-v2")?;
-            jsonschema::validator_for(&s)
-                .map_err(invalid)?
-                .validate(&doc)
-                .map_err(invalid)?;
-            aifina_studio::domain::catalog_guard::CatalogGuard::from_schema()
-                .map_err(|e| invalid(format!("{e:?}")))?
-                .validate_renderer_document(&aifina_ports::UiSchemaDocument {
-                    form_key: "sdk".into(),
-                    version: 1,
-                    schema_sha256: jcs_sha256_hex(&doc).map_err(invalid)?,
-                    schema_json: doc,
-                })?;
+            validate_ui(doc)?;
             Ok(json!({"valid":true}))
         }
         "aifina_validate_wit" => {
@@ -125,4 +129,21 @@ pub(super) async fn invoke(name: &str, a: &Value) -> Result<Value> {
         }
         _ => Err(invalid("unknown developer tool")),
     }
+}
+
+pub(super) fn validate_ui(doc: Value) -> Result<()> {
+    let s = schema("ui-schema-v2")?;
+    jsonschema::validator_for(&s)
+        .map_err(invalid)?
+        .validate(&doc)
+        .map_err(invalid)?;
+    aifina_studio::domain::catalog_guard::CatalogGuard::from_schema()
+        .map_err(|e| invalid(format!("{e:?}")))?
+        .validate_renderer_document(&aifina_ports::UiSchemaDocument {
+            form_key: "sdk".into(),
+            version: 1,
+            schema_sha256: jcs_sha256_hex(&doc).map_err(invalid)?,
+            schema_json: doc,
+        })?;
+    Ok(())
 }

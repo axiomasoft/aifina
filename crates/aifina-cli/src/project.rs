@@ -155,7 +155,22 @@ pub(super) async fn test(dual: bool, filter: Option<&str>, scope: &str) -> Resul
 }
 pub(super) async fn command(argv: &[String]) -> Result<Value> {
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
+    use commands::addon;
     match args.as_slice() {
+        ["init", "--template=enterprise-addon", name] => return addon::init(name),
+        ["check", "--json", path] => return addon::run("check", Path::new(path)),
+        ["pack", path] if *path != "build" => return addon::run("pack", Path::new(path)),
+        ["dev", "--once"] => return addon::run("dev", Path::new(".")),
+        ["dev", "--once", path] => return addon::run("dev", Path::new(path)),
+        ["dev", path] => return addon::watch(Path::new(path)).await,
+        ["check"] | ["check", "--json"] | ["pack"] | ["dev"]
+            if Path::new("addon.json").exists() =>
+        {
+            if args[0] == "dev" {
+                return addon::watch(Path::new(".")).await;
+            }
+            return addon::run(args[0], Path::new("."));
+        }
         ["init"] => {
             create(
                 "AGENTS.md",

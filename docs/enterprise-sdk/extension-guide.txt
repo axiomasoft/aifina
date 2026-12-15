@@ -1,0 +1,7 @@
+# Extension development
+
+Run aifina init in an empty extension directory. Add a form with aifina add page or a Rust component with aifina add hook. Run aifina check --json to validate the project. Tool input schemas disallow unlisted fields. Monetary values carry a currency and a decimal string in minor.
+
+The local developer server runs with aifina mcp dev and uses stdio. List tools after initialization. For an authenticated accounting operation, use /mcp/v1. A response with resultType input_required carries an opaque requestState. Send the original arguments when continuing the request. The approver uses a separate authenticated session and a proof bound to the returned challenge.
+
+Use aifina test --dual-db with an application-role PostgreSQL connection before packaging. Use aifina upgrade OLD NEW --explain to inspect a schema change.

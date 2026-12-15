@@ -1,0 +1,199 @@
+{
+  "schema": "axioma.ir.bundle.v2",
+  "irVersion": "2.0",
+  "moduleKey": "demo.tourism",
+  "version": "1.0.0",
+  "title": "Туризм",
+  "storageTier": "zero_ddl_cst",
+  "keyLedger": {
+    "schema": "axioma.ir.keys.v2",
+    "entries": {
+      "01963a90-1100-7000-8000-000000000001": {
+        "kind": "catalog",
+        "symbol": "tour",
+        "parentUid": null,
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-000000000002": {
+        "kind": "field",
+        "symbol": "destination",
+        "parentUid": "01963a90-1100-7000-8000-000000000001",
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-000000000004": {
+        "kind": "document",
+        "symbol": "voucher",
+        "parentUid": null,
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-000000000005": {
+        "kind": "hook",
+        "symbol": "VoucherPostingContributor",
+        "parentUid": "01963a90-1100-7000-8000-000000000004",
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-000000000006": {
+        "kind": "field",
+        "symbol": "tour_id",
+        "parentUid": "01963a90-1100-7000-8000-000000000004",
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-000000000007": {
+        "kind": "field",
+        "symbol": "price_minor",
+        "parentUid": "01963a90-1100-7000-8000-000000000004",
+        "state": "active"
+      },
+      "01963a90-1100-7000-8000-00000000000e": {
+        "kind": "page",
+        "symbol": "tourism_vouchers_page",
+        "parentUid": null,
+        "state": "active"
+      }
+    }
+  },
+  "publishGates": {
+    "axf2dBudgetVerified": true,
+    "referenceLockChecked": true,
+    "glBalanceZeroDeltaVerified": true,
+    "queryCostLeadingOrgIndexVerified": true,
+    "attestation": {
+      "verifierId": "axioma_ir_gate_v2",
+      "bundleAstSha256": "sha256:b4bbd4a013f0e991127c8f7edc0c4cd8368259cb0c6bd574e69f75c907efed46",
+      "verifiedAt": "2026-12-04T12:00:00Z",
+      "signatureEd25519": null
+    }
+  },
+  "catalogs": [
+    {
+      "irUid": "01963a90-1100-7000-8000-000000000001",
+      "key": "tour",
+      "temporalMode": "effectiveDated",
+      "hierarchyMode": "flat",
+      "codePolicy": {
+        "prefix": "TR-",
+        "digits": 5
+      },
+      "fields": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000002",
+          "key": "destination",
+          "kind": "text",
+          "refTarget": null,
+          "required": true,
+          "readOnly": false,
+          "indexed": true,
+          "isSensitive": false,
+          "defaultAxfExpr": null
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "irUid": "01963a90-1100-7000-8000-000000000004",
+      "key": "voucher",
+      "numeratorPolicy": "late_bound_gapless_year",
+      "headerFields": [
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000006",
+          "key": "tour_id",
+          "kind": "prefixed_ulid",
+          "refTarget": "demo.tourism.tour",
+          "ref": {
+            "targetKind": "catalog",
+            "targetModule": "demo.tourism",
+            "targetKey": "tour",
+            "onDelete": "restrict"
+          },
+          "required": true,
+          "readOnly": false,
+          "indexed": true,
+          "isSensitive": false,
+          "defaultAxfExpr": null
+        },
+        {
+          "irUid": "01963a90-1100-7000-8000-000000000007",
+          "key": "price_minor",
+          "kind": "money_minor",
+          "refTarget": null,
+          "required": true,
+          "readOnly": false,
+          "indexed": false,
+          "isSensitive": false,
+          "defaultAxfExpr": "0"
+        }
+      ],
+      "lineCollections": [],
+      "postingRules": [],
+      "proCodeHooks": [
+        {
+          "hookUid": "01963a90-1100-7000-8000-000000000005",
+          "hookId": "voucher_post_v1",
+          "handlerSymbol": "voucher_posting_hook",
+          "wasmExport": "on-post",
+          "wasiWorld": "aifina:docs/doc-posting-hook@1.0.0",
+          "sha256Wasm": "ddd18bdd270c21ac5e3d9afd37e7ab3930ed21b9bc175a1f975323c2c627cac9",
+          "maxInstructions": 10000000,
+          "maxLinearMemoryBytes": 16777216,
+          "epochTimeoutMs": 15,
+          "timeoutOutcome": "INFRA_RETRYABLE",
+          "savepointRequired": true
+        }
+      ],
+      "printTemplates": [
+        {
+          "key": "voucher_form",
+          "typstSourcePath": "templates/voucher.typ",
+          "pdfProfile": "PDF_A_2U"
+        }
+      ]
+    }
+  ],
+  "accumulationRegisters": [],
+  "infoRegisters": [],
+  "calculationRegisters": [],
+  "reports": [],
+  "roles": [],
+  "pages": [
+    {
+      "irUid": "01963a90-1100-7000-8000-00000000000e",
+      "uiSchemaVersion": "UiSchemaV2",
+      "renderers": [
+        "flutter_native"
+      ],
+      "route": "/tourism/voucher",
+      "layout": "detailSplit",
+      "maxNestingDepth": 2,
+      "primaryActionCount": 1,
+      "slots": [
+        "doc.sales_invoice.tabs"
+      ],
+      "ui_nodes": [
+        {
+          "component": "AfSection",
+          "props": {
+            "id": "tourism",
+            "title": "Туры"
+          },
+          "children": [
+            {
+              "component": "AfField",
+              "props": {
+                "id": "tour",
+                "label": "Путёвка",
+                "bind": "/tour_id",
+                "fieldKind": "text"
+              }
+            }
+          ]
+        }
+      ],
+      "visibleRules": {
+        "price": "doc.price_minor > 0"
+      }
+    }
+  ],
+  "moduleLinks": [],
+  "scenarios": []
+}

@@ -1,0 +1,16 @@
+[workspace]
+[package]
+name = "voucher"
+version = "1.0.0"
+edition = "2024"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+wit-bindgen = { version = "=0.57.1", default-features = false, features = ["macros","realloc"] }
+dlmalloc = { version = "0.2", features = ["global"] }
+rlibc = "1"
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
