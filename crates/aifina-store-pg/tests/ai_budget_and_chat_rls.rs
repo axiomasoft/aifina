@@ -112,11 +112,96 @@ async fn chat(pool: &PgPool, ctx: &TenantCtx, other: &TenantCtx) -> Result<(), E
     Ok(())
 }
 
+// Install cluster-wide licensing roles once before cloning either database.
+async fn database(name: &'static str) -> Result<TestDatabases, String> {
+    TestDatabases::create("chat", name, None, async |pool| {
+        apply_control_plane_migrations(pool)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn upgrade_legacy_credit_reservations() -> Result<(), Error> {
+    let pg = database("credit_upgrade").await?;
+    let admin = pg.superuser(pg.src_db).await?;
+    // Restore the predecessor's composite key, state check and absence of lease IDs.
+    sqlx::raw_sql(
+        "DROP TRIGGER immutable_credit_terms ON aifina_cp.cp_account_ai_credit_reservation;
+         ALTER TABLE aifina_cp.cp_account_ai_credit_reservation
+             DROP COLUMN id, DROP CONSTRAINT ai_lease_state,
+             ADD PRIMARY KEY (tenant_account_id, period_ym, operation_key_uuid),
+             ADD CHECK (state IN ('RESERVED','SETTLED','EXPIRE_RELEASED'));
+         INSERT INTO aifina_cp.cp_tenant_account(id,owner_identity_id,display_name,tier_plan)
+             VALUES ('ten_01J00000000000000000000001','owner','Legacy','PRO');
+         INSERT INTO aifina_cp.cp_account_ai_credit_budget
+             (tenant_account_id,period_ym,configured_limit_minor,limit_minor,reserved_minor,spent_minor)
+             SELECT id,'2026-12',75,100,31,20 FROM aifina_cp.cp_tenant_account;
+         INSERT INTO aifina_cp.cp_account_ai_credit_reservation
+             (tenant_account_id,period_ym,operation_key_uuid,org_id,plan_id,step_id,lease_token,
+              cmd_receipt_id,tx1_lease_token,request_fingerprint,reserved_minor,settled_minor,state,lease_expires_at)
+             SELECT id,'2026-12','op-'||step,'org_01J00000000000000000000001','pln_01J00000000000000000000001',
+                    step,'token-'||step,'receipt','lease',repeat('a',64),31,spent,status,now()
+             FROM aifina_cp.cp_tenant_account CROSS JOIN (VALUES
+                 ('1','RESERVED',0),('2','SETTLED',20),('3','EXPIRE_RELEASED',0)
+             ) AS legacy(step,status,spent);",
+    ).execute(&admin).await?;
+    apply_control_plane_migrations(&admin).await?;
+    let rows = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT id,operation_key_uuid,state,settled_minor
+         FROM aifina_cp.cp_account_ai_credit_reservation ORDER BY step_id",
+    )
+    .fetch_all(&admin)
+    .await?;
+    let expected = [
+        ("op-1", "HELD", 0),
+        ("op-2", "SETTLED", 20),
+        ("op-3", "EXPIRED", 0),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for ((id, op, state, spent), want) in rows.iter().zip(expected) {
+        PrefixedUlid::parse_with_prefix("ail", id)?;
+        assert_eq!((op.as_str(), state.as_str(), *spent), want);
+    }
+    apply_control_plane_migrations(&admin).await?;
+    let stable: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT id) FROM aifina_cp.cp_account_ai_credit_reservation
+         WHERE (operation_key_uuid,id) IN (('op-1',$1),('op-2',$2),('op-3',$3))",
+    )
+    .bind(&rows[0].0)
+    .bind(&rows[1].0)
+    .bind(&rows[2].0)
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(stable, 3);
+    let receipt: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT usage_minor,receipt_reserved,receipt_spent,receipt_limit
+         FROM aifina_cp.cp_account_ai_credit_reservation WHERE operation_key_uuid='op-2'",
+    )
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(receipt, (20, 31, 20, 75));
+    let invalid = sqlx::query(
+        "INSERT INTO aifina_cp.cp_account_ai_credit_reservation
+             (id,tenant_account_id,period_ym,operation_key_uuid,org_id,plan_id,step_id,lease_token,
+              cmd_receipt_id,tx1_lease_token,request_fingerprint,reserved_minor,state,lease_expires_at)
+         SELECT 'ail_0'||repeat('a',25),tenant_account_id,period_ym,'bad',org_id,plan_id,'4',lease_token,
+                cmd_receipt_id,tx1_lease_token,request_fingerprint,reserved_minor,state,lease_expires_at
+         FROM aifina_cp.cp_account_ai_credit_reservation WHERE step_id='1'",
+    ).execute(&admin).await.err().ok_or("accepted lowercase lease ID")?;
+    let violation = invalid
+        .as_database_error()
+        .ok_or("expected database constraint error")?;
+    assert_eq!(violation.code().as_deref(), Some("23514"));
+    assert_eq!(violation.constraint(), Some("ai_lease_id"));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
 async fn budget_and_chat_isolation() -> Result<(), Error> {
-    let pg = TestDatabases::create("chat", "chat", None, async |_| Ok(())).await?;
+    let pg = database("chat").await?;
     let admin = pg.superuser(pg.src_db).await?;
-    apply_control_plane_migrations(&admin).await?;
     apply_dp_ddl(&admin).await?;
     let ctx = human_ctx("chief_accountant");
     let other = human_ctx("chief_accountant");

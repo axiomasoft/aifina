@@ -46,7 +46,6 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_entitlement_instance_seq (
 );
 
 ALTER TABLE aifina_cp.cp_entitlement_instance_seq
-    ADD COLUMN IF NOT EXISTS ticks_per_token BIGINT CHECK(ticks_per_token>=0),
     ADD COLUMN IF NOT EXISTS tariffler_policy_epoch BIGINT NOT NULL DEFAULT 0 CHECK (tariffler_policy_epoch >= 0),
     ADD COLUMN IF NOT EXISTS instance_envelope_seq BIGINT NOT NULL DEFAULT 0 CHECK (instance_envelope_seq >= 0);
 
@@ -183,7 +182,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='aifina_cp.cp_account_ai_credit_reservation'::regclass AND conname='ai_lease_state') THEN
         ALTER TABLE aifina_cp.cp_account_ai_credit_reservation DROP CONSTRAINT IF EXISTS cp_account_ai_credit_reservation_state_check;
         ALTER TABLE aifina_cp.cp_account_ai_credit_reservation ADD COLUMN IF NOT EXISTS id TEXT;
-        UPDATE aifina_cp.cp_account_ai_credit_reservation SET id='ail_0'||left(replace(uuidv7()::text,'-',''),25) WHERE id IS NULL;
+        UPDATE aifina_cp.cp_account_ai_credit_reservation
+        SET id = 'ail_0' || upper(left(replace(uuidv7()::text, '-', ''), 25))
+        WHERE id IS NULL;
         ALTER TABLE aifina_cp.cp_account_ai_credit_reservation DROP CONSTRAINT cp_account_ai_credit_reservation_pkey, ADD PRIMARY KEY(id);
         UPDATE aifina_cp.cp_account_ai_credit_reservation SET state=CASE state WHEN 'RESERVED' THEN 'HELD' ELSE 'EXPIRED' END
             WHERE state IN ('RESERVED','EXPIRE_RELEASED');
