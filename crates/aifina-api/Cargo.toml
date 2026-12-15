@@ -20,6 +20,7 @@ axioma-banking.workspace = true
 axioma-edo.workspace = true
 axioma-submission.workspace = true
 aifina-config-payroll = { workspace = true }
+aifina-config-enterprise.workspace = true
 aifina-analytics.workspace = true
 aifina-ledger.workspace = true
 aifina-core = { workspace = true }
@@ -66,6 +67,8 @@ tempfile.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+aifina-config-trade.workspace = true
+aifina-wasm-host.workspace = true
 aifina-pack-ru-transport-bank.workspace = true
 blake3.workspace = true
 jsonschema.workspace = true

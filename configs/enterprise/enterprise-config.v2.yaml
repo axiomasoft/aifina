@@ -1,0 +1,99 @@
+slot: "conf:enterprise"
+capabilities: ["ent:project@1.0", "ent:contract@1.0", "ent:reserve@1.0"]
+physical:
+  ent_project: prj_
+  ent_contract: ctr_
+  ent_contract_stage: csg_
+  ent_sales_order: ord_
+  ent_acc_stock_reserve: arm_
+reserve:
+  policy: block_strict_pit
+  movements: ent_acc_stock_reserve_mov
+  totals: ent_acc_stock_reserve_tot
+  quantity: qty_micro
+  current: "9999-12-01"
+extension: cst_module_link
+ir:
+  schema: axioma.ir.bundle.v2
+  irVersion: "2.0"
+  moduleKey: conf.enterprise
+  version: "1.0.0"
+  title: Enterprise
+  storageTier: plugin_physical
+  catalogs:
+    - irUid: 019a0000-0000-7000-8000-000000000001
+      key: ent_project
+      temporalMode: none
+      hierarchyMode: flat
+      codePolicy: {prefix: "", digits: 6}
+      fields:
+        - {irUid: 019a0000-0000-7000-8000-000000000002, key: name, kind: text, required: true, indexed: false, isSensitive: false}
+    - irUid: 019a0000-0000-7000-8000-000000000003
+      key: ent_contract
+      temporalMode: none
+      hierarchyMode: flat
+      codePolicy: {prefix: "", digits: 6}
+      fields:
+        - {irUid: 019a0000-0000-7000-8000-000000000004, key: project_id, kind: prefixed_ulid, refTarget: conf.enterprise.ent_project, required: true, indexed: true, isSensitive: false}
+    - irUid: 019a0000-0000-7000-8000-000000000005
+      key: ent_contract_stage
+      temporalMode: none
+      hierarchyMode: flat
+      codePolicy: {prefix: "", digits: 6}
+      fields:
+        - {irUid: 019a0000-0000-7000-8000-000000000006, key: contract_id, kind: prefixed_ulid, refTarget: conf.enterprise.ent_contract, required: true, indexed: true, isSensitive: false}
+  documents:
+    - irUid: 019a0000-0000-7000-8000-000000000007
+      key: ent_sales_order
+      numeratorPolicy: late_bound_gapless_year
+      headerFields:
+        - {irUid: 019a0000-0000-7000-8000-000000000008, key: stage_id, kind: prefixed_ulid, refTarget: conf.enterprise.ent_contract_stage, required: true, indexed: true, isSensitive: false}
+        - {irUid: 019a0000-0000-7000-8000-000000000009, key: economic_date, kind: business_date, required: true, indexed: true, isSensitive: false}
+      lineCollections:
+        - irUid: 019a0000-0000-7000-8000-000000000010
+          key: lines
+          maxRows: 1000
+          fields:
+            - {irUid: 019a0000-0000-7000-8000-000000000011, key: item_id, kind: prefixed_ulid, refTarget: stock.item, required: true, indexed: true, isSensitive: false}
+            - {irUid: 019a0000-0000-7000-8000-000000000012, key: quantity, kind: qty_scaled11, required: true, indexed: false, isSensitive: false, cel_expr: "qty_micro > 0"}
+      postingRules: []
+      proCodeHooks:
+        - hookUid: 019a0000-0000-7000-8000-000000000013
+          hookId: enterprise_invoice
+          handlerSymbol: Invoice
+          wasmExport: on-post
+          wasiWorld: "aifina:docs/doc-posting-hook@1.0.0"
+          maxInstructions: 10000000
+          maxLinearMemoryBytes: 16777216
+          epochTimeoutMs: 15
+          savepointRequired: true
+      printTemplates:
+        - {key: order_confirmation, typstSourcePath: templates/order.typ, pdfProfile: PDF_A_2U}
+  accumulationRegisters:
+    - irUid: 019a0000-0000-7000-8000-000000000014
+      key: ent_acc_stock_reserve
+      registerKind: balances
+      checkpointGrain: month
+      dimensions: [{key: item_id, refTarget: stock.item}]
+      resources: [{key: quantity, kind: qty_scaled11}]
+  reports:
+    - irUid: 019a0000-0000-7000-8000-000000000015
+      key: ent_stock_reserve
+      rootEntity: ent_acc_stock_reserve
+      childAggregateBranches: []
+      measures: [qty_micro]
+      mandatoryTwoLegSensitiveMask: true
+  roles:
+    - irUid: 019a0000-0000-7000-8000-000000000016
+      key: order_manager
+      personaBinding: sales_manager
+      abilities: [doc.primary.draft, doc.primary.read]
+      sodMode: strict
+  moduleLinks:
+    - target: doc.sales_invoice
+      module_link: {table: cst_link_ent_project, field: project_id, ref: conf.enterprise.ent_project, required: false}
+      slot: doc.sales_invoice.header.right
+  infoRegisters: []
+  calculationRegisters: []
+  pages: []
+  scenarios: []

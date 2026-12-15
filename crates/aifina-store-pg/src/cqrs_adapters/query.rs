@@ -41,6 +41,31 @@ impl SemanticQuery for PgSemanticQuery {
         query: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if aifina_config_enterprise::query_ability(&query.view_key).is_some() {
+                if current_pg_sandbox_mode() {
+                    return Err(aifina_docs::adapters::hitl::denied());
+                }
+                let verified = ctx.clone();
+                return self
+                    .router
+                    .execute_consistent_read(
+                        ctx,
+                        &ctx.visible_direction_ids,
+                        ctx.read_sensitive,
+                        None,
+                        self.wait_timeout_ms,
+                        move |tx| {
+                            Box::pin(async move {
+                                aifina_config_enterprise::query(tx, &verified, query, true)
+                                    .await
+                                    .map_err(PgStoreError::Metadata)
+                            })
+                        },
+                    )
+                    .await
+                    .map(|(page, _)| page)
+                    .map_err(|e| e.to_problem_details());
+            }
             if query.view_key == aifina_store_sqlite::adapters::finbridge::service::LOOKUP {
                 return crate::adapters::finbridge::query(
                     &self.router,

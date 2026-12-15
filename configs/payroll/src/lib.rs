@@ -15,3 +15,10 @@ pub mod payroll_statutory;
 pub mod payroll_tax;
 pub mod ports;
 mod support;
+
+/// Optional Enterprise slots visible in this configuration for the active organization.
+pub fn optional_capabilities(active: &[&str]) -> impl Iterator<Item = &'static str> {
+    ["ent:project@1.0", "ent:reserve@1.0"]
+        .into_iter()
+        .filter(move |key| active.contains(key))
+}

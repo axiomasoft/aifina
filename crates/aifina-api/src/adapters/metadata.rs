@@ -32,6 +32,9 @@ pub(crate) fn command_ability(key: &str) -> Option<&'static str> {
     )
 }
 pub(crate) fn query_ability(key: &str) -> Option<&'static str> {
+    if let Some(a) = aifina_config_enterprise::query_ability(key) {
+        return Some(a);
+    }
     if let Some(a) = aifina_docs::adapters::legal_evidence::query_ability(key) {
         return Some(a);
     }

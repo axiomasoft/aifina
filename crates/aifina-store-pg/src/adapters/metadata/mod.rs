@@ -52,6 +52,40 @@ pub async fn dispatch(
     now: i64,
     sandbox: bool,
 ) -> Result<(), ProblemDetails> {
+    if let Some(ability) = aifina_config_enterprise::command_ability(key) {
+        if sandbox {
+            return Err(aifina_docs::adapters::hitl::denied());
+        }
+        aifina_tax::adapters::dispatch::authorize(ctx, Some(ability), false)?;
+        let invoice = aifina_config_enterprise::invoice_source(key, v)?;
+        if let Some(id) = &invoice
+            && query_metadata(
+                conn,
+                ctx,
+                false,
+                aifina_ledger::adapters::queries::MetadataQuery::Document(id.clone()),
+            )
+            .await?
+            .data
+            .is_null()
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.enterprise.not_found",
+                "Enterprise reference not found",
+            )
+            .with_status(404));
+        }
+        return aifina_config_enterprise::dispatch(
+            &mut crate::adapters::tax::transaction::Transaction(conn),
+            ctx,
+            key,
+            v,
+            now,
+            true,
+            invoice.as_ref(),
+        )
+        .await;
+    }
     if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
         return crate::adapters::periods::locks::apply(
             conn,
@@ -132,7 +166,8 @@ pub fn command_ability(key: &str, sandbox: bool) -> Option<&'static str> {
             "studio.package.publish_prod"
         }),
         "info.version.supersede" | "calc.accrual.record" => Some("ledger.entry.post"),
-        _ => crate::adapters::coa::command_ability(key)
+        _ => aifina_config_enterprise::command_ability(key)
+            .or_else(|| crate::adapters::coa::command_ability(key))
             .or_else(|| aifina_ledger::adapters::ability(key))
             .or_else(|| aifina_ledger::adapters::month_close::ability(key))
             .or_else(|| crate::adapters::payroll::command_ability(key))

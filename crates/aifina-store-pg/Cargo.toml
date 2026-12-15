@@ -15,6 +15,7 @@ test-support = []
 aifina-assets.workspace = true
 aifina-bridges.workspace = true
 aifina-config-construction.workspace = true
+aifina-config-enterprise.workspace = true
 aifina-config-payroll.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-parser-worker.workspace = true

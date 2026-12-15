@@ -101,7 +101,9 @@ dependencies = [
  "aifina-authz",
  "aifina-bridges",
  "aifina-ci",
+ "aifina-config-enterprise",
  "aifina-config-payroll",
+ "aifina-config-trade",
  "aifina-core",
  "aifina-docs",
  "aifina-ledger",
@@ -123,6 +125,7 @@ dependencies = [
  "aifina-tax-host",
  "aifina-testkit",
  "aifina-treasury",
+ "aifina-wasm-host",
  "aifina-xml-xsd",
  "arc-swap",
  "axioma-api",
@@ -391,6 +394,27 @@ dependencies = [
  "aifina-stock",
  "aifina-tax",
  "serde",
+]
+
+[[package]]
+name = "aifina-config-enterprise"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ledger",
+ "aifina-ports",
+ "aifina-schema-gen",
+ "aifina-store-sqlite",
+ "aifina-studio",
+ "aifina-tax",
+ "aifina-wasm-host",
+ "cel",
+ "hex",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1046,6 +1070,7 @@ dependencies = [
  "aifina-bridges",
  "aifina-client-bridge",
  "aifina-config-construction",
+ "aifina-config-enterprise",
  "aifina-config-payroll",
  "aifina-core",
  "aifina-docs",
@@ -3761,6 +3786,16 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "enterprise-invoice"
+version = "0.1.0"
+dependencies = [
+ "aifina-pack-common-wasm",
+ "dlmalloc",
+ "rlibc",
+ "wit-bindgen",
+]
 
 [[package]]
 name = "enum-ordinalize"
