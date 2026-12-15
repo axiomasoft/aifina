@@ -279,6 +279,26 @@ impl PgEntitlementStore {
             .execute(tx.conn())
             .await
             .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
+        // Advance a non-shrinking pool before acknowledging activation. Existing grants
+        // can heartbeat and write immediately, even before the next acquire.
+        sqlx::query(
+            "UPDATE lic_seat_pools SET envelope_seq=$4,max_concurrent_seats=$5,updated_at=now()
+            WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3
+              AND envelope_seq<$4 AND max_concurrent_seats<=$5",
+        )
+        .bind(&p.account_id)
+        .bind(
+            p.plane_a_instance
+                .instance_id
+                .as_deref()
+                .unwrap_or("cloud-global"),
+        )
+        .bind(aifina_licensing::PRODUCT_CODE)
+        .bind(p.envelope_seq)
+        .bind(i64::from(p.plane_c_tariffler.quotas.max_concurrent_seats))
+        .execute(tx.conn())
+        .await
+        .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
         tx.commit().await.map_err(|e| e.to_problem_details())?;
 
         if let Some(cp_pool) = self.cp_pool.as_ref() {
@@ -426,3 +446,23 @@ pub async fn apply_verified_envelope_to_pod_pool(
 }
 
 pub use super::state_cp::sync_account_org_quotas_cp_and_pod;
+
+/// Retrieve the actual signed receipt from the org's verified scope after an installer restart.
+pub async fn office_receipt(
+    store: &crate::PgEntitlementStore,
+    ctx: &TenantCtx,
+    now: i64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let route = store.router.resolve(ctx.org_id.as_str()).await?;
+    let scope = TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)?;
+    let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(scope)).await?;
+    let (_, _, record) = store
+        .evaluate_org_in_tx(&mut tx, ctx.org_id.as_str(), now)
+        .await?;
+    let row = record.ok_or("missing office activation")?;
+    if row.account_id != ctx.tenant_id.as_str() || row.tamper_detected {
+        return Err("invalid office activation".into());
+    }
+    tx.commit().await?;
+    Ok(row.signed_envelope_jcs)
+}

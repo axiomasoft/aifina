@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+mod lan_hub;
+use lan_hub::LocalLanAuthorityAdapter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -27,12 +29,22 @@ use tokio_util::sync::CancellationToken;
 mod healthcheck_tests;
 
 fn bind_addr() -> Result<SocketAddr, std::net::AddrParseError> {
+    let default = if lan_hub::home().is_some() {
+        "0.0.0.0:8443"
+    } else {
+        "127.0.0.1:8080"
+    };
     std::env::var("AIFINA_BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+        .unwrap_or_else(|_| default.to_owned())
         .parse()
 }
 
 async fn healthcheck(port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(home) = lan_hub::home() {
+        return LocalLanAuthorityAdapter::load(home)?
+            .healthcheck(port)
+            .await;
+    }
     let status = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -51,6 +63,12 @@ async fn healthcheck(port: u16) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|a| a == "--lan-identity")
+    {
+        return lan_hub::initialize();
+    }
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|arg| arg == "--healthcheck")
     {
         return tokio::runtime::Builder::new_current_thread()
@@ -66,13 +84,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    tracing_subscriber::fmt()
+    let logs = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
-        .json()
-        .init();
+        .json();
+    if lan_hub::home().is_some() {
+        // Keep the installer's signed receipt separate from diagnostic output.
+        logs.with_writer(std::io::stderr).init();
+    } else {
+        logs.init();
+    }
 
     // Material #24 §3.3: OS worker thread stack MUST be >= 4 MiB for Wasmtime spawn_blocking.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -96,8 +119,24 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         enable_migrations: false,
         ..ApiConfig::default()
     };
-    let pg_config = PgServerConfig::from_env()
-        .map_err(|p| format!("invalid server configuration ({})", p.code))?;
+    let hub = lan_hub::home()
+        .map(LocalLanAuthorityAdapter::load)
+        .transpose()?;
+    let arg = std::env::args().nth(1);
+    let install = matches!(arg.as_deref(), Some("--lan-provision" | "--lan-activate"));
+    let mut created = false;
+    let pg_config = if let Some(hub) = &hub {
+        if arg.as_deref() == Some("--lan-provision") {
+            created = hub.provision().await?;
+        }
+        hub.config()?
+    } else {
+        if install {
+            return Err("missing AIFINA_LAN_HOME".into());
+        }
+        PgServerConfig::from_env()
+            .map_err(|p| format!("invalid server configuration ({})", p.code))?
+    };
     let default_pod_id = pg_config.default_pod_id.clone();
     let composed = ComposedPlatform::compose(&CompositionConfig::from_env())
         .map_err(|p| format!("composition root failed ({})", p.code))?;
@@ -116,7 +155,11 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await
     .map_err(|p| format!("production bootstrap failed ({})", p.code))?;
-    let state = Arc::new(composed.apply(runtime));
+    let mut state = composed.apply(runtime);
+    if let Some(hub) = &hub {
+        hub.configure(&mut state)?;
+    }
+    let state = Arc::new(state);
 
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
     // hosted organizations (plus any explicitly pinned AIFINA_BOOT_AUTHORITY_ORG_ID) strictly
@@ -129,6 +172,10 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .as_millis(),
     )
     .map_err(|e| format!("system clock out of range: {e}"))?;
+    // Only the first installation may initialize a missing external destruction history.
+    if created {
+        state.pii_vault.checkpoint_worm_history(now_ms)?;
+    }
     let verified_count = state
         .verify_all_hosted_orgs_on_boot(default_pod_id.as_deref(), now_ms)
         .await
@@ -138,6 +185,15 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         "authority boot admission passed for hosted orgs"
     );
 
+    if let Some(hub) = &hub {
+        if verified_count != 1 {
+            return Err("expected one local placement".into());
+        }
+        hub.admit(&state, install).await?;
+        if install {
+            return Ok(());
+        }
+    }
     if let Some(ref lic_store) = state.entitlement_store {
         if let (Some(pod_id), Some(router)) =
             (default_pod_id.as_deref(), state.placement_router.as_ref())
@@ -206,6 +262,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|p| format!("runtime authority boot fence ({})", p.code))?;
     }
     serve_admitted(
+        hub,
         state,
         wasm_runtime,
         default_pod_id,
@@ -216,6 +273,7 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn serve_admitted(
+    hub: Option<LocalLanAuthorityAdapter>,
     state: Arc<ApiState>,
     wasm_runtime: Arc<WasmHostRuntime>,
     default_pod_id: Option<String>,
@@ -223,6 +281,12 @@ async fn serve_admitted(
     shutdown_signal: impl Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = build_router(Arc::clone(&state));
+    let (tls, app) = if let Some(hub) = hub {
+        let (tls, lan) = hub.transport(state.clone())?;
+        (Some(tls), app.merge(lan))
+    } else {
+        (None, app)
+    };
     let local_addr = listener.local_addr()?;
     tracing::info!(%local_addr, enable_migrations = false, "aifina-server listening");
 
@@ -255,11 +319,17 @@ async fn serve_admitted(
     );
 
     let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                http_stop.cancelled().await;
-            })
-            .await;
+        let stop = http_stop.cancelled_owned();
+        if let Some(tls) = tls {
+            let listener = lan_hub::TlsListener(listener, tls, Default::default());
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(stop)
+                .await;
+        } else {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(stop)
+                .await;
+        }
     });
 
     shutdown_signal.await;
@@ -311,7 +381,14 @@ mod tests {
         let wasm = WasmHostRuntime::new(DeploymentProfile::CloudPod4vCpu, false).unwrap();
         tokio::time::timeout(
             std::time::Duration::from_secs(8),
-            serve_admitted(state.clone(), Arc::new(wasm), None, listener, shutdown),
+            serve_admitted(
+                None,
+                state.clone(),
+                Arc::new(wasm),
+                None,
+                listener,
+                shutdown,
+            ),
         )
         .await
         .unwrap()

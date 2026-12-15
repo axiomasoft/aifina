@@ -18,6 +18,21 @@ pack-ru = [
 ]
 
 [dependencies]
+aifina-authz.workspace = true
+aifina-licensing.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+x509-parser = "0.18"
 axioma-api = { workspace = true }
 aifina-api = { workspace = true }
 aifina-core = { workspace = true }
@@ -40,7 +55,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-ed25519-dalek = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

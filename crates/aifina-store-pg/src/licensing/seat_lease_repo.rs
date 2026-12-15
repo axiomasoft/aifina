@@ -94,22 +94,22 @@ impl Seats<'_, '_> {
             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
             .bind(tenant).bind(instance).bind(PRODUCT_CODE).bind(cap).bind(diag.envelope_seq).bind(random()?.to_vec())
             .execute(&mut *db).await.map_err(backend)?;
-        let (salt,seq,mut pool_epoch,placement_epoch):(Vec<u8>,i64,i64,i64)=sqlx::query_as(
-            "SELECT slot_salt,envelope_seq,pool_epoch,current_setting('axioma.placement_epoch')::bigint
+        let (salt,seq,mut pool_epoch,placement_epoch,old_cap):(Vec<u8>,i64,i64,i64,i64)=sqlx::query_as(
+            "SELECT slot_salt,envelope_seq,pool_epoch,current_setting('axioma.placement_epoch')::bigint,max_concurrent_seats
              FROM lic_seat_pools WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3 FOR UPDATE")
             .bind(tenant).bind(instance).bind(PRODUCT_CODE).fetch_one(&mut *db).await.map_err(backend)?;
         if seq > diag.envelope_seq {
             return Err(invalid());
         }
         if seq < diag.envelope_seq {
-            pool_epoch=sqlx::query_scalar("UPDATE lic_seat_pools SET pool_epoch=pool_epoch+1,envelope_seq=$4,
+            pool_epoch=sqlx::query_scalar("UPDATE lic_seat_pools SET pool_epoch=pool_epoch+CASE WHEN max_concurrent_seats>$5 THEN 1 ELSE 0 END,envelope_seq=$4,
                 max_concurrent_seats=$5,updated_at=now() WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3 RETURNING pool_epoch")
                 .bind(tenant).bind(instance).bind(PRODUCT_CODE).bind(diag.envelope_seq).bind(cap)
                 .fetch_one(&mut *db).await.map_err(backend)?;
         }
         sqlx::query("UPDATE lic_seat_leases SET status=CASE WHEN expires_at<=now() THEN 'expired' ELSE 'soft_evict_pending' END
             WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3 AND status='active' AND (expires_at<=now() OR $4)")
-            .bind(tenant).bind(instance).bind(PRODUCT_CODE).bind(seq<diag.envelope_seq).execute(&mut *db).await.map_err(backend)?;
+            .bind(tenant).bind(instance).bind(PRODUCT_CODE).bind(seq<diag.envelope_seq && cap<old_cap).execute(&mut *db).await.map_err(backend)?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&salt).map_err(|_| invalid())?;
         mac.update(format!("{tenant}:{actor}:{}", req.execution_context_id).as_bytes());
         let slot = hex::encode(mac.finalize().into_bytes());
