@@ -94,7 +94,7 @@ pub(super) async fn assert_staff_epoch(ctx: AssertStaffEpochContext<'_>) -> Resu
     assert_eq!(st_partner_revoked, StatusCode::FORBIDDEN);
     assert_eq!(
         val_partner_revoked["code"].as_str(),
-        Some("aifina.auth.partner_staff_revoked")
+        Some("axioma.auth.partner_staff_revoked")
     );
     Ok(())
 }

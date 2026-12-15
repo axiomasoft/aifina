@@ -50,9 +50,9 @@ SELECT 'cash' AS kind,id,code AS tag,CAST(closing_minor AS TEXT) AS amount,
        CAST(COALESCE(held,0) AS TEXT) AS held,igk_contract_id,maturity,status,t.value_json AS terms FROM balances b LEFT JOIN dated_terms t ON t.resource_id=b.id
 UNION ALL
 SELECT 'jurisdiction',o.id,NULL,NULL,NULL,NULL,NULL,
-       CASE WHEN o.country_jurisdiction_id='RU' OR EXISTS (
-           SELECT 1 FROM ref_jurisdiction j WHERE j.id=o.country_jurisdiction_id AND j.code='RU'
-       ) THEN 'RU' ELSE o.country_jurisdiction_id END,NULL FROM owner o
+       CASE WHEN o.country_jurisdiction_id=$8 OR EXISTS (
+           SELECT 1 FROM ref_jurisdiction j WHERE j.id=o.country_jurisdiction_id AND j.code=$8
+       ) THEN $8 ELSE o.country_jurisdiction_id END,NULL FROM owner o
 UNION ALL
 SELECT 'credit',NULL,NULL,CAST(balance AS TEXT),NULL,NULL,NULL,NULL,NULL FROM ens WHERE code='68.90'
 UNION ALL

@@ -224,7 +224,7 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     let boot_err = state
         .verify_authority_boot_admission(&ctx, 1, None, now_ms)
         .await;
-    assert!(matches!(boot_err, Err(ref p) if p.code == "aifina.sys.fenced_reconciliation"));
+    assert!(matches!(boot_err, Err(ref p) if p.code == "axioma.sys.fenced_reconciliation"));
     assert_eq!(
         gw.sent_keys.lock().map_err(|_| "lock")?.len(),
         5,

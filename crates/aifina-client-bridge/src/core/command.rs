@@ -232,7 +232,7 @@ impl CommandBus for SqliteLocalCommandBus {
                     expected_version,
                     new_version,
                     &cmd.command_key,
-                    receipt_payload_jcs.as_ref(),
+                    &*receipt_payload_jcs,
                     now_ms,
                     result_jcs.as_deref(),
                 ],

@@ -321,6 +321,11 @@ jobs:
           cache-key: test-${{ matrix.shard }}
       - name: Prepare the parser sandbox host
         run: .github/scripts/sandbox-host.sh
+      # opening_restart/evidence.rs reads the rendered opening PDF back with pdftotext;
+      # the runner image has no poppler-utils (apt lists were refreshed by sandbox-host.sh).
+      - name: Install pdftotext for the opening evidence test
+        if: matrix.shard == 'api'
+        run: sudo apt-get install -y -qq --no-install-recommends poppler-utils
       - name: Pull the pinned PG19 image for the Docker test fixtures
         run: |
           docker pull "$PG19_IMAGE@$PG19_DIGEST"

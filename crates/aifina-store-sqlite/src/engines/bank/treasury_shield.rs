@@ -12,16 +12,19 @@ pub(super) async fn order<S: StatementStore>(
     ctx: &TenantCtx,
     account: &str,
     payee: &str,
-    form: &mut Value,
+    form: &Value,
     actual: Option<&RawBankStatementEntry>,
 ) -> Result<(), ProblemDetails> {
+    let order_jcs = aifina_core::canonicalize_jcs_string(form).map_err(|e| {
+        aifina_core::problem_from_code("aifina.validation.invalid_payload", e.to_string())
+            .with_status(422)
+    })?;
     aifina_treasury::adapters::sql::treasury_shield::order(
         db,
         ctx,
         S::BANK_LEDGER_ACCOUNT,
-        account,
-        payee,
-        form,
+        (account, payee),
+        &order_jcs,
         actual,
     )
     .await

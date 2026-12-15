@@ -60,35 +60,64 @@ async fn ensure_schema_and_orgs(pg: &TestPg19, contexts: &[&TenantCtx]) -> Resul
     Ok(admin)
 }
 
+/// Soft close is an owner/CFO transition (aifina-ledger ports/periods.rs) while the chart and
+/// postings need the chief accountant that the shared ctx() acts as since 379ae9d0.
+fn period_owner(chief: &TenantCtx) -> TenantCtx {
+    TenantCtx {
+        active_role_id: "owner".into(),
+        ..chief.clone()
+    }
+}
+
+async fn command_as(
+    bus: &aifina_store_pg::PgCommandBus,
+    chief: &TenantCtx,
+    owner: &TenantCtx,
+    call: Call,
+) -> Result<(String, bool), String> {
+    let actor = if call.key == "ledger.period.soft_close" {
+        owner
+    } else {
+        chief
+    };
+    command(bus, actor, call).await
+}
+
 #[tokio::test]
 async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), String> {
     let pg = shared_pg()?;
-    let owner = ctx();
-    let admin = ensure_schema_and_orgs(pg, &[&owner]).await?;
-    let (pool, bus, reads) = open(pg, &[&owner]).await?;
+    let chief = ctx();
+    let owner = period_owner(&chief);
+    let admin = ensure_schema_and_orgs(pg, &[&chief]).await?;
+    let (pool, bus, reads) = open(pg, &[&chief]).await?;
     let data = journal_scenario::exercise(
-        async |c| command(&bus, &owner, c).await,
-        async |k: &str, v| query(&reads, &owner, k, v).await,
+        async |c| command_as(&bus, &chief, &owner, c).await,
+        async |k: &str, v| query(&reads, &chief, k, v).await,
     )
     .await?;
-    let receipt = command(&bus, &owner, period_scenario::close()).await?.0;
+    let receipt = command_as(&bus, &chief, &owner, period_scenario::close())
+        .await?
+        .0;
     let mut absent = period_scenario::close();
     absent.body["periodDate"] = json!("2026-04-01");
     absent.idempotency.push_str("-april");
     let mut post = data.manual.clone();
     post["occurredOn"] = json!("2026-04-01");
     let race = Call::new("ledger.post_manual_memo", "race-post", post.clone());
-    let (close, raced) = tokio::join!(command(&bus, &owner, absent), command(&bus, &owner, race));
+    let (close, raced) = tokio::join!(
+        command_as(&bus, &chief, &owner, absent),
+        command_as(&bus, &chief, &owner, race)
+    );
     close?;
     if let Err(error) = raced {
         assert!(error.contains("period_closed"), "{error}");
     }
     let after = Call::new("ledger.post_manual_memo", "after-close", post);
-    assert!(command(&bus, &owner, after).await.is_err());
+    assert!(command_as(&bus, &chief, &owner, after).await.is_err());
     let (http_pool, app) = open_http_host(
         pg,
         DB,
-        &owner,
+        &chief,
         placement,
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant"), ("cfo", "cfo")],
@@ -122,14 +151,14 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     http_pool.close().await;
     drop((reads, bus));
     pool.close().await;
-    let (pool, bus, reads) = open(pg, &[&owner]).await?;
+    let (pool, bus, reads) = open(pg, &[&chief]).await?;
     period_scenario::verify(
         &receipt,
-        async |c| command(&bus, &owner, c).await,
-        async |k: &str, v| query(&reads, &owner, k, v).await,
+        async |c| command_as(&bus, &chief, &owner, c).await,
+        async |k: &str, v| query(&reads, &chief, k, v).await,
     )
     .await?;
-    let group = query(&reads, &owner, "fin.journal_entry", json!({"entryId":id})).await?;
+    let group = query(&reads, &chief, "fin.journal_entry", json!({"entryId":id})).await?;
     assert_eq!(group["reason"], "signed correction");
     drop((bus, reads));
     pool.close().await;
@@ -170,21 +199,23 @@ async fn assert_foreign_rls_zero(pool: &PgPool, foreign: &TenantCtx) -> Result<(
 #[tokio::test]
 async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<(), String> {
     let pg = shared_pg()?;
-    let owner = ctx();
+    let chief = ctx();
+    let owner = period_owner(&chief);
     let foreign = ctx();
-    let admin = ensure_schema_and_orgs(pg, &[&owner, &foreign]).await?;
+    let admin = ensure_schema_and_orgs(pg, &[&chief, &foreign]).await?;
 
-    let (pool, bus, reads) = open(pg, &[&owner, &foreign]).await?;
+    let (pool, bus, reads) = open(pg, &[&chief, &foreign]).await?;
     let scenario = exercise_statutory_and_adjustments(
-        async |c| command(&bus, &owner, c).await,
-        async |k: &str, v| query(&reads, &owner, k, v).await,
+        async |c| command_as(&bus, &chief, &owner, c).await,
+        async |k: &str, v| query(&reads, &chief, k, v).await,
     )
     .await?;
 
     // Verify leased Axum HTTP route parity on statutory late-document posting.
     let http_doc = DocumentId::generate();
-    command(
+    command_as(
         &bus,
+        &chief,
         &owner,
         Call::new(
             "doc.draft.create",
@@ -196,7 +227,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     let (http_pool, app) = open_http_host(
         pg,
         DB,
-        &owner,
+        &chief,
         placement,
         |bus, _| Ok(bus),
         &[("chief", "chief_accountant")],
@@ -235,7 +266,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     let available: i64 = sqlx::query_scalar(
         "SELECT MIN(recorded_at) FROM fin_statutory_policy_version WHERE org_id=$1",
     )
-    .bind(owner.org_id.as_str())
+    .bind(chief.org_id.as_str())
     .fetch_one(&admin)
     .await
     .map_err(|e| e.to_string())?;
@@ -243,7 +274,7 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
         let version: Option<String> = sqlx::query_scalar(include_str!(
             "../../aifina-store-pg/sql/periods/queries/read_policy.sql"
         ))
-        .bind(owner.org_id.as_str())
+        .bind(chief.org_id.as_str())
         .bind("2026-05-19")
         .bind(at)
         .fetch_optional(&admin)
@@ -267,16 +298,16 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     // Full pool shutdown & restart verification.
     drop((reads, bus));
     pool.close().await;
-    let (pool, bus, reads) = open(pg, &[&owner, &foreign]).await?;
+    let (pool, bus, reads) = open(pg, &[&chief, &foreign]).await?;
     scenario
         .verify_restart(
-            async |c| command(&bus, &owner, c).await,
-            async |k: &str, v| query(&reads, &owner, k, v).await,
+            async |c| command_as(&bus, &chief, &owner, c).await,
+            async |k: &str, v| query(&reads, &chief, k, v).await,
         )
         .await?;
     let http_deltas = query(
         &reads,
-        &owner,
+        &chief,
         "fin.tax_amended_delta",
         json!({"sourceDocumentId": http_doc}),
     )

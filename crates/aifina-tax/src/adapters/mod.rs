@@ -14,8 +14,14 @@ fn live_deadline() -> impl cel::Interrupt {
     predicate_deadline(std::time::Instant::now)
 }
 
+/// Wall-time backstop per predicate. The deterministic bound is the AST audit plus the
+/// 2,048-poll guard; the clock only catches a stuck host function. It cannot be sub-tick:
+/// at 100 µs one scheduler preemption or a debug build turned a valid quote into
+/// `aifina.tax.cel_dos_limit_exceeded`, so the tax outcome depended on machine load.
+const PREDICATE_WALL_BUDGET: std::time::Duration = std::time::Duration::from_millis(10);
+
 fn predicate_deadline(now: impl Fn() -> std::time::Instant + Send + Sync) -> impl cel::Interrupt {
-    let end = now() + std::time::Duration::from_micros(100);
+    let end = now() + PREDICATE_WALL_BUDGET;
     move || now() >= end
 }
 mod procedure;
@@ -29,7 +35,7 @@ pub mod vat_dispatch;
 
 #[cfg(test)]
 mod tests {
-    use super::predicate_deadline;
+    use super::{PREDICATE_WALL_BUDGET, predicate_deadline};
     use crate::domain::cel::{Predicate, RuleError};
     use std::{
         collections::BTreeMap,
@@ -43,7 +49,9 @@ mod tests {
         let literal = Predicate::compile("true")?;
         let facts = BTreeMap::new();
         let epoch = Instant::now();
-        for (elapsed, expected) in [(99, Ok(true)), (100, Err(RuleError::Limit))] {
+        let budget = u64::try_from(PREDICATE_WALL_BUDGET.as_micros())
+            .map_err(|e| RuleError::Invalid(e.to_string()))?;
+        for (elapsed, expected) in [(budget - 1, Ok(true)), (budget, Err(RuleError::Limit))] {
             let calls = AtomicUsize::new(0);
             let result = literal.evaluate(&facts, Default::default(), 2, || {
                 predicate_deadline(|| match calls.fetch_add(1, Ordering::Relaxed) {

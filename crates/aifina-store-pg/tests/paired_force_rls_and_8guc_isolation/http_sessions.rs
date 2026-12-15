@@ -50,7 +50,7 @@ pub(super) async fn verify_restricted_sessions(
     );
     assert_eq!(
         val_aud_write["code"].as_str(),
-        Some("aifina.security.rls_violation")
+        Some("axioma.security.rls_violation")
     );
 
     // Regression (Major 2): Verified sandbox session MUST NOT claim a production `cmd_receipt`!

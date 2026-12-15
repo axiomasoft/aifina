@@ -39,16 +39,18 @@ pub(crate) async fn load(
             end.to_string().into(),
             history.to_string().into(),
             first.to_utc_midnight_ms().map_err(invalid)?.into(),
+            rules.jurisdiction().into(),
         ],
     )
     .await?;
     if !facts.iter().any(|r| {
         r.get("kind").is_some_and(|k| k == "jurisdiction")
-            && r.get("status").is_some_and(|s| s == "RU")
+            && r.get("status").is_some_and(|s| s == rules.jurisdiction())
     }) {
-        return Err(invalid(
-            "Expected an organization in the installed RU treasury jurisdiction",
-        ));
+        return Err(invalid(format!(
+            "Expected an organization in the installed {} treasury jurisdiction",
+            rules.jurisdiction()
+        )));
     }
     let mut inputs = ForecastInputs {
         org_id: ctx.org_id.clone(),

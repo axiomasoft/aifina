@@ -52,6 +52,10 @@ impl<S: StatementStore> DualDbSqlTx for Host<'_, S> {
 }
 
 impl<S: StatementStore> TreasurySqlHost for Host<'_, S> {
+    fn payer_identifier_scheme(&self) -> &'static str {
+        "ru.inn"
+    }
+
     fn bank_ledger_account_sql(&self) -> &'static str {
         S::BANK_LEDGER_ACCOUNT
     }

@@ -17,7 +17,7 @@ pub(super) async fn verify_resumable_upload(
     ).await?;
     assert_eq!(st_init, StatusCode::CREATED);
 
-    // Bad chunk hash -> 422 aifina.cas.chunk_blake3_mismatch
+    // Bad chunk hash -> 422 axioma.cas.chunk_blake3_mismatch (erp-sdk v2 code)
     let (st_bad, bad_body) = send_http_req(
         addr,
         Method::PATCH,
@@ -30,7 +30,7 @@ pub(super) async fn verify_resumable_upload(
     assert_eq!(st_bad, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         bad_body.get("code").and_then(|v| v.as_str()),
-        Some("aifina.cas.chunk_blake3_mismatch")
+        Some("axioma.cas.chunk_blake3_mismatch")
     );
 
     let (st_c1, _) = send_http_req(

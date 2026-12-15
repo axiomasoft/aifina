@@ -12,24 +12,15 @@ publish.workspace = true
 aifina-core.workspace = true
 aifina-authz.workspace = true
 aifina-ports.workspace = true
-aifina-schema-gen.workspace = true
 axioma-studio.workspace = true
 blake3.workspace = true
 zstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-hex.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
-cel.workspace = true
 ed25519-dalek.workspace = true
-jsonschema.workspace = true
 oneyaml = "=1.2.0"
-syn.workspace = true
-proc-macro2.workspace = true
-petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
-serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 
 [dev-dependencies]
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }

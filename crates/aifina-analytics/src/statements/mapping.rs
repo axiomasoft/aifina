@@ -34,6 +34,8 @@ pub fn parse_report_mappings(raw_json: &str) -> Result<ReportMappings, ProblemDe
 
 /// Jurisdiction-agnostic runtime specification for an annual statutory financial statement.
 pub struct StatementSpec<'a> {
+    /// Semantic view key of the unpaginated statutory source projection.
+    pub view_key: &'a str,
     /// Book scope code (e.g. `"RSBU"`).
     pub book_code: &'a str,
     /// Statutory form code (e.g. `"0710099"`).

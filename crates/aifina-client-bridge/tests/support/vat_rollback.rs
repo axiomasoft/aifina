@@ -38,6 +38,7 @@ pub(super) async fn verify(
                     .map_err(|e| e.to_string())
             })
         },
+        "injected ru_vat rollback",
     )
     .await
 }

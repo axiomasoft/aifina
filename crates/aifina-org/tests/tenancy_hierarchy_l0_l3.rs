@@ -147,12 +147,27 @@ fn domain_model_enforces_l0_l3_invariants_and_uuid_ban() -> Result<(), String> {
             child_id.as_str()
         )
     );
-    let rebased = rebase_subtree_path(&child_path, &root_path, &format!("/{}/", org_id.as_str()))
+    // erp-sdk v2: the prefixes are the moved node's old and new paths, so a subtree moves
+    // with its own node as the last segment; collapsing into the bare org root is invalid.
+    let other_root_id =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_000, 0, 12).map_err(|e| e.to_string())?;
+    let grandchild_id =
+        PrefixedUlid::from_parts("dir", 1_775_000_000_000, 0, 13).map_err(|e| e.to_string())?;
+    let org_s = org_id.as_str();
+    let grandchild_path = format!("{child_path}{}/", grandchild_id.as_str());
+    let moved_child = format!("/{org_s}/{}/{}/", other_root_id.as_str(), child_id.as_str());
+    let rebased = rebase_subtree_path(&grandchild_path, &child_path, &moved_child)
         .map_err(|e| e.to_string())?;
     assert_eq!(
         rebased,
-        format!("/{}/{}/", org_id.as_str(), child_id.as_str())
+        format!(
+            "/{org_s}/{}/{}/{}/",
+            other_root_id.as_str(),
+            child_id.as_str(),
+            grandchild_id.as_str()
+        )
     );
+    assert!(rebase_subtree_path(&child_path, &root_path, &format!("/{org_s}/")).is_err());
 
     // 3. UUIDv7 cannot be cast to PrefixedUlid
     let err = reject_binary_uuid_as_prefixed_ulid("pty", "0195a0b4-5c20-7000-8000-000000000001");

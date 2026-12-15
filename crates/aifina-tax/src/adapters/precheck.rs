@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use aifina_core::{ProblemDetails, canonicalize_jcs_string};
+use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use crate::adapters::dispatch::PackHost;
 use crate::domain::cel::{Aggregates, Predicate, RuleError};
@@ -57,26 +56,16 @@ pub fn validate_xml_with_host(
     host.validate(schema_id, xsd_text, xml_bytes)
 }
 
-/// Evaluates both pack control-ratio procedure and signed CEL controls (Zero-Float).
+/// Evaluates both pack control-ratio procedure (from canonical JCS snapshot) and signed CEL controls (Zero-Float).
 pub fn evaluate_controls_and_cel(
     runner: &mut impl CountryTaxPackRunner,
     procedure_code: &str,
-    form_code: &str,
-    rules: &[Value],
-    context: &Value,
+    snapshot_jcs: &str,
     cel_controls: &BTreeMap<String, String>,
     cel_facts: &BTreeMap<String, cel::Value>,
 ) -> Result<(Vec<ControlFinding>, Vec<String>, i64), ProblemDetails> {
-    let mut payload = Map::from_iter([
-        ("form_knd".into(), Value::String(form_code.to_owned())),
-        ("rules".into(), Value::Array(rules.to_vec())),
-    ]);
-    if let Some(obj) = context.as_object() {
-        payload.extend(obj.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
-    let snap = canonicalize_jcs_string(&Value::Object(payload)).map_err(control_err)?;
     let deltas: Vec<RawControlDelta> =
-        serde_json::from_str(&runner.run_period_procedure(procedure_code, &snap)?)
+        serde_json::from_str(&runner.run_period_procedure(procedure_code, snapshot_jcs)?)
             .map_err(control_err)?;
 
     let (mut findings, mut critical_ids, mut saw_summary) = (Vec::new(), BTreeSet::new(), false);

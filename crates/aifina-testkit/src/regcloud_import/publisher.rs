@@ -20,10 +20,14 @@ def run(*args, data=None):
 run('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes','-keyout','tls.key','-out','ca.pem','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1')
 pin=hashlib.sha256(run('pkey','-in','tls.key','-pubout','-outform','DER')).hexdigest()
 class Acts(http.server.BaseHTTPRequestHandler):
+    # Content-Length lets curl finish without waiting for EOF: http.server closes the TLS
+    # socket without close_notify, which curl on OpenSSL 3 reports as error 56.
     def do_GET(self):
+        body=open('act','rb').read()+self.path.encode()
         self.send_response(200)
+        self.send_header('Content-Length',str(len(body)))
         self.end_headers()
-        self.wfile.write(open('act','rb').read()+self.path.encode())
+        self.wfile.write(body)
 srv=http.server.HTTPServer(('127.0.0.1',0),Acts)
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain('ca.pem','tls.key')

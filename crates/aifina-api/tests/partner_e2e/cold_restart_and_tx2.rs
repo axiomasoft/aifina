@@ -210,7 +210,7 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
         StatusCode::FORBIDDEN,
         "cold assertion: {val_cold_a}"
     );
-    assert_eq!(val_cold_a["code"], "aifina.auth.partner_staff_revoked");
+    assert_eq!(val_cold_a["code"], "axioma.auth.partner_staff_revoked");
 
     let (st_cold_d, val_cold_d) = http_req(
         addr_c,
@@ -226,7 +226,7 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
         StatusCode::FORBIDDEN,
         "cold delegate: {val_cold_d}"
     );
-    assert_eq!(val_cold_d["code"], "aifina.auth.partner_staff_revoked");
+    assert_eq!(val_cold_d["code"], "axioma.auth.partner_staff_revoked");
 
     // 2. Direct `CommandBus::dispatch`, dual-control `REVOKED_BY_STAFF_EPOCH`, background `run_as`, and PG `authz_valid_until`!
     let (out_before, rec_before) = count_pod_effects(&cluster.su_pod1, &org_1).await?;
@@ -342,7 +342,7 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
     let Err(err_prob) = expired_tx_res else {
         return Err("deferred authz_valid_until trigger MUST roll back TX2".to_owned());
     };
-    assert_eq!(err_prob.code, "aifina.auth.partner_staff_revoked");
+    assert_eq!(err_prob.code, "axioma.auth.partner_staff_revoked");
 
     let (out_after, rec_after) = count_pod_effects(&cluster.su_pod1, &org_1).await?;
     assert_eq!(

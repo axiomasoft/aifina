@@ -239,7 +239,7 @@ fn guest_policy_distinguishes_invalid_inputs() -> Result<()> {
             import_name: "wasi_unstable".into()
         })
     );
-    let ru = std::fs::read(std::env::var_os("AIFINA_RU_VAT_COMPONENT").ok_or("missing RU guest")?)?;
+    let ru = std::fs::read(ru_guest_path())?;
     let ae = include_bytes!("../../../../ae/ae.wasm");
     for guest in [&ru[..], ae.as_slice()] {
         check(guest)?;
@@ -261,4 +261,17 @@ fn guest_policy_distinguishes_invalid_inputs() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Same lookup as aifina-testkit `resolve_ru_wasm_bytes`: CI builds the guest into the default
+/// target dir and sets no variable. Duplicated because pack-builder must not depend on the testkit (R1).
+fn ru_guest_path() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("AIFINA_RU_VAT_COMPONENT").filter(|p| !p.is_empty()) {
+        return path.into();
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target"),
+        std::path::PathBuf::from,
+    );
+    target.join("wasm32-wasip2/release/aifina_pack_ru_wasm.wasm")
 }

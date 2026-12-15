@@ -73,7 +73,11 @@ impl TestDatabases {
             PoolProfile::DirectMigrator => "aifina_mig_pw",
         };
         DataPlanePoolFactory::connect(&PoolFactoryConfig {
-            dsn: self.dsn(db, profile.expected_role(), password),
+            dsn: self.dsn(
+                db,
+                aifina_store_pg::pool_factory::aifina_pg_roles().expected_role(profile),
+                password,
+            ),
             profile,
             max_connections,
             acquire_timeout_ms: 5_000,

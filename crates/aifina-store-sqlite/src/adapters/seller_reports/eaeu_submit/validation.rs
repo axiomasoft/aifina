@@ -40,11 +40,18 @@ impl XsdValidator for FilingValidator<'_> {
         }
         self.host
             .validate_xml_inline_xsd(xml, id, &self.policy.statform_xsd)
-            .map_err(|e| match e.code.as_str() {
-                "aifina.parser.doctype_forbidden" | "aifina.parser.xsd_invalid" => {
+            .map_err(|e| {
+                if [
+                    "aifina.parser.doctype_forbidden",
+                    "aifina.parser.xsd_invalid",
+                ]
+                .iter()
+                .any(|code| aifina_core::is_problem_code(&e.code, code))
+                {
                     e.with_status(422)
+                } else {
+                    e
                 }
-                _ => e,
             })
     }
 }

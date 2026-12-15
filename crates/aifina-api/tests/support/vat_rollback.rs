@@ -34,5 +34,6 @@ pub(super) async fn verify(
                 .execute(admin).await.map_err(|e| e.to_string())?;
             Ok(())
         },
+        r#"500 {"category":"infra_failure","code":"aifina.tax.storage_error""#,
     ).await
 }

@@ -21,6 +21,8 @@ pub const VIEW: &str = "treasury.cash_gap_forecast";
 
 /// Jurisdiction-specific calendar and tax-obligation adjustments for cash-gap forecasting.
 pub trait ForecastTaxRules: Sync {
+    /// Jurisdiction code these rules and the forecast inputs are written for.
+    fn jurisdiction(&self) -> &'static str;
     /// Classify a production calendar day kind (`WORKING` vs non-working).
     fn is_working(&self, day_kind: &str) -> Result<bool, ProblemDetails>;
     /// Compute remaining unpaid tax obligation after reserved credits.

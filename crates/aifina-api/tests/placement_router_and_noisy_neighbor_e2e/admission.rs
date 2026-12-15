@@ -221,7 +221,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), Strin
             );
             assert_eq!(header_val(&hdrs, "retry-after"), Some("1"));
             let prob: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-            assert_eq!(prob["code"], json!("aifina.infra.rate_limited"));
+            assert_eq!(prob["code"], json!("axioma.infra.rate_limited"));
             assert_eq!(prob["status"], json!(429));
             let recanon = aifina_core::canonicalize_jcs_bytes(&prob).map_err(|e| e.to_string())?;
             assert_eq!(

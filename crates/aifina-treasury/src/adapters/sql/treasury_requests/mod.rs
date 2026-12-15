@@ -43,6 +43,8 @@ pub const READ: &str = "treasury.calendar.read";
 
 /// Host operations supplied by the bank runtime on top of [`DualDbSqlTx`].
 pub trait TreasurySqlHost: DualDbSqlTx {
+    /// Party identifier scheme that names the payer on a payment order (one payer per batch).
+    fn payer_identifier_scheme(&self) -> &'static str;
     /// SQL expression resolving the configured bank-to-ledger account within an organization.
     fn bank_ledger_account_sql(&self) -> &'static str;
     /// Lock the budget before reading or changing its commitments.
@@ -173,7 +175,9 @@ fn preflight(
         .ok_or_else(|| invalid("Payee registry unavailable"))?;
     match db.preflight_payee(&dir, ctx, &draft.payee_id, &order, now) {
         Ok(()) => Ok(false),
-        Err(e) if e.code == "aifina.bank.bec_account_quarantined" => Ok(true),
+        Err(e) if aifina_core::is_problem_code(&e.code, "aifina.bank.bec_account_quarantined") => {
+            Ok(true)
+        }
         Err(e) => Err(e),
     }
 }

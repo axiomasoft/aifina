@@ -227,7 +227,7 @@ pub(super) async fn handle_upsert_party(
             {
                 Ok(r) => r,
                 Err(prob) => {
-                    if prob.code != "aifina.sys.placement_fenced"
+                    if !aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced")
                         && bridge.take_committed().is_none()
                     {
                         release_claim_best_effort(&state, &pctx).await;

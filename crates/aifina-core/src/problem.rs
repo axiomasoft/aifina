@@ -59,9 +59,33 @@ pub fn problem_from_code(code: &str, detail: impl Into<String>) -> ProblemDetail
     ProblemDetails::from_code(code, detail)
 }
 
+/// Whether `code` is `expected` or, for an `aifina.*` code that AiFina shares with the
+/// platform catalog, the `axioma.*` code erp-sdk v2 emits for the same failure.
+#[must_use]
+pub fn is_problem_code(code: &str, expected: &str) -> bool {
+    code == expected
+        || expected.strip_prefix("aifina.").is_some_and(|suffix| {
+            code.strip_prefix("axioma.") == Some(suffix)
+                && axioma_core::problem::lookup_problem_spec(code).is_some()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_codes_match_their_aifina_alias_only() {
+        let platform = PLATFORM_PROBLEM_CODES[0].code;
+        let suffix = platform.strip_prefix("axioma.").unwrap_or(platform);
+        assert!(is_problem_code(platform, &format!("aifina.{suffix}")));
+        assert!(is_problem_code("aifina.x.y", "aifina.x.y"));
+        assert!(!is_problem_code(
+            "axioma.not_registered.code",
+            "aifina.not_registered.code"
+        ));
+        assert!(!is_problem_code(platform, "aifina.other.code"));
+    }
 
     #[test]
     fn platform_and_product_catalogs_are_disjoint_and_partition_canonical_codes() {

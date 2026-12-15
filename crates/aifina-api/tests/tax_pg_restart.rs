@@ -88,7 +88,10 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
     let mut outsider = c.clone();
     outsider.tenant_id = aifina_core::TenantId::generate();
     let denial = command(&bus, &outsider, evidence.commit.clone()).await;
-    assert!(matches!(denial, Err(ref m) if m.contains("aifina.authz.access_denied")));
+    assert!(
+        matches!(denial, Err(ref m) if m.contains("axioma.authz.access_denied")),
+        "{denial:?}"
+    );
     use axum::http::StatusCode;
     let sess = [
         ("chief-session", "chief_accountant"),

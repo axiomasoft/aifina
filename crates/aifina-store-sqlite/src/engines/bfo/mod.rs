@@ -1,9 +1,11 @@
 //! Financial statements adapter over `aifina_analytics::statements` with runtime pack assets.
 
 pub use aifina_analytics::statements::{
-    GENERATE, Generate, Prepared, SEAL, Selection, VIEW, ability, digest, invalid, projection,
+    GENERATE, Generate, Prepared, SEAL, Selection, ability, digest, invalid, projection,
     with_artifacts, with_local_artifacts,
 };
+/// Unpaginated RU statutory BFO source projection.
+pub const VIEW: &str = "ru.bfo.annual_source";
 use aifina_analytics::statements::{StatementRenderer, StatementSpec};
 use aifina_core::{CurrencyCode, ProblemDetails, TaxId, TenantCtx};
 use aifina_ports::{FileCustodyPort, QueryPage, SemanticQuery};
@@ -67,6 +69,7 @@ fn cash_flow(account: &str, incoming: bool) -> Option<String> {
 
 fn ru_spec() -> Result<StatementSpec<'static>, ProblemDetails> {
     Ok(StatementSpec {
+        view_key: VIEW,
         book_code: "RSBU",
         form_code: "0710099",
         iso_code: "RU",

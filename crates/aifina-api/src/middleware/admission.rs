@@ -257,7 +257,8 @@ pub(super) async fn execute_barriers_2_to_9(
         {
             Ok(res) => res,
             Err((prob, retry_after)) => {
-                let is_fenced = prob.code == "aifina.sys.placement_fenced";
+                let is_fenced =
+                    aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
                 let mut resp = jcs_problem_response_with_headers(
                     &prob
                         .with_instance(path)

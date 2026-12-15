@@ -13,7 +13,6 @@ test-hooks = []
 
 [dependencies]
 axioma-schema-gen = { workspace = true }
-thiserror = { workspace = true }
 
 [lints]
 workspace = true

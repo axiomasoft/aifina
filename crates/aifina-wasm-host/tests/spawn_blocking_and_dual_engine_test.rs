@@ -180,11 +180,11 @@ async fn t08_fuel_linearity_and_infinite_loop_exhaustion_maps_to_rfc9457() -> Re
     .err()
     .ok_or_else(|| "infinite loop must trap".to_owned())?;
     assert!(
-        err_inf.code == "aifina.wasm.out_of_fuel" || err_inf.code == "aifina.wasm.epoch_timeout",
+        err_inf.code == "axioma.wasm.out_of_fuel" || err_inf.code == "axioma.wasm.epoch_timeout",
         "expected out_of_fuel or epoch_timeout, got {}",
         err_inf.code
     );
-    if err_inf.code == "aifina.wasm.out_of_fuel" {
+    if err_inf.code == "axioma.wasm.out_of_fuel" {
         assert_eq!(err_inf.status, 422);
         assert!(err_inf.profile.instruction_count >= HOOK_FUEL_BUDGET / 2);
     }
@@ -275,7 +275,7 @@ async fn t09_queue_delay_no_false_epoch_timeout_hard_revoke_and_dual_engine_rele
     .await
     .err()
     .ok_or_else(|| "HardRevoked plugin must be interrupted".to_owned())?;
-    assert_eq!(err_revoked.code, "aifina.plugin.incompatible_or_parked");
+    assert_eq!(err_revoked.code, "axioma.plugin.incompatible_or_parked");
 
     // 3. Release idle pooling memory cleanly across both engines.
     rt.release_idle_pool_memory();

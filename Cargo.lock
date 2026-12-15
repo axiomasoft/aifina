@@ -611,21 +611,10 @@ dependencies = [
  "aifina-crypto-gost",
  "aifina-ports",
  "axioma-licensing",
- "base64 0.23.1",
  "ed25519-dalek",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.12.1",
- "jiff 0.2.46",
- "jsonschema",
  "proptest",
- "rand_chacha 0.9.0",
- "serde",
  "serde_json",
- "sha1 0.11.0",
  "sha2 0.10.9",
- "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -941,27 +930,9 @@ dependencies = [
 name = "aifina-reghub"
 version = "0.1.0"
 dependencies = [
- "aifina-core",
- "aifina-ports",
- "arc-swap",
  "axioma-marketplace",
- "base64 0.23.1",
- "ed25519-dalek",
- "futures-util",
- "hex",
- "hmac 0.12.1",
- "jiff 0.2.46",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "tough",
- "url",
- "zstd",
 ]
 
 [[package]]
@@ -1018,7 +989,6 @@ name = "aifina-schema-gen"
 version = "0.1.0"
 dependencies = [
  "axioma-schema-gen",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1058,7 +1028,6 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "axioma-stock",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1162,19 +1131,15 @@ dependencies = [
  "aifina-wasm-host",
  "aifina-xml-xsd",
  "android-native-keyring-store",
- "argon2",
  "axioma-store-sqlite",
  "base64 0.23.1",
- "bip39",
  "blake3",
  "cel",
- "chacha20poly1305",
  "ed25519-dalek",
  "encoding_rs",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
- "hkdf 0.12.4",
  "jiff 0.2.46",
  "jni 0.21.1",
  "keyring-core",
@@ -1211,7 +1176,6 @@ dependencies = [
  "aifina-authz",
  "aifina-core",
  "aifina-ports",
- "aifina-schema-gen",
  "aifina-testkit",
  "aifina-treasury",
  "aifina-wasm-host",
@@ -1219,18 +1183,10 @@ dependencies = [
  "axioma-studio",
  "base64 0.23.1",
  "blake3",
- "cel",
  "ed25519-dalek",
- "hex",
- "jsonschema",
  "oneyaml",
- "petgraph",
- "proc-macro2",
  "serde",
- "serde-saphyr",
  "serde_json",
- "sha2 0.10.9",
- "syn 2.0.119",
  "tokio",
  "wit-parser 0.263.0",
  "zstd",

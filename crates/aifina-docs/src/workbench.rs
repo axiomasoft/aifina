@@ -223,11 +223,17 @@ pub fn verify_post_replay(
     Ok(())
 }
 
+/// The page item as the server rendered it. It stays untyped JSON because the client edits
+/// arbitrary item fields, but it is crate-private so no public signature exposes the Value.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Item(Value);
+
 /// Frozen editor state, including the OCR boxes and the selected line dimensions.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
-    draft: Value,
+    draft: Item,
     /// Active OCR box in the draft snapshot.
     pub ocr_index: Option<u32>,
     /// Selection anchor and extent in the focused field.
@@ -238,7 +244,7 @@ impl Edit {
     /// Capture after the last edit and before optimistic navigation.
     pub fn capture(draft: Value, ocr_index: Option<u32>, selection: [u32; 2]) -> Self {
         Self {
-            draft,
+            draft: Item(draft),
             ocr_index,
             selection,
         }
@@ -246,11 +252,11 @@ impl Edit {
 
     /// The original page item with edits and a fresh attempt identity after rejection.
     pub fn draft(&self) -> &Value {
-        &self.draft
+        &self.draft.0
     }
 
     fn request(&self, org: &OrgId) -> Result<(PostBinding, CommandEnvelope), ProblemDetails> {
-        let d = &self.draft;
+        let d = &self.draft.0;
         if d["orgId"] != org.as_str() {
             return Err(
                 ProblemDetails::from_code("aifina.auth.org_mismatch", "Foreign draft")
@@ -392,8 +398,8 @@ impl PendingPosts {
         }
         let mut edit = self.pending.remove(id)?.edit;
         let cmd = CommandReceiptId::generate();
-        edit.draft["cmdId"] = json!(cmd);
-        edit.draft["idempotencyKey"] = json!(format!("post-{cmd}"));
+        edit.draft.0["cmdId"] = json!(cmd);
+        edit.draft.0["idempotencyKey"] = json!(format!("post-{cmd}"));
         Some(edit)
     }
 }

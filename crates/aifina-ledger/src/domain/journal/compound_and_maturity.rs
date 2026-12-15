@@ -208,13 +208,14 @@ impl MaturitySplit {
             if alloc.amount.currency != self.total.currency {
                 return Err(invalid("maturity bucket currency mismatch"));
             }
-            // Zero asset/liability netting: no bucket may carry an opposite sign to `total`.
+            // Zero asset/liability netting: no bucket may carry an opposite sign to `total`
+            // (RU FSBU 4/2023; the pack names the statute, the core message stays neutral).
             if (self.total.minor > 0 && alloc.amount.minor < 0)
                 || (self.total.minor < 0 && alloc.amount.minor > 0)
                 || (self.total.minor == 0 && alloc.amount.minor != 0)
             {
                 return Err(invalid(
-                    "FSBU 4/2023 forbids netting opposite-sign maturity buckets",
+                    "netting opposite-sign maturity buckets is forbidden",
                 ));
             }
             sum = sum

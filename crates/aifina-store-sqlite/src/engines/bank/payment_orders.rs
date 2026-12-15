@@ -58,7 +58,11 @@ impl Form {
                 let draft: BudgetPaymentOrder =
                     Deserialize::deserialize(value).map_err(|_| invalid("invalid budget form"))?;
                 // Only reached after treasury_shield has matched the approved instruction.
-                if super::treasury_shield::protected_budget(value) {
+                if super::treasury_shield::protected_budget(
+                    &kind,
+                    value["22"].as_str(),
+                    value["purpose"].as_str(),
+                ) {
                     let code = &draft.fields.uin;
                     let purpose = &rules.0.enp.fields.purpose;
                     if !matches!(code.len(), 20 | 25)
@@ -151,17 +155,9 @@ pub async fn create(
     ctx: &TenantCtx,
     raw: &str,
 ) -> Result<String, ProblemDetails> {
-    let mut c: Create = serde_json::from_str(raw).map_err(storage::invalid)?;
+    let c: Create = serde_json::from_str(raw).map_err(storage::invalid)?;
     let account = c.account_id.as_str();
-    admit(
-        db,
-        ctx,
-        account,
-        c.payee_party_id.as_str(),
-        &mut c.form,
-        None,
-    )
-    .await?;
+    admit(db, ctx, account, c.payee_party_id.as_str(), &c.form, None).await?;
     let form = Form::load(db, ctx, &c.form).await?;
     let o = &form.order;
     let rows = db.rows(
@@ -281,9 +277,17 @@ pub(crate) async fn enqueue(
         return Err(conflict());
     }
     let row = row(db, ctx, &target.order_id).await?;
-    let mut saved = serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?;
+    let org = ctx.org_id.as_str();
+    let reauthorize = row["state"] == "VALIDATED";
+    if reauthorize {
+        // Lock order: order -> connection -> account. The dispatcher claim (refresh_recovery)
+        // takes connection then account via admit; locking the connection after admit
+        // deadlocked with it on PG (40P01 surfaced as 500 storage_error).
+        db.lock_entity(org, &row["connection_id"]).await?;
+    }
+    let saved = serde_json::from_str(&row["order_jcs"]).map_err(storage::invalid)?;
     let account = &row["account_id"];
-    admit(db, ctx, account, &row["payee_party_id"], &mut saved, None).await?;
+    admit(db, ctx, account, &row["payee_party_id"], &saved, None).await?;
     let form = Form::load(db, ctx, &saved).await?;
     let approval = proxyma::approval(ctx, &form.order, now / 1000)?;
     let fields: Value = serde_json::from_str(raw).map_err(storage::invalid)?;
@@ -320,11 +324,9 @@ pub(crate) async fn enqueue(
         &form.order,
         now,
     )?;
-    let org = ctx.org_id.as_str();
-    if row["state"] == "VALIDATED" {
+    if reauthorize {
         // A crash before claim or an explicitly unused attempt can be reauthorized.
         // Preserve the gateway key (order ID), never replace a dispatch in flight.
-        db.lock_entity(org, &row["connection_id"]).await?;
         let issued = approval
             .proof
             .issued_at_epoch_seconds

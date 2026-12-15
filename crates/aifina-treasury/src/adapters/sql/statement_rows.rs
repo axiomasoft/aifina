@@ -129,8 +129,3 @@ pub async fn save(
     }
     Ok(())
 }
-
-/// Project the existing bank statement wire representation.
-pub fn view(row: &StatementRow) -> serde_json::Value {
-    serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
-}

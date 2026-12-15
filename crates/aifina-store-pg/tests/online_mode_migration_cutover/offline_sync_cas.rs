@@ -137,7 +137,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
     let conflict_err =
         push_outbox_t14_idempotent(tx3, &stale, 1_700_000_002, 1_700_000_002_000).await;
     assert!(
-        matches!(conflict_err, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409)
+        matches!(conflict_err, Err(ref p) if p.code == "axioma.sync.version_conflict" && p.status == 409)
     );
 
     // M5 regression: two concurrent offline edits with DISTINCT idempotency keys targeting the SAME entity
@@ -174,9 +174,9 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         );
         let ok_cnt = usize::from(ra.is_ok()) + usize::from(rb.is_ok());
         let conflict_cnt = usize::from(
-            matches!(ra, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+            matches!(ra, Err(ref p) if p.code == "axioma.sync.version_conflict" && p.status == 409),
         ) + usize::from(
-            matches!(rb, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+            matches!(rb, Err(ref p) if p.code == "axioma.sync.version_conflict" && p.status == 409),
         );
         assert_eq!(
             (ok_cnt, conflict_cnt),
@@ -211,9 +211,9 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
         );
         let u_ok = usize::from(ru1.is_ok()) + usize::from(ru2.is_ok());
         let u_conf = usize::from(
-            matches!(ru1, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+            matches!(ru1, Err(ref p) if p.code == "axioma.sync.version_conflict" && p.status == 409),
         ) + usize::from(
-            matches!(ru2, Err(ref p) if p.code == "aifina.sync.version_conflict" && p.status == 409),
+            matches!(ru2, Err(ref p) if p.code == "axioma.sync.version_conflict" && p.status == 409),
         );
         assert_eq!(
             (u_ok, u_conf),
@@ -356,7 +356,7 @@ async fn offline_sync_t14_conflicts_cloud_offline_and_resumable_cas_1mib() -> Re
     );
     assert_eq!(
         deny_body.get("code").and_then(|v| v.as_str()),
-        Some("aifina.sync.offline_authority_required")
+        Some("axioma.sync.offline_authority_required")
     );
 
     let (st_allow, allow_body) = send_http_req(

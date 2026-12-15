@@ -218,7 +218,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     if let Err(err) = mismatch {
         let prob = err.to_problem_details();
         assert_eq!(prob.status, 409);
-        assert_eq!(prob.code, "aifina.idempotency.fingerprint_mismatch");
+        assert_eq!(prob.code, "axioma.idempotency.fingerprint_mismatch");
     }
     tx_bad.rollback().await.map_err(|e| e.to_string())?;
 

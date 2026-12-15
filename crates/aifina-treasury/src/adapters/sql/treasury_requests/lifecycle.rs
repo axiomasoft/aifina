@@ -226,8 +226,8 @@ pub(super) async fn batch(
     let inn = query_text_rows(
         db,
         "SELECT i.value FROM core_organization o JOIN party_identifier i ON i.org_id=o.id AND i.party_id=o.self_party_id
-         JOIN party_identifier_scheme s ON s.id=i.scheme_id WHERE o.id=$1 AND s.scheme_key='ru.inn' AND i.superseded_at IS NULL AND i.valid_from<=$2 AND (i.valid_to IS NULL OR i.valid_to>$2)",
-        vec![org.into(), now.into()],
+         JOIN party_identifier_scheme s ON s.id=i.scheme_id WHERE o.id=$1 AND s.scheme_key=$3 AND i.superseded_at IS NULL AND i.valid_from<=$2 AND (i.valid_to IS NULL OR i.valid_to>$2)",
+        vec![org.into(), now.into(), db.payer_identifier_scheme().into()],
     )
     .await?;
     let [payer] = inn.as_slice() else {

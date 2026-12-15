@@ -148,7 +148,7 @@ async fn roles_are_nobypassrls_and_nosuperuser() -> Result<(), String> {
         let res = DataPlanePoolFactory::connect(&PoolFactoryConfig {
             dsn: format!(
                 "postgres://{}:pw@127.0.0.1:1/db",
-                bad_profile.expected_role()
+                aifina_store_pg::pool_factory::aifina_pg_roles().expected_role(bad_profile)
             ),
             profile: bad_profile,
             max_connections: 4,

@@ -209,12 +209,13 @@ pub async fn query(
 }
 /// Translate persisted refusals only for their own operation, including receipt replay.
 pub fn check_receipt(command: &str, raw: &str) -> Result<(), ProblemDetails> {
-    check_receipt_value(command, &parse(raw)?)
+    let receipt: serde_json::Value = parse(raw)?;
+    check_receipt_outcome(command, receipt.get("outcome").and_then(|v| v.as_str()))
 }
 
-/// Classify an already decoded command receipt with the same refusal codes.
-pub fn check_receipt_value(command: &str, value: &serde_json::Value) -> Result<(), ProblemDetails> {
-    let code = match (command, value.get("outcome").and_then(|v| v.as_str())) {
+/// Classify the outcome of an already decoded command receipt with the same refusal codes.
+pub fn check_receipt_outcome(command: &str, outcome: Option<&str>) -> Result<(), ProblemDetails> {
+    let code = match (command, outcome) {
         ("tax.install_pack" | "tax.regcontent.apply_bundle", Some("GoldenRefused")) => {
             "aifina.tax.atcp_golden_dry_run_failed"
         }

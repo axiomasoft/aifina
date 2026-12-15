@@ -19,8 +19,6 @@ use sha2::{Digest, Sha256};
 pub const GENERATE: &str = "tax.generate_bfo";
 /// Record approval and terminally seal the statutory book year.
 pub const SEAL: &str = "tax.seal_approved_bfo_year";
-/// Unpaginated statutory source projection.
-pub const VIEW: &str = "ru.bfo.annual_source";
 
 /// Resolve the authenticated command capability.
 pub fn ability(key: &str) -> Option<&'static str> {
@@ -176,7 +174,7 @@ pub async fn prepare(
         return Err(invalid("invalid statement date or explanatory PDF digest"));
     }
     let query = QueryRequest {
-        view_key: VIEW.into(),
+        view_key: spec.view_key.into(),
         filters: json!({"selection": req.selection, "statutorySafe": true, "policy": "RejectOnPartial"}),
         cursor: None,
         limit: 1,

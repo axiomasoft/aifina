@@ -179,7 +179,7 @@ where
         .await;
 
         if let Err(prob) = bus_res {
-            let is_fenced = prob.code == "aifina.sys.placement_fenced";
+            let is_fenced = aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
             if !is_fenced && bridge.take_committed().is_none() {
                 let _ = router
                     .release_idempotency_lease_tx1(
@@ -191,13 +191,17 @@ where
                     )
                     .await;
             }
-            let retry_after = if prob.code == "aifina.infra.rate_limited" {
-                Some(1)
-            } else if prob.code == "aifina.idempotency.command_in_progress" {
-                Some(crate::idempotency::IN_PROGRESS_RETRY_AFTER_SECONDS)
-            } else {
-                None
-            };
+            let retry_after =
+                if aifina_core::is_problem_code(&prob.code, "aifina.infra.rate_limited") {
+                    Some(1)
+                } else if aifina_core::is_problem_code(
+                    &prob.code,
+                    "aifina.idempotency.command_in_progress",
+                ) {
+                    Some(crate::idempotency::IN_PROGRESS_RETRY_AFTER_SECONDS)
+                } else {
+                    None
+                };
             let mut resp = jcs_problem_response_with_headers(&prob, retry_after, None);
             if is_fenced {
                 resp.extensions_mut().insert(FencedRetryableHint {

@@ -204,7 +204,13 @@ async fn check(
         && !rows[0].contains_key("igk_contract_id")
         && !rows[0].contains_key("local_contract_id")
     {
-        if value.is_some_and(protected_budget) {
+        if value.is_some_and(|v| {
+            protected_budget(
+                v["kind"].as_str().unwrap_or(""),
+                v["22"].as_str(),
+                v["purpose"].as_str(),
+            )
+        }) {
             return Err(denied(UNMATCHED));
         }
         return Ok(false);
@@ -247,14 +253,14 @@ async fn check(
 }
 
 /// Return true if a payment order payload carries a protected budget IGK marker.
-pub fn protected_budget(v: &Value) -> bool {
-    v["kind"] == "BUDGET_ENP_58N"
-        && v["22"].as_str().is_some_and(|s| s != "0")
-        && v["purpose"].as_str().is_some_and(|s| s.starts_with("ИГК "))
+pub fn protected_budget(kind: &str, field_22: Option<&str>, purpose: Option<&str>) -> bool {
+    kind == "BUDGET_ENP_58N"
+        && field_22.is_some_and(|s| s != "0")
+        && purpose.is_some_and(|s| s.starts_with("ИГК "))
 }
 
 /// Validate an earmarked payment request and optional instruction form against contract rules.
-pub async fn request(
+pub(crate) async fn request(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     bank_ledger_account: &str,
@@ -272,8 +278,29 @@ pub async fn request(
         .map(|_| ())
 }
 
-/// Validate a payment order against its approved request and earmarked contract rules.
+/// Validate a canonical JCS payment order against its approved request and earmarked contract rules.
 pub async fn order(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    bank_ledger_account: &str,
+    (account, payee): (&str, &str),
+    order_jcs: &str,
+    actual: Option<&RawBankStatementEntry>,
+) -> Result<(), ProblemDetails> {
+    let mut form = serde_json::from_str(order_jcs).map_err(invalid)?;
+    order_form(
+        db,
+        ctx,
+        bank_ledger_account,
+        account,
+        payee,
+        &mut form,
+        actual,
+    )
+    .await
+}
+
+async fn order_form(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     bank_ledger_account: &str,
@@ -338,7 +365,7 @@ pub async fn check_debit(
             return Err(denied(UNMATCHED));
         }
         let payee = &o["payee_party_id"];
-        order(
+        order_form(
             db,
             ctx,
             bank_ledger_account,

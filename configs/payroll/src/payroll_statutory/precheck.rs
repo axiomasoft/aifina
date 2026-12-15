@@ -95,15 +95,18 @@ pub fn evaluate_ks_and_cel(
     cel_controls: &BTreeMap<String, String>,
     cel_facts: &BTreeMap<String, cel::Value>,
 ) -> Result<(Vec<KsFinding>, Vec<String>, i64), ProblemDetails> {
-    let (findings, cel_failed, critical_count) = evaluate_controls_and_cel(
-        runner,
-        KS_PROCEDURE,
-        form_knd,
-        ks_rules,
-        ks_context,
-        cel_controls,
-        cel_facts,
-    )?;
+    let mut payload = serde_json::Map::from_iter([
+        ("form_knd".into(), Value::String(form_knd.to_owned())),
+        ("rules".into(), Value::Array(ks_rules.to_vec())),
+    ]);
+    if let Some(obj) = ks_context.as_object() {
+        payload.extend(obj.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    let snapshot = aifina_core::canonicalize_jcs_string(&Value::Object(payload)).map_err(|e| {
+        ProblemDetails::from_code("aifina.tax.ks_evaluation_failed", e.to_string()).with_status(422)
+    })?;
+    let (findings, cel_failed, critical_count) =
+        evaluate_controls_and_cel(runner, KS_PROCEDURE, &snapshot, cel_controls, cel_facts)?;
     Ok((
         findings.into_iter().map(KsFinding::from).collect(),
         cel_failed,

@@ -60,24 +60,36 @@ pub(super) async fn post(
             ));
         }
     }
+    // Every posted register row must point at a journal entry in the payout currency. This is
+    // an existence probe; the totals below read only the payroll register (L06 keeps journal
+    // aggregation inside SemanticQuery).
+    let unposted = db
+        .rows(
+            "SELECT r.id FROM pay_calc_register r
+             WHERE r.org_id=$1 AND r.employment_id=$2 AND (r.direction_id=$3 OR r.direction_id IS NULL) AND
+               r.in_period_month=$4 AND r.person_id=$5 AND NOT r.is_superseded AND
+               r.posted_entry_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM fin_journal_entry j
+                 WHERE j.org_id=r.org_id AND j.id=r.posted_entry_id AND j.functional_currency=$6)
+             LIMIT 1",
+            bind![org, eid, dir, month, s.emp.person_id.as_str(), c],
+        )
+        .await?;
+    if !unposted.is_empty() {
+        return Err(invalid("missing payout posting or currency mismatch"));
+    }
     let totals = db
         .rows(
-            "SELECT r.pit_base_group, CAST(SUM(r.amount_minor) AS TEXT) AS amount,
-               CASE WHEN COUNT(r.posted_entry_id)=COUNT(j.id) THEN '1' ELSE '0' END AS matched
+            "SELECT r.pit_base_group, CAST(SUM(r.amount_minor) AS TEXT) AS amount
              FROM pay_calc_register r
-             LEFT JOIN fin_journal_entry j
-               ON j.org_id=r.org_id AND j.id=r.posted_entry_id AND j.functional_currency=$6
              WHERE r.org_id=$1 AND r.employment_id=$2 AND (r.direction_id=$3 OR r.direction_id IS NULL) AND
                r.in_period_month=$4 AND r.person_id=$5 AND NOT r.is_superseded
              GROUP BY r.pit_base_group",
-            bind![org, eid, dir, month, s.emp.person_id.as_str(), c],
+            bind![org, eid, dir, month, s.emp.person_id.as_str()],
         )
         .await?;
     let mut planned = 0i64;
     for r in totals {
-        if r["matched"] != "1" {
-            return Err(invalid("missing payout posting or currency mismatch"));
-        }
         let n = amount(&r, "amount")?;
         planned = planned
             .checked_add(n)

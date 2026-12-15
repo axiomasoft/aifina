@@ -39,8 +39,30 @@ use vat_http::{TestRes, http_cmd, http_post, http_view, open_http, sess_for};
 const DB: &str = "vat_restart";
 const HISTORY_DB: &str = "vat_history";
 
-#[tokio::test]
-async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
+/// Same worker stack as examples/contract_fuzz_host.rs (the server sizes its workers with
+/// OS_WORKER_STACK_BYTES): in debug builds the HTTP -> PgCommandBus -> tax pack install chain
+/// is ~2 MiB of poll frames on its own, so boxing more futures cannot fit Tokio's default test
+/// thread; the scenario runs on a thread sized like a production worker instead.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+#[test]
+fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(|| -> Result<(), String> {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?
+                .block_on(restart_rbac_rls_concurrency_and_upgrade())
+                .map_err(|e| e.to_string())
+        })?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    Ok(())
+}
+
+async fn restart_rbac_rls_concurrency_and_upgrade() -> TestRes {
     static INSTANCE: OnceLock<Result<aifina_testkit::TestPg19, String>> = OnceLock::new();
     let pg = INSTANCE
         .get_or_init(|| aifina_testkit::TestPg19::start("vat", DB, "metadata_admin"))
@@ -185,11 +207,14 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
         http_cmd(&app2, "chief-sess", race("pg-race-2")),
     )
     .await;
-    let (ok_n, cap_n) = [&r1, &r2].iter().fold((0_u8, 0_u8), |(o, e), r| match r {
-        Ok(_) => (o + 1, e),
-        Err(s) if s.contains("aifina.tax.vat_deduction_cap_exceeded") => (o, e + 1),
-        Err(s) => panic!("unexpected race error: {s}"),
-    });
+    let (mut ok_n, mut cap_n) = (0_u8, 0_u8);
+    for r in [&r1, &r2] {
+        match r {
+            Ok(_) => ok_n += 1,
+            Err(s) if s.contains("aifina.tax.vat_deduction_cap_exceeded") => cap_n += 1,
+            Err(s) => return Err(format!("unexpected race error: {s}").into()),
+        }
+    }
     assert_eq!((ok_n, cap_n), (1, 1));
     assert_eq!(
         http_view(
@@ -284,7 +309,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     // Independent PG tenant discriminator: (tenant_B, owner.org_id) -> 403 on read & write.
     let ft_r = http_view(&app2, "ft-sess", "ru.vat.invoice", json!({})).await;
     assert!(
-        matches!(ft_r, Err(ref e) if e.starts_with("403 ") && e.contains("aifina.authz.access_denied")),
+        matches!(ft_r, Err(ref e) if e.starts_with("403 ") && e.contains("axioma.authz.access_denied")),
         "got {ft_r:?}"
     );
     let ft_w = http_cmd(
@@ -301,7 +326,7 @@ async fn ru_vat_pg_restart_http_rbac_rls_concurrency_and_upgrade() -> TestRes {
     )
     .await;
     assert!(
-        matches!(ft_w, Err(ref e) if e.starts_with("403 ") && e.contains("aifina.authz.access_denied")),
+        matches!(ft_w, Err(ref e) if e.starts_with("403 ") && e.contains("axioma.authz.access_denied")),
         "got {ft_w:?}"
     );
 

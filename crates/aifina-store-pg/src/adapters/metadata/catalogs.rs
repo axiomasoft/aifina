@@ -16,7 +16,7 @@ impl PartyRepository for Repository<'_> {
         .bind(self.ctx.org_id.as_str())
         .bind(p.id.as_str())
         .bind(p.kind.as_str())
-        .bind(name.as_ref())
+        .bind(&*name)
         .bind(if p.kind == "person" {
             // chk_party_person_privacy uses lower(name) with the C collation.
             name.to_ascii_lowercase()

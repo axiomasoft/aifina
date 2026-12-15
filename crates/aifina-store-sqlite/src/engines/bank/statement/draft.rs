@@ -157,9 +157,8 @@ impl Source {
                 )
                 .with_status(422)
             })?;
-            let mut form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
-            treasury_shield::order(db, ctx, bank, &o["payee_party_id"], &mut form, Some(entry))
-                .await?;
+            let form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
+            treasury_shield::order(db, ctx, bank, &o["payee_party_id"], &form, Some(entry)).await?;
         }
         let prior = optional_row(
             db,

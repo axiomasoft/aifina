@@ -373,7 +373,7 @@ async fn radar_500_orgs_p95_zero_pod_sql_and_subsecond_revocation() -> Result<()
             None,
         )
         .await?;
-        if st == StatusCode::FORBIDDEN && val["code"] == "aifina.auth.partner_staff_revoked" {
+        if st == StatusCode::FORBIDDEN && val["code"] == "axioma.auth.partner_staff_revoked" {
             break t_revoke.elapsed().as_micros();
         }
         assert!(
@@ -402,7 +402,7 @@ async fn radar_500_orgs_p95_zero_pod_sql_and_subsecond_revocation() -> Result<()
     for h in handles {
         let (st, val) = h.await.map_err(|e| e.to_string())??;
         assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 post-revoke: {val}");
-        assert_eq!(val["code"], "aifina.auth.partner_staff_revoked");
+        assert_eq!(val["code"], "axioma.auth.partner_staff_revoked");
     }
 
     // Transitive delegate MUST also be rejected 403!
@@ -420,7 +420,7 @@ async fn radar_500_orgs_p95_zero_pod_sql_and_subsecond_revocation() -> Result<()
         StatusCode::FORBIDDEN,
         "delegate: {val_del_post}"
     );
-    assert_eq!(val_del_post["code"], "aifina.auth.partner_staff_revoked");
+    assert_eq!(val_del_post["code"], "axioma.auth.partner_staff_revoked");
 
     let rev_display = fmt_us_as_ms(revoke_detected_us);
     println!("[P2.7 §4.1 METRIC] cross_replica_500org_revoke_ms={rev_display}");

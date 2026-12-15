@@ -32,7 +32,10 @@ pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), P
             "Beneficiary requires independent confirmation",
         ));
     }
-    aifina_tax::adapters::dispatch::check_receipt_value(key, value)
+    aifina_tax::adapters::dispatch::check_receipt_outcome(
+        key,
+        value.get("outcome").and_then(|v| v.as_str()),
+    )
 }
 
 #[test]

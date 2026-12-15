@@ -87,6 +87,7 @@ pub(super) async fn reopen_predecessor_upgrade(pg: &aifina_testkit::TestPg19) ->
         .execute(&pool)
         .await?;
     aifina_store_pg::apply_data_plane_p23_migrations(&pool).await?;
+    install_missing_baseline_tables(&pool).await?;
     // The older P4.2 release already has the books, but neither lookup index.
     for index in fixtures::PURCHASE_LOOKUP_INDEXES {
         sqlx::query(AssertSqlSafe(format!("DROP INDEX public.{index}")))
@@ -146,4 +147,28 @@ pub(super) async fn reopen_predecessor_upgrade(pg: &aifina_testkit::TestPg19) ->
     htx.commit().await?;
     app_hist.close().await;
     Ok(pool2)
+}
+
+/// The online transfer exports every MIGRATION_TABLE_DAG table, but this predecessor schema
+/// predates erp-sdk v2 tables such as party_identifiers that only the SDK baseline (0003)
+/// creates. The whole baseline cannot replay over the predecessor (its older columns differ),
+/// so every absent table gets its own baseline section, in the baseline's dependency order,
+/// as a fresh deployment has it.
+async fn install_missing_baseline_tables(pool: &PgPool) -> TestRes {
+    const MARK: &str = "-- Table: public.";
+    let baseline = aifina_store_pg::PG19_SDK_BASELINE_TABLES_RLS_SQL;
+    for section in baseline.split(MARK).skip(1) {
+        let table = section.lines().next().unwrap_or_default().trim();
+        let present: bool = sqlx::query_scalar("SELECT to_regclass('public.' || $1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(pool)
+            .await?;
+        if !present {
+            sqlx::raw_sql(AssertSqlSafe(format!("{MARK}{section}")))
+                .execute(pool)
+                .await
+                .map_err(|e| format!("{table}: {e}"))?;
+        }
+    }
+    Ok(())
 }

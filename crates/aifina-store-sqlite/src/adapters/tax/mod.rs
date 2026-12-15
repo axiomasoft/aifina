@@ -33,10 +33,11 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
         &aifina_schema_gen::archive_tables::upgrade_sql(false)
             .map_err(|e| SqliteOpenError::Backend(e.to_string()))?,
     );
-    // Both rebuilds install the bank indexes, which already reference acquiring carry columns.
+    // Additive columns and the acquiring rebuild come first: both rebuilds replay the
+    // full bank DDL, whose indexes already name the newest columns.
+    payment_upgrade::bank_columns(conn).map_err(backend)?;
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     payment_upgrade::rebuild(conn)?;
-    payment_upgrade::bank_columns(conn).map_err(backend)?;
     sql.push_str(crate::treasury::MIGRATION);
     conn.execute_batch(&sql).map_err(backend)?;
     super::schema_upgrade::install_cdc_if_enabled(

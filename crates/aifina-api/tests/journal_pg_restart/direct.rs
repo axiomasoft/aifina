@@ -38,12 +38,23 @@ pub(super) async fn exercise(
                 tx.rollback().await?;
                 e.to_string()
             }
-            Ok(()) => tx
-                .commit()
+            // erp-sdk v2 reports COMMIT failures as a sanitized SQLSTATE only, so the deferred
+            // seal FK and pair triggers are fired inside the transaction to keep their diagnostic.
+            Ok(()) => match sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                .execute(tx.conn())
                 .await
-                .err()
-                .ok_or("bad posting must fail at seal or commit")?
-                .to_string(),
+            {
+                Err(e) => {
+                    tx.rollback().await?;
+                    e.to_string()
+                }
+                Ok(_) => tx
+                    .commit()
+                    .await
+                    .err()
+                    .ok_or("bad posting must fail at seal or commit")?
+                    .to_string(),
+            },
         };
         assert!(case.diagnostic(&message), "{case:?}: {message}");
     }
@@ -61,11 +72,13 @@ pub(super) async fn exercise(
             .await?;
         stage(&mut tx, c.org_id.as_str(), id, &raw, Probe::Balanced, seq).await?;
     }
-    let error = tx
-        .commit()
+    // Fired before COMMIT for the same reason as above: keep the trigger's own diagnostic.
+    let error = sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+        .execute(tx.conn())
         .await
         .err()
         .ok_or("full must reverse tax-only leg")?;
+    tx.rollback().await?;
     assert!(
         error.to_string().contains("ERR_FULL_STORNO_INCOMPLETE"),
         "{error}"

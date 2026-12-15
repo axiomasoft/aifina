@@ -12,6 +12,10 @@ use aifina_treasury::{
 pub(super) struct RuForecastRules;
 
 impl ForecastTaxRules for RuForecastRules {
+    fn jurisdiction(&self) -> &'static str {
+        "RU"
+    }
+
     fn is_working(&self, day_kind: &str) -> Result<bool, ProblemDetails> {
         ens::working(day_kind)
     }

@@ -345,7 +345,13 @@ pub(crate) async fn transactions(
 ) -> Result<String, ProblemDetails> {
     crate::engines::bank::storage::scope(db, ctx).await?;
     let list = rows::load(db, ctx, "", vec![ctx.org_id.as_str().into()]).await?;
-    encode(&list.iter().map(rows::view).collect::<Vec<_>>())
+    encode(&list.iter().map(view).collect::<Vec<_>>())
+}
+
+// The statement wire shape is a host projection: aifina-treasury is a strict domain crate
+// (lint L10 forbids untyped JSON in its public signatures), so it lives next to its only caller.
+fn view(row: &aifina_treasury::dedup::StatementRow) -> serde_json::Value {
+    serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
 }
 
 pub use aifina_treasury::adapters::bank::check_close;

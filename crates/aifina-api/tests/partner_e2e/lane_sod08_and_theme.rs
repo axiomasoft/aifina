@@ -314,7 +314,7 @@ async fn partner_lanes_enforce_assertion_scope_sod08_and_theme_permissions() -> 
     )
     .await?;
     assert_eq!(st_sod08, StatusCode::FORBIDDEN, "sod08: {val_sod08}");
-    assert_eq!(val_sod08["code"], "aifina.auth.tax_hygiene_cross_inn_ban");
+    assert_eq!(val_sod08["code"], "axioma.auth.tax_hygiene_cross_inn_ban");
 
     // 4. White-label theme owner-only authz + `#E60000` red_storno adaptation.
     let (st_unauth_put, _) = http_req(

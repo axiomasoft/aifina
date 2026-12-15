@@ -34,7 +34,7 @@ pub use axioma_core::search::search_norm;
 pub use problem::{
     CANONICAL_PROBLEM_CODES, PLATFORM_PROBLEM_CODES, PRODUCT_PROBLEM_CODES, ProblemCodeSpec,
     ProblemDetails, ProblemKind, ProblemViolation, ensure_product_catalog_registered,
-    lookup_problem_spec, problem_from_code, register_problem_catalog,
+    is_problem_code, lookup_problem_spec, problem_from_code, register_problem_catalog,
 };
 pub use ulid::{
     AccountId, ActorId, AssetId, CommandReceiptId, CustomRecordId, DecisionRefId, DeviceId,

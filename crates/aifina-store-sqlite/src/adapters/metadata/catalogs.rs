@@ -19,7 +19,7 @@ impl PartyRepository for Repository<'_> {
                     self.ctx.org_id.as_str(),
                     p.id.as_str(),
                     p.kind.as_str(),
-                    name.as_ref(),
+                    &*name,
                     name.to_lowercase(),
                     p.kind == "folder",
                     format!("/{}/{}/", self.ctx.org_id, p.id),

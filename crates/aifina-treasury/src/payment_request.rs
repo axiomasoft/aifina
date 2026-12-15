@@ -206,7 +206,7 @@ impl PaymentRequestService {
                 Ok(())
             }
             Err(err) => {
-                if err.code == "aifina.bank.bec_account_quarantined" {
+                if aifina_core::is_problem_code(&err.code, "aifina.bank.bec_account_quarantined") {
                     self.state = PaymentRequestState::BecHold;
                 }
                 Err(err)

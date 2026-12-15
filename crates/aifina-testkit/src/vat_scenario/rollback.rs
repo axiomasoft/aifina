@@ -69,10 +69,15 @@ pub fn evidence_queries(pg: bool) -> Vec<(&'static str, String)> {
 }
 
 /// Checks absence of partial effects, one complete posting on retry, and byte-stable rows on replay.
+///
+/// `injected` is how the armed trigger's failure reaches the caller: SQLite surfaces the RAISE
+/// text, while erp-sdk v2 sanitizes PostgreSQL errors to a 500 storage problem. The disarmed
+/// retry below then proves the trigger, not something else, caused that failure.
 pub async fn verify<Row: Debug + PartialEq>(
     write: impl AsyncFn() -> Result<(String, bool), String>,
     capture: impl AsyncFn() -> Result<BTreeMap<&'static str, Vec<Row>>, String>,
     disarm: impl AsyncFnOnce() -> Result<(), String>,
+    injected: &str,
 ) -> Result<(), String> {
     let before = capture().await?;
     for (table, rows) in &before {
@@ -82,7 +87,7 @@ pub async fn verify<Row: Debug + PartialEq>(
     }
     let failed = write().await;
     assert!(
-        matches!(failed, Err(ref e) if e.contains("injected ru_vat rollback")),
+        matches!(failed, Err(ref e) if e.contains(injected)),
         "{failed:?}"
     );
     assert_eq!(capture().await?, before);
