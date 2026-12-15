@@ -28,7 +28,17 @@ use super::fixtures::{
     start_live_http_multi,
 };
 
-#[tokio::test]
+// Keep the same idempotency key while the placement changes. A seat is
+// placement-bound and the previous attempt may still own the receipt.
+fn retry_cutover(status: StatusCode, body: &serde_json::Value) -> bool {
+    status == StatusCode::SERVICE_UNAVAILABLE
+        || (status == StatusCode::FORBIDDEN && body["code"] == "SEAT_LEASE_INVALID")
+        || (status == StatusCode::CONFLICT
+            && body["code"] == "aifina.idempotency.command_in_progress")
+}
+
+// Keep synchronous encrypted HTTP reads off the cutover coordinator’s thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() -> Result<(), String>
 {
     let pg = TestDatabases::migration("live_cutover", Some("aifina_p23_10k_dst")).await?;
@@ -168,8 +178,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
                 .await;
                 match res {
                     Ok((st, _)) if st.is_success() => return Ok::<_, String>(st),
-                    Ok((st, val)) if st == StatusCode::SERVICE_UNAVAILABLE && tries < 4 => {
-                        let _ = val;
+                    Ok((st, val)) if tries < 4 && retry_cutover(st, &val) => {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                     }
                     Ok((st, val)) => {
@@ -180,6 +189,13 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             }
         }));
     }
+
+    // Finish the pre-fence writer and its pod-local license activation before
+    // opening the CDC snapshot. The other three writers wait for the fence.
+    writer_handles
+        .remove(0)
+        .await
+        .map_err(|e| e.to_string())??;
 
     let ep_src = MigrationEndpoint::Pg {
         migrator_pool: mig_src,
@@ -225,7 +241,9 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let _ = reader_task.await;
 
     assert!(
-        matches!(rep.outcome, CutoverOutcome::Committed { new_epoch: 2, fence_duration_ms, .. } if fence_duration_ms <= 4_000)
+        matches!(rep.outcome, CutoverOutcome::Committed { new_epoch: 2, fence_duration_ms, .. } if fence_duration_ms <= 4_000),
+        "PostgreSQL cutover outcome: {:?}",
+        rep.outcome
     );
     assert_eq!(
         read_err.load(Ordering::Relaxed),

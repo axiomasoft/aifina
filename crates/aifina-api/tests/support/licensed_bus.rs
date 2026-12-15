@@ -1,5 +1,5 @@
 //! Test entitlement activation through the production PostgreSQL command bus.
-use crate::journal_host::command;
+use super::journal_host::command;
 use aifina_core::TenantCtx;
 use aifina_store_pg::PgCommandBus;
 use aifina_testkit::document_scenario::Call;

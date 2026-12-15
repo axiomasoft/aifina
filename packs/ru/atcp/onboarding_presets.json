@@ -1,6 +1,5 @@
 [
   {
-    "desktop": {"lexicalMap":["Дт","Кт","дебет","кредит","проводка","осв","debit","credit"],"checks":{"10":[[2,4,10,3,5,9,4,6,8]],"12":[[7,2,4,10,3,5,9,4,6,8],[3,7,2,4,10,3,5,9,4,6,8]]},"jurisdiction":"RU","accounts":{"cash":"51","bridge":"000.BAL","receivable":"62","income":"90.01","MigrationSuspense":"76.99","advanceReceived":["76.АВ","76.AB"],"advanceIssued":["76.ВА","76.VA"]},"regimes":["ОСНО","УСН","АУСН","ЕСХН","ПСН","НПД"]},
     "code": "ru_osno_vat_22",
     "eligibility": "turnover_minor >= 0",
     "name": "OSNO VAT 22% (Art. 164 p. 3, 425-FZ)",

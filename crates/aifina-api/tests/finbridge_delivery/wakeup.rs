@@ -178,7 +178,7 @@ async fn signed_hint_is_atomic_and_authorized_before_replaying_http_receipt() ->
 #[tokio::test]
 async fn periodic_poll_and_ordered_shutdown_preserve_unconfirmed_posting_and_noop() -> TestResult {
     let (h, _, _) = signed_setup::seed("shutdown", Case::Osno).await?;
-    let w = Worker::new(&h.runtime, &h.ctx)?;
+    let w = Worker::new(&h.runtime, &h)?;
     w.svc.revoke();
     w.sub.prepare(&w.state).await?;
     let capture = |cursor: &str| -> TestResult<Value> {

@@ -120,14 +120,18 @@ struct Worker {
     ctx: TenantCtx,
 }
 impl Worker {
-    fn new(pool: &PgPool, owner: &TenantCtx) -> TestResult<Self> {
+    fn new(pool: &PgPool, host: &Host) -> TestResult<Self> {
+        let owner = &host.ctx;
         let ctx = TenantCtx {
             actor_kind: ActorKind::Service,
             ..owner.clone()
         };
         let router = journal_host::placement(pool, &[&ctx]);
         let admission = Arc::default();
-        let bus = PgCommandBus::new(router.clone(), Arc::clone(&admission));
+        let bus = finbridge_host::seated_bus::SeatedBus {
+            bus: PgCommandBus::new(router.clone(), Arc::clone(&admission)),
+            grant: host.bus.grant.clone(),
+        };
         let query = PgSemanticQuery::new(router.clone());
         let mut state = ApiState::with_pg_components(
             ApiConfig::default(),
@@ -250,14 +254,14 @@ impl Worker {
 
 async fn open(name: &'static str) -> TestResult<(Host, Worker)> {
     let h = Host::fresh(name).await?;
-    let w = Worker::new(&h.runtime, &h.ctx)?;
+    let w = Worker::new(&h.runtime, &h)?;
     Ok((h, w))
 }
 
 async fn restart(h: Host, w: Worker) -> TestResult<(Host, Worker)> {
     drop(w);
     let h = h.reopen().await?;
-    let w = Worker::new(&h.runtime, &h.ctx)?;
+    let w = Worker::new(&h.runtime, &h)?;
     Ok((h, w))
 }
 

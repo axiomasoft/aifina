@@ -216,8 +216,7 @@ impl StandaloneCutover {
                     .await;
                     match res {
                         Ok((st, _)) if st.is_success() => return Ok::<_, String>(st),
-                        Ok((st, val)) if st == StatusCode::SERVICE_UNAVAILABLE && tries < 4 => {
-                            let _ = val;
+                        Ok((st, val)) if tries < 4 && retry_cutover(st, &val) => {
                             tokio::time::sleep(Duration::from_millis(120)).await;
                         }
                         Ok((st, val)) => {
@@ -269,7 +268,9 @@ impl StandaloneCutover {
         let _ = sa_reader.await;
 
         assert!(
-            matches!(rep_sa.outcome, CutoverOutcome::Committed { new_epoch: 2, fence_duration_ms, .. } if fence_duration_ms <= 4_000)
+            matches!(rep_sa.outcome, CutoverOutcome::Committed { new_epoch: 2, fence_duration_ms, .. } if fence_duration_ms <= 4_000),
+            "standalone cutover outcome: {:?}",
+            rep_sa.outcome
         );
         assert_eq!(
             sa_read_err.load(Ordering::Relaxed),

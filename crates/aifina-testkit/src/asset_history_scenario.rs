@@ -21,6 +21,10 @@ pub type Reply = Result<Receipt, (u16, String, String)>;
     reason = "Local integration test futures borrow the native observer"
 )]
 pub trait Host {
+    /// Public transports redact storage details while direct bus tests see the trigger.
+    fn storage_failure(&self, detail: &str, trigger: &str) -> bool {
+        detail.contains(trigger)
+    }
     /// Execute on the admitted bus and retain typed failures.
     async fn send(&self, c: Call) -> Reply;
     /// Use the semantic query port.
@@ -145,7 +149,7 @@ async fn recover(h: &mut impl Host, call: Call, inject: bool) -> Res<Receipt> {
         h.reopen(true).await?;
         let err = h.send(call.clone()).await;
         assert!(
-            matches!(&err,Err((_,_,detail)) if detail.contains("asset_cut")),
+            matches!(&err,Err((_,_,detail)) if h.storage_failure(detail, "asset_cut")),
             "{err:?}"
         );
         denied(err, 500, "aifina.tax.storage_error");

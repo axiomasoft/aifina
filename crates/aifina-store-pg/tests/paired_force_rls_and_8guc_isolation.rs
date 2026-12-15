@@ -6,6 +6,8 @@
 
 #[path = "../../aifina-api/tests/support/jwt_harness.rs"]
 mod jwt_harness;
+#[path = "support/seated_http.rs"]
+mod seated_http;
 pub mod support;
 
 use std::net::SocketAddr;
@@ -18,8 +20,8 @@ use aifina_schema_gen::{baseline_table_specs, compile_all_sqlite_migration};
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, DataPlanePoolFactory, MAX_OLTP_STATEMENT_TIMEOUT_MS,
     PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PerOrgTokenBucket,
-    PgCommandBus, PgSemanticQuery, PgStoreError, PlacementRouter, PodTierKind, PoolFactoryConfig,
-    PoolProfile, TenantPrologueCtx, TenantTx, TenantTxPrologue, apply_control_plane_migrations,
+    PgCommandBus, PgSemanticQuery, PgStoreError, PlacementRouter, PoolFactoryConfig, PoolProfile,
+    TenantPrologueCtx, TenantTx, TenantTxPrologue, apply_control_plane_migrations,
     claim_cmd_receipt_pg19, complete_cmd_receipt_cas_pg19, probe_cmd_receipt_pg19,
     record_cmd_receipt_wal_lsn_pg19, t07_safe_chunk_rows,
 };
@@ -42,16 +44,16 @@ async fn isolation_database(db: &'static str) -> Result<TestDatabases, String> {
             .execute(pool)
             .await
             .map_err(|e| format!("paired RLS migration: {e}"))?;
-        Ok(())
+        // Cluster roles are shared by all clones. Create them once on the template.
+        apply_control_plane_migrations(pool)
+            .await
+            .map_err(|e| format!("cp migrations: {e}"))
     })
     .await
 }
 
 async fn bootstrap_db(pg: &TestDatabases) -> Result<PgPool, String> {
     let su = pg.superuser(pg.src_db).await?;
-    apply_control_plane_migrations(&su)
-        .await
-        .map_err(|e| format!("cp migrations: {e}"))?;
     // Run FRESH generated 0003 DDL BEFORE DATA_PLANE_IDEMPOTENCY_DDL_SQL so `cmd_receipt`
     // is created strictly by `aifina-schema-gen` (Regression: Major 3).
     sqlx::raw_sql(AssertSqlSafe(PG19_SDK_BASELINE_TABLES_RLS_SQL.to_owned()))

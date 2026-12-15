@@ -179,12 +179,28 @@ async fn read_table_verifiers(
             )
             .await?;
             let mut out = BTreeMap::new();
+            // Keep one consistent reader. Overlap one large table's CPU-bound
+            // digest with the remaining reads without queuing whole tables.
+            let mut pending = None;
             for (table, buckets) in tables {
                 let rows =
                     read_pg_table_rows(ttx.conn(), org_id, &table, buckets.as_deref()).await?;
-                let verifier =
-                    precompute_table_buckets(&table, &rows).map_err(PgStoreError::Backend)?;
-                out.insert(table, verifier);
+                if rows.len() > MAX_MIGRATION_BATCH_ROWS && pending.is_none() {
+                    pending = Some(tokio::task::spawn_blocking(move || {
+                        precompute_table_buckets(&table, &rows)
+                    }));
+                } else {
+                    let verifier =
+                        precompute_table_buckets(&table, &rows).map_err(PgStoreError::Backend)?;
+                    out.insert(table, verifier);
+                }
+            }
+            if let Some(task) = pending {
+                let verifier = task
+                    .await
+                    .map_err(|e| PgStoreError::Backend(format!("PG verifier join error: {e}")))?
+                    .map_err(PgStoreError::Backend)?;
+                out.insert(verifier.table_name.clone(), verifier);
             }
             ttx.commit().await?;
             Ok(out)

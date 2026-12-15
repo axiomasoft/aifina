@@ -232,7 +232,7 @@ async fn native_export_decisions() -> Test {
         .await
     };
     let core = reopen().await?;
-    let license = canonicalize_jcs_string(&seller_license("acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0")?)?;
+    let license = canonicalize_jcs_string(&seller_license("ten_01J9Z8K4M2N6P8Q0R2S4T6V8W0")?)?;
     dispatch_command(&core, license_envelope(&org, "archive-license", license)?).await?;
     let wrong = canonicalize_jcs_string(&json!({"cabinetId":OTHER,"externalReportId":"sale"}))?;
     let e = query_metadata(&core, GET.into(), wrong)

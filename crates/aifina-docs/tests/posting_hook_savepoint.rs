@@ -95,7 +95,7 @@ async fn sq1(h: &S, c: &C, s: &'static str, a: &str) -> Res<String> {
     };
     Ok(h.with_tenant_reader(c, err, f).await?)
 }
-async fn pg(b: &PgCommandBus, c: &C, k: &str, payload: Value) -> Result<(), P> {
+async fn pg(b: &impl CommandBus, c: &C, k: &str, payload: Value) -> Result<(), P> {
     let mut x = c.clone();
     x.correlation_id = CommandReceiptId::generate();
     let idempotency_key = x.correlation_id.to_string();
@@ -106,7 +106,7 @@ async fn pg(b: &PgCommandBus, c: &C, k: &str, payload: Value) -> Result<(), P> {
     };
     b.dispatch(&x, env).await.map(|_| ())
 }
-async fn pg_doc(b: &PgCommandBus, c: &C, d: &D, post: bool) -> Result<(), P> {
+async fn pg_doc(b: &impl CommandBus, c: &C, d: &D, post: bool) -> Result<(), P> {
     for (k, v) in doc_ops(c, d, post)? {
         pg(b, c, k, v).await?;
     }
@@ -275,7 +275,7 @@ async fn dual_db_six_phase_posting_savepoints_float_guard_and_force_rls() -> Res
         rw_pool: app.clone(),
         ro_pool: app.clone(),
     });
-    let bus = PgCommandBus::new(rtr, Arc::new(PerOrgTokenBucket::new()));
+    let bus = seated_bus::SeatedBus::open(rtr, c, true).await?;
     pg_exec(&adm, None, ins_p).await?;
     pg_exec(&adm, Some(c), ins_o).await?;
     pg(&bus, c, "register.period.open", open).await?;
@@ -357,3 +357,10 @@ fn ui_plugin_l1_forbids_sidebar_for_third_party_and_kill_switch_under_50ms() -> 
     }
     Ok(())
 }
+
+#[path = "../../aifina-api/tests/support/journal_command.rs"]
+mod journal_host;
+#[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+mod licensed_bus;
+#[path = "../../aifina-api/tests/support/seated_bus.rs"]
+mod seated_bus;

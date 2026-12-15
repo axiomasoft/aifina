@@ -118,7 +118,7 @@ async fn retained_before_first_apply_and_partial_prefix_survive_rollback() -> Te
 async fn independent_hosts_serialize_competing_selection_and_resume_after_lost_ack() -> TestResult {
     let (h, w) = open("contended").await?;
     let peer_pool = PgPool::connect_with((*h.runtime.connect_options()).clone()).await?;
-    let peer = Worker::new(&peer_pool, &h.ctx)?;
+    let peer = Worker::new(&peer_pool, &h)?;
     let barrier = Arc::new(Barrier::new(2));
     let gate = barrier.clone();
     let owner = h.owner.clone();

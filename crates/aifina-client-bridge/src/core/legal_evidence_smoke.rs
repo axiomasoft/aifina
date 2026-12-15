@@ -200,7 +200,7 @@ async fn legal_evidence_native_command_custody_and_tools() -> Result<()> {
                 ),
             );
         } else {
-            req = req.header("Authorization", "Bearer legal-reader");
+            req = req.header("Authorization", format!("Bearer {bearer}"));
         }
         let rpc = json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":name,"arguments":arguments}});
         let reply = app

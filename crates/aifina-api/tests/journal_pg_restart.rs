@@ -86,7 +86,7 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
         let entry = scenario.race_target.clone();
         tasks.spawn(async move {
             command(
-                &bus,
+                bus.as_ref(),
                 &ctx,
                 Call::new(
                     "ledger.red_storno",

@@ -13,12 +13,14 @@ fn invalid(reason: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.onboarding.invalid", reason).with_status(422)
 }
 pub(super) fn profile() -> Result<Value, ProblemDetails> {
-    let mut pack: Value = serde_json::from_str(include_str!(
+    let pack: Value = serde_json::from_str(include_str!(
         "../../../../packs/ru/atcp/onboarding_presets.json"
     ))
     .map_err(db)?;
-    let mut profile = pack[0]["desktop"].take();
-    profile["currency"] = pack[0]["currency"].take();
+    let mut profile: Value =
+        serde_json::from_str(include_str!("../../../../packs/ru/desktop_onboarding.json"))
+            .map_err(db)?;
+    profile["currency"] = pack[0]["currency"].clone();
     profile["help"] = serde_json::from_str(include_str!(
         "../../../../packs/ru/screen_help_offline.json"
     ))

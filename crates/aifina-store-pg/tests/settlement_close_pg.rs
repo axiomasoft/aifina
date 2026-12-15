@@ -41,11 +41,10 @@ mod matrix_restart;
 mod signed_setup;
 
 async fn run(case: Exercise, name: &'static str) -> TestResult {
-    let mut host = signed_setup::licensed(Host::fresh(name).await?)?;
-    licensed_bus::activate_license(&host.bus, &host.ctx, 1).await?;
+    let mut host = Host::fresh(name).await?;
     for reopened in [false, true] {
         if reopened {
-            host = signed_setup::licensed(host.reopen().await?)?;
+            host = host.reopen().await?;
         }
         let bus = matrix_restart::MatrixBus {
             setup: signed_setup::SetupBus(&host.bus),

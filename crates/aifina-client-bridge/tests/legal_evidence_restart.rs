@@ -187,7 +187,11 @@ async fn sealed_dossier_survives_aborted_native_receipt() -> TestResult {
     let e = failure.err().ok_or("unexpected success")?;
     assert_eq!(
         (e.status, e.code.as_str(), e.detail.as_str()),
-        (500, "aifina.infra.sqlite_write_failed", "after seal")
+        (
+            500,
+            "aifina.infra.sqlite_write_failed",
+            "Internal server error"
+        )
     );
     shutdown_graceful(&core, 5000).await?;
     drop(core);

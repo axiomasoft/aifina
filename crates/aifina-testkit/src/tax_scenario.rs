@@ -35,6 +35,7 @@ pub async fn exercise(
     mut query: impl AsyncFnMut(&str, Value) -> Result<Value, String>,
     valid: &Release,
     bad: &Release,
+    rollback_error: &str,
 ) -> Result<Evidence, String> {
     let install = |key| Call::new("tax.install_pack", key, valid.request.clone());
     let (first, second) =
@@ -71,7 +72,7 @@ pub async fn exercise(
     assert_eq!(quote["legs"][0]["entry_kind"], "TAX_OUTPUT");
     assert_eq!(quote["legs"][0]["tax"]["minor"], "101");
     match write(Call::new("tax.commit", "refused-tag", refs.clone())).await {
-        Err(e) if e.contains("injected tag failure") => (),
+        Err(e) if e.contains(rollback_error) => (),
         other => return Err(format!("expected transactional rollback, got {other:?}")),
     }
     let commit = Call::new("tax.commit", "post", refs);

@@ -207,3 +207,29 @@ impl SqliteLocalCommandBus {
         Err(problem)
     }
 }
+
+#[cfg(test)]
+pub(super) fn entitlement(slot: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use aifina_licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
+    use aifina_testkit::license;
+    use serde_json::{Value, json};
+    let signer = license::test_signing_key();
+    let mut activation: Value = serde_json::from_str(&license::signed_license_until(
+        &signer,
+        2,
+        "2029-12-31T23:59:59Z",
+    )?)?;
+    let signed = &mut activation["envelope"];
+    let tariff = &mut signed["payload"]["planeCTariffler"];
+    tariff["tarifflerPolicyEpoch"] = json!(2);
+    tariff["activeSlots"]
+        .as_array_mut()
+        .ok_or("license slots")?
+        .push(json!(slot));
+    let key_id = signed["keyId"].as_str().ok_or("license key")?;
+    let mut ring = TrustedKeyRing::empty();
+    ring.insert(key_id, signer.verifying_key());
+    let verified = sign_payload_value_as_axlic(key_id, &signer, &signed["payload"], &ring)?;
+    signed["signatureEd25519"] = json!(verified.envelope.signature_ed25519);
+    Ok(canonicalize_jcs_string(&activation)?)
+}

@@ -575,6 +575,7 @@ dependencies = [
  "aifina-authz",
  "aifina-core",
  "aifina-ledger",
+ "aifina-licensing",
  "aifina-ports",
  "aifina-render",
  "aifina-schema-gen",

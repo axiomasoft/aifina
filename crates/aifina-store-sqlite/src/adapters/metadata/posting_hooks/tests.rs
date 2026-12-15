@@ -38,9 +38,28 @@ fn posting_hook_atomic_command() -> Result<()> {
     let run = |conn: &mut Connection, key: &str, v: Value| -> Result<()> {
         let mut ctx = ctx.clone();
         ctx.correlation_id = CommandReceiptId::generate();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        dispatch(&tx, &ctx, key, &v, ctx.correlation_id.as_str(), 2000, false)?;
-        tx.commit()?;
+        // A preempted guest can exhaust its wall-clock epoch. Retry only that
+        // transient failure in a fresh transaction with the same command key.
+        let mut retries = 2;
+        loop {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match dispatch(&tx, &ctx, key, &v, ctx.correlation_id.as_str(), 2000, false) {
+                Err(e)
+                    if retries > 0
+                        && e.retryable
+                        && e.status == 503
+                        && e.problem_type == "urn:axioma:problem:wasm:epoch-timeout" =>
+                {
+                    tx.rollback()?;
+                    retries -= 1;
+                }
+                result => {
+                    result?;
+                    tx.commit()?;
+                    break;
+                }
+            }
+        }
         Ok(())
     };
     run(

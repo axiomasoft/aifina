@@ -40,17 +40,17 @@ pub fn hash_canonical_row_blake3(
 /// Recursively converts all `Value::Number` nodes into `Value::String` so `to_jsonb` / SQLite JSON
 /// integers (`|v| > 2^53 - 1`) canonicalize losslessly via [`hash_canonical_row_blake3`].
 #[must_use]
-pub fn stringify_row_numbers(v: Value) -> Value {
-    match v {
-        Value::Number(n) => Value::String(n.to_string()),
-        Value::Array(arr) => Value::Array(arr.into_iter().map(stringify_row_numbers).collect()),
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(k, val)| (k, stringify_row_numbers(val)))
-                .collect(),
-        ),
-        other => other,
+pub fn stringify_row_numbers(mut v: Value) -> Value {
+    fn stringify(value: &mut Value) {
+        match value {
+            Value::Number(n) => *value = Value::String(n.to_string()),
+            Value::Array(items) => items.iter_mut().for_each(stringify),
+            Value::Object(fields) => fields.values_mut().for_each(stringify),
+            _ => {}
+        }
     }
+    stringify(&mut v);
+    v
 }
 
 /// Deterministic ULID bucket key: first 6 chars of the ULID suffix after `'_'`

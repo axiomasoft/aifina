@@ -239,6 +239,9 @@ async fn dispatch(core: &Handle, org: &OrgId, c: Call) -> Reply {
 }
 
 impl Host for Native {
+    fn storage_failure(&self, detail: &str, _: &str) -> bool {
+        detail == "Internal server error"
+    }
     async fn send(&self, c: Call) -> Reply {
         dispatch(
             self.core

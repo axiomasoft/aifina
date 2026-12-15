@@ -14,6 +14,8 @@ mod journal_host;
 mod licensed_bus;
 #[path = "support/pg_databases.rs"]
 mod pg_databases;
+#[path = "../../aifina-api/tests/support/seated_bus.rs"]
+mod seated_bus;
 #[macro_use]
 #[path = "../../aifina-client-bridge/tests/support/journal_host.rs"]
 mod native;
@@ -28,8 +30,7 @@ use aifina_client_bridge::api::*;
 use aifina_core::{OrgId, TaxId, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgSemanticQuery, TenantPrologueCtx, TenantTx,
-    TenantTxPrologue,
+    PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     adapters::ru_regimes::{self, PgAusnOutboxRelay},
 };
 use aifina_testkit::{
@@ -137,7 +138,7 @@ async fn pg_evidence(
     Ok(id)
 }
 
-async fn dispatch(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Result<Receipt, Failure> {
+async fn dispatch(bus: &impl CommandBus, c: &TenantCtx, call: Call) -> Result<Receipt, Failure> {
     let mut actor = c.clone();
     if call.key == "tax.install_pack" {
         actor.active_role_id = "org_admin".into();
@@ -199,11 +200,10 @@ async fn upgraded_books_survive_reopen_and_deliver_committed_markup_once() -> Te
     loop {
         let pool = PgPool::connect(&cluster.dsn(DB, "aifina_runtime", "aifina_rt_pw")).await?;
         let router = journal_host::placement(&pool, &[&owner]);
-        let admission = Arc::new(PerOrgTokenBucket::new());
-        let bus = licensed_bus::licensed_bus(
-            PgCommandBus::new(router.clone(), admission.clone()),
-            router.clone(),
-        )?;
+        let admission = Arc::new(aifina_store_pg::PerOrgTokenBucket::new());
+        let bus =
+            seated_bus::SeatedBus::open(router.clone(), &owner, matches!(step, Step::Install))
+                .await?;
         let reads = PgSemanticQuery::new(router.clone());
         let pg = Client {
             write: async |call: Call| dispatch(&bus, &owner, call).await,
@@ -239,7 +239,6 @@ async fn upgraded_books_survive_reopen_and_deliver_committed_markup_once() -> Te
         };
         step = match step {
             Step::Install => {
-                licensed_bus::activate_license(&bus, &owner, 1).await?;
                 let pg_unit = pg.prepare(&release.request).await?;
                 let local_unit = local.prepare(&release.request).await?;
                 shutdown().await?;

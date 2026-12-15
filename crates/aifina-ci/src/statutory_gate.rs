@@ -4,7 +4,7 @@ use aifina_core::{
     ActorId, ActorKind, BusinessDate, CommandReceiptId, DocumentId, Money, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, canonicalize_jcs_string,
 };
-use aifina_licensing::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
+use aifina_licensing::versioned::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
 use aifina_tax::{
     application::engine::{TaxEngine, UniversalTaxEngine},
     domain::quote::total,

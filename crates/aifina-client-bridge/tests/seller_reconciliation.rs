@@ -226,7 +226,7 @@ async fn exercise(usn: bool, fail: bool) -> Test<Vec<String>> {
     };
     let core = open().await?;
     let license =
-        canonicalize_jcs_string(&cases::seller_license("acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0")?)?;
+        canonicalize_jcs_string(&cases::seller_license("ten_01J9Z8K4M2N6P8Q0R2S4T6V8W0")?)?;
     dispatch_command(&core, license_envelope(&org, "seller-license", license)?).await?;
     let unit = install(async |c| send(&core, &org, c).await, rel.request, usn).await?;
     stop(core).await?;

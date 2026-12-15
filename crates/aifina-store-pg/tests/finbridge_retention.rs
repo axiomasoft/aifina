@@ -6,8 +6,8 @@ use aifina_core::{
 };
 use aifina_store_pg::{
     DATA_PLANE_IDEMPOTENCY_DDL_SQL, ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL,
-    ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgCommandBus,
-    PgSemanticQuery, TenantPrologueCtx, TenantTx,
+    ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL, PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PgSemanticQuery,
+    TenantPrologueCtx, TenantTx,
     adapters::finbridge::{Delivery, Quarantine, QuarantineIdentity, StreamBinding, storage},
     apply_data_plane_p23_migrations, begin_write_tx,
 };
@@ -22,7 +22,6 @@ use aifina_store_sqlite::adapters::finbridge::{
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
-use std::sync::Arc;
 #[path = "support/mod.rs"]
 pub mod support;
 use support::metadata_database as database;
@@ -272,7 +271,11 @@ async fn numeric_evidence_and_refusal_keep_the_original_receipts_after_upgrade()
     }
     let pool = PgPool::connect(&dsn).await?;
     let router = journal_host::placement(&pool, &[&c, &other, &sibling]);
-    let bus = PgCommandBus::new(router.clone(), Arc::default());
+    let owner = TenantCtx {
+        actor_kind: ActorKind::Human,
+        ..c.clone()
+    };
+    let bus = seated_bus::SeatedBus::open(router.clone(), &owner, true).await?;
     let query = PgSemanticQuery::new(router);
     let svc = service(&c, &key);
     let p = svc.prefix(&query, &c).await?;
@@ -368,3 +371,8 @@ async fn numeric_evidence_and_refusal_keep_the_original_receipts_after_upgrade()
 
 #[path = "finbridge_retention/native_archive.rs"]
 mod native_archive;
+
+#[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+mod licensed_bus;
+#[path = "../../aifina-api/tests/support/seated_bus.rs"]
+mod seated_bus;

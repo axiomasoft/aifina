@@ -155,7 +155,7 @@ async fn import(credit: bool, publish: bool) -> TestRes {
             .ok_or("rejected import")?;
         assert_eq!((e.status, e.code.as_str()), (status, code), "{e:?}");
         if status == 500 {
-            assert!(e.detail.contains("draft fault"), "{e:?}");
+            assert_eq!(e.detail, "Internal server error");
         }
     }
     close(core).await?;
@@ -244,7 +244,7 @@ async fn import(credit: bool, publish: bool) -> TestRes {
             (err.status, err.code.as_str()),
             (500, "aifina.tax.storage_error")
         );
-        assert!(err.detail.contains("draft fault"));
+        assert_eq!(err.detail, "Internal server error");
         close(core).await?;
         regcontent::check(&path, &org, batch, 6)?;
         execute("DROP TRIGGER reject_draft")?;

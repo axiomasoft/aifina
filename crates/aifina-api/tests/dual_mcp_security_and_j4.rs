@@ -69,7 +69,7 @@ async fn setup(ctx: &TenantCtx) -> R<(Arc<ApiState>, PgPool, String)> {
     aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
         Some(serde_json::from_value(grant)?),
         journal_host::command(
-            &bus,
+            bus.as_ref(),
             ctx,
             aifina_testkit::document_scenario::Call::new(
                 "register.period.open",

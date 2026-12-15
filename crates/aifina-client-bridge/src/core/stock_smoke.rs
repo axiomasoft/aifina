@@ -2,35 +2,16 @@
 use super::journal_host::{envelope, initialize, license_envelope};
 use crate::api::{dispatch_command, query_metadata};
 use aifina_core::{AccountId, PrefixedUlid, canonicalize_jcs_string};
-use aifina_licensing::{TrustedKeyRing, axlic_issuer::sign_payload_value_as_axlic};
-use aifina_testkit::{document_scenario::Call, license};
+use aifina_testkit::document_scenario::Call;
 use serde_json::{Value, json};
 
 #[tokio::test]
 async fn post_and_read_stock() -> Result<(), Box<dyn std::error::Error>> {
     let (_root, _dir, _seal, org, init) = initialize().await?;
-    let signer = license::test_signing_key();
-    let mut activation: Value = serde_json::from_str(&license::signed_license_until(
-        &signer,
-        2,
-        "2029-12-31T23:59:59Z",
-    )?)?;
-    let signed = &mut activation["envelope"];
-    let tariff = &mut signed["payload"]["planeCTariffler"];
-    tariff["tarifflerPolicyEpoch"] = json!(2);
-    tariff["activeSlots"]
-        .as_array_mut()
-        .ok_or("license slots")?
-        .push(json!("conf:trade_warehouse"));
-    let key_id = signed["keyId"].as_str().ok_or("license key")?;
-    let mut ring = TrustedKeyRing::empty();
-    ring.insert(key_id, signer.verifying_key());
-    let verified = sign_payload_value_as_axlic(key_id, &signer, &signed["payload"], &ring)?;
-    signed["signatureEd25519"] = json!(verified.envelope.signature_ed25519);
     let grant = license_envelope(
         &org,
         "stock-entitlement",
-        canonicalize_jcs_string(&activation)?,
+        super::licensing::entitlement("conf:trade_warehouse")?,
     )?;
     dispatch_command(&init.core, grant)
         .await

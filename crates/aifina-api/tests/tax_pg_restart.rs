@@ -1,5 +1,8 @@
 //! Signed release and immutable posting evidence survive a runtime pool restart under FORCE RLS.
-use aifina_core::{PrefixedUlid, TenantCtx};
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
+#[path = "support/seated_bus.rs"]
+mod seated_bus;
 use aifina_store_pg::metadata_database as database;
 use aifina_testkit::tax_guards;
 use aifina_testkit::{TestPg19, document_scenario::Call, tax_reconcile::PackSet, tax_scenario};
@@ -26,22 +29,19 @@ async fn post_code(
     Ok((r.0, v["code"].as_str().unwrap_or_default().into()))
 }
 
-async fn license(conn: &mut sqlx::PgConnection, c: &TenantCtx) -> Result<(), String> {
-    let env =
-        aifina_testkit::license::signed_license(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]))?;
-    let env: serde_json::Value = serde_json::from_str(&env).map_err(|e| e.to_string())?;
-    let env = aifina_core::canonicalize_jcs_string(&env["envelope"]).map_err(|e| e.to_string())?;
-    let scope = format!("scope:{}", c.org_id);
-    let id = PrefixedUlid::generate("lic").map_err(|e| e.to_string())?;
-    let bind = PrefixedUlid::generate("lob").map_err(|e| e.to_string())?;
-    let to_s = |e: sqlx::Error| e.to_string();
-    sqlx::query("INSERT INTO lic_state(id,created_at,verification_state,updated_at,scope_key,account_id,envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state) VALUES($1,1000,'VERIFIED_ACTIVE',1000,$2,$3,1,$4,$5,'VALID')").bind(id.as_str()).bind(&scope).bind(c.tenant_id.as_str()).bind("c".repeat(64)).bind(&env).execute(&mut *conn).await.map_err(to_s)?;
-    sqlx::query("INSERT INTO lic_scope_state(scope_key,lic_state_id,account_id,last_accepted_envelope_seq,payload_sha256,signed_envelope_jcs,plane_a_state,updated_at) VALUES($1,$2,$3,1,$4,$5,'VALID',1000)").bind(&scope).bind(id.as_str()).bind(c.tenant_id.as_str()).bind("c".repeat(64)).bind(&env).execute(&mut *conn).await.map_err(to_s)?;
-    sqlx::query("INSERT INTO lic_org_scope_binding(id,org_id,scope_key,account_id,updated_at) VALUES($1,$2,$3,$4,1000)").bind(bind.as_str()).bind(c.org_id.as_str()).bind(scope).bind(c.tenant_id.as_str()).execute(&mut *conn).await.map_err(to_s)?;
-    Ok(())
+#[test]
+fn persisted_tax_receipts_and_storno() -> Result<(), String> {
+    // Match the VAT restart host's stack for the debug HTTP -> tax pack call chain.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(tax_restart)
+        .map_err(|e| e.to_string())?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
-#[tokio::test]
-async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
+
+#[tokio::main(flavor = "current_thread")]
+async fn tax_restart() -> Result<(), String> {
     static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
     let pg = INSTANCE
         .get_or_init(|| TestPg19::start("tax", DB, "metadata_admin"))
@@ -58,7 +58,6 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         .execute(&mut *seed)
         .await
         .map_err(|e| e.to_string())?;
-    license(&mut seed, &c).await?;
     let packs = PackSet::build(jiff::Timestamp::now().as_second())?;
     sqlx::raw_sql(AssertSqlSafe(packs.catalog(&c.org_id)?))
         .execute(&mut *seed)
@@ -69,7 +68,8 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     seed.commit().await.map_err(|e| e.to_string())?;
-    let (pool, bus, reads) = open(pg, &[&c]).await?;
+    let (pool, _, reads) = open(pg, &[&c]).await?;
+    let bus = seated_bus::SeatedBus::open(placement(&pool, &[&c]), &c, true).await?;
     let run = async |b: &_, call: Call| {
         let who = if call.key == "tax.install_pack" {
             &publisher
@@ -83,13 +83,14 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         async |k: &str, v: serde_json::Value| query(&reads, &c, k, v).await,
         &packs.valid,
         &packs.bad,
+        "injected tag failure",
     )
     .await?;
     let mut outsider = c.clone();
     outsider.tenant_id = aifina_core::TenantId::generate();
     let denial = command(&bus, &outsider, evidence.commit.clone()).await;
     assert!(
-        matches!(denial, Err(ref m) if m.contains("axioma.authz.access_denied")),
+        matches!(denial, Err(ref m) if m == "[403 SEAT_LEASE_INVALID] Current seat grant required"),
         "{denial:?}"
     );
     use axum::http::StatusCode;
@@ -97,9 +98,21 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         ("chief-session", "chief_accountant"),
         ("viewer-session", "owner"),
     ];
-    let (hp, app) =
-        authenticated_http::open_http_host(pg, DB, &c, placement, |bus, _| Ok(bus), &sess, |_| {})
-            .await?;
+    let (hp, app) = authenticated_http::open_http_host(
+        pg,
+        DB,
+        &c,
+        placement,
+        |inner, _| {
+            Ok(seated_bus::SeatedBus {
+                bus: inner,
+                grant: bus.grant.clone(),
+            })
+        },
+        &sess,
+        |_| {},
+    )
+    .await?;
     let body =
         serde_json::json!({"filingUnitId":evidence.unit,"period":"2026-03","formCode":"critical"});
     let denied = post_code(
@@ -126,7 +139,8 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
     drop((app, bus, reads));
     hp.close().await;
     pool.close().await;
-    let (pool, bus, reads) = open(pg, &[&c]).await?;
+    let (pool, _, reads) = open(pg, &[&c]).await?;
+    let bus = seated_bus::SeatedBus::open(placement(&pool, &[&c]), &c, false).await?;
     let race = Call::new("tax.commit", "filing-race", evidence.commit.body.clone());
     access::seal(&pool, &c, command(&bus, &c, race))
         .await
@@ -137,7 +151,12 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
         DB,
         &c,
         placement,
-        |bus, _| Ok(bus),
+        |inner, _| {
+            Ok(seated_bus::SeatedBus {
+                bus: inner,
+                grant: bus.grant.clone(),
+            })
+        },
         &sess[..1],
         |_| {},
     )
@@ -214,9 +233,22 @@ async fn persisted_tax_receipts_and_storno() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     assert!(ov_jcs.contains("\"reg_exempt\""), "{ov_jcs}");
     tax_scenario::future_amendment(&evidence, &packs.future, wr, rd).await?;
-    let (env, dig) =
-        tax_scenario::expired_entitlement(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]))?;
-    sqlx::query("UPDATE lic_scope_state SET last_accepted_envelope_seq=2,signed_envelope_jcs=$1,payload_sha256=$2 WHERE scope_key IN (SELECT scope_key FROM lic_org_scope_binding WHERE org_id=$3)").bind(env).bind(dig).bind(c.org_id.as_str()).execute(&admin).await.map_err(|e| e.to_string())?;
+    let raw = aifina_testkit::license::signed_license_for_account(
+        &aifina_testkit::license::test_signing_key(),
+        c.tenant_id.as_str(),
+        2,
+        "2026-02-01T00:00:00Z",
+    )?;
+    let payload = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    command(
+        &bus,
+        &c,
+        Call::new("lic.envelope.override", "expired-entitlement", payload),
+    )
+    .await?;
+    // The new license sequence fences the previous grant.
+    let bus = seated_bus::SeatedBus::open(placement(&pool, &[&c]), &c, false).await?;
+    let wr = async |call| run(&bus, call).await;
     let snap = tax_scenario::expired(&evidence, &packs.newer, wr, rd).await?;
     assert!(
         sqlx::query_scalar::<_, bool>(

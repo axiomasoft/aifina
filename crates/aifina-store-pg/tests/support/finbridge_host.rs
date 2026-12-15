@@ -1,23 +1,22 @@
-//! A fresh database per settlement case. Rebinding only opens pools and routes.
+//! A fresh database per settlement case. Reopening renews the seat on the persisted license.
 #[path = "pg_databases.rs"]
 mod pg_databases;
-use super::{TestResult, metadata_database};
+use super::{TestResult, journal_host, licensed_bus, metadata_database};
+#[path = "../../../aifina-api/tests/support/seated_bus.rs"]
+pub(crate) mod seated_bus;
 use aifina_core::{ActorKind, TenantCtx};
-use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementFreezeState,
-    PlacementRouter, PodRoute, PodTierKind, TenantPrologueCtx, begin_write_tx,
-};
+use aifina_store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, begin_write_tx};
 use aifina_store_sqlite::adapters::finbridge::fixtures::Database;
 use pg_databases::TestDatabases;
+use seated_bus::SeatedBus;
 use sqlx::AssertSqlSafe;
-use std::sync::Arc;
 
 pub(super) struct Host {
     pg: TestDatabases,
     pub owner: PgPool,
     pub runtime: PgPool,
     pub ctx: TenantCtx,
-    pub bus: PgCommandBus,
+    pub bus: SeatedBus,
     pub query: PgSemanticQuery,
 }
 
@@ -64,17 +63,22 @@ impl Host {
             ON CONFLICT(code) DO NOTHING",
             )
             .await?;
-        Self::bind(pg, owner, ctx).await
+        Self::bind(pg, owner, ctx, true).await
     }
 
     pub(super) async fn reopen(self) -> TestResult<Self> {
         self.runtime.close().await;
         self.owner.close().await;
         let owner = self.pg.superuser(self.pg.src_db).await?;
-        Self::bind(self.pg, owner, self.ctx).await
+        Self::bind(self.pg, owner, self.ctx, false).await
     }
 
-    async fn bind(pg: TestDatabases, owner: PgPool, ctx: TenantCtx) -> TestResult<Self> {
+    async fn bind(
+        pg: TestDatabases,
+        owner: PgPool,
+        ctx: TenantCtx,
+        activate: bool,
+    ) -> TestResult<Self> {
         let runtime = PgPool::connect(&pg.dsn(pg.src_db, "aifina_runtime", "aifina_rt_pw")).await?;
         let scoped: bool = sqlx::query_scalar(
         "SELECT current_user='aifina_runtime' AND pg_has_role(current_user,'axioma_app','USAGE') AND row_security_active('public.sync_inbox'::regclass)",
@@ -85,19 +89,8 @@ impl Host {
             scoped,
             "FinBridge bus requires the RLS-constrained application pool"
         );
-        let router = Arc::new(PlacementRouter::new_empty());
-        router.register_pod_pools("settle", runtime.clone(), runtime.clone());
-        router.seed_l1_route(PodRoute {
-            org_id: ctx.org_id.to_string(),
-            pod_id: "settle".into(),
-            db_name: "settle".into(),
-            tier_kind: PodTierKind::DedicatedDb,
-            placement_epoch: 1,
-            freeze_state: PlacementFreezeState::Active,
-            rw_pool: runtime.clone(),
-            ro_pool: runtime.clone(),
-        });
-        let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
+        let router = journal_host::placement(&runtime, &[&ctx]);
+        let bus = SeatedBus::open(router.clone(), &ctx, activate).await?;
 
         Ok(Self {
             pg,

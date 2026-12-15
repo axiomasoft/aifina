@@ -77,7 +77,7 @@ async fn interrupt(h: &mut impl Host, call: Call, point: &str, code: &str) -> Re
     h.reopen(true).await?;
     let error = h.send(call).await;
     assert!(
-        matches!(&error,Err((_,_,detail)) if detail.contains(point)),
+        matches!(&error,Err((_,_,detail)) if h.storage_failure(detail, point)),
         "{error:?}"
     );
     rejected(error, 500, code);

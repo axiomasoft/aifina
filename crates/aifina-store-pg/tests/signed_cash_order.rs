@@ -222,7 +222,7 @@ async fn competing_captures_and_close_preserve_the_bank_cutoff() -> TestResult {
         .await?;
     s.final_amounts().await?;
     let before = s.state(true).await?;
-    let s = Cash::bind(signed_setup::licensed(s.host.reopen().await?)?)?;
+    let s = Cash::bind(s.host.reopen().await?)?;
     let receipt = s.ingest(split()).await?;
     accepted(&receipt, "POSTED", true);
     assert_eq!(receipt.cmd_receipt_id, posted.cmd_receipt_id);
@@ -273,7 +273,7 @@ async fn late_abort_then_revision_and_changed_amount_leave_one_split() -> TestRe
         (500, "aifina.tax.storage_error", "stop before receipt")
     );
     assert_eq!(s.state(true).await?, before);
-    let s = Cash::bind(signed_setup::licensed(s.host.reopen().await?)?)?;
+    let s = Cash::bind(s.host.reopen().await?)?;
     assert_eq!(s.state(true).await?, before);
     let posted = s.ingest(split()).await?;
     accepted(&posted, "POSTED", false);
@@ -293,7 +293,7 @@ async fn late_abort_then_revision_and_changed_amount_leave_one_split() -> TestRe
         .ingest(maximum(10408, "2027-01", "9999999999999.98"))
         .await?;
     accepted(&changed, "QUARANTINED", false);
-    let s = Cash::bind(signed_setup::licensed(s.host.reopen().await?)?)?;
+    let s = Cash::bind(s.host.reopen().await?)?;
     assert_eq!(s.state(false).await?, accounting);
     s.db().expect("SELECT cursor_seq||'/'||outcome FROM finbridge_delivery WHERE cursor_seq>=10407 ORDER BY cursor_seq",
         &["10407/POSTED","10408/DUPLICATE","10409/QUARANTINED"]).await?;

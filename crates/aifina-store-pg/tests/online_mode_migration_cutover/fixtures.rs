@@ -333,7 +333,7 @@ pub(crate) async fn start_live_http_multi(
     let token = CancellationToken::new();
     let mut state = ApiState::with_pg_components(
         ApiConfig::default(),
-        router,
+        router.clone(),
         admission,
         bus,
         query,
@@ -381,7 +381,7 @@ pub(crate) async fn start_live_http_multi(
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = crate::jwt_harness::router(state);
+    let app = crate::seated_http::router(state, router);
     let stop = token.clone();
     let h = tokio::spawn(async move {
         let _ = axum::serve(listener, app)

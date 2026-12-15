@@ -297,7 +297,11 @@ async fn sealed_retention_and_recovery() -> Res {
         .ok_or("no cut")?;
     assert_eq!(
         (e.status, e.code.as_str(), e.detail.as_str()),
-        (500, "aifina.infra.sqlite_write_failed", "cut after seal")
+        (
+            500,
+            "aifina.infra.sqlite_write_failed",
+            "Internal server error"
+        )
     );
     shutdown_graceful(&core, 5000).await?;
     drop(core);

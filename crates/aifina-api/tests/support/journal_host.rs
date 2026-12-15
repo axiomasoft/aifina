@@ -1,9 +1,9 @@
 //! Shared PG journal host for restart contracts.
 use super::{DB, database};
 use aifina_core::TenantCtx;
-use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
+use aifina_ports::{QueryRequest, SemanticQuery};
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
-use aifina_testkit::{TestPg19, document_scenario::Call};
+use aifina_testkit::TestPg19;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -47,34 +47,7 @@ pub(super) fn placement_in(
 ) -> Arc<PlacementRouter> {
     placement::placement_in(pool, contexts, db)
 }
-pub(super) async fn command(
-    bus: &PgCommandBus,
-    c: &TenantCtx,
-    call: Call,
-) -> Result<(String, bool), String> {
-    let result = bus
-        .dispatch(
-            c,
-            CommandEnvelope {
-                command_key: call.key.into(),
-                idempotency_key: call.idempotency,
-                payload: call.body,
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok((
-        result
-            .data
-            .get("entryId")
-            .or_else(|| result.data.get("aggregateId"))
-            .or_else(|| result.data.get("confirmationId"))
-            .and_then(Value::as_str)
-            .unwrap_or(result.cmd_receipt_id.as_str())
-            .to_owned(),
-        result.idempotency_replayed,
-    ))
-}
+include!("journal_command.rs");
 pub(super) async fn query(
     q: &PgSemanticQuery,
     c: &TenantCtx,

@@ -39,7 +39,7 @@ use aifina_testkit::finbridge::{AccountingSetup, SettlementSetup};
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
 use serde_json::{Value, json};
-use signed_setup::{SetupBus, licensed};
+use signed_setup::SetupBus;
 use std::{collections::BTreeMap, sync::Arc};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -182,7 +182,7 @@ impl Capture {
     }
 
     async fn reopen(mut self) -> TestResult<Self> {
-        self.host = licensed(self.host.reopen().await?)?;
+        self.host = self.host.reopen().await?;
         Ok(self)
     }
 

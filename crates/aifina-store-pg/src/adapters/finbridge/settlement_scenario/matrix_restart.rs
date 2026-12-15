@@ -137,7 +137,7 @@ impl Database for MatrixDb<'_> {
 }
 
 pub(super) async fn verify(host: Host, case: Case) -> TestResult {
-    let host = signed_setup::licensed(host.reopen().await?)?;
+    let host = host.reopen().await?;
     let ctx = TenantCtx {
         actor_kind: ActorKind::Service,
         ..host.ctx.clone()

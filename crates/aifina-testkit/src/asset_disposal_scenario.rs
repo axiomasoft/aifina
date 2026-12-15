@@ -225,7 +225,7 @@ pub async fn exercise(h: &mut impl Host, interrupt: bool) -> Res<(String, String
         h.reopen(true).await?;
         let err = h.send(dispose.clone()).await;
         assert!(
-            matches!(&err,Err((_,_,detail)) if detail.contains("asset_cut")),
+            matches!(&err,Err((_,_,detail)) if h.storage_failure(detail, "asset_cut")),
             "{err:?}"
         );
         denied(err, 500, "aifina.tax.storage_error");

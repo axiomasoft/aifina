@@ -199,9 +199,19 @@ mod tests {
 
         let untrusted = run(&["--package=acme.fleet", "--ir", ir_s, "--verify-only"])
             .err()
-            .ok_or("403")?;
-        assert_eq!(untrusted.status, 403);
-        assert!(untrusted.hint.as_deref().is_some_and(|h| !h.is_empty()));
+            .ok_or("untrusted verifier accepted")?;
+        assert_eq!(
+            (
+                untrusted.status,
+                untrusted.code.as_str(),
+                untrusted.detail.as_str()
+            ),
+            (
+                400,
+                "axioma.validation.invalid_payload",
+                "Untrusted attestation verifier"
+            )
+        );
 
         let bad_ir = dir.path().join("bad.ir.json");
         fs::write(&bad_ir, b"{not-json")?;

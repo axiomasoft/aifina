@@ -278,7 +278,7 @@ async fn archived_submission() -> Res {
         (
             500,
             "aifina.infra.sqlite_write_failed",
-            "cut after inventory"
+            "Internal server error"
         )
     );
     shutdown_graceful(&core, 5000).await?;

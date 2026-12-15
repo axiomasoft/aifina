@@ -155,11 +155,10 @@ pub(super) async fn verify_sqlite_fx_atomicity_and_race(
     let err_msg = fail_res
         .err()
         .ok_or("SQLite settlement with injected BU/NU fault must fail")?;
-    if !err_msg.contains("ERR_INJECTED_BETWEEN_BU_AND_NU") {
-        return Err(format!(
-            "expected ERR_INJECTED_BETWEEN_BU_AND_NU, got `{err_msg}`"
-        ));
-    }
+    assert_eq!(
+        err_msg,
+        "[500] aifina.ledger.storage_error: Internal server error"
+    );
     let after_fail = counts(store_dir, org.as_str(), password)?;
     if after_fail != before {
         return Err(format!(

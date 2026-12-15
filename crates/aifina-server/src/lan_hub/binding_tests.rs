@@ -5,6 +5,11 @@ use super::{
 
 #[test]
 fn reject_substituted_leaf_wrong_hub_or_expired_pin() -> Result<()> {
+    #[expect(
+        deprecated,
+        reason = "exercise the server's configured rustls ring provider"
+    )]
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
     let identity = key(dir.path(), "identity", true)?;

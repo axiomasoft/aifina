@@ -49,6 +49,7 @@ async fn tax_survives_encrypted_restart() -> Result<(), String> {
         callbacks!(query, core),
         &packs.valid,
         &packs.bad,
+        "[500] aifina.tax.storage_error: Internal server error",
     )
     .await?;
     close_core(core).await?;

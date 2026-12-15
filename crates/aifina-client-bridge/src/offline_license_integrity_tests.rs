@@ -42,10 +42,11 @@ fn sign_envelope(
         None => ("smb_team", Value::Null, Value::Null),
     };
     let payload = json!({
-        "schema": "axioma.entitlement.envelope.v1",
+        "schema": "axioma.entitlement.envelope.v1.1",
+        "productCode": "aifina",
         "envelopeId": format!("env_01J9Z8K4M2N6P8Q0R2S4T6V8{:02}", seq.rem_euclid(90)),
         "envelopeSeq": seq,
-        "accountId": "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
+        "accountId": "ten_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
         "issuedAt": "2026-01-01T00:00:00Z",
         "planeAInstance": {
             "contour": contour,

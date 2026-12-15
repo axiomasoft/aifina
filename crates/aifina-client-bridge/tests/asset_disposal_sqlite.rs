@@ -206,6 +206,9 @@ async fn send(core: &Handle, org: &OrgId, call: Call) -> Reply {
 }
 
 impl Host for Native {
+    fn storage_failure(&self, detail: &str, _: &str) -> bool {
+        detail == "Internal server error"
+    }
     async fn send(&self, c: Call) -> Reply {
         send(
             self.core

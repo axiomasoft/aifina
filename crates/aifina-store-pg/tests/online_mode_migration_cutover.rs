@@ -5,6 +5,8 @@
 
 #[path = "../../aifina-api/tests/support/jwt_harness.rs"]
 mod jwt_harness;
+#[path = "support/seated_http.rs"]
+mod seated_http;
 pub mod support;
 
 #[path = "online_mode_migration_cutover/fixtures.rs"]

@@ -17,6 +17,8 @@ use support::metadata_database as database;
 mod journal_host;
 #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
 mod licensed_bus;
+#[path = "../../aifina-api/tests/support/seated_bus.rs"]
+mod seated_bus;
 const DB: &str = "acquiring";
 #[path = "acquiring_storage/seed.rs"]
 mod seed;
@@ -90,9 +92,9 @@ async fn paired_scope_restart_and_allocation_race() -> Test {
     .await?;
     tx.commit().await?;
     history::pg_upgrade(pg, &admin, &c).await?;
-    let (pool, bus, _) = journal_host::open(pg, &contexts).await?;
-    let bus = licensed_bus::licensed_bus(bus, journal_host::placement(&pool, &contexts))?;
-    licensed_bus::activate_license(&bus, &c, 1).await?;
+    let (pool, _, _) = journal_host::open(pg, &contexts).await?;
+    let bus =
+        seated_bus::SeatedBus::open(journal_host::placement(&pool, &contexts), &c, true).await?;
     let installer = TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.clone()

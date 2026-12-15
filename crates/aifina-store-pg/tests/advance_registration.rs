@@ -37,7 +37,7 @@ use aifina_testkit::{
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
 use serde_json::{Value, json};
-use signed_setup::{SetupBus, licensed, seed};
+use signed_setup::{SetupBus, seed};
 use std::collections::BTreeMap;
 
 #[path = "advance_registration/clearing.rs"]
@@ -268,7 +268,7 @@ async fn superseded_policy_still_verifies_signed_advances_after_reopen() -> Test
             "HALF_EVEN",
         )
         .await?;
-    let host = licensed(host.reopen().await?)?;
+    let host = host.reopen().await?;
     let installs: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM tax_pack_install WHERE content_sha256 IN ($1,$2) ORDER BY content_sha256=$2")
         .bind(&old).bind(next).fetch_all(&host.owner).await?;

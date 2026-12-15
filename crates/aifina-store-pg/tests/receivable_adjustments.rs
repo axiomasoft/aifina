@@ -153,7 +153,7 @@ impl Scenario {
 
     async fn reopen(self) -> TestResult<Self> {
         let state = self.state().await?;
-        let host = signed_setup::licensed(self.host.reopen().await?)?;
+        let host = self.host.reopen().await?;
         let next = Self::bind(host, self.pack, self.signed_at, self.main.simplified_tax)?;
         assert_eq!(next.state().await?, state);
         Ok(next)

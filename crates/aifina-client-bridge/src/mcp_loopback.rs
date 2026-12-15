@@ -178,6 +178,14 @@ mod tests {
     async fn assistant_metering_native_report_receipt_and_custody()
     -> Result<(), Box<dyn std::error::Error>> {
         let (_dir, _db, _seal, org, init) = initialize().await?;
+        let grant = super::super::journal_host::license_envelope(
+            &org,
+            "assistant-entitlement",
+            super::super::licensing::entitlement("addon:ai_metered")?,
+        )?;
+        crate::api::dispatch_command(&init.core, grant)
+            .await
+            .map_err(|e| e.to_string())?;
         let engine = &init.core.engine;
         let tx = engine.host.begin_immediate_write().await?;
         tx.conn()?.execute("INSERT INTO core_organization(id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,1,'Company','US','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[org.as_str()])?;

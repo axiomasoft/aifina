@@ -26,6 +26,7 @@ base64.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+aifina-licensing.workspace = true
 aifina-schema-gen.workspace = true
 aifina-store-pg = { workspace = true, features = ["test-support"] }
 aifina-store-sqlite = { workspace = true, features = ["storage-safety-gate"] }

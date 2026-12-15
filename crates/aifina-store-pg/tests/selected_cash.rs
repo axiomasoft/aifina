@@ -27,7 +27,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[path = "support/signed_setup.rs"]
 mod signed_setup;
-use signed_setup::licensed;
 
 async fn setup(name: &'static str) -> TestResult<Host> {
     let (mut host, _, _) = signed_setup::seed(name, Case::Usn).await?;
@@ -203,7 +202,7 @@ async fn signed(name: &'static str, split: bool, expected: &Expected) -> TestRes
         isolation::exercise(&host, &cash).await?;
     }
     let before = state(&host).await?;
-    let host = licensed(host.reopen().await?)?;
+    let host = host.reopen().await?;
     let replay = subscription(&host)?
         .dispatch(&host.bus, &host.ctx, INGEST, payment(split))
         .await?;
@@ -296,7 +295,7 @@ async fn vat_sealed_first_and_invalid_selectors() -> TestResult {
     let host = setup("vat_first").await?;
     let groups = interrupted(&host).await?;
     let reference = source(&payment(true));
-    let host = licensed(host.reopen().await?)?;
+    let host = host.reopen().await?;
     for (index, posting) in groups.iter().enumerate() {
         host.bus
             .dispatch(
@@ -331,7 +330,7 @@ async fn vat_sealed_first_and_invalid_selectors() -> TestResult {
     let event = verify(&host, &cash, &SPLIT, &reference).await?;
     assert_eq!(serde_json::from_str::<Value>(&raw)?["aggregateId"], event);
     let before = state(&host).await?;
-    let host = licensed(host.reopen().await?)?;
+    let host = host.reopen().await?;
     replay_selection(&host, &cash, &event).await?;
     rejections::after_replay(&host, &cash).await?;
     assert_eq!(state(&host).await?, before);

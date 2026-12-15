@@ -31,7 +31,7 @@ fn mk_ctx(tenant_id: TenantId) -> TenantCtx {
         read_sensitive: true,
     }
 }
-async fn cmd(b: &PgCommandBus, c: &TenantCtx, k: &str, id: &str, p: Value) -> Res<String> {
+async fn cmd(b: &impl CommandBus, c: &TenantCtx, k: &str, id: &str, p: Value) -> Res<String> {
     let e = CommandEnvelope {
         command_key: k.into(),
         idempotency_key: id.into(),
@@ -131,10 +131,9 @@ async fn pg19_usn_predecessor_upgrade_rls_worm_and_concurrent_lot_revisions() ->
     }
     let rel = fixtures::build_ru_vat_release(jiff::Timestamp::now().as_second())?;
     let (seed_sql, sources, hard) = sc::seed_with_hardening(&c_a.org_id)?;
-    let lic = sc::pg_license_sql(&c_a.org_id, &c_a.tenant_id)?;
     let vat = fixtures::seed_ru_vat_sql(&c_a.org_id, &rel, true)?;
-    raw(&admin, format!("{lic}{vat}{seed_sql}"), true).await?;
-    let bus = PgCommandBus::new(router, Arc::new(PerOrgTokenBucket::new()));
+    raw(&admin, format!("{vat}{seed_sql}"), true).await?;
+    let bus = seated_bus::SeatedBus::open(router, &c_a, true).await?;
     let run = |id, k, p| cmd(&bus, &c_a, k, id, p);
     let coa = json!({"profileJcs":COA,"currency":"RUB","effectiveOn":"2024-01-01"});
     run("m-coa", "coa.profile.bootstrap", coa).await?;
@@ -198,3 +197,10 @@ async fn pg19_usn_predecessor_upgrade_rls_worm_and_concurrent_lot_revisions() ->
     admin.close().await;
     Ok(())
 }
+
+#[path = "../../aifina-api/tests/support/journal_command.rs"]
+mod journal_host;
+#[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+mod licensed_bus;
+#[path = "../../aifina-api/tests/support/seated_bus.rs"]
+mod seated_bus;

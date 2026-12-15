@@ -73,9 +73,9 @@ fn entitlement() -> Check<String> {
     signed["payload"]["planeCTariffler"]["activeSlots"] =
         json!(["app:accounting", "conf:trade_warehouse"]);
     let key = signed["keyId"].as_str().ok_or("missing key")?;
-    let mut ring = aifina_licensing::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(key, sk.verifying_key());
-    let result = aifina_licensing::axlic_issuer::sign_payload_value_as_axlic(
+    let result = aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
         key,
         &sk,
         &signed["payload"],

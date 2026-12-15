@@ -32,7 +32,6 @@ use aifina_store_sqlite::adapters::finbridge::{
 use ed25519_dalek::SigningKey;
 use finbridge_host::{FixtureDb, Host};
 use serde_json::{Value, json};
-use signed_setup::licensed;
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -84,7 +83,7 @@ impl Clearing {
     }
 
     async fn reopen(mut self) -> TestResult<Self> {
-        self.host = licensed(self.host.reopen().await?)?;
+        self.host = self.host.reopen().await?;
         self.svc = service(&self.host.ctx, &self.key);
         Ok(self)
     }

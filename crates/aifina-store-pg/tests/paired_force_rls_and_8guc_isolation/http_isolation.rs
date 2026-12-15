@@ -49,7 +49,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     sqlx::query(
         "INSERT INTO public.ref_currency \
          (id, code, numeric_code, minor_exponent, rounding_mode_amount, rounding_mode_price, created_at) \
-         VALUES ('cur_01J00000000000000000000001', 'RUB', '643', 2, 'HALF_UP', 'HALF_UP', 1000) \
+         VALUES ('cur_01J00000000000000000000643', 'RUB', '643', 2, 'HALF_UP', 'HALF_UP', 1000) \
          ON CONFLICT (code) DO NOTHING",
     )
     .execute(&su)
@@ -98,6 +98,23 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     .await
     .map_err(|e| e.to_string())?;
 
+    // Sandbox receipt claims require the placement admission function as well
+    // as licensing. Upgrade the seeded rows and initialize each writer epoch.
+    aifina_store_pg::apply_data_plane_p23_migrations(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+    for org in [&org_alpha, &org_beta] {
+        crate::support::metadata_database::seed_pg_org_and_accounts(
+            &su,
+            ten_id.as_str(),
+            org.as_str(),
+            1,
+            "ACTIVE",
+            false,
+        )
+        .await?;
+    }
+
     // Register CP placement rows (DEDICATED_DB so 64 concurrent HTTP flows exercise full PG pool concurrency without 4-slot shared cap 429)
     let rt_dsn = pg.dsn(pg.src_db, "aifina_runtime", "aifina_rt_pw");
     let cp_dsn = pg.dsn(pg.src_db, "aifina_cp_runtime", "aifina_cp_pw");
@@ -129,28 +146,29 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
     .await
     .map_err(|e| e.to_string())?;
 
+    // Activation verifies the account against the CP, independently of the L1 route.
+    sqlx::query(
+        "WITH account AS (
+            INSERT INTO aifina_cp.cp_tenant_account(id, owner_identity_id, display_name, tier_plan)
+            VALUES ($1, $2, 'Isolation', 'PRO')
+        ), pod AS (
+            INSERT INTO aifina_cp.cp_pod_catalog(pod_id, tier_kind, odyssey_rw_endpoint,
+                odyssey_ro_endpoint, direct_pg_migrator_dsn_ref, capacity_max_orgs, status)
+            VALUES ('pod_p22_live', 'DEDICATED_DB', '127.0.0.1:6432', '127.0.0.1:6433', $3, 100, 'ONLINE_ACCEPTING')
+        )
+        INSERT INTO aifina_cp.cp_tenant_placement(org_id, tenant_account_id, pod_id, db_name, quota_rank)
+        VALUES ($4, $1, 'pod_p22_live', $3, 1), ($5, $1, 'pod_p22_live', $3, 2)",
+    )
+    .bind(ten_id.as_str())
+    .bind(act_alpha.as_str())
+    .bind(pg.src_db)
+    .bind(org_alpha.as_str())
+    .bind(org_beta.as_str())
+    .execute(&cp_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let router_pg = Arc::new(PlacementRouter::with_control_plane(cp_pool));
     router_pg.register_pod_pools("pod_p22_live", rt_pool.clone(), ro_pool);
-    router_pg.seed_l1_route(aifina_store_pg::PodRoute {
-        org_id: org_alpha.to_string(),
-        pod_id: "pod_p22_live".to_owned(),
-        db_name: pg.src_db.to_owned(),
-        tier_kind: PodTierKind::DedicatedDb,
-        placement_epoch: 1,
-        freeze_state: aifina_store_pg::PlacementFreezeState::Active,
-        rw_pool: rt_pool.clone(),
-        ro_pool: rt_pool.clone(),
-    });
-    router_pg.seed_l1_route(aifina_store_pg::PodRoute {
-        org_id: org_beta.to_string(),
-        pod_id: "pod_p22_live".to_owned(),
-        db_name: pg.src_db.to_owned(),
-        tier_kind: PodTierKind::DedicatedDb,
-        placement_epoch: 1,
-        freeze_state: aifina_store_pg::PlacementFreezeState::Active,
-        rw_pool: rt_pool.clone(),
-        ro_pool: rt_pool.clone(),
-    });
 
     let admission = Arc::new(PerOrgTokenBucket::new());
     let cmd_bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
@@ -268,7 +286,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = crate::jwt_harness::router(Arc::clone(&api_state));
+    let app = crate::seated_http::router(Arc::clone(&api_state), router_pg);
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -283,8 +301,8 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         dir_1,
     )
     .await?;
-    // 3. Direct pool checkout WITHOUT TenantTx MUST return 0 rows and app_org_id() IS NULL
-    let bare_org: Option<String> = sqlx::query_scalar("SELECT public.app_org_id()")
+    // 3. Direct pool checkout WITHOUT TenantTx MUST return 0 rows and axioma.current_org_id() IS NULL
+    let bare_org: Option<String> = sqlx::query_scalar("SELECT axioma.current_org_id()")
         .fetch_one(&rt_pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -294,7 +312,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         .map_err(|e| e.to_string())?;
     assert_eq!(
         bare_org, None,
-        "bare pool connection must have NULL app_org_id()"
+        "bare pool connection must have NULL axioma.current_org_id()"
     );
     assert_eq!(
         bare_cnt, 0,
@@ -356,7 +374,7 @@ async fn concurrent_64_http_flows_with_rollbacks_timeouts_and_initplan() -> Resu
         .map_err(|e| e.to_string())?;
     let row = sqlx::query(
         "EXPLAIN (FORMAT JSON) SELECT id FROM public.ref_article \
-         WHERE org_id = (SELECT public.app_org_id()) AND name_sort_key = 'alpha plain'",
+         WHERE org_id = (SELECT axioma.current_org_id()) AND name_sort_key = 'alpha plain'",
     )
     .fetch_one(tx_exp.conn())
     .await

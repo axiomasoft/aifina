@@ -213,9 +213,11 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
         "batch_insert_outbox_chunked MUST reject aifina_runtime OLTP connection"
     );
 
-    // Execute via isolated typed WorkerPool (`aifina_worker`)
-    let typed_worker = DataPlanePoolFactory::connect_worker(
-        &pg.dsn("aifina_worker", "aifina_worker_dev"),
+    // The SDK batch writer checks its own login in addition to the typed pool.
+    sqlx::raw_sql("CREATE ROLE axioma_worker LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'sdk_worker_dev' IN ROLE axioma_app; ALTER ROLE axioma_worker SET search_path = public, axioma, ext;")
+        .execute(&su).await.map_err(|e|e.to_string())?;
+    let typed_worker = axioma_store_pg::DataPlanePoolFactory::connect_worker(
+        &pg.dsn("axioma_worker", "sdk_worker_dev"),
         4,
         3_000,
     )

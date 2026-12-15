@@ -206,7 +206,7 @@ async fn statutory_series_survive_rollback_lost_ack_and_populated_reinstalls() -
         (500, "aifina.infra.sqlite_write_failed"),
         "{error}"
     );
-    assert!(error.detail.contains("forecast precommit"));
+    assert_eq!(error.detail, "Internal server error");
     shutdown_graceful(&core, 5000).await?;
     drop(core);
     change(&dir, |db| {
