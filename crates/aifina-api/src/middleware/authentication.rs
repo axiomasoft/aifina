@@ -26,8 +26,8 @@ pub(super) async fn authenticate_and_verify_persona(
         return Ok((ctx, None));
     }
     let headers = &parts.headers;
-    // Federated `X-Sibling-Token` Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
-    if headers.contains_key("X-Sibling-Token") {
+    // Federated `X-Axioma-Sibling-Token` (or transitional `X-Sibling-Token`) Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
+    if wire::extract_sibling_token_header(headers)?.is_some() {
         if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
             return Err(aifina_bridges::sibling::denied()
                 .with_hint("Use the registered Sibling seam for writes."));
@@ -43,7 +43,7 @@ pub(super) async fn authenticate_and_verify_persona(
         .ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.auth.unauthenticated",
-                "missing Authorization Bearer, X-Sibling-Token, or X-Axioma-Wire-Signature",
+                "missing Authorization Bearer, X-Axioma-Sibling-Token, X-Sibling-Token, or X-Axioma-Wire-Signature",
             )
         })?;
     let token = super::strip_bearer_scheme(auth_header).ok_or_else(|| {

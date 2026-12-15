@@ -87,7 +87,7 @@ pub(super) async fn handle_mcp_v1(
         &pctx.tenant_ctx,
         req,
         now_secs,
-        headers.contains_key("X-Sibling-Token"),
+        crate::middleware::has_sibling_token_header(&headers),
         legacy,
         headers.get("idempotency-key").and_then(|v| v.to_str().ok()),
     );

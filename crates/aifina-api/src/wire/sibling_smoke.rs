@@ -129,3 +129,46 @@ async fn invalid_launch_stops_before_dispatch() -> Result<(), Error> {
     assert!(fixture.dispatched.0.get().is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn canonical_sibling_token_and_conflict_rejection() -> Result<(), Error> {
+    let fixture = setup().await?;
+    let (tok_a, _) = signed(45, 40);
+    let resp = fixture
+        .app
+        .clone()
+        .oneshot(
+            Request::get(PATH)
+                .header("X-Axioma-Sibling-Token", &tok_a)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), 200);
+
+    let (tok_b, _) = token(NOW, NOW + 45, |c| {
+        for (field, id) in ["account_id", "company_id", "subject_id"]
+            .into_iter()
+            .zip(IDS)
+        {
+            c[field] = json!(id);
+        }
+        c.as_object_mut().unwrap().remove("aifina_policy_epoch");
+        c["aifina_epoch_min"] = json!(40);
+        c["iss"] = json!("urn:customer:directory");
+        c["active_role_id"] = json!("role_chief_accountant");
+        c["sibling_policy_epoch"] = json!(19);
+        c["jti"] = json!("j2");
+    });
+    let conflict = fixture
+        .app
+        .clone()
+        .oneshot(
+            Request::get(PATH)
+                .header("X-Axioma-Sibling-Token", &tok_a)
+                .header("X-Sibling-Token", &tok_b)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(conflict.status(), 401);
+    Ok(())
+}

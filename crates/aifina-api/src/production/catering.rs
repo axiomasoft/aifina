@@ -46,6 +46,11 @@ impl Host {
         Ok(())
     }
 }
+/// Accounting-core catering bridge entitlement slot (`conf:resto`). Product-scoped
+/// external POS/vertical slots live inside external `.axlic` product envelopes and
+/// never gate this accounting bridge.
+pub(crate) const RESTO_BRIDGE_SLOT: &str = "conf:resto";
+
 impl ApiState {
     /// Attach the native writer, verified licensing store and organization-scoped custody.
     pub fn configure_catering_sqlite(
@@ -63,6 +68,24 @@ impl ApiState {
         self.custody = custody;
         Ok(())
     }
+
+    /// Attach the routed PostgreSQL host configuration and organization-scoped custody
+    /// without requiring a local SQLite writer (Cloud / On-Prem PG19 mode).
+    pub fn configure_catering_pg(
+        &mut self,
+        custody: Arc<dyn FileCustodyPort>,
+        config: &[u8],
+    ) -> Result<()> {
+        if self.placement_router.is_none() || self.entitlement_store.is_none() {
+            return Err(unavailable(
+                "catering PG host requires placement_router and entitlement_store",
+            ));
+        }
+        self.sibling.catering.configure(config)?;
+        self.sibling.catering.bindings.local = None;
+        self.custody = custody;
+        Ok(())
+    }
 }
 pub(crate) async fn admit(
     s: &ApiState,
@@ -77,6 +100,13 @@ pub(crate) async fn admit(
         Some("kitchen-consumption") => catering::KITCHEN,
         Some("inventory-sheets") => catering::INVENTORY,
         Some("tax-delta") => catering::DELTA,
+        Some(rest)
+            if rest
+                .strip_prefix("status/")
+                .is_some_and(|r| !r.is_empty() && !r.contains('/')) =>
+        {
+            catering::STATUS
+        }
         _ => return Err(denied()),
     };
     let ability = command_ability(key)
@@ -94,7 +124,7 @@ pub(crate) async fn admit(
     {
         let (org, license) = (ctx.org_id.clone(), license.clone());
         host.with_reader(move |db| {
-            Ok(license.check_slot_on_conn(db, org.as_str(), "conf:resto", now))
+            Ok(license.check_slot_on_conn(db, org.as_str(), RESTO_BRIDGE_SLOT, now))
         })
         .await
         .map_err(unavailable)??
@@ -105,7 +135,7 @@ pub(crate) async fn admit(
             .resolve_port_envelope_for_org(ctx)
             .await?
             .enabled_slots
-            .contains("conf:resto")
+            .contains(RESTO_BRIDGE_SLOT)
     };
     if !enabled {
         return Err(missing_slot());

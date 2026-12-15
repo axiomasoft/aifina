@@ -209,7 +209,10 @@ impl SemanticQuery for LocalDeals<'_> {
         Box::pin(async move {
             if !matches!(
                 q.view_key.as_str(),
-                deal::BIND | deal::LIST | crate::adapters::catering::DELTA
+                deal::BIND
+                    | deal::LIST
+                    | crate::adapters::catering::DELTA
+                    | crate::adapters::catering::STATUS
             ) {
                 return Err(hidden());
             }

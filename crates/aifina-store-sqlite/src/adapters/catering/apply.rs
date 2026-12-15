@@ -285,8 +285,17 @@ async fn stock(
     let warehouse = field(v, "warehouseId")?;
     let lines: Vec<shift_close::Line> =
         serde_json::from_value(v["lines"].clone()).map_err(invalid)?;
-    if lines.is_empty() || lines.iter().any(|line| line.qty_micro.raw() <= 0) {
-        return Err(invalid("missing positive quantities"));
+    if lines.is_empty()
+        || lines.iter().any(|line| {
+            let q = line.qty_micro.raw();
+            if a.key == KITCHEN { q <= 0 } else { q < 0 }
+        })
+    {
+        return Err(invalid(if a.key == KITCHEN {
+            "missing positive quantities"
+        } else {
+            "negative inventory quantity"
+        }));
     }
     for id in lines
         .iter()

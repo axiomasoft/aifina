@@ -213,6 +213,9 @@ pub async fn query_in_tx(
     if key == super::catering::DELTA {
         return super::catering::decision(tx, ctx, filters).await;
     }
+    if key == super::catering::STATUS {
+        return super::catering::doc_status(tx, ctx, filters).await;
+    }
     if matches!(key, deal::LIST | deal::BIND) {
         return super::sibling::deals::query(tx, ctx, key, filters, now).await;
     }

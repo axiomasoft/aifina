@@ -242,12 +242,6 @@ impl Host {
         })?;
 
         let config = json!({"bindings":{"pos":{"key":STANDARD.encode(vk.as_bytes()),"persona":"chief_accountant","actor_id":ACTOR,"tenant_id":TEN,"org_id":ORG}},"outbound_kid":"issuer","outbound_seed_hex":hex::encode([9;32])});
-        state.configure_catering_sqlite(
-            self.file.clone(),
-            store,
-            self.vault.clone(),
-            &canonicalize_jcs_bytes(&config)?,
-        )?;
         if let Some(pg) = &self.server {
             let router = pg.placement(&c);
             let store = pg::PgEntitlementStore::try_new(
@@ -266,6 +260,14 @@ impl Host {
             state.semantic_query = Arc::new(pg::PgSemanticQuery::new(router.clone()));
             state.placement_router = Some(router);
             state.entitlement_store = Some(Arc::new(store));
+            state.configure_catering_pg(self.vault.clone(), &canonicalize_jcs_bytes(&config)?)?;
+        } else {
+            state.configure_catering_sqlite(
+                self.file.clone(),
+                store,
+                self.vault.clone(),
+                &canonicalize_jcs_bytes(&config)?,
+            )?;
         }
         Ok(build_router(Arc::new(state)))
     }
@@ -408,6 +410,27 @@ async fn scenario(pg: bool) -> Test {
     settlement::install(&h).await?;
     let shift = settlement::fiscal(&h, &app, true).await?;
     valuation::exercise(&h, &app, &shift).await?;
+    let doc_status = h
+        .request(
+            &app,
+            "/api/v1/seams/catering/status/FIFO",
+            &Value::Null,
+            "fifo-status",
+            200,
+            "",
+        )
+        .await?;
+    assert_eq!(doc_status["status"], "POSTED");
+    assert_eq!(doc_status["externalDocRef"], "FIFO");
+    h.request(
+        &app,
+        "/api/v1/seams/catering/status/nonexistent-doc",
+        &Value::Null,
+        "missing-status",
+        404,
+        "aifina.resource.not_found",
+    )
+    .await?;
     catalog::isolation(&h).await?;
     drop(app);
     h.shutdown().await?;

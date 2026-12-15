@@ -168,7 +168,7 @@ pub struct ApiState {
     pub(crate) sibling: crate::production::sibling::SiblingHost,
     /// Process-local wire signature nonce store.
     pub jti_replay_store: JtiReplayStore,
-    /// Trusted Ed25519 keys for `X-Sibling-Token`.
+    /// Trusted Ed25519 keys for `X-Axioma-Sibling-Token` (and transitional `X-Sibling-Token`).
     pub sibling_verifying_keys: HashMap<String, VerifyingKey>,
     /// Trusted Ed25519 keys for `X-Axioma-Wire-Signature`.
     pub wire_verifying_keys: HashMap<String, VerifyingKey>,

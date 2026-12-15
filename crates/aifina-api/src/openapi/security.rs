@@ -16,8 +16,8 @@ fn security_schemes() -> Value {
         SCHEME_SIBLING: {
             "type": "apiKey",
             "in": "header",
-            "name": "X-Sibling-Token",
-            "description": "Federated sibling Ed25519 JWS (<= 45s TTL, single-use jti)."
+            "name": "X-Axioma-Sibling-Token",
+            "description": "Federated sibling Ed25519 JWS (<= 45s TTL, single-use jti; transitional alias X-Sibling-Token accepted unless conflicting)."
         },
         SCHEME_WIRE: {
             "type": "apiKey",

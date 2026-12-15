@@ -5,7 +5,7 @@
     {
       "id": 1,
       "name": "Identity",
-      "contract": "identifier-registry.v1.json (ten_, acc_, pac_, inst_, org_, usr_, act_, pyr_, bil_, lse_, nod_, sau_, dom_, op_, pord_, cns_, prj_, ctr_, csg_, ord_, arm_, thr_, msg_, tcl_, uid_, ail_, mref_, fms_, onb_, ext_, vnd_, lst_, rel_, dlv_)",
+      "contract": "identifier-registry.v1.json (ten_, acc_, pac_, inst_, org_, usr_, act_, ses_, pyr_, bil_, lse_, nod_, sau_, dom_, op_, pord_, cns_, prj_, ctr_, csg_, ord_, arm_, thr_, msg_, tcl_, uid_, ail_, mref_, fms_, onb_, ext_, vnd_, lst_, rel_, dlv_)",
       "owner_slice": "W1-M1b",
       "secondary_slices": ["W1-M1c", "W1-M2a"],
       "test_target": "paritone-conformance::identifier_registry_no_collisions",
@@ -41,11 +41,11 @@
     {
       "id": 5,
       "name": "License",
-      "contract": "Separate account_policy_epoch, instance_envelope_seq, revocation_epoch, placement_epoch + unified AxiomaEntitlementEnvelopeV1 (v1.1 additive)",
+      "contract": "Separate account_policy_epoch, instance_envelope_seq, revocation_epoch, placement_epoch + unified AxiomaEntitlementEnvelopeV1 v1.1 (mandatory productCode isolation with explicit legacy v1 opt-in)",
       "owner_slice": "W1-M3a",
       "secondary_slices": ["W1-M2c", "W1-M3b"],
       "test_target": "aifina-api::cp_entitlement_cas + tariffler::axlic_golden_php_to_rust_parity",
-      "evidence": "Golden signed envelope passes PHP issuer -> Rust verifier -> CP -> LAN/offline consumer"
+      "evidence": "Golden signed envelope v1.1 passes PHP issuer -> Rust/PHP productCode verifier -> CP -> LAN/offline consumer"
     },
     {
       "id": 6,

@@ -66,6 +66,7 @@ const POLICY: SeamCommandPolicy = SeamCommandPolicy {
     commands: COMMANDS,
     queries: &[
         (super::catering::DELTA, "tax.register.read"),
+        (super::catering::STATUS, "tax.register.read"),
         (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
         (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
     ],

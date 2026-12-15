@@ -48,6 +48,12 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     };
     let r = run(SHIFT, custody(&cas, &ctx.org_id, shift()).await?).await?;
     let mut doc = json!({"schema":"resto.kitchen_consumption.v1","economicDate":"2026-06-14","shiftPartId":r.data["parts"][0]["reportId"],"externalDocRef":"issue","warehouseId":"cst_00000000000000000000000001","lines":[{"itemId":"cst_00000000000000000000000002","qtyMicro":"1000000"}]});
+    let zero_kitchen = json!({"schema":"resto.kitchen_consumption.v1","economicDate":"2026-06-14","shiftPartId":r.data["parts"][0]["reportId"],"externalDocRef":"issue-zero","warehouseId":"cst_00000000000000000000000001","lines":[{"itemId":"cst_00000000000000000000000002","qtyMicro":"0"}]});
+    assert!(
+        run(KITCHEN, custody(&cas, &ctx.org_id, zero_kitchen).await?)
+            .await
+            .is_err()
+    );
     let foreign = custody(&cas, &aifina_core::OrgId::generate(), doc.clone()).await?;
     assert!(run(KITCHEN, foreign).await.is_err());
     let valid = custody(&cas, &ctx.org_id, doc.clone()).await?;
@@ -57,6 +63,7 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     assert!(run(KITCHEN, valid).await.is_err());
     doc["schema"] = json!("resto.inventory_sheet.finalized.v1");
     doc["fairValue"] = json!({"minor":"80000","currency":"RUB"});
+    doc["lines"] = json!([{"itemId":"cst_00000000000000000000000002","qtyMicro":"1000000"},{"itemId":"cst_00000000000000000000000002","qtyMicro":"0"}]);
     for (k, v) in [
         ("period", "2026-06"),
         ("custodian", "chef"),
@@ -65,7 +72,15 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
     ] {
         doc[k] = json!(v)
     }
-    let sheet = custody(&cas, &ctx.org_id, doc).await?;
+    let sheet = custody(&cas, &ctx.org_id, doc.clone()).await?;
+    let mut neg_doc = doc;
+    neg_doc["externalDocRef"] = json!("count-neg");
+    neg_doc["lines"] = json!([{"itemId":"cst_00000000000000000000000002","qtyMicro":"-1"}]);
+    assert!(
+        run(INVENTORY, custody(&cas, &ctx.org_id, neg_doc).await?)
+            .await
+            .is_err()
+    );
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     let pending:i64=db.query_row("SELECT count(*) FROM resto_kitchen_consumption_doc WHERE valuation_status='PENDING_VALUATION' AND cost_minor IS NULL AND journal_id IS NULL AND lines_jcs->0->>'qtyMicro'='1000000'",[],|r|r.get(0))?;
@@ -90,6 +105,35 @@ async fn kitchen_custody_and_inventory() -> std::result::Result<(), Error> {
             .query_row("SELECT count(*) FROM fin_posting_group", [], |r| r
                 .get::<_, i64>(0))?,
         2
+    );
+    let st_missing = tax::query(
+        tx.conn()?,
+        &ctx,
+        STATUS,
+        &json!({"externalDocRef":"missing"}),
+        1800000000000,
+    );
+    assert_eq!(st_missing.err().map(|p| p.status), Some(404));
+    let st_pending = tax::query(
+        tx.conn()?,
+        &ctx,
+        STATUS,
+        &json!({"externalDocRef":"issue"}),
+        1800000000000,
+    )?;
+    assert_eq!(st_pending.data["status"], "PENDING_VALUATION");
+    assert!(st_pending.data["journalId"].is_null());
+    let st_posted = tax::query(
+        tx.conn()?,
+        &ctx,
+        STATUS,
+        &json!({"externalDocRef":"count"}),
+        1800000000000,
+    )?;
+    assert_eq!(st_posted.data["status"], "POSTED");
+    assert_eq!(
+        st_posted.data["cost"],
+        json!({"minor":"105000","currency":"RUB"})
     );
     Ok(())
 }

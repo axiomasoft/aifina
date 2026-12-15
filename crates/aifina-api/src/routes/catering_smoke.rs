@@ -217,3 +217,71 @@ async fn catering_delta_respects_entitlement() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn inventory_zero_qty_and_doc_status_lookup() -> Result<(), Error> {
+    let unlicensed = Fixture::new("6000000", false).await?;
+    let (status, missing) = unlicensed
+        .request("status/doc-zero-qty", &Value::Null, &Value::Null, 1, "pos")
+        .await?;
+    assert_eq!(
+        (status, missing["code"].as_str()),
+        (402, Some("aifina.lic.slot_resto_required"))
+    );
+
+    let f = Fixture::new("6000000", true).await?;
+    let s = f.source(shift()).await?;
+    let (status, shift_resp) = f.request("shifts", &s, &s, 2, "pos").await?;
+    assert_eq!(status, 200, "{shift_resp}");
+    let part_id = shift_resp["data"]["parts"][0]["reportId"]
+        .as_str()
+        .ok_or("missing reportId")?;
+
+    let inv = json!({
+        "schema": "resto.inventory_sheet.finalized.v1",
+        "economicDate": "2026-06-14",
+        "shiftPartId": part_id,
+        "externalDocRef": "doc-zero-qty",
+        "warehouseId": "cst_00000000000000000000000001",
+        "fairValue": {"minor": "0", "currency": "RUB"},
+        "period": "2026-04",
+        "custodian": "chef",
+        "comparisonGroup": "dairy",
+        "lines": [{"itemId": "cst_00000000000000000000000002", "qtyMicro": "0"}]
+    });
+    let signed_inv = f.source(inv).await?;
+    let (status, posted_inv) = f
+        .request("inventory-sheets", &signed_inv, &signed_inv, 3, "pos")
+        .await?;
+    assert_eq!(status, 202, "{posted_inv}");
+    assert_eq!(posted_inv["data"]["status"], "PENDING_VALUATION");
+
+    let (status, doc_status) = f
+        .request(
+            "status/doc-zero-qty?eventKind=resto.inventory_sheet.finalized.v1",
+            &Value::Null,
+            &Value::Null,
+            4,
+            "pos",
+        )
+        .await?;
+    assert_eq!(status, 200, "{doc_status}");
+    assert_eq!(doc_status["externalDocRef"], "doc-zero-qty");
+    assert_eq!(doc_status["status"], "PENDING_VALUATION");
+    assert!(doc_status["journalId"].is_null());
+
+    let (status, not_found) = f
+        .request(
+            "status/missing-doc-ref",
+            &Value::Null,
+            &Value::Null,
+            5,
+            "pos",
+        )
+        .await?;
+    assert_eq!(
+        (status, not_found["code"].as_str()),
+        (404, Some("aifina.resource.not_found"))
+    );
+    Ok(())
+}

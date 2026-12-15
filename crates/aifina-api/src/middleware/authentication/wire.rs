@@ -1,21 +1,49 @@
 //! Wire requests use the binding for the verified key and never enter bearer resolution.
 use super::*;
 
+pub(in crate::middleware) const TRANSITIONAL_SIBLING_TOKEN_HEADER: &str = "X-Sibling-Token";
+
+/// Extracts the federated sibling token from `X-Axioma-Sibling-Token` (canonical)
+/// or transitional `X-Sibling-Token`, failing closed with `401` if headers conflict.
+pub(in crate::middleware) fn extract_sibling_token_header(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<&str>, ProblemDetails> {
+    let mut resolved: Option<&str> = None;
+    for header_name in [
+        aifina_bridges::sibling::SIBLING_TOKEN_HEADER,
+        TRANSITIONAL_SIBLING_TOKEN_HEADER,
+    ] {
+        for hv in headers.get_all(header_name) {
+            let val = hv.to_str().map_err(|_| {
+                ProblemDetails::from_code(
+                    "aifina.auth.unauthenticated",
+                    format!("invalid UTF-8 in {header_name}"),
+                )
+            })?;
+            match resolved {
+                None => resolved = Some(val),
+                Some(prev) if prev == val => {}
+                Some(_) => {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.auth.unauthenticated",
+                        "conflicting X-Axioma-Sibling-Token and X-Sibling-Token headers",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
 pub(super) async fn sibling(
     state: &ApiState,
     parts: &mut axum::http::request::Parts,
     correlation_id: CommandReceiptId,
 ) -> Result<TenantCtx, ProblemDetails> {
-    let sibling_hv = parts.headers.get("X-Sibling-Token").ok_or_else(|| {
+    let token = extract_sibling_token_header(&parts.headers)?.ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.auth.unauthenticated",
-            "missing mandatory X-Sibling-Token header for Sibling seam",
-        )
-    })?;
-    let token = sibling_hv.to_str().map_err(|_| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "invalid UTF-8 in X-Sibling-Token",
+            "missing mandatory X-Axioma-Sibling-Token (or X-Sibling-Token) header for Sibling seam",
         )
     })?;
     use aifina_bridges::sibling::{SiblingAdmission, verify};

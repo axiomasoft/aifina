@@ -26,6 +26,8 @@ pub const KITCHEN: &str = "catering.kitchen";
 pub const INVENTORY: &str = "catering.inventory";
 /// Saved annual tax decision.
 pub const DELTA: &str = "catering.tax_delta";
+/// Consumption or inventory document valuation status lookup.
+pub const STATUS: &str = "catering.doc_status";
 pub(super) const fn policy(key: &'static str) -> SeamCommandSpec {
     SeamCommandSpec {
         key,
@@ -56,7 +58,7 @@ impl Admission {
             return Err(denied());
         }
 
-        if key != DELTA {
+        if !matches!(key, DELTA | STATUS) {
             let (schema, id) = match key {
                 SHIFT => (aifina_bridges::shift_close::SHIFT_SCHEMA, "shiftUlid"),
                 KITCHEN => ("resto.kitchen_consumption.v1", "externalDocRef"),
@@ -95,7 +97,7 @@ impl Admission {
     }
     /// Whether this admission identifies a restaurant command or read.
     pub fn is_catering(&self) -> bool {
-        matches!(self.key, SHIFT | KITCHEN | INVENTORY | DELTA)
+        matches!(self.key, SHIFT | KITCHEN | INVENTORY | DELTA | STATUS)
     }
     /// Validate the dispatch context before reserving a writer.
     pub fn check(&self, ctx: &TenantCtx, cmd: &CommandEnvelope) -> Result<()> {
@@ -148,6 +150,83 @@ pub async fn decision(
         .map_err(invalid)?;
     Ok(QueryPage {
         data: json!({"decision":r.map_or("INDETERMINATE",|r|r["decision"].as_str()),"validThrough":r.and_then(|r|r.get("valid_through")),"forecastDate":r.and_then(|r|r.get("forecast_date")),"command":command}),
+        next_cursor: None,
+    })
+}
+
+/// Read the current valuation and posting status of a kitchen-consumption or inventory document.
+pub async fn doc_status(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+) -> Result<QueryPage> {
+    aifina_tax::adapters::dispatch::verify_org(db, ctx).await?;
+    let ext_ref = filters["externalDocRef"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("externalDocRef"))?;
+    let event_kind = match filters.get("eventKind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind))
+            if matches!(
+                kind.as_str(),
+                "resto.kitchen_consumption.v1" | "resto.inventory_sheet.finalized.v1"
+            ) =>
+        {
+            Some(kind.as_str())
+        }
+        Some(_) => return Err(invalid("eventKind")),
+    };
+    let rows = match event_kind {
+        Some(kind) => {
+            db.rows(
+                "SELECT id,event_kind,external_doc_ref,CAST(economic_date AS TEXT) AS economic_date,original_doc_ref,valuation_status,CAST(cost_minor AS TEXT) AS cost_minor,currency,valuation_ref,journal_id FROM resto_kitchen_consumption_doc WHERE org_id=$1 AND tenant_id=$2 AND external_doc_ref=$3 AND event_kind=$4 ORDER BY id DESC LIMIT 2",
+                bind![ctx.org_id.as_str(), ctx.tenant_id.as_str(), ext_ref, kind],
+            )
+            .await?
+        }
+        None => {
+            db.rows(
+                "SELECT id,event_kind,external_doc_ref,CAST(economic_date AS TEXT) AS economic_date,original_doc_ref,valuation_status,CAST(cost_minor AS TEXT) AS cost_minor,currency,valuation_ref,journal_id FROM resto_kitchen_consumption_doc WHERE org_id=$1 AND tenant_id=$2 AND external_doc_ref=$3 ORDER BY id DESC LIMIT 2",
+                bind![ctx.org_id.as_str(), ctx.tenant_id.as_str(), ext_ref],
+            )
+            .await?
+        }
+    };
+    if rows.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.resource.not_found",
+            format!("catering document `{ext_ref}` not found"),
+        ));
+    }
+    if rows.len() > 1 {
+        return Err(ProblemDetails::from_code(
+            "aifina.state.conflict",
+            format!("multiple catering event kinds match externalDocRef `{ext_ref}`"),
+        )
+        .with_status(409)
+        .with_hint(
+            "Pass query parameter eventKind=resto.kitchen_consumption.v1 or resto.inventory_sheet.finalized.v1.",
+        ));
+    }
+    let row = &rows[0];
+    let cost = match (row.get("cost_minor"), row.get("currency")) {
+        (Some(minor), Some(currency)) => json!({"minor": minor, "currency": currency}),
+        _ => Value::Null,
+    };
+    Ok(QueryPage {
+        data: json!({
+            "documentId": row["id"],
+            "externalDocRef": row["external_doc_ref"],
+            "eventKind": row["event_kind"],
+            "economicDate": row["economic_date"],
+            "originalDocRef": row["original_doc_ref"],
+            "status": row["valuation_status"],
+            "journalId": row.get("journal_id"),
+            "valuationRef": row.get("valuation_ref"),
+            "cost": cost,
+        }),
         next_cursor: None,
     })
 }

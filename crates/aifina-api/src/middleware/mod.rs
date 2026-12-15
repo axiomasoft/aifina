@@ -173,6 +173,13 @@ pub(crate) fn current_epoch_secs(state: &ApiState) -> i64 {
         .map_or(0i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// Returns whether either the canonical `X-Axioma-Sibling-Token` or transitional
+/// `X-Sibling-Token` header is present on the request.
+pub(crate) fn has_sibling_token_header(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key(aifina_bridges::sibling::SIBLING_TOKEN_HEADER)
+        || headers.contains_key("X-Sibling-Token")
+}
+
 /// Extracts the credentials of an `Authorization: Bearer <token>` header. The scheme name is
 /// case-insensitive (RFC 9110 §11.1), so `bearer` and `BEARER` are accepted too.
 pub(crate) fn strip_bearer_scheme(header_value: &str) -> Option<&str> {
