@@ -8,5 +8,5 @@ import Shell from './Shell.vue';
 import './style.css';
 
 const router = createRouter({history:createWebHistory(),routes:[{path:'/:pathMatch(.*)*',component:Shell}]});
-createApp(RouterView).use(router).use(createPinia()).use(VueQueryPlugin)
+createApp(RouterView).use(router).use(createPinia()).use(VueQueryPlugin,{queryClientConfig:{defaultOptions:{queries:{gcTime:180_000}}}})
   .use(themeplyPlugin, {storageKey:null}).use(ui).mount('#root');

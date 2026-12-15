@@ -12,7 +12,7 @@ type Heading = {label: string; depth: number};
 type Entry = GridRow | Heading;
 
 // Outline the server's ordered ISO date labels within this window. No local subtotals.
-function outline(rows: GridRow[], collapsed: Set<string>): Entry[] {
+export function outline(rows: GridRow[], collapsed: Set<string>): Entry[] {
   const result: Entry[] = [];
   let previous = '';
   for (const row of rows) {

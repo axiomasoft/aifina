@@ -1,12 +1,13 @@
 /// <reference types="vite/client" />
 import {AfWebViewSlot} from '../webview/AfWebViewSlot';
 import {defineComponent, shallowRef, watch} from 'vue';
+import {operationId} from './UiDirectiveRegistry';
 import {state} from '../state';
 import {parseMoneyDto, validateUiSchemaCatalog, type UiNodeBase, type UiSchemaV2} from '../transport/apiClient';
 import {AfDataGrid} from '../grid/AfDataGrid';
 import {type Filters, type FormTransport} from '../grid/gridTransport';
 
-const MoneyInput = defineComponent((props: {
+export const MoneyInput = defineComponent((props: {
   node:UiNodeBase; currency:string; rowId:string; transport:FormTransport; nextId:()=>string;
 }) => {
   const [draftRef,setDraft]=state('');
@@ -56,13 +57,6 @@ export const AfFormRenderer = defineComponent((props:{
   const {schema,transport,initialFilters,route}=props;
   validateUiSchemaCatalog(schema);
   const selection=selectionRef.value;
-  function nextId() {
-    // The HTTP preview fence survives unmounting and reopening the card.
-    const key='aifina.preview.sequence';
-    const seq=BigInt(sessionStorage.getItem(key) ?? '0')+1n;
-    sessionStorage.setItem(key,String(seq));
-    return 'cmd_'+String(seq).padStart(26,'0');
-  }
   function render(node:UiNodeBase & {
     readonly readOnly?:boolean;
     readonly proCodeHookRef?:{readonly hookId:string};
@@ -74,7 +68,7 @@ export const AfFormRenderer = defineComponent((props:{
         aria-label={node.label ?? node.id} aria-readonly="true">{node.label ?? node.id}</div>;
     if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
       currency={selection.filters?.currency ?? 'EUR'} rowId={schema.revisionId.replace(/^.*?_/, 'row_')}
-      transport={transport} nextId={nextId}/>;
+      transport={transport} nextId={operationId}/>;
     if(node.component==='AfDataGrid') return <section key={node.id}>
       <form onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget as HTMLFormElement);

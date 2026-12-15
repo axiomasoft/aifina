@@ -1,8 +1,9 @@
+import {parseWireJson} from '../money/wireMoney';
 import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 
-export type Destination = {role:string; title:string; screenKey:string};
+export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]};
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
@@ -31,7 +32,7 @@ export async function request<T>(path:string,body?:object,key?:string,signal?:Ab
   if(signal)init.signal=signal;
   if(body){headers['Content-Type']='application/json';init.method='POST';init.body=canonicalBody(body);}
   const response=await bff.request('/api/v1/'+path,init);
-  return response.json() as Promise<T>;
+  return parseWireJson(await response.text()) as T;
 }
 export const personaTransport:PersonaTransport={
   shell:signal=>request('ui/shell',undefined,undefined,signal),

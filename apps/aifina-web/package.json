@@ -10,7 +10,9 @@
     "build": "vite build",
     "typecheck": "pnpm run generate && vue-tsc --noEmit && vue-tsc --noEmit --skipLibCheck false --exactOptionalPropertyTypes false",
     "lint": "eslint src",
-    "test": "vitest run"
+    "test": "vitest run --exclude 'tests/playwright/**'",
+    "test:leak": "node scripts/check-no-table-v8.mjs && playwright test leak-gate.spec.ts",
+    "test:e2e:j3": "playwright test cloud_j3_web.spec.ts"
   },
   "dependencies": {
     "@nuxt/ui": "^4.13.1",
@@ -28,6 +30,7 @@
     "vue-router": "^5"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
     "@tailwindcss/vite": "^4.3",
     "@types/node": "^26",
     "@vitejs/plugin-vue": "^6",
