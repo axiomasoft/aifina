@@ -60,7 +60,11 @@ impl McpServices<'_> {
                         | "aifina_federation_check_counterparty_compliance_54_1"
                 )
             );
-        let response = super::dispatch(self, ctx, req, now, sibling, false, None, None).await;
+        let response = if !sibling && super::app::matches(&req) {
+            super::app::dispatch(self, None, ctx, req, now).await
+        } else {
+            super::dispatch(self, ctx, req, now, sibling, false, None, None).await
+        };
         let body = response
             .into_body()
             .collect()
@@ -124,6 +128,16 @@ pub(crate) async fn dispatch_versioned(
         }
     }
 
+    if !sibling && super::app::matches(&req) {
+        return super::app::dispatch(
+            &McpServices::from_state(state),
+            Some(state),
+            ctx,
+            req,
+            now_secs,
+        )
+        .await;
+    }
     let ks = state.reghub_killswitch.load();
     super::dispatch(
         &McpServices::from_state(state),

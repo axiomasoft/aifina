@@ -20,6 +20,7 @@ pub(super) struct EmbeddedLoopbackMcpHost {
 impl EmbeddedLoopbackMcpHost {
     fn new(engine: &LocalCoreEngine, ctx: &TenantCtx) -> Result<Self, ProblemDetails> {
         let authz = AuthzRuntime::default();
+        authz.bind_app_store(engine.host.clone())?;
         use aifina_store_sqlite::adapters::hitl::invalid;
         let agent = std::env::var("AIFINA_HITL_AGENT_ACTOR_ID")
             .ok()
@@ -100,9 +101,23 @@ impl EmbeddedLoopbackMcpHost {
         let mut rpc: serde_json::Value = serde_json::from_str(raw).map_err(invalid)?;
         let mut encoded = None;
         let mut token = None;
-        if rpc["method"] == "tools/call" && rpc["params"]["name"] == TOOL {
+        let app_proof = rpc["method"] == "app/approve";
+        if rpc["method"] == "tools/call"
+            && matches!(
+                rpc["params"]["name"].as_str(),
+                Some(
+                    "app__commit_approved"
+                        | "app.commit_approved"
+                        | "ui__highlight_control"
+                        | "ui.highlight_control"
+                )
+            )
+        {
+            ctx.actor_kind = ActorKind::Human;
+        }
+        if app_proof || rpc["method"] == "tools/call" && rpc["params"]["name"] == TOOL {
             aifina_core::scan_json_strict(raw.as_bytes()).map_err(invalid)?;
-            if rpc["params"]["_meta"]["confirmation"]["action"].is_string() {
+            if app_proof || rpc["params"]["_meta"]["confirmation"]["action"].is_string() {
                 ctx.actor_kind = ActorKind::Human;
                 if let Some(envelope) = rpc.as_object_mut().and_then(|v| v.remove("nativeApproval"))
                 {
@@ -118,12 +133,18 @@ impl EmbeddedLoopbackMcpHost {
                         challenge,
                         "AIFINA_HITL_HUMAN_KEYS",
                     )?;
-                    rpc["params"]["_meta"]["confirmation"]["proofToken"] =
-                        serde_json::json!(proof.proof_token);
+                    if app_proof {
+                        rpc["params"]["proofToken"] = serde_json::json!(proof.proof_token);
+                    } else {
+                        rpc["params"]["_meta"]["confirmation"]["proofToken"] =
+                            serde_json::json!(proof.proof_token);
+                    }
                     self.authz.register_verified_mfa(&proof.proof_token, ev);
                     token = Some(proof.proof_token);
                     encoded = Some(aifina_core::canonicalize_jcs_string(&rpc).map_err(invalid)?);
-                } else if rpc["params"]["_meta"]["confirmation"]["proofToken"].is_string() {
+                } else if app_proof
+                    || rpc["params"]["_meta"]["confirmation"]["proofToken"].is_string()
+                {
                     return Err(denied());
                 }
             } else {

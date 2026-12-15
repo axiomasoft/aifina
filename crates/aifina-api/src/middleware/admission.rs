@@ -23,7 +23,7 @@ pub(super) async fn execute_barriers_2_to_9(
         return next.run(req).await;
     }
 
-    if path == "/mcp/v1"
+    if matches!(path.as_str(), "/mcp/v1" | "/api/v1/ai/mcp")
         && let Some(response) =
             crate::mcp::stateless_handler::reject_transport(&method, req.headers())
     {

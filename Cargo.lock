@@ -97,6 +97,7 @@ name = "aifina-api"
 version = "0.1.0"
 dependencies = [
  "aifina-analytics",
+ "aifina-app-mcp",
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",
@@ -171,6 +172,21 @@ dependencies = [
  "utoipa-axum",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aifina-app-mcp"
+version = "0.1.0"
+dependencies = [
+ "aifina-authz",
+ "aifina-core",
+ "aifina-ports",
+ "arc-swap",
+ "regex",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -384,6 +400,20 @@ dependencies = [
  "tracing-subscriber",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aifina-cloud-mcp"
+version = "0.1.0"
+dependencies = [
+ "aifina-core",
+ "axum",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -7107,6 +7137,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures",
+ "hmac 0.13.0",
  "http",
  "http-body",
  "http-body-util",
@@ -7132,6 +7163,7 @@ dependencies = [
  "unicode-general-category",
  "unicode-normalization",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

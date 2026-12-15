@@ -10,6 +10,7 @@
 //!   through `state.semantic_query` (enforcing `k >= 3`, sticky fiscal-year rollup, and `Δ1` audit),
 //!   and scrubbed via session-local [`aifina_authz::PiiScrubber`] before entering model context.
 
+pub(crate) mod app;
 pub mod catalog;
 pub mod claim_check;
 pub mod disclosure;

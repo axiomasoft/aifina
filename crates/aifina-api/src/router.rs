@@ -8,7 +8,7 @@ mod bootstrap;
 mod command_dispatch;
 mod defaults;
 mod domain_routers;
-mod endpoints;
+pub(crate) mod endpoints;
 pub(crate) mod export;
 pub(crate) mod forecast;
 pub(crate) mod payments;

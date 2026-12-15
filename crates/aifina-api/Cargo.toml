@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aifina-app-mcp.workspace = true
 axioma-api.workspace = true
 aifina-assets.workspace = true
 aifina-bridges.workspace = true

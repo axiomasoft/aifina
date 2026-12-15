@@ -27,6 +27,11 @@ pub(super) fn system_router() -> OpenApiRouter<Arc<ApiState>> {
             .route("/readyz", get(handle_readyz))
             .route("/api/v1/openapi.json", get(handle_openapi_json))
             .route("/mcp/v1", any(handle_mcp_v1))
+            .route("/api/v1/ai/mcp", post(crate::mcp::app::app_mcp))
+            .route(
+                "/api/v1/ai/runs/{id}/cancel",
+                post(crate::mcp::app::cancel_ai_run),
+            )
             .route(
                 "/api/v1/assistant/report",
                 post(crate::mcp::services::direct_report),

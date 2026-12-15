@@ -21,6 +21,15 @@ impl LocalCoreEngine {
             ))
         };
         scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
+        if key == "cancel_ai_run" {
+            let params: serde_json::Value =
+                serde_json::from_str(filters).map_err(|e| invalid(e.to_string()))?;
+            let request = canonicalize_jcs_string(&serde_json::json!({
+                "jsonrpc":"2.0","id":"cancel","method":"cancel_ai_run","params":params
+            }))
+            .map_err(|e| invalid(e.to_string()))?;
+            return self.mcp_loopback(&request).await;
+        }
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
         let export = matches!(key.as_str(), "reports.osv.pdf" | "reports.osv.xlsx");
         let (view, shape) = ResponseShape::split(if export { "reports.osv" } else { &key });

@@ -271,6 +271,7 @@ pub fn build_default_mcp_registry() -> Result<McpToolRegistry, ProblemDetails> {
 /// Thread-safe P2.4 authorization runtime attached to `ApiState`.
 #[derive(Clone)]
 pub struct AuthzRuntime {
+    pub(crate) app: Arc<crate::mcp::app::Runtime>,
     inner: Arc<Mutex<AuthzInner>>,
     /// Serializes control-plane mutations (`stage -> PG commit -> live publish`) so concurrent
     /// grants/clones never race on `authz_rules_version` or static SoD validation.
@@ -281,6 +282,7 @@ impl Default for AuthzRuntime {
     fn default() -> Self {
         let mcp_registry = build_default_mcp_registry().unwrap_or_default();
         Self {
+            app: Default::default(),
             inner: Arc::new(Mutex::new(AuthzInner {
                 registry: PersonaRoleRegistry::with_seeded_builtins(),
                 sod: AdaptiveSodEngine::default(),

@@ -52,7 +52,7 @@ pub(super) async fn handle_openapi_json() -> Response<Body> {
     jcs_json_response(StatusCode::OK, &doc, &[])
 }
 
-pub(super) async fn handle_mcp_v1(
+pub(crate) async fn handle_mcp_v1(
     headers: HeaderMap,
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,

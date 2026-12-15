@@ -71,7 +71,11 @@ fn security_requirements(path: &str, method: &str) -> Value {
         } else {
             by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF])
         };
-        json!([by(&[SCHEME_BEARER]), bff, by(&[SCHEME_SIBLING])])
+        if path.starts_with("/api/v1/ai/") {
+            json!([by(&[SCHEME_BEARER]), bff])
+        } else {
+            json!([by(&[SCHEME_BEARER]), bff, by(&[SCHEME_SIBLING])])
+        }
     }
 }
 

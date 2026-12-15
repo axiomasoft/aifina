@@ -20,6 +20,8 @@ members = [
     "crates/aifina-launcher",
     "crates/aifina-client-bridge",
     "crates/aifina-oem-uniffi",
+    "crates/aifina-app-mcp",
+    "crates/aifina-cloud-mcp",
     "crates/aifina-api",
     "crates/aifina-server",
     "crates/aifina-wasm-host",
@@ -176,6 +178,8 @@ aifina-store-sqlite   = { path = "crates/aifina-store-sqlite", default-features 
 aifina-launcher       = { path = "crates/aifina-launcher", default-features = false }
 aifina-org            = { path = "crates/aifina-org", default-features = false }
 aifina-client-bridge  = { path = "crates/aifina-client-bridge", default-features = false }
+aifina-app-mcp        = { path = "crates/aifina-app-mcp" }
+aifina-cloud-mcp      = { path = "crates/aifina-cloud-mcp" }
 aifina-api            = { path = "crates/aifina-api", default-features = false }
 aifina-wasm-host      = { path = "crates/aifina-wasm-host", default-features = false }
 aifina-parser-sandbox = { path = "crates/aifina-parser-sandbox", default-features = false }
