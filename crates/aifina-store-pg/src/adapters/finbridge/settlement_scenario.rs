@@ -1,5 +1,5 @@
 //! Signed settlement uses the application pool for bus calls and the owner for evidence.
-use crate::{journal_host, metadata_database};
+use crate::{journal_host, licensing::seat_lease_repo::with_seat_grant, metadata_database};
 mod clearing;
 #[path = "../../../tests/support/finbridge_host.rs"]
 mod finbridge_host;
@@ -25,6 +25,14 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[tokio::test]
 async fn signed_settlement_through_pg_command_bus() -> TestResult {
     let (host, pack, at) = signed_setup::seed("signed_settlement", Case::Osno).await?;
+    with_seat_grant(
+        Some(signed_setup::seat(&host).await?),
+        settlement(host, pack, at),
+    )
+    .await
+}
+
+async fn settlement(host: Host, pack: String, at: i64) -> TestResult {
     let ctx = TenantCtx {
         actor_kind: ActorKind::Service,
         ..host.ctx.clone()
@@ -184,6 +192,14 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
 async fn accounting_case(name: &'static str, case: Case) -> TestResult {
     let host = signed_setup::licensed(Host::fresh(name).await?)?;
     licensed_bus::activate_license(&host.bus, &host.ctx, 1).await?;
+    with_seat_grant(
+        Some(signed_setup::seat(&host).await?),
+        accounting(host, case),
+    )
+    .await
+}
+
+async fn accounting(host: Host, case: Case) -> TestResult {
     let bus = matrix_restart::MatrixBus {
         setup: signed_setup::SetupBus(&host.bus),
         refusals: Default::default(),
@@ -221,7 +237,12 @@ async fn signed_bus_accounting_matrix_usn() -> TestResult {
 
 #[tokio::test]
 async fn retained_signed_collection_on_postgres_bus() -> TestResult {
-    let mut host = Host::fresh("retained").await?;
+    let host = signed_setup::licensed(Host::fresh("retained").await?)?;
+    licensed_bus::activate_license(&host.bus, &host.ctx, 1).await?;
+    with_seat_grant(Some(signed_setup::seat(&host).await?), retained_case(host)).await
+}
+
+async fn retained_case(mut host: Host) -> TestResult {
     host.ctx.actor_kind = ActorKind::Service;
     host.ctx.active_role_id = "chief_accountant".into();
     let key = SigningKey::from_bytes(&[13; 32]);

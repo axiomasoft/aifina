@@ -185,6 +185,9 @@ pub async fn execute_claim_dr_writer(
     )
     .map_err(PgStoreError::AuthorityFenced)?;
 
+    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)?;
+    let mut admission = TenantTx::begin(db_pool, TenantTxPrologue::write(prologue.clone())).await?;
+    crate::licensing::seat_lease_repo::verify_write_admission(&mut admission, ctx).await?;
     RuntimeAuthorityGuard::quarantine_lineage_state(
         db_pool,
         ctx,
@@ -194,7 +197,6 @@ pub async fn execute_claim_dr_writer(
     )
     .await?;
 
-    let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)?;
     let mut r_tx = TenantTx::begin(db_pool, TenantTxPrologue::read(prologue.clone())).await?;
     let pending_rows = sqlx::query(
         "SELECT cmd_id, effect_seq, state
@@ -238,6 +240,7 @@ pub async fn execute_claim_dr_writer(
         if new_state != prev_state {
             let mut w_tx =
                 TenantTx::begin(db_pool, TenantTxPrologue::write(prologue.clone())).await?;
+            crate::licensing::seat_lease_repo::verify_write_admission(&mut w_tx, ctx).await?;
             sqlx::query(
                 "UPDATE public.sys_external_effect_intent
                  SET state = $3,
@@ -302,6 +305,7 @@ pub async fn execute_claim_dr_writer(
     )
     .await?;
 
+    admission.commit().await?;
     Ok(DrPromotionReport {
         origin_lineage_id: origin,
         active_lineage_id: cmd.proposed_active_lineage_id.clone(),

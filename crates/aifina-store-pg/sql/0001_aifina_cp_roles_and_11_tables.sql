@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_tenant_placement (
     approx_storage_bytes        BIGINT           NOT NULL DEFAULT 0,
     updated_at                  TIMESTAMPTZ      NOT NULL DEFAULT now()
 );
+ALTER TABLE aifina_cp.cp_tenant_placement ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS cp_tenant_placement_acct_idx
     ON aifina_cp.cp_tenant_placement (tenant_account_id, quota_rank, org_id);
 CREATE INDEX IF NOT EXISTS cp_tenant_placement_pod_idx

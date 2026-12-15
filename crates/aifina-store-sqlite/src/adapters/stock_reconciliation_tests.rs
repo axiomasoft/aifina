@@ -163,9 +163,9 @@ async fn receipt_covers_short_once() -> Result {
     signed["payload"]["planeCTariffler"]["activeSlots"] =
         json!(["app:accounting", "conf:trade_warehouse"]);
     let key = signed["keyId"].as_str().ok_or("key")?;
-    let mut ring = aifina_licensing::TrustedKeyRing::empty();
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
     ring.insert(key, signer.verifying_key());
-    use aifina_licensing::axlic_issuer::sign_payload_value_as_axlic;
+    use aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
     let signed_grant = sign_payload_value_as_axlic(key, &signer, &signed["payload"], &ring)?;
     signed["signatureEd25519"] = json!(signed_grant.envelope.signature_ed25519);
     dispatch_command(

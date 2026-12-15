@@ -374,13 +374,13 @@ pub(crate) async fn operation(
     if saved["order_jcs"] != raw || saved["state"] != "VALIDATED" {
         return Err(invalid("queued form differs from validated order"));
     }
-    let mut value = serde_json::from_str(raw).map_err(|_| invalid("invalid queued form"))?;
+    let value = serde_json::from_str(raw).map_err(|_| invalid("invalid queued form"))?;
     admit(
         db,
         ctx,
         &saved["account_id"],
         &saved["payee_party_id"],
-        &mut value,
+        &value,
         None,
     )
     .await?;

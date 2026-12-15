@@ -21,6 +21,7 @@ use crate::wire::{jcs_json_response, jcs_problem_response, parse_json_body_stric
 /// Mounts `/api/v1/org/entitlements` routes onto `aifina-api` router.
 pub fn entitlements_router() -> Router<Arc<ApiState>> {
     Router::new()
+        .merge(super::licensing_seats::router())
         .route("/api/v1/org/entitlements", get(handle_get_entitlements))
         .route(
             "/api/v1/org/entitlements/activate-axlic",

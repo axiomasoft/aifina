@@ -77,8 +77,10 @@ pub async fn apply_envelope_to_cp(
         .transpose()?;
     let grace_until_epoch = expires_at_epoch
         .map(|e| e.saturating_add(i64::from(p.plane_a_instance.grace_days).saturating_mul(86_400)));
-    let max_active_orgs = i32::try_from(p.plane_c_tariffler.quotas.max_active_orgs).unwrap_or(1);
-    let max_seats = i32::try_from(p.plane_c_tariffler.quotas.max_concurrent_seats).unwrap_or(1);
+    let max_active_orgs =
+        i32::try_from(p.plane_c_tariffler.quotas.max_active_orgs).unwrap_or(i32::MAX);
+    let max_seats =
+        i32::try_from(p.plane_c_tariffler.quotas.max_concurrent_seats).unwrap_or(i32::MAX);
     let monthly_credits = p
         .plane_c_tariffler
         .quotas
@@ -210,7 +212,7 @@ pub async fn sync_cp_outbox_to_pod(
     for r in rows {
         let outbox_id: i64 = r.get("outbox_id");
         let envelope_jcs: String = r.get("envelope_jcs");
-        let verified = aifina_licensing::parse_and_verify_axlic(
+        let verified = aifina_licensing::verify_installed_axlic(
             &envelope_jcs,
             &store.config.verifying_keys,
             Some(&store.schema_validator),
@@ -271,9 +273,9 @@ pub async fn sync_account_org_quotas_cp_and_pod_for_scope(
 ) -> Result<(), ProblemDetails> {
     let rows = sqlx::query(
         r#"
-        SELECT org_id, quota_rank, EXTRACT(EPOCH FROM updated_at)::BIGINT AS updated_epoch
+        SELECT org_id, quota_rank, EXTRACT(EPOCH FROM created_at)::BIGINT AS created_epoch
         FROM aifina_cp.cp_tenant_placement
-        WHERE tenant_account_id = $1
+        WHERE tenant_account_id = $1 AND freeze_state = 'ACTIVE'
         ORDER BY quota_rank ASC, org_id ASC
         "#,
     )
@@ -286,7 +288,7 @@ pub async fn sync_account_org_quotas_cp_and_pod_for_scope(
     for r in &rows {
         let oid: String = r.get("org_id");
         let qr: i32 = r.get("quota_rank");
-        let updated_epoch: i64 = r.get("updated_epoch");
+        let created_epoch: i64 = r.get("created_epoch");
         let mut has_open = false;
         if let Ok(parsed_oid) = OrgId::parse(&oid) {
             let mut oid_ctx = ctx.clone();
@@ -309,7 +311,7 @@ pub async fn sync_account_org_quotas_cp_and_pod_for_scope(
         candidates.push(OrgQuotaCandidate {
             org_id: oid,
             quota_rank: qr,
-            created_at_secs: updated_epoch,
+            created_at_secs: created_epoch,
             has_open_close_run: has_open,
         });
     }

@@ -32,7 +32,7 @@ pub fn signed_license_until(
     seq: i64,
     cutoff: &str,
 ) -> Result<String, String> {
-    signed_license_for_account(sk, "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0", seq, cutoff)
+    signed_license_for_account(sk, "ten_01J9Z8K4M2N6P8Q0R2S4T6V8W0", seq, cutoff)
 }
 
 /// Sign an activation payload for a specific tenant in a routed host.
@@ -45,7 +45,8 @@ pub fn signed_license_for_account(
     use base64::Engine as _;
     use ed25519_dalek::Signer as _;
     let payload = serde_json::json!({
-        "schema": "axioma.entitlement.envelope.v1",
+        "schema": "axioma.entitlement.envelope.v1.1",
+        "productCode": "aifina",
         "envelopeId": "env_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
         "envelopeSeq": seq,
         "accountId": account_id,

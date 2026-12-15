@@ -7,7 +7,7 @@ use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementEvaluationResult,
     EntitlementStateMachine, OperationLicenseClass, PlaneAState, classify_command_operation,
-    classify_http_operation, parse_and_verify_axlic,
+    classify_http_operation, verify_installed_axlic,
 };
 use aifina_ports::EntitlementEnvelope;
 use sqlx::PgPool;
@@ -145,7 +145,7 @@ impl PgEntitlementStore {
         }
     }
 
-    async fn evaluate_org_in_tx(
+    pub(super) async fn evaluate_org_in_tx(
         &self,
         tx: &mut TenantTx<'_>,
         org_id: &str,
@@ -167,7 +167,7 @@ impl PgEntitlementStore {
             return Ok((unverified_diag(org_id), None, None));
         };
 
-        let verified = parse_and_verify_axlic(
+        let verified = verify_installed_axlic(
             &loaded.signed_envelope_jcs,
             &self.config.verifying_keys,
             Some(&self.schema_validator),
@@ -220,6 +220,7 @@ impl PgEntitlementStore {
                 eval.reason_code.clone()
             },
             max_active_orgs: p.plane_c_tariffler.quotas.max_active_orgs,
+            max_concurrent_seats: p.plane_c_tariffler.quotas.max_concurrent_seats,
             monthly_ai_credits_minor: p.plane_c_tariffler.quotas.monthly_ai_credits_minor.clone(),
             verified_payload: Some(p.clone()),
         };
@@ -245,7 +246,7 @@ impl PgEntitlementStore {
             )));
         };
 
-        let verified = match parse_and_verify_axlic(
+        let verified = match verify_installed_axlic(
             &loaded.signed_envelope_jcs,
             &self.config.verifying_keys,
             Some(&self.schema_validator),

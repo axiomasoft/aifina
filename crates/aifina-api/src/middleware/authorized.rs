@@ -59,7 +59,10 @@ pub(super) async fn dispatch(
         ) {
             return jcs_problem_response(&e);
         }
-    } else if mutating && path != crate::routes::procurement::PATH {
+    } else if mutating
+        && !inv_bill2_bypass::seat_route(&route_template)
+        && path != crate::routes::procurement::PATH
+    {
         let idemp_key = match required_key(request.headers()) {
             Ok(k) => k.to_owned(),
             Err(prob) => {
@@ -264,40 +267,41 @@ pub(super) async fn dispatch(
         Err(r) => return r,
     };
 
-    if let Some(ref lic_store) = state.entitlement_store {
-        if let Err(prob) = lic_store
-            .enforce_http_admission(tenant_ctx, method.as_str(), path, &ctx.parsed_body)
-            .await
-        {
-            return jcs_problem_response(
-                &prob
-                    .with_instance(path)
-                    .with_correlation_id(tenant_ctx.correlation_id.to_string()),
-            );
-        }
-    } else {
-        let license_mode = state.entitlement_mode_for(&tenant_ctx.org_id);
-        if mutating && !is_export_route(path) {
-            match license_mode {
-                EntitlementMode::Active | EntitlementMode::GraceFull => {}
-                EntitlementMode::LegacyStatutoryCompletion
-                | EntitlementMode::ExpiredReadExportOnly
-                | EntitlementMode::ReadOnlyDeterministic => {
-                    let prob = ProblemDetails::from_code(
-                    "aifina.license.read_only_grace_expired",
-                    format!(
-                        "organization `{}` license state is {:?}; new mutations blocked while GET & exports remain 200 OK",
-                        tenant_ctx.org_id, license_mode
-                    ),
-                )
-                .with_instance(path)
-                .with_correlation_id(tenant_ctx.correlation_id.to_string());
-                    return jcs_problem_response(&prob);
+    if !inv_bill2_bypass::exempt(&request) {
+        if let Some(ref lic_store) = state.entitlement_store {
+            if let Err(prob) = lic_store
+                .enforce_http_admission(tenant_ctx, method.as_str(), path, &ctx.parsed_body)
+                .await
+            {
+                return jcs_problem_response(
+                    &prob
+                        .with_instance(path)
+                        .with_correlation_id(tenant_ctx.correlation_id.to_string()),
+                );
+            }
+        } else {
+            let license_mode = state.entitlement_mode_for(&tenant_ctx.org_id);
+            if mutating {
+                match license_mode {
+                    EntitlementMode::Active | EntitlementMode::GraceFull => {}
+                    EntitlementMode::LegacyStatutoryCompletion
+                    | EntitlementMode::ExpiredReadExportOnly
+                    | EntitlementMode::ReadOnlyDeterministic => {
+                        let prob = ProblemDetails::from_code(
+                            "aifina.license.read_only_grace_expired",
+                            format!(
+                                "organization `{}` license state is {license_mode:?}",
+                                tenant_ctx.org_id
+                            ),
+                        )
+                        .with_instance(path)
+                        .with_correlation_id(tenant_ctx.correlation_id.to_string());
+                        return jcs_problem_response(&prob);
+                    }
                 }
             }
         }
     }
-
     // --- BARRIER 8: IdempotencyClaimLayer (TX1 claim / expired lease takeover) ---
     let idempotency_claim = if let Some(prev_claim) = matching_preserved_claim {
         Some(prev_claim)
@@ -457,6 +461,7 @@ pub(super) async fn dispatch(
     }
     let span = ctx.dispatch_span();
     request.extensions_mut().insert(ctx);
+    let grant = inv_bill2_bypass::grant(&request);
     let host = state.sibling.sqlite.clone();
     let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {
@@ -465,7 +470,8 @@ pub(super) async fn dispatch(
             next.run(request).await
         }
     });
-    let dispatch = tracing::Instrument::instrument(dispatch, span);
+    let traced = tracing::Instrument::instrument(dispatch, span);
+    let dispatch = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(grant, traced);
     match sibling {
         Some(subject) => sibling_saga::scope(subject, host, dispatch).await,
         None => dispatch.await,

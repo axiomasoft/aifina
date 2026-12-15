@@ -32,6 +32,26 @@ use crate::ports::month_close::{
     MonthCloseRunRecord, RunMonthCloseCommand, SetMonthCloseInputsCommand,
 };
 
+/// Immutable admission pinned for every stage, including completion after subscription expiry.
+struct ExecutionEntitlementLease {
+    epoch: i64,
+}
+
+impl ExecutionEntitlementLease {
+    fn capture(epoch: Option<i64>) -> Result<Self, ProblemDetails> {
+        epoch
+            .filter(|v| *v > 0)
+            .map(|epoch| Self { epoch })
+            .ok_or_else(|| {
+                month_close_err(
+                    "aifina.license.admission_required",
+                    "Month close requires a captured license admission epoch",
+                    403,
+                )
+            })
+    }
+}
+
 /// Single transactional orchestrator for `MonthCloseDAG` (`Stage 0..11`).
 pub struct MonthCloseDagOrchestrator<'a, R> {
     repo: &'a mut R,
@@ -134,16 +154,8 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
 
         let prior = self.repo.lock_and_load_active_close_run(bk, pp).await?;
         let b = self.repo.load_month_close_bundle(bk, pp, end).await?;
-        let license_admission_epoch = b
-            .license_admission_epoch
-            .filter(|epoch| *epoch > 0)
-            .ok_or_else(|| {
-                month_close_err(
-                    "aifina.license.admission_required",
-                    "Month close requires a captured license admission epoch",
-                    403,
-                )
-            })?;
+        let execution_lease = ExecutionEntitlementLease::capture(b.license_admission_epoch)?;
+        let license_admission_epoch = execution_lease.epoch;
         if let Some(debt) = b.live_precheck.subledger_debt {
             return Err(debt.refusal());
         }

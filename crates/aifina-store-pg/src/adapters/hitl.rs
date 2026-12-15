@@ -57,6 +57,7 @@ impl PgCommandBus {
                     let (action,ctx,key,token)=(action.clone(),context.clone(),idem.clone(),token.clone());
                     Box::pin(async move{
                         let now=jiff::Timestamp::now().as_millisecond();
+                        crate::licensing::seat_lease_repo::verify_write_admission(tx,&ctx).await?;
                         let conn=tx.conn();
                         let posting=hitl::apply(&mut crate::adapters::tax::transaction::Transaction(conn),&ctx,&action,now,&key,true).await.map_err(PgStoreError::Metadata)?;
                         let owned:Option<String>=sqlx::query_scalar("SELECT id FROM cmd_receipt WHERE org_id=$1 AND idempotency_key=$2 AND lease_token=$3 AND lease_until_epoch_secs>$4 AND status='IN_PROGRESS' FOR UPDATE").bind(ctx.org_id.as_str()).bind(&key).bind(token).bind(now/1000).fetch_optional(&mut *conn).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;

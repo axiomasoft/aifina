@@ -6,7 +6,7 @@ use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
     HwRebindRequest, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
-    parse_and_verify_axlic,
+    verify_installed_axlic,
 };
 use aifina_ports::EntitlementMode;
 use rusqlite::{Connection, OptionalExtension, params};

@@ -56,6 +56,62 @@ impl PgEntitlementStore {
         quota_key: &str,
         requested_delta: i64,
     ) -> Result<QuotaCheckVerdict, ProblemDetails> {
+        if matches!(
+            quota_key,
+            "max_active_orgs" | "max_orgs" | "max_concurrent_seats" | "max_users"
+        ) {
+            let tenant = ctx.tenant_id.as_str();
+            let route = self
+                .router
+                .resolve(ctx.org_id.as_str())
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let scope =
+                TenantPrologueCtx::from_verified_tenant_ctx(ctx, route.placement_epoch, false)
+                    .map_err(|e| e.to_problem_details())?;
+            let mut tx = TenantTx::begin(&route.rw_pool, TenantTxPrologue::read(scope))
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let (diag, _, _) = self
+                .evaluate_org_in_tx(&mut tx, ctx.org_id.as_str(), Self::now_epoch_secs())
+                .await?;
+            let (used, limit) = if diag.account_id.as_deref() != Some(tenant) {
+                (0, 0)
+            } else if matches!(quota_key, "max_users" | "max_concurrent_seats") {
+                let instance = diag
+                    .verified_payload
+                    .as_ref()
+                    .and_then(|p| p.plane_a_instance.instance_id.as_deref())
+                    .unwrap_or("cloud-global");
+                (
+                    super::seat_lease_repo::active_count(tx.conn(), tenant, instance).await?,
+                    diag.max_concurrent_seats,
+                )
+            } else {
+                let used = if let Some(cp) = &self.cp_pool {
+                    sqlx::query_scalar(
+                        "SELECT count(*) FROM aifina_cp.cp_tenant_placement
+                        WHERE tenant_account_id=$1 AND freeze_state='ACTIVE'",
+                    )
+                    .bind(tenant)
+                    .fetch_one(cp)
+                    .await
+                } else {
+                    sqlx::query_scalar("SELECT axioma.lic_active_org_count()")
+                        .fetch_one(tx.conn())
+                        .await
+                }
+                .map_err(|e| map_sqlx_error(e, tenant).to_problem_details())?;
+                (used, diag.max_active_orgs)
+            };
+            let limit = i64::from(limit);
+            return Ok(QuotaCheckVerdict {
+                quota_key: quota_key.into(),
+                allowed: limit > 0 && requested_delta >= 0 && requested_delta <= limit - used,
+                used,
+                limit,
+            });
+        }
         let diag = self.diagnose_for_org(ctx, Self::now_epoch_secs()).await?;
         let limit_credits = diag.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0);
         match quota_key {
@@ -77,20 +133,11 @@ impl PgEntitlementStore {
                     limit: ledger.limit_minor,
                 })
             }
-            "max_active_orgs" | "max_orgs" => {
-                let limit = i64::from(diag.max_active_orgs);
-                Ok(QuotaCheckVerdict {
-                    quota_key: quota_key.to_owned(),
-                    allowed: requested_delta <= limit,
-                    used: 0,
-                    limit,
-                })
-            }
             _ => Ok(QuotaCheckVerdict {
-                quota_key: quota_key.to_owned(),
-                allowed: true,
+                quota_key: quota_key.into(),
+                allowed: false,
                 used: 0,
-                limit: i64::MAX,
+                limit: 0,
             }),
         }
     }

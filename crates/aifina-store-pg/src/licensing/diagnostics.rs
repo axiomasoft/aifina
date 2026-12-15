@@ -16,7 +16,7 @@ use super::payload_to_port_envelope;
 pub struct PgEntitlementDiagnostics {
     /// Active org ID (`org_...`).
     pub org_id: String,
-    /// Bound licensing account ID (`acc_...`), if verified.
+    /// Bound licensing account ID (`ten_...`), if verified.
     pub account_id: Option<String>,
     /// Canonical `PlaneAState`.
     pub plane_a_state: String,
@@ -42,6 +42,8 @@ pub struct PgEntitlementDiagnostics {
     pub reason_code: String,
     /// `maxActiveOrgs` quota limit.
     pub max_active_orgs: u32,
+    /// Signed floating-seat cap.
+    pub max_concurrent_seats: u32,
     /// `monthlyAiCreditsMinor`.
     pub monthly_ai_credits_minor: String,
     #[serde(skip)]
@@ -56,6 +58,10 @@ impl PgEntitlementDiagnostics {
         } else {
             let mut quotas = BTreeMap::new();
             quotas.insert("max_orgs".to_owned(), i64::from(self.max_active_orgs));
+            quotas.insert(
+                "max_concurrent_seats".into(),
+                i64::from(self.max_concurrent_seats),
+            );
             quotas.insert(
                 "ai_tokens_month".to_owned(),
                 self.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0),
@@ -88,6 +94,7 @@ pub(crate) fn unverified_diag(org_id: &str) -> PgEntitlementDiagnostics {
         plane_b_updates_until: None,
         reason_code: "NO_VERIFIED_AXLIC".to_owned(),
         max_active_orgs: 1,
+        max_concurrent_seats: 0,
         monthly_ai_credits_minor: "0".to_owned(),
         verified_payload: None,
     }

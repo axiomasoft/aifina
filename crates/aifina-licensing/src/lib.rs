@@ -32,3 +32,14 @@ pub type AifinaOperationClassifier = PlatformOperationClassifier;
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-licensing";
+
+/// Versioned verifier, including explicit legacy opt-in and nullable quotas.
+pub use axioma_licensing_current as versioned;
+mod product;
+pub use product::verify_installed_axlic;
+
+/// Product selected by this host, independent of the reusable verifier.
+pub const PRODUCT_CODE: &str = "aifina";
+
+#[cfg(test)]
+mod product_vectors;

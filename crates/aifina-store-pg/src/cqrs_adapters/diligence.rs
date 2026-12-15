@@ -44,6 +44,10 @@ impl PgCommandBus {
                                 let (owner, id, record) =
                                     (owner.clone(), id.clone(), record.clone());
                                 Box::pin(async move {
+                                    crate::licensing::seat_lease_repo::verify_write_admission(
+                                        tx, &owner,
+                                    )
+                                    .await?;
                                     let org = owner.org_id.as_str();
                                     let backend =
                                         |e: sqlx::Error| PgStoreError::Backend(e.to_string());

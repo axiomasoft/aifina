@@ -117,3 +117,6 @@ pub(crate) fn legacy_tax_catalogs() -> Vec<TableSpec> {
         .filter(|t| matches!(t.name, "tax_regime" | "tax_rule"))
         .collect()
 }
+
+/// Account-scoped licensing tables sharing the tenant fence across organizations.
+pub const SEAT_TABLES: [&str; 3] = ["lic_seat_pools", "lic_seat_leases", "lic_seat_audit_log"];

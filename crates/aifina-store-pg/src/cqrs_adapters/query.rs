@@ -156,6 +156,26 @@ impl SemanticQuery for PgSemanticQuery {
                 .resolve(ctx.org_id.as_str())
                 .await
                 .map_err(|e| e.to_problem_details())?;
+            if query.view_key == "lic.seats.active" {
+                let owner = ctx.clone();
+                return self
+                    .router
+                    .execute_consistent_read(
+                        ctx,
+                        &ctx.visible_direction_ids,
+                        ctx.read_sensitive,
+                        None,
+                        self.wait_timeout_ms,
+                        move |tx| {
+                            Box::pin(async move {
+                                crate::licensing::seat_lease_repo::list(tx, &owner).await
+                            })
+                        },
+                    )
+                    .await
+                    .map(|(page, _)| page)
+                    .map_err(|e| e.to_problem_details());
+            }
             let filters_json =
                 aifina_core::canonicalize_jcs_string(&query.filters).map_err(|e| {
                     ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())

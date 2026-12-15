@@ -5,6 +5,7 @@ pub mod credits;
 pub mod credits_types;
 pub mod diagnostics;
 pub mod period_lookup;
+pub mod seat_lease_repo;
 pub mod state;
 pub mod state_apply;
 pub mod state_cp;
@@ -16,8 +17,8 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
 use aifina_licensing::{
-    AXLIC_SCHEMA_JSON, AxlicSchemaValidator, EnvelopePayloadV1, HwTraitKind, TrustedKeyRing,
-    compile_axlic_schema_validator, parse_iso_utc_epoch_secs,
+    AxlicSchemaValidator, EnvelopePayloadV1, HwTraitKind, TrustedKeyRing,
+    compile_axlic_schema_validator, parse_iso_utc_epoch_secs, versioned::AXLIC_SCHEMA_JSON,
 };
 use aifina_ports::{
     BoxFuture, EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict,
@@ -241,6 +242,10 @@ pub(crate) fn payload_to_port_envelope(
             .monthly_ai_credits_minor
             .parse::<i64>()
             .unwrap_or(0),
+    );
+    quotas.insert(
+        "max_concurrent_seats".into(),
+        i64::from(payload.plane_c_tariffler.quotas.max_concurrent_seats),
     );
     let expires_at_epoch_seconds = payload
         .plane_a_instance

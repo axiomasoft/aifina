@@ -21,7 +21,7 @@ impl SqliteEntitlementStore {
             ));
         }
 
-        let verified = parse_and_verify_axlic(
+        let verified = verify_installed_axlic(
             raw_axlic_json,
             &self.config.verifying_keys,
             Some(&self.schema_validator),

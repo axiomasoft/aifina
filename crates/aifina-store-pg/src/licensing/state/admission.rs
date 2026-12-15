@@ -22,7 +22,14 @@ impl PgEntitlementStore {
         {
             return Ok(());
         }
-        let op = classify_http_operation(method, path);
+        // Exact matched export routes were handled by the router. A prefix match
+        // in the shared classifier must never exempt another mutation.
+        let op = match classify_http_operation(method, path) {
+            OperationLicenseClass::ReadOrExport if !matches!(method, "GET" | "HEAD") => {
+                OperationLicenseClass::StandardCommercialMutation
+            }
+            op => op,
+        };
         if matches!(
             op,
             OperationLicenseClass::EntitlementDiagnostics
@@ -111,7 +118,11 @@ impl PgEntitlementStore {
         ) {
             return Ok(None);
         }
-        let target = AuthoritativePeriodTarget::from_command_payload(payload);
+        let target = if command_key == "ledger.month_close.run" {
+            close_target(payload)
+        } else {
+            AuthoritativePeriodTarget::from_command_payload(payload)
+        };
         match self
             .check_operation_in_tx(
                 tx,
@@ -156,5 +167,39 @@ impl PgEntitlementStore {
             }),
             Err(TamperOrProblem::Problem(p)) => Err(PgStoreError::LicenseProblem(p)),
         }
+    }
+}
+
+// Bind the statutory lookup to the exact month consumed by the orchestrator.
+fn close_target(payload: &serde_json::Value) -> AuthoritativePeriodTarget {
+    AuthoritativePeriodTarget {
+        period_lock_id: payload["postingPeriod"].as_str().map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+impl PgEntitlementStore {
+    pub(crate) async fn paid_close(
+        &self,
+        tx: &mut TenantTx<'_>,
+        ctx: &TenantCtx,
+        payload: &serde_json::Value,
+        now: i64,
+    ) -> Result<bool, PgStoreError> {
+        let target = close_target(payload);
+        let org = ctx.org_id.as_str();
+        let Some(period) = super::resolve_authoritative_period_in_tx(tx, org, &target)
+            .await
+            .map_err(PgStoreError::LicenseProblem)?
+        else {
+            return Ok(false);
+        };
+        let (diag, _, _) = self
+            .evaluate_org_in_tx(tx, org, now)
+            .await
+            .map_err(PgStoreError::LicenseProblem)?;
+        Ok(diag.account_id.as_deref() == Some(ctx.tenant_id.as_str())
+            && target.period_lock_id.as_ref() == Some(&period)
+            && diag.paid_through_period.is_some_and(|end| period <= end))
     }
 }

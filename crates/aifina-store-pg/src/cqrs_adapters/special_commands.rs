@@ -15,6 +15,41 @@ impl PgCommandBus {
         ctx: &TenantCtx,
         cmd: &CommandEnvelope,
     ) -> Result<Option<CommandReceipt>, ProblemDetails> {
+        if matches!(
+            cmd.command_key.as_str(),
+            "lic.seat.acquire" | "lic.seat.release" | "lic.seat.evict" | "lic.seat.heartbeat"
+        ) {
+            let store = self
+                .entitlement_store
+                .clone()
+                .filter(|_| !current_pg_sandbox_mode())
+                .ok_or_else(|| {
+                    ProblemDetails::from_code("SEAT_LEASE_INVALID", "Live licensing required")
+                        .with_status(403)
+                })?;
+            let context = ctx.clone();
+            let command = cmd.clone();
+            return self
+                .router
+                .execute_fenced_write_with_admission(
+                    ctx,
+                    &self.admission,
+                    self.pre_admitted_shared,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                    move |tx| {
+                        let (ctx, cmd, store) = (context.clone(), command.clone(), store.clone());
+                        Box::pin(async move {
+                            crate::licensing::seat_lease_repo::dispatch(tx, &ctx, &store, cmd)
+                                .await
+                                .map_err(crate::PgStoreError::LicenseProblem)
+                        })
+                    },
+                )
+                .await
+                .map(|(receipt, _)| Some(receipt))
+                .map_err(|e| e.to_problem_details());
+        }
         if aifina_store_sqlite::adapters::scenario::sibling::direction(&cmd.command_key).is_some() {
             let context = ctx.clone();
             let command = cmd.clone();
@@ -28,9 +63,11 @@ impl PgCommandBus {
                     ctx.read_sensitive,
                     move |tx| {
                         let (ctx, cmd) = (context.clone(), command.clone());
-                        Box::pin(
-                            async move { crate::adapters::scenario::saga(tx, &ctx, &cmd).await },
-                        )
+                        Box::pin(async move {
+                            crate::licensing::seat_lease_repo::verify_write_admission(tx, &ctx)
+                                .await?;
+                            crate::adapters::scenario::saga(tx, &ctx, &cmd).await
+                        })
                     },
                 )
                 .await
@@ -115,6 +152,9 @@ impl PgCommandBus {
                 .await
                 .map_err(|e| e.to_problem_details())?;
             tx.assert_write_admission()
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            crate::licensing::seat_lease_repo::verify_write_admission(&mut tx, ctx)
                 .await
                 .map_err(|e| e.to_problem_details())?;
             let now_ts = jiff::Timestamp::now();

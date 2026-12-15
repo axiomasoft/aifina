@@ -9,7 +9,7 @@ use aifina_core::{ProblemDetails, ProblemViolation};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementEvaluationResult,
     EntitlementStateMachine, OperationLicenseClass, PlaneAState, classify_command_operation,
-    parse_and_verify_axlic, parse_period_ym,
+    parse_period_ym, verify_installed_axlic,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -302,7 +302,7 @@ impl SqliteEntitlementStore {
         loaded: &LoadedSqliteScope,
         now_secs: i64,
     ) -> Result<EntitlementEvaluationResult, SqliteLicenseReject> {
-        let verified = match parse_and_verify_axlic(
+        let verified = match verify_installed_axlic(
             &loaded.signed_envelope_jcs,
             &self.config.verifying_keys,
             Some(&self.schema_validator),

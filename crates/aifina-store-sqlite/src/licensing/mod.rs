@@ -2,6 +2,7 @@
 //! lic_state)` enforcement, and durable `ControLLM` AI credit ledger.
 
 pub mod credits;
+pub mod draft_outbox_repo;
 pub mod enforce;
 #[cfg(test)]
 mod payroll_mode_smoke;
@@ -12,8 +13,8 @@ use std::sync::Arc;
 
 use aifina_core::ProblemDetails;
 use aifina_licensing::{
-    AXLIC_SCHEMA_JSON, AxlicSchemaValidator, HwTraitKind, TrustedKeyRing,
-    compile_axlic_schema_validator,
+    AxlicSchemaValidator, HwTraitKind, TrustedKeyRing, compile_axlic_schema_validator,
+    versioned::AXLIC_SCHEMA_JSON,
 };
 use jiff::Timestamp;
 use rusqlite::Connection;
@@ -25,6 +26,10 @@ pub const SQLITE_P26_LICENSING_DDL_SQL: &str = include_str!("../../sql/0004_lice
 /// Applies P2.6 licensing migrations idempotently on an open encrypted SQLite writer connection.
 /// Upgrades pre-existing `lic_state` tables and locks unverified rows fail-closed.
 pub fn apply_sqlite_licensing_migrations(conn: &Connection) -> Result<(), ProblemDetails> {
+    conn.execute_batch(aifina_schema_gen::seat_lease_tables::SQLITE)
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
+        })?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS lic_state (
             id TEXT NOT NULL PRIMARY KEY,

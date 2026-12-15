@@ -5,7 +5,7 @@ use aifina_core::{ActorKind, ProblemDetails, TenantCtx};
 use aifina_licensing::{
     ClockAnchorCheckInput, EntitlementEvaluationInput, EntitlementStateMachine, EnvelopeSeqOutcome,
     HwRebindRequest, VerifiedAxlicEnvelope, evaluate_envelope_seq, evaluate_tariffler_policy_epoch,
-    parse_and_verify_axlic,
+    verify_installed_axlic,
 };
 use sqlx::{PgPool, Row};
 
@@ -146,7 +146,7 @@ impl PgEntitlementStore {
             .with_status(403));
         }
 
-        let verified = parse_and_verify_axlic(
+        let verified = verify_installed_axlic(
             raw_axlic_json,
             &self.config.verifying_keys,
             Some(&self.schema_validator),

@@ -4,7 +4,7 @@ use aifina_config_payroll::{
     adapters::payroll_command_ability, application::hr::HireEmploymentReceipt,
 };
 use aifina_core::PrefixedUlid;
-use aifina_licensing::axlic_issuer::sign_payload_value_as_axlic;
+use aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic;
 use aifina_ports::ports::payroll::{
     DynSyncPayrollRepo, PayCalcRegisterRecord, PayrollRepoAnswer, PayrollRepoMutation,
     PayrollRepoQuery,
@@ -88,6 +88,8 @@ async fn slot_switch_preserves_register() -> Result<(), Error> {
     );
     tx.commit()?;
 
+    let mut keys = aifina_licensing::versioned::TrustedKeyRing::empty();
+    keys.insert(KEY, key.verifying_key());
     let template: Value = serde_json::from_str(&signed_license(&key)?)?;
     for (seq, full) in [(1, false), (2, true), (3, false)] {
         let tx = host.begin_immediate_write().await?;

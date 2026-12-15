@@ -28,6 +28,32 @@ struct Fingerprint<'a> {
 #[cfg(test)]
 mod fingerprint_tests;
 
+impl TxCommand {
+    async fn verify_write_admission(
+        &self,
+        tx: &mut crate::TenantTx<'_>,
+    ) -> Result<(), PgStoreError> {
+        if matches!(
+            self.key.as_str(),
+            "reports.export_xlsx"
+                | "reports.render_pdf"
+                | "migration.mode.export_snapshot"
+                | "doc.archive.export_93nk"
+        ) {
+            return Ok(());
+        }
+        if self.key == "ledger.month_close.run"
+            && let Some(store) = &self.license
+            && store
+                .paid_close(tx, &self.ctx, &self.payload, self.now_ms / 1000)
+                .await?
+        {
+            return Ok(());
+        }
+        crate::licensing::seat_lease_repo::verify_write_admission(tx, &self.ctx).await
+    }
+}
+
 impl CommandBus for PgCommandBus {
     fn dispatch<'a>(
         &'a self,
@@ -226,6 +252,7 @@ impl CommandBus for PgCommandBus {
                             let hook = tx_hook.clone();
                             let extra = extra_hook.clone();
                             Box::pin(async move {
+                                write.verify_write_admission(tx).await?;
                                 let result = write.execute(tx).await?;
                                 if let Some(h) = hook {
                                     h(tx).await?;
@@ -280,6 +307,7 @@ impl CommandBus for PgCommandBus {
                         let extra = extra_hook.clone();
                         let write = Arc::clone(&write);
                         Box::pin(async move {
+                            write.verify_write_admission(tx).await?;
                             let oid = write.ctx.org_id.as_str();
                             let ck = write.key.as_str();
                             let ik = write.idempotency.as_str();

@@ -259,6 +259,7 @@ impl RuntimeAuthorityGuard {
     ) -> Result<(), PgStoreError> {
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(ctx, placement_epoch, false)?;
         let mut tx = TenantTx::begin(authority_pool, TenantTxPrologue::write(prologue)).await?;
+        crate::licensing::seat_lease_repo::verify_write_admission(&mut tx, ctx).await?;
         sqlx::query("SELECT axioma.promote_runtime_lineage_dr($1, $2, $3, $4, $5, $6, $7)")
             .bind(ctx.org_id.as_str())
             .bind(lineage_id)

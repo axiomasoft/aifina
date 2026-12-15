@@ -26,6 +26,7 @@ use admission::execute_barriers_2_to_9;
 use authentication::authenticate_and_verify_persona;
 use replay_response::{build_replayed_response, parse_pg_stored_receipt_outcome};
 pub mod fenced_write_retry;
+mod inv_bill2_bypass;
 pub mod killswitch_guard;
 pub mod pdp_and_rls_prologue;
 pub mod persona_and_entitlement;
@@ -236,7 +237,13 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
 }
 
 fn is_export_route(path: &str) -> bool {
-    path.starts_with("/api/v1/reports/export/")
+    matches!(
+        path,
+        "/api/v1/reports/export/xlsx"
+            | "/api/v1/reports/export/pdf"
+            | "/api/v1/reports/export/stream"
+            | "/api/v1/reports/export/reconciliation"
+    )
 }
 
 fn route_ability_for_human_proof(path: &str) -> Option<&'static str> {
