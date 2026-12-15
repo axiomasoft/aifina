@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken as Stop;
-
 /// Mandatory `__Host-`-prefixed opaque BFF session cookie.
 pub const BFF_SESSION_COOKIE_NAME: &str = "__Host-af_sess";
 /// Mandatory CSRF header paired with `Sec-Fetch-Site: same-origin` and exact `Origin`.
@@ -184,9 +183,9 @@ pub async fn verify_and_consume_stepup_jws(
     now: i64,
 ) -> Res<Proof> {
     let vr = st.oidc_jwks.verify_jws::<V>(jws, now).await;
-    let c = vr.map_err(|e| {
-        let code = if e.status == 401 { 403 } else { e.status };
-        e.with_status(code)
+    let c = vr.map_err(|mut e| {
+        e.status = if e.status == 401 { 403 } else { e.status };
+        e
     })?;
     let s = |k: &str| c[k].as_str().unwrap_or("");
     let (jti, bd) = (s("jti"), s("binding_digest"));
@@ -234,10 +233,8 @@ fn cookie_resp(st: Sc, body: &V, val: &str) -> Response<Body> {
     let _ = HeaderValue::from_str(&s).map(|hv| r.headers_mut().insert(header::SET_COOKIE, hv));
     r
 }
-pub(crate) async fn handle_bff_create_session(
-    State(st): State<Arc<ApiState>>,
-    h: H,
-) -> Response<Body> {
+type AppSt = State<Arc<ApiState>>;
+pub(crate) async fn handle_bff_create_session(State(st): AppSt, h: H) -> Response<Body> {
     let f = async {
         let _ = parse_host_session_cookie(&h)?;
         let now = current_epoch_secs(&st);
@@ -251,14 +248,17 @@ pub(crate) async fn handle_bff_create_session(
         getrandom::fill(&mut rnd).map_err(u503)?;
         let (cid, csrf) = (B64.encode(&rnd[..32]), B64.encode(&rnd[32..]));
         let rec = (sess.clone(), pol, stf, csrf.clone(), exp);
-        let m = &st.bff_sessions.0;
-        let _ = m.lock().map(|mut g| g.insert(cid.clone(), rec));
+        let _ = st
+            .bff_sessions
+            .0
+            .lock()
+            .map(|mut g| g.insert(cid.clone(), rec));
         let b = json!({"sessionId":sess.session_id.as_str(),"csrfToken":csrf,"expiresAtEpochSeconds":exp});
         Ok::<_, P>(cookie_resp(Sc::CREATED, &b, &cid))
     };
     f.await.unwrap_or_else(|p| jcs_problem_response(&p))
 }
-pub(crate) async fn handle_bff_logout(State(st): State<Arc<ApiState>>, h: H) -> Response<Body> {
+pub(crate) async fn handle_bff_logout(State(st): AppSt, h: H) -> Response<Body> {
     if let Ok(Some(cid)) = parse_host_session_cookie(&h) {
         let _ = st.bff_sessions.0.lock().map(|mut g| g.remove(&cid));
     }

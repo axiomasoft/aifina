@@ -4,7 +4,6 @@ use crate::tenant_tx::map_sqlx_error;
 use aifina_core::ProblemDetails as P;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-
 /// PostgreSQL `NOTIFY` channel carrying committed `(generation, counter)` auth epoch bumps.
 pub const AUTH_EPOCH_NOTIFY_CHANNEL: &str = "aifina_auth_epoch_invalidation";
 /// 21-table `aifina_cp` ownership/GRANT matrix (`table:applier_sel:rt_upd`).
@@ -54,17 +53,13 @@ pub struct CursorReconciler {
     pub last_outbox_id: i64,
 }
 type R<T> = Result<T, P>;
+type Rows = Vec<OutboxReconciledRow>;
 fn pe(id: &str) -> impl FnOnce(sqlx::Error) -> P + '_ {
     move |e| map_sqlx_error(e, id).to_problem_details()
 }
 impl CursorReconciler {
     /// Polls committed `cp_entitlement_outbox` rows strictly below `pg_snapshot_xmin`.
-    pub async fn poll_committed_batch(
-        &mut self,
-        cp: &PgPool,
-        pod: &str,
-        lim: i64,
-    ) -> R<Vec<OutboxReconciledRow>> {
+    pub async fn poll_committed_batch(&mut self, cp: &PgPool, pod: &str, lim: i64) -> R<Rows> {
         let cap = lim.clamp(1, 1000);
         const X: &str = "SELECT pg_snapshot_xmin(pg_current_snapshot())::text";
         let xs: String = sqlx::query_scalar(X).fetch_one(cp).await.map_err(pe(pod))?;
@@ -96,18 +91,19 @@ impl CursorReconciler {
 }
 /// Atomically bumps `(generation, counter)` in `aifina_cp.auth_policy_epochs` and emits `NOTIFY`.
 pub async fn cp_bump_auth_epoch(p: &PgPool, k: &str, id: &str, b: bool) -> R<EpochPair> {
-    let q = sqlx::query_as(
-        "SELECT out_generation,out_counter FROM aifina_cp.cp_bump_auth_epoch($1,$2,$3)",
-    );
-    let r = q.bind(k).bind(id).bind(b).fetch_one(p).await;
+    const Q: &str = "SELECT out_generation,out_counter FROM aifina_cp.cp_bump_auth_epoch($1,$2,$3)";
+    let r = sqlx::query_as(Q)
+        .bind(k)
+        .bind(id)
+        .bind(b)
+        .fetch_one(p)
+        .await;
     Ok(EpochPair::row(r.map_err(pe(id))?))
 }
 /// Reads live `(generation, counter)` from `aifina_cp.auth_policy_epochs`.
 pub async fn cp_get_auth_epoch(p: &PgPool, k: &str, id: &str) -> R<EpochPair> {
-    let q = sqlx::query_as(
-        "SELECT generation,counter FROM aifina_cp.auth_policy_epochs WHERE scope_kind=$1 AND scope_id=$2",
-    );
-    let r = q.bind(k).bind(id).fetch_optional(p).await;
+    const Q: &str = "SELECT generation,counter FROM aifina_cp.auth_policy_epochs WHERE scope_kind=$1 AND scope_id=$2";
+    let r = sqlx::query_as(Q).bind(k).bind(id).fetch_optional(p).await;
     Ok(r.map_err(pe(id))?
         .map_or_else(EpochPair::default, EpochPair::row))
 }
@@ -123,10 +119,9 @@ pub async fn cp_cas_org_placement(p: &PgPool, i: (&str, &str, &str), e: i64, f: 
     let q = q.bind(i.0).bind(i.1).bind(i.2);
     q.bind(e).bind(f).fetch_one(p).await.map_err(pe(i.0))
 }
-/// Fetches `(placement_epoch, freeze_state)` from `org_placement` (reconciled with `cp_tenant_placement`).
+/// Fetches `(placement_epoch, freeze_state)` from the authoritative placement tuple.
 pub async fn cp_get_org_placement(p: &PgPool, org: &str) -> R<Option<(i64, String)>> {
-    let q = sqlx::query_as(
-        "SELECT placement_epoch,freeze_state FROM aifina_cp.org_placement WHERE org_id=$1 UNION ALL SELECT placement_epoch,freeze_state FROM aifina_cp.cp_tenant_placement WHERE org_id=$1 AND NOT EXISTS (SELECT 1 FROM aifina_cp.org_placement WHERE org_id=$1) LIMIT 1",
-    );
-    q.bind(org).fetch_optional(p).await.map_err(pe(org))
+    let r = super::TenantPodRepo::get_org_placement(p, org).await;
+    Ok(r.map_err(|e| e.to_problem_details())?
+        .map(|x| (x.placement_epoch, x.freeze_state)))
 }

@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering};
 use std::time::{Duration, Instant};
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
-
 const NOW: i64 = 1_780_000_000;
 fn jwt(sk: &SigningKey, kid: &str, c: &TenantCtx, ep: (u64, u64, u64, u64)) -> Res<String> {
     let cl = json!({"sub":c.actor_id.as_str(),"ten":c.tenant_id.as_str(),"org":c.org_id.as_str(),"sid":c.session_id.as_str(),"role":"builtin.owner","actor_kind":"human","policy_epoch_gen":ep.0,"policy_epoch":ep.1,"staff_epoch_gen":ep.2,"staff_epoch":ep.3,"visible_direction_ids":"*","read_sensitive":true,"iss":"https://portal.aifina.ru","aud":"aifina-api","exp":NOW+900,"nbf":NOW-5});
@@ -51,14 +50,12 @@ async fn ws_close(a: SocketAddr, j: &str, c: &reqwest::Client) -> Res<CloseFut> 
 }
 async fn serve(app: Router, stop: CancellationToken) -> Res<SocketAddr> {
     let l = TcpListener::bind("127.0.0.1:0").await?;
-    let a = l.local_addr()?;
-    let g = stop.cancelled_owned();
+    let (a, g) = (l.local_addr()?, stop.cancelled_owned());
     tokio::spawn(async move {
         let _ = axum::serve(l, app).with_graceful_shutdown(g).await;
     });
     Ok(a)
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res {
     let (ctx, pod) = (human_ctx("builtin.owner"), "pod_oidc_01");
@@ -121,7 +118,6 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         assert_eq!(req(c.get(&u_cur).bearer_auth(t)).await?.0, exp);
     }
     assert_eq!(srv.1.load(Ordering::Acquire), 1);
-
     let jwks2 = json!({"keys":[okp("k1",&sk1),okp("k2",&sk2)]}).to_string();
     *srv.0.lock().map_err(|_| "l")? = (Sc::OK, jwks2, true);
     let rot = jwt(&sk2, "k2", &ctx, (1, 1, 1, 1))?;
@@ -136,12 +132,10 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     srv.3.notify_waiters();
     let got = (t1.await??, t2.await??, srv.1.load(Ordering::Acquire));
     assert_eq!(got, (200, 200, 2));
-
     *srv.0.lock().map_err(|_| "l")? = (Sc::SERVICE_UNAVAILABLE, String::new(), false);
     let dn = jwt(&sk1, "down-kid", &ctx, (1, 1, 1, 1))?;
     let (s503, b503, _) = req(c.get(&u_cur).bearer_auth(&dn)).await?;
     assert!(s503 == 503 && b503["code"] == "aifina.infra.upstream_unavailable");
-
     let u_bff = format!("http://{a1}/api/v1/auth/bff/session");
     let (s, jb, sc) = req(c.post(&u_bff).bearer_auth(&j1)).await?;
     assert!(s == 201 && sc.starts_with("__Host-af_sess=") && !sc.contains("Domain="));
@@ -167,7 +161,6 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         let (got, jb, _) = req(rb).await?;
         assert!(got == exp && (exp != 403 || jb["code"] == "aifina.auth.csrf_rejected"));
     }
-
     let tu = |a: SocketAddr| format!("http://{a}/api/v1/personas/ws-ticket");
     let j2 = jwt(&sk1, "k1", &ctx, (1, 1, 2, 1))?;
     for (k, sid, tok, bg) in [
@@ -190,7 +183,6 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
             assert_eq!(req(c.post(tu(a1)).bearer_auth(&old)).await?.0, 401);
         }
     }
-
     let j_ok = jwt(&sk1, "k1", &ctx, (1, 2, 2, 1))?;
     let body = json!({"amount":{"minor":"1250050","currency":"RUB"},"targets":[{"inn":"7707083893","documentId":"pay_01J00000000000000000000001"}]});
     let amt: WireMoney = serde_json::from_value(body["amount"].clone())?;

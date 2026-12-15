@@ -490,14 +490,37 @@ ALTER FUNCTION aifina_cp.cp_mark_entitlement_outbox_delivered(BIGINT) OWNER TO a
 REVOKE ALL ON FUNCTION aifina_cp.cp_mark_entitlement_outbox_delivered(BIGINT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aifina_cp.cp_mark_entitlement_outbox_delivered(BIGINT) TO aifina_cp_runtime;
 
+DROP TRIGGER IF EXISTS trg_org_placement_monotonic ON aifina_cp.org_placement;
+CREATE TRIGGER trg_org_placement_monotonic
+    BEFORE UPDATE ON aifina_cp.org_placement
+    FOR EACH ROW EXECUTE FUNCTION aifina_cp.fn_guard_cp_placement_monotonic();
+
 CREATE OR REPLACE FUNCTION aifina_cp.cp_cas_org_placement(
     p_org_id TEXT, p_tenant_account_id TEXT, p_instance_id TEXT,
     p_pod_id TEXT, p_db_name TEXT, p_expected_epoch BIGINT, p_freeze_state TEXT
 )
 RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-DECLARE v_next BIGINT;
+DECLARE
+    v_next BIGINT;
+    v_tp_epoch BIGINT;
+    v_tp_pod TEXT;
+    v_tp_db TEXT;
+    v_tp_state TEXT;
 BEGIN
+    SELECT placement_epoch, pod_id, db_name, freeze_state
+    INTO v_tp_epoch, v_tp_pod, v_tp_db, v_tp_state
+    FROM aifina_cp.cp_tenant_placement
+    WHERE org_id = p_org_id
+    FOR UPDATE;
+
     IF p_expected_epoch = 0 THEN
+        IF v_tp_epoch IS NOT NULL AND (
+            v_tp_epoch <> 1 OR v_tp_pod IS DISTINCT FROM p_pod_id
+            OR v_tp_db IS DISTINCT FROM p_db_name OR v_tp_state IS DISTINCT FROM p_freeze_state
+        ) THEN
+            RAISE EXCEPTION 'ERR_CP_ORG_PLACEMENT_CAS: cp_tenant_placement already at epoch % state % for org %',
+                v_tp_epoch, v_tp_state, p_org_id USING ERRCODE = '40001';
+        END IF;
         INSERT INTO aifina_cp.org_placement (
             org_id, tenant_account_id, instance_id, pod_id, db_name, placement_epoch, freeze_state
         ) VALUES (
@@ -506,6 +529,12 @@ BEGIN
         RETURNING placement_epoch INTO v_next;
         RETURN v_next;
     END IF;
+
+    IF v_tp_epoch IS NOT NULL AND v_tp_epoch > p_expected_epoch THEN
+        RAISE EXCEPTION 'ERR_CP_ORG_PLACEMENT_CAS: cp_tenant_placement epoch % ahead of expected % for org %',
+            v_tp_epoch, p_expected_epoch, p_org_id USING ERRCODE = '40001';
+    END IF;
+
     UPDATE aifina_cp.org_placement
     SET instance_id = p_instance_id, pod_id = p_pod_id, db_name = p_db_name,
         placement_epoch = placement_epoch + 1, freeze_state = p_freeze_state, updated_at = now()
@@ -515,11 +544,11 @@ BEGIN
         RAISE EXCEPTION 'ERR_CP_ORG_PLACEMENT_CAS: stale placement_epoch % for org %',
             p_expected_epoch, p_org_id USING ERRCODE = '40001';
     END IF;
-    IF EXISTS (SELECT 1 FROM aifina_cp.cp_pod_catalog WHERE pod_id = p_pod_id) THEN
+    IF v_tp_epoch IS NOT NULL THEN
         UPDATE aifina_cp.cp_tenant_placement
         SET pod_id = p_pod_id, db_name = p_db_name, placement_epoch = v_next,
             freeze_state = p_freeze_state, updated_at = now()
-        WHERE org_id = p_org_id AND placement_epoch < v_next;
+        WHERE org_id = p_org_id;
     END IF;
     RETURN v_next;
 END;
@@ -527,6 +556,47 @@ $$;
 ALTER FUNCTION aifina_cp.cp_cas_org_placement(TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) OWNER TO aifina_cp_owner;
 REVOKE ALL ON FUNCTION aifina_cp.cp_cas_org_placement(TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION aifina_cp.cp_cas_org_placement(TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) TO aifina_cp_runtime;
+
+CREATE OR REPLACE FUNCTION aifina_cp.cp_cas_placement(
+    p_org_id TEXT, p_expected_epoch BIGINT, p_new_pod_id TEXT,
+    p_new_db_name TEXT, p_new_freeze_state TEXT DEFAULT 'ACTIVE'
+)
+RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    v_next_epoch BIGINT;
+    v_op_epoch BIGINT;
+BEGIN
+    PERFORM 1 FROM aifina_cp.cp_tenant_placement WHERE org_id = p_org_id FOR UPDATE;
+    SELECT placement_epoch INTO v_op_epoch
+    FROM aifina_cp.org_placement WHERE org_id = p_org_id FOR UPDATE;
+
+    IF v_op_epoch IS NOT NULL AND v_op_epoch > p_expected_epoch THEN
+        RAISE EXCEPTION 'ERR_CP_CAS_CONFLICT: org_placement epoch % ahead of expected % for org %',
+            v_op_epoch, p_expected_epoch, p_org_id USING ERRCODE = '40001';
+    END IF;
+
+    UPDATE aifina_cp.cp_tenant_placement
+    SET pod_id = p_new_pod_id, db_name = p_new_db_name,
+        placement_epoch = p_expected_epoch + 1, freeze_state = p_new_freeze_state, updated_at = now()
+    WHERE org_id = p_org_id AND placement_epoch = p_expected_epoch
+    RETURNING placement_epoch INTO v_next_epoch;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ERR_CP_CAS_CONFLICT: placement CAS failed for org % at expected epoch %',
+            p_org_id, p_expected_epoch USING ERRCODE = '40001';
+    END IF;
+
+    IF v_op_epoch IS NOT NULL THEN
+        UPDATE aifina_cp.org_placement
+        SET pod_id = p_new_pod_id, db_name = p_new_db_name,
+            placement_epoch = v_next_epoch, freeze_state = p_new_freeze_state, updated_at = now()
+        WHERE org_id = p_org_id;
+    END IF;
+    RETURN v_next_epoch;
+END;
+$$;
+ALTER FUNCTION aifina_cp.cp_cas_placement(TEXT, BIGINT, TEXT, TEXT, TEXT) OWNER TO aifina_cp_owner;
+REVOKE ALL ON FUNCTION aifina_cp.cp_cas_placement(TEXT, BIGINT, TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aifina_cp.cp_cas_placement(TEXT, BIGINT, TEXT, TEXT, TEXT) TO aifina_cp_runtime;
 
 CREATE OR REPLACE FUNCTION aifina_cp.cp_bump_auth_epoch(
     p_scope_kind TEXT, p_scope_id TEXT, p_bump_generation BOOLEAN DEFAULT FALSE

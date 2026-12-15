@@ -257,15 +257,19 @@ impl TenantPodRepo {
         org_id: &str,
     ) -> Result<Option<TenantPlacementRecord>, PgStoreError> {
         let row = sqlx::query(
-            "SELECT p.org_id, p.tenant_account_id, p.pod_id, p.db_name, p.affinity_bucket,
-                    p.quota_rank,
-                    COALESCE(op.placement_epoch, p.placement_epoch) AS placement_epoch,
-                    COALESCE(op.freeze_state, p.freeze_state) AS freeze_state,
-                    c.odyssey_rw_endpoint, c.odyssey_ro_endpoint, c.tier_kind
-             FROM aifina_cp.cp_tenant_placement p
-             JOIN aifina_cp.cp_pod_catalog c ON c.pod_id = p.pod_id
-             LEFT JOIN aifina_cp.org_placement op ON op.org_id = p.org_id
-             WHERE p.org_id = $1",
+            "WITH winner AS (
+                 SELECT org_id, tenant_account_id, pod_id, db_name, placement_epoch, freeze_state,
+                        (freeze_state = 'ACTIVE') AS is_active, 0 AS src FROM aifina_cp.org_placement WHERE org_id = $1
+                 UNION ALL
+                 SELECT org_id, tenant_account_id, pod_id, db_name, placement_epoch, freeze_state,
+                        (freeze_state = 'ACTIVE') AS is_active, 1 AS src FROM aifina_cp.cp_tenant_placement WHERE org_id = $1
+                 ORDER BY placement_epoch DESC, is_active ASC, src ASC LIMIT 1
+             )
+             SELECT w.org_id, w.tenant_account_id, w.pod_id, w.db_name,
+                    COALESCE(p.affinity_bucket, 0)::INT4 AS affinity_bucket, COALESCE(p.quota_rank, 100)::INT4 AS quota_rank,
+                    w.placement_epoch, w.freeze_state, c.odyssey_rw_endpoint, c.odyssey_ro_endpoint, c.tier_kind
+             FROM winner w JOIN aifina_cp.cp_pod_catalog c ON c.pod_id = w.pod_id
+             LEFT JOIN aifina_cp.cp_tenant_placement p ON p.org_id = w.org_id",
         )
         .bind(org_id)
         .fetch_optional(cp_pool)

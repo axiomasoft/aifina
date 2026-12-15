@@ -3,7 +3,6 @@ use aifina_core::{ProblemDetails as P, TenantCtx};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
 use aifina_store_pg::{PgPool, PlacementRouter, cp_get_org_placement};
 use std::{future::Future, sync::Arc};
-
 tokio::task_local! { static EXPECTED_EPOCH: i64; }
 /// Scopes expected `placement_epoch` for downstream [`PlacementGuardCommandBus`] writes.
 pub async fn with_expected_placement_epoch<F: Future>(epoch: i64, fut: F) -> F::Output {

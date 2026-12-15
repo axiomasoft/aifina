@@ -6,14 +6,11 @@ use axum::{Router, extract::Request, middleware::Next};
 use ed25519_dalek::SigningKey;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-
 type Map = Arc<Mutex<HashMap<String, (String, BearerSession)>>>;
 fn bucket(st: &ApiState) -> Map {
     static R: OnceLock<Mutex<HashMap<usize, Map>>> = OnceLock::new();
-    let mut g = R
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let m = R.get_or_init(Default::default);
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(g.entry(Arc::as_ptr(&st.ws_hub) as usize).or_default())
 }
 pub(crate) struct Reg<'a>(&'a ApiState);
