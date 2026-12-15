@@ -1,14 +1,12 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../frameTest';
 import {expect,it} from 'vitest';
-import fixture from '../../../../crates/aifina-studio/tests/fixtures/dual_persona.json';
-import shortfall from '../../../../crates/aifina-studio/tests/fixtures/owner_shortfall.json';
+import fixture from '../generated/schemas/dual_persona.json';
+import shortfall from '../generated/schemas/owner_shortfall.json';
 import {App} from '../App';
 import {PersonaProblem,type Ack,type Draft,type PersonaTransport,type Screen} from '../shell/personaTransport';
 
 it('renders Rust signals and posts the focused draft only on a matching receipt',async()=>{
-  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   const owner={role:'owner',screenKey:'studio.owner_cockpit',title:'Owner Cockpit'};
   const chief={role:'chief_accountant',screenKey:'studio.chief_workbench',title:'Chief Accountant Workbench'};
   const drafts=Array.from({length:3},(_,i):Draft=>({id:'doc-'+i,orgId:'org',cmdId:'cmd'+i,
@@ -71,7 +69,6 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
 });
 
 it('cancels the old workspace and ignores late activation after transport replacement',async()=>{
-  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   const owner={role:'owner',screenKey:'studio.owner_cockpit',title:'Previous owner'};
   const chief={role:'chief_accountant',screenKey:'studio.chief_workbench',title:'Previous accountant'};
   const calls:string[]=[];

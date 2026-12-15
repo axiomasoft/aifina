@@ -1,13 +1,12 @@
-// Thin React 19 / TypeScript transport client for AiFina 2.0 (`crates/aifina-api`).
-// STRICT: tsc --strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, 0 `any`, 0 `number` for money.
-
+import {canonicalBody} from './canonicalBody';
+import type {WireMoney} from '../money/wireMoney';
 import { fetchWithTimeout } from './http';
 
 export type MinorUnitsStr = string & { readonly __brand: 'MinorUnitsI64' };
 export type CurrencyCode = string & { readonly __brand: 'Iso4217Currency' };
 export type PrefixedUlid = string & { readonly __brand: 'PrefixedUlid' };
 
-export type MoneyDto = Readonly<{
+export type MoneyDto = WireMoney & Readonly<{
   minor: MinorUnitsStr;
   currency: CurrencyCode;
 }>;
@@ -251,7 +250,7 @@ export class AifinaApiClient {
   ): Promise<TResp> {
     const res = await this.request(path, { method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': idempotencyKey },
-      body: JSON.stringify(body), ...(signal ? { signal } : {}),
+      body: canonicalBody(body), ...(signal ? { signal } : {}),
     });
     return res.json() as Promise<TResp>;
   }

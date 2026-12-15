@@ -1,23 +1,25 @@
 # syntax=docker/dockerfile:1.7
-# Reproducible, rootless OCI container for Thin React 19 / TS Web UI (`apps/aifina-web`)
+# Reproducible, rootless OCI container for Thin Vue 3.5 / TS Web UI (`apps/aifina-web`)
 # (`USER 65532:65532`, `readOnlyRootFilesystem`-safe, strict CSP + sandboxed iframe headers).
 
-FROM docker.io/library/node:22.14.0-bookworm-slim AS builder
+FROM docker.io/library/node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS builder
 
 ARG SOURCE_DATE_EPOCH=1765000000
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
-    NODE_ENV=production
+    CI=true
 
 WORKDIR /src/apps/aifina-web
-COPY apps/aifina-web/package.json apps/aifina-web/package-lock.json ./
-RUN npm ci --ignore-scripts
-COPY apps/aifina-web/ ./
-RUN npm run build && npm run build:embed
+COPY apps/aifina-web/package.json apps/aifina-web/pnpm-lock.yaml apps/aifina-web/pnpm-workspace.yaml ./
+COPY apps/aifina-web/vendor/ vendor/
+RUN npm install -g pnpm@12.29.0 && pnpm install --frozen-lockfile
+COPY apps/aifina-web/src/ src/
+COPY apps/aifina-web/index.html apps/aifina-web/vite*.ts apps/aifina-web/tsconfig.json ./
+RUN pnpm build && pnpm run build:embed
 
 FROM docker.io/nginxinc/nginx-unprivileged:1.27-alpine
 
 LABEL org.opencontainers.image.title="aifina-web" \
-      org.opencontainers.image.description="AiFina 2.0 Thin React 19 / TS Managed Forms 2.0 Renderer" \
+      org.opencontainers.image.description="AiFina 2.0 Thin Vue 3.5 / TS Managed Forms 2.0 Renderer" \
       org.opencontainers.image.vendor="Axioma Platform Team" \
       org.opencontainers.image.licenses="Apache-2.0"
 
@@ -42,6 +44,7 @@ EOF
 
 USER 65532:65532
 COPY --from=builder --chown=65532:65532 /src/apps/aifina-web/dist /usr/share/nginx/html
+COPY --from=builder --chown=65532:65532 /src/apps/aifina-web/dist-embed /usr/share/nginx/html/embed
 
 EXPOSE 8080
 CMD ["nginx", "-g", "daemon off;"]

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../frameTest';
 import {expect, it, vi} from 'vitest';
 import {parsePrefixedUlid, type UiSchemaV2} from '../transport/apiClient';
 import {AfFormRenderer} from '../ui-schema/AfFormRenderer';
@@ -30,7 +29,6 @@ function fleet(version: 1 | 2): UiSchemaV2 {
 }
 
 it('restores Fleet 1 and remounts the same extension only when the revision changes', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubEnv('VITE_STUDIO_SANDBOX_ORIGIN', 'https://sandbox.example');
   const host = document.createElement('div');
   document.body.append(host);

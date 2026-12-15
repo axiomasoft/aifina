@@ -1,22 +1,32 @@
-/**
- * Thin React 19 / TS White-Label Theme Consumer (`apps/aifina-web/src/theme/applyBrandTokens.ts`).
- *
- * Consumes pre-compiled `DTCG 2025.10 oklch` JSON (`dtcg_brand_tokens_jcs`) from
- * `GET /api/v1/partner/whitelabel/theme` with 0% color math or business logic.
- * Strictly protects `ax.color.accounting.red_storno` and `ax.color.status.danger`
- * (never overridden by partner JSON; zero `#RRGGBB` hex literals).
- */
+import light from './light.json';
+import dark from './dark.json';
 
-export const IMMUTABLE_RED_STORNO_OKLCH = 'oklch(0.5500 0.2200 27.00)';
-export const IMMUTABLE_STATUS_DANGER_OKLCH = 'oklch(0.5500 0.2200 27.00)';
+function css(token: {$value: {components: number[]}}) {
+  return 'oklch(' + token.$value.components.join(' ') + ')';
+}
+const day = light.ax.color;
+const night = dark.ax.color;
+export const IMMUTABLE_RED_STORNO_OKLCH = css(day.accounting.red_storno.$root);
+export const IMMUTABLE_STATUS_DANGER_OKLCH = css(day.status.danger);
+export const DEFAULT_BRAND_ACCENT_LIGHT = css(day.accent);
+export const DEFAULT_BRAND_ON_ACCENT_LIGHT = css(day.surface);
+export const DEFAULT_BRAND_SURFACE_LIGHT = css(day.surface);
+export const DEFAULT_BRAND_ACCENT_DARK = css(night.accent);
+export const DEFAULT_BRAND_ON_ACCENT_DARK = css(night.canvas);
+export const DEFAULT_BRAND_SURFACE_DARK = css(night.surface);
 
-export const DEFAULT_BRAND_ACCENT_LIGHT = 'oklch(0.4900 0.2000 262.00)';
-export const DEFAULT_BRAND_ON_ACCENT_LIGHT = 'oklch(0.9900 0.0000 0.00)';
-export const DEFAULT_BRAND_SURFACE_LIGHT = 'oklch(0.9850 0.0050 262.00)';
-
-export const DEFAULT_BRAND_ACCENT_DARK = 'oklch(0.7300 0.1400 255.00)';
-export const DEFAULT_BRAND_ON_ACCENT_DARK = 'oklch(0.1500 0.0100 255.00)';
-export const DEFAULT_BRAND_SURFACE_DARK = 'oklch(0.1600 0.0120 255.00)';
+function protect(target: StyleTarget, mode: 'light'|'dark') {
+  const {accounting, status, tax, canvas, ink, focus} = mode === 'dark' ? night : day;
+  target.setProperty('--af-canvas', css(canvas));
+  target.setProperty('--af-ink', css(ink));
+  target.setProperty('--af-focus', css(focus));
+  target.setProperty('--af-color-accounting-red-storno', css(accounting.red_storno.$root));
+  target.setProperty('--af-color-accounting-red-storno-fg', css(accounting.red_storno.fg));
+  target.setProperty('--af-color-accounting-debit', css(accounting.debit));
+  target.setProperty('--af-color-accounting-credit', css(accounting.credit));
+  target.setProperty('--af-color-status-danger', css(status.danger));
+  target.setProperty('--af-color-tax-urgent', css(tax.urgent));
+}
 
 export interface StyleTarget {
   setProperty(name: string, value: string): void;
@@ -87,7 +97,7 @@ function defaultTokens(mode: 'light' | 'dark'): AppliedBrandTokens {
     onAccent: mode === 'dark' ? DEFAULT_BRAND_ON_ACCENT_DARK : DEFAULT_BRAND_ON_ACCENT_LIGHT,
     surface: mode === 'dark' ? DEFAULT_BRAND_SURFACE_DARK : DEFAULT_BRAND_SURFACE_LIGHT,
     redStorno: IMMUTABLE_RED_STORNO_OKLCH,
-    statusDanger: IMMUTABLE_STATUS_DANGER_OKLCH,
+    statusDanger: mode === 'dark' ? css(night.status.danger) : IMMUTABLE_STATUS_DANGER_OKLCH,
   };
 }
 
@@ -126,7 +136,7 @@ export function applyBrandTokens(params: {
           surface: readCssOklch(modeTokens?.surface, fallback.surface),
           // Immutable semantic tokens are NEVER read from partner JSON.
           redStorno: IMMUTABLE_RED_STORNO_OKLCH,
-          statusDanger: IMMUTABLE_STATUS_DANGER_OKLCH,
+          statusDanger: mode === 'dark' ? css(night.status.danger) : IMMUTABLE_STATUS_DANGER_OKLCH,
         };
       }
     } catch {
@@ -138,8 +148,7 @@ export function applyBrandTokens(params: {
     target.setProperty('--af-brand-accent', resolved.accent);
     target.setProperty('--af-brand-on-accent', resolved.onAccent);
     target.setProperty('--af-brand-surface', resolved.surface);
-    target.setProperty('--af-color-accounting-red-storno', IMMUTABLE_RED_STORNO_OKLCH);
-    target.setProperty('--af-color-status-danger', IMMUTABLE_STATUS_DANGER_OKLCH);
+    protect(target, mode);
   }
 
   return resolved;
@@ -154,8 +163,7 @@ export function resetBrandTokens(
     target.setProperty('--af-brand-accent', defaults.accent);
     target.setProperty('--af-brand-on-accent', defaults.onAccent);
     target.setProperty('--af-brand-surface', defaults.surface);
-    target.setProperty('--af-color-accounting-red-storno', IMMUTABLE_RED_STORNO_OKLCH);
-    target.setProperty('--af-color-status-danger', IMMUTABLE_STATUS_DANGER_OKLCH);
+    protect(target, mode);
   }
   return defaults;
 }

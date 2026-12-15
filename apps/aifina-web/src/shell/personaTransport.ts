@@ -1,5 +1,5 @@
-import {ordered} from '../grid/gridTransport';
-import {fetchWithTimeout} from '../transport/http';
+import {canonicalBody} from '../transport/canonicalBody';
+import {bff} from '../transport/bffClient';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 
 export type Destination = {role:string; title:string; screenKey:string};
@@ -25,14 +25,12 @@ export interface PersonaTransport {
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
 export async function request<T>(path:string,body?:object,key?:string,signal?:AbortSignal):Promise<T>{
-  const token=sessionStorage.getItem('aifina.bearer');
   const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
-  if(token) headers.Authorization='Bearer '+token;
   if(key) headers['Idempotency-Key']=key;
   const init:RequestInit={headers,credentials:'same-origin'};
   if(signal)init.signal=signal;
-  if(body){headers['Content-Type']='application/json';init.method='POST';init.body=JSON.stringify(ordered(body));}
-  const response=await fetchWithTimeout('/api/v1/'+path,init);
+  if(body){headers['Content-Type']='application/json';init.method='POST';init.body=canonicalBody(body);}
+  const response=await bff.request('/api/v1/'+path,init);
   return response.json() as Promise<T>;
 }
 export const personaTransport:PersonaTransport={

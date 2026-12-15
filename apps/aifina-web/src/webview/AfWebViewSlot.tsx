@@ -1,4 +1,4 @@
-import {useLayoutEffect, useRef, useState} from 'react';
+import {defineComponent, shallowRef, onUnmounted} from 'vue';
 import type {UiNodeBase} from '../transport/apiClient';
 
 function object(v:unknown): v is Record<string,unknown> {
@@ -38,22 +38,21 @@ export function AfWebViewSlot({node,proxyOrigin}: {node:UiNodeBase;proxyOrigin?:
     node={node} proxyOrigin={proxyOrigin}/>;
 }
 
-function MountedSlot({node,proxyOrigin}:{node:UiNodeBase;proxyOrigin?:string|undefined}) {
-  const loaded=useRef(false);
-  const [revoked,revoke]=useState(false);
-  const frame=useRef<HTMLIFrameElement>(null);
-  const [nonce]=useState(()=>crypto.randomUUID());
+const MountedSlot = defineComponent(({node,proxyOrigin}:{node:UiNodeBase;proxyOrigin?:string|undefined}) => {
+  const loaded=shallowRef(false);
+  const revoked=shallowRef(false);
+  const frame=shallowRef<HTMLIFrameElement|null>(null);
+  const nonce=crypto.randomUUID();
   const resource=node.resourceUri ?? '';
   const extension=node.extensionId ?? '';
   const proxy=URL.canParse(proxyOrigin ?? '') ? new URL(proxyOrigin!) : null;
-  const valid=!revoked && proxy?.protocol==='https:' && proxy.origin===proxyOrigin && proxy.origin!==location.origin &&
+  const valid=proxy?.protocol==='https:' && proxy.origin===proxyOrigin && proxy.origin!==location.origin &&
     /^ext_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(extension) &&
     /^(ui|axioma-ext|aifina-ext):\/\/[a-z0-9._/-]+$/.test(resource) && resource.split('/').slice(2).every(s=>s && s!=='.' && s!=='..');
-  useLayoutEffect(()=>{
-    if (!valid) return;
+  if (valid) {
     let initialized=false;
     function receive(event:MessageEvent<unknown>) {
-      const guest=frame.current?.contentWindow;
+      const guest=frame.value?.contentWindow;
       if (!guest || event.source!==guest || event.origin!=='null' || !object(event.data)) return;
       const msg=event.data;
       if(msg.nonce!==nonce || msg.jsonrpc!=='2.0') return;
@@ -63,20 +62,20 @@ function MountedSlot({node,proxyOrigin}:{node:UiNodeBase;proxyOrigin?:string|und
       if(hasScope(msg)){reply({error:{code:-32602,message:'Scope is host-owned'}});return;}
       if(msg.method==='ui/initialize' && !initialized && (typeof msg.id==='string' || Number.isSafeInteger(msg.id))){initialized=true;reply({result:{protocolVersion:'2026-01-26'}});return;}
       if(initialized && msg.method==='aifina/notifications/focus-exit' && object(msg.params)){
-        if(frame.current && (msg.params.direction==='forward' || msg.params.direction==='backward'))
-          exitFocus(frame.current,msg.params.direction==='backward');
+        if(frame.value && (msg.params.direction==='forward' || msg.params.direction==='backward'))
+          exitFocus(frame.value,msg.params.direction==='backward');
         return;
       }
       reply({error:{code:-32601,message:'Method unavailable'}});
     }
     window.addEventListener('message',receive);
-    return ()=>window.removeEventListener('message',receive);
-  },[nonce,valid]);
-  if(!valid || !proxy) return <span role="status">Extension unavailable</span>;
+    onUnmounted(()=>window.removeEventListener('message',receive));
+  }
+  if(!valid || !proxy) return () => <span role="status">Extension unavailable</span>;
   const src=new URL('/extensions/'+extension,proxy.origin);
   src.searchParams.set('resource',resource);
   src.hash=nonce;
-  return <iframe tabIndex={0} onLoad={()=>{if(loaded.current) revoke(true); loaded.current=true;}} ref={frame} title={node.label ?? extension} src={src.href}
-    sandbox="allow-scripts" referrerPolicy="no-referrer" height={Math.min(2400,Math.max(120,node.minHeightPx ?? 120))}
+  return () => revoked.value ? null : <iframe tabindex={0} onLoad={()=>{if(loaded.value) revoked.value=true; loaded.value=true;}} ref={frame} title={node.label ?? extension} src={src.href}
+    sandbox="allow-scripts" referrerpolicy="no-referrer" height={Math.min(2400,Math.max(120,node.minHeightPx ?? 120))}
     />;
-}
+}, {props:['node','proxyOrigin']});

@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../../frameTest';
 import {expect, it} from 'vitest';
 import {App} from '../../App';
 import {type Filters,type FormTransport,type WindowPage} from '../../grid/gridTransport';
 
 it('mounts the account card, fences filter replies and keeps focus through a draft acknowledgement',async ()=>{
-  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   const host=document.createElement('div'); document.body.append(host);
   const root=createRoot(host);
   const filters:Filters={accountId:'acc_01J00000000000000000000051',currency:'EUR',bookCode:'MGMT',period:{start:'2026-03-01',end:'2026-03-31'}};

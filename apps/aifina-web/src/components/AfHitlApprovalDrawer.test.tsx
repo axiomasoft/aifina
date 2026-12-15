@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../frameTest';
 import {expect, it, vi} from 'vitest';
 import {App} from '../App';
 import {AfHitlApprovalDrawer} from './AfHitlApprovalDrawer';
 
 it('keeps confirmations on one proposal, forgets submitted proofs and aborts on close', async () => {
-  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -60,7 +58,6 @@ it('keeps confirmations on one proposal, forgets submitted proofs and aborts on 
 });
 
 it('resets the open approval drawer and aborts pending confirmation when org changes', async () => {
-  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);

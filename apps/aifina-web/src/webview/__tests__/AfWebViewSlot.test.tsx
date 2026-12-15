@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../../frameTest';
 import {expect,it,vi} from 'vitest';
 import {AfFormRenderer} from '../../ui-schema/AfFormRenderer';
 import type {PrefixedUlid,UiSchemaV2} from '../../transport/apiClient';
 
 it('binds RPC and focus to the mounted opaque document and revokes on reload',async()=>{
-  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   const host=document.createElement('div');document.body.append(host);
   const root=createRoot(host);
   const proxy='https://sandbox.example';

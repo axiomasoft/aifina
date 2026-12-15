@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import {act,createRoot} from '../frameTest';
 import { expect, it, vi } from 'vitest';
-import schema from '../../../../crates/aifina-migration/src/opening/wizard.json';
+import schema from '../generated/schemas/wizard.json';
 import { MigrationWizardSlot } from './MigrationWizardSlot';
 
 it('loads the D73 schema and reads a document difference through its declared route', async () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json(schema))
     .mockResolvedValueOnce(Response.json({ difference: { minor: '0', currency: 'RUB' } }));

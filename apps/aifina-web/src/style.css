@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+@theme inline {
+  --color-brand: var(--af-brand-accent);
+  --color-paper: var(--af-brand-surface);
+}
+@layer base {
+  body { background:var(--af-canvas); color:var(--af-ink); }
+  header, main { padding:1.5rem; }
+  header { display:flex; align-items:center; justify-content:space-between; background:var(--af-brand-surface); }
+  h1, h2 { font-size:1.5rem; margin-block:1rem; }
+  button, input, select, textarea { padding:.5rem; margin:.25rem; border:1px solid currentColor; border-radius:.4rem; }
+  button { cursor:pointer; }
+  button:hover, button[aria-pressed=true] { color:var(--af-brand-accent); }
+  :focus-visible { outline:2px solid var(--af-focus); }
+  [role=alert] { color:var(--af-color-status-danger); padding:1rem; }
+}

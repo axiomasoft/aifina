@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "aifina.ui/v2",
+  "schemaId": "migration.wizard",
+  "revisionId": "cst_01J9Z8K4M2N6P8Q0R2S4T6V8W1",
+  "entityRef": "migration.run",
+  "title": "D73 migration",
+  "brandOklch": [
+    "0.62",
+    "0.14",
+    "245"
+  ],
+  "root": {
+    "id": "wizard",
+    "component": "AfPage",
+    "children": [
+      {
+        "id": "batch",
+        "component": "AfSection",
+        "title": "Review staged rows"
+      },
+      {
+        "id": "confirm",
+        "component": "AfSection",
+        "title": "Confirm account mappings"
+      },
+      {
+        "id": "opening",
+        "component": "AfSection",
+        "title": "Post opening balances"
+      },
+      {
+        "id": "sync",
+        "component": "AfSection",
+        "title": "Apply donor revision"
+      },
+      {
+        "id": "reconciliation",
+        "component": "AfSection",
+        "title": "Reconciliation certificate"
+      },
+      {
+        "id": "diff",
+        "component": "AfSection",
+        "title": "Parallel run differences"
+      }
+    ]
+  },
+  "operations": {
+    "confirm": {
+      "key": "migration.confirm_mapping",
+      "path": "migration/confirm",
+      "write": true,
+      "example": {
+        "runId": "",
+        "batchId": "",
+        "donorId": "",
+        "cutoffDate": "",
+        "currency": "RUB",
+        "mappings": {
+          "51": {
+            "target": "51",
+            "sourceClass": "CurrentAsset",
+            "targetClass": "CurrentAsset"
+          }
+        },
+        "seeds": {}
+      }
+    },
+    "opening": {
+      "key": "migration.post_opening",
+      "path": "migration/opening",
+      "write": true,
+      "example": {
+        "runId": ""
+      }
+    },
+    "sync": {
+      "key": "migration.sync_document",
+      "path": "migration/sync",
+      "write": true,
+      "example": {
+        "runId": "",
+        "documentId": "",
+        "date": "",
+        "entry": {
+          "debit": "",
+          "credit": "",
+          "amount": {
+            "minor": "0",
+            "currency": "RUB"
+          }
+        }
+      }
+    },
+    "reconciliation": {
+      "key": "migration.reconciliation",
+      "path": "migration/reconciliation",
+      "write": false,
+      "example": {
+        "runId": ""
+      }
+    },
+    "diff": {
+      "key": "migration.document_diff",
+      "path": "migration/diff",
+      "write": false,
+      "example": {
+        "runId": "",
+        "documentId": "",
+        "expected": {
+          "minor": "0",
+          "currency": "RUB"
+        }
+      }
+    },
+    "batch": {
+      "key": "migration.reconciliation",
+      "path": "migration/reconciliation",
+      "write": false,
+      "example": {
+        "batchId": "",
+        "after": null
+      }
+    }
+  }
+}

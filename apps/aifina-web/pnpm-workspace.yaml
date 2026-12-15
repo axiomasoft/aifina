@@ -1,0 +1,7 @@
+packageExtensions:
+  '@nuxt/ui@4':
+    peerDependencies:
+      vue: '^3.5.44'
+allowBuilds:
+  esbuild: true
+  vue-demi: true

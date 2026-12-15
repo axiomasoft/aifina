@@ -1,0 +1,27 @@
+{
+  "free_cash": {
+    "kind": "AxfSignalData", "intent": "danger",
+    "value": {"minor": "-16", "currency": "RUB"},
+    "comparison": {"minor": "70", "currency": "RUB"}
+  },
+  "tax_reserve": {
+    "kind": "AxfSignalData", "intent": "danger", "scheduledDays": [5, 25, 28],
+    "value": {"minor": "36", "currency": "RUB"},
+    "comparison": {"minor": "0", "currency": "RUB"}
+  },
+  "profit_mtd": {
+    "kind": "AxfSignalData", "intent": "neutral",
+    "value": {"minor": "0", "currency": "RUB"},
+    "comparison": {"minor": "0", "currency": "RUB"}
+  },
+  "forecast_minimum": {
+    "kind": "AxfSignalData", "intent": "danger",
+    "value": {"minor": "-16", "currency": "RUB"},
+    "comparison": {"minor": "70", "currency": "RUB"}
+  },
+  "overdue_receivables": {
+    "kind": "AxfSignalData", "intent": "neutral",
+    "value": {"minor": "0", "currency": "RUB"},
+    "comparison": {"minor": "0", "currency": "RUB"}
+  }
+}

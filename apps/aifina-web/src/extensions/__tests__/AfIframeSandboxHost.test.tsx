@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import {act,createRoot} from '../../frameTest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AfIframeSandboxHost, type AfKillReason } from '../AfIframeSandboxHost';
 import { assertFirstPartyModuleFederation } from '../mfFirstPartyGuard';
@@ -12,7 +11,6 @@ describe('SEP-1865 AfIframeSandboxHost & mfFirstPartyGuard', () => {
   });
 
   it('enforces sandbox, opaque origin pin, protocol bans, debounce, capability mint, and kill-switch', async () => {
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     vi.useFakeTimers();
 
     const onToolCall = vi.fn(async () => ({ ok: true }));
@@ -155,7 +153,6 @@ describe('SEP-1865 AfIframeSandboxHost & mfFirstPartyGuard', () => {
   });
 
   it('unmounts immediately on SECURITY_REVOKED and blocks 3rd-party MF 2.0', async () => {
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);

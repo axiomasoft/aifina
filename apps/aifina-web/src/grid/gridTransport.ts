@@ -1,5 +1,7 @@
+import {canonicalBody} from '../transport/canonicalBody';
+import {parseWireJson} from "../money/wireMoney";
 import { AifinaApiClient, parseMoneyDto } from '../transport/apiClient';
-import { fetchWithTimeout } from '../transport/http';
+import {bff} from '../transport/bffClient';
 
 export type Filters = {accountId: string; bookCode: string; currency: string; period: {start: string; end: string}};
 export type Cursor = {sortKey: string; ulid: string};
@@ -17,20 +19,11 @@ export interface FormTransport {
   edit(input: Edit): Promise<Receipt>;
 }
 
-// These request DTOs contain only strings, bounded integers, objects and null.
-export function ordered(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(ordered);
-  return Object.fromEntries(Object.entries(value).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([k,v]) => [k,ordered(v)]));
-}
-
 async function post<T>(path: string, input: WindowInput | Edit, signal?: AbortSignal): Promise<T> {
-  const token = sessionStorage.getItem('aifina.bearer');
-  const res = await fetchWithTimeout(path, {method: 'POST', ...(signal ? {signal} : {}), credentials: 'same-origin',
-    headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer '+token} : {})},
-    body: JSON.stringify(ordered(input))});
-  return res.json() as Promise<T>;
+  const res = await bff.request(path, {method: 'POST', ...(signal ? {signal} : {}), credentials: 'same-origin',
+    headers: {'Content-Type':'application/json'},
+    body: canonicalBody(input)});
+  return parseWireJson(await res.text()) as T;
 }
 export const apiTransport: FormTransport = {
   window: (input, signal) => post('/api/v1/analytics/grid-window', input, signal),
@@ -39,7 +32,7 @@ export const apiTransport: FormTransport = {
 export function siblingFormTransport(client: AifinaApiClient): FormTransport {
   const send = async <T>(path: string, input: WindowInput | Edit, signal?: AbortSignal): Promise<T> => {
     const response = await client.request(path, { method: 'POST', ...(signal ? {signal} : {}),
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ordered(input)) });
+      headers: { 'Content-Type': 'application/json' }, body: canonicalBody(input) });
     return response.json() as Promise<T>;
   };
   return {

@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
-import {createRoot} from 'react-dom/client';
+import {act,createRoot} from '../frameTest';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {App} from '../App';
 import {AfDataGrid} from './AfDataGrid';
@@ -73,7 +72,6 @@ function pending<T>() {
 const host = document.createElement('div');
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
-  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   // happy-dom has no layout. Give the real virtualizer the viewport's measured height.
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(256);
   document.body.append(host);

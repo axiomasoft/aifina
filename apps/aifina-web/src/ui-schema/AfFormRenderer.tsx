@@ -1,52 +1,61 @@
 /// <reference types="vite/client" />
 import {AfWebViewSlot} from '../webview/AfWebViewSlot';
-import {useLayoutEffect, useRef, useState} from 'react';
+import {defineComponent, shallowRef, watch} from 'vue';
+import {state} from '../state';
 import {parseMoneyDto, validateUiSchemaCatalog, type UiNodeBase, type UiSchemaV2} from '../transport/apiClient';
 import {AfDataGrid} from '../grid/AfDataGrid';
 import {type Filters, type FormTransport} from '../grid/gridTransport';
 
-function MoneyInput({node, currency, rowId, transport, nextId}: {
+const MoneyInput = defineComponent((props: {
   node:UiNodeBase; currency:string; rowId:string; transport:FormTransport; nextId:()=>string;
-}) {
-  const [draft,setDraft]=useState('');
-  const [error,setError]=useState('');
-  const confirmed=useRef('');
-  const latest=useRef('');
-  const composing=useRef(false);
-  const input=useRef<HTMLInputElement>(null);
-  const caret=useRef<[number,number] | null>(null);
-  useLayoutEffect(()=>{
-    if(caret.current && input.current===document.activeElement)
-      input.current?.setSelectionRange(...caret.current);
-    caret.current=null;
-  },[draft]);
+}) => {
+  const [draftRef,setDraft]=state('');
+  const [errorRef,setError]=state('');
+  const confirmed=shallowRef('');
+  const latest=shallowRef('');
+  const composing=shallowRef(false);
+  const input=shallowRef<HTMLInputElement|null>(null);
+  const caret=shallowRef<[number,number] | null>(null);
+  watch(()=>draftRef.value,()=>{
+    if(caret.value && input.value===document.activeElement)
+      input.value?.setSelectionRange(...caret.value);
+    caret.value=null;
+  },{flush:"post"});
+  return () => {
+    const draft = draftRef.value;
+    const error = errorRef.value;
+  const {node,currency,rowId,transport,nextId}=props;
   const submit=async () => {
-    if(composing.current) return;
-    const id=nextId(); latest.current=id;
+    if(composing.value) return;
+    const id=nextId(); latest.value=id;
     try {
       const ack=await transport.edit({rowId,field:node.bind?.slice(1) ?? node.id,
         value:{currency,minor:draft},clientOpId:id});
-      if(latest.current!==id || ack.ackClientOpId!==id) return;
+      if(latest.value!==id || ack.ackClientOpId!==id) return;
       const value=parseMoneyDto(ack.patch[0]?.value);
-      if(input.current && value.minor!==input.current.value) caret.current=[input.current.selectionStart ?? 0,input.current.selectionEnd ?? 0];
-      confirmed.current=value.minor; setDraft(value.minor); setError('');
-    } catch(e) {if(latest.current===id) setError(String(e));}
+      if(input.value && value.minor!==input.value.value) caret.value=[input.value.selectionStart ?? 0,input.value.selectionEnd ?? 0];
+      confirmed.value=value.minor; setDraft(value.minor); setError('');
+    } catch(e) {if(latest.value===id) setError(String(e));}
   };
-  return <label>{node.label} <input ref={input} value={draft} onChange={e=>{
-    latest.current='';setDraft(e.target.value);
-  }} onCompositionStart={()=>{composing.current=true;latest.current='';}}
-    onCompositionEnd={()=>{composing.current=false;}} onKeyDown={e=>{
-    if(composing.current || e.nativeEvent.isComposing)return;
+  return <label>{node.label} <input ref={input} value={draft} onInput={e=>{
+    latest.value='';setDraft((e.target as HTMLInputElement).value);
+  }} onCompositionstart={()=>{composing.value=true;latest.value='';}}
+    onCompositionend={()=>{composing.value=false;}} onKeydown={e=>{
+    if(composing.value || e.isComposing)return;
     if(e.key==='Enter'){e.preventDefault();void submit();}
-    if(e.key==='Escape'){latest.current='';setDraft(confirmed.current);setError('');}
-  }} onBlur={()=>{if(draft!==confirmed.current)void submit();}}/>{error && <span role="alert">{error}</span>}</label>;
-}
+    if(e.key==='Escape'){latest.value='';setDraft(confirmed.value);setError('');}
+  }} onBlur={()=>{if(draft!==confirmed.value)void submit();}}/>{error && <span role="alert">{error}</span>}</label>;
+  };
+}, {props:['node','currency','rowId','transport','nextId']});
 
-export function AfFormRenderer({schema,transport,initialFilters,route}:{
+export const AfFormRenderer = defineComponent((props:{
   route?:string; schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
-}) {
+}) => {
+  const [selectionRef,setSelection]=state({filters:props.initialFilters,epoch:0});
+  return () => {
+  const {schema,transport,initialFilters,route}=props;
   validateUiSchemaCatalog(schema);
-  const [selection,setSelection]=useState({filters:initialFilters,epoch:0});
+  const selection=selectionRef.value;
   function nextId() {
     // The HTTP preview fence survives unmounting and reopening the card.
     const key='aifina.preview.sequence';
@@ -57,7 +66,7 @@ export function AfFormRenderer({schema,transport,initialFilters,route}:{
   function render(node:UiNodeBase & {
     readonly readOnly?:boolean;
     readonly proCodeHookRef?:{readonly hookId:string};
-  }):React.ReactNode {
+  }):import('vue').VNode {
     if(node.component==='AfWebViewSlot') return <AfWebViewSlot key={JSON.stringify([schema.revisionId,node.id,node.extensionId,node.resourceUri])}
       node={node} proxyOrigin={import.meta.env.VITE_STUDIO_SANDBOX_ORIGIN}/>;
     if(node.component==='AfField' && node.readOnly===true)
@@ -68,14 +77,14 @@ export function AfFormRenderer({schema,transport,initialFilters,route}:{
       transport={transport} nextId={nextId}/>;
     if(node.component==='AfDataGrid') return <section key={node.id}>
       <form onSubmit={event=>{
-        event.preventDefault();const data=new FormData(event.currentTarget);
+        event.preventDefault();const data=new FormData(event.currentTarget as HTMLFormElement);
         const field=(k:string)=>String(data.get(k) ?? '');
         setSelection({epoch:selection.epoch+1,filters:{accountId:field('accountId'),currency:field('currency'),
           bookCode:field('bookCode'),period:{start:field('start'),end:field('end')}}});
       }}>
         {(['accountId','bookCode','currency','start','end'] as const).map(k=><label key={k}>{k}
           <input required name={k} type={k==='start'||k==='end'?'date':'text'}
-            defaultValue={k==='start'||k==='end'?initialFilters?.period[k]:initialFilters?.[k]}/></label>)}
+            value={k==='start'||k==='end'?initialFilters?.period[k]:initialFilters?.[k]}/></label>)}
         <button>Apply filters</button>
       </form>
       {selection.filters && node.queryRef==='reports.card' && <AfDataGrid key={selection.epoch} columns={node.columns ?? []}
@@ -87,4 +96,5 @@ export function AfFormRenderer({schema,transport,initialFilters,route}:{
   }
   const form=<>{schema.title && <h1>{schema.title}</h1>}{render(schema.root)}</>;
   return route ? <main data-route={route}>{form}</main> : form;
-}
+  };
+}, {props:['schema','transport','initialFilters','route']});

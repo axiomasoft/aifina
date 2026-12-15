@@ -224,7 +224,7 @@ pub fn lint_path(scan_root: &Path) -> Result<Vec<LintHit>, CiError> {
             }
             "sql" => scan_sql_file(&rel, &path, &patterns, &mut hits)?,
             "dart" => scan_dart_file(&rel, &path, &patterns, &mut hits)?,
-            "ts" | "tsx" => scan_ts_file(&rel, &path, &patterns, &mut hits)?,
+            "ts" | "tsx" | "vue" => scan_ts_file(&rel, &path, &patterns, &mut hits)?,
             "yaml" if rel.ends_with("pubspec.yaml") => scan_pubspec_yaml(&rel, &path, &mut hits)?,
             "json" if rel.ends_with("package.json") => scan_package_json(&rel, &path, &mut hits)?,
             "toml" if rel.ends_with("Cargo.toml") && scanning_canary => {

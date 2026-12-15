@@ -162,7 +162,7 @@ describe('applyBrandTokens', () => {
     expect(vars['--af-brand-accent']).toBe('oklch(0.7500 0.1300 245.00)');
     expect(vars['--af-brand-surface']).toBe('oklch(0.1500 0.0150 245.00)');
     expect(vars['--af-color-accounting-red-storno']).toBe(IMMUTABLE_RED_STORNO_OKLCH);
-    expect(vars['--af-color-status-danger']).toBe(IMMUTABLE_STATUS_DANGER_OKLCH);
+    expect(vars['--af-color-status-danger']).toBe('oklch(0.7852329 0.1246106 23.8535465)');
 
     // Switch back to Client A / Firm A (dark)
     const clientADark = applyBrandTokens({
@@ -174,13 +174,13 @@ describe('applyBrandTokens', () => {
     });
     expect(clientADark.accent).toBe('oklch(0.7600 0.1400 58.00)');
     expect(vars['--af-color-accounting-red-storno']).toBe(IMMUTABLE_RED_STORNO_OKLCH);
-    expect(vars['--af-color-status-danger']).toBe(IMMUTABLE_STATUS_DANGER_OKLCH);
+    expect(vars['--af-color-status-danger']).toBe('oklch(0.7852329 0.1246106 23.8535465)');
 
     // Logout / handover reset
     const afterLogout = resetBrandTokens('dark', target);
     expect(afterLogout.partnerFirmId).toBeNull();
     expect(vars['--af-color-accounting-red-storno']).toBe(IMMUTABLE_RED_STORNO_OKLCH);
-    expect(vars['--af-color-status-danger']).toBe(IMMUTABLE_STATUS_DANGER_OKLCH);
+    expect(vars['--af-color-status-danger']).toBe('oklch(0.7852329 0.1246106 23.8535465)');
   });
 
   it('falls back to defaults for colour values that are not a plain numeric oklch()', () => {

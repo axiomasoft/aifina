@@ -85,6 +85,12 @@ jobs:
               - ".github/workflows/ci.yml"
             web:
               - "apps/aifina-web/**"
+              - "contracts/studio/**"
+              - "contracts/openapi/aifina-v1.openapi.json"
+              - "ci/check-studio-schemas-sync.sh"
+              - "crates/aifina-studio/src/adapters/account_card.json"
+              - "crates/aifina-studio/tests/fixtures/*.json"
+              - "crates/aifina-migration/src/opening/wizard.json"
               - ".github/workflows/ci.yml"
             pg:
               - "infra/pg19/**"
@@ -283,8 +289,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run typecheck
+      - run: npm install -g pnpm@12.29.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: bash ../../ci/check-studio-schemas-sync.sh
 
   # CI gate requires both clippy and the shards, so they can run in parallel.
   rust-test:
@@ -489,9 +498,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
-      - run: npm run build
+      - run: npm install -g pnpm@12.29.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - run: node scripts/check-no-table-v8.mjs
+      - run: pnpm run build:embed
 
   ci-gate:
     name: CI gate

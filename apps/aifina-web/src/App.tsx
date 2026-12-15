@@ -1,17 +1,15 @@
 import {AfHitlApprovalDrawer} from "./components/AfHitlApprovalDrawer";
-import {useState,type JSX} from 'react';
+import {defineComponent, ref} from 'vue';
 import {MigrationWizardSlot} from './routes/MigrationWizardSlot';
 import {AfDualPersonaShell} from './shell/AfDualPersonaShell';
 import {personaTransport,type PersonaTransport} from './shell/personaTransport';
 import { applyBrandTokens, resetBrandTokens } from './theme/applyBrandTokens';
 import {
-  formatMoneyDto,
-  parseMoneyDto,
   parsePrefixedUlid,
   type UiSchemaV2,
 } from './transport/apiClient';
 
-import schemaJson from '../../../crates/aifina-studio/src/adapters/account_card.json';
+import schemaJson from './generated/schemas/account_card.json';
 import {AfFormRenderer} from './ui-schema/AfFormRenderer';
 import {apiTransport, type Filters,type FormTransport} from './grid/gridTransport';
 
@@ -24,12 +22,12 @@ export interface AppBrandContext {
   readonly mode?: 'light' | 'dark';
 }
 
-export function App(props?: { personaApi?:PersonaTransport; readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }): JSX.Element {
-  const [migration,setMigration]=useState(false);
-  const [approval,setApproval]=useState(false);
-  const [workspace,setWorkspace]=useState(!props?.schema && !props?.transport);
-  const sampleAmount = parseMoneyDto({ minor: '1250050', currency: 'RUB' });
-  const ctx = props?.brandContext;
+export const App = defineComponent((props: { personaApi?:PersonaTransport; readonly brandContext?: AppBrandContext; schema?:UiSchemaV2; transport?:FormTransport; initialFilters?:Filters }) => {
+  const migration=ref(false), approval=ref(false);
+  const workspace=ref(!props.schema && !props.transport);
+  return () => {
+
+  const ctx = props.brandContext;
   const brand =
     ctx !== undefined && ctx.dtcgBrandTokensJcs !== null
       ? applyBrandTokens({
@@ -41,17 +39,14 @@ export function App(props?: { personaApi?:PersonaTransport; readonly brandContex
       : resetBrandTokens('light');
   return (
     <main data-af-red-storno={brand.redStorno} data-af-brand-accent={brand.accent}>
-      <button onClick={()=>setApproval(v=>!v)}>{approval?"Close approval":"Review proposal"}</button>
-      {approval && <AfHitlApprovalDrawer key={ctx?.orgId}/>}
-      <button onClick={()=>setMigration(v=>!v)}>{migration?'Close migration':'Migration'}</button>
-      {migration?<MigrationWizardSlot/>:<><button onClick={()=>setWorkspace(v=>!v)}>{workspace?'Account card':'Workspace'}</button>
-      {workspace?<AfDualPersonaShell key={ctx?.orgId} api={props?.personaApi??personaTransport}/>:<>
-      <h1>{(props?.schema ?? BOOTSTRAP_SCHEMA).title}</h1>
-      <p data-testid="money-preview">{formatMoneyDto(sampleAmount)}</p>
-      <AfFormRenderer schema={props?.schema ?? BOOTSTRAP_SCHEMA} transport={props?.transport ?? apiTransport} initialFilters={props?.initialFilters}/>
+      <button onClick={()=>approval.value=!approval.value}>{approval.value?"Close approval":"Review proposal"}</button>
+      {approval.value && <AfHitlApprovalDrawer key={ctx?.orgId ?? ''}/>}
+      <button onClick={()=>migration.value=!migration.value}>{migration.value?'Close migration':'Migration'}</button>
+      {migration.value?<MigrationWizardSlot/>:<><button onClick={()=>workspace.value=!workspace.value}>{workspace.value?'Account card':'Workspace'}</button>
+      {workspace.value?<AfDualPersonaShell key={ctx?.orgId ?? ''} api={props.personaApi??personaTransport}/>:<>
+      <AfFormRenderer schema={props.schema ?? BOOTSTRAP_SCHEMA} transport={props.transport ?? apiTransport} initialFilters={props.initialFilters}/>
       </>}</>}
     </main>
   );
-}
-
-export default App;
+};
+}, {props:['personaApi','brandContext','schema','transport','initialFilters']});

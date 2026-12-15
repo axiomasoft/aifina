@@ -1,20 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import {defineComponent, shallowRef, onUnmounted} from 'vue';
+import {state} from '../state';
 import { request } from '../shell/personaTransport';
 import { validateUiSchemaCatalog, type UiSchemaV2 } from '../transport/apiClient';
 
 type Operation = { key: string; path: string; write: boolean; example: object };
 type Wizard = UiSchemaV2 & { operations: Record<string, Operation> };
 
-export function MigrationWizardSlot() {
-  const [schema, setSchema] = useState<Wizard>();
-  const [step, select] = useState('');
-  const [input, edit] = useState('');
-  const [result, show] = useState('');
-  const [busy, setBusy] = useState(false);
-  const retryKey = useRef('');
-  const operation = schema?.operations[step];
+export const MigrationWizardSlot = defineComponent(() => {
+  const [schemaRef, setSchema] = state<Wizard|undefined>(undefined);
+  const [stepRef, select] = state('');
+  const [inputRef, edit] = state('');
+  const [resultRef, show] = state('');
+  const [busyRef, setBusy] = state(false);
+  const retryKey = shallowRef('');
 
-  useEffect(() => {
+
+  {
     let active = true;
     request<Wizard>('ui/screens/migration.wizard').then(s => {
       validateUiSchemaCatalog(s);
@@ -22,14 +23,21 @@ export function MigrationWizardSlot() {
     }).catch(error => {
       if (active) show(String(error));
     });
-    return () => { active = false; };
-  }, []);
+    onUnmounted(() => { active = false; });
+  }
 
+  return () => {
+    const schema = schemaRef.value;
+    const step = stepRef.value;
+    const input = inputRef.value;
+    const result = resultRef.value;
+    const busy = busyRef.value;
+  const operation = schema?.operations[step];
   function selectStep(id: string) {
     select(id);
     edit(JSON.stringify(schema?.operations[id]?.example, null, 2));
     show('');
-    retryKey.current = '';
+    retryKey.value = '';
   }
 
   async function submit() {
@@ -40,8 +48,8 @@ export function MigrationWizardSlot() {
       if (!data || typeof data !== 'object' || Array.isArray(data)) {
         throw new Error('Expected a JSON object');
       }
-      if (operation.write) retryKey.current ||= crypto.randomUUID();
-      const response = await request<unknown>(operation.path, data, operation.write ? retryKey.current : undefined);
+      if (operation.write) retryKey.value ||= crypto.randomUUID();
+      const response = await request<unknown>(operation.path, data, operation.write ? retryKey.value : undefined);
       show(JSON.stringify(response, null, 2));
     } catch (error) {
       show(String(error));
@@ -59,13 +67,14 @@ export function MigrationWizardSlot() {
     )}</nav>
     {operation && <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label>Request JSON
-        <textarea rows={10} value={input} disabled={busy} onChange={event => {
-          edit(event.target.value);
-          retryKey.current = '';
+        <textarea rows={10} value={input} disabled={busy} onInput={event => {
+          edit((event.target as HTMLTextAreaElement).value);
+          retryKey.value = '';
         }}/>
       </label>
       <button disabled={busy}>{operation.write ? 'Submit' : 'Read'}</button>
     </form>}
     <pre aria-live="polite">{result}</pre>
   </section>;
-}
+  };
+}, {props:[]});

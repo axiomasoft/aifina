@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import {defineComponent, shallowRef, watch, onUnmounted} from 'vue';
 
 const FORBIDDEN_BOUNDARY_KEYS = new Set<string>(['org_id', 'orgId', 'tenant_id', 'tenantId']);
 const ALLOWED_TOOL_NAMES = new Set<string>(['aifina.query', 'aifina.command']);
@@ -58,7 +58,8 @@ function validateProxyUrls(proxyOrigin: string, proxySrc: string): void {
   }
 }
 
-export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
+export const AfIframeSandboxHost = defineComponent((props:AfIframeSandboxHostProps) => {
+  const {
   extensionId,
   proxyOrigin,
   proxySrc,
@@ -67,31 +68,30 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
   onMintCapability,
   onOpenLink,
   onFocusExit,
-  killReason,
-}) => {
+  } = props;
   validateProxyUrls(proxyOrigin, proxySrc);
 
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const initializedRef = useRef(false);
-  const killedRef = useRef(false);
-  const resizeTimerRef = useRef<number | null>(null);
-  const [slotHeight, setSlotHeight] = useState<number>(360);
-  const [mounted, setMounted] = useState<boolean>(true);
+  const iframeRef = shallowRef<HTMLIFrameElement | null>(null);
+  const initializedRef = shallowRef(false);
+  const killedRef = shallowRef(false);
+  const resizeTimerRef = shallowRef<number | null>(null);
+  const slotHeight = shallowRef(360);
+  const mounted = shallowRef(true);
 
   const postToView = (message: unknown): void => {
-    iframeRef.current?.contentWindow?.postMessage(message, '*');
+    iframeRef.value?.contentWindow?.postMessage(message, '*');
   };
 
-  useEffect(() => {
+  watch(() => props.killReason, (killReason, _, cleanup) => {
     if (killReason === undefined) return;
-    killedRef.current = true;
-    initializedRef.current = false;
-    if (resizeTimerRef.current !== null) {
-      window.clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = null;
+    killedRef.value = true;
+    initializedRef.value = false;
+    if (resizeTimerRef.value !== null) {
+      window.clearTimeout(resizeTimerRef.value);
+      resizeTimerRef.value = null;
     }
     if (killReason === 'SECURITY_REVOKED') {
-      setMounted(false);
+      mounted.value = false;
       return;
     }
     postToView({
@@ -100,22 +100,22 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
       method: 'ui/resource-teardown',
       params: { reason: 'PARKED_BY_KILL_SWITCH' },
     });
-    const timer = window.setTimeout(() => setMounted(false), TEARDOWN_BUDGET_MS);
-    return () => window.clearTimeout(timer);
-  }, [killReason]);
+    const timer = window.setTimeout(() => mounted.value = false, TEARDOWN_BUDGET_MS);
+    cleanup(() => window.clearTimeout(timer));
+  }, {immediate:true});
 
-  useEffect(() => {
+  {
     const postReply = (
       id: string | number,
       payload: { result?: unknown; error?: { code: number; message: string } },
     ): void => {
-      if (killedRef.current) return;
+      if (killedRef.value) return;
       postToView({ jsonrpc: '2.0', id, ...payload });
     };
 
     const handleMessage = async (event: MessageEvent<unknown>): Promise<void> => {
-      if (killedRef.current) return;
-      if (event.source === null || event.source !== iframeRef.current?.contentWindow) return;
+      if (killedRef.value) return;
+      if (event.source === null || event.source !== iframeRef.value?.contentWindow) return;
       if (event.origin !== 'null') return;
 
       let parsed: unknown;
@@ -168,16 +168,16 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
           return;
         }
         case 'ui/notifications/initialized': {
-          if (!hasId) initializedRef.current = true;
+          if (!hasId) initializedRef.value = true;
           return;
         }
         case 'ui/notifications/size-changed': {
           if (hasId) return;
           const nextH = Number(params.height);
           if (!Number.isFinite(nextH) || nextH < 64) return;
-          if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
-          resizeTimerRef.current = window.setTimeout(() => {
-            setSlotHeight(Math.min(Math.round(nextH), maxHeightPx));
+          if (resizeTimerRef.value !== null) window.clearTimeout(resizeTimerRef.value);
+          resizeTimerRef.value = window.setTimeout(() => {
+            slotHeight.value = Math.min(Math.round(nextH), maxHeightPx);
           }, RESIZE_DEBOUNCE_MS);
           return;
         }
@@ -200,7 +200,7 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
         }
         case 'tools/call': {
           if (!hasId) return;
-          if (!initializedRef.current) {
+          if (!initializedRef.value) {
             postReply(id, { error: { code: -32001, message: 'Bridge not initialized' } });
             return;
           }
@@ -233,7 +233,7 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
         }
         case 'aifina/capability/mint': {
           if (!hasId) return;
-          if (!initializedRef.current) {
+          if (!initializedRef.value) {
             postReply(id, { error: { code: -32001, message: 'Bridge not initialized' } });
             return;
           }
@@ -266,7 +266,7 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
         }
         case 'ui/open-link': {
           if (!hasId) return;
-          if (!initializedRef.current) {
+          if (!initializedRef.value) {
             postReply(id, { error: { code: -32001, message: 'Bridge not initialized' } });
             return;
           }
@@ -297,24 +297,26 @@ export const AfIframeSandboxHost: React.FC<AfIframeSandboxHostProps> = ({
       void handleMessage(ev);
     };
     window.addEventListener('message', listener);
-    return () => {
+    onUnmounted(() => {
       window.removeEventListener('message', listener);
-      if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
-    };
-  }, [maxHeightPx, onFocusExit, onMintCapability, onOpenLink, onToolCall]);
+      if (resizeTimerRef.value !== null) window.clearTimeout(resizeTimerRef.value);
+    });
+  }
 
-  if (!mounted) return null;
+  return () => {
+  if (!mounted.value) return null;
 
   return (
-    <div style={{ overflow: 'hidden', isolation: 'isolate', contain: 'strict', height: `${slotHeight}px` }}>
+    <div style={{ overflow: 'hidden', isolation: 'isolate', contain: 'strict', height: `${slotHeight.value}px` }}>
       <iframe
         ref={iframeRef}
         title={`aifina-ext-${extensionId}`}
         src={proxySrc}
         sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
+        referrerpolicy="no-referrer"
         style={{ width: '100%', height: '100%', border: 0 }}
       />
     </div>
   );
-};
+  };
+}, {props:['extensionId','proxyOrigin','proxySrc','maxHeightPx','onToolCall','onMintCapability','onOpenLink','onFocusExit','killReason']});

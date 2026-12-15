@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type JSX } from 'react';
-import { fetchWithTimeout, HttpProblem } from '../transport/http';
+import {defineComponent, shallowRef, watch} from 'vue';
+import {state} from '../state';
+import {bff} from '../transport/bffClient';
+import { HttpProblem } from '../transport/http';
 
 export type UiDensity = 'comfortable' | 'compact';
 
@@ -32,30 +34,33 @@ export type AfPersonaSwitcherProps = Readonly<{
 }>;
 
 /**
- * Thin React 19 persona switcher (`0%` business/authz logic; renders server descriptors only).
+ * Thin Vue persona switcher (`0%` business/authz logic; renders server descriptors only).
  */
-export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
-  const [busy, setBusy] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+export const AfPersonaSwitcher = defineComponent((props: AfPersonaSwitcherProps) => {
+  const [busyRef, setBusy] = state<boolean>(false);
+  const [errorMsgRef, setErrorMsg] = state<string | null>(null);
 
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => {
+  const pending = shallowRef<AbortController | null>(null);
+  watch(() => [props.apiBaseUrl, props.authHeader, props.active.personaId], (_,__,cleanup) => {
     setBusy(false);
     setErrorMsg(null);
-    return () => {
-      pending.current?.abort();
-      pending.current = null;
-    };
-  }, [props.apiBaseUrl, props.authHeader, props.active.personaId]);
+    cleanup(() => {
+      pending.value?.abort();
+      pending.value = null;
+    });
+  });
 
+  return () => {
+    const busy = busyRef.value;
+    const errorMsg = errorMsgRef.value;
   const visibleSections = props.active.navSections.slice(0, props.active.navRailLimit);
 
   async function handleSelect(targetPersona: string): Promise<void> {
-    if (targetPersona === props.active.personaId || pending.current || busy) {
+    if (targetPersona === props.active.personaId || pending.value || busy) {
       return;
     }
     const controller = new AbortController();
-    pending.current = controller;
+    pending.value = controller;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -67,7 +72,7 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
       if (props.authHeader !== undefined && props.authHeader.length > 0) {
         headers['Authorization'] = props.authHeader;
       }
-      const res = await fetchWithTimeout(`${base}/api/v1/personas/activate`, {
+      const res = await bff.request(`${base}/api/v1/personas/activate`, {
         method: 'POST', signal: controller.signal,
         headers,
         body: JSON.stringify({ targetPersona }),
@@ -81,8 +86,8 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
         setErrorMsg(error instanceof HttpProblem ? error.message : 'Network error switching persona');
       }
     } finally {
-      if (pending.current === controller) {
-        pending.current = null;
+      if (pending.value === controller) {
+        pending.value = null;
         setBusy(false);
       }
     }
@@ -95,13 +100,13 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
       data-af-row-height-px={String(props.active.rowHeightPx)}
       style={{ ['--af-row-height' as string]: `${props.active.rowHeightPx}px` }}
     >
-      <label htmlFor="af-persona-select">Active Persona</label>
+      <label for="af-persona-select">Active Persona</label>
       <select
         id="af-persona-select"
         disabled={busy}
         value={props.active.personaId}
         onChange={(ev) => {
-          void handleSelect(ev.currentTarget.value);
+          void handleSelect((ev.currentTarget as HTMLSelectElement).value);
         }}
       >
         {props.available.map((item) => (
@@ -120,4 +125,5 @@ export function AfPersonaSwitcher(props: AfPersonaSwitcherProps): JSX.Element {
       {errorMsg !== null ? <p role="alert">{errorMsg}</p> : null}
     </section>
   );
-}
+  };
+}, {props:['active','available','onActivated','apiBaseUrl','authHeader']});

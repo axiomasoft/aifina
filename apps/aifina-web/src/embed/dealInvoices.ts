@@ -49,10 +49,11 @@ export class DealInvoices extends HTMLElement {
 
   constructor() {
     super();
-    const style = document.createElement('style');
-    style.textContent = ':host{display:block;color:var(--ax-text,currentColor);font:inherit}ul{padding-inline-start:1.3em}li{margin-block:.5em}button,a{color:var(--ax-accent,LinkText);margin-inline-end:.65em}output{display:block}';
+    const style = new CSSStyleSheet();
+    style.replaceSync(':host{display:block;color:var(--ax-text,currentColor);font:inherit}ul{padding-inline-start:1.3em}li{margin-block:.5em}button,a{color:var(--ax-accent,LinkText);margin-inline-end:.65em}output{display:block}');
+    this.#root.adoptedStyleSheets = [style];
     this.#notice.setAttribute('aria-live','polite');
-    this.#root.append(style, this.#list, this.#create, button('В бухгалтерию', () => this.navigate(route)), this.#notice);
+    this.#root.append(this.#list, this.#create, button('В бухгалтерию', () => this.navigate(route)), this.#notice);
   }
   connectedCallback() { this.reset(); }
   disconnectedCallback() { this.reset(); }

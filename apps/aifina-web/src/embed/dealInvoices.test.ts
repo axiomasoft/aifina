@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
-import {act} from 'react';
+import {act} from '../frameTest';
 import {expect, it, vi} from 'vitest';
 import {DealInvoices} from './dealInvoices';
 import {mount} from '../federation/FederatedAccountingSlot';
 import {parsePrefixedUlid, type UiSchemaV2} from '../transport/apiClient';
 
 it('refreshes sibling credentials and delivers confirmed invoice, settlement and accounting form data', async () => {
-  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   const deal = '01963a80-7c10-7000-8000-0000000000da';
   const id = 'doc_00000000000000000000000001';
   const money = {minor:'9007199254740993',currency:'RUB'};
@@ -26,6 +25,7 @@ it('refreshes sibling credentials and delivers confirmed invoice, settlement and
     }
     if (init.method === 'POST') {
       expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy();
+      expect(init.body).toBe('{"directionId":"dir","document":{"header":{"id":"doc_00000000000000000000000001"}}}');
       status='DRAFT';
       return Response.json({data:{invoiceId:id},meta:{cmdReceiptId:'cmd_00000000000000000000000001'}},{status:201});
     }
@@ -39,8 +39,9 @@ it('refreshes sibling credentials and delivers confirmed invoice, settlement and
   let cleanup: (() => void) | undefined;
   try {
     expect(el).toBeInstanceOf(DealInvoices);
+    expect(el.shadowRoot?.adoptedStyleSheets).toHaveLength(1);
     el.dealUuid=deal; el.currencyCode='RUB'; el.dealAmountMinor=9007199254740993n;
-    el.getSiblingToken=token; el.confirmInvoice=async()=>({directionId:'dir',document:{header:{id}}});
+    el.getSiblingToken=token; el.confirmInvoice=async()=>({document:{header:{id}},directionId:'dir'});
     const created=vi.fn(), settled=vi.fn();
     const host=document.createElement('section');
     host.addEventListener('aifina:invoice-created',created); host.addEventListener('aifina:payment-settled',settled);
