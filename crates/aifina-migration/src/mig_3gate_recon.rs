@@ -7,7 +7,7 @@
 //! - **Gate 2**: Account- and subconto-level parity of opening balances, turnovers, and closing
 //!   balances between 1C control OSV and AiFina General Ledger (`0` kopeck tolerance).
 //! - **Gate 3**: Open settlement/subledger lot totals (`60*`/`62*` unconditionally, PLUS every
-//!   account present in `open_items` such as `41.01`, `45.01`, `76.АВ`, `10.*`, `01.*`, `96.*`)
+//!   account present in `open_items` such as `41.01`, `45.01`, `10.*`, `01.*`, `96.*`)
 //!   match General Ledger closing balances to the exact single kopeck.
 
 mod balances;
@@ -34,7 +34,7 @@ pub type AccountSubcontoKey = (String, String);
 pub struct OsvBalanceRow {
     /// Chart-of-accounts code (e.g. `"60.01"`, `"62.01"`, `"41.01"`, `"51"`, `"000.BAL"`).
     pub account: String,
-    /// Analytical subconto key (e.g. counterparty INN / contract ULID / lot; `""` for account-level).
+    /// Analytical subconto key (e.g. counterparty tax ID / contract ULID / lot; `""` for account-level).
     #[serde(default)]
     pub subconto: String,
     /// Opening debit balance in minor kopecks.
@@ -57,10 +57,10 @@ pub struct OsvBalanceRow {
     pub closing_credit_minor: i64,
 }
 
-/// Open settlement / subledger lot row for Gate 3 (`60*`/`62*`, `41.01`, `45.01`, `76.АВ`, etc.).
+/// Open settlement / subledger lot row for Gate 3 (`60*`/`62*`, `41.01`, `45.01`, etc.).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenItemRow {
-    /// Account code (`"60.01"`, `"62.01"`, `"41.01"`, `"45.01"`, `"76.АВ"`, etc.).
+    /// Account code (`"60.01"`, `"62.01"`, `"41.01"`, `"45.01"`, etc.).
     pub account: String,
     /// Counterparty / contract / warehouse lot subconto key.
     #[serde(default)]
@@ -94,6 +94,38 @@ pub struct Gate1Result {
     pub account_000_unm_rows: u64,
     /// Total journal rows scanned.
     pub rows_scanned: u64,
+}
+
+impl Gate1Result {
+    /// Only the opening bridge can be reclassified. Never clear a quarantine or net different errors.
+    pub fn suspense(
+        &self,
+        currency: aifina_core::CurrencyCode,
+    ) -> Result<Option<aifina_core::Money>, OlapError> {
+        if self.passed {
+            return Ok(None);
+        }
+        let invalid = || OlapError::QueryFailed("unresolved Gate 1 discrepancy".into());
+        if self.debit_minus_credit_minor != "0"
+            || self.account_000_unm_rows != 0
+            || self
+                .account_000_subaccount_nets
+                .iter()
+                .any(|(key, n)| key != "000.BAL" && n != "0")
+        {
+            return Err(invalid());
+        }
+        let net = self
+            .account_000_net_minor
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
+        if net == 0 {
+            return Err(invalid());
+        }
+        aifina_core::Money::new(net, currency)
+            .map(Some)
+            .map_err(|_| invalid())
+    }
 }
 
 /// Single exact-kopeck discrepancy found in Gate 2 or Gate 3.

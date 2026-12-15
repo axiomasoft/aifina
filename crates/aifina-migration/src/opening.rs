@@ -1,5 +1,6 @@
 //! Transactional cutover of a reviewed donor batch and subsequent document revisions.
 mod balances;
+pub use balances::group;
 mod certificate;
 mod documents;
 mod enterprise_export;

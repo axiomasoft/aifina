@@ -7,6 +7,9 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'package:ulid/ulid.dart';
+import 'src/routes/migration_wizard_slot.dart';
 import 'dart:io';
 
 import 'src/shell/af_dual_persona_shell.dart';
@@ -18,13 +21,15 @@ import 'main_desktop.dart';
 import 'src/theme/af_whitelabel_theme_consumer.dart';
 import 'src/transport/aifina_transport.dart';
 
+part 'src/routes/app_launch_gate.dart';
+
 /// Runtime launch configuration parsed from CLI args or environment variables.
 final class AifinaLaunchConfig {
   const AifinaLaunchConfig({
     this.cloudServerUri,
     this.appDataDir,
     this.authoritySealDir,
-    this.orgId = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+    this.orgId = '',
     this.osVaultMode = 'native',
     this.nativeLibraryPath,
     this.initialSchemaId = 'ledger.manual_memo',
@@ -60,7 +65,7 @@ final class AifinaLaunchConfig {
     final String? sealDir = readFlag('seal-dir') ?? Platform.environment['AIFINA_SEAL_DIR'];
     final String orgId = readFlag('org-id') ??
         Platform.environment['AIFINA_ORG_ID'] ??
-        'org_01J9Z8K4M2N6P8Q0R2S4T6V8W0';
+        '';
     final String? nativeLib =
         readFlag('native-lib') ?? Platform.environment['AIFINA_NATIVE_BRIDGE_LIB'];
     final String vaultMode =
@@ -267,7 +272,8 @@ final class _AifinaAppState extends State<AifinaApp> {
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final AifinaLaunchConfig config = AifinaLaunchConfig.fromArgsAndEnv(args);
-  final BootstrappedAifinaClient session = await bootstrapAifinaClient(config);
+
   if (args.contains('--aifina-effect-tier=flat')) AfAppRoot.effects = AfEffectTier.flat;
-  runApp(AfAppRoot(home: AifinaApp(session: session)));
+  runApp(AfAppRoot(home: config.orgId.isEmpty ? AppLaunchGate(config: config)
+      : AifinaApp(session: await bootstrapAifinaClient(config))));
 }

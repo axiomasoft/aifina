@@ -4,12 +4,14 @@ import 'package:aifina_contracts/aifina_contracts.dart';
 
 import '../grid/ax_windowed_grid_source.dart';
 import '../grid/ax_data_grid.dart';
+import '../grid/grid_edit_session.dart';
 import '../renderers/af_hitl_approval_drawer.dart';
 import '../transport/aifina_transport.dart' show ConfirmationTransport;
 import '../webview/af_webview_slot.dart';
 
 class AfFormRenderer extends StatefulWidget {
-  const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview,this.confirmation});
+  const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview,this.confirmation,this.action});
+  final void Function(Json,Json)? action;
   final UiSchemaV2 schema;
   final GridCall? window, edit;
   final MoneyDto? preview;
@@ -20,16 +22,19 @@ class AfFormRenderer extends StatefulWidget {
 }
 
 class _FormState extends State<AfFormRenderer> {
-  static int sequence = 0;
+  final tabs=<String,int>{};
+  final filters=<String,String>{};
+  Widget childOf(Json node)=>this.node(node);
   Widget node(Json n) {
     if (n['component'] == 'AfWebViewSlot') {
       return AfWebViewSlot(key: ValueKey([widget.schema.revisionId,n['id'],n['extensionId'],n['resourceUri']].join('|')),
         extension:n['extensionId'] as String? ?? '', resource:n['resourceUri'] as String? ?? '',
         height:n['minHeightPx'] as int? ?? 120);
     }
-    if (n['component'] == 'AfDataGrid' && widget.window != null && n['queryRef'] == 'reports.card') {
+    if (n['component'] == 'AfDataGrid' && widget.window != null) {
       return AxDataGrid(
-        fetch: widget.window!,
+        key:ValueKey(n['id']),fetch: widget.window!,edit:widget.edit,
+        compact:n['compact']==true||MediaQuery.sizeOf(context).height<=768,
         columns: (n['columns'] as List<Object?>).cast<Json>(),
         initialFilters: widget.initialFilters,
       );
@@ -46,7 +51,7 @@ class _FormState extends State<AfFormRenderer> {
         key: ValueKey(n['id']),
         label: n['label'] as String,
         submit: (minor) async {
-          final id = 'cmd_${(++sequence).toString().padLeft(26, '0')}';
+          final id = operationId();
           final receipt = await widget.edit!({
             'clientOpId': id,
             'value': {
@@ -61,16 +66,46 @@ class _FormState extends State<AfFormRenderer> {
         },
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (n['label'] case final String label) Text(label),
-        if (n['title'] case final String title) Text(title),
-        if (n['proCodeHookRef'] case {'hookId': final String hookId}) Text(hookId),
-        for (final child in (n['children'] as List<Object?>? ?? [])) node(child as Json),
-      ],
-    );
+    final id=n['id'] as String;
+    final label=(n['label']??n['title']??id) as String;
+    final children=(n['children'] as List<Object?>? ?? []).cast<Json>().where((v)=>v['hidden']!=true).toList();
+    final content=Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      if(n['title'] case final String title)Text(title),
+      if(n['proCodeHookRef'] case {'hookId':final String hook})Text(hook),
+      for(final child in children.where((v)=>v['disclosureLevel']!='L2'))node(child),
+      if(children.any((v)=>v['disclosureLevel']=='L2'))AfDisclosure(title:const Text('Подробности'),
+        children:children.where((v)=>v['disclosureLevel']=='L2').map(childOf).toList()),
+    ]);
+    switch(n['component']){
+      case 'AfPage':return content;
+      case 'AfSection':return Padding(padding:const EdgeInsets.symmetric(vertical:6),child:content);
+      case 'AfTabs':
+        final selected=tabs[id]??0;
+        return Column(children:[if(n['title']!=null)Text(label),Wrap(children:[for(final (i,tab) in children.indexed)
+          AfFilterChip(label:Text((tab['title']??tab['id']) as String),selected:selected==i,
+            onSelected:(_)=>setState(()=>tabs[id]=i))]),
+          if(children.isNotEmpty)IndexedStack(index:selected,children:children.map(childOf).toList())]);
+      case 'AfCard':return AfCard(child:content);
+      case 'AfForm':return Form(child:content);
+      case 'AfField':return AfTextField(label:label,initialValue:n['value'] as String?,onChanged:(v)=>filters[id]=v);
+      case 'AfDataGrid':return AfCard(child:Text('$label · Нет данных'));
+      case 'AfToolbar':
+        final actions=ContributionRegistry((n['actions'] as List<Object?>? ?? []).cast<Json>());
+        Widget button(Json a)=>AfButton(onPressed:widget.action==null?null:()=>widget.action!(a,filters),
+          child:Text(a['label'] as String));
+        return Wrap(children:[...actions.inline.map(button),
+          if(actions.more.isNotEmpty)AfDisclosure(title:const Text('Ещё ⋯'),children:actions.more.map(button).toList())]);
+      case 'AfFilterBar':return Wrap(children:[for(final f in (n['fields'] as List<Object?>? ?? [n]).cast<Json>())
+        SizedBox(width:180,child:AfTextField(label:(f['label']??label) as String,onChanged:(v)=>filters[f['id'] as String]=v))]);
+      case 'AfReportSkd':return AfDisclosure(title:Text(label),children:[
+        for(final row in (n['rows'] as List<Object?>? ?? []).cast<Json>())
+          Wrap(children:[for(final value in row.values)Text(display(value))])]);
+      case 'AfKpi':return AfCard(child:Column(children:[Text(label),Text(display(n['value']))]));
+      default:throw const FormatException('Unknown component');
+    }
   }
+
+  String display(Object? v)=>switch(v){String s=>s,Json m when m.containsKey('minor')=>MoneyDto.fromJson(m).formatDisplay(),_=>'—'};
 
   @override
   Widget build(BuildContext context) {
@@ -141,7 +176,7 @@ class _MoneyState extends State<_MoneyField> {
       );
       setState(() => error = null);
     } catch (e) {
-      if (mounted && revision == issued) setState(() => error = e.toString());
+      if (mounted && revision == issued) setState(() => error = 'Проверьте значение и повторите');
     }
   }
 
@@ -155,14 +190,13 @@ class _MoneyState extends State<_MoneyField> {
   }
 
   @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.escape): () {
-        if (isComposing) return;
+  Widget build(BuildContext context) => Focus(
+    onKeyEvent: (_,event) {
+        if(isComposing||event is! KeyDownEvent||event.physicalKey!=PhysicalKeyboardKey.escape)return KeyEventResult.ignored;
         revision++;
         controller.value = TextEditingValue(text: confirmed);
         setState(() => error = null);
-      },
+        return KeyEventResult.handled;
     },
     child: AfTextField(
       controller: controller,
@@ -172,4 +206,21 @@ class _MoneyState extends State<_MoneyField> {
       onEditingComplete: submit,
     ),
   );
+}
+
+/// Presentation only. The host resolves extension trust and admitted commands.
+class ContributionRegistry {
+  final inline=<Json>[],more=<Json>[];
+  ContributionRegistry(List<Json> actions){
+    final seen=<String>{};
+    int rank(Json action)=>const {'first_party':0,'verified':1}[action['trustTier']]??2;
+    final ordered=actions.indexed.toList()..sort((a,b){
+      final order=rank(a.$2).compareTo(rank(b.$2));
+      return order==0?a.$1.compareTo(b.$1):order;
+    });
+    for(final (_,action) in ordered){
+      final id=action['extensionId'] as String?;
+      (id==null||seen.add(id)?inline:more).add(action);
+    }
+  }
 }

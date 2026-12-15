@@ -25,6 +25,7 @@ mod licensing;
 mod lifecycle;
 #[path = "mcp_loopback.rs"]
 mod mcp_loopback;
+mod onboarding;
 mod open;
 mod persona;
 mod receipts;
@@ -301,6 +302,8 @@ fn apply_local_schema(
 ) -> Result<(), aifina_store_sqlite::standalone_db_opener::SqliteOpenError> {
     use aifina_store_sqlite::{adapters, licensing, standalone_db_opener::SqliteOpenError};
     adapters::apply_data_plane_migrations(conn)?;
+    conn.execute_batch(&aifina_schema_gen::onboarding_tables::ddl(false))
+        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
 }
@@ -404,3 +407,6 @@ impl crate::api::AifinaLocalCore {
         )
     }
 }
+
+#[cfg(test)]
+mod migration_suspense;

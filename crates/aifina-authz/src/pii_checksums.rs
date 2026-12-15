@@ -156,6 +156,18 @@ fn has_passport_prefix(full_input: &str, run_start: usize) -> bool {
     ctx.contains("паспорт") || ctx.contains("passport") || ctx.contains("серия")
 }
 
+/// Validate the ten ASCII digits of a corporate identifier using the shared scanner.
+pub fn valid_company_tax_id(raw: &str) -> bool {
+    if raw.len() != 10 || !raw.bytes().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let mut digits = [0; 10];
+    for (out, byte) in digits.iter_mut().zip(raw.bytes()) {
+        *out = byte - b'0';
+    }
+    is_valid_inn_10(&digits)
+}
+
 fn is_valid_inn_10(d: &[u8]) -> bool {
     if d.len() != 10 {
         return false;

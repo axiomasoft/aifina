@@ -43,7 +43,8 @@ async fn chart(
         })
         .collect()
 }
-pub(super) fn group(
+/// Construct a balanced journal group for an approved pair of account versions.
+pub fn group(
     date: BusinessDate,
     debit: &PrefixedUlid,
     credit: &PrefixedUlid,
@@ -320,8 +321,35 @@ pub(super) async fn post(
     {
         return Err(invalid("unmatched subledger evidence"));
     }
+    let settings = db
+        .rows(
+            "SELECT CAST(settings AS TEXT) AS settings FROM core_organization WHERE id=$1",
+            vec![ctx.org_id.as_str().into()],
+        )
+        .await?
+        .pop()
+        .ok_or_else(|| invalid("missing organization"))?;
+    let settings: serde_json::Value =
+        serde_json::from_str(&settings["settings"]).map_err(invalid)?;
+    let profile: registers::Accounts = settings
+        .get("accounts")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(invalid)?
+        .unwrap_or_default();
+    for row in &control {
+        if profile.advance(&row.account).is_some()
+            && (row.closing_debit_minor != 0 || row.closing_credit_minor != 0)
+            && !seeds[&Subledger::AdvanceVat]
+                .iter()
+                .any(|r| r.account == row.account)
+        {
+            return Err(conflict("advance seed missing"));
+        }
+    }
     let recon = reconcile_opening(&plan, &control, &status, &seeds, &usn).map_err(invalid)?;
-    if !recon.passed {
+    let suspense = recon.gates.gate1.suspense(p.currency).map_err(invalid)?;
+    if !recon.gates.gate2.passed || !recon.gates.gate3.passed {
         return Err(conflict("opening reconciliation failed"));
     }
     for (source, m) in &p.mappings {
@@ -358,18 +386,52 @@ pub(super) async fn post(
             .await?,
         );
     }
+    let mut blocker = None;
+    if let Some(delta) = suspense {
+        let target = profile
+            .suspense
+            .as_deref()
+            .filter(|s| !s.starts_with("000"))
+            .ok_or_else(|| invalid("MigrationSuspense mapping required"))?;
+        let amount = Money::new(
+            delta
+                .minor
+                .checked_abs()
+                .ok_or_else(|| invalid("suspense overflow"))?,
+            p.currency,
+        )
+        .map_err(invalid)?;
+        let (dr, cr) = if delta.minor > 0 {
+            (target, "000.BAL")
+        } else {
+            ("000.BAL", target)
+        };
+        let posting = document_group(db, ctx, date, dr, cr, amount).await?;
+        let entry = db
+            .journal(
+                ctx,
+                "ledger.post_manual_memo",
+                canonicalize_jcs_string(&posting).map_err(failure)?,
+                &format!("{}-suspense", p.run_id),
+                now,
+            )
+            .await?;
+        blocker = Some(
+            serde_json::json!({"role":"MigrationSuspense","delta":delta,"entryId":entry,"account":target}),
+        );
+    }
     let booked = plan
         .entries()
         .iter()
         .zip(&posted)
         .map(|(e, id)| ((e.account.clone(), e.side == LegSide::Debit), id.clone()))
         .collect();
-    registers::apply(db, ctx, p, date, &booked, now).await?;
+    registers::apply(db, ctx, p, date, &profile, &booked, now).await?;
     let accounts: BTreeSet<_> = plan.entries().iter().map(|e| &e.account).collect();
     let evidence = serde_json::json!({
         "runId":p.run_id,"orgId":ctx.org_id,"donorId":p.donor_id,"reviewer":reviewer,
         "openingDate":date,"entries":posted,"accounts":accounts,"historicFx":fx,
-        "gates":recon.gates,"subledgers":status
+        "periodCloseBlocker":blocker,"gates":recon.gates,"subledgers":status
     });
     Ok(Certificate {
         run: p.run_id.clone(),

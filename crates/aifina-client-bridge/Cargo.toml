@@ -32,6 +32,8 @@ aifina-api.workspace = true
 aifina-parser-worker.workspace = true
 aifina-migration = { workspace = true, features = ["opening"] }
 aifina-studio.workspace = true
+rusqlite = { workspace = true, features = ["serialize"] }
+aifina-schema-gen.workspace = true
 aifina-docs.workspace = true
 axioma-banking.workspace = true
 axioma-edo.workspace = true
@@ -66,7 +68,6 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-aifina-schema-gen.workspace = true
 proptest.workspace = true
 aifina-org.workspace = true
 tracing-subscriber.workspace = true

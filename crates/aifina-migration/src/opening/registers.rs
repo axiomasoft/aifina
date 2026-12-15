@@ -54,11 +54,31 @@ impl Detail {
         }
     }
 }
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Accounts {
+    #[serde(rename = "MigrationSuspense")]
+    pub suspense: Option<String>,
+    advance_received: Vec<String>,
+    advance_issued: Vec<String>,
+}
+impl Accounts {
+    pub(super) fn advance(&self, account: &str) -> Option<&'static str> {
+        if self.advance_received.iter().any(|a| a == account) {
+            Some("RECEIVED_76AV")
+        } else if self.advance_issued.iter().any(|a| a == account) {
+            Some("ISSUED_76VA")
+        } else {
+            None
+        }
+    }
+}
 pub(super) async fn apply(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     p: &Package,
     date: BusinessDate,
+    profile: &Accounts,
     entries: &BTreeMap<(String, bool), JournalEntryId>,
     now: i64,
 ) -> Result<(), ProblemDetails> {
@@ -115,11 +135,9 @@ pub(super) async fn apply(
                     "INSERT INTO fin_open_item(org_id,id,orig_amount_minor,open_amount_minor,orig_bu_base_minor,open_bu_base_minor,orig_nu_base_minor,open_nu_base_minor,currency,economic_date,party_id,contract_id,source_document_id,source_entry_id,item_kind,created_at,updated_at,status) SELECT $1,$2,$3,$3,$3,$3,0,0,$4,$5,$6,$7,$8,$9,$10,$11,$11,'OPEN' FROM cat_contract c JOIN doc_header d ON d.org_id=c.org_id WHERE c.org_id=$1 AND c.id=$7 AND c.party_id=$6 AND c.currency=$4 AND d.id=$8"
                 }
                 Detail::AdvanceVat { invoice, party } => {
-                    let kind = match s.account.as_str() {
-                        "76.АВ" | "76.AB" => "RECEIVED_76AV",
-                        "76.ВА" | "76.VA" => "ISSUED_76VA",
-                        _ => return Err(invalid("unknown advance VAT account")),
-                    };
+                    let kind = profile
+                        .advance(&s.account)
+                        .ok_or_else(|| invalid("unknown advance VAT account"))?;
                     // The VAT reader decodes the ledger key as TaxId, independently of the staging row.
                     a[1] = new_id("tax")?;
                     a.pop();

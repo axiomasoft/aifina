@@ -128,35 +128,35 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    expect(find.text('$total EUR'), findsOneWidget);
-    expect(find.text('25 EUR').evaluate().length, lessThan(40));
+    expect(find.text('90\u00a0071\u00a0992\u00a0547\u00a0409,93 EUR'), findsOneWidget);
+    expect(find.text('0,25 EUR').evaluate().length, lessThan(40));
     await tap(t, '2026-03-01');
     expect(t.getSize(selected).height, 44);
     await press(LogicalKeyboardKey.arrowRight);
-    expect(active('17 EUR'), findsOneWidget);
+    expect(active('0,17 EUR'), findsOneWidget);
     await tap(t, 'Compact');
     expect(t.getSize(selected).height, 28);
-    expect(active('17 EUR'), findsOneWidget);
-    await tap(t, '17 EUR');
+    expect(active('0,17 EUR'), findsOneWidget);
+    await tap(t, '0,17 EUR');
     await press(LogicalKeyboardKey.tab);
     expect(active('2026-03-01'), findsOneWidget);
     await press(LogicalKeyboardKey.enter);
     expect(active('2026-03-02'), findsOneWidget);
     await press(LogicalKeyboardKey.end);
-    expect(active('25 EUR'), findsOneWidget);
+    expect(active('0,25 EUR'), findsOneWidget);
     await press(LogicalKeyboardKey.pageDown);
     await press(LogicalKeyboardKey.pageUp);
     expect(calls, [null, key(79)]);
     await tap(t, 'Date pivot');
     for (final label in ['2026-03-01', '2026-03', '2026']) {
       await tap(t, label);
-      expect(find.text('17 EUR'), findsNothing);
-      expect(find.text('$total EUR'), findsOneWidget);
+      expect(find.text('0,17 EUR'), findsNothing);
+      expect(find.text('90\u00a0071\u00a0992\u00a0547\u00a0409,93 EUR'), findsOneWidget);
     }
     for (final label in ['2026', '2026-03', '2026-03-01']) {
       await tap(t, label);
     }
-    expect(find.text('17 EUR'), findsNWidgets(2));
+    expect(find.text('0,17 EUR'), findsNWidgets(2));
     expect(calls, [null, key(79)]);
   });
 
@@ -182,7 +182,7 @@ void main() {
     await t.tap(find.textContaining('current failure'));
     await t.pumpAndSettle();
     expect(find.textContaining('Retry'), findsNothing);
-    expect(find.text('$total EUR'), findsOneWidget);
+    expect(find.text('90\u00a0071\u00a0992\u00a0547\u00a0409,93 EUR'), findsOneWidget);
     expect(calls, [1, 2, 2]);
   });
 

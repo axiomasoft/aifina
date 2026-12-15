@@ -95,14 +95,17 @@ void main(){
     await t.tap(find.text('Migration'));
     await t.pumpAndSettle();
     expect(find.text('D73 migration'), findsOneWidget);
-    String requestText() => t.widgetList<EditableText>(find.byType(EditableText))
-        .singleWhere((field) => !field.readOnly).controller.text;
+    await t.tap(find.text('2 · Сопоставление'));
+    await t.pump();
     await t.tap(find.text('Confirm account mappings'));
     await t.pump();
-    expect(requestText(), contains('"mappings"'));
+    expect(find.text('mappings'), findsOneWidget);
+    expect(find.text('Request JSON'), findsNothing);
+    await t.tap(find.text('3 · Сверка'));
+    await t.pump();
     await t.tap(find.text('Parallel run differences'));
     await t.pump();
-    expect(requestText(), contains('"expected"'));
+    expect(find.text('expected'), findsOneWidget);
   });
   testWidgets('Both Rust screens preserve focus, decimal strings, and pending document identity',(t) async{
     final api=_Api();

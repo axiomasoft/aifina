@@ -129,11 +129,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   KeyEventResult key(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final k = event.logicalKey, ctrl = HardwareKeyboard.instance.isControlPressed;
-    if (ctrl && k == LogicalKeyboardKey.keyK) {
+    final k = event.physicalKey, ctrl = HardwareKeyboard.instance.isControlPressed;
+    if (ctrl && k == PhysicalKeyboardKey.keyK) {
       setState(() => palette = true);
       search('');
-    } else if (k == LogicalKeyboardKey.escape) {
+    } else if (k == PhysicalKeyboardKey.escape) {
       setState(() {
         palette = false;
         lookup = false;
@@ -141,20 +141,21 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       host.requestFocus();
     } else if (palette)
       return KeyEventResult.ignored;
-    else if (ctrl && k == LogicalKeyboardKey.enter) {
+    else if (ctrl && k == PhysicalKeyboardKey.enter) {
       post();
-    } else if (k == LogicalKeyboardKey.f4) {
+    } else if (k == PhysicalKeyboardKey.f4) {
       setState(() => lookup = true);
-    } else if (k == LogicalKeyboardKey.f2) {
+    } else if (k == PhysicalKeyboardKey.f2) {
       number.requestFocus();
     } else if (!host.hasPrimaryFocus) {
       chord = false;
       return KeyEventResult.ignored;
     } else {
       final binding = (screen['bindings'] as PersonaJson)['page_root'] as PersonaJson;
-      final target = (binding['sectionChords'] as PersonaJson)['G ${k.keyLabel.toUpperCase()}'];
+      final letter=k.usbHidUsage-PhysicalKeyboardKey.keyA.usbHidUsage;
+      final target = letter<0||letter>25?null:(binding['sectionChords'] as PersonaJson)['G ${String.fromCharCode(65+letter)}'];
       if (chord && target is String) setState(() => section = target);
-      chord = k == LogicalKeyboardKey.keyG;
+      chord = k == PhysicalKeyboardKey.keyG;
       if (!chord && target == null) return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;

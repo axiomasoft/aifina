@@ -9,6 +9,21 @@ impl SemanticQuery for NativeSemanticQuery {
         q: QueryRequest,
     ) -> BoxFuture<'a, Result<QueryPage, ProblemDetails>> {
         Box::pin(async move {
+            if q.view_key == "onboarding.state" {
+                use rusqlite::OptionalExtension;
+                let failure = |e: SqliteOpenError| {
+                    ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string())
+                };
+                return self.0.with_tenant_reader(ctx,failure,move |conn,ctx|{
+                    let data=conn.query_row("SELECT persona_id,branch,tax_confirmed_at,tax_confirmed_by,egrul_enrichment_pending,demo_dirty_ops_cnt FROM sys_onboarding_state WHERE tenant_id=?1 AND org_id=?2 AND actor_id=?3",
+                        (ctx.tenant_id.as_str(),ctx.org_id.as_str(),ctx.actor_id.as_str()),
+                        |r|Ok(serde_json::json!({"persona":r.get::<_,String>(0)?,"branch":r.get::<_,String>(1)?,
+                            "confirmedAt":r.get::<_,Option<i64>>(2)?,"confirmedBy":r.get::<_,Option<String>>(3)?,
+                            "pending":r.get::<_,bool>(4)?,"demoOps":r.get::<_,i64>(5)?}))).optional()
+                        .map_err(|e|failure(SqliteOpenError::Backend(e.to_string())))?.unwrap_or_else(||serde_json::json!({}));
+                    Ok(QueryPage{data,next_cursor:None})
+                }).await;
+            }
             use aifina_store_sqlite::adapters::finbridge;
             if q.view_key == finbridge::service::LOOKUP {
                 return finbridge::read_local(&self.0, ctx, q.filters).await;

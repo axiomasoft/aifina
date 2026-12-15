@@ -52,7 +52,16 @@ impl Certificate {
         let report=canonicalize_jcs_string(&json!({"aggregateId":self.run,"evidence":serde_json::from_str::<serde_json::Value>(&self.evidence).map_err(failure)?,"jcs":jcs,"pdf":pdf})).map_err(failure)?;
         let mut args = scoped(ctx, &self.run);
         args.push(report.clone().into());
-        if db.execute("UPDATE imp_migration_run SET status='RECONCILED',report_jcs=$4 WHERE tenant_id=$1 AND org_id=$2 AND id=$3 AND status='MAPPED'",args).await?!=1{return Err(conflict("opening checkpoint moved"))}
+        let evidence: serde_json::Value = serde_json::from_str(&self.evidence).map_err(failure)?;
+        args.push(
+            if evidence["gates"]["passed"] == true {
+                "RECONCILED"
+            } else {
+                "BLOCKED"
+            }
+            .into(),
+        );
+        if db.execute("UPDATE imp_migration_run SET status=$5,report_jcs=$4 WHERE tenant_id=$1 AND org_id=$2 AND id=$3 AND status='MAPPED'",args).await?!=1{return Err(conflict("opening checkpoint moved"))}
         Ok(report)
     }
 }

@@ -103,16 +103,6 @@ pub struct DonorParty<'a> {
     pub party_id: PartyId,
 }
 
-// Caller has checked for ten ASCII digits. The final digit is the legal entity checksum.
-fn valid_legal_inn(inn: &str) -> bool {
-    let sum: u32 = inn
-        .bytes()
-        .zip([2, 4, 10, 3, 5, 9, 4, 6, 8])
-        .map(|(c, w)| u32::from(c - b'0') * w)
-        .sum();
-    sum % 11 % 10 == u32::from(inn.as_bytes()[9] - b'0')
-}
-
 /// Resolve duplicate identities in one organization's import. Returned staging references have input order.
 pub fn deduplicate_parties(parties: &[DonorParty<'_>]) -> Result<Vec<PartyId>, NormalizeError> {
     let mut identities = BTreeMap::new();
@@ -125,7 +115,7 @@ pub fn deduplicate_parties(parties: &[DonorParty<'_>]) -> Result<Vec<PartyId>, N
                 return Err(NormalizeError::Identity);
             }
             match inn.len() {
-                10 if valid_legal_inn(inn)
+                10 if aifina_authz::valid_company_tax_id(inn)
                     && kpp.len() == 9
                     && kpp.bytes().enumerate().all(|(i, c)| {
                         c.is_ascii_digit() || ((4..6).contains(&i) && c.is_ascii_uppercase())

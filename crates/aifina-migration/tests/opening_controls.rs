@@ -45,8 +45,8 @@ fn plan(date: &str, rows: Vec<OpeningBalance<'_>>) -> Result<OpeningPlan, Error>
         ("52".into(), EconomicClass::CurrentAsset),
         ("60.01".into(), EconomicClass::CurrentLiability),
         ("62.01".into(), EconomicClass::ActivePassive),
-        ("76.АВ".into(), EconomicClass::ActivePassive),
-        ("76.ВА".into(), EconomicClass::ActivePassive),
+        ("AdvanceReceived".into(), EconomicClass::ActivePassive),
+        ("AdvanceIssued".into(), EconomicClass::ActivePassive),
         ("001".into(), EconomicClass::OffBalance),
         ("20".into(), EconomicClass::CurrentAsset),
         ("90.01".into(), EconomicClass::Income),
@@ -245,11 +245,25 @@ fn memorandum_uses_only_off_balance_bridge() -> Result<(), Error> {
 #[test]
 fn historical_inclusive_fractions_and_half_minor_boundary() -> Result<(), Error> {
     for (code, archive, num, den, gross, tax) in [
-        ("76.АВ", ArchiveVat::Eighteen, 18, 118, 11_800, 1800),
-        ("76.ВА", ArchiveVat::Twenty, 20, 120, 12_000_000, 2_000_000),
-        ("76.ВА", ArchiveVat::Twenty, 20, 120, 2, 0),
-        ("76.ВА", ArchiveVat::Twenty, 20, 120, 3, 1),
-        ("76.ВА", ArchiveVat::Twenty, 20, 120, 4, 1),
+        (
+            "AdvanceReceived",
+            ArchiveVat::Eighteen,
+            18,
+            118,
+            11_800,
+            1800,
+        ),
+        (
+            "AdvanceIssued",
+            ArchiveVat::Twenty,
+            20,
+            120,
+            12_000_000,
+            2_000_000,
+        ),
+        ("AdvanceIssued", ArchiveVat::Twenty, 20, 120, 2, 0),
+        ("AdvanceIssued", ArchiveVat::Twenty, 20, 120, 3, 1),
+        ("AdvanceIssued", ArchiveVat::Twenty, 20, 120, 4, 1),
     ] {
         let mut advance = donor(code, gross);
         advance.archive_vat = Some((archive, HalfUp));

@@ -5,11 +5,14 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
 
+import 'grid_edit_session.dart';
 import 'ax_windowed_grid_source.dart';
 
 class AxDataGrid extends StatefulWidget {
-  const AxDataGrid({super.key, required this.fetch, required this.columns, this.initialFilters});
+  const AxDataGrid({super.key, required this.fetch, required this.columns, this.initialFilters,this.edit,this.compact=false});
   final GridCall fetch;
+  final GridCall? edit;
+  final bool compact;
   final List<Json> columns;
   final Json? initialFilters;
   @override
@@ -29,8 +32,48 @@ class _GridState extends State<AxDataGrid> {
   int index = 0;
   int row = 0;
   int col = 0;
-  bool compact = false;
-  bool pivot = false;
+  late bool compact = widget.compact;
+  GridEditSession edits=GridEditSession();
+  String? editor;
+  String draft='',warning='';
+  final directives=UiDirectiveRegistry();
+
+  void density(bool next){
+    final anchor=vertical.hasClients?vertical.offset/height:0;
+    setState(()=>compact=next);
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&vertical.hasClients)vertical.jumpTo((anchor*height).clamp(0,vertical.position.maxScrollExtent));
+    });
+  }
+
+  String? rowId(Object entry) => entry is Json ? ((entry['key'] as Json?)?['ulid'] ?? entry['rowId']) as String? : null;
+  String? path(Object entry,int c)=>rowId(entry)==null?null:'/rows/${rowId(entry)}/${widget.columns[c]["key"]}';
+  bool writable(int c)=>widget.edit!=null&&widget.columns[c]['editable']==true;
+
+  Future<void> paste(List<Object> rows,int r,int c,[String? input])async{
+    final session=edits;
+    try{
+      final raw=input??(await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if(raw==null||!mounted||session!=edits)return;
+      final text=raw.replaceAll('\r\n','\n').replaceFirst(RegExp(r'\n$'),'');
+      final lines=text.split('\n'), width=lines.first.split('\t').length;
+      final ids=[for(final entry in rows.sublist(r,r+lines.length))rowId(entry)!];
+      final cols=[for(var i=c;i<c+width;i++)if(writable(i))widget.columns[i]['key'] as String];
+      if(cols.length!=width)throw const FormatException();
+      await session.paste(widget.edit!,ids,cols,source.filters['currency'] as String,text);
+      if(mounted&&edits==session)setState(()=>warning='');
+    }catch(_){if(mounted&&edits==session)setState(()=>warning='Проверьте диапазон и числа');}
+  }
+
+  void begin(List<Object> rows,int r,int c,[String seed='']){
+    final target=path(rows[r],c);
+    if(!writable(c)||target==null)return;
+    setState(() {
+      row=r;col=c;editor=target;edits.focusAnchor=target;draft=seed;
+      if(seed.isNotEmpty)edits.typing(target);
+    });
+  }
+  bool pivot = false,showFilters=false;
   double get height => compact ? 28 : 44;
 
   @override
@@ -48,11 +91,34 @@ class _GridState extends State<AxDataGrid> {
     super.dispose();
   }
 
+  Future<Json?> load(int i)async{
+    final result=await source.page(i);
+    final ack=widget.edit;
+    if(result!=null&&mounted&&i==index&&ack!=null){
+      for(final d in (result['directives'] as List<Object?>? ?? []).cast<Json>()){
+        if(!mounted||i!=index||result['queryEpoch']!=source.epoch)break;
+        await directives.deliver(d,(target){
+          final rows=outline((result['rows'] as List<Object?>).cast<Json>());
+          for(final (r,entry) in rows.indexed){
+            for(var c=0;c<widget.columns.length;c++){
+              if(path(entry,c)==target){
+                row=r;col=c;focus.requestFocus();reveal();return;
+              }
+            }
+          }
+          throw const FormatException('Unknown cell');
+        },ack);
+      }
+    }
+    return result;
+  }
+
   void reset(Json filter) {
+    edits=GridEditSession();editor=null;
     source.reset(filter);
     collapsed.clear();
     index = row = col = 0;
-    page = source.page(index);
+    page = load(index);
   }
 
   void move(int i) {
@@ -60,7 +126,7 @@ class _GridState extends State<AxDataGrid> {
     setState(() {
       index = i;
       row = 0;
-      page = source.page(i);
+      page = load(i);
     });
   }
 
@@ -76,7 +142,7 @@ class _GridState extends State<AxDataGrid> {
     if (value is! Json) return '';
     if (value['text'] case final String text) return text;
     final money = MoneyDto.fromJson(value);
-    return '${money.minorString} ${money.currency}';
+    return formatMoneyMinor(money.minorString,money.currency);
   }
 
   // Group only the visible ISO labels. The server owns every value and footer.
@@ -129,7 +195,7 @@ class _GridState extends State<AxDataGrid> {
 
   String value(Object entry, int column) => entry is _Heading
       ? (column == 0 ? entry.label : '')
-      : cell(((entry as Json)['cells'] as Json)[widget.columns[column]['key']]);
+      : cell(edits.values[path(entry,column)]??((entry as Json)['cells'] as Json)[widget.columns[column]['key']]);
 
   KeyEventResult navigate(KeyEvent event, List<Object> rows) {
     if (event is KeyUpEvent || rows.isEmpty || widget.columns.isEmpty) return KeyEventResult.ignored;
@@ -140,26 +206,38 @@ class _GridState extends State<AxDataGrid> {
     var r = row;
     var c = col;
     final entry = rows[row];
-    switch (event.logicalKey) {
-      case LogicalKeyboardKey.pageUp:
+    if(editor!=null){
+      if(![PhysicalKeyboardKey.tab,PhysicalKeyboardKey.enter,PhysicalKeyboardKey.escape].contains(event.physicalKey))return KeyEventResult.ignored;
+      editor=null;edits.focusAnchor=null;focus.requestFocus();
+      if(event.physicalKey!=PhysicalKeyboardKey.escape&&draft.isNotEmpty)unawaited(paste(rows,r,c,draft));
+      setState((){});
+    }
+    switch (event.physicalKey) {
+      case PhysicalKeyboardKey.keyD when keys.isAltPressed:
+        density(!compact);return KeyEventResult.handled;
+      case PhysicalKeyboardKey.keyV when command && writable(c):
+        unawaited(paste(rows,r,c));return KeyEventResult.handled;
+      case PhysicalKeyboardKey.f2:
+        begin(rows,r,c);return KeyEventResult.handled;
+      case PhysicalKeyboardKey.pageUp:
         if (index > 0) move(index - 1);
-      case LogicalKeyboardKey.pageDown:
+      case PhysicalKeyboardKey.pageDown:
         move(index + 1);
-      case LogicalKeyboardKey.arrowDown:
+      case PhysicalKeyboardKey.arrowDown:
         r++;
-      case LogicalKeyboardKey.arrowUp:
+      case PhysicalKeyboardKey.arrowUp:
         r--;
-      case LogicalKeyboardKey.arrowLeft:
+      case PhysicalKeyboardKey.arrowLeft:
         c--;
-      case LogicalKeyboardKey.arrowRight:
+      case PhysicalKeyboardKey.arrowRight:
         c++;
-      case LogicalKeyboardKey.home:
+      case PhysicalKeyboardKey.home:
         c = 0;
         if (command) r = 0;
-      case LogicalKeyboardKey.end:
+      case PhysicalKeyboardKey.end:
         c = last;
         if (command) r = rows.length - 1;
-      case LogicalKeyboardKey.tab:
+      case PhysicalKeyboardKey.tab:
         if (shift && c == 0) {
           if (r == 0) return KeyEventResult.ignored;
           r--;
@@ -171,20 +249,25 @@ class _GridState extends State<AxDataGrid> {
         } else {
           c += shift ? -1 : 1;
         }
-      case LogicalKeyboardKey.enter:
+      case PhysicalKeyboardKey.enter:
         if (entry is _Heading) {
           toggle(entry);
         } else {
           r += shift ? -1 : 1;
         }
-      case LogicalKeyboardKey.escape:
+      case PhysicalKeyboardKey.escape:
         r = c = 0;
-      case LogicalKeyboardKey.keyC when command:
+      case PhysicalKeyboardKey.keyC when command:
         unawaited(Clipboard.setData(ClipboardData(text: value(entry, col))));
       default:
+        final typed=event.character;
+        if(!command&&!keys.isAltPressed&&typed!=null&&RegExp(r'^[0-9-]$').hasMatch(typed)&&writable(c)&&entry is Json){
+          begin(rows,r,c,typed);
+          return KeyEventResult.handled;
+        }
         return KeyEventResult.ignored;
     }
-    if (event.logicalKey != LogicalKeyboardKey.pageUp && event.logicalKey != LogicalKeyboardKey.pageDown) {
+    if (event.physicalKey != PhysicalKeyboardKey.pageUp && event.physicalKey != PhysicalKeyboardKey.pageDown) {
       setState(() {
         row = r.clamp(0, rows.length - 1);
         col = c.clamp(0, last);
@@ -207,6 +290,7 @@ class _GridState extends State<AxDataGrid> {
         expanded: heading == null ? null : !collapsed.contains(heading.label),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          onDoubleTap:writable(c)?()=>begin(rows,r,c):null,
           onTap: () {
             focus.requestFocus();
             setState(() {
@@ -219,7 +303,8 @@ class _GridState extends State<AxDataGrid> {
             alignment: Alignment.centerLeft,
             color: selected ? afColor(context, 'focus').withValues(alpha: .18) : null,
             padding: EdgeInsets.only(left: (heading?.depth ?? 0) * 14),
-            child: heading == null
+            child: editor!=null&&editor==path(entry,c)?FittedBox(child:SizedBox(width:280,child:AfTextField(
+              key:ValueKey(editor),initialValue:draft,autofocus:true,label:'',onChanged:(v){draft=v;edits.typing(path(entry,c)!);}))):heading == null
                 ? label(value(entry, c))
                 : Row(
                     children: [
@@ -237,7 +322,7 @@ class _GridState extends State<AxDataGrid> {
     final footer = (window['pinnedFooterRows'] as List<Object?>).cast<Json>();
     footerCount = footer.length;
     return SizedBox(
-      height: 240,
+      height: compact && MediaQuery.sizeOf(context).height>=768 ? (21+footer.length)*height : 240,
       child: TableView.builder(
         verticalDetails: ScrollableDetails.vertical(controller: vertical),
         horizontalDetails: ScrollableDetails.horizontal(controller: horizontal),
@@ -261,7 +346,7 @@ class _GridState extends State<AxDataGrid> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Wrap(
+        if(!compact||widget.initialFilters==null||showFilters)Wrap(
           children: [
             for (final k in ['accountId', 'bookCode', 'currency', 'start', 'end'])
               SizedBox(
@@ -291,12 +376,12 @@ class _GridState extends State<AxDataGrid> {
         ),
         Wrap(
           children: [
+            if(compact&&widget.initialFilters!=null)AfButton(onPressed:()=>setState(()=>showFilters=!showFilters),child:const Text('Фильтры')),
             AfFilterChip(
               label: const Text('Compact'),
               selected: compact,
               onSelected: (v) {
-                setState(() => compact = v);
-                reveal();
+                density(v);
               },
             ),
             AfFilterChip(
@@ -323,11 +408,12 @@ class _GridState extends State<AxDataGrid> {
             final rows = ready ? outline((window['rows'] as List<Object?>).cast<Json>()) : const <Object>[];
             return Column(
               children: [
-                Focus(
+                if(warning.isNotEmpty)Text(warning),
+                SelectionContainer.disabled(child:Focus(
                   focusNode: focus,
                   onKeyEvent: (_, event) => ready ? navigate(event, rows) : KeyEventResult.ignored,
                   child: ready ? table(window, rows) : const SizedBox.shrink(),
-                ),
+                )),
                 if (snapshot.hasError)
                   AfButton(onPressed: () => move(index), child: Text('Retry: ${snapshot.error}')),
                 Row(

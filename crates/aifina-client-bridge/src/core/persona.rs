@@ -7,6 +7,13 @@ impl LocalCoreEngine {
         schema_id: &str,
     ) -> Result<Option<String>, ProblemDetailsDto> {
         let (key, term) = schema_id.split_once('?').unwrap_or((schema_id, ""));
+        if key == "onboarding.profile" {
+            return canonicalize_jcs_string(
+                &super::onboarding::profile().map_err(problem_from_core)?,
+            )
+            .map(Some)
+            .map_err(crate::grid_session::invalid);
+        }
         if key == "studio.shell" {
             use aifina_studio::adapters::persona::destination;
             return canonicalize_jcs_string(&serde_json::json!({"active":destination("owner"),
@@ -39,6 +46,21 @@ impl LocalCoreEngine {
             )
             .await
             .map_err(problem_from_core)?;
+            if matches!(key, "studio.owner_cockpit" | "studio.chief_workbench") {
+                let profile = super::onboarding::profile().map_err(problem_from_core)?;
+                let words: Vec<String> = serde_json::from_value(profile["lexicalMap"].clone())
+                    .map_err(crate::grid_session::invalid)?;
+                result
+                    .check_ux(
+                        if key == "studio.owner_cockpit" {
+                            "owner"
+                        } else {
+                            "chief_accountant"
+                        },
+                        &words,
+                    )
+                    .map_err(problem_from_core)?;
+            }
             return canonicalize_jcs_string(&result)
                 .map(Some)
                 .map_err(crate::grid_session::invalid);

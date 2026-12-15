@@ -7,6 +7,7 @@ use aifina_store_sqlite::adapters::metadata::{self, pre_enrich, studio_revision}
 use aifina_studio::application::overlay_sandbox;
 use serde_json::Value;
 
+use super::onboarding;
 mod accounting;
 mod authority;
 mod preparation;
@@ -71,6 +72,22 @@ impl CommandBus for SqliteLocalCommandBus {
                 .authority_signing_key
                 .as_ref()
                 .map(ed25519_dalek::SigningKey::as_bytes);
+            let demo = self
+                .host
+                .with_tenant_reader(ctx, write_problem, onboarding::is_demo)
+                .await?;
+            if demo
+                && !matches!(
+                    cmd.command_key.as_str(),
+                    onboarding::INVOICE | onboarding::START
+                )
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.onboarding.demo_restricted",
+                    "External operations disabled",
+                )
+                .with_status(403));
+            }
             let receipt_payload_jcs = crate::adapters::redact_receipt_payload_jcs(
                 &cmd.command_key,
                 &payload_jcs,
@@ -87,6 +104,13 @@ impl CommandBus for SqliteLocalCommandBus {
             })?;
             // Every replay path, including sibling receipts, shares this writer snapshot.
             aifina_ports::DualDbSqlTx::verify_org(&mut tx, ctx).await?;
+            if demo != onboarding::is_demo(tx.conn().map_err(write_problem)?, ctx)? {
+                return Err(ProblemDetails::from_code(
+                    "aifina.onboarding.scope_changed",
+                    "Reopen workspace",
+                )
+                .with_status(409));
+            }
             if let Some(receipt) =
                 receipts::replay(&tx, ctx, &cmd, &receipt_payload_jcs, expected_version)?
             {
@@ -100,15 +124,25 @@ impl CommandBus for SqliteLocalCommandBus {
                 }
                 return Ok(receipt);
             }
-            let (tx, license_epoch) = self
-                .admit(tx, ctx, &cmd.command_key, payload, now_ms / 1000)
-                .await?;
+            let (tx, license_epoch) = if cmd.command_key == onboarding::START
+                || (demo && cmd.command_key == onboarding::INVOICE)
+            {
+                (tx, None)
+            } else {
+                self.admit(tx, ctx, &cmd.command_key, payload, now_ms / 1000)
+                    .await?
+            };
             let conn = tx.conn().map_err(write_problem)?;
             let dispatch_payload = prepared.payload.as_ref().unwrap_or(payload);
             let mut studio_head = None;
-            let (aggregate_id, result_jcs) = if let Some(result) =
-                prepared.apply_intake(&command, self, &tx, &payload_jcs)?
-            {
+            let (aggregate_id, result_jcs) = if cmd.command_key == onboarding::START {
+                (onboarding::start(conn, ctx, payload, now_ms)?, None)
+            } else if cmd.command_key == onboarding::INVOICE {
+                (
+                    onboarding::invoice(conn, ctx, &cmd.idempotency_key, now_ms)?,
+                    None,
+                )
+            } else if let Some(result) = prepared.apply_intake(&command, self, &tx, &payload_jcs)? {
                 (super::bfo::aggregate_id(&result)?, Some(result))
             } else if revision {
                 let head = studio_revision::local_change(conn, ctx, studio_key, payload, sandbox)?;

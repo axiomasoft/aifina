@@ -51,7 +51,7 @@ impl Subledger {
         let major = account.split('.').next().unwrap_or(account);
         match self {
             Self::ArAp => matches!(major, "60" | "62"),
-            Self::AdvanceVat => matches!(account, "76.АВ" | "76.ВА" | "76.AB" | "76.VA"),
+            Self::AdvanceVat => matches!(account, "AdvanceReceived" | "AdvanceIssued"),
             Self::Inventory => matches!(major, "10" | "41" | "43" | "45"),
             Self::UsnPaidLots => false,
             Self::AssetsLeases => matches!(major, "01" | "02" | "03"),

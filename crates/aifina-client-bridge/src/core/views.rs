@@ -22,7 +22,8 @@ impl LocalCoreEngine {
         };
         scan_json_strict(filters.as_bytes()).map_err(|e| invalid(e.to_string()))?;
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
-        let (view, shape) = ResponseShape::split(&key);
+        let export = matches!(key.as_str(), "reports.osv.pdf" | "reports.osv.xlsx");
+        let (view, shape) = ResponseShape::split(if export { "reports.osv" } else { &key });
         let report = aifina_store_sqlite::adapters::reports::registered(view);
         let query = crate::adapters::native_request(view.to_owned(), filters, report)
             .map_err(|e| invalid(e.to_string()))?;
@@ -30,6 +31,34 @@ impl LocalCoreEngine {
             .execute(&ctx, query)
             .await
             .map_err(problem_from_core)?;
+        if export {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            if page.next_cursor.is_some() {
+                return Err(invalid("Narrow the report period".into()));
+            }
+            let rows = page.data["rows"]
+                .as_array()
+                .ok_or_else(|| invalid("Missing report rows".into()))?;
+            let mark = if self
+                .host
+                .with_tenant_reader(&ctx, super::write_problem, super::onboarding::is_demo)
+                .await
+                .map_err(problem_from_core)?
+            {
+                "ДЕМО-РЕЖИМ"
+            } else {
+                ctx.org_id.as_str()
+            };
+            let bytes = aifina_render::skd_pivot_xlsx::render_report(
+                "Trial balance",
+                mark,
+                rows,
+                key.ends_with(".pdf"),
+            )
+            .map_err(|e| invalid(e.to_string()))?;
+            return canonicalize_jcs_string(&serde_json::json!({"content":STANDARD.encode(bytes)}))
+                .map_err(|e| invalid(e.to_string()));
+        }
         let data = match shape {
             ResponseShape::Rows if report => {
                 let mut data = page.data;

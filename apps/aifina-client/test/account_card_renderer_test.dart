@@ -31,8 +31,8 @@ void main(){
       initialFilters:{'accountId':'acc_01J00000000000000000000051','bookCode':'MGMT','currency':'EUR',
         'period':{'start':'2026-03-01','end':'2026-03-31'}})));
     await t.pump();
-    expect(find.text('9007199254740993 EUR'),findsOneWidget);
-    expect(find.text('17 EUR'),findsOneWidget);
+    expect(find.text('90\u00a0071\u00a0992\u00a0547\u00a0409,93 EUR'),findsOneWidget);
+    expect(find.text('0,17 EUR'),findsOneWidget);
     final field=find.byType(EditableText).first;
     await t.enterText(field,'47');
     await t.testTextInput.receiveAction(TextInputAction.done);

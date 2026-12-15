@@ -3,6 +3,7 @@ use crate::{
     axf_compiler::{AxfCompiler, ShellPersona},
     chief_workbench_schema,
 };
+use aifina_authz::PersonaId;
 use aifina_core::{BusinessDate, ProblemDetails, TenantCtx};
 use aifina_ports::{QueryRequest, SemanticQuery};
 use serde::Serialize;
@@ -15,22 +16,27 @@ pub struct Destination {
     role: &'static str,
     screen_key: &'static str,
     title: &'static str,
+    nav_sections: &'static [&'static str],
+    row_height_px: u16,
 }
 /// Map a granted role to a renderer destination.
 pub fn destination(role: &str) -> Option<Destination> {
-    let (role, persona, title) = match role {
-        "owner" | "builtin.owner" => ("owner", ShellPersona::Owner, "Owner Cockpit"),
-        "chief_accountant" | "builtin.chief_accountant" => (
-            "chief_accountant",
-            ShellPersona::ChiefAccountant,
+    let id = PersonaId::for_navigation(role)?;
+    let spec = id.spec();
+    let (screen_key, title) = match id {
+        PersonaId::Owner => (ShellPersona::Owner.form_key(), "Owner Cockpit"),
+        PersonaId::ChiefAccountant => (
+            ShellPersona::ChiefAccountant.form_key(),
             "Chief Accountant Workbench",
         ),
-        _ => return None,
+        _ => (id.as_str(), spec.title),
     };
     Some(Destination {
-        role,
-        screen_key: persona.form_key(),
+        role: id.as_str(),
+        screen_key,
         title,
+        nav_sections: spec.nav_sections,
+        row_height_px: spec.density.row_height_px(),
     })
 }
 
@@ -87,6 +93,9 @@ pub async fn resolve(
     };
     if !local && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
         return Err(denied());
+    }
+    if let Some(d) = destination(key).filter(|d| d.screen_key == key) {
+        return section_page(&d);
     }
     let read = async |view: &str, filters: Value| {
         Ok::<_, ProblemDetails>(
@@ -162,4 +171,39 @@ pub async fn resolve(
         _ => Err(denied()),
     }?;
     Ok(PersonaPage(payload))
+}
+
+impl PersonaPage {
+    /// Apply the host's active lexical profile to the resolved document.
+    pub fn check_ux(&self, role: &str, words: &[String]) -> Result<(), ProblemDetails> {
+        let d = destination(role).ok_or_else(|| crate::domain::invalid("unknown persona"))?;
+        super::ux::validate(
+            &self.0["screen"]["document"]["schemaJson"],
+            d.nav_sections,
+            d.role == "owner",
+            words,
+        )
+    }
+}
+
+pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetails> {
+    let key = d.screen_key;
+    let sections: Vec<_> = d
+            .nav_sections
+            .iter()
+            .map(|name| json!({"component":"AfSection","id":name,"title":name,"children":[{"component":"AfField","id":format!("{name}_state"),"fieldKind":"text","readOnly":true,"label":d.title}]}))
+            .collect();
+    let schema = json!({"schemaVersion":"aifina.ui/v2","schemaId":key,"title":d.title,
+            "root":{"component":"AfPage","id":"page_root","children":sections}});
+    super::ux::validate(&schema, d.nav_sections, false, &[])?;
+    let document = aifina_ports::UiSchemaDocument {
+        form_key: key.into(),
+        version: 1,
+        schema_sha256: aifina_core::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
+        schema_json: schema,
+    };
+    crate::domain::catalog_guard::CatalogGuard::from_schema()
+        .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
+        .validate_renderer_document(&document)?;
+    Ok(PersonaPage(json!({"screen":{"document":document}})))
 }

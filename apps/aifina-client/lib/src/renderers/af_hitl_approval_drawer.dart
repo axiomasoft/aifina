@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
 
 import 'package:aifina_ui/aifina_ui.dart';
 
@@ -6,7 +7,8 @@ import '../transport/aifina_transport.dart';
 import '../grid/ax_windowed_grid_source.dart' show Json;
 
 class AfHitlApprovalDrawer extends StatefulWidget {
-  const AfHitlApprovalDrawer({super.key, required this.transport});
+  const AfHitlApprovalDrawer({super.key, required this.transport,this.prepared});
+  final Json? prepared;
   final ConfirmationTransport transport;
   @override
   State<AfHitlApprovalDrawer> createState() => _ApprovalState();
@@ -14,18 +16,21 @@ class AfHitlApprovalDrawer extends StatefulWidget {
 
 class _ApprovalState extends State<AfHitlApprovalDrawer> {
   Json? handoff;
-  final _prepared = TextEditingController();
+  @override void initState(){
+    super.initState();
+    if(widget.prepared case final Json v)open(v);
+  }
   final _proof = TextEditingController();
   String account = '', challenge = '', review = '', message = '';
   bool busy = false;
   @override
   void dispose() {
-    _prepared.dispose();
+
     _proof.dispose();
     super.dispose();
   }
 
-  void open(String text) {
+  void open(Json v) {
     if (busy) return;
     setState(() {
       handoff = null;
@@ -33,7 +38,7 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
       _proof.clear();
       review = '';
       try {
-        final v = jsonDecode(text) as Json;
+
         final preview = (v['proposal'] as Json)['preview'] as Json;
         MoneyDto.fromJson(preview['before'] as Json);
         MoneyDto.fromJson(preview['after'] as Json);
@@ -95,7 +100,7 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
       if (!mounted) return;
       setState(() {
         if (completed) {
-          _prepared.clear();
+
           handoff = null;
           review = '';
           _proof.clear();
@@ -121,22 +126,18 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
     return AfDisclosure(
       title: const Text('Review proposal'),
       children: [
-        AfTextField(
-          enabled: !busy,
-          controller: _prepared,
-          label: 'Prepared result',
-          onChanged: open,
-        ),
+        AfButton(onPressed:busy?null:()async{
+          final data=await Clipboard.getData(Clipboard.kTextPlain);
+          if(!mounted)return;
+          try{open(jsonDecode(data?.text??'') as Json);}catch(_){open({});}
+        },child:const Text('Открыть предложение из буфера')),
         if (v != null && preview != null) ...[
           AfIdentifier(p!['targetId'].toString()),
-          for (final k in ['before', 'after'])
-            Text(
-              '$k (minor units) ' +
-                  MoneyDto.fromJson(preview[k] as Json).minorString +
-                  ' ' +
-                  (preview[k] as Json)['currency'].toString(),
-            ),
-          Text(jsonEncode(v['journal'])),
+          for(final k in ['before','after'])
+            Text('${k=="before"?"Было":"Станет"} · ${MoneyDto.fromJson(preview[k] as Json).formatDisplay()}'),
+          if(v['journal'] case final List<Object?> rows)
+            for(final line in rows.whereType<Json>())
+              if(line['amount'] case final Json amount)Text(MoneyDto.fromJson(amount).formatDisplay()),
           AfTextField(
             key: ValueKey(v['requestState']),
             enabled: !busy,
@@ -149,14 +150,18 @@ class _ApprovalState extends State<AfHitlApprovalDrawer> {
             }),
           ),
           if (review.isNotEmpty) ...[
-            Text(challenge),
-            AfTextField(
+            const Text('Подтвердите действие личной подписью'),
+            if(widget.transport is FrbNativeTransport)
+              AfButton(onPressed:busy?null:()async{
+                final bound=challenge;
+                final data=await Clipboard.getData(Clipboard.kTextPlain);
+                if(mounted&&bound==challenge&&!busy)_proof.text=data?.text??'';
+              },child:const Text('Вставить подпись'))
+            else AfTextField(
               enabled: !busy,
               controller: _proof,
               obscureText: true,
-              label: widget.transport is FrbNativeTransport
-                    ? 'Signed native approval'
-                    : 'Verified proof token',
+              label: 'Verified proof token',
             ),
           ],
           for (final action in ['approve', 'edit_and_commit', 'reject'])

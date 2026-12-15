@@ -366,6 +366,7 @@ dependencies = [
  "lopdf",
  "proptest",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -596,6 +597,7 @@ dependencies = [
 name = "aifina-migration"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
  "aifina-ledger",
  "aifina-olap",
@@ -1169,6 +1171,7 @@ dependencies = [
 name = "aifina-studio"
 version = "0.1.0"
 dependencies = [
+ "aifina-authz",
  "aifina-core",
  "aifina-ports",
  "aifina-schema-gen",

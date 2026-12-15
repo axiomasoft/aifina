@@ -44,6 +44,9 @@ pub mod yaml_loader {
 pub const ACCOUNT_CARD_SCHEMA: &str = include_str!("account_card.json");
 
 pub mod persona;
+pub(crate) mod ux;
+#[cfg(test)]
+mod ux_tests;
 
 use crate::domain::{
     catalog_guard::CatalogGuard,
@@ -139,6 +142,8 @@ pub fn paste_spreadsheet(
 struct Draft {
     form: Option<form_edit::DraftForm>,
     latest: Option<PrefixedUlid>,
+    acknowledged: std::collections::BTreeSet<PrefixedUlid>,
+    grid: Option<(aifina_core::CurrencyCode, FormSession)>,
 }
 
 /// A single transient draft and its last accepted operation, shared by both transports.
@@ -174,6 +179,29 @@ impl DraftState {
                 "operation already superseded",
             )
             .with_status(409));
+        }
+        if input["kind"] == "AckDirective" {
+            let directive = PrefixedUlid::parse(input["directiveId"].as_str().unwrap_or_default())
+                .map_err(|e| invalid(e.to_string()))?;
+            state.acknowledged.insert(directive);
+            if state.acknowledged.len() > 256 {
+                state.acknowledged.pop_first();
+            }
+            state.latest = Some(op.clone());
+            return Ok(EditReceipt {
+                ack_client_op_id: op,
+                sequence: state.grid.as_ref().map_or(0, |(_, grid)| grid.sequence()),
+                cascade_gen: state
+                    .grid
+                    .as_ref()
+                    .map_or(0, |(_, grid)| grid.cascade_gen()),
+                patch: vec![],
+            });
+        }
+        if input["kind"] == "PasteTsvRange" {
+            let receipt = spreadsheet::apply(&mut state, op.clone(), input)?;
+            state.latest = Some(op);
+            return Ok(receipt);
         }
         let edit = serde_json::from_value(input).map_err(|e| invalid(e.to_string()))?;
         let receipt = form_edit::DraftForm::edit(&mut state.form, edit)?;
@@ -260,3 +288,5 @@ impl WindowSession {
         Ok(window)
     }
 }
+
+mod spreadsheet;

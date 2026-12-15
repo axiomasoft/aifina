@@ -16,6 +16,7 @@ aifina-render = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 aifina-ledger.workspace = true
+aifina-authz.workspace = true
 aifina-ports.workspace = true
 aifina-tax.workspace = true
 aifina-org.workspace = true

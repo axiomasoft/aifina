@@ -125,6 +125,14 @@ impl PersonaId {
         }
     }
 
+    /// Presentation mapping only. A department grant retains its direction scope and abilities.
+    pub fn for_navigation(role: &str) -> Option<Self> {
+        match role {
+            "department_manager" => Some(Self::WarehouseMarketplace),
+            _ => Self::parse(role),
+        }
+    }
+
     /// Whether this persona is one of the 8 business accounting/operations personas.
     #[must_use]
     pub const fn is_business_persona(self) -> bool {

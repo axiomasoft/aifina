@@ -70,3 +70,10 @@ require_no_matches git grep --untracked -I -n -E '\bTaxStorePort\b' -- \
 
 # Cross-crate relative include_str!("../.. is forbidden inside axioma-* crates.
 require_no_matches git grep --untracked -I -n -E 'include_str!\("\.\./\.\.' -- 'crates/axioma-*' ':(exclude,glob)**/target/**'
+
+# Product studios and migration must resolve local chart numbers and tax labels through profiles.
+require_no_matches git grep --untracked -I -n -i -E '(^|[^0-9])76[.]|ИНН|ФНС|КНД|СНИЛС|\bОСНО\b|УСН|НДС|ЕГРЮЛ|Росси[ия]' -- \
+    crates/aifina-migration/src crates/aifina-studio/src
+require_no_matches git grep --untracked -I -n -E '(^|[^0-9])76[.]' -- crates/aifina-migration crates/aifina-studio
+require_no_matches git grep --untracked -I -n -i -E '\b(fns|knd|mchd|osno|snils|kudir|pbu18|egais|diadoc|saby|proxyma|astral|kontur)\b|2, *4, *10, *3, *5, *9, *4, *6, *8' -- \
+    crates/aifina-migration/src crates/aifina-studio/src

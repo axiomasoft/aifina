@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 
 import 'package:aifina_client/src/renderers/af_hitl_approval_drawer.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
@@ -28,6 +29,13 @@ class _Transport implements ConfirmationTransport {
   }
 }
 
+Future<void> paste(WidgetTester t,String text)async{
+  t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,(call)async=>
+    call.method=='Clipboard.getData'?{'text':text}:null);
+  await t.tap(find.text('Открыть предложение из буфера'));
+  await t.pump();
+  t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,null);
+}
 void main() {
   testWidgets(
     'binds confirmation to one proposal and clears each submitted proof',
@@ -45,12 +53,11 @@ void main() {
       await t.tap(find.text('Review proposal'));
       await t.pumpAndSettle();
       final fields = find.byType(AfTextField);
-      await t.enterText(fields.first, 'private-payload');
+      await paste(t,'private-payload');
       await t.pump();
       expect(find.text('A prepared result is required.'), findsOneWidget);
       const money = {'currency': 'EUR', 'minor': '9007199254740993'};
-      await t.enterText(
-        fields.first,
+      await paste(t,
         jsonEncode({
           'requestState': 'state',
           'arguments': {'cost_account': 'account'},
@@ -61,6 +68,8 @@ void main() {
         }),
       );
       await t.pump();
+      expect(find.textContaining('requestState'),findsNothing);
+      expect(find.textContaining('90\u00a0071\u00a0992\u00a0547\u00a0409,93 EUR'),findsNWidgets(2));
       Future<void> send() async {
         final approve = find.text('approve');
         await t.ensureVisible(approve);
@@ -110,8 +119,7 @@ void main() {
       await t.tap(find.text('Review proposal'));
       await t.pumpAndSettle();
       const money = {'currency': 'EUR', 'minor': '100'};
-      await t.enterText(
-        find.byType(AfTextField).first,
+      await paste(t,
         jsonEncode({
           'requestState': 'org1-state',
           'arguments': {'cost_account': 'account'},

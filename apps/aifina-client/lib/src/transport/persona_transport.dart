@@ -12,6 +12,8 @@ class NativePersonaTransport implements PersonaTransport {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
   String activeRole = 'owner';
+  Future<String> importBlob(File file,String id) async => (host._invoker as FrbNativeRustBridgeInvoker).storeAttachmentBytes(
+    await file.readAsBytes(),contentType:file.path.endsWith(".xml")?"application/xml":"application/zip",idempotencyKey:id);
   @override
   Future<PersonaJson> load(String screen, [String term = '']) async {
     final page = await host._invoke(() => host._invoker.fetchUiSchemaV2(term.isEmpty ? screen : '$screen?$term'));
@@ -91,6 +93,11 @@ class HttpPersonaTransport implements PersonaTransport {
 extension MigrationWizardTransport on PersonaTransport {
   Future<PersonaJson> migrationOperation(PersonaJson op,PersonaJson input,String orgId,String cmdId) async {
     final owner=this;
+    if(owner is HttpPersonaTransport && op['key']=='ledger.red_storno'){
+      final receipt=await owner.host.dispatchCommand(CommandEnvelope(cmdId:cmdId,idempotencyKey:cmdId,
+        orgId:orgId,commandType:'ledger.red_storno',payloadJcs:_formJson(input)));
+      return {'aggregateId':receipt.aggregateId};
+    }
     if(owner is HttpPersonaTransport) {
       return owner.request(op['path'] as String,body:input,key:op['write']==true?cmdId:null);
     }

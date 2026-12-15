@@ -1,6 +1,8 @@
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../grid/grid_edit_session.dart';
+import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../workbench/detail_split_doc_workbench.dart';
@@ -19,7 +21,28 @@ class _Shell extends State<AfDualPersonaShell> {
   List<PersonaJson> choices = [];
   final pages = <String, PersonaJson>{};
   String active = '', error = '';
-  String lastDraft = '';
+  String lastDraft = '',panel='',section='';
+  List<String> rail=[],help=[];
+  void toggle(String value)=>setState(()=>panel=panel==value?'':value);
+  KeyEventResult shortcuts(FocusNode _,KeyEvent event){
+    if(event is! KeyDownEvent)return KeyEventResult.ignored;
+    final keys=HardwareKeyboard.instance;
+    if(keys.isShiftPressed&&event.physicalKey==PhysicalKeyboardKey.keyR){
+      toggle('correction');
+    }else if(keys.isAltPressed){
+      switch(event.physicalKey){
+        case PhysicalKeyboardKey.keyP:
+          final d=choices.where((d)=>d['role']!=active).firstOrNull;
+          if(!busy&&d!=null)select(d,true);
+        case PhysicalKeyboardKey.keyI:toggle('inspector');
+        case PhysicalKeyboardKey.keyA:toggle('assistant');
+        default:return KeyEventResult.ignored;
+      }
+    }else if(event.physicalKey==PhysicalKeyboardKey.escape&&panel.isNotEmpty){
+      toggle(panel);
+    }else{return KeyEventResult.ignored;}
+    return KeyEventResult.handled;
+  }
   bool busy = true, account = false;
   @override
   void initState() {
@@ -38,6 +61,11 @@ class _Shell extends State<AfDualPersonaShell> {
     try {
       final nav = await widget.api.load('studio.shell');
       if (!mounted) return;
+      if(widget.api is NativePersonaTransport){
+        final profile=await widget.api.load('onboarding.profile');
+        if(!mounted)return;
+        help=((profile['help'] as PersonaJson)['workspace'] as List<Object?>).cast<String>();
+      }
       choices = (nav['destinations'] as List<Object?>).cast<PersonaJson>();
       if (nav['active'] case final PersonaJson d) {
         await select(d, false);
@@ -53,7 +81,7 @@ class _Shell extends State<AfDualPersonaShell> {
     if (switchRole && busy) return;
     setState(() {
       busy = true;
-      active = '';
+      active = '';panel='';rail=[];section='';
       error = '';
     });
     try {
@@ -70,6 +98,7 @@ class _Shell extends State<AfDualPersonaShell> {
       UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
       active = d['role'] as String;
       pages[active] = page;
+      rail=(d['navSections'] as List<Object?>? ?? []).cast<String>();
     } catch (e) {
       if (mounted) error = _message(e);
     } finally {
@@ -81,13 +110,7 @@ class _Shell extends State<AfDualPersonaShell> {
   Widget build(BuildContext context) => AfAppRoot(
     home: AfPage(
       body: SafeArea(
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () {
-              final d = choices.where((d) => d['role'] != active).firstOrNull;
-              if (!busy && d != null) select(d, true);
-            },
-          },
+        child: Focus(autofocus:true,onKeyEvent:shortcuts,
           child: Column(
             children: [
               Wrap(
@@ -101,6 +124,8 @@ class _Shell extends State<AfDualPersonaShell> {
                       onPressed: () => Navigator.of(ctx).push(PageRouteBuilder<void>(
                         pageBuilder: (_, _, _) => AfSelection(child: MigrationWizardSlot(api:widget.api, orgId:org)))),
                       child: const Text('Migration'))),
+                  AfButton(onPressed:()=>toggle('checklist'),child:const Text('Первые шаги')),
+                  AfButton(onPressed:()=>toggle('help'),child:const Text('?')),
                   if (!account)
                     for (final d in choices)
                       AfButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),
@@ -108,7 +133,12 @@ class _Shell extends State<AfDualPersonaShell> {
               ),
               if (error.isNotEmpty && !account) Text(error),
               Expanded(
-                child: IndexedStack(
+                child: Row(children:[
+                  if(rail.isNotEmpty&&!account)SizedBox(width:MediaQuery.sizeOf(context).width<=1366?56:220,
+                    child:ListView(children:[for(final name in rail)
+                      Semantics(label:name,child:AfButton(onPressed:()=>setState((){section=name;panel='inspector';}),
+                        child:Text(MediaQuery.sizeOf(context).width<=1366?name.characters.take(2).toString():name)))])),
+                  Expanded(child: IndexedStack(
                   index: account
                       ? 0
                       : active == 'owner'
@@ -134,9 +164,25 @@ class _Shell extends State<AfDualPersonaShell> {
                       )
                     else
                       const SizedBox(),
-                    const SizedBox(),
+                    if(active.isNotEmpty&&active!='chief_accountant'&&active!='owner')
+                      AfFormRenderer(schema:UiSchemaV2.fromValidatedJson(
+                        ((pages[active]!['screen'] as PersonaJson)['document'] as PersonaJson)['schemaJson'] as PersonaJson))
+                    else const SizedBox(),
                   ],
-                ),
+                )),
+                if(panel.isNotEmpty)SizedBox(width:MediaQuery.sizeOf(context).width.clamp(0,1000)*.34,
+                  child:ListView(children:[
+                    AfButton(onPressed:()=>toggle(panel),child:const Text('Закрыть')),
+                    switch(panel){
+                      'help'=>ContextualHelpCard(help),
+                      'checklist'=>OnboardingChecklist(active,account,lastDraft.isNotEmpty),
+                      'assistant'=>const Text('Помощник · Alt+A'),
+                      'correction'=>CorrectionPanel(widget.api,widget.orgId),
+                      _=>Column(children:[Text(section),for(final tab in ['Учёт','Связи','Предприятие','Файлы и аудит'])
+                        AfDisclosure(title:Text(tab),children:[Text(lastDraft.isEmpty?'Документ не выбран':lastDraft)])]),
+                    }
+                  ])),
+                ]),
               ),
             ],
           ),
@@ -144,4 +190,50 @@ class _Shell extends State<AfDualPersonaShell> {
       ),
     ),
   );
+}
+
+class ContextualHelpCard extends StatelessWidget{
+  const ContextualHelpCard(this.lines,{super.key});
+  final List<String> lines;
+  @override Widget build(BuildContext context)=>AfCard(child:Column(children:[
+    for(final s in (lines.isEmpty?['Alt+I · Инспектор','Alt+A · Помощник','Shift+R · Исправление']:lines).take(5))Text(s)]));
+}
+
+class OnboardingChecklist extends StatelessWidget{
+  const OnboardingChecklist(this.role,this.account,this.reviewed,{super.key});
+  final String role;
+  final bool account,reviewed;
+  @override Widget build(BuildContext context)=>Column(children:[
+    Text('Роль · $role'),Text('${account?"✓":"○"} Открыть карточку'),Text('${reviewed?"✓":"○"} Проверить документ')]);
+}
+
+class CorrectionPanel extends StatefulWidget {
+  const CorrectionPanel(this.api,this.org,{super.key});
+  final PersonaTransport api;
+  final String? org;
+  @override State<CorrectionPanel> createState()=>_Correction();
+}
+class _Correction extends State<CorrectionPanel>{
+  String entry='',date='',reason='',result='',key='';
+  bool busy=false;
+  Future<void> correct()async{
+    if(busy||widget.org==null)return;
+    setState(()=>busy=true);
+    try{
+      if(key.isEmpty)key=operationId();
+      final response=await widget.api.migrationOperation({'write':true,'key':'ledger.red_storno'},
+        {'entryId':entry,'occurredOn':date,'reason':reason},widget.org!,key);
+      result='Сторно · ${response["aggregateId"]??(response["data"] as PersonaJson)["aggregateId"]}';
+    }catch(_){result='Проверьте период или обратитесь к главному бухгалтеру';}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
+  @override Widget build(BuildContext context)=>Column(children:[
+    const Text('Исправить документ'),
+    AfTextField(enabled:!busy,label:'Было · номер записи',onChanged:(v)=>setState((){entry=v;key='';})),
+    AfTextField(enabled:!busy,label:'Дата исправления',onChanged:(v)=>setState((){date=v;key='';})),
+    AfTextField(enabled:!busy,label:'Причина',onChanged:(v)=>setState((){reason=v;key='';})),
+    Text('Станет · обратная запись за $date. Исходная запись сохранится.'),
+    AfButton(onPressed:busy||entry.isEmpty||date.isEmpty||reason.isEmpty?null:correct,child:const Text('Создать сторно')),
+    Text(result)
+  ]);
 }
