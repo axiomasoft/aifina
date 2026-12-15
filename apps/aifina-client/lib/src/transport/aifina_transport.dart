@@ -28,6 +28,7 @@ export 'package:aifina_bridge/aifina_bridge.dart'
 export 'package:aifina_contracts/aifina_contracts.dart';
 
 part 'persona_transport.dart';
+part '../ai_chat/chat_transport.dart';
 
 /// Canonical key order for grid DTOs (strings, bounded integers, maps and null).
 String _formJson(Map<String,Object?> request) {

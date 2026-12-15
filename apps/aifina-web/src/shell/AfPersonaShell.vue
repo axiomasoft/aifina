@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRef,watch} from 'vue';
+import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRef,watch} from 'vue';
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {PersonaProblem,type Destination,type Page,type PersonaTransport} from './personaTransport';
@@ -9,7 +9,8 @@ import WormReversalWizard from '../workbench/WormReversalWizard.vue';
 import TrialBalance from '../workbench/TrialBalance.vue';
 import {mock_wave1,type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
 import {formatMoneyMinor} from '../money/wireMoney';
-import type {Directive} from '../ui-schema/UiDirectiveRegistry';
+import ChatDrawer from '../ai-chat/ChatDrawer.vue';
+import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
 import {ContributionRegistry,type Contribution,type Catalogue,type Epoch} from '../extensions/ContributionRegistry';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
@@ -57,10 +58,27 @@ watch(page,async current=>{
 });
 const extension=computed(()=>plugins.value.find(c=>c.extensionUlid===domain.value));
 const intent=computed(()=>page.value?.signingIntent);
-let lastDraft='',bridge:Promise<SigningBridgePort>|undefined;
+const chat=ref<InstanceType<typeof ChatDrawer>>();
+const targets=new UiDirectiveRegistry('workspace');
+provide(registryKey,targets);
+const vTarget=targets.bind;
+const epoch=ref(0),lastDraft=ref('');
+watch([section,domain],()=>{epoch.value++;},{flush:'sync'});
+async function deliver(kind:string,target:string,id:string){
+  if(kind==='ui.open_report'&&target==='studio.journal'){
+    domain.value='';
+    section.value='reports';
+  }else if(kind==='ui.navigate'&&target===active.value?.screenKey){
+    domain.value=section.value='';
+  }else if(kind!=='ui.highlight_control'||target!=='doc.primary.post')return false;
+  return targets.deliver({id,target,kind:'focus',formSession:targets.session});
+}
+let bridge:Promise<SigningBridgePort>|undefined;
 function problem(e:unknown) {error.value=e instanceof PersonaProblem?e.message:'Unable to open workspace';}
 function open(panelName:Panel){panel.value=panel.value===panelName?'':panelName;}
 function reset() {
+  chat.value?.seal();
+  epoch.value++;
   error.value=panel.value=section.value=domain.value=entry.value='';
   signed.value=reversed.value=false;
   selected.value=undefined;
@@ -76,7 +94,7 @@ async function select(d:Destination,activate=true) {
   try {
     if(activate)await props.api.activate(d.role,signal);
     if(signal.aborted)return;
-    const after=d.role==='chief_accountant' && lastDraft?'='+lastDraft:'';
+    const after=d.role==='chief_accountant' && lastDraft.value?'='+lastDraft.value:'';
     const result=await props.api.screen(d.screenKey,after,signal);
     if(signal.aborted)return;
     active.value=d;
@@ -90,7 +108,7 @@ watch([()=>props.api,reload],async ([api])=>{
   session.value=controller;
   onWatcherCleanup(()=>controller.abort());
   reset();
-  lastDraft='';
+  lastDraft.value='';
   chief.value=undefined;
   choices.value=[];
   busy.value=true;
@@ -138,6 +156,7 @@ function keys(e:KeyboardEvent) {
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
 onBeforeUnmount(()=>{
+  targets.dispose();
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
 });
@@ -168,7 +187,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 <template>
   <section>
     <nav aria-label="Workspace">
-      <button v-for="d in choices" :key="d.role" :disabled="busy" :aria-pressed="active?.role===d.role"
+      <button v-for="d in choices" v-target="d.screenKey" :key="d.role" :disabled="busy" :aria-pressed="active?.role===d.role"
         @click="select(d)">{{d.title}}</button>
       <select v-if="plugins.length" v-model="domain" aria-label="Домены">
         <option value="">Основной</option>
@@ -209,7 +228,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         </section>
         <AfFormRenderer v-if="extension" :key="extension.extensionUlid" :schema="extension.schema"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
-        <TrialBalance v-else-if="report"/>
+        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
         <AfOwnerCockpitView v-else-if="page && active?.role==='owner'" :screen="page.screen"/>
         <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant'" ref="form"
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
@@ -218,12 +237,17 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <DetailSplitDocWorkbench v-if="chief" :page="chief" :api="workbenchApi"
           :active="active?.role==='chief_accountant' && !report && !extension" :bookmark="id=>lastDraft=id"/>
       </div>
-      <aside v-if="panel && page" :aria-label="panel">
+      <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
+        <button @click="panel=''">Закрыть</button>
+        <ChatDrawer ref="chat" :visible="panel==='chat'" :screen="active.screenKey" :epoch="epoch"
+          :draft-id="active.role==='chief_accountant'?lastDraft:''" :org="page.drafts?.[0]?.orgId??''" :deliver="deliver"/>
+        <slot name="chat"/>
+      </div>
+      <aside v-if="panel && panel!=='chat' && page" :aria-label="panel">
         <button @click="panel=''">Закрыть</button>
         <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid+item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
-        <template v-else-if="panel==='chat'"><h2>AI Chat</h2><slot name="chat"/></template>
         <AfHitlApprovalDrawer v-else-if="panel==='review'" :queue="page.approvals??[]"/>
         <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="panel=''"
           @reversed="entry='';reversed=true;panel=''"/>
@@ -236,7 +260,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 .canvas {flex:1; min-width:0}
 .rail {width:220px}
 .rail button {display:block; text-align:left; width:100%; overflow:hidden; text-overflow:ellipsis}
-aside {width:min(360px,34%); padding:12px; background:var(--af-brand-surface)}
+aside,.chat {width:min(360px,34%); padding:12px; background:var(--af-brand-surface)}
 dialog {margin:auto; padding:24px; color:inherit; background:var(--af-brand-surface)}
 @media(max-width:1366px){.rail {width:56px}}
 </style>

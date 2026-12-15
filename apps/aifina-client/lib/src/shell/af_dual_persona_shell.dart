@@ -1,6 +1,7 @@
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../ai_chat/chat_drawer.dart';
 import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
@@ -18,6 +19,27 @@ class AfDualPersonaShell extends StatefulWidget {
 }
 
 class _Shell extends State<AfDualPersonaShell> {
+  ChatSession? chat;
+  final postTarget=FocusNode();
+  void focusTarget(String target){
+    if(target=='doc.primary.post'){
+      final control=postTarget.traversalDescendants.firstOrNull;
+      if(control==null)throw StateError('Control unavailable');
+      control.requestFocus();
+      if(control.context case final BuildContext ctx)Scrollable.ensureVisible(ctx);
+    }else if(target==chat?.screen||target=='studio.journal'){
+      setState((){
+        chat!.epoch++;
+        section='';
+        account=target=='studio.journal';
+      });
+    }else{throw StateError('Target unavailable');}
+  }
+  @override void dispose(){
+    chat?.dispose();
+    postTarget.dispose();
+    super.dispose();
+  }
   List<PersonaJson> choices = [];
   final pages = <String, PersonaJson>{};
   String active = '', error = '';
@@ -79,6 +101,8 @@ class _Shell extends State<AfDualPersonaShell> {
 
   Future<void> select(PersonaJson d, bool switchRole) async {
     if (switchRole && busy) return;
+    chat?.dispose();
+    chat=null;
     setState(() {
       busy = true;
       active = '';panel='';rail=[];section='';
@@ -98,6 +122,8 @@ class _Shell extends State<AfDualPersonaShell> {
       UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
       active = d['role'] as String;
       pages[active] = page;
+      chat=ChatSession(widget.api,d['screenKey'] as String,widget.orgId??'',
+        ()=>mounted&&panel=='assistant',focusTarget);
       rail=(d['navSections'] as List<Object?>? ?? []).cast<String>();
     } catch (e) {
       if (mounted) error = _message(e);
@@ -116,7 +142,7 @@ class _Shell extends State<AfDualPersonaShell> {
               Wrap(
                 children: [
                   AfButton(
-                    onPressed: () => setState(() => account = !account),
+                    onPressed: () => setState((){account=!account;chat?.epoch++;}),
                     child: Text(account ? 'Workspace' : 'Account card'),
                   ),
                   if (widget.orgId case final String org)
@@ -126,6 +152,7 @@ class _Shell extends State<AfDualPersonaShell> {
                       child: const Text('Migration'))),
                   AfButton(onPressed:()=>toggle('checklist'),child:const Text('Первые шаги')),
                   AfButton(onPressed:()=>toggle('help'),child:const Text('?')),
+                  if(chat!=null)AfButton(onPressed:()=>toggle('assistant'),child:const Text('AI Chat')),
                   if (!account)
                     for (final d in choices)
                       AfButton(onPressed: busy ? null : () => select(d, true), child: Text(d['title'] as String)),
@@ -136,7 +163,7 @@ class _Shell extends State<AfDualPersonaShell> {
                 child: Row(children:[
                   if(rail.isNotEmpty&&!account)SizedBox(width:MediaQuery.sizeOf(context).width<=1366?56:220,
                     child:ListView(children:[for(final name in rail)
-                      Semantics(label:name,child:AfButton(onPressed:()=>setState((){section=name;panel='inspector';}),
+                      Semantics(label:name,child:AfButton(onPressed:()=>setState((){section=name;panel='inspector';chat?.epoch++;}),
                         child:Text(MediaQuery.sizeOf(context).width<=1366?name.characters.take(2).toString():name)))])),
                   Expanded(child: IndexedStack(
                   index: account
@@ -156,6 +183,7 @@ class _Shell extends State<AfDualPersonaShell> {
                       ExcludeFocus(
                         excluding: active != 'chief_accountant' || account,
                         child: DetailSplitDocWorkbench(
+                          postTarget: postTarget,
                           page: page,
                           api: widget.api,
                           bookmark: (id) => lastDraft = id,
@@ -176,7 +204,7 @@ class _Shell extends State<AfDualPersonaShell> {
                     switch(panel){
                       'help'=>ContextualHelpCard(help),
                       'checklist'=>OnboardingChecklist(active,account,lastDraft.isNotEmpty),
-                      'assistant'=>const Text('Помощник · Alt+A'),
+                      'assistant'=>chat==null?const SizedBox():ChatDrawer(chat!,active=='chief_accountant'?lastDraft:''),
                       'correction'=>CorrectionPanel(widget.api,widget.orgId),
                       _=>Column(children:[Text(section),for(final tab in ['Учёт','Связи','Предприятие','Файлы и аудит'])
                         AfDisclosure(title:Text(tab),children:[Text(lastDraft.isEmpty?'Документ не выбран':lastDraft)])]),

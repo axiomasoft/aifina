@@ -1,0 +1,312 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:aifina_ui/aifina_ui.dart';
+
+import '../transport/aifina_transport.dart';
+import '../grid/grid_edit_session.dart';
+import 'catalog.dart';
+
+String _id(String prefix) => prefix + operationId().substring(3);
+
+class _Thread {
+  final surfaceId = _id('thr');
+  final messages = <AiChatEvent>[];
+  String state = 'open', input = '';
+  String? run;
+  HttpClient? help;
+}
+
+class ChatSession extends ChangeNotifier {
+  ChatSession(this.api, this.screen, this.org, this.foreground, this.focus);
+  final PersonaTransport api;
+  final String screen;
+  String org;
+  final bool Function() foreground;
+  final void Function(String) focus;
+  final registry = UiDirectiveRegistry();
+  final _threads = [_Thread()];
+  int _index = 0, epoch = 0;
+  int? _persona;
+  _Thread get _current => _threads[_index];
+
+  void _select(int index) {
+    if (index == _threads.length) _threads.add(_Thread());
+    _index = index;
+    notifyListeners();
+  }
+
+  void stop() {
+    _cancel(_current);
+    notifyListeners();
+  }
+
+  void _cancel(_Thread t) {
+    final id = t.run;
+    t.run = null;
+    if (t.help != null) {
+      t.help!.close(force: true);
+      t.help = null;
+    } else if (id != null) {
+      unawaited(api.cancelRun(id).catchError((Object error) => debugPrint('Cancellation unavailable')));
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final t in _threads) {
+      if (t.state != 'committing') {
+        _cancel(t);
+      } else {
+        t.run = null;
+      }
+      t.state = 'sealed_persona_switch';
+      t.messages.clear();
+      t.input = '';
+    }
+    super.dispose();
+  }
+
+  Future<void> _run(String label, Future<void> Function(_Thread, String, int) work) async {
+    final t = _current;
+    if (t.run != null || t.state != 'open' || !foreground()) return;
+    if (label.isNotEmpty) t.messages.add(AiChatEvent('user', label));
+    final id = _id('tcl');
+    t.run = id;
+    notifyListeners();
+    try {
+      await work(t, id, epoch);
+    } catch (error) {
+      if (t.run == id)
+        t.messages.add(
+          AiChatEvent(
+            'error',
+            error is ProblemDetails && error.status == 403
+                ? 'Действие запрещено · ${error.code}'
+                : 'Запрос не выполнен. Проверьте данные.',
+          ),
+        );
+    } finally {
+      if (t.run == id) {
+        t.run = null;
+        t.state = 'open';
+        notifyListeners();
+      }
+    }
+  }
+
+  bool _visible(_Thread t, int before) =>
+      t == _current && foreground() && epoch == before && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  Future<void> _tool(String name, String target, String label) => _run(label, (t, id, before) async {
+    final result = await api.chatRpc(id, 'tools/call', {
+      'name': name.replaceAll('.', '__'),
+      '_meta': {'catalog': catalog, 'surfaceId': t.surfaceId, 'functionCallId': id},
+      'arguments': callAgentFunction(name, target, before),
+    });
+    if (t.run != id) return;
+    final meta = result['_meta'] as PersonaJson;
+    if ((meta.containsKey('catalog') && meta['catalog'] != catalog) ||
+        (meta.containsKey('surfaceId') && meta['surfaceId'] != t.surfaceId) ||
+        (meta.containsKey('functionCallId') && meta['functionCallId'] != id)) {
+      throw const FormatException('correlation');
+    }
+    AiChatEvent decode(PersonaJson data) =>
+        AiChatEvent.decode({'catalog': catalog, 'surfaceId': t.surfaceId, 'functionCallId': id, ...data}, t.surfaceId, id);
+    if (name == 'doc.propose_commit') {
+      final card = decode({...meta['hitl'] as PersonaJson, 'kind': 'hitl_card'});
+      if (card.draft?['docId'] != target) throw const FormatException('draft');
+      t.messages.add(card);
+    } else {
+      final d = meta['uiDirective'] as PersonaJson;
+      final payload = d['payload'] as PersonaJson;
+      final scope = text(d['expectedOrgId']);
+      if (!RegExp(r'^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$').hasMatch(scope) ||
+          (org.isNotEmpty && scope != org) ||
+          d['expectedPersonaEpoch'] is! int ||
+          (_persona != null && _persona != d['expectedPersonaEpoch'])) {
+        throw const FormatException('rejected_persona_mismatch');
+      }
+      if (d['kind'] != name || d['version'] != '1' || d['applyIfBackground'] != false || d['expectedScreenEpoch'] != before) {
+        throw const FormatException('directive');
+      }
+      org = scope;
+      _persona = d['expectedPersonaEpoch'] as int;
+      if (name == 'ui.render_inline_table') {
+        if (target.startsWith('doc_') && payload['docId'] != target) throw const FormatException('document');
+        t.messages.add(decode({'kind': 'ui_directive', 'component': 'inline_table', 'payload': payload}));
+      } else {
+        checkEdge('ui_directive', 'action');
+        if (payload['target'] != target) throw const FormatException('target');
+        if (!_visible(t, before)) {
+          t.messages.add(const AiChatEvent('stale_pending', 'Экран изменился. Повторите переход.'));
+          return;
+        }
+        await registry.deliver({'kind': 'focus', 'id': _id('uid'), 'target': target}, focus, api.chatAck);
+      }
+    }
+    if (t.run != id) return;
+    for (final event in (meta['events'] as List<Object?>? ?? []).cast<PersonaJson>()) {
+      if (!const ['text_delta', 'tool_status', 'usage_update', 'error', 'done', 'elicitation_card'].contains(event['kind'])) {
+        throw const FormatException('event');
+      }
+      t.messages.add(AiChatEvent.decode(event, t.surfaceId, id));
+    }
+  });
+
+  Future<void> _help() => _run('Справка по учёту', (t, id, before) async {
+    final client = HttpClient();
+    t.help = client;
+    try {
+      final answer = await api.cloudHelp(client).timeout(const Duration(seconds: 30));
+      if (t.run == id) t.messages.add(AiChatEvent('help', answer));
+    } finally {
+      client.close(force: true);
+      if (t.help == client) t.help = null;
+    }
+  });
+
+  Future<void> _approve(AiChatEvent card, String proof) => _run('', (t, id, before) async {
+    if (t.messages.last != card || proof.isEmpty || !_visible(t, before)) return;
+    final issued = await api.chatRpc(id, 'app/approve', {'draft': card.draft}, proof: proof);
+    if (t.run != id || !_visible(t, before)) return;
+    final token = text((issued['_meta'] as PersonaJson)['approval_token']);
+    t.state = 'committing';
+    notifyListeners();
+    final committed = await api.chatRpc(_id('tcl'), 'tools/call', {
+      'name': 'app__commit_approved',
+      'arguments': {'draft': card.draft, 'approval_token': token},
+    });
+    if (t.run != id) return;
+    final receipt = text((committed['structuredContent'] as PersonaJson)['receiptId']);
+    t.messages.add(AiChatEvent('done', 'Проведено · $receipt'));
+  });
+}
+
+class ChatDrawer extends StatelessWidget {
+  const ChatDrawer(this.chat, this.draftId, {super.key});
+  final ChatSession chat;
+  final String draftId;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: chat,
+    builder: (context, _) {
+      final t = chat._current;
+      final busy = t.run != null;
+      Widget button(String label, VoidCallback action) => AfButton(onPressed: busy ? null : action, child: Text(label));
+      void table(String id) => chat._tool('ui.render_inline_table', id, 'Сумма документа');
+      return Column(
+        key: ValueKey(t.surfaceId),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Помощник · Alt+A'),
+          Wrap(
+            children: [
+              for (var i = 0; i < chat._threads.length; i++)
+                AfFilterChip(label: Text('Чат ${i + 1}'), selected: chat._index == i, onSelected: (_) => chat._select(i)),
+              AfButton(onPressed: () => chat._select(chat._threads.length), child: const Text('+ Новый чат')),
+            ],
+          ),
+          if (t.messages.isEmpty)
+            const Text('Найдите черновик по номеру или откройте справку. Справка получает только название темы.'),
+          for (final m in t.messages)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: AfCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (m.rows case final List<ChatRow> rows) ...[
+                      if (rows.isEmpty)
+                        const Text('Черновиков нет')
+                      else
+                        Table(
+                          children: [
+                            for (final row in rows)
+                              TableRow(
+                                children: [
+                                  button(row.label, () => table(row.id)),
+                                  Text(row.value, textAlign: TextAlign.end),
+                                ],
+                              ),
+                          ],
+                        ),
+                    ],
+                    if (m.message.isNotEmpty) Text(m.message),
+                    if (m.kind == 'help' || m.kind == 'stale_pending')
+                      button('Перейти к разделу', () => chat._tool('ui.navigate', chat.screen, 'Перейти к разделу')),
+                    if (m.rows != null)
+                      button('Открыть отчёт', () => chat._tool('ui.open_report', 'studio.journal', 'Открыть отчёт')),
+                    if (m.draft != null && m == t.messages.last) _Proof(card: m, chat: chat, busy: busy, key: ObjectKey(m)),
+                  ],
+                ),
+              ),
+            ),
+          if (t.state == 'committing')
+            const Text('Ожидаем квитанцию…')
+          else if (busy)
+            AfButton(onPressed: chat.stop, child: const Text('Отменить запрос'))
+          else ...[
+            Wrap(
+              children: [
+                button('Справка', chat._help),
+                if (draftId.isNotEmpty) ...[
+                  button('Сумма документа', () => table(draftId)),
+                  button(
+                    'Показать кнопку',
+                    () => chat._tool('ui.highlight_control', 'doc.primary.post', 'Где провести вручную?'),
+                  ),
+                  button('Проверить документ', () => chat._tool('doc.propose_commit', draftId, 'Проверить документ')),
+                ],
+              ],
+            ),
+            AfTextField(label: 'Номер документа', initialValue: t.input, onChanged: (v) => t.input = v),
+            button('Найти', () {
+              final query = t.input.trim();
+              t.input = '';
+              chat._tool('ui.render_inline_table', query, query.isEmpty ? 'Черновики' : query);
+            }),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+class _Proof extends StatefulWidget {
+  const _Proof({super.key, required this.card, required this.chat, required this.busy});
+  final AiChatEvent card;
+  final ChatSession chat;
+  final bool busy;
+  @override
+  State<_Proof> createState() => _ProofState();
+}
+
+class _ProofState extends State<_Proof> {
+  final proof = TextEditingController();
+  @override
+  void dispose() {
+    proof.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      const Text('Платёж в банк не отправляется. Подтвердите проведение документа.'),
+      Text(widget.card.challenge!),
+      AfTextField(label: 'HumanActorProof', obscureText: true, controller: proof, enabled: !widget.busy),
+      AfButton(
+        primary: true,
+        onPressed: widget.busy
+            ? null
+            : () {
+                final factor = proof.text;
+                proof.clear();
+                if (factor.isNotEmpty) widget.chat._approve(widget.card, factor);
+              },
+        child: const Text('Подтвердить проведение'),
+      ),
+    ],
+  );
+}

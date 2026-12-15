@@ -13,10 +13,12 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     required this.api,
     required this.bookmark,
     required this.active,
+    this.postTarget,
   });
   final PersonaJson page;
   final PersonaTransport api;
   final bool active;
+  final FocusNode? postTarget;
   final ValueChanged<String> bookmark;
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -220,7 +222,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                     "${row['debit_account']} · ${row['credit_account']} · ${MoneyDto.fromJson(row['amount'] as PersonaJson).formatDisplay()}",
                   ),
               ],
-              if (canPost) AfButton(onPressed: post, child: const Text('Post document')),
+              if (canPost) Focus(focusNode: widget.postTarget, canRequestFocus: false,
+                child: AfButton(onPressed: post, child: const Text('Post document'))),
             ],
           ),
         ),

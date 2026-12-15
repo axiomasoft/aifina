@@ -1,9 +1,11 @@
-import {defineComponent, shallowRef, watch, watchEffect} from 'vue';
+import {registryKey} from '../ui-schema/UiDirectiveRegistry';
+import {inject,withDirectives,defineComponent, shallowRef, watch, watchEffect} from 'vue';
 import {state} from '../state';
 import {nodes,type Draft,type Item,type Page,type PersonaTransport} from '../shell/personaTransport';
 import {formatMoneyDto,parseMoneyDto} from '../transport/apiClient';
 
 export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:PersonaTransport;active:boolean;bookmark:(id:string)=>void}) => {
+  const registry=inject(registryKey,null);
   const [queueRef,setQueue]=state<Draft[]>(props.page.drafts??[]);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [paletteRef,setPalette]=state(false),[itemsRef,setItems]=state<Item[]>([]);
@@ -79,6 +81,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
     chord.value=key==='G';
   }
   if(!active)return null;
+  const postButton=<button onClick={post}>Post document</button>;
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title}>
     <h2>{schema.title}</h2><button onClick={()=>{setPalette(true);void search('');}}>Command palette</button>
     {palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" onInput={e=>void search((e.target as HTMLInputElement).value)}/>
@@ -107,7 +110,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
             {(current[n.id as 'rsbu_preview'|'mgmt_preview']??[]).map((row,i)=><tr key={i}>
               {n.columns?.map(c=><td key={c.key}>{c.key==='amount'?formatMoneyDto(parseMoneyDto(row[c.key])):String(row[c.key])}</td>)}
             </tr>)}</tbody></table>)}
-        {canPost&&<button onClick={post}>Post document</button>}
+        {canPost&&(registry?withDirectives(postButton,[[registry.bind,'doc.primary.post']]):postButton)}
       </section></div>}
     <output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}
   </section>;
