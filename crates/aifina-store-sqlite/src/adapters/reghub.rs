@@ -9,7 +9,7 @@ use aifina_reghub::{
 use aifina_schema_gen::{DualDbDdlCompiler, reghub_tables};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// Installs all 10 `RegHub` tables on `conn` directly from `aifina-schema-gen` (`STRICT`).
+/// Installs all `RegHub` tables on `conn` directly from `aifina-schema-gen` (`STRICT`).
 pub fn install_reghub_tables(conn: &Connection) -> Result<(), RegHubStoreError> {
     for spec in reghub_tables::tables() {
         let ddl = DualDbDdlCompiler::compile_sqlite_strict(&spec)

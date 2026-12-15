@@ -87,7 +87,15 @@ pub fn check_barrier_7(
             .and_then(|raw| match_registered_module(&coord, raw.trim()))
     });
     if let Some(mod_id) = target {
-        return coord
+        let live = state
+            .reghub_capabilities
+            .as_ref()
+            .and_then(|store| store.loaded(ctx));
+        let slot = live
+            .as_ref()
+            .filter(|l| l.coordinator.module_epochs_map().contains_key(&mod_id))
+            .map_or(coord.as_ref(), |l| l.coordinator.as_ref());
+        return slot
             .acquire_in_flight(&mod_id)
             .map(|(g, _, _)| Some(g))
             .map_err(|r| killswitch_problem_response(r.as_str(), r.is_retryable(), path, &corr));
@@ -219,12 +227,16 @@ mod tests {
     #[tokio::test]
     async fn http_replay_before_killswitch_mcp_cut_and_capability_mint()
     -> Result<(), Box<dyn std::error::Error>> {
-        let state = Arc::new(ApiState::new(
-            ApiConfig::default(),
-            CancellationToken::new(),
-        ));
+        let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        let mut admin = aifina_testkit::human_ctx("org_admin");
+        admin.org_id = OrgId::from_parts(1, 0, 1);
+        admin.tenant_id = TenantId::from_parts(1, 0, 1);
+        let (_dir, host) = crate::routes::reghub::fixture::fixture(&admin).await?;
+        state.reghub_capabilities = Some(crate::routes::reghub::CapabilityTokenStore::sqlite(host));
+        let state = Arc::new(state);
+        let store = state.reghub_capabilities.as_ref().ok_or("store")?;
         state.set_clock_override_epoch_secs(Some(1_700_000_000));
-        let (org, actor) = (OrgId::from_parts(1, 0, 1), ActorId::from_parts(1, 0, 1));
+        let (org, actor) = (admin.org_id.clone(), ActorId::from_parts(1, 0, 1));
         state.authz.grant_role(
             UserRoleAssignment {
                 id: SessionId::generate().to_string(),
@@ -267,9 +279,9 @@ mod tests {
             ("ext.cap".into(), slot()),
         ])));
         state.set_reghub_killswitch(Arc::clone(&coord));
-        state
-            .reghub_capabilities
-            .register_granted_scopes("ext.cap", vec!["docs:invoice:read".into()]);
+        store
+            .register_granted_scopes(&admin, "ext.cap", &["docs:invoice:read".into()])
+            .await?;
         let app = build_router(Arc::clone(&state));
         let inv = "/api/v1/reghub/modules/ext.d/invoke";
 
@@ -437,7 +449,7 @@ mod tests {
             st == StatusCode::CREATED
                 && tok.starts_with("af_cap_")
                 && tok.len() == 71
-                && state.reghub_capabilities.stored_digest_count() == 1
+                && store.stored_digest_count(&admin).await? == 1
         );
         let vp = json!({"capabilityToken":tok,"moduleId":"ext.cap","scope":"docs:invoice:read"});
         assert_eq!(

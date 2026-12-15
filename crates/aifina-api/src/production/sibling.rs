@@ -48,6 +48,9 @@ impl ApiState {
         validate(&placements)?;
         sqlite::check_registry(&host).await?;
         self.sibling.placements = placements;
+        self.reghub_capabilities.get_or_insert_with(|| {
+            crate::routes::reghub::CapabilityTokenStore::sqlite(host.clone())
+        });
         self.sibling.sqlite = Some(host);
         Ok(())
     }

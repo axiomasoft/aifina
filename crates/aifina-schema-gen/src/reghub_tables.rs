@@ -8,11 +8,11 @@ use crate::{
     },
     MutabilityPolicy::MutableTenant,
     RlsConfig, TableSpec,
-    dual_db_ddl_generator::{ix, opt, req, tbl, uq},
+    dual_db_ddl_generator::{ix, opt, req, tbl, uq, uqw},
 };
 
-/// Ordered names of all 10 `RegHub` catalog, fencing, and MoR billing tables.
-pub const REGHUB_TABLES: [&str; 10] = [
+/// Ordered names of all `RegHub` catalog, fencing, and MoR billing tables.
+pub const REGHUB_TABLES: [&str; 12] = [
     "reghub_package_catalog",
     "reghub_package_release",
     "plg_module_epoch",
@@ -23,16 +23,20 @@ pub const REGHUB_TABLES: [&str; 10] = [
     "reghub_fee_layer",
     "reghub_vendor_settlement",
     "reghub_payout_holdback",
+    "reghub_capability_tokens",
+    "reghub_delivery",
 ];
 
 /// Tenant-scoped `RegHub` tables protected by Paired `FORCE RLS TO axioma_app`.
-pub const REGHUB_TENANT_TABLES: [&str; 6] = [
+pub const REGHUB_TENANT_TABLES: [&str; 8] = [
     "reghub_org_installation",
     "work_step_log",
     "reghub_mor_order_ledger",
     "reghub_fee_layer",
     "reghub_vendor_settlement",
     "reghub_payout_holdback",
+    "reghub_capability_tokens",
+    "reghub_delivery",
 ];
 
 /// PG 19 Barrier-2 DB fence comparing `plg_module_epoch.generation` vs `axioma.module_epochs`.
@@ -280,11 +284,58 @@ pub fn tables() -> Vec<TableSpec> {
                 vec!["org_id", "vendor_id", "status"],
             )],
         ),
+        TableSpec {
+            sync_class: crate::SyncClass::ClassDLocalDerived,
+            ..tbl(
+                "reghub_capability_tokens",
+                vec![
+                    txt("module_id", "length(trim(module_id)) > 0"),
+                    opt("granted_by_module", Text),
+                    opt("token_sha256", Text),
+                    opt("session_id", Id),
+                    opt("generation", Int),
+                    opt("scopes", Text),
+                    opt("expires_at_ms", Int),
+                ],
+                MutableTenant { allow_delete: true },
+                vec![
+                    uqw(
+                        "reghub_module_grant_uq",
+                        vec!["org_id", "module_id"],
+                        "token_sha256 IS NULL",
+                    ),
+                    uq("reghub_token_digest_uq", vec!["org_id", "token_sha256"]),
+                    ix("reghub_token_expiry", vec!["org_id", "expires_at_ms"]),
+                ],
+            )
+        },
+        tbl(
+            "reghub_delivery",
+            vec![
+                req("package_id", Id),
+                req("vendor_id", Id),
+                req("release_id", Id),
+                req("module_id", Text),
+                req("display_name", Text),
+                req("version", Text),
+                req("afpkg_sha256", Text),
+                req("afpkg", Text),
+                req("installed_at_ms", Int),
+                opt("revoked_at_ms", Int),
+            ],
+            m,
+            vec![uq("reghub_delivery_module_uq", vec!["org_id", "module_id"])],
+        ),
     ]
 }
 
 pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
     ddl.push_str(match name {
+        "reghub_capability_tokens" => ",
+            FOREIGN KEY (org_id) REFERENCES core_organization (id),
+            CHECK ((token_sha256 IS NULL AND granted_by_module IS NOT NULL AND session_id IS NULL AND generation IS NULL AND scopes IS NULL AND expires_at_ms IS NULL)
+                OR (token_sha256 IS NOT NULL AND length(token_sha256)=64 AND granted_by_module IS NULL AND session_id IS NOT NULL AND generation IS NOT NULL AND scopes IS NOT NULL AND expires_at_ms IS NOT NULL))",
+        "reghub_delivery" => ", FOREIGN KEY (org_id) REFERENCES core_organization (id)",
         "reghub_package_release" => ",\n    FOREIGN KEY (package_id) REFERENCES reghub_package_catalog (package_id),\n    CONSTRAINT chk_mf2_first_party_only CHECK (tier = 'first_party' OR ui_isolation_mode <> 'first_party_mf2')",
         "reghub_vendor_tax_profiles" => ",\n    UNIQUE (vendor_inn)",
         "reghub_org_installation" => ",\n    FOREIGN KEY (org_id) REFERENCES core_organization (id),\n    FOREIGN KEY (release_id) REFERENCES reghub_package_release (release_id)",
@@ -294,6 +345,97 @@ pub(crate) fn append_constraints(name: &str, ddl: &mut String) {
         "reghub_payout_holdback" => ",\n    FOREIGN KEY (org_id, order_id) REFERENCES reghub_mor_order_ledger (org_id, id)",
         _ => "",
     });
+}
+
+// Keep global catalogs SELECT-only for the app. Only the two transitions of a
+// tenant delivery may populate the catalog or advance its sticky release fence.
+pub(crate) fn delivery_triggers(name: &str, out: &mut String, pg: bool) {
+    if name != "reghub_delivery" {
+        return;
+    }
+    let admit = "
+        INSERT INTO reghub_package_catalog(package_id,slug,vendor_id,display_name,tier,created_at_ms)
+          VALUES(NEW.package_id,NEW.module_id,NEW.vendor_id,NEW.display_name,'third_party',NEW.installed_at_ms) ON CONFLICT DO NOTHING;
+        INSERT INTO reghub_package_release(release_id,package_id,version,tier,sandbox_kind,ui_isolation_mode,status,afpkg_sha256,created_at_ms)
+          VALUES(NEW.release_id,NEW.package_id,NEW.version,'third_party','third_party_wasm','managed_forms_v2','PUBLISHED',NEW.afpkg_sha256,NEW.installed_at_ms) ON CONFLICT DO NOTHING;
+        INSERT INTO plg_module_epoch(module_id,generation,state,reason,updated_at_ms)
+          VALUES(NEW.module_id,1,'ACTIVE','NONE',NEW.installed_at_ms) ON CONFLICT DO NOTHING;";
+    let revoke = "
+        UPDATE reghub_package_release SET status='SECURITY_REVOKED' WHERE NEW.revoked_at_ms IS NOT NULL AND release_id=OLD.release_id AND package_id=OLD.package_id AND afpkg_sha256=OLD.afpkg_sha256;
+        UPDATE plg_module_epoch SET generation=generation+1,state='SECURITY_REVOKED',reason='SECURITY_REVOKED',updated_at_ms=NEW.revoked_at_ms
+          WHERE NEW.revoked_at_ms IS NOT NULL AND module_id=OLD.module_id AND state<>'SECURITY_REVOKED' AND EXISTS (
+            SELECT 1 FROM reghub_package_catalog c JOIN reghub_package_release r USING(package_id)
+            WHERE c.slug=OLD.module_id AND r.release_id=OLD.release_id AND r.status='SECURITY_REVOKED');";
+    // A migrated delivery may already be revoked when it first arrives.
+    let restore = format!("{admit}{}", revoke.replace("OLD.", "NEW."));
+    let first = "WHEN (OLD.revoked_at_ms IS NULL AND NEW.revoked_at_ms IS NOT NULL)";
+    for (op, event, body, condition) in [
+        ("admit", "INSERT", restore.as_str(), ""),
+        ("revoke", "UPDATE OF revoked_at_ms", revoke, first),
+    ] {
+        let trigger = format!("reghub_delivery_{op}");
+        if pg {
+            out.push_str(&format!("CREATE OR REPLACE FUNCTION axioma.{trigger}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$ BEGIN {body} RETURN NEW; END $$;
+            ALTER FUNCTION axioma.{trigger}() OWNER TO aifina_owner;
+            REVOKE ALL ON FUNCTION axioma.{trigger}() FROM PUBLIC;
+            DROP TRIGGER IF EXISTS {trigger} ON public.reghub_delivery;
+            CREATE TRIGGER {trigger} AFTER {event} ON public.reghub_delivery FOR EACH ROW {condition} EXECUTE FUNCTION axioma.{trigger}();
+"));
+        } else {
+            out.push_str(&format!("CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {event} ON reghub_delivery FOR EACH ROW {condition} BEGIN {body} END;
+"));
+        }
+    }
+}
+
+/// Install at schema upgrade only, after both CST and RegHub are present.
+/// Check OLD too, so moving a row out of a parked namespace cannot bypass the fence.
+#[must_use]
+pub fn read_only_guards(pg: bool) -> String {
+    let mut sql = String::new();
+    for (table, test) in [
+        (
+            "cst_record",
+            "substr(x.entity_key,1,length(e.module_id)+1)=e.module_id||'.'",
+        ),
+        (
+            "cst_module_link",
+            "(substr(x.target_entity,1,length(e.module_id)+1)=e.module_id||'.' OR substr(x.source_entity,1,length(e.module_id)+1)=e.module_id||'.')",
+        ),
+        ("cst_lines", "r.id=x.record_id"),
+        ("cst_reg_movements", "r.id=x.record_id"),
+        ("cst_ref_edges", "r.id=x.source_id"),
+    ] {
+        let join = if test.starts_with("r.") {
+            " JOIN cst_record r ON r.org_id=x.org_id AND NOT r.is_sandbox AND substr(r.entity_key,1,length(e.module_id)+1)=e.module_id||'.'"
+        } else {
+            ""
+        };
+        let blocked = format!(
+            "NOT x.is_sandbox AND EXISTS (SELECT 1 FROM plg_module_epoch e{join} WHERE e.state='SECURITY_REVOKED' AND {test})"
+        );
+        let check = |row| blocked.replace("x.", row);
+        for (verb, pred) in [
+            ("INSERT", check("NEW.")),
+            ("DELETE", check("OLD.")),
+            (
+                "UPDATE",
+                format!("({}) OR ({})", check("OLD."), check("NEW.")),
+            ),
+        ] {
+            let name = format!("guard_{table}_{verb}");
+            if pg {
+                sql.push_str(&format!("CREATE OR REPLACE FUNCTION axioma.{name}() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public,pg_temp AS $$ BEGIN
+                    IF {pred} THEN RAISE EXCEPTION 'ERR_PLG_MODULE_EPOCH_STALE' USING ERRCODE='55000'; END IF;
+                    IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$;
+                    DROP TRIGGER IF EXISTS {name} ON public.{table};
+                    CREATE TRIGGER {name} BEFORE {verb} ON public.{table} FOR EACH ROW EXECUTE FUNCTION axioma.{name}();\n"));
+            } else {
+                sql.push_str(&format!("CREATE TRIGGER IF NOT EXISTS {name} BEFORE {verb} ON {table} FOR EACH ROW WHEN {pred} BEGIN SELECT RAISE(ABORT,'ERR_PLG_MODULE_EPOCH_STALE'); END;\n"));
+            }
+        }
+    }
+    sql
 }
 
 #[cfg(test)]

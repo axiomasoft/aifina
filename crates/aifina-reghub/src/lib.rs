@@ -26,3 +26,6 @@ pub use axioma_marketplace::{
 
 /// Canonical crate identifier.
 pub const CRATE_NAME: &str = "aifina-reghub";
+
+pub mod delivery;
+pub mod persistence;

@@ -89,7 +89,7 @@ impl ApiState {
             reghub_killswitch: ArcSwap::from_pointee(
                 aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
             ),
-            reghub_capabilities: Arc::new(crate::routes::reghub::CapabilityTokenStore::default()),
+            reghub_capabilities: None,
             authz,
             pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
             idempotency: IdempotencyCoordinator::new(),
@@ -275,7 +275,9 @@ impl ApiState {
             reghub_killswitch: ArcSwap::from_pointee(
                 aifina_reghub::FourBarrierKillSwitchCoordinator::new(HashMap::new()),
             ),
-            reghub_capabilities: Arc::new(crate::routes::reghub::CapabilityTokenStore::default()),
+            reghub_capabilities: Some(crate::routes::reghub::CapabilityTokenStore::postgres(
+                placement_router.clone(),
+            )),
             authz,
             pii_vault,
             idempotency: IdempotencyCoordinator::new(),

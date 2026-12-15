@@ -24,6 +24,8 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
         let ready: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_index_job') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='reghub_capability_tokens') \
+                 AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='reghub_delivery') \
                  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='studio_promote_run') \
                  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='ext_physical_name_map') \
                  AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='axioma_ref_tombstone') \
@@ -34,7 +36,8 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             .map_err(backend)?;
         if !ready {
             for table in baseline_table_specs().into_iter().filter(|t| {
-                t.name.starts_with("studio_")
+                aifina_schema_gen::reghub_tables::REGHUB_TABLES.contains(&t.name)
+                    || t.name.starts_with("studio_")
                     || t.name.starts_with("cst_")
                     || matches!(
                         t.name,
@@ -45,6 +48,8 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
                 conn.execute_batch(&ddl).map_err(backend)?;
             }
         }
+        conn.execute_batch(&aifina_schema_gen::reghub_tables::read_only_guards(false))
+            .map_err(backend)?;
         return Ok(());
     }
     let legacy: bool = conn
@@ -151,6 +156,8 @@ pub fn apply_metadata_migration(conn: &Connection) -> Result<(), SqliteOpenError
             }
         }
     }
+    conn.execute_batch(&aifina_schema_gen::reghub_tables::read_only_guards(false))
+        .map_err(backend)?;
     conn.execute_batch(aifina_schema_gen::METADATA_SQLITE_GUARDS)
         .map_err(backend)?;
     Ok(())

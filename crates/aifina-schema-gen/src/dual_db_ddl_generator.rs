@@ -123,6 +123,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
     }
 
     fn append_pg_after_triggers(&self, t: &TableSpec, out: &mut String) {
+        crate::reghub_tables::delivery_triggers(t.name, out, true);
         if t.name == "fin_entry_seal" {
             out.push_str(&format!(
                 "DROP TRIGGER IF EXISTS trg_fin_journal_entry_balance_i1 ON {s}.{n};\n\
@@ -154,6 +155,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
     }
 
     fn append_sqlite_after_triggers(&self, t: &TableSpec, out: &mut String) {
+        crate::reghub_tables::delivery_triggers(t.name, out, false);
         if t.name == "fin_entry_seal" {
             out.push_str(
                 "CREATE TRIGGER IF NOT EXISTS trg_sqlite_fin_entry_seal_i1 BEFORE INSERT ON fin_entry_seal FOR EACH ROW \

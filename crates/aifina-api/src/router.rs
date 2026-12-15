@@ -156,7 +156,7 @@ pub struct ApiState {
     /// Per-module 4-barrier `RegHub` Kill-Switch coordinator (`ArcSwap`).
     pub reghub_killswitch: ArcSwap<aifina_reghub::FourBarrierKillSwitchCoordinator>,
     /// `RegHub` SEP-1865 opaque capability token store (`sha256`-only).
-    pub reghub_capabilities: Arc<crate::routes::reghub::CapabilityTokenStore>,
+    pub reghub_capabilities: Option<crate::routes::reghub::CapabilityTokenStore>,
     /// P2.4 server-side authorization runtime (`PersonaRoleRegistry`, `AdaptiveSodEngine`,
     /// `ZeroTtlSnapshotCache`, `McpToolRegistry`, FLS & AuditRead fault injection).
     pub authz: AuthzRuntime,

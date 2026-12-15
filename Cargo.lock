@@ -556,6 +556,7 @@ dependencies = [
  "aifina-wasm-host",
  "base64 0.23.1",
  "blake3",
+ "ed25519-dalek",
  "hex",
  "rusqlite",
  "serde",
@@ -957,7 +958,18 @@ dependencies = [
 name = "aifina-reghub"
 version = "0.1.0"
 dependencies = [
+ "aifina-core",
+ "aifina-docs",
+ "aifina-ports",
+ "aifina-studio",
  "axioma-marketplace",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "tokio",
 ]

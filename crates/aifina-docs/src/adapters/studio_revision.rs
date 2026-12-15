@@ -170,6 +170,19 @@ pub async fn change(
     cmd: &RevisionCommand,
     indexed: bool,
 ) -> Result<ActiveRevision, ProblemDetails> {
+    change_with_verifiers(db, ctx, sandbox, cmd, indexed, None).await
+}
+
+/// Admit a delivery with the host's pinned attestation keys, preserving all
+/// reference, composition, account and revision checks of normal publication.
+pub async fn change_with_verifiers(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    sandbox: bool,
+    cmd: &RevisionCommand,
+    indexed: bool,
+    keys: Option<&BTreeMap<String, ed25519_dalek::VerifyingKey>>,
+) -> Result<ActiveRevision, ProblemDetails> {
     db.verify_org(ctx).await?;
     // Serialize all modules in this scope so reference admission also sees committed peers.
     db.lock_entity(
@@ -247,12 +260,21 @@ pub async fn change(
                 accounts.insert(row.s("code")?, row.s("account_class")?);
             }
         }
-        let jcs = cmd.admit_bundle(
-            &bundle,
-            old.as_ref(),
-            &lock,
-            &GlBalancePublishValidator { accounts, indexed },
-        )?;
+        let validator = GlBalancePublishValidator { accounts, indexed };
+        let jcs = if let Some(keys) = keys.filter(|_| !sandbox) {
+            String::from_utf8(
+                aifina_studio::application::publish_gatekeeper::prepare_revision(
+                    &bundle,
+                    old.as_ref(),
+                    &lock,
+                    &validator,
+                    keys,
+                )?,
+            )
+            .map_err(invalid)?
+        } else {
+            cmd.admit_bundle(&bundle, old.as_ref(), &lock, &validator)?
+        };
         mounts.include(&jcs)?;
         let mut params = args();
         let parent = current

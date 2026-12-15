@@ -1,8 +1,7 @@
 //! `RegHub` capability minting (`af_cap_` + 256-bit CSPRNG, SHA-256-only storage, constant-time
 //! verification, `401 aifina.capability.revoked` on Kill-Switch `trip()`) and module command seam.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_reghub::FourBarrierKillSwitchCoordinator;
@@ -12,8 +11,10 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{Response, StatusCode};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
+mod store;
+pub use store::CapabilityTokenStore;
 
 use crate::middleware::killswitch_guard::killswitch_problem_response;
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
@@ -27,15 +28,6 @@ pub const CAPABILITY_VERIFY_PATH: &str = "/api/v1/reghub/capability/verify";
 /// Path prefix for mutating `RegHub` module invocations protected by Barrier 6 -> Barrier 7.
 pub const MODULE_INVOKE_PREFIX: &str = "/api/v1/reghub/modules/";
 
-#[derive(Debug, Clone)]
-struct CapRecord {
-    sha: [u8; 32],
-    session_org_mod: (String, String, String),
-    generation: u64,
-    scopes: Vec<String>,
-    expires_at_ms: i64,
-}
-
 /// Wire response returned by `POST /api/v1/reghub/capability/mint`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -48,29 +40,9 @@ pub struct MintedCapabilityResponse {
     pub granted_scopes: Vec<String>,
 }
 
-/// Server-side capability token store storing strictly `sha256(token)` digests.
-#[derive(Default)]
-pub struct CapabilityTokenStore {
-    records: Mutex<Vec<CapRecord>>,
-    granted_by_module: Mutex<HashMap<String, Vec<String>>>,
-}
-
 impl CapabilityTokenStore {
-    /// Registers allowed scopes for `module_id` (foreign scopes fail closed).
-    pub fn register_granted_scopes(&self, module_id: impl Into<String>, scopes: Vec<String>) {
-        if let Ok(mut g) = self.granted_by_module.lock() {
-            g.insert(module_id.into(), scopes);
-        }
-    }
-
-    /// Number of stored SHA-256 digests (zero plaintext tokens retained).
-    #[must_use]
-    pub fn stored_digest_count(&self) -> usize {
-        self.records.lock().map_or(0, |g| g.len())
-    }
-
     /// Mints an opaque `af_cap_*` token bound to `(session_id, org_id, module_id, generation)`.
-    pub fn mint(
+    pub async fn mint(
         &self,
         ctx: &TenantCtx,
         module_id: &str,
@@ -98,19 +70,6 @@ impl CapabilityTokenStore {
                 "invalid scopes or ttlSeconds (15..=300)",
             ));
         }
-        let allowed = self
-            .granted_by_module
-            .lock()
-            .ok()
-            .and_then(|g| g.get(module_id).cloned())
-            .unwrap_or_default();
-        if !req_scopes.iter().all(|s| allowed.iter().any(|a| a == s)) {
-            return Err(err(
-                "aifina.auth.permission_denied",
-                403,
-                "scopes exceed granted module scopes",
-            ));
-        }
         let (_, _, generation) = coord.acquire_in_flight(module_id).map_err(|r| {
             Box::new(killswitch_problem_response(
                 r.as_str(),
@@ -125,29 +84,9 @@ impl CapabilityTokenStore {
         }
         let token = format!("af_cap_{}", hex::encode(raw));
         let expires_at_ms = now_secs.saturating_add(ttl_secs).saturating_mul(1000);
-        // A token that was never stored must not be handed out, and expired digests are dropped
-        // here so repeated minting cannot grow the store without bound.
-        let mut g = self.records.lock().map_err(|_| {
-            err(
-                "aifina.internal.unexpected",
-                500,
-                "capability store unavailable",
-            )
-        })?;
-        let now_ms = now_secs.saturating_mul(1000);
-        g.retain(|r| r.expires_at_ms > now_ms);
-        g.push(CapRecord {
-            sha: Sha256::digest(token.as_bytes()).into(),
-            session_org_mod: (
-                ctx.session_id.to_string(),
-                ctx.org_id.to_string(),
-                module_id.to_owned(),
-            ),
-            generation,
-            scopes: req_scopes.to_vec(),
-            expires_at_ms,
-        });
-        drop(g);
+        self.write(ctx,"mint",json!({"module":module_id,"scopes":req_scopes,"generation":generation,
+            "digest":hex::encode(Sha256::digest(token.as_bytes())),"expiry":expires_at_ms,"now":now_secs.saturating_mul(1000)}))
+            .await.map_err(|p|Box::new(jcs_problem_response(&p.with_instance(CAPABILITY_MINT_PATH).with_correlation_id(corr))))?;
         Ok(MintedCapabilityResponse {
             capability_token: token,
             expires_at_epoch_ms: expires_at_ms,
@@ -156,7 +95,7 @@ impl CapabilityTokenStore {
     }
 
     /// Constant-time SHA-256 verification failing with `401 aifina.capability.revoked` on `trip()`.
-    pub fn verify(
+    pub async fn verify(
         &self,
         ctx: &TenantCtx,
         token: &str,
@@ -165,28 +104,18 @@ impl CapabilityTokenStore {
         now_secs: i64,
         coord: &FourBarrierKillSwitchCoordinator,
     ) -> Result<(), ProblemDetails> {
-        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let rec = self
-            .records
-            .lock()
-            .ok()
-            .and_then(|g| g.iter().find(|r| bool::from(r.sha.ct_eq(&digest))).cloned())
-            .ok_or_else(|| capability_revoked("unknown or revoked capability token"))?;
-        if now_secs.saturating_mul(1000) >= rec.expires_at_ms
-            || rec.session_org_mod.0 != ctx.session_id.as_str()
-            || rec.session_org_mod.1 != ctx.org_id.as_str()
-            || rec.session_org_mod.2 != module_id
-            || !rec.scopes.iter().any(|s| s == scope)
+        let fail = || capability_revoked("token expired, out of scope or revoked");
+        let (_, _, generation) = coord.acquire_in_flight(module_id).map_err(|_| fail())?;
+        let active=self.read(ctx,"verify",json!({"digest":hex::encode(Sha256::digest(token.as_bytes())),
+            "module":module_id,"scope":scope,"generation":generation,"now":now_secs.saturating_mul(1000)})).await?;
+        if active == true
+            && coord
+                .acquire_in_flight(module_id)
+                .is_ok_and(|(_, _, g)| g == generation)
         {
-            return Err(capability_revoked(
-                "capability token expired or out of scope",
-            ));
-        }
-        match coord.acquire_in_flight(module_id) {
-            Ok((_, _, live_gen)) if live_gen == rec.generation => Ok(()),
-            _ => Err(capability_revoked(
-                "module tripped by Kill-Switch; capability token revoked",
-            )),
+            Ok(())
+        } else {
+            Err(fail())
         }
     }
 }
@@ -238,6 +167,19 @@ fn bad_payload(msg: &str) -> Response<Body> {
     )
 }
 
+async fn coordinator(
+    state: &ApiState,
+    store: &CapabilityTokenStore,
+    ctx: &TenantCtx,
+    module: &str,
+) -> Result<Arc<FourBarrierKillSwitchCoordinator>, ProblemDetails> {
+    let host = state.reghub_killswitch.load_full();
+    if host.module_epochs_map().contains_key(module) {
+        return Ok(host);
+    }
+    Ok(store.live_modules(ctx).await?.coordinator.clone())
+}
+
 async fn handle_capability_mint(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
@@ -245,15 +187,24 @@ async fn handle_capability_mint(
     let Ok(r) = serde_json::from_value::<MintReq>(pctx.parsed_body) else {
         return bad_payload("invalid mint payload");
     };
-    let coord = state.reghub_killswitch.load();
-    match state.reghub_capabilities.mint(
-        &pctx.tenant_ctx,
-        &r.module_id,
-        &r.scopes,
-        r.ttl_seconds,
-        current_epoch_secs(&state),
-        &coord,
-    ) {
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    let coord = match coordinator(&state, store, &pctx.tenant_ctx, &r.module_id).await {
+        Ok(v) => v,
+        Err(p) => return jcs_problem_response(&p),
+    };
+    match store
+        .mint(
+            &pctx.tenant_ctx,
+            &r.module_id,
+            &r.scopes,
+            r.ttl_seconds,
+            current_epoch_secs(&state),
+            &coord,
+        )
+        .await
+    {
         Ok(m) => jcs_json_response(StatusCode::CREATED, &m, &[]),
         Err(resp) => *resp,
     }
@@ -266,15 +217,24 @@ async fn handle_capability_verify(
     let Ok(r) = serde_json::from_value::<VerifyReq>(pctx.parsed_body) else {
         return bad_payload("invalid verify payload");
     };
-    let coord = state.reghub_killswitch.load();
-    match state.reghub_capabilities.verify(
-        &pctx.tenant_ctx,
-        &r.capability_token,
-        &r.module_id,
-        &r.scope,
-        current_epoch_secs(&state),
-        &coord,
-    ) {
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    let coord = match coordinator(&state, store, &pctx.tenant_ctx, &r.module_id).await {
+        Ok(v) => v,
+        Err(p) => return jcs_problem_response(&p),
+    };
+    match store
+        .verify(
+            &pctx.tenant_ctx,
+            &r.capability_token,
+            &r.module_id,
+            &r.scope,
+            current_epoch_secs(&state),
+            &coord,
+        )
+        .await
+    {
         Ok(()) => jcs_json_response(StatusCode::OK, &serde_json::json!({"active": true}), &[]),
         Err(p) => jcs_problem_response(&p),
     }
@@ -296,9 +256,24 @@ async fn handle_module_invoke(
     .await
 }
 
+async fn module_details(
+    State(state): State<Arc<ApiState>>,
+    Path(module): Path<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    store.module_response(&pctx.tenant_ctx, &module).await
+}
+
 /// Mounts `RegHub` capability and module command routes.
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
+        .route(
+            "/api/v1/reghub/installed/{module}",
+            axum::routing::get(module_details),
+        )
         .route(CAPABILITY_MINT_PATH, post(handle_capability_mint))
         .route(CAPABILITY_VERIFY_PATH, post(handle_capability_verify))
         .route(
@@ -308,27 +283,19 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/reghub.rs"]
+pub(crate) mod fixture;
+#[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+
     use aifina_reghub::{FLAG_ACTIVE, PluginSlotState};
     use std::sync::atomic::{AtomicU8, AtomicU32};
 
-    #[test]
-    fn minting_drops_expired_digests() -> Result<(), Box<dyn std::error::Error>> {
-        let ctx = TenantCtx {
-            org_id: OrgId::generate(),
-            actor_id: ActorId::generate(),
-            actor_kind: ActorKind::Human,
-            tenant_id: TenantId::generate(),
-            session_id: SessionId::generate(),
-            active_role_id: "owner".into(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            correlation_id: CommandReceiptId::generate(),
-            visible_direction_ids: "*".into(),
-            read_sensitive: false,
-        };
+    use std::collections::HashMap;
+    #[tokio::test]
+    async fn minting_drops_expired_digests() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = aifina_testkit::human_ctx("org_admin");
         let slot = PluginSlotState::Active {
             generation: 1,
             artifact_sha256: [3; 32],
@@ -337,16 +304,20 @@ mod tests {
         };
         let coord =
             FourBarrierKillSwitchCoordinator::new(HashMap::from([("ext.cap".into(), slot)]));
-        let store = CapabilityTokenStore::default();
-        store.register_granted_scopes("ext.cap", vec!["docs:invoice:read".into()]);
+        let (_dir, host) = fixture::fixture(&ctx).await?;
+        let store = CapabilityTokenStore::sqlite(host);
+        store
+            .register_granted_scopes(&ctx, "ext.cap", &["docs:invoice:read".into()])
+            .await?;
         let scopes = ["docs:invoice:read".to_owned()];
         for now in [1_000, 1_005, 1_020] {
             store
                 .mint(&ctx, "ext.cap", &scopes, 15, now, &coord)
+                .await
                 .map_err(|_| "mint")?;
         }
         // The first two tokens expired at 1_015 and 1_020; only the newest digest remains.
-        assert_eq!(store.stored_digest_count(), 1);
+        assert_eq!(store.stored_digest_count(&ctx).await?, 1);
         Ok(())
     }
 }

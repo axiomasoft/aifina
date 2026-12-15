@@ -86,6 +86,24 @@ pub(crate) fn baseline(published: String, pg: bool) -> Result<String, SchemaGenE
         position,
         &format!("-- Table: {schema}doc_primary_cash\n{ddl}\n"),
     );
+    // Both forward-installed RegHub tables follow the original payout register.
+    let next = if pg { "sync_tenant_seq" } else { "sync_state" };
+    let position = sql
+        .find(&format!("-- Table: {schema}{next}\n"))
+        .expect("RegHub placement");
+    let registers = crate::reghub_tables::tables();
+    for name in ["reghub_delivery", "reghub_capability_tokens"] {
+        let spec = registers
+            .iter()
+            .find(|t| t.name == name)
+            .expect("RegHub register");
+        let ddl = if pg {
+            DualDbDdlCompiler::compile_pg19(spec)?
+        } else {
+            DualDbDdlCompiler::compile_sqlite_strict(spec)?
+        };
+        sql.insert_str(position, &format!("-- Table: {schema}{name}\n{ddl}\n"));
+    }
     let mut ext = String::new();
     for s in crate::entity_envelope::extension_isolation_tables() {
         let f = if pg {

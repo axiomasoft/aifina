@@ -56,6 +56,20 @@ fn verify_att(b: &AxiomaIrBundle, keys: &Keys) -> Res<()> {
 }
 fn bridge_sdk(ast: &Value) -> Res<(SdkBundle, Keys)> {
     let mut sdk = to_sdk(ast)?;
+    // CLI add-ons mount section fragments in named slots. Recreate their host
+    // page for SDK composition only. verify_att still checks the exact source IR.
+    if sdk["storageTier"] == "zero_ddl_cst" {
+        for page in sdk["pages"].as_array_mut().into_iter().flatten() {
+            if page["slots"].as_array().is_some_and(|s| !s.is_empty())
+                && page["ui_nodes"].as_array().is_some_and(|ns| {
+                    !ns.is_empty() && ns.iter().all(|n| n["component"] == "AfSection")
+                })
+            {
+                let children = page["ui_nodes"].take();
+                page["ui_nodes"] = json!([{"component":"AfPage","children":children}]);
+            }
+        }
+    }
     let key = SigningKey::from_bytes(&[0xA5; 32]);
     let rm = |v: &mut Value, k| v.as_object_mut().and_then(|m| m.remove(k));
     let mut att = rm(&mut sdk["publishGates"], "attestation").ok_or_else(|| invalid("att"))?;

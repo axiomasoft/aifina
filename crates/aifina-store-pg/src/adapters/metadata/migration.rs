@@ -86,10 +86,10 @@ pub async fn apply_metadata_migration(pool: &PgPool) -> Result<(), PgStoreError>
         .execute(&mut *tx)
         .await
         .map_err(backend)?;
-    for spec in baseline_table_specs()
-        .into_iter()
-        .filter(|s| aifina_schema_gen::is_metadata_table(s.name))
-    {
+    for spec in baseline_table_specs().into_iter().filter(|s| {
+        aifina_schema_gen::is_metadata_table(s.name)
+            || matches!(s.name, "axioma_ref_tombstone" | "ext_quarantine_backlog")
+    }) {
         let ddl = DualDbDdlCompiler::compile_pg19(&spec)
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
         sqlx::raw_sql(AssertSqlSafe(ddl))

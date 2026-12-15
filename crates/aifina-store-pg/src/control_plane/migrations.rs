@@ -70,6 +70,11 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         .chain(aifina_schema_gen::seller_report_tables::tables())
         .chain(aifina_schema_gen::construction_tables::tables())
         .chain(aifina_schema_gen::holding_tables::tables())
+        .chain(
+            aifina_schema_gen::reghub_tables::tables()
+                .into_iter()
+                .filter(|s| matches!(s.name, "reghub_capability_tokens" | "reghub_delivery")),
+        )
 }
 
 /// Applies all 3 P2.3 Data-Plane DDL migrations and P2.6 Data-Plane licensing migrations idempotently.
@@ -128,6 +133,12 @@ pub async fn apply_data_plane_p23_migrations(admin_pool: &PgPool) -> Result<(), 
             .await
             .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     }
+    sqlx::raw_sql(AssertSqlSafe(
+        aifina_schema_gen::reghub_tables::read_only_guards(true),
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PgStoreError::Backend(e.to_string()))?;
     let vector: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_extension WHERE extname='vector')")
             .fetch_one(&mut *tx)

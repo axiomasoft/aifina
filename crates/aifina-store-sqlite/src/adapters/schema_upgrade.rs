@@ -324,12 +324,13 @@ pub(super) fn installed_column(
 #[path = "../../build_support/cdc.rs"]
 mod cdc;
 
-/// The frozen 0003 fixture predates the cash table required by the current CDC catalog.
+/// The frozen 0003 fixture predates the cash and RegHub extensions in the CDC catalog.
 #[cfg(test)]
 pub(super) fn install_baseline_cdc(conn: &Connection) -> rusqlite::Result<()> {
     let primary = aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
         .expect("primary document SQLite DDL");
     conn.execute_batch(&primary)?;
+    super::reghub::install_reghub_tables(conn).expect("RegHub SQLite DDL");
     conn.execute_batch(CDC_DDL)
 }
 
