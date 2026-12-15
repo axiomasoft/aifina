@@ -1,30 +1,22 @@
 //! Materialize additive lines using the workspace's historical account and journal rules.
-use super::{field, invalid};
+use super::invalid;
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, QtyMicro,
-    TenantCtx,
 };
 use aifina_ledger::domain::{
     coa::{LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
 use aifina_studio::hooks::lifecycle_runner::{HookFailure, PostingLine};
-use aifina_tax::ports::TaxStorePort;
 use std::collections::{BTreeMap, VecDeque};
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Combines document facts and validated guest additions on the borrowed transaction"
-)]
-pub(super) async fn augment(
-    db: &mut impl TaxStorePort,
-    postgres: bool,
-    ctx: &TenantCtx,
+pub(super) fn augment(
     id: &DocumentId,
     date: BusinessDate,
     currency: CurrencyCode,
     base: Option<PostingGroup>,
     lines: Vec<PostingLine>,
+    versions: &BTreeMap<String, PrefixedUlid>,
 ) -> Result<Option<PostingGroup>, ProblemDetails> {
     if lines.is_empty() {
         return Ok(base);
@@ -52,36 +44,6 @@ pub(super) async fn augment(
             })
             .collect(),
     });
-    // Resolve only the requested accounts in one query, under this organization's effective date.
-    let ids: Vec<_> = lines.iter().map(|l| &l.account_id).collect();
-    let members = if postgres {
-        "SELECT jsonb_array_elements_text(CAST($3 AS jsonb))"
-    } else {
-        "SELECT value FROM json_each($3)"
-    };
-    let sql = format!(
-        "SELECT v.id,v.account_id FROM fin_account_version v JOIN fin_account a ON a.org_id=v.org_id AND a.id=v.account_id WHERE v.org_id=$1 AND v.valid_from<=$2 AND (v.valid_to IS NULL OR v.valid_to>$2) AND v.superseded_by_id IS NULL AND a.closed_on IS NULL AND v.account_id IN ({members})"
-    );
-    let mut versions = BTreeMap::new();
-    for r in db
-        .rows(
-            &sql,
-            vec![
-                ctx.org_id.as_str().into(),
-                date.to_string().as_str().into(),
-                aifina_core::canonicalize_jcs_string(&ids)
-                    .map_err(invalid)?
-                    .as_str()
-                    .into(),
-            ],
-        )
-        .await?
-    {
-        versions.insert(
-            field(&r, "account_id")?.to_owned(),
-            PrefixedUlid::parse(field(&r, "id")?).map_err(invalid)?,
-        );
-    }
     for entry in &mut group.entries {
         let mut dr = VecDeque::new();
         let mut cr = VecDeque::new();

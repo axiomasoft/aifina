@@ -59,13 +59,11 @@ impl AxiomaEntityEnvelope {
         };
         let mut columns = vec![req("tenant_id", T::PrefixedUlid), id];
         columns.extend(dom);
-        let dc = "length(trim(direction_scope)) > 0";
-        let sc = ENVELOPE_SYNC_CLASS_CHECK;
         columns.extend([
             req("is_sensitive", T::BoolFlag).with_default("FALSE", "0"),
-            tx("direction_scope", dc).with_default("'*'", "'*'"),
+            tx("direction_scope", "length(trim(direction_scope)) > 0").with_default("'*'", "'*'"),
             ts("row_version", "row_version >= 1").with_default("1", "1"),
-            tx("sync_class", sc).with_default(def, def),
+            tx("sync_class", ENVELOPE_SYNC_CLASS_CHECK).with_default(def, def),
         ]);
         let mutability = MutabilityPolicy::MutableTenant {
             allow_delete: false,
@@ -123,20 +121,18 @@ impl AxiomaEntityEnvelope {
             return Err(err(s.name, "requires tenant_id PK[0] and FORCE RLS"));
         }
         let id = *s.primary_key.get(1).ok_or_else(|| err(s.name, "PK[1]"))?;
-        let must = [
-            ("tenant_id", T::PrefixedUlid),
-            (id, T::PrefixedUlid),
-            ("is_sensitive", T::BoolFlag),
-            ("direction_scope", T::CanonicalText),
-            ("row_version", T::UnixEpochMsI64),
-            ("sync_class", T::CanonicalText),
-        ];
-        let has = |(n, ty)| {
+        let has = |n, ty| {
             s.columns
                 .iter()
                 .any(|c| c.name == n && c.ty == ty && !c.nullable)
         };
-        if !must.into_iter().all(has) {
+        let ok = has("tenant_id", T::PrefixedUlid)
+            && has(id, T::PrefixedUlid)
+            && has("is_sensitive", T::BoolFlag)
+            && has("direction_scope", T::CanonicalText)
+            && has("row_version", T::UnixEpochMsI64)
+            && has("sync_class", T::CanonicalText);
+        if !ok {
             return Err(err(s.name, "missing envelope col"));
         }
         Ok(())
@@ -162,11 +158,11 @@ impl AxiomaEntityEnvelope {
         let (mut cs, mut iv, mut uv) = (vec![], vec![], vec![]);
         for c in &s.columns {
             cs.push(c.name);
-            let col = match c.default_sqlite {
-                Some(d) => format!("COALESCE(NEW.{},{d})", c.name),
-                None => format!("NEW.{}", c.name),
-            };
-            iv.push(col);
+            let f = |d| format!("COALESCE(NEW.{},{d})", c.name);
+            iv.push(
+                c.default_sqlite
+                    .map_or_else(|| format!("NEW.{}", c.name), f),
+            );
             if c.name != "tenant_id" && c.name != pk1 {
                 uv.push(format!("{0}=NEW.{0}", c.name));
             }
@@ -224,12 +220,10 @@ pub fn ext_quarantine_backlog_spec() -> TableSpec {
     ];
     let c1 = vec!["tenant_id", "extension_id", "status"];
     let c2 = vec!["tenant_id", "document_id"];
-    let idx = vec![
-        ix("ext_quarantine_backlog_tenant_ext_status_idx", c1),
-        ix("ext_quarantine_backlog_tenant_doc_idx", c2),
-    ];
+    let i1 = ix("ext_quarantine_backlog_tenant_ext_status_idx", c1);
+    let i2 = ix("ext_quarantine_backlog_tenant_doc_idx", c2);
     let env = AxiomaEntityEnvelope::standard("qbl", "LOCAL_ONLY");
-    env.make("ext_quarantine_backlog", cols, idx)
+    env.make("ext_quarantine_backlog", cols, vec![i1, i2])
 }
 /// Ordered list of Wave-1 extension isolation tables.
 #[must_use]
@@ -238,17 +232,13 @@ pub fn extension_isolation_tables() -> Vec<TableSpec> {
 }
 /// Compiles PG 19 or SQLite 3.54+ `STRICT` DDL for `axioma_ref_tombstone` and `ext_quarantine_backlog`.
 pub fn compile_extension_isolation_ddl(pg: bool) -> Res<String> {
-    let mut out = String::new();
-    for s in extension_isolation_tables() {
-        let ddl = if pg {
-            DualDbDdlCompiler::compile_pg19(&s)?
-        } else {
-            DualDbDdlCompiler::compile_sqlite_strict(&s)?
-        };
-        out.push_str(&ddl);
-        out.push('\n');
-    }
-    Ok(out)
+    let f = if pg {
+        DualDbDdlCompiler::compile_pg19
+    } else {
+        DualDbDdlCompiler::compile_sqlite_strict
+    };
+    let v: Res<Vec<_>> = extension_isolation_tables().iter().map(f).collect();
+    Ok(v?.join("\n") + "\n")
 }
 /// Composable [`SchemaModule`] registering `axioma_ref_tombstone` and `ext_quarantine_backlog`.
 pub struct ExtensionIsolationSchema;
@@ -270,16 +260,21 @@ mod tests {
     fn entity_envelope_compiles_dual_db_and_rejects_missing_guards() -> Res<()> {
         for s in extension_isolation_tables() {
             AxiomaEntityEnvelope::validate_table(&s)?;
-            let pg = DualDbDdlCompiler::compile_pg19(&s)?;
-            let sq = DualDbDdlCompiler::compile_sqlite_strict(&s)?;
-            assert!(pg.contains("FORCE ROW LEVEL SECURITY;"));
-            assert!(pg.contains("can_read_sensitive()"));
+            let (pg, sq) = (
+                DualDbDdlCompiler::compile_pg19(&s)?,
+                DualDbDdlCompiler::compile_sqlite_strict(&s)?,
+            );
+            assert!(
+                pg.contains("FORCE ROW LEVEL SECURITY;") && pg.contains("can_read_sensitive()")
+            );
             if s.name == "ext_quarantine_backlog" {
                 assert!(pg.contains("current_org_id()") && sq.contains("axioma_current_org_id()"));
             }
-            let raw = format!("_raw_{}", s.name);
-            assert!(sq.contains(&raw) && sq.contains("INSTEAD OF UPDATE"));
-            assert!(sq.contains(") STRICT;"));
+            assert!(
+                sq.contains(&format!("_raw_{}", s.name))
+                    && sq.contains("INSTEAD OF UPDATE")
+                    && sq.contains(") STRICT;")
+            );
         }
         let e = AxiomaEntityEnvelope::standard("cst", "DOC_OWNER_WINS");
         assert!(e.build_table("ent_contract_stage", vec![], vec![]).is_err());

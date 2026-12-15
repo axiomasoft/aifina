@@ -43,13 +43,13 @@ fn verify_att(b: &AxiomaIrBundle, keys: &Keys) -> Res<()> {
         return Err(e);
     }
     let id = att["verifierId"].as_str().ok_or_else(|| invalid("id"))?;
-    let k = keys
-        .get(id)
-        .ok_or_else(|| invalid("Untrusted attestation verifier"))?;
-    let s64 = att["signatureEd25519"]
-        .as_str()
-        .ok_or_else(|| invalid("sig"))?;
-    let sig = Signature::from_slice(&B64.decode(s64).map_err(invalid)?).map_err(invalid)?;
+    let uv = "Untrusted attestation verifier";
+    let k = keys.get(id).ok_or_else(|| invalid(uv))?;
+    let s64 = att["signatureEd25519"].as_str();
+    let raw = B64
+        .decode(s64.ok_or_else(|| invalid("sig"))?)
+        .map_err(invalid)?;
+    let sig = Signature::from_slice(&raw).map_err(invalid)?;
     let mut s = att.clone();
     s.as_object_mut().and_then(|m| m.remove("signatureEd25519"));
     k.verify_strict(&jcs(&s)?, &sig).map_err(invalid)
@@ -57,31 +57,26 @@ fn verify_att(b: &AxiomaIrBundle, keys: &Keys) -> Res<()> {
 fn bridge_sdk(ast: &Value) -> Res<(SdkBundle, Keys)> {
     let mut sdk = to_sdk(ast)?;
     let key = SigningKey::from_bytes(&[0xA5; 32]);
-    let mut att = sdk["publishGates"]
-        .as_object_mut()
-        .and_then(|m| m.remove("attestation"))
-        .ok_or_else(|| invalid("att"))?;
+    let rm = |v: &mut Value, k| v.as_object_mut().and_then(|m| m.remove(k));
+    let mut att = rm(&mut sdk["publishGates"], "attestation").ok_or_else(|| invalid("att"))?;
     att["verifierId"] = VERIFIER.into();
     att["bundleAstSha256"] = format!("sha256:{}", jcs_sha256_hex(&sdk).map_err(invalid)?).into();
-    att.as_object_mut()
-        .and_then(|m| m.remove("signatureEd25519"));
+    rm(&mut att, "signatureEd25519");
     att["signatureEd25519"] = B64.encode(key.sign(&jcs(&att)?).to_bytes()).into();
     sdk["publishGates"]["attestation"] = att;
-    Ok((
-        SdkBundle::parse(&jcs(&sdk)?)?,
-        BTreeMap::from([(VERIFIER.into(), key.verifying_key())]),
-    ))
+    let ks = BTreeMap::from([(VERIFIER.into(), key.verifying_key())]);
+    Ok((SdkBundle::parse(&jcs(&sdk)?)?, ks))
 }
 fn verifiers() -> Res<Keys> {
     let raw = std::env::var("AXIOMA_STUDIO_VERIFIER_KEYS").map_err(|_| invalid("No keys"))?;
     let map: BTreeMap<String, String> = serde_json::from_str(&raw).map_err(invalid)?;
-    let mut out = BTreeMap::new();
-    for (id, b64) in map {
-        let v = B64.decode(b64).map_err(invalid)?;
-        let b: [u8; 32] = v.try_into().map_err(|_| invalid("len"))?;
-        out.insert(id, VerifyingKey::from_bytes(&b).map_err(invalid)?);
-    }
-    Ok(out)
+    map.into_iter()
+        .map(|(id, b64)| {
+            let v = B64.decode(b64).map_err(invalid)?;
+            let b: [u8; 32] = v.try_into().map_err(|_| invalid("len"))?;
+            Ok((id, VerifyingKey::from_bytes(&b).map_err(invalid)?))
+        })
+        .collect()
 }
 /// Canonical schema-validated IR bundle enforcing `aifina:docs/doc-posting-hook@1.0.0`.
 pub struct AxiomaIrBundle(Value, SdkBundle);
@@ -138,8 +133,7 @@ pub fn prepare_revision(
     keys: &Keys,
 ) -> Res<Vec<u8>> {
     let (sdk, bk) = bridge_sdk(&b.0)?;
-    let (p, br) = (prev.map(|x| &x.1), Bridge(v, b));
-    sdk_gate::prepare_revision(&sdk, p, lock, &br, &bk)?;
+    sdk_gate::prepare_revision(&sdk, prev.map(|x| &x.1), lock, &Bridge(v, b), &bk)?;
     verify_att(b, keys)?;
     b.jcs()
 }
@@ -168,8 +162,8 @@ impl RevisionCommand {
             let (r, y) = (p.get("rust")?.as_str()?, p.get("yaml")?.as_str()?);
             Some((r.into(), y.into(), p.get("plan")?.clone()))
         });
-        let inner = SdkRevCmd::parse(key, body, sandbox)?;
-        Ok(Self(inner, body.get("bundle").cloned(), pv))
+        let b = body.get("bundle").cloned();
+        Ok(Self(SdkRevCmd::parse(key, body, sandbox)?, b, pv))
     }
     /// Parses the canonical IR bundle embedded in a `PUBLISH` or `PREVIEW` command.
     pub fn bundle(&self) -> Res<Option<AxiomaIrBundle>> {
@@ -195,8 +189,7 @@ impl RevisionCommand {
             return Err(invalid("Preview sources differ from the active overlay"));
         }
         let ed = ag.plan(&jcs(plan)?)?.constrained_act()?;
-        let id = self.0.revision_id.clone();
-        let act = ed.sandbox_preview(c, id, lock, v, &verifiers()?)?;
+        let act = ed.sandbox_preview(c, self.0.revision_id.clone(), lock, v, &verifiers()?)?;
         Ok(act.bundle_jcs)
     }
 }
@@ -209,12 +202,14 @@ impl PluginPhysicalPackageEmitter {
         verify_att(b, keys)?;
         let (sdk, bk) = bridge_sdk(&b.0)?;
         let mut pkg = SdkEmitter.emit(&sdk, &bk, epoch)?;
+        let (old_w, new_w) = (
+            "contracts/wit/axioma-docs.wit",
+            "contracts/wit/aifina-docs.wit",
+        );
         for s in [&mut pkg.wit_contract_json, &mut pkg.rust_lib_rs] {
-            *s = s.replace(
-                "contracts/wit/axioma-docs.wit",
-                "contracts/wit/aifina-docs.wit",
-            );
-            *s = s.replace(SDK_WORLD, CANONICAL_POSTING_HOOK_WORLD);
+            *s = s
+                .replace(old_w, new_w)
+                .replace(SDK_WORLD, CANONICAL_POSTING_HOOK_WORLD);
         }
         Ok(pkg)
     }
@@ -299,9 +294,7 @@ impl SandboxEdit<'_> {
         }
         let raw = prepare_revision(c, Some(self.0), lock, v, keys)?;
         let bundle_jcs = String::from_utf8(raw).map_err(invalid)?;
-        let mk = c.0["moduleKey"]
-            .as_str()
-            .ok_or_else(|| invalid("moduleKey"))?;
+        let mk = c.0["moduleKey"].as_str().ok_or_else(|| invalid("mk"))?;
         Ok(ActiveRevision {
             module_key: mk.into(),
             revision_id,

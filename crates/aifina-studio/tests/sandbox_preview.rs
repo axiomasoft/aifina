@@ -427,26 +427,22 @@ fn ir_to_wit_to_component_load_uses_canonical_world() -> Result {
     use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime, wasmtime::component::Component};
     let parsed = bundle(&signed(fixture(ALICE, 1)?, 29)?)?;
     assert_eq!(parsed.pro_code_hook_worlds(), vec![CANON]);
-    let mut drifted = fixture(ALICE, 1)?;
-    drifted["documents"][0]["proCodeHooks"][0]["wasiWorld"] =
-        json!("axioma:docs/doc-posting-hook@1.0.0");
-    assert!(bundle(&drifted).is_err());
+    let mut dr = fixture(ALICE, 1)?;
+    dr["documents"][0]["proCodeHooks"][0]["wasiWorld"] =
+        "axioma:docs/doc-posting-hook@1.0.0".into();
+    assert!(bundle(&dr).is_err());
     let mut res = wit_parser::Resolve::default();
     let wit = include_str!("../../../contracts/wit/aifina-docs.wit");
     let pkg = res.push_source("aifina-docs.wit", wit)?;
     let w = res.select_world(&[pkg], Some("doc-posting-hook"))?;
     let n = &res.packages[pkg].name;
-    let ver = n
-        .version
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    let ver = n.version.as_ref().ok_or("ver")?;
     let full = format!("{}:{}/{}@{ver}", n.namespace, n.name, res.worlds[w].name);
     assert_eq!(full, CANON);
     let wasm = aifina_testkit::posting_guest::guest(43, "USD")?;
     aifina_wasm_host::validate_posting_hook_module(&wasm)?;
     let rt = WasmHostRuntime::new(DeploymentProfile::OfficeDesktop4GiB, false)?;
-    let _comp = Component::from_binary(rt.hook_engine(), &wasm)?;
+    Component::from_binary(rt.hook_engine(), &wasm)?;
     Ok(())
 }
 

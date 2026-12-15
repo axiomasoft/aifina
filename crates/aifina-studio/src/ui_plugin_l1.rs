@@ -104,11 +104,8 @@ fn check(
                 if !(p.is_none() && matches!(cp, "AfSection" | "AfPage")) {
                     g.allowed_child(p.unwrap_or("AfSection"), cp)?;
                 }
-                if cp == "AfSection" {
-                    c.0 += 1;
-                } else if cp != "AfPage" {
-                    c.1 += 1;
-                }
+                c.0 += usize::from(cp == "AfSection");
+                c.1 += usize::from(!matches!(cp, "AfSection" | "AfPage"));
                 CatalogGuard::check_budget(c.0, c.1, 0)?;
                 if let Some(ch) = m.get("children").and_then(Value::as_array) {
                     let nd = d + usize::from(cp != "AfPage");
@@ -171,14 +168,12 @@ impl ContributionRegistry {
                 None => (gi, ep.state),
             };
             rev = state != Active;
-            n.insert(
-                id.clone(),
-                PlgModuleEpoch {
-                    module_id: id.clone(),
-                    generation,
-                    state,
-                },
-            );
+            let row = PlgModuleEpoch {
+                module_id: id.clone(),
+                generation,
+                state,
+            };
+            n.insert(id.clone(), row);
             Arc::new(n)
         });
         if rev
@@ -197,18 +192,16 @@ impl ContributionRegistry {
     ) -> Vec<UiPluginContributionV1> {
         let live = self.epochs.load();
         let ok = |m: &str| {
-            live.get(m).is_none_or(|e| {
+            let active = |e: &PlgModuleEpoch| {
                 e.state == ModuleEpochStatus::Active
                     && exp.get(m).is_none_or(|&x| e.generation <= x)
-            })
+            };
+            live.get(m).is_none_or(active)
         };
         let mut out = Vec::new();
         if let Ok(g) = self.contributions.read() {
-            out.extend(
-                g.iter()
-                    .filter(|(s, c)| s == slot && ok(&c.module_id))
-                    .map(|(_, c)| c.clone()),
-            );
+            let it = g.iter().filter(|(s, c)| s == slot && ok(&c.module_id));
+            out.extend(it.map(|(_, c)| c.clone()));
         }
         out.sort_by_key(|c| (c.trust_tier, c.priority, c.extension_slug.clone()));
         out

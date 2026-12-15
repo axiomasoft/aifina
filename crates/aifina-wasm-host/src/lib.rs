@@ -56,10 +56,7 @@ mod float_guard_tests {
     fn wasmparser_rejects_f32_and_f64_opcodes_with_422_float_forbidden()
     -> Result<(), Box<dyn std::error::Error>> {
         for (a, b) in [(0x41_u8, 0xbe_u8), (0x42_u8, 0xbf_u8)] {
-            let mut w = [
-                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, 0, 1,
-                0, 26, 11,
-            ];
+            let mut w = *b"\0asm\x01\0\0\0\x01\x04\x01`\0\0\x03\x02\x01\0\x0a\x08\x01\x06\0\0\x01\0\x1a\x0b";
             (w[23], w[25]) = (a, b);
             let e = validate_posting_hook_module(&w).err().ok_or("float")?;
             assert_eq!(

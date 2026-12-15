@@ -86,21 +86,20 @@ pub(crate) fn baseline(published: String, pg: bool) -> Result<String, SchemaGenE
         position,
         &format!("-- Table: {schema}doc_primary_cash\n{ddl}\n"),
     );
-    let mut ext_block = String::new();
-    for spec in crate::entity_envelope::extension_isolation_tables() {
-        let table_ddl = if pg {
-            DualDbDdlCompiler::compile_pg19(&spec)?
+    let mut ext = String::new();
+    for s in crate::entity_envelope::extension_isolation_tables() {
+        let f = if pg {
+            DualDbDdlCompiler::compile_pg19
         } else {
-            DualDbDdlCompiler::compile_sqlite_strict(&spec)?
+            DualDbDdlCompiler::compile_sqlite_strict
         };
-        ext_block.push_str(&format!("-- Table: {schema}{}\n{table_ddl}\n", spec.name));
+        ext.push_str(&format!("-- Table: {schema}{}\n{}\n", s.name, f(&s)?));
     }
-    let anchor = if pg {
+    let a = if pg {
         crate::METADATA_PG_GUARDS
     } else {
         crate::METADATA_SQLITE_GUARDS
     };
-    let tail_pos = sql.find(anchor).expect("extension isolation placement");
-    sql.insert_str(tail_pos, &ext_block);
+    sql.insert_str(sql.find(a).expect("extension isolation placement"), &ext);
     Ok(sql)
 }

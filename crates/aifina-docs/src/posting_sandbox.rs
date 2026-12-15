@@ -96,25 +96,21 @@ impl<'a> PostingSandbox<'a> {
         Self::link(runtime, component, bytes.len(), context)
     }
 
-    /// Maps a [`Self::prepare`] / [`Self::prepare_with_context`] failure to canonical RFC 9457
-    /// [`ProblemDetails`], returning `422 WASM_FLOAT_FORBIDDEN` for `f32`/`f64` opcodes or types.
+    /// Maps a [`Self::prepare`] failure to canonical RFC 9457 (`422 WASM_FLOAT_FORBIDDEN`).
     #[must_use]
     pub fn map_prepare_error(err: wasmtime::Error) -> ProblemDetails {
-        if let Some(violation) = err.downcast_ref::<PolicyViolation>() {
-            aifina_wasm_host::map_policy_violation_to_problem(violation)
-        } else {
-            crate::invalid(err)
-        }
+        err.downcast_ref::<PolicyViolation>().map_or_else(
+            || crate::invalid(&err),
+            aifina_wasm_host::map_policy_violation_to_problem,
+        )
     }
-
-    /// Validates, compiles, and links a posting hook component, returning structured RFC 9457
-    /// errors (`422 WASM_FLOAT_FORBIDDEN` on float opcodes).
+    /// Validates, compiles, and links a posting hook component with RFC 9457 error mapping.
     pub fn prepare_checked(
-        runtime: &'a WasmHostRuntime,
+        rt: &'a WasmHostRuntime,
         bytes: &[u8],
-        context: String,
+        ctx: String,
     ) -> Result<Self, ProblemDetails> {
-        Self::prepare_with_context(runtime, bytes, context).map_err(Self::map_prepare_error)
+        Self::prepare_with_context(rt, bytes, ctx).map_err(Self::map_prepare_error)
     }
 
     fn link(

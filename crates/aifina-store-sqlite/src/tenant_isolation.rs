@@ -79,6 +79,7 @@ pub(crate) fn authorize_envelope(
             .iter()
             .any(|x| l.starts_with(&format!("trg_{x}_")))
     };
+    let deny_if = |cond: bool| cond.then_some(Authorization::Deny);
     match ctx.action {
         CreateTable { table_name: t } | CreateIndex { table_name: t, .. } if is_raw_tbl(t) => {
             set(Some(t));
@@ -89,48 +90,41 @@ pub(crate) fn authorize_envelope(
             None
         }
         Insert { table_name: t } | Update { table_name: t, .. } | Delete { table_name: t } => {
-            if !(t.eq_ignore_ascii_case("sqlite_master") || t.eq_ignore_ascii_case("sqlite_schema"))
+            if !t.eq_ignore_ascii_case("sqlite_master") && !t.eq_ignore_ascii_case("sqlite_schema")
             {
                 set(None);
             }
             let snap = matches!(ctx.action, Insert { .. })
                 && ctx.accessor.is_none()
                 && snapshot_destination(ctx.database_name);
-            (is_raw_tbl(t) && !snap && !is_env_acc(ctx.accessor, t)).then_some(Authorization::Deny)
+            deny_if(is_raw_tbl(t) && !snap && !is_env_acc(ctx.accessor, t))
         }
         Read { table_name: t, .. } if is_raw_tbl(t) => {
-            let cur = ddl
-                .lock()
-                .ok()
-                .is_some_and(|g| g.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(t)));
-            let ok = migrating || is_copying_snapshot() || is_env_acc(ctx.accessor, t) || cur;
-            (!ok).then_some(Authorization::Deny)
+            let g = ddl.lock().ok();
+            let cur = g.is_some_and(|x| x.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(t)));
+            deny_if(!(migrating || is_copying_snapshot() || is_env_acc(ctx.accessor, t) || cur))
         }
         DropTable { table_name: t } | AlterTable { table_name: t, .. } => {
-            (!migrating && is_raw_tbl(t)).then_some(Authorization::Deny)
+            deny_if(!migrating && is_raw_tbl(t))
         }
-        CreateTempView { .. } => (!migrating).then_some(Authorization::Deny),
-        DropView { view_name: v } => (!migrating
-            && ENV_VIEWS.iter().any(|x| v.eq_ignore_ascii_case(x)))
-        .then_some(Authorization::Deny),
+        CreateTempView { .. } => deny_if(!migrating),
+        DropView { view_name: v } => {
+            deny_if(!migrating && ENV_VIEWS.iter().any(|x| v.eq_ignore_ascii_case(x)))
+        }
         CreateTempTrigger {
             trigger_name: t, ..
         }
         | DropTrigger {
             trigger_name: t, ..
-        } => (!migrating && is_env_trg(t)).then_some(Authorization::Deny),
+        } => deny_if(!migrating && is_env_trg(t)),
         _ => None,
     }
 }
 fn static_deny_authorizer(ctx: AuthContext<'_>) -> Authorization {
     use AuthAction::*;
     let ok = match ctx.action {
-        Select
-        | Transaction { .. }
-        | Savepoint { .. }
-        | Function { .. }
-        | Recursive
-        | Pragma {
+        Select | Transaction { .. } | Savepoint { .. } | Function { .. } | Recursive => true,
+        Pragma {
             pragma_value: None, ..
         } => true,
         Read { table_name: t, .. }
@@ -223,29 +217,25 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut c = Connection::open_in_memory()?;
         c.execute_batch(&compile_extension_isolation_ddl(false)?)?;
-        let (t1, t2) = (
-            "ten_01J00000000000000000000001",
-            "ten_01J00000000000000000000002",
-        );
-        let (o1, o2, o3) = (
-            "org_01J00000000000000000000001",
-            "org_01J00000000000000000000002",
-            "org_01J00000000000000000000003",
-        );
         let id = |p: &str, k: u8| format!("{p}_01J000000000000000000000{k:02}");
-        let mk = |t: &str, o: &str, r, d: &str| SqliteSecurityContext {
+        let (t1, t2) = (id("ten", 1), id("ten", 2));
+        let (o1, o2, o3) = (id("org", 1), id("org", 2), id("org", 3));
+        let (t1, t2) = (t1.as_str(), t2.as_str());
+        let (o1, o2, o3) = (o1.as_str(), o2.as_str(), o3.as_str());
+        let mk = |t: &str, o: &str, read_sensitive, d: &str| SqliteSecurityContext {
             tenant_id: t.into(),
             org_id: o.into(),
-            read_sensitive: r,
+            read_sensitive,
             visible_direction_ids: d.into(),
         };
         let g = install_tenant_isolation(&mut c, mk(t1, o1, true, "*"))?;
-        for (k, t, n, s, d) in [
+        let t_rows = [
             (1, t1, "T1-Pub", 0, "*"),
             (2, t1, "T1-Sec", 1, "dir_A"),
             (3, t2, "T2-Pub", 0, "dir_B"),
             (4, t2, "T2-Sec", 1, "dir_B"),
-        ] {
+        ];
+        for (k, t, n, s, d) in t_rows {
             g.switch_context(&c, mk(t, o1, true, "*"))?;
             c.execute(IT, params![t, id("prj", k), n, s, d])?;
         }
@@ -255,42 +245,33 @@ mod tests {
         }
         g.switch_context(&c, mk(t1, o1, true, "*"))?;
         let deny = |x: &Connection, s: &str| {
-            assert_eq!(
-                x.prepare(s).expect_err(s).sqlite_error_code(),
-                Some(ErrorCode::AuthorizationForStatementDenied)
-            )
+            let e = x.prepare(s).expect_err(s).sqlite_error_code();
+            assert_eq!(e, Some(ErrorCode::AuthorizationForStatementDenied));
         };
         DENIED.lines().for_each(|s| deny(&c, s));
         let qv = |x: &Connection, s: &str| -> rusqlite::Result<Vec<String>> {
             x.prepare_cached(s)?.query_map([], |r| r.get(0))?.collect()
         };
-        let fail =
-            |r: rusqlite::Result<usize>, k: &str| assert!(r.unwrap_err().to_string().contains(k));
+        let fail = |r: rusqlite::Result<usize>, k| assert!(r.unwrap_err().to_string().contains(k));
         assert_eq!(qv(&c, QT)?, vec!["T1-Pub", "T1-Sec"]);
         assert_eq!(qv(&c, QQ)?, vec![o1]);
         g.switch_context(&c, mk(t1, o2, false, "*"))?;
         assert_eq!(qv(&c, QQ)?, vec![o2]);
-        fail(
-            c.execute(IQ, params![t1, id("qbl", 99), o1]),
-            "RLS_ORG_VIOLATION",
-        );
+        let r1 = c.execute(IQ, params![t1, id("qbl", 99), o1]);
+        fail(r1, "RLS_ORG_VIOLATION");
         g.switch_context(&c, mk(t2, o3, false, "dir_B"))?;
         assert_eq!(qv(&c, QT)?, vec!["T2-Pub"]);
         assert_eq!(qv(&c, QQ)?, vec![o3]);
-        fail(
-            c.execute(IT, params![t1, id("prj", 99), "X", 0, "dir_B"]),
-            "RLS_TENANT_VIOLATION",
-        );
-        fail(
-            c.execute(IT, params![t2, id("prj", 98), "S", 1, "dir_B"]),
-            "RLS_SENSITIVE_VIOLATION",
-        );
+        let r2 = c.execute(IT, params![t1, id("prj", 99), "X", 0, "dir_B"]);
+        let r3 = c.execute(IT, params![t2, id("prj", 98), "S", 1, "dir_B"]);
+        fail(r2, "RLS_TENANT_VIOLATION");
+        fail(r3, "RLS_SENSITIVE_VIOLATION");
         g.switch_context(&c, SqliteSecurityContext::default())?;
         assert!(qv(&c, QT)?.is_empty() && qv(&c, QQ)?.is_empty());
         let dir = tempfile::tempdir()?;
         let (p, dek) = (dir.path().join("i.aifina"), Zeroizing::new([0x33; 32]));
-        let (mut prod, _lk) =
-            open_hardened_connection(&p, &dek, false, SyncProfile::Normal, DeviceProfile::Desktop)?;
+        let (sp, dp) = (SyncProfile::Normal, DeviceProfile::Desktop);
+        let (mut prod, _lk) = open_hardened_connection(&p, &dek, false, sp, dp)?;
         let tx = prod.transaction()?;
         apply_metadata_migration(&tx)?;
         tx.commit()?;

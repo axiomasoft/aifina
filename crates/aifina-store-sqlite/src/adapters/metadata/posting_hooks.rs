@@ -5,11 +5,12 @@ use aifina_core::{
     canonicalize_jcs_string,
 };
 use aifina_docs::posting_pipeline::{
-    PostingHookRegistration, PostingPipelineInput, SixPhasePostingPipeline,
+    PostingHookRegistration as HookReg, PostingPipelineInput as PipeIn,
+    SixPhasePostingPipeline as Pipe,
 };
 use aifina_docs::posting_sandbox::PostingSandbox;
 use aifina_docs::transaction::PrimaryTransaction;
-use aifina_ledger::domain::journal::PostingGroup;
+use aifina_ledger::domain::journal::{PostingGroup, ReconBridgeCode};
 use aifina_studio::hooks::lifecycle_runner::{Hook, HookFailure, ordered_hooks};
 use aifina_tax::ports::{DualDbSqlTx, Param, TaxStorePort};
 use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime};
@@ -203,40 +204,35 @@ pub async fn post<T: PrimaryTransaction>(
     let result = async {
         let mut regs = Vec::with_capacity(order.len());
         let mut total = None;
-        for hook in &order {
-            let g = guests
-                .get(&hook.extension_id)
-                .ok_or_else(|| invalid("hook"))?;
+        for h in &order {
+            let g = guests.get(&h.extension_id).ok_or_else(|| invalid("h"))?;
             total.get_or_insert(g.total);
-            regs.push(PostingHookRegistration {
-                hook: hook.clone(),
+            regs.push(HookReg {
+                hook: h.clone(),
                 accounting_critical: g.accounting_critical,
                 sandbox: &g.sandbox,
                 kill_state: Arc::default(),
             });
         }
-        let inp = PostingPipelineInput {
+        let books: Vec<_> = match &base {
+            Some(g) => g.entries.iter().map(|e| e.book_code).collect(),
+            None => ReconBridgeCode::Identical.books().to_vec(),
+        };
+        let max_l = |g: &PostingGroup| g.entries.iter().map(|e| e.lines.len()).max().unwrap_or(0);
+        let inp = PipeIn {
             tenant_id: &ctx.tenant_id,
             org_id: &ctx.org_id,
             document_id: id,
+            economic_date: date,
+            books: &books,
+            base_lines: base.as_ref().map_or(0, max_l),
             total: total.ok_or_else(|| invalid("hook"))?,
             now_ms,
         };
         let mut data = tx.data();
-        let out =
-            SixPhasePostingPipeline::execute_hooks(&mut data, T::POSTGRES, &inp, &regs).await?;
-        let group = journal::augment(
-            &mut data,
-            T::POSTGRES,
-            ctx,
-            id,
-            date,
-            currency,
-            base,
-            out.lines,
-        )
-        .await?;
+        let out = Pipe::execute_hooks(&mut data, T::POSTGRES, &inp, &regs).await?;
         drop(data);
+        let group = journal::augment(id, date, currency, base, out.lines, &out.account_versions)?;
         if let Some(group) = group {
             tx.commit_journal(group, key).await?
         }
