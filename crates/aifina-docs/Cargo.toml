@@ -25,7 +25,10 @@ base64.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+aifina-schema-gen.workspace = true
 aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+rusqlite.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
 wasm-encoder.workspace = true
 

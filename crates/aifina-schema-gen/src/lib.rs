@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod dual_db_ddl_generator;
+pub mod entity_envelope;
 pub mod promote_ddl;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod release_identifiers;

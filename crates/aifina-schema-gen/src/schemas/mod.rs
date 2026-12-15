@@ -26,7 +26,8 @@ pub fn baseline_schema_registry() -> SchemaRegistry {
         .register(core::multi_country::MultiCountrySchema)
         .register(core::integrations::AxiomaIntegrationsSchema)
         .register(core::edo::AxiomaEdoSchema)
-        .register(core::banking::AxiomaBankingSchema);
+        .register(core::banking::AxiomaBankingSchema)
+        .register(crate::entity_envelope::ExtensionIsolationSchema);
     reg
 }
 

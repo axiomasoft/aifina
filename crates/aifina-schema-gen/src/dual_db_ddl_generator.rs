@@ -150,6 +150,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         if t.name == "kk_legal_cross_ref_edges" {
             out.push_str(&crate::legal_tables::pg_installer());
         }
+        crate::entity_envelope::AxiomaEntityEnvelope::append_pg_initplan_rls(t, out);
     }
 
     fn append_sqlite_after_triggers(&self, t: &TableSpec, out: &mut String) {
@@ -214,10 +215,32 @@ impl DdlCompilerHooks for AifinaDdlHooks {
 /// Thin AiFina facade around [`axioma_schema_gen::DualDbDdlCompiler`] with [`AifinaDdlHooks`].
 pub struct DualDbDdlCompiler;
 
+const ENV_SENTINEL: &str = "ext_axioma_envelope_sentinel_tbl";
+fn bridge_sql(
+    t: &TableSpec,
+    run: impl FnOnce(&TableSpec) -> Result<String, SchemaGenError>,
+) -> Result<String, SchemaGenError> {
+    if !is_valid_sql_ident(t.name) || !(t.name.starts_with("axioma_") || t.name.starts_with("ent_"))
+    {
+        return run(t);
+    }
+    let mut b = t.clone();
+    b.name = ENV_SENTINEL;
+    run(&b).map(|s| s.replace(ENV_SENTINEL, t.name)).map_err(
+        |SchemaGenError::InvalidTableSpec { detail, .. }| SchemaGenError::InvalidTableSpec {
+            table: t.name.to_owned(),
+            detail,
+        },
+    )
+}
+
 impl DualDbDdlCompiler {
     /// Validates structural, namespace, `SyncClass`, PII Vault, and parity invariants.
     pub fn validate(t: &TableSpec) -> Result<(), SchemaGenError> {
-        axioma_schema_gen::DualDbDdlCompiler::validate(t)
+        bridge_sql(t, |s| {
+            axioma_schema_gen::DualDbDdlCompiler::validate(s).map(|()| String::new())
+        })
+        .map(|_| ())
     }
 
     /// Column declaration used for PostgreSQL installation and additive upgrades.
@@ -234,15 +257,24 @@ impl DualDbDdlCompiler {
 
     /// Compiles a single [`TableSpec`] into PostgreSQL 19.0 DDL with AiFina hooks.
     pub fn compile_pg19(t: &TableSpec) -> Result<String, SchemaGenError> {
-        axioma_schema_gen::DualDbDdlCompiler::compile_pg19_with_hooks(t, &AifinaDdlHooks)
+        bridge_sql(t, |s| {
+            axioma_schema_gen::DualDbDdlCompiler::compile_pg19_with_hooks(s, &AifinaDdlHooks)
+        })
     }
 
     /// Compiles a single [`TableSpec`] into SQLite 3.54+ `STRICT` DDL with AiFina hooks.
     pub fn compile_sqlite_strict(t: &TableSpec) -> Result<String, SchemaGenError> {
-        axioma_schema_gen::DualDbDdlCompiler::compile_sqlite_strict_with_hooks(t, &AifinaDdlHooks)
+        bridge_sql(t, |s| {
+            axioma_schema_gen::DualDbDdlCompiler::compile_sqlite_strict_with_hooks(
+                s,
+                &AifinaDdlHooks,
+            )
+        })
     }
 
     pub(crate) fn sqlite_table(t: &TableSpec) -> Result<String, SchemaGenError> {
-        axioma_schema_gen::DualDbDdlCompiler::sqlite_table_with_hooks(t, &AifinaDdlHooks)
+        bridge_sql(t, |s| {
+            axioma_schema_gen::DualDbDdlCompiler::sqlite_table_with_hooks(s, &AifinaDdlHooks)
+        })
     }
 }

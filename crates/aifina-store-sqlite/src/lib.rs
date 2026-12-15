@@ -34,6 +34,7 @@ pub mod licensing;
 pub mod migration_cdc;
 pub mod pii_vault_sqlite;
 pub mod standalone_db_opener;
+pub mod tenant_isolation;
 
 /// SQLite 3.54 `STRICT` DDL for P2.3 local epoch, CDC, runtime lineage, offline sync, and
 /// generated full-schema write-admission + CDC triggers across 100% of tenant tables.

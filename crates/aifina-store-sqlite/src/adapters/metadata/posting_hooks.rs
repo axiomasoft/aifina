@@ -100,8 +100,7 @@ fn prepare(
         }))
         .map_err(invalid)?;
         let host = HOST.as_ref().map_err(invalid)?;
-        let sandbox =
-            PostingSandbox::prepare_with_context(host, &bytes, context).map_err(invalid)?;
+        let sandbox = PostingSandbox::prepare_checked(host, &bytes, context)?;
         guests.insert(
             extension.clone(),
             Guest {

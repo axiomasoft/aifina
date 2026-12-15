@@ -9,6 +9,7 @@ pub mod model;
 pub mod ocr;
 pub mod ports;
 pub mod posting;
+pub mod posting_pipeline;
 pub mod posting_sandbox;
 pub mod scaled_qty_price;
 pub mod storage;

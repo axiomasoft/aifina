@@ -72,7 +72,7 @@ fn signed(version: u8) -> Res<Value> {
     ast["catalogs"][0]["fields"][0]["indexed"] = (version == 1).into();
     ast["catalogs"][0]["fields"][1]["indexed"] = (version == 3).into();
     let doc = &mut ast["documents"][0];
-    doc["proCodeHooks"][0]["wasiWorld"] = "axioma:docs/doc-posting-hook@1.0.0".into();
+    doc["proCodeHooks"][0]["wasiWorld"] = "aifina:docs/doc-posting-hook@1.0.0".into();
     doc["headerFields"][0]["indexed"] = (version == 2).into();
     doc["headerFields"][1]["isSensitive"] = true.into();
     doc["postingRules"] = json!([]);
@@ -215,7 +215,7 @@ pub fn restored(head: &Value, generation: i64, sandbox: bool) -> Res<String> {
     let hash = jcs_sha256_hex(&ast)?;
     assert_eq!(
         hash,
-        "8454309a5ce6ddbfb3889d479291b437601c3b7755e27e0a3c2767cb32120b30"
+        "68ff896f6abf762912115294a62639845ab97f182076fded59fdfbc7417b7b17"
     );
     Ok(hash)
 }

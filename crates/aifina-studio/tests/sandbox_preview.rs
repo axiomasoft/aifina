@@ -25,7 +25,7 @@ const DENIED: (&str, u16) = ("axioma.studio.scope_denied", 403);
 const ALICE: &str = "alice@example.invalid";
 const BOB: &str = "bob@example.invalid";
 const PLAN: &[u8] = br#"{"operation":"replaceTitle","title":"Fleet"}"#;
-const ORIGINAL: &str = "sha256:c67312270510d1a770855f5305a6cbf40de4d8707cfb6b943be685afd6b712d3";
+const ORIGINAL: &str = "sha256:c96a532e3b7aed49ea744245c09649d2bfbf6df1223b6174bb4b8991d57d4dc2";
 const VERIFIER: &str = "axioma_ir_gate_v2";
 
 fn rejected<T>(
@@ -61,7 +61,7 @@ fn fixture(title: &str, count: usize) -> Result<Value> {
     let mut ir = schema["examples"][0].take();
     let doc = &mut ir["documents"][0];
     doc["postingRules"][0]["bookCode"] = json!("STATUTORY");
-    doc["proCodeHooks"][0]["wasiWorld"] = json!("axioma:docs/doc-posting-hook@1.0.0");
+    doc["proCodeHooks"][0]["wasiWorld"] = json!("aifina:docs/doc-posting-hook@1.0.0");
     ir["title"] = title.into();
     ir["moduleLinks"] = json!([]);
     let page = &mut ir["pages"][0];
@@ -131,7 +131,7 @@ impl Sources {
         assert!(self.rust == expected.rust && self.yaml == expected.yaml);
         let digest = match count {
             1 => ORIGINAL,
-            12 => "sha256:f277db4f70595d83717fff37714516e472dc30e608a7d51d4dff5eac2e87f255",
+            12 => "sha256:709694235afc5bcc855d99e96dbf23a89c93699f452458194ba9da0cf0828963",
             _ => return Err("unexpected fixture".into()),
         };
         assert_eq!(agent.original_digest()?, digest);
@@ -216,7 +216,7 @@ fn scope_precedes_parsing_and_prompt_is_counts_only() -> Result {
         (ALICE, ORIGINAL),
         (
             BOB,
-            "sha256:4e71967b5d4fffca80ecf30643c0e142fcf4cf2821ebd3722d7d0e4bcfc1b97a",
+            "sha256:6e9b4296797224fb50a33a8bf6b3d7ed91cdefa34194ba75920f71a2b4c75294",
         ),
     ] {
         let source = Sources::new(title, 1)?;
@@ -243,11 +243,11 @@ fn only_bounded_title_replacements_reach_the_overlay() -> Result {
     for (title, digest) in [
         (
             "X".to_owned(),
-            "sha256:d0a1e807a0c715ab7ad0b365d394af481bc7c5be33f3083716739cd9967c9454",
+            "sha256:e19d537ea7153a543eb116479e4760289b666b097d0f700e0edeca13cda5c4aa",
         ),
         (
             "界".repeat(200),
-            "sha256:289c7924cf7c665425968f9e962f3ad2dbe9333275eea8cced7f2949bb79bb90",
+            "sha256:2cdbb3e3b733301cb3d4d04b8ba108ab576594d2451f18152ba781113b8b4f36",
         ),
     ] {
         let plan = canonicalize_jcs_bytes(&json!({"operation":"replaceTitle","title":title}))?;
@@ -418,6 +418,41 @@ fn signed_layout_and_axf_reject_over_budget_and_nested_dialogs() -> Result {
         assert_eq!(rejected(gate.validate(&candidate), INVALID)?, reason);
         source.unchanged(&agent, sections)?;
     }
+    Ok(())
+}
+
+#[test]
+fn ir_to_wit_to_component_load_uses_canonical_world() -> Result {
+    use aifina_wasm_host::{DeploymentProfile, WasmHostRuntime, wasmtime::component::Component};
+    let parsed = bundle(&signed(fixture(ALICE, 1)?, 29)?)?;
+    assert_eq!(
+        parsed.pro_code_hook_worlds(),
+        vec![aifina_studio::CANONICAL_POSTING_HOOK_WORLD]
+    );
+    let mut drifted = fixture(ALICE, 1)?;
+    drifted["documents"][0]["proCodeHooks"][0]["wasiWorld"] =
+        json!("axioma:docs/doc-posting-hook@1.0.0");
+    assert!(bundle(&drifted).is_err());
+    let mut res = wit_parser::Resolve::default();
+    let pkg = res.push_source(
+        "aifina-docs.wit",
+        include_str!("../../../contracts/wit/aifina-docs.wit"),
+    )?;
+    let w = res.select_world(&[pkg], Some("doc-posting-hook"))?;
+    let n = &res.packages[pkg].name;
+    let ver = n
+        .version
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert_eq!(
+        format!("{}:{}/{}@{ver}", n.namespace, n.name, res.worlds[w].name),
+        aifina_studio::CANONICAL_POSTING_HOOK_WORLD
+    );
+    let wasm = aifina_testkit::posting_guest::guest(43, "USD")?;
+    aifina_wasm_host::validate_posting_hook_module(&wasm)?;
+    let rt = WasmHostRuntime::new(DeploymentProfile::OfficeDesktop4GiB, false)?;
+    let _comp = Component::from_binary(rt.hook_engine(), &wasm)?;
     Ok(())
 }
 

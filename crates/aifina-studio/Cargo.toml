@@ -21,18 +21,21 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 arc-swap.workspace = true
+base64.workspace = true
 cel.workspace = true
+ed25519-dalek.workspace = true
 jsonschema.workspace = true
+oneyaml = "=1.2.0"
 syn.workspace = true
 proc-macro2.workspace = true
 petgraph = { version = "0.8", default-features = false, features = ["std", "graphmap"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 
 [dev-dependencies]
-base64.workspace = true
+aifina-testkit = { workspace = true, features = ["wasm-guest"] }
+aifina-wasm-host.workspace = true
 tokio.workspace = true
-ed25519-dalek.workspace = true
-oneyaml = "=1.2.0"
+wit-parser.workspace = true
 # The persona test feeds the cockpit from a real treasury forecast.
 aifina-treasury.workspace = true
 

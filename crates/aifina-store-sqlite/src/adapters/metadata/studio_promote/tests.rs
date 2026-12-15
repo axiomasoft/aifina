@@ -66,7 +66,7 @@ fn sqlite_3phase_promote_ulid_parity_and_rollback() -> Result<(), Box<dyn std::e
     // The promotion port consumes the SDK vocabulary, as in Studio sandbox preview.
     let doc = &mut v["documents"][0];
     doc["postingRules"][0]["bookCode"] = json!("STATUTORY");
-    doc["proCodeHooks"][0]["wasiWorld"] = json!("axioma:docs/doc-posting-hook@1.0.0");
+    doc["proCodeHooks"][0]["wasiWorld"] = json!("aifina:docs/doc-posting-hook@1.0.0");
     v["pages"][0]["visibleRules"] = json!({"available":"doc.fuel_cost_minor > 0"});
     let key = SigningKey::from_bytes(&[31; 32]);
     let digest = AxiomaIrBundle::parse(&canonicalize_jcs_bytes(&v)?)?.ast_digest()?;

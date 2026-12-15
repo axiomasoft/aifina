@@ -26,3 +26,46 @@ pub use axioma_wasm_host::load_verified_cwasm_sealed_memfd;
 
 /// Crate identifier.
 pub const CRATE_NAME: &str = "aifina-wasm-host";
+/// Single canonical Wave-1 WIT world for synchronous document posting hooks.
+pub const CANONICAL_POSTING_HOOK_WORLD: &str = "aifina:docs/doc-posting-hook@1.0.0";
+/// RFC 9457 machine code emitted when `wasmparser` rejects `f32`/`f64` opcodes (`422`).
+pub const WASM_FLOAT_FORBIDDEN_CODE: &str = "WASM_FLOAT_FORBIDDEN";
+
+/// Maps a static [`PolicyViolation`] into a canonical RFC 9457 [`aifina_core::ProblemDetails`].
+#[must_use]
+pub fn map_policy_violation_to_problem(v: &PolicyViolation) -> aifina_core::ProblemDetails {
+    let code = match v {
+        PolicyViolation::FloatOpcodeForbidden { .. }
+        | PolicyViolation::FloatTypeForbidden { .. } => WASM_FLOAT_FORBIDDEN_CODE,
+        _ => "aifina.wasm.policy_violation",
+    };
+    aifina_core::ProblemDetails::from_code(code, v.to_string()).with_status(422)
+}
+
+/// Validates raw `.wasm`/component bytes under micro-hook 0-float policy (`422 WASM_FLOAT_FORBIDDEN`).
+pub fn validate_posting_hook_module(bytes: &[u8]) -> Result<(), aifina_core::ProblemDetails> {
+    validate_wasm_policy(bytes, MAX_HOOK_WASM_BYTES, true)
+        .map_err(|e| map_policy_violation_to_problem(&e))
+}
+
+#[cfg(test)]
+mod float_guard_tests {
+    use super::*;
+
+    #[test]
+    fn wasmparser_rejects_f32_and_f64_opcodes_with_422_float_forbidden()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for op in [(0x41_u8, 0xbe_u8), (0x42_u8, 0xbf_u8)] {
+            let w = [
+                0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 8, 1, 6, 0, op.0,
+                1, op.1, 26, 11,
+            ];
+            let err = validate_posting_hook_module(&w).err().ok_or("float")?;
+            assert_eq!(
+                (err.status, err.code.as_str()),
+                (422, WASM_FLOAT_FORBIDDEN_CODE)
+            );
+        }
+        Ok(())
+    }
+}
