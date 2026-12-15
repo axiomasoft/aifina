@@ -33,6 +33,10 @@ pub fn resolve_parser_worker_binary() -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn resolve_bwrap_binary() -> Option<PathBuf> {
+    if std::path::Path::new("/opt/aifina/MANAGED_DEB").exists() {
+        let shim = PathBuf::from("/opt/aifina/libexec/aifina-bwrap-shim");
+        return shim.is_file().then_some(shim);
+    }
     for candidate in ["/usr/bin/bwrap", "/bin/bwrap"] {
         let p = PathBuf::from(candidate);
         if p.is_file() {

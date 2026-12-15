@@ -2,7 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+mod desktop_start;
+mod desktop_update;
+mod release_compatibility;
+
+use desktop_update::{DesktopUpdate, TRIAL_TIMEOUT, recover};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -34,8 +39,13 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if (cfg!(target_os = "macos") && args.len() == 1)
+        || args.get(1).is_some_and(|cmd| cmd == "start")
+    {
+        return desktop_start::start().map_or_else(update_error, |()| ExitCode::SUCCESS);
+    }
     let Some(cmd) = args.get(1).map(String::as_str) else {
-        eprintln!("Usage: aifina-launcher <init-trust|status|apply-update> [options]");
+        eprintln!("Usage: aifina-launcher <start|init-trust|status|apply-update> [options]");
         return ExitCode::from(2);
     };
 
@@ -47,13 +57,13 @@ async fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             let coord = SlotAbCoordinator::new(
-                PathBuf::from(state_dir),
+                PathBuf::from(&state_dir),
                 LauncherUpdateMode::SelfManagedSlots,
                 WATCHDOG_TIMEOUT,
             );
-            match coord.reconcile_state() {
+            match recover(Path::new(&state_dir), &coord).and_then(|_lock| coord.reconcile_state()) {
                 Ok(state) => {
-                    if let Ok(json) = serde_json::to_string(&state) {
+                    if let Ok(json) = aifina_core::canonicalize_jcs_string(&state) {
                         println!("{json}");
                     }
                     ExitCode::SUCCESS
@@ -139,17 +149,30 @@ async fn run_apply_update(args: &[String]) -> ExitCode {
     let watchdog_ms: u64 = arg_value(args, "--watchdog-ms")
         .and_then(|s| s.parse().ok())
         .unwrap_or(WATCHDOG_TIMEOUT.as_millis() as u64);
-    let active_commands: usize = if has_flag(args, "--busy") { 1 } else { 0 };
+    let busy = has_flag(args, "--busy");
 
     let state_dir = PathBuf::from(&state_dir_str);
-    let update_mode = detect_update_mode(policy_path.as_deref());
-    let coord = SlotAbCoordinator::new(&state_dir, update_mode, Duration::from_millis(watchdog_ms));
+    let update_mode = if cfg!(target_os = "linux") && Path::new("/opt/aifina/MANAGED_DEB").exists()
+    {
+        LauncherUpdateMode::ManagedOsPackage
+    } else {
+        detect_update_mode(policy_path.as_deref())
+    };
+    let coord = SlotAbCoordinator::new(
+        &state_dir,
+        update_mode,
+        Duration::from_millis(watchdog_ms).min(TRIAL_TIMEOUT),
+    );
 
     if update_mode == LauncherUpdateMode::ManagedOsPackage {
         eprintln!("{}", LauncherError::ManagedOsPackage);
         return ExitCode::from(0);
     }
 
+    let _lock = match recover(&state_dir, &coord) {
+        Ok(lock) => lock,
+        Err(err) => return update_error(err),
+    };
     let state = match coord.reconcile_state() {
         Ok(s) => s,
         Err(e) => {
@@ -229,11 +252,16 @@ async fn run_apply_update(args: &[String]) -> ExitCode {
         return ExitCode::from(42);
     }
 
-    match coord.apply_verified_bundle(
+    let update = DesktopUpdate {
+        dir: &state_dir,
+        coord: &coord,
+        state,
+    };
+    match update.apply(
         &verified,
         &PathBuf::from(db_path_str),
         &candidate_bin_rel,
-        active_commands,
+        busy,
     ) {
         Ok(outcome) => {
             println!(
@@ -242,11 +270,17 @@ async fn run_apply_update(args: &[String]) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err(LauncherError::CoreBusy(msg)) => {
+        Err(err) => update_error(err),
+    }
+}
+
+fn update_error(err: LauncherError) -> ExitCode {
+    match err {
+        LauncherError::CoreBusy(msg) => {
             eprintln!("409 Busy: {msg}");
             ExitCode::from(49)
         }
-        Err(err) => {
+        err => {
             eprintln!("{err}");
             ExitCode::from(50)
         }

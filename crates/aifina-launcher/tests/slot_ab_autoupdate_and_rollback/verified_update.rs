@@ -13,14 +13,11 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-printf 'migrated-v1.1.0' > \"$DB\"
+AIFINA_TEST_TRIAL_IMAGE=\"$DB\" \"$AIFINA_TEST_WORKER\" --exact release_migration::signed_trial_restores_vacuum_after_schema_upgrade
 printf 'HEALTH_OK' > \"$PIPE\"
 exit 0
 ";
-    let aup_bytes = build_aup_zip(&BTreeMap::from([(
-        "aifina-app",
-        (script.as_slice(), 0o755),
-    )]))?;
+    let aup_bytes = release_migration::archive(script, release_migration::MANIFEST)?;
 
     let fixture = build_tuf_repo(
         "valid_upgrade",
@@ -38,7 +35,7 @@ exit 0
 
     let state_dir = temp_dir("state_valid")?;
     let db_path = state_dir.join("company.aifina");
-    fs::write(&db_path, b"baseline-v1.0.0").map_err(|e| e.to_string())?;
+    release_migration::seed(&db_path)?;
 
     let coord = SlotAbCoordinator::new(
         &state_dir,
@@ -125,28 +122,25 @@ exit 0
     );
 
     // 2. Apply update strictly against pinned trust root (which rotates v1 -> v2).
-    let output = Command::new(launcher_bin)
-        .args([
-            "apply-update",
-            "--state-dir",
-            state_dir.to_str().ok_or("non-utf8 state_dir")?,
-            "--metadata-url",
-            dir_url(&fixture.metadata_dir)?.as_str(),
-            "--targets-url",
-            dir_url(&fixture.targets_dir)?.as_str(),
-            "--target",
-            "aifina-1.1.0.aup",
-            "--candidate-version",
-            "1.1.0",
-            "--db",
-            db_path.to_str().ok_or("non-utf8 db_path")?,
-            "--candidate-bin",
-            "aifina-app",
-            "--watchdog-ms",
-            "5000",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = release_migration::run(Command::new(launcher_bin).args([
+        "apply-update",
+        "--state-dir",
+        state_dir.to_str().ok_or("non-utf8 state_dir")?,
+        "--metadata-url",
+        dir_url(&fixture.metadata_dir)?.as_str(),
+        "--targets-url",
+        dir_url(&fixture.targets_dir)?.as_str(),
+        "--target",
+        "aifina-1.1.0.aup",
+        "--candidate-version",
+        "1.1.0",
+        "--db",
+        db_path.to_str().ok_or("non-utf8 db_path")?,
+        "--candidate-bin",
+        "aifina-app",
+        "--watchdog-ms",
+        "5000",
+    ]))?;
 
     assert!(
         output.status.success(),
@@ -170,10 +164,7 @@ exit 0
     assert_eq!(final_state.active_version, "1.1.0");
     assert_eq!(final_state.trial_attempts, 0);
     assert!(final_state.pre_migration_backup_path.is_some());
-    assert_eq!(
-        fs::read(&db_path).map_err(|e| e.to_string())?,
-        b"migrated-v1.1.0"
-    );
+    release_migration::assert_migrated(&db_path)?;
 
     let _ = fs::remove_dir_all(&fixture.root_dir);
     let _ = fs::remove_dir_all(&state_dir);

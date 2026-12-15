@@ -5,11 +5,11 @@ use aifina_authz::TrustedMfaEvidence;
 use aifina_config_marketplaces::report::fingerprint;
 use aifina_config_marketplaces::{invalid, report::ReportLine};
 use aifina_core::*;
-use aifina_pack_ru_pack_builder::release_candidate::prepare_release;
 use aifina_ports::HumanActorProof;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+#[path = "../../../aifina-api/tests/export_compliance_restart/signed.rs"]
+mod signed;
 
 type Result<T> = std::result::Result<T, ProblemDetails>;
 pub(super) type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -42,23 +42,27 @@ impl Fx {
         let (party, jur) = (PartyId::generate(), TaxId::generate());
         let (pkg, pid) = (PrefixedUlid::generate("pkg")?, TaxId::generate());
         let src = PrefixedUlid::generate("law")?;
-        let rel = prepare_release("2026.10.0", vec![])?;
-        let djcs = canonicalize_jcs_string(&rel.parse()?.1)?;
-        let psha = hex::encode(Sha256::digest(&rel.manifest));
+        // The expiry command reopens the signed ZIP. The default filing has
+        // recalculated VAT but no outstanding principal on the first day.
+        let mut schedule = signed::schedule();
+        schedule["segments"][0]["outstanding"] = json!({"minor":"0","currency":"RUB"});
+        let pack = signed::release(Some(schedule))?;
         db.execute_batch(&format!(
             "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES('{org}','{ten}',1,'OOO EAEU Seller','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{{}}');
              INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES('{org}','{party}',1,'org','MP','mp','{{}}',1,0,'/');
              INSERT INTO cat_contract(org_id,id,created_at,party_id,contract_number,contract_date,currency,is_active) VALUES('{org}','{ctr}',1,'{party}','MP-1','2026-01-01','RUB',1);
              INSERT INTO mkt_seller_account(org_id,id,profile,external_cabinet_id,credential_ref,source_verifying_key,contract_id,payer_identifier) VALUES('{org}','{cab}','WB','c1','vault:c','vk','{ctr}','7707083893');
-             INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from) VALUES('{jur}','RU','COUNTRY','RU','RUB','2020-01-01');
-             INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind) VALUES('{pkg}',1,'2026.10.0','stable','ru',2,'{{}}','{psha}','federal_base');"
+             INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from) VALUES('{jur}','RU','COUNTRY','RU','RUB','2020-01-01');"
         ))?;
-        let ins = "INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs) VALUES(?1,?2,?3,'pack.ru.vat.2026',?4,'2026.10.0',?5,'sig','ACTIVE',1,1,?6,?7,?8,?9,'{}')";
-        let (pid_s, jur_s, pkg_s) = (pid.as_str(), jur.as_str(), pkg.as_str());
-        let mf = std::str::from_utf8(&rel.manifest)?;
         db.execute(
-            ins,
-            params![pid_s, ten, org, jur_s, psha, pkg_s, mf, djcs, rel.manifest],
+            "INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind)
+             VALUES(?1,1,'2026.10.0','stable','ru',2,?2,?3,'federal_base')",
+            params![pkg.as_str(),pack.publisher,pack.digest],
+        )?;
+        db.execute(
+            "INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,activated_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs,module_bytes)
+             VALUES(?1,?2,?3,'pack.ru.vat.2026',?4,'2026.10.0',?5,?6,'ACTIVE',1,1,?7,?8,?9,?10,'{}',?11)",
+            params![pid.as_str(), ten, org, jur.as_str(), pack.digest, pack.signature, pkg.as_str(),pack.manifest, pack.data, pack.bytes, pack.module],
         )?;
         let csql = "INSERT INTO ref_production_calendar(id,jurisdiction_id,created_at,valid_from,recorded_at,cal_date,day_kind,year,legal_source_id) VALUES(?1,?2,1,'2026-01-01',1,?3,?4,2026,?5)";
         let src_s = src.as_str();
@@ -70,7 +74,7 @@ impl Fx {
             };
             let cid = PrefixedUlid::generate("cal")?;
             let cd = BusinessDate::new(2026, 6, day)?.to_string();
-            db.execute(csql, params![cid.as_str(), jur_s, cd, k, src_s])?;
+            db.execute(csql, params![cid.as_str(), jur.as_str(), cd, k, src_s])?;
         }
         db.execute_batch("COMMIT")?;
         Ok(Self { db, ctx, cab, ctr })

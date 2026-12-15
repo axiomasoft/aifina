@@ -20,16 +20,16 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 zeroize = { workspace = true }
+aifina-store-sqlite = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+zip = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
-aifina-store-sqlite = { workspace = true }
 ed25519-dalek = { workspace = true }
-hex = { workspace = true }
 jiff = { workspace = true }
-semver = { workspace = true }
-sha2 = { workspace = true }
 tough = { workspace = true }
-zip = { workspace = true }
 
 [lints]
 workspace = true

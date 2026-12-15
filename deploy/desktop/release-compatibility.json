@@ -1,0 +1,1 @@
+{"dbSchema":{"minReaderVersion":"2026121501","minWriterVersion":"2026121501","supportsRollbackNMinus1":true},"minClientVersion":"2.0.0","protocols":{"atcpPack":">=2.0 <3.0","axlic":">=1.0 <2.0","irBundle":"axioma.ir.bundle.v2","uiSchema":"aifina.ui/v2","witPostingHook":"aifina:docs/doc-posting-hook@1.0.0"},"releaseVersion":"2.1.0","schemaVersion":"axioma.release_compat.v1"}

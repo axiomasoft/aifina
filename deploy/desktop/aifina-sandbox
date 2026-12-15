@@ -1,0 +1,6 @@
+abi <abi/4.0>,
+include <tunables/global>
+# Grant the Ubuntu user namespace exception only to the private bubblewrap executable.
+profile aifina-sandbox /opt/aifina/libexec/aifina-bwrap-shim flags=(unconfined) {
+  userns,
+}

@@ -8,6 +8,8 @@ mod airgap;
 mod database_backup;
 #[path = "slot_ab_autoupdate_and_rollback/installation_lock.rs"]
 mod installation_lock;
+#[path = "slot_ab_autoupdate_and_rollback/release_migration.rs"]
+mod release_migration;
 #[path = "slot_ab_autoupdate_and_rollback/root_rotation.rs"]
 mod root_rotation;
 #[path = "slot_ab_autoupdate_and_rollback/slot_recovery.rs"]

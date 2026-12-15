@@ -1,4 +1,4 @@
-//! Standalone encrypted SQLite storage engine (`sqlite3mc 2.7.1` on SQLite `3.54.1`) for AiFina 2.0.
+//! Standalone encrypted SQLite storage engine (`sqlite3mc 2.8.0` on SQLite `3.54.1`) for AiFina 2.0.
 //!
 //! Re-exports the universal Layer-0 storage kernel from [`axioma_store_sqlite`]
 //! (`branding`, `kernel`, `storage_safety_gate`, `os_secret_store`, `three_slot_keystore`,
@@ -14,8 +14,13 @@ pub use axioma_store_sqlite::{
     os_secret_store, rusqlite, sanitize_rusqlite_error, three_slot_keystore,
 };
 
-/// Re-exported `StorageSafetyGate` kernel with legacy `AIFINA_RS_ERR_STORAGE_*` aliases.
+mod desktop_storage;
+
+/// Extended `StorageSafetyGate` kernel with legacy `AIFINA_RS_ERR_STORAGE_*` aliases.
 pub mod storage_safety_gate {
+    pub use crate::desktop_storage::{
+        StorageSafetyGate, check_storage_safety, check_storage_safety_with_branding,
+    };
     pub use axioma_store_sqlite::storage_safety_gate::{
         AXIOMA_RS_ERR_STORAGE_CLOUD_SYNC_BLOCKED as AIFINA_RS_ERR_STORAGE_CLOUD_SYNC_BLOCKED,
         AXIOMA_RS_ERR_STORAGE_IO as AIFINA_RS_ERR_STORAGE_IO,

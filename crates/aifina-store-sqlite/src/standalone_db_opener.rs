@@ -1,4 +1,4 @@
-//! Hardened `sqlite3mc 2.7.1` connection opener facade over
+//! Hardened `sqlite3mc 2.8.0` connection opener facade over
 //! [`axioma_store_sqlite::standalone_db_opener`], attaching AiFina's journal ceiling guard
 //! and settlement connection authorizer on every opened connection.
 
@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::storage_safety_gate::StorageSafetyGuard;
+use crate::storage_safety_gate::{StorageSafetyGate, StorageSafetyGuard};
 pub use axioma_store_sqlite::standalone_db_opener::{
     DeviceProfile, SqliteOpenError, SyncProfile, WalShutdownReport,
     checkpoint_wal_truncate_with_lock, parse_sqlite_version_triple, verify_foreign_keys_barrier,
@@ -33,7 +33,7 @@ fn apply_aifina_connection_guards(conn: &mut Connection) -> Result<(), SqliteOpe
     Ok(())
 }
 
-/// Opens a hardened `sqlite3mc 2.7.1` connection strictly enforcing `StorageSafetyGate`,
+/// Opens a hardened `sqlite3mc 2.8.0` connection strictly enforcing `StorageSafetyGate`,
 /// `sqlite3_key_v2`, all 3 fail-closed barriers, and AiFina journal/settlement guards.
 pub fn open_hardened_connection(
     path: &Path,
@@ -42,13 +42,16 @@ pub fn open_hardened_connection(
     sync_profile: SyncProfile,
     device_profile: DeviceProfile,
 ) -> Result<(Connection, Option<StorageSafetyGuard>), SqliteOpenError> {
-    axioma_store_sqlite::standalone_db_opener::open_hardened_connection_with_hook(
-        path,
-        dek,
-        read_only,
-        sync_profile,
-        device_profile,
-        &crate::StorageBranding::axioma_default(),
-        apply_aifina_connection_guards,
-    )
+    let guard =
+        StorageSafetyGate::check(path, !read_only).map_err(crate::desktop_storage::open_error)?;
+    let conn =
+        axioma_store_sqlite::standalone_db_opener::open_hardened_connection_unlocked_with_hook(
+            guard.canonical_db_path(),
+            dek,
+            read_only,
+            sync_profile,
+            device_profile,
+            apply_aifina_connection_guards,
+        )?;
+    Ok((conn, (!read_only).then_some(guard)))
 }

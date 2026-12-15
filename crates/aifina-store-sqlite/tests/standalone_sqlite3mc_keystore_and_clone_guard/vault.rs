@@ -67,7 +67,8 @@ async fn local_vault_cas_423_locked_tamper_org_isolation_and_traversal() -> Resu
         .err()
         .ok_or_else(|| "expected 423 Locked on delete under legal hold".to_owned())?;
     assert_eq!(del_err.status, 423);
-    assert_eq!(del_err.code, "aifina.archive.legal_hold_locked");
+    // This test calls the SDK adapter directly, before product-level error mapping.
+    assert_eq!(del_err.code, "axioma.archive.legal_hold_locked");
 
     // 1-byte on-disk ciphertext corruption MUST fail AEAD + integrity verification.
     let enc_path = cas.encrypted_blob_path(&org_a, &receipt.sha256_hex);

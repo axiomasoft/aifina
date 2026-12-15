@@ -15,10 +15,7 @@ done
 printf 'HEALTH_OK' > \"$PIPE\"
 exit 0
 ";
-    let aup_110 = build_aup_zip(&BTreeMap::from([(
-        "aifina-app",
-        (ok_script.as_slice(), 0o755),
-    )]))?;
+    let aup_110 = release_migration::archive(ok_script, release_migration::MANIFEST)?;
 
     let root_dir = temp_dir("airgap_cli")?;
     let meta1 = root_dir.join("meta_ts5");
@@ -131,7 +128,7 @@ exit 0
 
     let state_dir = temp_dir("airgap_state")?;
     let db_path = state_dir.join("company.aifina");
-    fs::write(&db_path, b"db-v1").map_err(|e| e.to_string())?;
+    release_migration::seed(&db_path)?;
     let coord = SlotAbCoordinator::new(
         &state_dir,
         LauncherUpdateMode::SelfManagedSlots,
@@ -155,28 +152,25 @@ exit 0
     assert!(pin.status.success());
 
     // First air-gap invocation succeeds with timestamp.version = 5 and persists it!
-    let up1 = Command::new(launcher_bin)
-        .args([
-            "apply-update",
-            "--state-dir",
-            state_dir.to_str().ok_or("non-utf8")?,
-            "--clock-mode",
-            "air-gap",
-            "--metadata-url",
-            dir_url(&meta1)?.as_str(),
-            "--targets-url",
-            dir_url(&targets_dir)?.as_str(),
-            "--target",
-            "aifina-1.1.0.aup",
-            "--candidate-version",
-            "1.1.0",
-            "--db",
-            db_path.to_str().ok_or("non-utf8")?,
-            "--candidate-bin",
-            "aifina-app",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let up1 = release_migration::run(Command::new(launcher_bin).args([
+        "apply-update",
+        "--state-dir",
+        state_dir.to_str().ok_or("non-utf8")?,
+        "--clock-mode",
+        "air-gap",
+        "--metadata-url",
+        dir_url(&meta1)?.as_str(),
+        "--targets-url",
+        dir_url(&targets_dir)?.as_str(),
+        "--target",
+        "aifina-1.1.0.aup",
+        "--candidate-version",
+        "1.1.0",
+        "--db",
+        db_path.to_str().ok_or("non-utf8")?,
+        "--candidate-bin",
+        "aifina-app",
+    ]))?;
     assert!(
         up1.status.success(),
         "air-gap update 1 failed: {}",
