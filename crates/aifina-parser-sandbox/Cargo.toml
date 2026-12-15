@@ -37,6 +37,7 @@ libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 seccompiler = { workspace = true }
+landlock = "=0.4.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -51,6 +52,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+tempfile.workspace = true
 aifina-tax.workspace = true
 jiff.workspace = true
 ed25519-dalek.workspace = true

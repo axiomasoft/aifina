@@ -165,6 +165,10 @@ pub fn run_worker_main_with_extensions(
     extensions: &[&dyn WorkerExtension],
 ) -> Result<(), String> {
     apply_worker_rlimits(limits)?;
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().any(|arg| arg == "--container") {
+        crate::container::confine(schema_dir).map_err(|e| e.to_string())?;
+    }
     apply_stage2_seccomp()?;
 
     let mut stdin = io::stdin().lock();
@@ -365,6 +369,13 @@ pub(crate) fn dispatch_worker_request(
 
 fn run_sandbox_self_test(action: &str) -> WorkerResponse {
     match action {
+        #[cfg(target_os = "linux")]
+        "read_system_file" => WorkerResponse {
+            ok: matches!(std::fs::File::open("/etc/passwd"),Err(e) if e.kind()==io::ErrorKind::PermissionDenied),
+            problem_code: None,
+            detail: None,
+            payload: serde_json::json!({}),
+        },
         "socket" => {
             // Attempting TCP connect invokes `socket(AF_INET, ...)` -> killed by SECCOMP_RET_KILL_PROCESS (SIGSYS).
             let res = std::net::TcpStream::connect("127.0.0.1:80");

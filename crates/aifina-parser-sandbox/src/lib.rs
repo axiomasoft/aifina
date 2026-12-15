@@ -10,6 +10,8 @@
 
 pub mod bwrap_runner;
 pub mod compat;
+#[cfg(target_os = "linux")]
+mod container;
 pub mod ipc;
 pub mod os_sandbox_runner;
 pub mod plugin_proc;
@@ -59,6 +61,8 @@ pub use win_appcontainer_runner::{
 /// High-level sandboxed parser host implementing [`XsdValidator`] and [`TabularParserPort`].
 #[derive(Debug, Clone)]
 pub struct SandboxedParserHost {
+    #[cfg(target_os = "linux")]
+    image: Option<String>,
     worker_bin: PathBuf,
     schema_dir: Option<PathBuf>,
     cgroup_leaf_base: Option<PathBuf>,
@@ -69,6 +73,8 @@ impl SandboxedParserHost {
     #[must_use]
     pub fn new(worker_bin: PathBuf, schema_dir: Option<PathBuf>) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            image: None,
             worker_bin,
             schema_dir,
             cgroup_leaf_base: None,
@@ -102,6 +108,12 @@ impl SandboxedParserHost {
 
         #[cfg(target_os = "linux")]
         {
+            if let Some(image) = &self.image {
+                return container::run(image, self.schema_dir.as_deref(), quota, request, body)
+                    .map_err(|detail| {
+                        ProblemDetails::from_code("aifina.parser.sandbox_timeout_or_killed", detail)
+                    });
+            }
             bwrap_runner::run_linux_bwrap_worker_with_cgroup(
                 &self.worker_bin,
                 self.schema_dir.as_deref(),

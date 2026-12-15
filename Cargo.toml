@@ -24,6 +24,7 @@ members = [
     "crates/aifina-server",
     "crates/aifina-wasm-host",
     "crates/aifina-parser-sandbox",
+    "crates/aifina-host-deployer",
     "crates/aifina-parser-worker",
     "crates/aifina-tax-host",
     "crates/aifina-render",

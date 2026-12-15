@@ -65,6 +65,17 @@ impl TestPg19 {
         Self::launch(tag, database, password, "postgres:19.0-trixie", &[], true)
     }
 
+    /// Reserve the restore port for a custom PG19 backup image with WAL archiving.
+    pub fn start_recovery_image(
+        tag: &str,
+        database: &str,
+        password: &str,
+        image: &str,
+        settings: &[&str],
+    ) -> Result<Self, String> {
+        Self::launch(tag, database, password, image, settings, true)
+    }
+
     /// Docker target for managing the fixture's standby with pg_basebackup and pg_ctl.
     pub fn container_name(&self) -> &str {
         &self.container

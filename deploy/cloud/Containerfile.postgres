@@ -1,0 +1,5 @@
+FROM postgres:19.0-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=2.60.1-1.pgdg13+1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN install -d -m 750 -o postgres -g postgres /var/lib/postgresql/backup
+COPY pgbackrest.conf /etc/pgbackrest/pgbackrest.conf

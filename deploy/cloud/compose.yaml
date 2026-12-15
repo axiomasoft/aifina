@@ -1,0 +1,48 @@
+name: dedicated
+networks:
+  default:
+    name: axioma-dedicated
+services:
+  tenant-postgres:
+    build:
+      context: .
+      dockerfile: Containerfile.postgres
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: control
+    ports: ["127.0.0.1:55432:5432"]
+    volumes:
+      - pg:/var/lib/postgresql
+      - backup:/var/lib/postgresql/backup
+      - ../../infra/pg19/init/00_cluster_roles_and_extensions.sql:/docker-entrypoint-initdb.d/roles.sql:ro
+    command: ["postgres", "-c", "archive_mode=on", "-c", "archive_command=pgbackrest --stanza=dedicated archive-push %p"]
+    restart: unless-stopped
+  portal-host:
+    # Release of apps/portal-host. Only the signed command socket is shared.
+    image: ${PORTAL_HOST_IMAGE:?}
+    env_file: portal.env
+    environment:
+      HOST_DEPLOY_SOCKET: /run/deployer/agent.sock
+    volumes: ["./run/deployer:/run/deployer:ro"]
+    restart: unless-stopped
+  caddy:
+    build:
+      context: .
+      dockerfile: Containerfile.caddy
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN:?}
+    ports: ["443:443", "80:80"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./run/caddy:/run/caddy
+      - certificates:/data
+      - routes:/config
+    command: ["caddy","run","--resume","--config","/etc/caddy/Caddyfile","--adapter","caddyfile"]
+    restart: unless-stopped
+# The signed ADMIT_RUNTIME action starts two aifina-server replicas per dedicated instance.
+# The same network provides DNS for both upstreams and tenant-postgres.
+volumes:
+  pg:
+  backup:
+  certificates:
+  routes:

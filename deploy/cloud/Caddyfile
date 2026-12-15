@@ -1,0 +1,15 @@
+{
+	admin unix//run/caddy/admin.sock
+}
+*.aifina.ru {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	@portal host portal.aifina.ru
+	handle @portal {
+		reverse_proxy portal-host:8080
+	}
+	handle {
+		respond 404
+	}
+}

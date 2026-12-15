@@ -160,7 +160,6 @@ pub fn run_linux_bwrap_worker_with_cgroup(
 ) -> Result<SandboxRunOutcome, String> {
     use std::fs::File;
     use std::os::fd::AsRawFd;
-    use std::os::unix::process::ExitStatusExt;
 
     let bwrap_bin = resolve_bwrap_binary()
         .ok_or_else(|| "bwrap binary not found at /usr/bin/bwrap".to_owned())?;
@@ -312,6 +311,18 @@ pub fn run_linux_bwrap_worker_with_cgroup(
         }
     }
 
+    exchange(child, child_pid, quota, request, body)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn exchange(
+    mut child: std::process::Child,
+    child_pid: Option<u32>,
+    quota: &SandboxQuota,
+    request: &WorkerRequest,
+    body: &[u8],
+) -> Result<SandboxRunOutcome, String> {
+    use std::os::unix::process::ExitStatusExt;
     // 4. Drain stderr asynchronously with 64 KiB cap (prevents pipe-buffer deadlock).
     let stderr_handle = child.stderr.take().map(|mut err_pipe| {
         std::thread::spawn(move || {
