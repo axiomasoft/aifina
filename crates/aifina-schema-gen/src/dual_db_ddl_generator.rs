@@ -223,7 +223,13 @@ fn bridge_sql(
     dst: &str,
     run: impl FnOnce(&TableSpec) -> Result<String, SchemaGenError>,
 ) -> Result<String, SchemaGenError> {
-    let keep = dst == t.name && !(t.name.starts_with("axioma_") || t.name.starts_with("ent_"));
+    let keep = dst == t.name
+        && !(t.name.starts_with("axioma_")
+            || t.name.starts_with("ent_")
+            || matches!(
+                t.name,
+                "ai_chat_thread" | "ai_chat_message" | "ai_chat_tool_call" | "ai_chat_ui_directive"
+            ));
     if !is_valid_sql_ident(t.name) || keep {
         return run(t);
     }

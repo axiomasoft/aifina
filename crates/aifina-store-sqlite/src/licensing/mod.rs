@@ -111,10 +111,31 @@ pub fn apply_sqlite_licensing_migrations(conn: &Connection) -> Result<(), Proble
         }
     }
 
+    let legacy:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('lic_ai_credit_reservation') WHERE name='state')
+        AND NOT EXISTS(SELECT 1 FROM pragma_table_info('lic_ai_credit_reservation') WHERE name='tariff')",[],|r|r.get(0)).map_err(state::sqlite_err)?;
+    if legacy {
+        conn.execute_batch(
+            "SAVEPOINT upgrade_credits;
+            ALTER TABLE lic_ai_credit_budget RENAME TO old_credit_budget;
+            ALTER TABLE lic_ai_credit_reservation RENAME TO old_credit_lease;",
+        )
+        .map_err(state::sqlite_err)?;
+    }
     conn.execute_batch(SQLITE_P26_LICENSING_DDL_SQL)
-        .map_err(|e| {
-            ProblemDetails::from_code("aifina.infra.upstream_unavailable", e.to_string())
-        })?;
+        .map_err(state::sqlite_err)?;
+    if legacy {
+        conn.execute_batch("INSERT INTO lic_ai_credit_budget(org_id,period_ym,configured_limit_minor,limit_minor,reserved_minor,spent_minor,updated_at)
+            SELECT org_id,period_ym,configured_limit_minor,limit_minor,reserved_minor,spent_minor,updated_at FROM old_credit_budget;
+            INSERT INTO lic_ai_credit_reservation(id,org_id,period_ym,operation_key_uuid,plan_id,step_id,lease_token,cmd_receipt_id,
+            tx1_lease_token,request_fingerprint,reserved_minor,settled_minor,state,lease_expires_at_epoch,created_at,settled_at,
+            tariff,usage_minor,usage_ticks,receipt_reserved,receipt_spent,receipt_limit)
+            SELECT 'ail_0'||substr(hex(randomblob(13)),1,25),r.org_id,r.period_ym,operation_key_uuid,plan_id,step_id,lease_token,cmd_receipt_id,
+            tx1_lease_token,request_fingerprint,r.reserved_minor,settled_minor,
+            CASE state WHEN 'RESERVED' THEN 'HELD' WHEN 'EXPIRE_RELEASED' THEN 'EXPIRED' ELSE state END,
+            lease_expires_at_epoch,created_at,settled_at,'legacy',settled_minor,0,b.reserved_minor,spent_minor,min(limit_minor,configured_limit_minor)
+            FROM old_credit_lease r LEFT JOIN old_credit_budget b USING(org_id,period_ym);
+            DROP TABLE old_credit_lease; DROP TABLE old_credit_budget; RELEASE upgrade_credits;").map_err(state::sqlite_err)?;
+    }
     Ok(())
 }
 

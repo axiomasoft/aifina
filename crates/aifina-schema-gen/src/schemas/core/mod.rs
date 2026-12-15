@@ -56,6 +56,7 @@ impl SchemaModule for CoreOperationsSchema {
         crate::metadata_tables::studio::extend(specs);
         specs.extend(crate::migration_tables::tables());
         specs.extend(crate::stock_tables::tables());
+        specs.extend(crate::ai_chat_tables());
         specs.extend(crate::agent_tables::tables());
         specs.extend(crate::legal_tables::tables());
         specs.extend(crate::finbridge_tables::tables());

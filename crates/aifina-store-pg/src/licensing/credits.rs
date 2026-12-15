@@ -1,12 +1,13 @@
-//! Durable crash-safe `ControLLM` AI credit ledger (`RESERVE -> SETTLE | EXPIRE_RELEASE`)
+//! Durable crash-safe `ControLLM` AI credit ledger (`HELD -> DISPATCHING -> SETTLED`)
 //! scoped per `(account, billing_month, operation_key)` with mandatory TX1 lease verification,
 //! and `maxActiveOrgs` quota checking on PostgreSQL 19.
 
-use aifina_core::{ProblemDetails, ProblemViolation, TenantCtx};
+use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_licensing::{
-    CreditReserveRequest, CreditSettleRequest, compute_operation_key_uuidv5,
-    extract_period_ym_from_epoch_secs, parse_period_ym,
+    CreditReserveRequest, CreditSettleRequest, extract_period_ym_from_epoch_secs, parse_period_ym,
 };
+pub use aifina_store_sqlite::licensing::credits::CreditEvent;
+use aifina_store_sqlite::licensing::credits::usage::{cap_exceeded, operation_key, tariff};
 use sqlx::Row;
 
 use super::PgEntitlementStore;
@@ -26,22 +27,6 @@ fn generate_opaque_lease_token() -> Result<String, ProblemDetails> {
     Ok(format!("lt_{}", hex::encode(rnd)))
 }
 
-fn credits_exhausted_problem(available: i64, requested: i64) -> ProblemDetails {
-    ProblemDetails::from_code(
-        "aifina.license.slot_not_entitled",
-        format!("AI credits exhausted: requested {requested} minor > available {available} minor"),
-    )
-    .with_hint("Continue in Deterministic mode or replenish AI credits.")
-    .with_status(402)
-    .with_violations(vec![ProblemViolation {
-        field: "monthlyAiCreditsMinor".to_owned(),
-        code: "ai_credits_exhausted".to_owned(),
-        message: format!(
-            "Available AI credits {available} minor insufficient for {requested} minor"
-        ),
-    }])
-}
-
 fn tx1_lease_conflict(detail: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code("aifina.conflict.revision_mismatch", detail).with_status(409)
 }
@@ -54,16 +39,26 @@ impl PgEntitlementStore {
         ctx: &TenantCtx,
         req: &CreditReserveRequest,
     ) -> Result<CreditReserveOutcome, ProblemDetails> {
-        self.reserve(ctx, req, false).await
+        self.reserve(ctx, req, false, None).await
     }
 
-    /// Reserve for a provider journal with an independently committed TX1. Its hold remains
-    /// until explicit reconciliation, including when provider acknowledgement arrives late.
+    /// Freeze the trusted quote for a token-priced hold.
+    pub async fn reserve_token_credits(
+        &self,
+        ctx: &TenantCtx,
+        req: &CreditReserveRequest,
+        ticks_per_token: i64,
+    ) -> Result<CreditReserveOutcome, ProblemDetails> {
+        self.reserve(ctx, req, false, Some(ticks_per_token)).await
+    }
+
+    /// Reserve for a provider journal with an independently committed TX1.
     pub(crate) async fn reserve(
         &self,
         ctx: &TenantCtx,
         req: &CreditReserveRequest,
         managed: bool,
+        rate: Option<i64>,
     ) -> Result<CreditReserveOutcome, ProblemDetails> {
         let now_secs = Self::now_epoch_secs();
         self.enforce_http_admission(
@@ -74,12 +69,9 @@ impl PgEntitlementStore {
         )
         .await?;
         let diag = self.diagnose_for_org(ctx, now_secs).await?;
-        if !diag.active_slots.iter().any(|s| s == "addon:ai_autopilot") {
-            return Err(ProblemDetails::from_code(
-                "aifina.license.slot_not_entitled",
-                "addon:ai_autopilot slot is not active in signed .axlic",
-            ));
-        }
+        let plan = tariff(|slot| diag.active_slots.iter().any(|s| s == slot))?;
+        let tariff = format!("{plan}@{}", diag.tariffler_policy_epoch);
+        let r_id = PrefixedUlid::generate("ail").map_err(|e| tx1_lease_conflict(e.to_string()))?;
         let account_id = diag.account_id.as_deref().ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.license.read_only_grace_expired",
@@ -118,11 +110,12 @@ impl PgEntitlementStore {
             ));
         }
         let amount = req.max_estimated_minor;
-        if amount <= 0 {
+        if amount <= 0 || rate.is_some_and(|n| n < 0) {
             return Err(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
-                "max_estimated_minor must be > 0",
-            ));
+                "Invalid estimate or token rate",
+            )
+            .with_status(422));
         }
         let period_ym = if req.billing_month.is_empty() {
             extract_period_ym_from_epoch_secs(now_secs)
@@ -136,7 +129,7 @@ impl PgEntitlementStore {
             req.requested_ttl_secs
         };
         let monthly_limit = diag.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0);
-        let op_key = compute_operation_key_uuidv5(&req.plan_id, &req.step);
+        let op_key = operation_key(&req.plan_id, &req.step);
         let mut token = generate_opaque_lease_token()?;
         if managed {
             token = format!("amt_{}", tx1.lease_token);
@@ -204,7 +197,7 @@ impl PgEntitlementStore {
 
             let cp_res = sqlx::query(
                 "SELECT outcome, lease_token, reserved_minor, spent_minor, limit_minor
-                 FROM aifina_cp.cp_reserve_ai_credits($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+                 FROM aifina_cp.cp_reserve_ai_credits($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
             )
             .bind(&op_key)
             .bind(account_id)
@@ -220,6 +213,9 @@ impl PgEntitlementStore {
             .bind(&tx1.lease_token)
             .bind(eff_deadline)
             .bind(&req.request_fingerprint)
+            .bind(&tariff)
+            .bind(r_id.as_str())
+            .bind(rate)
             .fetch_one(cp_pool)
             .await
             .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details());
@@ -233,16 +229,12 @@ impl PgEntitlementStore {
                 "aic",
                 &format!("budget:{}:{period_ym}", ctx.org_id.as_str()),
             );
-            let r_id = Self::deterministic_ulid(
-                "air",
-                &format!("res:{}:{period_ym}:{op_key}", ctx.org_id.as_str()),
-            );
             let row = sqlx::query(
                 "SELECT outcome, lease_token, reserved_minor, spent_minor, limit_minor
-                 FROM axioma.lic_reserve_ai_credits($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+                 FROM axioma.lic_reserve_ai_credits($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
             )
             .bind(&b_id)
-            .bind(&r_id)
+            .bind(r_id.as_str())
             .bind(ctx.org_id.as_str())
             .bind(&op_key)
             .bind(&req.plan_id)
@@ -256,6 +248,8 @@ impl PgEntitlementStore {
             .bind(&tx1.lease_token)
             .bind(tx1.deadline_epoch_secs)
             .bind(&req.request_fingerprint)
+            .bind(&tariff)
+            .bind(rate)
             .fetch_one(tx.conn())
             .await
             .map_err(|e| map_sqlx_error(e, account_id).to_problem_details())?;
@@ -270,13 +264,13 @@ impl PgEntitlementStore {
             limit_minor: row.get("limit_minor"),
         };
         match outcome.as_str() {
-            "RESERVED" | "IDEMPOTENT_ACTIVE_LEASE" => Ok(CreditReserveOutcome {
+            "HELD" | "IDEMPOTENT_ACTIVE_LEASE" => Ok(CreditReserveOutcome {
                 operation_key_uuid: op_key,
                 lease_token: row.get("lease_token"),
                 idempotent_replayed: outcome == "IDEMPOTENT_ACTIVE_LEASE",
                 ledger,
             }),
-            "EXHAUSTED" => Err(credits_exhausted_problem(ledger.available_minor(), amount)),
+            "CAP_EXCEEDED" => Err(cap_exceeded()),
             "ALREADY_SETTLED" => Err(tx1_lease_conflict("AI credit operation already settled")),
             "CONFLICT_MISMATCH" => Err(tx1_lease_conflict(
                 "AI credit operation key already active with different owner, fingerprint, estimate, or TX1 lease",
@@ -297,16 +291,18 @@ impl PgEntitlementStore {
         ctx: &TenantCtx,
         req: &CreditSettleRequest,
     ) -> Result<CreditSettleOutcome, ProblemDetails> {
-        let now_secs = Self::now_epoch_secs();
-        let op_key = &req.operation_key;
-        let actual = req.actual_minor;
-        let period_ym = if req.billing_month.is_empty() {
-            extract_period_ym_from_epoch_secs(now_secs)
-        } else {
-            req.billing_month.trim().to_owned()
-        };
-        let _ = parse_period_ym(&period_ym)?;
+        self.apply_credit_event(ctx, req, CreditEvent::Settle).await
+    }
 
+    /// Apply a provider transition against the original period, even after restart.
+    pub async fn apply_credit_event(
+        &self,
+        ctx: &TenantCtx,
+        req: &CreditSettleRequest,
+        event: CreditEvent,
+    ) -> Result<CreditSettleOutcome, ProblemDetails> {
+        let op_key = &req.operation_key;
+        let (target, actual, ticks) = event.charge(req.actual_minor)?;
         let row = if let Some(cp_pool) = self.cp_pool.as_ref() {
             let verified_account = self
                 .router
@@ -329,13 +325,16 @@ impl PgEntitlementStore {
             }
             sqlx::query(
                 "SELECT outcome, reserved_minor, spent_minor, limit_minor
-                 FROM aifina_cp.cp_settle_ai_credits($1,$2,$3,$4,$5)",
+                 FROM aifina_cp.cp_settle_ai_credits($1,$2,$3,$4,$5,$6,$7,$8)",
             )
             .bind(&verified_account)
-            .bind(&period_ym)
+            .bind(event.rate())
             .bind(op_key)
             .bind(req.lease_token.as_str())
             .bind(actual)
+            .bind(target)
+            .bind(ticks)
+            .bind(ctx.org_id.as_str())
             .fetch_one(cp_pool)
             .await
             .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?
@@ -353,13 +352,15 @@ impl PgEntitlementStore {
                 .map_err(|e| e.to_problem_details())?;
             let row = sqlx::query(
                 "SELECT outcome, reserved_minor, spent_minor, limit_minor
-                 FROM axioma.lic_settle_ai_credits($1,$2,$3,$4,$5)",
+                 FROM axioma.lic_settle_ai_credits($1,$2,$3,$4,$5,$6,$7)",
             )
             .bind(ctx.org_id.as_str())
-            .bind(&period_ym)
+            .bind(event.rate())
             .bind(op_key)
             .bind(req.lease_token.as_str())
             .bind(actual)
+            .bind(target)
+            .bind(ticks)
             .fetch_one(tx.conn())
             .await
             .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
@@ -375,21 +376,17 @@ impl PgEntitlementStore {
         };
         match outcome.as_str() {
             "SETTLED" => Ok(CreditSettleOutcome { ledger }),
-            "FOREIGN_LEASE_TOKEN" => Err(tx1_lease_conflict(
-                "lease_token mismatch on AI credit SETTLE",
-            )),
-            "LEASE_EXPIRED" | "EXPIRE_RELEASED" => Err(tx1_lease_conflict(
-                "AI credit lease already expired and released",
-            )),
-            "ALREADY_SETTLED" => Err(tx1_lease_conflict("AI credit operation already settled")),
+            "CONFLICT_MISMATCH" => Err(tx1_lease_conflict("Credit transition or receipt mismatch")),
             "ACTUAL_EXCEEDS_RESERVED" => Err(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
                 "actual_minor exceeds reserved_minor",
-            )),
+            )
+            .with_status(422)),
             _ => Err(ProblemDetails::from_code(
                 "aifina.validation.not_found",
-                format!("AI credit reservation `{op_key}` not found (`{outcome}`)"),
-            )),
+                "AI credit reservation not found",
+            )
+            .with_status(404)),
         }
     }
 

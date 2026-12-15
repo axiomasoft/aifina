@@ -4,6 +4,7 @@
 //! deterministic category queries for `aifina-ci` (`C01..C08` and `M01..M14`).
 
 pub(crate) mod tables;
+pub use crate::ai_chat_tables::tables as ai_chat_tables;
 
 use crate::dual_db_ddl_generator::{DialectScope, TableSpec};
 

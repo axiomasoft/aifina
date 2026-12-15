@@ -17,6 +17,13 @@ use serde_json::Value;
 use super::SqliteEntitlementStore;
 use super::state::{SqliteLicenseReject, sqlite_err};
 
+pub(super) struct Admission {
+    pub seq: i64,
+    pub limit: i64,
+    pub ai_slot: Option<&'static str>,
+    pub account: String,
+}
+
 pub(crate) struct LoadedSqliteScope {
     pub scope_key: String,
     pub account_id: String,
@@ -72,7 +79,7 @@ impl SqliteEntitlementStore {
         now_secs: i64,
     ) -> Result<Option<i64>, SqliteLicenseReject> {
         self.command_entitlement(conn, org_id, command_key, payload, now_secs)
-            .map(|admission| admission.map(|(seq, _)| seq))
+            .map(|admission| admission.map(|a| a.seq))
     }
     pub(super) fn command_entitlement(
         &self,
@@ -81,7 +88,7 @@ impl SqliteEntitlementStore {
         command_key: &str,
         payload: &Value,
         now_secs: i64,
-    ) -> Result<Option<(i64, i64)>, SqliteLicenseReject> {
+    ) -> Result<Option<Admission>, SqliteLicenseReject> {
         let op = classify_command_operation(command_key);
         if matches!(
             op,
@@ -136,6 +143,17 @@ impl SqliteEntitlementStore {
             (None, false)
         };
 
+        let ai_slot = if command_key == "controllm.reserve" {
+            Some(
+                super::credits::usage::tariff(|s| eval.verdict.plane_c.active_slots.contains(s))
+                    .map_err(SqliteLicenseReject::Problem)?,
+            )
+        } else {
+            None
+        };
+        let op = ai_slot.map_or(op, |required_slot| {
+            OperationLicenseClass::SlotScopedMutation { required_slot }
+        });
         let payroll = aifina_licensing::op_registry::payroll_write_class(command_key, &eval);
         EntitlementStateMachine::check_operation_admission(
             &eval,
@@ -163,10 +181,12 @@ impl SqliteEntitlementStore {
             )
             .map_err(|e| SqliteLicenseReject::Problem(sqlite_err(e)))?;
         }
-        Ok(Some((
-            loaded.envelope_seq,
-            eval.verdict.plane_c.monthly_ai_credits_minor,
-        )))
+        Ok(Some(Admission {
+            seq: loaded.envelope_seq,
+            limit: eval.verdict.plane_c.monthly_ai_credits_minor,
+            ai_slot,
+            account: loaded.account_id,
+        }))
     }
 
     pub(crate) fn verify_local_pack(

@@ -112,6 +112,14 @@ impl PiiScrubber {
         &self.dictionary.session_id
     }
 
+    /// Token bindings for a physically separate conversation vault.
+    pub fn surrogates(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.dictionary
+            .reverse_map
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     /// Snapshot for the session vault, including unobserved literals and token numbering.
     #[must_use]
     pub const fn dictionary(&self) -> &SessionDictionary {

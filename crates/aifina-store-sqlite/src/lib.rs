@@ -29,6 +29,7 @@ pub mod storage_safety_gate {
     };
 }
 
+pub mod chat_vault;
 pub mod encrypted_vacuum_backup;
 pub mod licensing;
 pub mod migration_cdc;

@@ -60,7 +60,7 @@ encoding_rs = { workspace = true }
 quick-xml = { workspace = true }
 url = { workspace = true }
 cel = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 jiff = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }

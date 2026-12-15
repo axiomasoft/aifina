@@ -4,6 +4,7 @@ use super::{
     agent_events::{RUN, SESSION},
     hitl::{denied, invalid},
 };
+use crate::licensing::credits::CreditEvent;
 use aifina_core::{
     CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
     jcs_sha256_hex,
@@ -22,7 +23,7 @@ pub enum Billing {
     /// Acquire a bounded hold.
     Reserve(CreditReserveRequest),
     /// Capture observed cost or release the unused hold.
-    Settle(CreditSettleRequest),
+    Apply(CreditSettleRequest, CreditEvent),
 }
 fn billing(
     row: &Row,
@@ -52,13 +53,21 @@ fn billing(
                 deadline_epoch_secs: Some(field("deadline")?.parse().map_err(invalid)?),
             }),
         })),
-        Transition::Settle | Transition::Release => Some(Billing::Settle(CreditSettleRequest {
-            tenant_account_id: String::new(),
-            billing_month: field("billing_month")?,
-            operation_key: key.into(),
-            lease_token: format!("amt_{}", field("tx1_token")?),
-            actual_minor: actual,
-        })),
+        Transition::Send | Transition::Settle | Transition::Release => Some(Billing::Apply(
+            CreditSettleRequest {
+                tenant_account_id: String::new(),
+                billing_month: field("billing_month")?,
+                operation_key: key.into(),
+                lease_token: format!("amt_{}", field("tx1_token")?),
+                actual_minor: actual,
+            },
+            match t {
+                Transition::Send => CreditEvent::Dispatch,
+                Transition::Release if row["state"] == "sending" => CreditEvent::Cancel,
+                Transition::Release => CreditEvent::Release,
+                _ => CreditEvent::Settle,
+            },
+        )),
         _ => None,
     })
 }
@@ -109,7 +118,7 @@ pub fn authorize() -> Result<(), ProblemDetails> {
 }
 /// Compute the same key as the credit ledger.
 pub fn operation(intent: &MeteringIntent) -> String {
-    aifina_licensing::compute_operation_key_uuidv5(intent.plan.as_str(), &intent.step.to_string())
+    crate::licensing::credits::usage::operation_key(intent.plan.as_str(), &intent.step.to_string())
 }
 impl Transition {
     /// Apply this phase to its authorized intent.
@@ -230,6 +239,8 @@ where
                     ("observed", 0, 0)
                 }
                 (Transition::Settle, "observed") => ("settled", -reserve, actual),
+                // Once sent, the recovery worker must still reconcile the provider receipt.
+                (Transition::Release, "sending") if row["decision"] == "cloud" => ("sending", 0, 0),
                 (Transition::Release, "intent") => ("released", 0, 0),
                 (Transition::Release, "reserved") => ("released", -reserve, 0),
                 _ => return Err(conflict()),
@@ -277,8 +288,8 @@ pub fn sqlite(
             Billing::Reserve(req) => store
                 .reserve_ai_credits_on_conn(conn, ctx, &req, None, secs)
                 .map(|_| ()),
-            Billing::Settle(req) => store
-                .settle_ai_credits_on_conn(conn, ctx.org_id.as_str(), &req, secs)
+            Billing::Apply(req, event) => store
+                .apply_credit_event_on_conn(conn, ctx.org_id.as_str(), &req, event, secs)
                 .map(|_| ()),
         }
     })

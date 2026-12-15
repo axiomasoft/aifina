@@ -22,8 +22,10 @@ pub(crate) async fn apply(
                     store.config.local_hw_traits.as_ref(),
                     now / 1000,
                 ),
-                Billing::Reserve(req) => store.reserve(ctx, &req, true).await.map(|_| ()),
-                Billing::Settle(req) => store.settle_ai_credits(ctx, &req).await.map(|_| ()),
+                Billing::Reserve(req) => store.reserve(ctx, &req, true, None).await.map(|_| ()),
+                Billing::Apply(req, event) => {
+                    store.apply_credit_event(ctx, &req, event).await.map(|_| ())
+                }
             }
         },
     )

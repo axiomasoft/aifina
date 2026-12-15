@@ -45,9 +45,11 @@ pub use schemas::{
 pub const CRATE_NAME: &str = "aifina-schema-gen";
 
 pub mod agent_tables;
+mod ai_chat_tables;
 pub mod analytics_tables;
 pub mod archive_tables;
 pub mod asset_tables;
+pub use rls_manifest::ai_chat_tables;
 mod assistant_metering_tables;
 pub mod bank_statement_tables;
 pub mod bank_tables;

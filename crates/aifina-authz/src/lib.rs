@@ -27,6 +27,7 @@ pub mod persona_registry;
 mod pii_checksums;
 pub use pii_checksums::valid_company_tax_id;
 pub mod pii_scrubber;
+pub mod pii_vault_isolated;
 pub mod product_catalogs;
 mod role_store;
 pub mod sensitive_fls;

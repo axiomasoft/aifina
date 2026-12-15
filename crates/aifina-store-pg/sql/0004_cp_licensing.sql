@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_entitlement_instance_seq (
 );
 
 ALTER TABLE aifina_cp.cp_entitlement_instance_seq
+    ADD COLUMN IF NOT EXISTS ticks_per_token BIGINT CHECK(ticks_per_token>=0),
     ADD COLUMN IF NOT EXISTS tariffler_policy_epoch BIGINT NOT NULL DEFAULT 0 CHECK (tariffler_policy_epoch >= 0),
     ADD COLUMN IF NOT EXISTS instance_envelope_seq BIGINT NOT NULL DEFAULT 0 CHECK (instance_envelope_seq >= 0);
 
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_account_ai_credit_budget (
 );
 
 CREATE TABLE IF NOT EXISTS aifina_cp.cp_account_ai_credit_reservation (
+    id TEXT NOT NULL,
     tenant_account_id   TEXT COLLATE "C" NOT NULL
         REFERENCES aifina_cp.cp_tenant_account (id) ON DELETE CASCADE,
     period_ym           TEXT COLLATE "C" NOT NULL CHECK (period_ym ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
@@ -151,13 +153,57 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_account_ai_credit_reservation (
     request_fingerprint TEXT COLLATE "C" NOT NULL,
     reserved_minor      BIGINT NOT NULL CHECK (reserved_minor > 0),
     settled_minor       BIGINT NOT NULL DEFAULT 0 CHECK (settled_minor >= 0),
-    state               TEXT COLLATE "C" NOT NULL CHECK (state IN ('RESERVED', 'SETTLED', 'EXPIRE_RELEASED')),
+    state               TEXT COLLATE "C" NOT NULL,
     lease_expires_at    TIMESTAMPTZ NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     settled_at          TIMESTAMPTZ,
-    PRIMARY KEY (tenant_account_id, period_ym, operation_key_uuid),
+    PRIMARY KEY (id),
     UNIQUE (tenant_account_id, period_ym, plan_id, step_id)
 );
+ALTER TABLE aifina_cp.cp_account_ai_credit_budget
+    ADD COLUMN IF NOT EXISTS wallet_id TEXT GENERATED ALWAYS AS (tenant_account_id || period_ym) STORED,
+    ADD COLUMN IF NOT EXISTS cap_minor BIGINT GENERATED ALWAYS AS (limit_minor) STORED,
+    ADD COLUMN IF NOT EXISTS carry_ticks BIGINT NOT NULL DEFAULT 0 CHECK (carry_ticks BETWEEN 0 AND 2999999),
+    ADD COLUMN IF NOT EXISTS debt_minor BIGINT NOT NULL DEFAULT 0 CHECK (debt_minor >= 0);
+ALTER TABLE aifina_cp.cp_account_ai_credit_budget DROP CONSTRAINT IF EXISTS ai_budget_cap,
+    ADD CONSTRAINT ai_budget_cap CHECK (spent_minor + reserved_minor <= cap_minor);
+ALTER TABLE aifina_cp.cp_account_ai_credit_reservation
+    ADD COLUMN IF NOT EXISTS ticks_per_token BIGINT CHECK(ticks_per_token>=0),
+    ADD COLUMN IF NOT EXISTS tariff TEXT NOT NULL DEFAULT 'legacy',
+    ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'RUB' CHECK (currency ~ '^[A-Z]{3}$'),
+    ADD COLUMN IF NOT EXISTS rounding_mode TEXT NOT NULL DEFAULT 'Floor' CHECK (rounding_mode='Floor'),
+    ADD COLUMN IF NOT EXISTS debt_debit_minor BIGINT NOT NULL DEFAULT 0 CHECK (debt_debit_minor >= 0),
+    ADD COLUMN IF NOT EXISTS usage_minor BIGINT,
+    ADD COLUMN IF NOT EXISTS usage_ticks BIGINT,
+    ADD COLUMN IF NOT EXISTS receipt_reserved BIGINT,
+    ADD COLUMN IF NOT EXISTS receipt_spent BIGINT,
+    ADD COLUMN IF NOT EXISTS receipt_limit BIGINT;
+DO $upgrade$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='aifina_cp.cp_account_ai_credit_reservation'::regclass AND conname='ai_lease_state') THEN
+        ALTER TABLE aifina_cp.cp_account_ai_credit_reservation DROP CONSTRAINT IF EXISTS cp_account_ai_credit_reservation_state_check;
+        ALTER TABLE aifina_cp.cp_account_ai_credit_reservation ADD COLUMN IF NOT EXISTS id TEXT;
+        UPDATE aifina_cp.cp_account_ai_credit_reservation SET id='ail_0'||left(replace(uuidv7()::text,'-',''),25) WHERE id IS NULL;
+        ALTER TABLE aifina_cp.cp_account_ai_credit_reservation DROP CONSTRAINT cp_account_ai_credit_reservation_pkey, ADD PRIMARY KEY(id);
+        UPDATE aifina_cp.cp_account_ai_credit_reservation SET state=CASE state WHEN 'RESERVED' THEN 'HELD' ELSE 'EXPIRED' END
+            WHERE state IN ('RESERVED','EXPIRE_RELEASED');
+        UPDATE aifina_cp.cp_account_ai_credit_reservation x SET usage_minor=settled_minor,usage_ticks=0,
+            receipt_reserved=b.reserved_minor,receipt_spent=b.spent_minor,receipt_limit=least(b.limit_minor,b.configured_limit_minor)
+            FROM aifina_cp.cp_account_ai_credit_budget b WHERE x.tenant_account_id=b.tenant_account_id AND x.period_ym=b.period_ym AND x.state='SETTLED';
+        ALTER TABLE aifina_cp.cp_account_ai_credit_reservation ADD CONSTRAINT ai_lease_id CHECK (id ~ '^ail_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+            ADD CONSTRAINT ai_lease_state CHECK (state IN ('HELD','EXPIRED','DISPATCHING','SETTLED','PARTIALLY_SETTLED','PENDING_RECONCILIATION','RELEASED'));
+    END IF;
+END $upgrade$;
+CREATE UNIQUE INDEX IF NOT EXISTS cp_account_ai_credit_reservation_key ON aifina_cp.cp_account_ai_credit_reservation (tenant_account_id,operation_key_uuid) WHERE tariff <> 'legacy';
+CREATE OR REPLACE FUNCTION aifina_cp.immutable_credit_terms() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    IF (NEW.period_ym,NEW.tariff,NEW.ticks_per_token,NEW.currency,NEW.rounding_mode,NEW.operation_key_uuid,NEW.org_id,NEW.id)
+        IS DISTINCT FROM (OLD.period_ym,OLD.tariff,OLD.ticks_per_token,OLD.currency,OLD.rounding_mode,OLD.operation_key_uuid,OLD.org_id,OLD.id)
+    THEN RAISE EXCEPTION 'immutable credit terms' USING ERRCODE='23514'; END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER immutable_credit_terms BEFORE UPDATE ON aifina_cp.cp_account_ai_credit_reservation
+    FOR EACH ROW EXECUTE FUNCTION aifina_cp.immutable_credit_terms();
 
 CREATE TABLE IF NOT EXISTS aifina_cp.org_placement (
     org_id            TEXT COLLATE "C" PRIMARY KEY

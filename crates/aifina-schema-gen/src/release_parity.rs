@@ -104,6 +104,21 @@ pub(crate) fn baseline(published: String, pg: bool) -> Result<String, SchemaGenE
         };
         sql.insert_str(position, &format!("-- Table: {schema}{name}\n{ddl}\n"));
     }
+    // Chat registers are installed by the forward migration after the frozen release.
+    let mut chat = String::new();
+    for spec in crate::ai_chat_tables() {
+        let ddl = if pg {
+            DualDbDdlCompiler::compile_pg19(&spec)?
+        } else {
+            DualDbDdlCompiler::compile_sqlite_strict(&spec)?
+        };
+        chat.push_str(&format!("-- Table: {schema}{}\n{ddl}\n", spec.name));
+    }
+    sql.insert_str(
+        sql.find(&format!("-- Table: {schema}agt_session\n"))
+            .expect("agent placement"),
+        &chat,
+    );
     let mut ext = String::new();
     for s in crate::entity_envelope::extension_isolation_tables() {
         let f = if pg {

@@ -235,6 +235,7 @@ pub(super) fn migration_ingest(conn: &Connection) -> Result<(), SqliteOpenError>
         })
         .chain(aifina_schema_gen::migration_tables::tables())
         .chain(aifina_schema_gen::stock_tables::tables())
+        .chain(aifina_schema_gen::ai_chat_tables())
         .chain(aifina_schema_gen::agent_tables::tables())
         .chain(aifina_schema_gen::legal_tables::tables())
         .chain(aifina_schema_gen::catering_tables::tables())
@@ -324,13 +325,18 @@ pub(super) fn installed_column(
 #[path = "../../build_support/cdc.rs"]
 mod cdc;
 
-/// The frozen 0003 fixture predates the cash and RegHub extensions in the CDC catalog.
+/// The frozen 0003 fixture predates the cash, RegHub, and chat tables in the current CDC catalog.
 #[cfg(test)]
 pub(super) fn install_baseline_cdc(conn: &Connection) -> rusqlite::Result<()> {
     let primary = aifina_schema_gen::primary_doc_tables::upgrade_sql(false)
         .expect("primary document SQLite DDL");
     conn.execute_batch(&primary)?;
     super::reghub::install_reghub_tables(conn).expect("RegHub SQLite DDL");
+    for table in aifina_schema_gen::ai_chat_tables() {
+        let ddl = aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&table)
+            .expect("chat SQLite DDL");
+        conn.execute_batch(&ddl)?;
+    }
     conn.execute_batch(CDC_DDL)
 }
 

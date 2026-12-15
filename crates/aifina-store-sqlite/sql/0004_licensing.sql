@@ -71,8 +71,11 @@ CREATE TABLE IF NOT EXISTS lic_ai_credit_budget (
     reserved_minor         INTEGER NOT NULL DEFAULT 0 CHECK (reserved_minor >= 0),
     spent_minor            INTEGER NOT NULL DEFAULT 0 CHECK (spent_minor >= 0),
     updated_at             INTEGER NOT NULL,
+    cap_minor INTEGER GENERATED ALWAYS AS (limit_minor) STORED,
+    carry_ticks INTEGER NOT NULL DEFAULT 0 CHECK (carry_ticks BETWEEN 0 AND 2999999),
+    debt_minor INTEGER NOT NULL DEFAULT 0 CHECK (debt_minor >= 0),
     PRIMARY KEY (org_id, period_ym),
-    CHECK (reserved_minor + spent_minor <= limit_minor)
+    CHECK (spent_minor + reserved_minor <= cap_minor)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS lic_ai_credit_reservation (
@@ -87,13 +90,25 @@ CREATE TABLE IF NOT EXISTS lic_ai_credit_reservation (
     request_fingerprint    TEXT NOT NULL,
     reserved_minor         INTEGER NOT NULL CHECK (reserved_minor > 0),
     settled_minor          INTEGER NOT NULL DEFAULT 0 CHECK (settled_minor >= 0),
-    state                  TEXT NOT NULL CHECK (state IN ('RESERVED', 'SETTLED', 'EXPIRE_RELEASED')),
+    state                  TEXT NOT NULL CHECK (state IN ('HELD','EXPIRED','DISPATCHING','SETTLED','PARTIALLY_SETTLED','PENDING_RECONCILIATION','RELEASED')),
     lease_expires_at_epoch INTEGER NOT NULL,
     created_at             INTEGER NOT NULL,
     settled_at             INTEGER,
-    PRIMARY KEY (org_id, period_ym, operation_key_uuid),
+    id TEXT PRIMARY KEY CHECK(length(id)=30 AND id GLOB 'ail_[0-7]*' AND substr(id,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'),
+    tariff TEXT NOT NULL,
+    ticks_per_token INTEGER CHECK(ticks_per_token >= 0),
+    currency TEXT NOT NULL DEFAULT 'RUB' CHECK(currency GLOB '[A-Z][A-Z][A-Z]'),
+    rounding_mode TEXT NOT NULL DEFAULT 'Floor' CHECK(rounding_mode='Floor'),
+    debt_debit_minor INTEGER NOT NULL DEFAULT 0 CHECK(debt_debit_minor >= 0),
+    usage_minor INTEGER, usage_ticks INTEGER,
+    receipt_reserved INTEGER, receipt_spent INTEGER, receipt_limit INTEGER,
+    FOREIGN KEY (org_id,period_ym) REFERENCES lic_ai_credit_budget(org_id,period_ym),
     UNIQUE (org_id, period_ym, plan_id, step_id)
 ) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS lic_ai_credit_key ON lic_ai_credit_reservation(org_id,operation_key_uuid) WHERE tariff <> 'legacy';
+CREATE TRIGGER IF NOT EXISTS immutable_credit_terms BEFORE UPDATE OF period_ym,tariff,ticks_per_token,currency,rounding_mode,operation_key_uuid,org_id,id ON lic_ai_credit_reservation
+BEGIN SELECT RAISE(ABORT,'immutable credit terms'); END;
 
 -- Lock pre-existing unverified lic_state rows fail-closed until verified .axlic activation
 UPDATE lic_state

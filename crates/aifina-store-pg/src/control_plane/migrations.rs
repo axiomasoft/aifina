@@ -64,6 +64,7 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
     aifina_schema_gen::migration_tables::tables()
         .into_iter()
         .chain(aifina_schema_gen::stock_tables::tables())
+        .chain(aifina_schema_gen::ai_chat_tables())
         .chain(aifina_schema_gen::agent_tables::tables())
         .chain(aifina_schema_gen::legal_tables::tables())
         .chain(aifina_schema_gen::catering_tables::tables())
