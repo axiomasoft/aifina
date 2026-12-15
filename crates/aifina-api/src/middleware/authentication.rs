@@ -36,34 +36,25 @@ pub(super) async fn authenticate_and_verify_persona(
         return Ok((ctx, None));
     }
 
-    // OAuth 2.1 Bearer session token.
-    let auth_header = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.auth.unauthenticated",
-                "missing Authorization Bearer, X-Axioma-Sibling-Token, X-Sibling-Token, or X-Axioma-Wire-Signature",
-            )
-        })?;
-    let token = super::strip_bearer_scheme(auth_header).ok_or_else(|| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "Authorization header must use Bearer scheme",
-        )
-    })?;
-    let session = state.lookup_bearer_session(token).ok_or_else(|| {
-        ProblemDetails::from_code(
-            "aifina.auth.unauthenticated",
-            "Bearer token is unknown or expired",
-        )
-    })?;
+    let (session, distributed_epochs, bearer_token_for_partner) =
+        crate::router::bff_auth::resolve_bearer_or_bff(state, headers, &parts.method, now_secs)
+            .await?;
 
     // Barrier 4: PersonaContext (`|active_persona| == 1`, live grant check, policy_epoch, staff_epoch).
     let resolved_persona =
         persona_and_entitlement::resolve_persona_and_sensitivity(state, &session, now_secs)?;
+    if let Some((pol_pair, stf_pair)) = distributed_epochs {
+        state
+            .auth_epochs
+            .verify_epoch("policy", session.org_id.as_str(), pol_pair)
+            .await?;
+        state
+            .auth_epochs
+            .verify_epoch("staff", session.actor_id.as_str(), stf_pair)
+            .await?;
+    }
     let active_policy_epoch = state.current_policy_epoch(&session.org_id);
-    if session.policy_epoch != active_policy_epoch {
+    if distributed_epochs.is_none() && session.policy_epoch != active_policy_epoch {
         return Err(ProblemDetails::from_code(
             "aifina.auth.policy_epoch_stale",
             format!(
@@ -73,7 +64,7 @@ pub(super) async fn authenticate_and_verify_persona(
         ));
     }
     let active_staff_epoch = state.current_staff_epoch(&session.actor_id);
-    if session.staff_epoch < active_staff_epoch {
+    if distributed_epochs.is_none() && session.staff_epoch < active_staff_epoch {
         return Err(ProblemDetails::from_code(
             "aifina.auth.partner_staff_revoked",
             format!(
@@ -175,7 +166,9 @@ pub(super) async fn authenticate_and_verify_persona(
             lane_role: Some(payload.lane_role),
             assertion_expires_at_secs: Some(payload.expires_at),
         });
-    } else if let Some(binding) = state.lookup_partner_session_binding(token) {
+    } else if let Some(binding) =
+        bearer_token_for_partner.and_then(|tok| state.lookup_partner_session_binding(tok))
+    {
         if state.partner_epoch_repo.is_none() && state.placement_router.is_none() {
             return Err(ProblemDetails::from_code(
                 "aifina.infra.upstream_unavailable",

@@ -74,6 +74,24 @@ pub(super) async fn extract(
             .with_correlation_id(correlation_id.to_string());
             return Err(prob);
         };
+        let ability = route_ability_for_human_proof(path);
+        if token.matches('.').count() == 2 {
+            let action_cmd = ability.unwrap_or(path);
+            let verified = crate::router::bff_auth::verify_and_consume_stepup_jws(
+                state,
+                tenant_ctx,
+                action_cmd,
+                parsed_body,
+                token,
+                now_secs,
+            )
+            .await
+            .map_err(|p| {
+                p.with_instance(path)
+                    .with_correlation_id(correlation_id.to_string())
+            })?;
+            return Ok(Some(verified));
+        }
         let Some(proof) = crate::routes::bank_payment_orders::lookup_proof(
             state,
             tenant_ctx,
@@ -104,7 +122,6 @@ pub(super) async fn extract(
         {
             return Err(aifina_store_pg::adapters::ru_tks::approval::forbidden());
         }
-        let ability = route_ability_for_human_proof(path);
         if ability == Some("bank.draft.push_unsigned") {
             crate::routes::bank_payment_orders::bind_saved(
                 state,

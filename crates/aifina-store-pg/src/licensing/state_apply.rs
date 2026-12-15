@@ -227,7 +227,7 @@ impl PgEntitlementStore {
             all_paid_periods_closed: false,
         })?;
 
-        if let Some(cp_pool) = self.cp_pool.as_ref() {
+        if let Some(cp_pool) = self.applier_pool.as_ref().or(self.cp_pool.as_ref()) {
             match apply_envelope_to_cp(cp_pool, &verified, eval.plane_a_state, next_hwm, now_secs)
                 .await?
             {

@@ -16,6 +16,7 @@ pub mod pii_ledger_leak_gate;
 pub mod pooler_tx_lint;
 pub mod qualification_cli;
 pub mod rules;
+mod set_config_lint;
 pub mod statutory_gate;
 mod statutory_vector;
 pub mod workspace_boundaries;

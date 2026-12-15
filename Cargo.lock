@@ -97,6 +97,7 @@ name = "aifina-api"
 version = "0.1.0"
 dependencies = [
  "aifina-analytics",
+ "aifina-api",
  "aifina-assets",
  "aifina-authz",
  "aifina-bridges",

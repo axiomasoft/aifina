@@ -38,6 +38,14 @@ pub(super) fn system_router() -> OpenApiRouter<Arc<ApiState>> {
 pub(super) fn org_and_personas_router() -> OpenApiRouter<Arc<ApiState>> {
     OpenApiRouter::from(
         Router::new()
+            .route(
+                "/api/v1/auth/bff/session",
+                post(super::bff_auth::handle_bff_create_session),
+            )
+            .route(
+                "/api/v1/auth/bff/logout",
+                post(super::bff_auth::handle_bff_logout),
+            )
             .route("/api/v1/personas/ws-ticket", post(handle_issue_ws_ticket))
             .route("/ws/v1/intents", get(handle_ws_intents))
             .route("/api/v1/org/current", get(handle_org_current))

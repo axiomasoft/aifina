@@ -97,8 +97,16 @@ pub async fn apply_envelope_to_cp(
         r#"
         SELECT outcome, stored_seq, stored_sha256, plane_a_state
         FROM aifina_cp.cp_apply_entitlement_envelope(
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb,
-            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
+            p_account_id => $1, p_scope_key => $2, p_instance_id => $3, p_contour => $4,
+            p_envelope_id => $5, p_key_id => $6, p_envelope_seq => $7, p_payload_sha256 => $8,
+            p_envelope_jcs => $9, p_ed25519_sig_b64 => $10, p_plane_a_state => $11,
+            p_paid_through_period => $12, p_slot_paid_through_jcs => $13,
+            p_plane_b_updates_until => $14, p_plane_c_active_slots_json => $15::jsonb,
+            p_tariffler_policy_epoch => $16, p_max_active_orgs => $17,
+            p_max_concurrent_seats => $18, p_monthly_ai_credits_minor => $19,
+            p_expires_at_epoch => $20, p_grace_until_epoch => $21, p_grace_days => $22,
+            p_warn_before_days => $23, p_clock_anchor_epoch => $24,
+            p_clock_hwm_epoch => $25, p_period_ym => $26
         )
         "#,
     )

@@ -82,11 +82,13 @@ pub use sync::{
 };
 
 pub use control_plane::{
-    AffinityAllocator, CpPartnerClientGrantRow, CpPartnerEpochs, EvacuationTrigger, OrgMetrics,
-    Pg19PodMaintenanceCoordinator, PlacementAllocationRequest, PlacementDecision, PodCatalogEntry,
-    PodTierKind, TenantAccountRecord, TenantPodRepo, allocate_and_persist_placement,
-    apply_control_plane_migrations, apply_data_plane_p23_migrations,
-    apply_data_plane_p26_licensing_migrations,
+    AUTH_EPOCH_NOTIFY_CHANNEL, AffinityAllocator, CP_TABLE_OWNERSHIP_MATRIX,
+    CpPartnerClientGrantRow, CpPartnerEpochs, CursorReconciler, EpochPair, EvacuationTrigger,
+    OrgMetrics, OutboxReconciledRow, Pg19PodMaintenanceCoordinator, PlacementAllocationRequest,
+    PlacementDecision, PodCatalogEntry, PodTierKind, TenantAccountRecord, TenantPodRepo,
+    allocate_and_persist_placement, apply_control_plane_migrations,
+    apply_data_plane_p23_migrations, apply_data_plane_p26_licensing_migrations, cp_bump_auth_epoch,
+    cp_cas_org_placement, cp_consume_stepup_jti, cp_get_auth_epoch, cp_get_org_placement,
 };
 pub use cqrs_adapters::{
     HttpTx2Bridge, PgCommandBus, PgPreCommitGuard, PgSemanticQuery, PgTx2Hook,

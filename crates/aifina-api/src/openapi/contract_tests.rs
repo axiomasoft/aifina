@@ -42,7 +42,12 @@ fn every_operation_declares_security_with_known_schemes() {
         .as_object()
         .map(|m| m.keys().map(String::as_str).collect())
         .unwrap_or_default();
-    assert!(schemes.contains("bearerAuth") && schemes.contains("wireSignature"));
+    assert!(
+        schemes.contains("bearerAuth")
+            && schemes.contains("bffSessionCookie")
+            && schemes.contains("bffCsrfToken")
+            && schemes.contains("wireSignature")
+    );
     for (path, method, op) in operations(&doc) {
         let reqs = op["security"]
             .as_array()
@@ -69,6 +74,10 @@ fn security_matches_the_authentication_path_of_each_route() {
     );
     assert_eq!(
         sec("/api/v1/ledger/manual-operations", "post"),
-        serde_json::json!([{"bearerAuth": []}, {"siblingToken": []}])
+        serde_json::json!([
+            {"bearerAuth": []},
+            {"bffSessionCookie": [], "bffCsrfToken": []},
+            {"siblingToken": []}
+        ])
     );
 }

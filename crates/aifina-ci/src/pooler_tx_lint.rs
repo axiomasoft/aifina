@@ -21,7 +21,7 @@ use crate::{CiError, LintHit, read_utf8_file, relative_slash_path, sort_hits};
 
 struct SqlPatterns {
     session_set: Regex,
-    set_config_session: Regex,
+    inline_axioma_set: Regex,
     bare_prepare: Regex,
     bare_execute: Regex,
     temp_table: Regex,
@@ -39,7 +39,7 @@ impl SqlPatterns {
             session_set: compile(
                 r"(?i)^\s*SET\s+(?:SESSION\s+)?(LOCAL\b|CONSTRAINTS\b|TRANSACTION\b|(?:axioma\.[a-z_]+|statement_timeout|lock_timeout|search_path|timezone|time\s+zone|role|session\s+authorization)\b)",
             )?,
-            set_config_session: compile(r"(?i)\bset_config\s*\([^;)]*,\s*false\s*\)")?,
+            inline_axioma_set: compile(r"(?i)(?:^|[;\s])SET\s+(?:SESSION\s+)?axioma\.[a-z_]+\b")?,
             bare_prepare: compile(r"(?i)^\s*PREPARE\s+[a-z_][a-z0-9_]*\b")?,
             bare_execute: compile(r"(?i)^\s*EXECUTE\s+[a-z_][a-z0-9_]*\s*(?:\(|;|$)")?,
             temp_table: compile(r"(?i)\bCREATE\s+(?:TEMP|TEMPORARY)\s+TABLE\b")?,
@@ -100,12 +100,14 @@ pub fn scan_sql_fragment_for_pooler_violations(
                     || up.starts_with("CREATE OR REPLACE FUNCTION")
             });
 
+        let mut session_set_reported = false;
         if !prev_is_func_attr && let Some(caps) = patterns.session_set.captures(line_no_comment) {
             let target = caps
                 .get(1)
                 .map(|m| m.as_str().to_ascii_lowercase())
                 .unwrap_or_default();
             if target != "local" && target != "constraints" && target != "transaction" {
+                session_set_reported = true;
                 hits.push(LintHit {
                     line: line_num,
                     relative_file: rel_path.to_owned(),
@@ -114,13 +116,19 @@ pub fn scan_sql_fragment_for_pooler_violations(
                 });
             }
         }
-        if patterns.set_config_session.is_match(line_no_comment) {
-            hits.push(LintHit {
-                line: line_num,
-                relative_file: rel_path.to_owned(),
-                rule_code: "T13".to_owned(),
-                message: "set_config(..., false) leaks session GUC across pooled connections; pass is_local = true".to_owned(),
-            });
+        if !prev_is_func_attr
+            && !session_set_reported
+            && patterns.inline_axioma_set.is_match(line_no_comment)
+        {
+            let up = line_no_comment.to_ascii_uppercase();
+            if !up.contains("ALTER ROLE ") && !up.contains("ALTER DATABASE ") {
+                hits.push(LintHit {
+                    line: line_num,
+                    relative_file: rel_path.to_owned(),
+                    rule_code: "T13".to_owned(),
+                    message: "session-level SET axioma.* is forbidden under transaction pooling; use SET LOCAL or set_config('axioma.*', ..., true)".to_owned(),
+                });
+            }
         }
         if patterns.bare_prepare.is_match(line_no_comment) {
             hits.push(LintHit {
@@ -191,6 +199,8 @@ pub fn scan_sql_fragment_for_pooler_violations(
             });
         }
     }
+    crate::set_config_lint::scan_set_config_calls(rel_path, base_line, sql_text, hits);
+    sort_hits(hits);
     Ok(())
 }
 

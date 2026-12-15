@@ -1,4 +1,6 @@
-use super::{ApiState, BearerSession, PartnerSessionBinding, WireKeyBinding};
+#[cfg(any(test, feature = "test-support"))]
+use super::BearerSession;
+use super::{ApiState, PartnerSessionBinding, WireKeyBinding};
 use crate::middleware::KillSwitchSnapshot;
 use crate::tenancy::{
     PartnerClientGrantRecord, TaxHygieneAdvisorySignal, TreasurerSessionObservation,
@@ -30,7 +32,8 @@ impl ApiState {
             .insert(kid, WireKeyBinding { tenant_id, org_id });
     }
 
-    /// Registers an authenticated OAuth 2.1 Bearer token session.
+    /// Registers an authenticated OAuth 2.1 Bearer token session (test-only harness; prod uses OIDC Ed25519 JWKS).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn register_bearer_session(&self, token: impl Into<String>, session: BearerSession) {
         if let Ok(mut guard) = self.policy_epochs.lock() {
             guard
@@ -53,13 +56,21 @@ impl ApiState {
         }
     }
 
-    /// Looks up a Bearer session by raw token string.
+    /// Looks up a Bearer session by raw token string (test-only harness).
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn lookup_bearer_session(&self, token: &str) -> Option<BearerSession> {
         self.bearer_sessions
             .lock()
             .ok()
             .and_then(|g| g.get(token).cloned())
+    }
+
+    /// Installs a production OIDC [`crate::oidc_jwks::Ed25519JwksVerifier`] onto [`ApiState`].
+    #[must_use]
+    pub fn with_oidc_jwks(mut self, verifier: Arc<crate::oidc_jwks::Ed25519JwksVerifier>) -> Self {
+        self.oidc_jwks = verifier;
+        self
     }
 
     /// Updates `active_role_id` and `read_sensitive` on matching active bearer sessions after
@@ -70,6 +81,8 @@ impl ApiState {
         active_persona: &str,
         read_sensitive: bool,
     ) {
+        let _ = (session_id, active_persona, read_sensitive);
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut guard) = self.bearer_sessions.lock() {
             for sess in guard.values_mut() {
                 if &sess.session_id == session_id {
@@ -88,6 +101,7 @@ impl ApiState {
         binding: PartnerSessionBinding,
     ) {
         let tok = token.into();
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(sess) = self.lookup_bearer_session(&tok) {
             self.authz.register_partner_session(
                 sess.session_id.as_str(),

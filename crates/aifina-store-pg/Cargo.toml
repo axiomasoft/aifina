@@ -64,7 +64,7 @@ aifina-store-sqlite = { workspace = true, features = ["finbridge-test-fixtures"]
 base64.workspace = true
 zip = { workspace = true }
 aifina-testkit = { workspace = true, features = ["finbridge", "ru-harness"] }
-aifina-api = { workspace = true }
+aifina-api = { workspace = true, features = ["test-support"] }
 aifina-schema-gen = { workspace = true }
 axum = { workspace = true }
 http-body-util = { workspace = true }

@@ -125,6 +125,10 @@ impl ApiState {
             partner_handover_snapshot_provider: None,
             partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
             production_fail_closed: AtomicBool::new(false),
+            oidc_jwks: Arc::new(crate::oidc_jwks::Ed25519JwksVerifier::default()),
+            bff_sessions: Arc::new(super::bff_auth::BffSessionStore::default()),
+            auth_epochs: Arc::new(super::bff_auth::DistributedAuthEpochCache::default()),
+            #[cfg(any(test, feature = "test-support"))]
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
             human_actor_proofs: Mutex::new(HashMap::new()),
@@ -206,8 +210,15 @@ impl ApiState {
             router_opt.clone(),
             Arc::clone(&clock_fn),
         ));
+        let guarded_bus: Arc<dyn CommandBus> = Arc::new(
+            crate::middleware::placement_guard::PlacementGuardCommandBus::new(
+                authz_bus,
+                router_opt.clone(),
+                placement_router.cp_pool().cloned(),
+            ),
+        );
         let wrapped_bus: Arc<dyn CommandBus> =
-            Arc::new(PiiLedgerSanitizerMiddleware::new(authz_bus));
+            Arc::new(PiiLedgerSanitizerMiddleware::new(guarded_bus));
         let wrapped_query: Arc<dyn SemanticQuery> = Arc::new(AuthzSemanticQuery::new(
             semantic_query,
             authz.clone(),
@@ -239,6 +250,10 @@ impl ApiState {
                 aifina_partners::staff_epoch_revoker::MAX_CACHE_STALENESS_MS,
             ),
         );
+        let auth_epochs = Arc::new(super::bff_auth::DistributedAuthEpochCache::default());
+        if let Some(cp_pool) = placement_router.cp_pool() {
+            auth_epochs.set_cp_pool(cp_pool.clone());
+        }
         Self {
             edo: None,
             signing_devices: None,
@@ -293,6 +308,10 @@ impl ApiState {
             partner_handover_snapshot_provider: None,
             partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
             production_fail_closed: AtomicBool::new(production_fail_closed),
+            oidc_jwks: Arc::new(crate::oidc_jwks::Ed25519JwksVerifier::default()),
+            bff_sessions: Arc::new(super::bff_auth::BffSessionStore::default()),
+            auth_epochs,
+            #[cfg(any(test, feature = "test-support"))]
             bearer_sessions: Mutex::new(HashMap::new()),
             partner_session_bindings: Mutex::new(HashMap::new()),
             human_actor_proofs: Mutex::new(HashMap::new()),

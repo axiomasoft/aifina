@@ -59,6 +59,7 @@ impl std::fmt::Debug for PgLicensingConfig {
 pub struct PgEntitlementStore {
     pub(crate) router: Arc<PlacementRouter>,
     pub(crate) cp_pool: Option<PgPool>,
+    pub(crate) applier_pool: Option<PgPool>,
     pub(crate) config: PgLicensingConfig,
     pub(crate) schema_validator: Arc<AxlicSchemaValidator>,
 }
@@ -94,9 +95,17 @@ impl PgEntitlementStore {
         Ok(Self {
             router,
             cp_pool,
+            applier_pool: None,
             config,
             schema_validator: Arc::new(validator),
         })
+    }
+
+    /// Attaches a dedicated `cp_entitlement_applier` pool for `cp_apply_entitlement_envelope`.
+    #[must_use]
+    pub fn with_applier_pool(mut self, pool: PgPool) -> Self {
+        self.applier_pool = Some(pool);
+        self
     }
 
     /// Returns verifying key count (used by readiness probe).

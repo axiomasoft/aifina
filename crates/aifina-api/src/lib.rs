@@ -17,6 +17,7 @@ pub mod copilots;
 pub mod idempotency;
 pub mod mcp;
 pub mod middleware;
+pub mod oidc_jwks;
 pub mod openapi;
 pub mod partner_runtime;
 pub mod pii_vault_runtime;
@@ -48,10 +49,14 @@ pub use middleware::placement_and_rate_limit::{
     admit_placement_and_rate_limit, admit_placement_with_epoch,
     validate_no_rate_limit_override_headers,
 };
+pub use middleware::placement_guard::{
+    PlacementGuardCommandBus, verify_org_placement_epoch, with_expected_placement_epoch,
+};
 pub use middleware::{
     DEFAULT_REQUEST_DEADLINE_SECS, KillSwitchSnapshot, MAX_HTTP_BODY_BYTES, PipelineRequestContext,
     RlsPrologue8Guc,
 };
+pub use oidc_jwks::{Ed25519JwksVerifier, JwksFetcher, JwksFuture, JwksKeyRing, sign_ed25519_jws};
 pub use openapi::{
     AifinaOpenApi, EntitlementsOpenApi, MoneyDto, build_canonical_openapi_document,
     build_canonical_openapi_jcs,
@@ -65,6 +70,11 @@ pub use pii_vault_runtime::{
     load_or_init_external_signing_key,
 };
 pub use production::PgServerConfig;
+pub use router::bff_auth::{
+    BFF_CSRF_HEADER_NAME, BFF_SESSION_COOKIE_NAME, BffSessionStore, DistributedAuthEpochCache,
+    compute_stepup_binding_digest, parse_host_session_cookie, spawn_auth_epoch_listener,
+    verify_and_consume_stepup_jws,
+};
 pub use router::{
     ApiConfig, ApiState, AxiomaRouterBuilder, BearerSession, InMemoryFileCustody,
     NINE_BARRIER_ORDER, PartnerSessionBinding, build_router, build_router_with_openapi,

@@ -179,7 +179,14 @@ pub(super) async fn handle_ws_intents(
     let state_for_clock = Arc::clone(&state);
     let rctx = crate::ws::WsRevocationContext {
         hub: Arc::clone(&state.ws_hub),
-        check_local_epoch: Arc::new(move |actor| state_for_epoch.current_staff_epoch(actor)),
+        check_local_epoch: Arc::new(move |actor| {
+            let loc = state_for_epoch.current_staff_epoch(actor);
+            loc.max(
+                state_for_epoch
+                    .auth_epochs
+                    .cached_flat_epoch("staff", actor.as_str()),
+            )
+        }),
         clock_fn: Arc::new(move || current_epoch_secs(&state_for_clock)),
         partner_epoch_cache: Some(Arc::clone(&state.partner_epoch_cache)),
         partner_epoch_repo: state.partner_epoch_repo.clone(),

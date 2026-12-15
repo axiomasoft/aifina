@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
 const SCHEME_BEARER: &str = "bearerAuth";
+const SCHEME_BFF_COOKIE: &str = "bffSessionCookie";
+const SCHEME_BFF_CSRF: &str = "bffCsrfToken";
 const SCHEME_SIBLING: &str = "siblingToken";
 const SCHEME_WIRE: &str = "wireSignature";
 const SCHEME_PROXYMA: &str = "proxymaSignature";
@@ -11,8 +13,10 @@ fn security_schemes() -> Value {
         SCHEME_BEARER: {
             "type": "http",
             "scheme": "bearer",
-            "description": "OAuth 2.1 Bearer session token (`Authorization: Bearer <token>`)."
+            "description": "OIDC Ed25519 (EdDSA) Bearer at+jwt access token (`Authorization: Bearer <token>`)."
         },
+        SCHEME_BFF_COOKIE: { "type": "apiKey", "in": "cookie", "name": "__Host-af_sess", "description": "Opaque Web BFF session cookie." },
+        SCHEME_BFF_CSRF: { "type": "apiKey", "in": "header", "name": "X-Axioma-CSRF", "description": "CSRF header paired with Sec-Fetch-Site: same-origin and Origin." },
         SCHEME_SIBLING: {
             "type": "apiKey",
             "in": "header",
@@ -35,7 +39,7 @@ fn security_schemes() -> Value {
 }
 
 /// Security requirements of `path`, matching the authentication path the middleware takes.
-fn security_requirements(path: &str) -> Value {
+fn security_requirements(path: &str, method: &str) -> Value {
     let by = |schemes: &[&str]| -> Value {
         Value::Object(
             schemes
@@ -44,7 +48,11 @@ fn security_requirements(path: &str) -> Value {
                 .collect(),
         )
     };
-    if crate::middleware::is_public_route(path) {
+    if path == "/api/v1/auth/bff/session" {
+        json!([by(&[SCHEME_BEARER])])
+    } else if path == "/api/v1/auth/bff/logout" {
+        json!([by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF])])
+    } else if crate::middleware::is_public_route(path) {
         json!([])
     } else if path == crate::routes::attendance::PATH {
         json!([by(&[SCHEME_WIRE])])
@@ -57,8 +65,18 @@ fn security_requirements(path: &str) -> Value {
             by(&[SCHEME_BEARER, SCHEME_PROXYMA]),
             by(&[SCHEME_SIBLING, SCHEME_PROXYMA])
         ])
+    } else if matches!(method, "get" | "head" | "options") {
+        json!([
+            by(&[SCHEME_BEARER]),
+            by(&[SCHEME_BFF_COOKIE]),
+            by(&[SCHEME_SIBLING])
+        ])
     } else {
-        json!([by(&[SCHEME_BEARER]), by(&[SCHEME_SIBLING])])
+        json!([
+            by(&[SCHEME_BEARER]),
+            by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF]),
+            by(&[SCHEME_SIBLING])
+        ])
     }
 }
 
@@ -73,6 +91,8 @@ pub(super) fn apply_security(doc: &mut Value) {
     let Some(paths) = obj.get_mut("paths").and_then(Value::as_object_mut) else {
         return;
     };
+    paths.entry("/api/v1/auth/bff/session").or_insert_with(|| json!({"post": {"operationId": "bff_create_session", "tags": ["auth"], "x-aifina-idempotency": "unary", "responses": {"201": {"description": "BFF cookie set."}}}}));
+    paths.entry("/api/v1/auth/bff/logout").or_insert_with(|| json!({"post": {"operationId": "bff_logout", "tags": ["auth"], "x-aifina-idempotency": "unary", "responses": {"200": {"description": "BFF session cleared."}}}}));
     for (path, item) in paths.iter_mut() {
         let Some(item_obj) = item.as_object_mut() else {
             continue;
@@ -81,7 +101,7 @@ pub(super) fn apply_security(doc: &mut Value) {
             "get", "put", "post", "delete", "options", "head", "patch", "trace",
         ] {
             if let Some(op) = item_obj.get_mut(method).and_then(Value::as_object_mut) {
-                op.insert("security".to_owned(), security_requirements(path));
+                op.insert("security".to_owned(), security_requirements(path, method));
             }
         }
     }

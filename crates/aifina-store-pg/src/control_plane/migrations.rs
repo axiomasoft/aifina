@@ -50,6 +50,12 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .execute(admin_pool)
         .await
         .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+    sqlx::query("SELECT aifina_cp.cp_enforce_21_table_grant_matrix()")
+        .execute(admin_pool)
+        .await
+        .map_err(|e| {
+            PgStoreError::Backend(format!("aifina_cp 21-table grant matrix failed: {e}"))
+        })?;
     Ok(())
 }
 

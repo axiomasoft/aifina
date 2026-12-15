@@ -30,6 +30,7 @@ pub mod killswitch_guard;
 pub mod pdp_and_rls_prologue;
 pub mod persona_and_entitlement;
 pub mod placement_and_rate_limit;
+pub mod placement_guard;
 
 pub use fenced_write_retry::{
     FencedRetryableHint, FencedWriteRetryLayer, PreservedFencedClaim, RawCasChunkBytes,
@@ -199,6 +200,7 @@ pub(crate) fn is_public_route(path: &str) -> bool {
         || path == "/readyz"
         || path == "/ws/v1/intents"
         || path == "/api/v1/openapi.json"
+        || path == "/api/v1/auth/bff/session"
 }
 
 fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
@@ -207,6 +209,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && path != "/mcp/v1"
         && path != "/api/v1/assistant/report"
+        && path != "/api/v1/auth/bff/logout"
         && path != "/api/v1/personas/ws-ticket"
         && path != "/api/v1/reports/fls-ledger"
         && path != "/api/v1/analytics/grid-window"

@@ -2,6 +2,7 @@
 
 mod authority;
 pub mod axioma_builder;
+pub mod bff_auth;
 use aifina_ports::CommandBus;
 mod bootstrap;
 mod command_dispatch;
@@ -216,6 +217,13 @@ pub struct ApiState {
     pub partner_signal_delivery_paused: Arc<AtomicBool>,
     /// When `true` (production PG nodes), unverified orgs & readiness fail closed (`ReadOnlyDeterministic` / `503`).
     pub production_fail_closed: AtomicBool,
+    /// Production OIDC Ed25519 JWKS verifier (`ArcSwap<JwksKeyRing>`).
+    pub oidc_jwks: Arc<crate::oidc_jwks::Ed25519JwksVerifier>,
+    /// Server-side opaque Web BFF (`__Host-af_sess`) session store.
+    pub bff_sessions: Arc<bff_auth::BffSessionStore>,
+    /// Distributed `(generation, counter)` auth epoch cache (`policy_epoch` / `staff_epoch`).
+    pub auth_epochs: Arc<bff_auth::DistributedAuthEpochCache>,
+    #[cfg(any(test, feature = "test-support"))]
     bearer_sessions: Mutex<HashMap<String, BearerSession>>,
     partner_session_bindings: Mutex<HashMap<String, PartnerSessionBinding>>,
     human_actor_proofs: Mutex<HashMap<String, HumanActorProof>>,
