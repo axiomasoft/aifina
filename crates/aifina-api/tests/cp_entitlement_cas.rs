@@ -1,9 +1,12 @@
 //! Control Plane P0-02 CAS, prod applier pool, 21-table GRANT matrix, `xid8` reconciler, `org_placement`.
 #[path = "support/cp_pg_fixture.rs"]
 mod fix;
-use aifina_licensing::axlic_issuer::sign_payload_value_as_axlic as sign_ax;
+#[path = "support/seat.rs"]
+mod seat;
+use aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic as sign_ax;
 use aifina_licensing::{PlaneAState, TrustedKeyRing, VerifiedAxlicEnvelope as Env};
 use aifina_ports::CommandEnvelope;
+use aifina_store_pg::licensing::seat_lease_repo::with_seat_grant;
 use aifina_store_pg::metadata_database::seed_pg_org_and_accounts;
 use aifina_store_pg::{CP_TABLE_OWNERSHIP_MATRIX as M, licensing::state_cp::*, *};
 use fix::*;
@@ -22,7 +25,14 @@ fn axlic(acct: &str, inst: &str, seq: i64, ep: i64, orgs: u32) -> Res<Env> {
     p["planeCTariffler"]["quotas"]["maxActiveOrgs"] = json!(orgs);
     let mut ring = TrustedKeyRing::empty();
     ring.insert(KID, sk.verifying_key());
-    Ok(sign_ax(KID, &sk, p, &ring)?)
+    let mut issuer = aifina_licensing::versioned::TrustedKeyRing::empty();
+    issuer.insert(KID, sk.verifying_key());
+    let signed = sign_ax(KID, &sk, p, &issuer)?;
+    Ok(aifina_licensing::verify_installed_axlic(
+        &signed.envelope_jcs,
+        &ring,
+        None,
+    )?)
 }
 fn tup(e: &Env, s: i64, i: &str, ep: i64) -> Acct {
     let (h, j) = (e.payload_sha256_hex.clone(), e.envelope_jcs.clone());
@@ -143,21 +153,22 @@ async fn cp_cas_21_table_matrix_xid8_reconciler_and_org_placement_guard() -> Res
     let seed = |e| seed_pg_org_and_accounts(&su, ten, org, e, "ACTIVE", false);
     assert_eq!(ocp(0, "ACTIVE").await?, 1);
     assert_eq!(router.resolve(org).await?.placement_epoch, 1);
-    let run = |k: &str| {
+    let run = |k: &str, grant| {
         let c = CommandEnvelope {
             command_key: "org.note".into(),
             idempotency_key: k.into(),
             payload: json!({}),
         };
-        prod.command_bus.dispatch(&ctx, c)
+        with_seat_grant(Some(grant), prod.command_bus.dispatch(&ctx, c))
     };
     let is_f = |r: Result<_, aifina_core::ProblemDetails>| {
         r.is_err_and(|e| e.status == 409 && e.code == "aifina.sys.placement_fenced")
     };
     let is_rf = |r: Result<_, PgStoreError>| matches!(r, Err(PgStoreError::PlacementFenced(_)));
-    assert_eq!(run("idem_place_01").await?.status_code, 201);
+    let grant = seat::acquire(prod.command_bus.as_ref(), &ctx).await?;
+    assert_eq!(run("idem_place_01", grant.clone()).await?.status_code, 201);
     assert_eq!(cas(1, pod, pod, "MIGRATING_FENCED").await?, 2);
-    assert!(is_f(run("idem_place_02").await) && is_rf(router.resolve(org).await));
+    assert!(is_f(run("idem_place_02", grant).await) && is_rf(router.resolve(org).await));
     const QO: &str = "SELECT placement_epoch,freeze_state,pod_id,db_name FROM aifina_cp.org_placement WHERE org_id=$1";
     let sync: (i64, String, String, String) = sqlx::query_as(QO).bind(org).fetch_one(&su).await?;
     assert_eq!(sync, (2, "MIGRATING_FENCED".into(), pod.into(), pod.into()));
@@ -165,15 +176,17 @@ async fn cp_cas_21_table_matrix_xid8_reconciler_and_org_placement_guard() -> Res
     seed(3).await?;
     let r3 = router.resolve(org).await?;
     assert!((r3.placement_epoch, r3.pod_id.as_str(), r3.db_name.as_str()) == (3, pod2, db2));
-    assert_eq!(run("idem_place_03").await?.status_code, 201);
+    let grant = seat::acquire(prod.command_bus.as_ref(), &ctx).await?;
+    assert_eq!(run("idem_place_03", grant.clone()).await?.status_code, 201);
     assert_eq!(ocp(3, "ACTIVE").await?, 4);
     seed(4).await?;
-    assert!(is_f(run("idem_place_04").await));
+    assert!(is_f(run("idem_place_04", grant).await));
     let r4 = router.resolve(org).await?;
     assert!((r4.placement_epoch, r4.pod_id.as_str(), r4.db_name.as_str()) == (4, pod, pod));
-    assert_eq!(run("idem_place_05").await?.status_code, 201);
+    let grant = seat::acquire(prod.command_bus.as_ref(), &ctx).await?;
+    assert_eq!(run("idem_place_05", grant.clone()).await?.status_code, 201);
     assert_eq!(ocp(4, "MIGRATING_FENCED").await?, 5);
-    assert!(is_f(run("idem_place_06").await) && is_rf(router.resolve(org).await));
+    assert!(is_f(run("idem_place_06", grant.clone()).await) && is_rf(router.resolve(org).await));
     assert_eq!(ocp(5, "ACTIVE").await?, 6);
     assert_eq!(router.resolve(org).await?.placement_epoch, 6);
     const OOB_TP: &str = "UPDATE aifina_cp.cp_tenant_placement SET placement_epoch=7,pod_id=$2,db_name=$3,freeze_state='MIGRATING_FENCED' WHERE org_id=$1";
@@ -183,7 +196,7 @@ async fn cp_cas_21_table_matrix_xid8_reconciler_and_org_placement_guard() -> Res
     let w = get().await?.ok_or("w")?;
     let wp = (w.placement_epoch, &*w.freeze_state, &*w.pod_id, &*w.db_name);
     assert_eq!(wp, (7, "MIGRATING_FENCED", pod2, db2));
-    assert!(is_f(run("idem_place_07").await) && is_rf(router.resolve(org).await));
+    assert!(is_f(run("idem_place_07", grant).await) && is_rf(router.resolve(org).await));
     assert!(ocp(6, "ACTIVE").await.is_err());
     const OOB_OP: &str = "UPDATE aifina_cp.org_placement SET placement_epoch=7,freeze_state='ACTIVE' WHERE org_id=$1";
     sqlx::query(OOB_OP).bind(org).execute(&su).await?;

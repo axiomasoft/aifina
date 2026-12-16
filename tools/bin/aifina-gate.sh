@@ -15,7 +15,7 @@ set -euo pipefail
 MODE="${1:-fast}"
 CARD_MANIFEST=""
 PROFILE=""
-usage="Usage: $0 <fast|full|--print-plan> [card_manifest] [--profile=m1-core]"
+usage="Usage: $0 <fast|full|--print-plan> [card_manifest] [--profile=m1-core|--profile=wave1]"
 case "$MODE" in
   fast|full|--print-plan) ;;
   -h|--help)
@@ -37,6 +37,12 @@ for arg in "$@"; do
         exit 2
       fi
       PROFILE=m1-core ;;
+    --profile=wave1)
+      if [[ -n "$PROFILE" || "$MODE" != full ]]; then
+        echo "wave1 requires a single profile and full mode" >&2
+        exit 2
+      fi
+      PROFILE=wave1 ;;
     --*) echo "$usage" >&2; exit 2 ;;
     *)
       if [[ -n "$CARD_MANIFEST" ]]; then echo "$usage" >&2; exit 2; fi
@@ -51,6 +57,21 @@ cd "$REPO_DIR"
 
 MANIFEST="$REPO_DIR/Cargo.toml"
 PLAN_DIR="${AIFINA_PLAN_DIR:-$REPO_DIR/plan}"
+
+# Release acceptance spans the workspace and has no legacy phase-card DAG.
+if [[ "$PROFILE" == wave1 ]]; then
+  source "$SCRIPT_DIR/../build-cache-lock.sh"
+  if [[ -n "$CARD_MANIFEST" ]]; then
+    cargo run --manifest-path "$MANIFEST" -p aifina-ci -- verify-write-set --card="$CARD_MANIFEST"
+  fi
+  cargo fmt --manifest-path "$MANIFEST" --all -- --check
+  cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warnings
+  cargo build --locked --release --target wasm32-wasip2 -p enterprise-invoice
+  cargo build --manifest-path "$MANIFEST" --bin aifina-parser-worker
+  cargo run --manifest-path "$MANIFEST" -p aifina-ci -- test-zero-skip --mode=full --suite=all
+  echo "AIFINA GATE wave1 [FULL]: REQUIRED CHECKS PASSED (EXIT 0)"
+  exit 0
+fi
 
 task="${AIFINA_GATE_CARD:-}"
 if [[ -z "$task" ]]; then

@@ -184,6 +184,18 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         }
     }
     let j_ok = jwt(&sk1, "k1", &ctx, (1, 2, 2, 1))?;
+    let (status, seat, _) = req(c
+        .post(format!("http://{a1}/api/v1/licensing/seats/acquire"))
+        .bearer_auth(&j_ok)
+        .header("Idempotency-Key", "idem_stepup_seat")
+        .header("Content-Type", "application/json")
+        .body(aifina_core::canonicalize_jcs_string(
+            &json!({"productCode":aifina_licensing::PRODUCT_CODE,
+          "executionContextId":"workbench","clientKind":"web_browser"}),
+        )?))
+    .await?;
+    assert_eq!(status, 200, "{seat}");
+    let header = aifina_core::canonicalize_jcs_string(&seat)?;
     let body = json!({"amount":{"minor":"1250050","currency":"RUB"},"targets":[{"inn":"7707083893","documentId":"pay_01J00000000000000000000001"}]});
     let amt: WireMoney = serde_json::from_value(body["amount"].clone())?;
     let (sub, org) = (ctx.actor_id.as_str(), ctx.org_id.as_str());
@@ -205,7 +217,9 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         ("idem_stepup_case_04", &p1, &bs, 403, rep),
     ] {
         let rb = c.post(&u).bearer_auth(&j_ok).header("Idempotency-Key", k);
-        let rb = rb.header("Content-Type", "application/json");
+        let rb = rb
+            .header("Content-Type", "application/json")
+            .header("X-Seat-Grant", &header);
         let (got, jb, _) = req(rb.header("X-Human-Actor-Proof", p).body(b.clone())).await?;
         assert!(got == st && (cd.is_empty() || jb["code"] == cd), "{k}:{jb}");
     }

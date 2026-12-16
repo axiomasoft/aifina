@@ -1,16 +1,21 @@
 //! Prepare signed documents through MCP and verify durable posting after restart.
-use super::{Test, decision, journal_host, write};
+use super::{Test, decision, journal_host, seated_bus::SeatedBus, write};
 use aifina_api::{
     ApiConfig, ApiState,
     mcp::{McpJsonRpcRequest, dispatch_stateless_mcp},
 };
-use aifina_core::{ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
-use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, CommandReceipt};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, PrefixedUlid, TenantCtx, canonicalize_jcs_bytes,
+};
+use aifina_ports::{
+    BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, licensing::seat_lease::SeatLeaseGrant,
+};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, with_pg_custody_context,
+    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery,
+    licensing::seat_lease_repo::with_seat_grant, with_pg_custody_context,
 };
 use aifina_store_sqlite::adapters::hitl::{Source, TOOL};
-use aifina_testkit::{document_scenario::Call, journal_fixture::cash_and_receivable_accounts};
+use aifina_testkit::journal_fixture::cash_and_receivable_accounts;
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -19,7 +24,39 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-struct Observed(PgCommandBus, Mutex<Vec<(CommandReceiptId, bool)>>);
+async fn dispatch_seated(
+    bus: &PgCommandBus,
+    fallback: &SeatLeaseGrant,
+    owner: &ActorId,
+    ctx: &TenantCtx,
+    cmd: CommandEnvelope,
+) -> Result<CommandReceipt, aifina_core::ProblemDetails> {
+    if &ctx.actor_id == owner {
+        return with_seat_grant(Some(fallback.clone()), bus.dispatch(ctx, cmd)).await;
+    }
+    let acq = CommandEnvelope {
+        command_key: "lic.seat.acquire".into(),
+        idempotency_key: CommandReceiptId::generate().to_string(),
+        payload: json!({"productCode": aifina_licensing::PRODUCT_CODE,
+            "executionContextId": ctx.session_id, "clientKind": "kiosk_pos"}),
+    };
+    let Ok(r) = bus.dispatch(ctx, acq).await else {
+        return with_seat_grant(Some(fallback.clone()), bus.dispatch(ctx, cmd)).await;
+    };
+    let Ok(grant) = serde_json::from_value::<SeatLeaseGrant>(r.data) else {
+        return with_seat_grant(Some(fallback.clone()), bus.dispatch(ctx, cmd)).await;
+    };
+    let res = with_seat_grant(Some(grant.clone()), bus.dispatch(ctx, cmd)).await;
+    let rel = CommandEnvelope {
+        command_key: "lic.seat.release".into(),
+        idempotency_key: CommandReceiptId::generate().to_string(),
+        payload: json!({}),
+    };
+    let _ = with_seat_grant(Some(grant), bus.dispatch(ctx, rel)).await;
+    res
+}
+
+struct Observed(SeatedBus, ActorId, Mutex<Vec<(CommandReceiptId, bool)>>);
 impl CommandBus for Observed {
     fn dispatch<'a>(
         &'a self,
@@ -27,8 +64,8 @@ impl CommandBus for Observed {
         cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, aifina_core::ProblemDetails>> {
         Box::pin(async move {
-            let reply = self.0.dispatch(ctx, cmd).await?;
-            self.1
+            let reply = dispatch_seated(&self.0.bus, &self.0.grant, &self.1, ctx, cmd).await?;
+            self.2
                 .lock()
                 .await
                 .push((reply.cmd_receipt_id.clone(), reply.idempotency_replayed));
@@ -183,7 +220,7 @@ async fn signed(state: &ApiState, agent: &TenantCtx, source: &Source) -> Test {
 pub(super) async fn exercise(
     admin: &PgPool,
     pool: &PgPool,
-    bus: &PgCommandBus,
+    _bus: &PgCommandBus,
     c: &TenantCtx,
     delegated: bool,
 ) -> Test {
@@ -208,14 +245,12 @@ pub(super) async fn exercise(
     tx.commit().await?;
     let router = journal_host::placement(pool, &[c]);
     let limit = Arc::new(PerOrgTokenBucket::new());
-    let observed = Arc::new(Observed(
-        PgCommandBus::new(router.clone(), limit.clone()),
-        Mutex::default(),
-    ));
+    let seated = SeatedBus::open(router.clone(), c, true).await?;
+    let observed = Arc::new(Observed(seated, c.actor_id.clone(), Mutex::default()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
         router.clone(),
-        limit.clone(),
+        limit,
         observed.clone(),
         Arc::new(PgSemanticQuery::new(router)),
         CancellationToken::new(),
@@ -256,12 +291,20 @@ pub(super) async fn exercise(
                     body["addedLines"][0]["id"] = json!(PrefixedUlid::generate("lin")?);
                 }
             }
-            journal_host::command(
-                bus,
-                &decision::person(c),
-                Call::new(key, &format!("{doc}-{key}"), body),
+            let person = decision::person(c);
+            dispatch_seated(
+                &observed.0.bus,
+                &observed.0.grant,
+                &observed.1,
+                &person,
+                CommandEnvelope {
+                    command_key: key.into(),
+                    idempotency_key: format!("{doc}-{key}"),
+                    payload: body,
+                },
             )
-            .await?;
+            .await
+            .map_err(|e| e.to_string())?;
         }
         if doc == DOC {
             signed(&state, &agent, &source).await?;
@@ -270,7 +313,7 @@ pub(super) async fn exercise(
                 .await?;
         }
     }
-    let receipts = observed.1.lock().await;
+    let receipts = observed.2.lock().await;
     assert_eq!(receipts.len(), 9);
     for [prepare, decision, replay] in receipts.as_chunks::<3>().0 {
         assert!(!prepare.1 && !decision.1 && replay.1);

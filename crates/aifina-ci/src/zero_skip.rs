@@ -3,6 +3,10 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "zero_skip/workspace.rs"]
+mod workspace;
+use workspace::run_workspace_crate_by_crate;
+
 use regex::Regex;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ItemFn};
@@ -11,7 +15,7 @@ use walkdir::WalkDir;
 use crate::{CiError, read_utf8_file, relative_slash_path};
 
 /// Parsed summary of a test run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ZeroSkipSummary {
     /// Total executed tests (`passed + failed`).
     pub executed: usize,
@@ -116,6 +120,13 @@ fn has_ignore_attr(attrs: &[Attribute]) -> bool {
 /// Parses standard `cargo test` stdout (`test result: ok. N passed; M failed; K ignored; ...`)
 /// AND JSON event lines (`{"type":"test","event":"ignored",...}` / `{"type":"suite",...}`).
 pub fn parse_cargo_test_output(output: &str) -> Result<ZeroSkipSummary, CiError> {
+    parse_cargo_test_with_mode(output, true)
+}
+
+fn parse_cargo_test_with_mode(
+    output: &str,
+    require_nonzero: bool,
+) -> Result<ZeroSkipSummary, CiError> {
     let text_summary_re =
         Regex::new(r"test result: [a-zA-Z]+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;")
             .map_err(|e| CiError::ZeroSkip(e.to_string()))?;
@@ -188,19 +199,18 @@ pub fn parse_cargo_test_output(output: &str) -> Result<ZeroSkipSummary, CiError>
             "cargo test output contained zero test suite summaries".to_owned(),
         ));
     }
-    enforce_zero_skip_summary(&summary)?;
+    enforce_summary(&summary, require_nonzero)?;
     Ok(summary)
 }
 
-/// Validates that a [`ZeroSkipSummary`] has `executed > 0`, `skipped == 0`, and `failed == 0`.
-pub fn enforce_zero_skip_summary(summary: &ZeroSkipSummary) -> Result<(), CiError> {
+fn enforce_summary(summary: &ZeroSkipSummary, require_nonzero: bool) -> Result<(), CiError> {
     if summary.skipped > 0 {
         return Err(CiError::ZeroSkip(format!(
             "{} test(s) were ignored/skipped",
             summary.skipped
         )));
     }
-    if summary.executed == 0 {
+    if require_nonzero && summary.executed == 0 {
         return Err(CiError::ZeroSkip(
             "0 tests executed (vacuous pass is forbidden)".to_owned(),
         ));
@@ -212,6 +222,11 @@ pub fn enforce_zero_skip_summary(summary: &ZeroSkipSummary) -> Result<(), CiErro
         )));
     }
     Ok(())
+}
+
+/// Validates that a [`ZeroSkipSummary`] has `executed > 0`, `skipped == 0`, and `failed == 0`.
+pub fn enforce_zero_skip_summary(summary: &ZeroSkipSummary) -> Result<(), CiError> {
+    enforce_summary(summary, true)
 }
 
 /// Runs the `zero-skip` gate for the workspace (or a specified suite/report).
@@ -237,10 +252,11 @@ pub fn run_zero_skip_gate(
 
     // 3. Execute live `cargo test` for the requested suite (`dual-db` / `property` / `all`).
     let manifest = repo_root.join("Cargo.toml");
-    let mut args: Vec<&str> = vec!["test", "--manifest-path"];
     let manifest_str = manifest.to_string_lossy().into_owned();
-    args.push(&manifest_str);
-
+    if suite == "all" || suite == "workspace" {
+        return run_workspace_crate_by_crate(repo_root, &manifest_str);
+    }
+    let mut args: Vec<&str> = vec!["test", "--manifest-path", &manifest_str];
     match suite {
         "dual-db" => {
             args.extend(["-p", "aifina-store-sqlite", "-p", "aifina-ports"]);
@@ -251,28 +267,32 @@ pub fn run_zero_skip_gate(
                 args.extend(["-p", "aifina-store-pg"]);
             }
         }
-        "property" => {
-            args.extend([
-                "-p",
-                "aifina-core",
-                "-p",
-                "aifina-ports",
-                "-p",
-                "aifina-api",
-            ]);
-        }
-        "all" | "workspace" => {
-            args.push("--workspace");
-        }
+        "property" => args.extend([
+            "-p",
+            "aifina-core",
+            "-p",
+            "aifina-ports",
+            "-p",
+            "aifina-api",
+        ]),
         other => {
             return Err(CiError::InvalidArgs(format!(
                 "unknown zero-skip suite `{other}` (expected dual-db|property|all)"
             )));
         }
     }
+    let summary = run_cargo_test_args(repo_root, &args, true)?;
+    enforce_zero_skip_summary(&summary)?;
+    Ok(summary)
+}
 
+fn run_cargo_test_args(
+    repo_root: &Path,
+    args: &[&str],
+    require_nonzero: bool,
+) -> Result<ZeroSkipSummary, CiError> {
     let output = Command::new("cargo")
-        .args(&args)
+        .args(args)
         .current_dir(repo_root)
         .output()
         .map_err(|e| CiError::ZeroSkip(format!("failed to invoke cargo test: {e}")))?;
@@ -281,15 +301,15 @@ pub fn run_zero_skip_gate(
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let summary = parse_cargo_test_output(&combined)?;
     if !output.status.success() {
         return Err(CiError::ZeroSkip(format!(
-            "cargo test failed with status {:?}:\n{}",
+            "cargo test ({}) failed with status {:?}:\n{}",
+            args.join(" "),
             output.status.code(),
             combined
         )));
     }
-    Ok(summary)
+    parse_cargo_test_with_mode(&combined, require_nonzero)
 }
 
 /// Runs the `zero-skip` gate with explicit `cargo test` arguments (e.g. `zero-skip -- -p ... --test ...`).

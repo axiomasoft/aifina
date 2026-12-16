@@ -261,10 +261,7 @@ async fn encrypted_orders_and_tombstones() -> Test {
     Ok(())
 }
 
-use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx,
-    begin_write_tx, metadata_database,
-};
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, metadata_database as database};
 use aifina_testkit::TestPg19;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -273,12 +270,15 @@ use tower::ServiceExt;
 
 #[path = "metadata_restart/http_host.rs"]
 mod http_host;
-#[path = "support/placement.rs"]
-mod placement;
+#[path = "support/seat.rs"]
+mod seat;
+use aifina_store_pg::licensing::seat_lease_repo::with_seat_grant;
+#[path = "support/journal_host.rs"]
+mod journal_host;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
+use journal_host::placement;
 const DB: &str = "enterprise";
-fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {
-    placement::placement_in(pool, contexts, DB)
-}
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 
 #[tokio::test]
@@ -287,43 +287,27 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         .get_or_init(|| TestPg19::start("enterprise", DB, "metadata_admin"))
         .as_ref()
         .map_err(Clone::clone)?;
-    let admin = PgPool::connect(&pg.dsn(DB, "postgres", "metadata_admin")).await?;
-    sqlx::raw_sql(include_str!(
-        "../../../infra/pg19/init/00_cluster_roles_and_extensions.sql"
-    ))
-    .execute(&admin)
-    .await?;
-    sqlx::raw_sql("ALTER ROLE aifina_runtime PASSWORD 'metadata_runtime'")
-        .execute(&admin)
-        .await?;
-    metadata_database::apply_dp_ddl(&admin).await?;
-    aifina_store_pg::adapters::metadata::apply_metadata_migration(&admin).await?;
-    let ctx = human_ctx("chief_accountant");
-    let other = human_ctx("chief_accountant");
-    for c in [&ctx, &other] {
-        metadata_database::seed_pg_org_and_accounts(
-            &admin,
-            c.tenant_id.as_str(),
-            c.org_id.as_str(),
-            1,
-            "ACTIVE",
-            false,
-        )
-        .await?;
-    }
-    let pool = PgPool::connect(&pg.dsn(DB, "aifina_runtime", "metadata_runtime")).await?;
-    let router = placement(&pool, &[&ctx, &other]);
-    let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
-    let q = PgSemanticQuery::new(router);
+    let ctx = journal_host::ctx();
+    let other = journal_host::ctx();
+    let contexts = [&ctx, &other];
+    let admin = journal_host::initialize(pg, &contexts).await?;
+    let (pool, bus, q) = journal_host::open(pg, &contexts).await?;
+    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &contexts))?;
+    licensed_bus::activate_license(&bus, &ctx, 1).await?;
+    let grant = seat::acquire(&bus, &ctx).await?;
     for (key, v) in base_commands() {
-        write(&bus, &ctx, key, v).await?;
+        with_seat_grant(Some(grant.clone()), write(&bus, &ctx, key, v)).await?;
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(package()?.installation_sql(true, AT)?))
         .execute(&admin)
         .await?;
     let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM pg_class WHERE relname LIKE 'ent\\_%' AND relkind='r' AND relrowsecurity AND relforcerowsecurity").fetch_one(&admin).await?;
     assert_eq!(count, 6);
-    scenario(&bus, &q, &ctx).await?;
+    with_seat_grant(Some(grant.clone()), scenario(&bus, &q, &ctx)).await?;
+    assert_eq!(
+        journal_host::query(&q, &ctx, "ent.reference", reference()).await?,
+        json!({"id":PROJECT,"name":"Harbor","archived":true})
+    );
     error(
         read(&q, &other, "ent.reference", reference())
             .await
@@ -362,6 +346,13 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         body["data"],
         json!({"id":PROJECT,"name":"Harbor","archived":true})
     );
+    let header = axum::http::HeaderValue::from_str(&aifina_core::canonicalize_jcs_string(&grant)?)?;
+    let app = app.layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            req.headers_mut().insert("x-seat-grant", header.clone());
+            async move { req }
+        },
+    ));
     let (status, _, bytes) = http_host::post(
         &app,
         "/api/v1/metadata/commands/ent.order.save",

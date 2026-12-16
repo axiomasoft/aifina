@@ -293,23 +293,41 @@ impl CapabilityTokenStore {
             return Ok(false);
         }
         let id = event["event"].as_str().ok_or_else(unavailable)?;
+        let url = reqwest::Url::parse(endpoint).map_err(|_| unavailable())?;
+        let payload = event["payload"].as_str().ok_or_else(unavailable)?;
+        // PubHub binds the buyer's delivery to a digest of the immutable outbox
+        // bytes. Generic event subscribers still receive the complete receipt.
+        let delivery = url
+            .path()
+            .strip_prefix("/v1/deliveries/")
+            .and_then(|path| path.strip_suffix("/install-receipt"));
+        let body = if let Some(id) = delivery {
+            aifina_core::PrefixedUlid::parse_with_prefix("dlv", id).map_err(|_| unavailable())?;
+            aifina_core::canonicalize_jcs_bytes(&json!({
+                "receipt_digest": hex::encode(Sha256::digest(payload.as_bytes()))
+            }))
+            .map_err(|_| unavailable())?
+        } else {
+            payload.as_bytes().to_vec()
+        };
         let response = client
             .post(endpoint)
             .header("Idempotency-Key", id)
             .header("Content-Type", "application/json")
-            .body(
-                event["payload"]
-                    .as_str()
-                    .ok_or_else(unavailable)?
-                    .to_owned(),
-            )
+            .body(body)
             .send()
             .await
             .map_err(|_| unavailable())?;
         if !response.status().is_success() {
             return Err(unavailable());
         }
-        response.bytes().await.map_err(|_| unavailable())?;
+        let reply = response.bytes().await.map_err(|_| unavailable())?;
+        if let Some(id) = delivery {
+            let ack: Value = serde_json::from_slice(&reply).map_err(|_| unavailable())?;
+            if ack["delivery_id"] != id || ack["installed"] != true {
+                return Err(unavailable());
+            }
+        }
         self.write(c, "ack", json!({"event":id,"now":0})).await?;
         Ok(true)
     }

@@ -6,6 +6,10 @@ mod journal_host;
 mod launch;
 #[path = "support/licensed_bus.rs"]
 mod licensed_bus;
+#[path = "support/seat.rs"]
+mod seat;
+use aifina_store_pg::licensing::seat_lease_repo::with_seat_grant;
+
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
@@ -327,7 +331,8 @@ async fn postgres_receipt_recovery() -> Result {
     let (pool, bus, reads) = journal_host::open(server, &[&c]).await?;
     let bus = licensed_bus::licensed_bus(bus, journal_host::placement(&pool, &[&c]))?;
     licensed_bus::activate_license(&bus, &c, 1).await?;
-    let expected = exercise(Host::Postgres(&bus, &c)).await?;
+    let grant = seat::acquire(&bus, &c).await?;
+    let expected = with_seat_grant(Some(grant), exercise(Host::Postgres(&bus, &c))).await?;
     let mut tx = pg::begin_read_tx(&pool, &scope).await?;
     let rows: Vec<(String, String)> = sqlx::query_as(EFFECTS)
         .bind(c.org_id.as_str())

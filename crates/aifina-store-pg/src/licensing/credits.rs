@@ -390,7 +390,7 @@ impl PgEntitlementStore {
         }
     }
 
-    /// Runs `EXPIRE_RELEASE` across Control Plane and all registered pod RW pools (`0` background leaks).
+    /// Runs `EXPIRE_RELEASE` across the control plane and active tenant placements.
     pub async fn expire_release_stale_credit_leases(&self) -> Result<i64, ProblemDetails> {
         let mut released = 0i64;
         if let Some(cp_pool) = self.cp_pool.as_ref() {
@@ -400,11 +400,25 @@ impl PgEntitlementStore {
                 .map_err(|e| map_sqlx_error(e, "cp_expire_release").to_problem_details())?;
             released += i64::from(n);
         }
-        for (pod_id, rw_pool) in self.router.registered_pod_rw_pools() {
-            let n: i32 = sqlx::query_scalar("SELECT axioma.lic_expire_release_ai_credits()")
-                .fetch_one(&rw_pool)
+        // Even a zero-row UPDATE fires the pod's statement-level admission guard.
+        for ctx in self.assistant_recovery_contexts().await? {
+            let org = ctx.org_id.as_str();
+            let route = self
+                .router
+                .resolve(org)
                 .await
-                .map_err(|e| map_sqlx_error(e, &pod_id).to_problem_details())?;
+                .map_err(|e| e.to_problem_details())?;
+            let scope =
+                TenantPrologueCtx::from_verified_tenant_ctx(&ctx, route.placement_epoch, false)
+                    .map_err(|e| e.to_problem_details())?;
+            let mut tx = crate::begin_write_tx(&route.rw_pool, &scope)
+                .await
+                .map_err(|e| e.to_problem_details())?;
+            let n: i32 = sqlx::query_scalar("SELECT axioma.lic_expire_release_ai_credits()")
+                .fetch_one(tx.conn())
+                .await
+                .map_err(|e| map_sqlx_error(e, org).to_problem_details())?;
+            tx.commit().await.map_err(|e| e.to_problem_details())?;
             released += i64::from(n);
         }
         Ok(released)

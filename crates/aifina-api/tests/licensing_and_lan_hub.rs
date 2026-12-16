@@ -211,7 +211,14 @@ impl Office {
                 .decode(signed["certificate"].as_str().ok_or("leaf")?)?
                 .into(),
         )?;
-        let tls = ClientConfig::builder()
+        // Workspace builds enable both providers. Match the API's ring TLS client.
+        #[expect(
+            deprecated,
+            reason = "The API selects ring in its tokio-rustls dependency"
+        )]
+        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+        let tls = ClientConfig::builder_with_provider(provider.into())
+            .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let mut stream = TlsConnector::from(std::sync::Arc::new(tls))

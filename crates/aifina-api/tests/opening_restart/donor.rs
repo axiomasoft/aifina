@@ -18,7 +18,16 @@ pub(super) fn seed(
     rel: &aifina_testkit::tax_bundle::Release,
     postgres: bool,
 ) -> Check<String> {
-    let sql = seed_ru_vat_sql(org, rel, postgres)?;
+    let mut sql = seed_ru_vat_sql(org, rel, postgres)?;
+    let presets: Value = serde_json::from_str(include_str!(
+        "../../../../packs/ru/atcp/onboarding_presets.json"
+    ))?;
+    let settings = canonicalize_jcs_string(&json!({"accounts":presets[0]["desktop"]["accounts"]}))?;
+    writeln!(
+        sql,
+        "UPDATE core_organization SET settings='{}' WHERE id='{org}';",
+        settings.replace('\'', "''")
+    )?;
     let shipment = "'S-2026-1',1000,'2026-04-20'";
     assert_eq!(sql.matches(shipment).count(), 1);
     Ok(sql.replace(shipment, "'S-2026-1',1000,'2026-01-19'"))

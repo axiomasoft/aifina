@@ -1,6 +1,7 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
 use aifina_api::{ApiState, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
+use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
 use aifina_store_pg::{
     ClaimDisasterRecoveryWriterCommand, CpRuntimeAuthorityIssuer, EffectDispatchGateway,
@@ -10,6 +11,7 @@ use aifina_store_pg::{
     cp_bump_auth_epoch, generate_lineage_uuid_v4,
     licensing::{seat_lease_repo::with_seat_grant, state_cp::sync_account_org_quotas_cp_and_pod},
 };
+use aifina_store_pg::{TenantPrologueCtx, begin_write_tx, licensing::credits::CreditEvent};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -103,6 +105,96 @@ fn issuer(cp: &PgPool) -> CpRuntimeAuthorityIssuer {
     )
 }
 
+fn entitlement(
+    cp: &PgPool,
+    dp: &PgPool,
+    inst: &str,
+) -> Res<(Arc<PlacementRouter>, PgEntitlementStore)> {
+    let routes = Arc::new(PlacementRouter::with_control_plane(cp.clone()));
+    routes.register_pod_pools(inst, dp.clone(), dp.clone());
+    let store = PgEntitlementStore::try_new(
+        routes.clone(),
+        Some(cp.clone()),
+        PgLicensingConfig {
+            verifying_keys: license_keys(),
+            custom_schema_json: None,
+            local_instance_id: None,
+            local_hw_traits: None,
+        },
+    )?;
+    Ok((routes, store))
+}
+
+async fn dispatch_ai(
+    store: &PgEntitlementStore,
+    dp: &PgPool,
+    ctx: &TenantCtx,
+) -> Res<CreditSettleRequest> {
+    let scope = TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
+    let mut tx = begin_write_tx(dp, &scope).await?;
+    let id = axioma_core::CommandReceiptId::generate().to_string();
+    let lease = axioma_core::CommandReceiptId::generate().to_string();
+    sqlx::query("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,
+        lease_token,lease_until_epoch_secs,created_at,updated_at)
+        VALUES($1,$2,'agent.provider_round',$2,repeat('a',64),'IN_PROGRESS',$3,extract(epoch from now())::bigint+300,1,1)")
+        .bind(ctx.org_id.as_str()).bind(&id).bind(&lease).execute(tx.conn()).await?;
+    tx.commit().await?;
+    let reserve = CreditReserveRequest {
+        tenant_account_id: ctx.tenant_id.to_string(),
+        org_id: ctx.org_id.to_string(),
+        billing_month: "2026-12".into(),
+        plan_id: PrefixedUlid::generate("pln")?.to_string(),
+        step: "1".into(),
+        request_fingerprint: "a".repeat(64),
+        max_estimated_minor: 5000,
+        requested_ttl_secs: 300,
+        tx1_binding: Some(Tx1LeaseBinding {
+            cmd_receipt_id: id,
+            lease_token: lease,
+            deadline_epoch_secs: None,
+        }),
+    };
+    let hold = store.reserve_ai_credits(ctx, &reserve).await?;
+    let req = CreditSettleRequest {
+        tenant_account_id: ctx.tenant_id.to_string(),
+        billing_month: "2027-01".into(),
+        operation_key: hold.operation_key_uuid,
+        lease_token: hold.lease_token,
+        actual_minor: 4321,
+    };
+    store
+        .apply_credit_event(ctx, &req, CreditEvent::Dispatch)
+        .await?;
+    Ok(req)
+}
+
+async fn wallet(cp: &PgPool, ctx: &TenantCtx, state: &str, held: i64, spent: i64) -> Res {
+    // Activation also seeds an empty wallet for the renewal month. Include
+    // every reservation and every nonzero balance, even outside December.
+    let rows: Vec<(String, String, i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT b.period_ym,r.state,b.reserved_minor,b.spent_minor,r.settled_minor,r.currency
+         FROM aifina_cp.cp_account_ai_credit_budget b
+         LEFT JOIN aifina_cp.cp_account_ai_credit_reservation r USING(tenant_account_id,period_ym)
+         WHERE b.tenant_account_id=$1 AND
+            (r.id IS NOT NULL OR b.spent_minor<>0 OR b.reserved_minor<>0 OR b.debt_minor<>0)",
+    )
+    .bind(ctx.tenant_id.as_str())
+    .fetch_all(cp)
+    .await?;
+    assert_eq!(
+        rows,
+        [(
+            "2026-12".into(),
+            state.into(),
+            held,
+            spent,
+            spent,
+            "RUB".into()
+        )]
+    );
+    Ok(())
+}
+
 pub(super) async fn exercise(
     pg: &TestPg19,
     cp: &PgPool,
@@ -129,7 +221,13 @@ pub(super) async fn exercise(
     };
     let token = boot(&original).await?;
     session(cp, ctx, 1, 201, "").await?;
+    let (_, original_store) = entitlement(cp, dp, inst)?;
+    let mut usage = dispatch_ai(&original_store, dp, ctx).await?;
     snapshot(pg, cp).await?;
+    // The provider observed usage after the restore point. Lose the SETTLE response.
+    original_store.settle_ai_credits(ctx, &usage).await?;
+    drop(original_store);
+    wallet(cp, ctx, "SETTLED", 0, 4321).await?;
     let payment = ExternalEffectSendRequest {
         org_id: org.into(),
         cmd_id: "cmd_01J00000000000000000000009".into(),
@@ -194,6 +292,32 @@ pub(super) async fn exercise(
     assert!(fenced().await?);
     assert_eq!(activate(&restored, tenant, 2).await?, paid);
     assert_eq!(hash().await?, paid);
+    wallet(&restored, ctx, "DISPATCHING", 5000, 0).await?;
+    for _ in 0..2 {
+        let (_, reopened) = entitlement(&restored, dp, inst)?;
+        let result = reopened.settle_ai_credits(ctx, &usage).await?.ledger;
+        assert_eq!(
+            (
+                result.reserved_minor,
+                result.spent_minor,
+                result.limit_minor
+            ),
+            (0, 4321, 500000)
+        );
+        wallet(&restored, ctx, "SETTLED", 0, 4321).await?;
+    }
+    usage.actual_minor = 4322;
+    let (_, reopened) = entitlement(&restored, dp, inst)?;
+    let conflict = reopened
+        .settle_ai_credits(ctx, &usage)
+        .await
+        .err()
+        .ok_or("accepted conflicting settlement")?;
+    assert_eq!(
+        (conflict.status, conflict.code.as_str()),
+        (409, "aifina.conflict.revision_mismatch")
+    );
+    assert!(fenced().await?);
     // 4. Probe both stale dimensions and the still-unexpired zombie token while quarantined.
     session(&restored, ctx, 1, 401, "aifina.auth.policy_epoch_stale").await?;
     session(&restored, ctx, 2, 401, "aifina.auth.partner_staff_revoked").await?;
@@ -238,18 +362,7 @@ pub(super) async fn exercise(
     };
     let err = promote(&command).await.err().ok_or("seat required")?;
     assert_eq!(err.to_problem_details().code, "SEAT_LEASE_INVALID");
-    let routes = Arc::new(PlacementRouter::with_control_plane(restored.clone()));
-    routes.register_pod_pools(inst, dp.clone(), dp.clone());
-    let store = PgEntitlementStore::try_new(
-        routes.clone(),
-        Some(restored.clone()),
-        PgLicensingConfig {
-            verifying_keys: license_keys(),
-            custom_schema_json: None,
-            local_instance_id: None,
-            local_hw_traits: None,
-        },
-    )?;
+    let (routes, store) = entitlement(&restored, dp, inst)?;
     let bus = PgCommandBus::new(routes, Default::default()).with_entitlement_store(store.into());
     let seat = bus.dispatch(ctx, CommandEnvelope {
         command_key: "lic.seat.acquire".into(),
@@ -267,6 +380,8 @@ pub(super) async fn exercise(
         (promoted.promoted_writer_epoch, promoted.quarantined_count),
         (3, 0)
     );
+    assert!(!fenced().await?);
+    wallet(&restored, ctx, "SETTLED", 0, 4321).await?;
     let live = boot(&auth).await?;
     let replay = send(&auth, &live).await?;
     assert_eq!(replay.external_receipt_ref.as_deref(), Some("paid"));

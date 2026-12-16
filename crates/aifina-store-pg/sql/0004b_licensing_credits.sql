@@ -302,7 +302,7 @@ GRANT EXECUTE ON FUNCTION axioma.lic_settle_ai_credits(TEXT, BIGINT, TEXT, TEXT,
 CREATE OR REPLACE FUNCTION axioma.lic_expire_release_ai_credits()
 RETURNS INTEGER
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog
 AS $$
 DECLARE
@@ -314,7 +314,7 @@ BEGIN
     FOR v_cand IN
         SELECT org_id, period_ym, operation_key_uuid
         FROM public.lic_ai_credit_reservation
-        WHERE state = 'HELD'
+        WHERE org_id = axioma.current_org_id() AND state = 'HELD'
           AND lease_expires_at <= now()
         ORDER BY org_id, period_ym, operation_key_uuid
     LOOP
@@ -349,7 +349,7 @@ BEGIN
         END IF;
     END LOOP;
     UPDATE public.lic_ai_credit_budget SET carry_ticks=0
-    WHERE period_ym < to_char(now() AT TIME ZONE 'UTC','YYYY-MM') AND carry_ticks>0;
+    WHERE org_id = axioma.current_org_id() AND period_ym < to_char(now() AT TIME ZONE 'UTC','YYYY-MM') AND carry_ticks>0;
     RETURN v_count;
 END;
 $$;

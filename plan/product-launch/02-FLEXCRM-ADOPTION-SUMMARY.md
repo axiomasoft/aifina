@@ -1,7 +1,7 @@
 # Резюме передачи в FlexCRM (FlexCRM Adoption Handoff — Актуализировано по итогам Этапа 2)
 
-> **Статус:** Замороженный контрактный документ Этапа 2 (заполняется точными тегами релизов `v0.1.x` на финише `W1-M8`).  
-> **Жёсткое правило:** Репозиторий `~/projects/flexcrm` в течение всего Слоя 1 **НЕ редактируется (0 коммитов)**. Все общие пакеты гарантированно проходят транзитивный CI **`ZeroLaravelGate`** (`composer why illuminate/*` = 0 под `conflict: { "laravel/framework": "*" }`) и правило **`S21: Load zero vendor migrations`**, чтобы FlexCRM подключил их в `W2-08` без единого конфликта.
+> **Передача заблокирована.** На 15.12.2026 зафиксированы исходные ревизии из локальных репозиториев. Релизных тегов `v0.1.x` на этих ревизиях нет. Результаты проверок приведены в [отчёте приёмки](wave1/LAYER1-GREEN-REPORT.md).
+> **Жёсткое правило:** Репозиторий `~/projects/flexcrm` в течение всего Слоя 1 **НЕ редактируется (0 коммитов)**. Для переносимых PHP-пакетов обязательны транзитивный CI **`ZeroLaravelGate`** (`composer why illuminate/*` = 0 под `conflict: { "laravel/framework": "*" }`) и правило **`S21: Load zero vendor migrations`** до подключения в `W2-08`.
 
 ---
 
@@ -19,12 +19,18 @@
 
 ---
 
-## 2. Чеклист версий при передаче в FlexCRM (заполняется в `W1-M8`)
+## 2. Ревизии для передачи
 
-- [ ] `axiomasoft/paritone-php` + `axioma/paritone-migrate-php` — `v0.1.x` (транзитивный `ZeroLaravelGate` GREEN на PHP 8.6)
-- [ ] `axiomasoft/portal-kit-core` + `axiomasoft/portal-kit-oidc` — `v0.1.x` (транзитивный `ZeroLaravelGate` GREEN на PHP 8.6)
-- [ ] `@axiomasoft/portal-kit-ui` + `@themeply/vue` — `v0.1.x` (Vue 3.5 + Nuxt UI v4)
-- [ ] `axiomasoft/tariffler` — `v0.1.x` (`paritone-migrations.v1`, 0 `loadMigrationsFrom()`)
-- [ ] `axiomasoft/pubhub` + `pubhub-client` — `v0.1.x`
-- [ ] `axiomasoft/billium-rust` — подтверждённый релиз с `QuoteSnapshot` (в `W2-03`: pure-PHP `billium-client-php`)
-- [ ] `<aifina-deal-invoices>` (Vanilla TS Shadow DOM, `<= 25 KiB gzipped`) + `aifina.federation.*`
+Проверка по `git rev-parse HEAD`, `git tag --points-at HEAD` и `git describe --tags --always`. Для встроенного компонента указан последний коммит исходника и сборщика. Версии из манифестов приведены отдельно от тегов Git.
+
+| Репозиторий и артефакт | SHA исходника | Версия и доступность |
+|---|---|---|
+| `paritone` · `axiomasoft/paritone-php`, `axioma/paritone-migrate-php` | `27d3e21acb84d6ad4e8f9cd86d5dfdab54638d93` | Контракт `v1`, Rust migrator `0.1.0`. У PHP-пакетов нет тега. |
+| `portal-kit` · `axiomasoft/portal-kit-core`, `axiomasoft/portal-kit-oidc`, `@axiomasoft/portal-kit-ui` | `c856176b94b9e8e917425cabfa2200aa89da95b7` | Composer path задаёт `0.1.0`. UI помечен `private`. Тега нет. |
+| `pubhub` · служба публикации и `axiomasoft/pubhub` | `9a34b34e57683eaba1185c95b504387c9ba4e945` | Cargo `0.1.0`, `publish = false`. Отдельного релиза `pubhub-client` нет. HTTP-клиент находится в `portal-kit/packages/laravel/src/Http/PubHub.php`. |
+| `tariffler` · `axiomasoft/tariffler` | `371dcbd8b064215dd9c4cff34e74ed26997198d7` | `v0.1.0-11-g371dcbd`. Тег `v0.1.0` указывает на `dd76560b591eda93035de16e3e649688108efcab`, на 11 коммитов раньше. |
+| `billium-rust` · `QuoteSnapshot` | `434971e30974d0a38cabc9eff06dc687fc8784d6` | Workspace `0.1.0`, тега нет. |
+| `themeon` · `@themeply/vue` | `372e439983ee38db8832487272224a8c33db995c` | `0.1-10-g372e439`, пакет `0.0.0`. AiFina использует локальные архивы из `apps/aifina-web/vendor`. |
+| `aifina` · `<aifina-deal-invoices>` | `06e5b3ecf168f90f9c5abc8b3be9c972e516e96a` | Встроенная сборка `pnpm --dir apps/aifina-web run build:embed`, 5 332 байта gzip при лимите 25 КиБ. Отдельного тега нет. |
+
+При подготовке релиза сверить SHA каждого тега с проверенной ревизией. До публикации нельзя считать диапазон `^0.1` воспроизводимой ссылкой на эти изменения. Для PHP проверены установленные инструменты на PHP 8.4.28. Совместимость с PHP 8.6 требует отдельного прогона.

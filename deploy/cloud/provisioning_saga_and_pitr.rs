@@ -62,8 +62,18 @@ fn license_keys() -> TrustedKeyRing {
 }
 async fn activate(cp: &PgPool, tenant: &str, seq: i64) -> Res<String> {
     let raw = signed_license_for_account(&test_signing_key(), tenant, seq, "2029-12-31T23:59:59Z")?;
-    let envelope =
-        axioma_core::canonicalize_jcs_string(&serde_json::from_str::<Value>(&raw)?["envelope"])?;
+    // Exercise the same signed metered entitlement before and after the restore.
+    let mut payload = serde_json::from_str::<Value>(&raw)?["envelope"]["payload"].take();
+    payload["planeCTariffler"]["activeSlots"] = json!(["app:accounting", "addon:ai_metered"]);
+    let mut ring = aifina_licensing::versioned::TrustedKeyRing::empty();
+    ring.insert(KEY_ID, test_signing_key().verifying_key());
+    let envelope = aifina_licensing::versioned::axlic_issuer::sign_payload_value_as_axlic(
+        KEY_ID,
+        &test_signing_key(),
+        &payload,
+        &ring,
+    )?
+    .envelope_jcs;
     let license = verify_installed_axlic(&envelope, &license_keys(), None)?;
     let result = apply_envelope_to_cp(cp, &license, PlaneAState::Valid, NOW, NOW).await?;
     assert_eq!(

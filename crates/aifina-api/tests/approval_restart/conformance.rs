@@ -1,8 +1,7 @@
 //! Exercise the durable invocation boundary against the v1 behavior corpus.
 //! The external provider gets only inputs. Match committed evidence against fixture literals.
 use aifina_core::{
-    ActorId, CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string,
-    jcs_sha256_hex,
+    CommandReceiptId, PrefixedUlid, SessionId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
 use aifina_ports::{
     CommandBus, SemanticQuery,
@@ -13,17 +12,38 @@ use aifina_store_sqlite::adapters::{
     assistant_metering::{Change, VaultUpdate},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 #[path = "scripts.rs"]
 mod scripts;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../packages/agentools");
+
+fn agentools_root() -> PathBuf {
+    if let Some(root) = std::env::var_os("AIFINA_PROJECTS_ROOT").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(root).join("packages/agentools");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    let rel = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/agentools");
+    if rel.is_dir() {
+        return rel;
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join("projects/packages/agentools");
+    }
+    rel
+}
 
 fn corpus() -> Test<BTreeMap<String, Value>> {
+    let root = agentools_root();
     let mut cases = BTreeMap::new();
     for (level, count) in [("l1", 120), ("l2", 56), ("l3", 37)] {
         let start = cases.len();
-        for entry in fs::read_dir(Path::new(ROOT).join("fixtures/v1/vectors").join(level))? {
+        for entry in fs::read_dir(root.join("fixtures/v1/vectors").join(level))? {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;
@@ -89,7 +109,6 @@ pub(super) async fn exercise(
     let mut passed = 0;
     for (id, case) in corpus()? {
         let ctx = TenantCtx {
-            actor_id: ActorId::generate(),
             session_id: SessionId::generate(),
             correlation_id: CommandReceiptId::generate(),
             ..owner.clone()

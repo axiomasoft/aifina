@@ -14,8 +14,12 @@ mod conformance;
 mod decision;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
 #[path = "approval_restart/posting.rs"]
 mod posting;
+#[path = "support/seated_bus.rs"]
+mod seated_bus;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DB: &str = "approval_journal";
@@ -305,7 +309,10 @@ async fn approval_history_and_signed_posting() -> Test {
         assert!(agent_events::project(&reads, other, id).await?.data["event"].is_null());
         isolation(&pool, &owner, other).await?;
     }
-    conformance::exercise(&bus, &reads, &foreign, 201).await?;
+    let foreign_bus =
+        seated_bus::SeatedBus::open(journal_host::placement(&pool, &contexts), &foreign, true)
+            .await?;
+    conformance::exercise(&foreign_bus, &reads, &foreign, 201).await?;
     let mut tx = write(&pool, &foreign).await?;
     let totals: (i64, i64) = sqlx::query_as(
         "SELECT count(*), count(DISTINCT e.metadata::jsonb->>'vector')

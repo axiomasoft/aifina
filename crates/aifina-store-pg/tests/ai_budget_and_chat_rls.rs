@@ -254,7 +254,7 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
     let scope = TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)?;
     let mut tx = begin_write_tx(&pool, &scope).await?;
     let mut requests = Vec::new();
-    for _ in 0..11 {
+    for _ in 0..12 {
         let id = CommandReceiptId::generate().to_string();
         let lease = CommandReceiptId::generate().to_string();
         sqlx::query("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,lease_token,lease_until_epoch_secs,created_at,updated_at)
@@ -284,6 +284,20 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
         lease_token: hold.lease_token,
         actual_minor: 4321,
     };
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 0);
+    let expired = pod.reserve_ai_credits(&ctx, &requests.remove(0)).await?;
+    let mut tx = begin_write_tx(&pool, &scope).await?;
+    let changed = sqlx::query("UPDATE lic_ai_credit_reservation SET lease_expires_at=now() WHERE org_id=$1 AND operation_key_uuid=$2")
+        .bind(org).bind(&expired.operation_key_uuid).execute(tx.conn()).await?;
+    assert_eq!(changed.rows_affected(), 1);
+    tx.commit().await?;
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 1);
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 0);
+    let mut tx = begin_write_tx(&pool, &scope).await?;
+    let state: (String,i64,i64) = sqlx::query_as("SELECT r.state,b.reserved_minor,b.spent_minor FROM lic_ai_credit_reservation r JOIN lic_ai_credit_budget b USING(org_id,period_ym) WHERE r.org_id=$1 AND r.operation_key_uuid=$2")
+        .bind(org).bind(&expired.operation_key_uuid).fetch_one(tx.conn()).await?;
+    assert_eq!(state, ("EXPIRED".into(), 0, 0));
+    tx.commit().await?;
     let local = settle(pod.reserve_ai_credits(&ctx, &requests.remove(0)).await?);
     pod.apply_credit_event(&ctx, &local, CreditEvent::Dispatch)
         .await?;
