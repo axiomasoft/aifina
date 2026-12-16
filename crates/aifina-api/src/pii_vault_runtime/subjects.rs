@@ -174,6 +174,8 @@ impl PiiVaultRuntime {
             correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         self.create_person_subject_for_ctx(
             &synthetic_ctx,

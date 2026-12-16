@@ -38,6 +38,8 @@ fn failed_movement_flush_rolls_back_both_series_and_all_slots() -> Result<()> {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let dir = "dir_01J00000000000000000000011";
     let doc = DocumentId::generate();
@@ -112,6 +114,8 @@ fn dr_reconciled_authority_watermark_advances_sequence_without_wedging() -> Resu
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let series =
         serde_json::to_string(&(ctx.org_id.as_str(), "REGISTER_MOVEMENT", 2026_i16, "NODE_A"))?;
@@ -185,6 +189,8 @@ fn closed_register_period_blocks_accrual_and_allows_negative_displacement_in_ope
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     run(
         &mut c,

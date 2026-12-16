@@ -69,6 +69,8 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
             correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         es.activate_axlic_for_ctx(&boot_ctx, &raw_axlic, now_secs)
             .await

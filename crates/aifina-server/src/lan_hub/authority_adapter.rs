@@ -78,6 +78,8 @@ impl LocalLanAuthorityAdapter {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let session_key = key(&home, "sessions", false)?;
         Ok(Self {

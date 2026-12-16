@@ -31,6 +31,8 @@ fn posting_hook_atomic_command() -> Result<()> {
         correlation_id: CommandReceiptId::generate(),
         policy_epoch: 1,
         staff_epoch: 1,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     conn.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','US','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",params![ctx.org_id.as_str(),ctx.tenant_id.as_str()])?;
     conn.execute_batch(&cash_and_receivable_accounts(ctx.org_id.as_str(), "USD"))?;

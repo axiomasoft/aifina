@@ -118,6 +118,8 @@ async fn scenario_runner_pg_dispatch_checks_abilities_before_routing() {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let router = Arc::new(crate::PlacementRouter::new_empty());
     let bus = crate::PgCommandBus::new(router.clone(), Arc::default());

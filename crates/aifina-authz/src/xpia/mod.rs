@@ -60,6 +60,8 @@ mod tests {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: String::new(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let proof = HumanActorProof {
             actor_user_id: ctx.actor_id.clone(),

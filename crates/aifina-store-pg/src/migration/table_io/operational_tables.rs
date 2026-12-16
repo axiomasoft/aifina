@@ -54,57 +54,6 @@ pub(super) fn extra_table_metas() -> Vec<MigrationTableMeta> {
             ],
         },
         MigrationTableMeta {
-            name: "sync_entity_changelog".to_owned(),
-            org_col: "org_id".to_owned(),
-            pk_cols: vec!["org_id".to_owned(), "id".to_owned()],
-            conflict_cols: vec!["org_id".to_owned(), "id".to_owned()],
-            bucket_col: "id".to_owned(),
-            upserts: Default::default(),
-            append_only_do_nothing: false,
-            columns: vec![
-                ColMeta {
-                    name: "org_id".into(),
-                    ty: ColBindType::Text,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "entity_table".into(),
-                    ty: ColBindType::Text,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "id".into(),
-                    ty: ColBindType::Text,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "server_commit_seq".into(),
-                    ty: ColBindType::BigInt,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "op_kind".into(),
-                    ty: ColBindType::Text,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "row_version".into(),
-                    ty: ColBindType::BigInt,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "payload_jcs".into(),
-                    ty: ColBindType::Text,
-                    nullable: false,
-                },
-                ColMeta {
-                    name: "updated_at_ms".into(),
-                    ty: ColBindType::BigInt,
-                    nullable: false,
-                },
-            ],
-        },
-        MigrationTableMeta {
             name: "sys_external_effect_intent".to_owned(),
             org_col: "org_id".to_owned(),
             pk_cols: vec!["org_id".to_owned(), "cmd_id".to_owned()],

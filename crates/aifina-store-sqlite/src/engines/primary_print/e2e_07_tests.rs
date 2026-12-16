@@ -52,6 +52,8 @@ fn setup_e2e_07(pack: &RuVatPackConfig) -> (Connection, TenantCtx, TaxId, PartyI
         correlation_id: CommandReceiptId::generate(),
         policy_epoch: 1,
         staff_epoch: 1,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let [pkg, jur, pki, reg, fu, ev] = std::array::from_fn(|_| TaxId::generate());
     let pty = PartyId::generate();

@@ -151,6 +151,8 @@ fn owner() -> TenantCtx {
         visible_direction_ids: "*".into(),
         read_sensitive: false,
         correlation_id: CommandReceiptId::from_parts(0, 0, 1),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

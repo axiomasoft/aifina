@@ -26,6 +26,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/seams/catering/shifts", post(shifts))
         .route("/api/v1/seams/catering/kitchen-consumption", post(kitchen))
         .route("/api/v1/seams/catering/inventory-sheets", post(inventory))
+        .route("/api/v1/seams/catering/valuations", post(valuate))
         .route("/api/v1/seams/catering/tax-delta", get(delta))
         .route(
             "/api/v1/seams/catering/status/{external_doc_ref}",
@@ -48,6 +49,11 @@ ingress!(
     inventory,
     "/api/v1/seams/catering/inventory-sheets",
     catering::INVENTORY
+);
+ingress!(
+    valuate,
+    "/api/v1/seams/catering/valuations",
+    catering::VALUATE
 );
 async fn execute_catering_query(
     s: &ApiState,

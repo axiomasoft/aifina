@@ -295,7 +295,12 @@ impl PgEntitlementStore {
         )
         .bind(aifina_licensing::PRODUCT_CODE)
         .bind(p.envelope_seq)
-        .bind(i64::from(p.plane_c_tariffler.quotas.max_concurrent_seats))
+        .bind(i64::from(
+            p.plane_c_tariffler
+                .quotas
+                .max_concurrent_seats
+                .unwrap_or(u32::MAX),
+        ))
         .execute(tx.conn())
         .await
         .map_err(|e| map_sqlx_error(e, ctx.org_id.as_str()).to_problem_details())?;
@@ -309,7 +314,10 @@ impl PgEntitlementStore {
                 route.placement_epoch,
                 &p.account_id,
                 &scope_key,
-                p.plane_c_tariffler.quotas.max_active_orgs,
+                p.plane_c_tariffler
+                    .quotas
+                    .max_active_orgs
+                    .unwrap_or(u32::MAX),
                 now_secs,
             )
             .await?;

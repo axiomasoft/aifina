@@ -154,6 +154,8 @@ async fn receipt_replay_preserves_dual_control_and_payroll_sensitivity() -> Resu
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let ctx_owner_chief = TenantCtx {
         active_role_id: "chief_accountant".to_owned(),

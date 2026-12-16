@@ -220,8 +220,8 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|p| {
                 format!(
-                    "initial ControLLM credit lease recovery failed ({})",
-                    p.code
+                    "initial ControLLM credit lease recovery failed ({}: {})",
+                    p.code, p.detail
                 )
             })?;
         if released > 0 {
@@ -255,6 +255,8 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
             correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         state
             .verify_authority_boot_admission(&boot_ctx, route.placement_epoch, None, now_ms)

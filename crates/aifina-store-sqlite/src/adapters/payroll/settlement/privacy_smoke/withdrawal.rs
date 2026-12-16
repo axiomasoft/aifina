@@ -34,6 +34,8 @@ async fn withdrawal_preserves_archive() -> std::result::Result<(), Error> {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let org = ctx.org_id.as_str();
     let hire_p = json!({

@@ -79,6 +79,8 @@ impl PgFileCustody {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: String::new(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         (fallback_ctx, false)
     }

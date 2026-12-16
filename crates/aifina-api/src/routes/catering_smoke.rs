@@ -270,6 +270,45 @@ async fn inventory_zero_qty_and_doc_status_lookup() -> Result<(), Error> {
     assert_eq!(doc_status["status"], "PENDING_VALUATION");
     assert!(doc_status["journalId"].is_null());
 
+    let val = json!({
+        "schema": "resto.stock_valuation.v1",
+        "externalDocRef": "doc-zero-qty",
+        "eventKind": "resto.inventory_sheet.finalized.v1",
+        "valuationRef": "smoke-inv-val-1",
+        "shortage": {"minor": "25000", "currency": "RUB"},
+        "normBasis": {"minor": "25000", "currency": "RUB"},
+        "norm": "documented_allowance",
+        "employeeLiable": false,
+        "shortageGroup": ["2026-04", "chef", "dairy"],
+        "fairValue": {"minor": "0", "currency": "RUB"},
+        "period": "2026-04",
+        "custodian": "chef",
+        "comparisonGroup": "dairy"
+    });
+    let (status, unlicensed_val) = unlicensed
+        .request("valuations", &val, &val, 6, "pos")
+        .await?;
+    assert_eq!(
+        (status, unlicensed_val["code"].as_str()),
+        (402, Some("aifina.lic.slot_resto_required"))
+    );
+    let (status, val_ok) = f.request("valuations", &val, &val, 7, "pos").await?;
+    assert_eq!(status, 200, "{val_ok}");
+    assert_eq!(val_ok["data"]["status"], "POSTED");
+    let jid = val_ok["data"]["journalId"].as_str().ok_or("journalId")?;
+    let (status, val_replay) = f.request("valuations", &val, &val, 8, "pos").await?;
+    assert_eq!(status, 200, "{val_replay}");
+    assert_eq!(val_replay["data"]["journalId"], jid);
+    let mut val_conflict = val;
+    val_conflict["shortage"] = json!({"minor": "25001", "currency": "RUB"});
+    let (status, conflict) = f
+        .request("valuations", &val_conflict, &val_conflict, 9, "pos")
+        .await?;
+    assert_eq!(
+        (status, conflict["code"].as_str()),
+        (409, Some("aifina.idempotency.fingerprint_mismatch"))
+    );
+
     let (status, not_found) = f
         .request(
             "status/missing-doc-ref",

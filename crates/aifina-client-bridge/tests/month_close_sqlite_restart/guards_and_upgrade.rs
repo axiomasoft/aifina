@@ -286,6 +286,8 @@ pub(super) fn assert_restricted_direction_payroll_summary(
         visible_direction_ids: dir_a.to_owned(),
         read_sensitive: false,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let page = aifina_store_sqlite::adapters::payroll::reads::query(
         conn,

@@ -123,6 +123,10 @@ BEGIN
     IF TG_TABLE_NAME = 'core_organization' AND current_user = 'axioma_ledger_guard' THEN
         RETURN NULL;
     END IF;
+    IF TG_TABLE_NAME IN ('lic_ai_credit_budget', 'lic_ai_credit_reservation')
+        AND current_user = 'aifina_owner' THEN
+        RETURN NULL;
+    END IF;
     IF TG_TABLE_NAME = 'core_organization' AND TG_OP = 'INSERT' THEN
         IF axioma.is_sandbox() THEN
             RAISE EXCEPTION 'ERR_SANDBOX_WRITE_FORBIDDEN: production write rejected in sandbox session'

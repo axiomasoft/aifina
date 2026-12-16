@@ -49,6 +49,8 @@ pub(super) async fn verify_bank_account(ctx: VerifyBankAccountContext<'_>) -> Re
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let ctx_owner = TenantCtx {
         active_role_id: "owner".to_owned(),

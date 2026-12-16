@@ -86,6 +86,8 @@ fn isolation(db: &Connection, tenant_id: TenantId) -> Res {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     organization(db, &ctx.org_id, &ctx.tenant_id)?;
     db.execute_batch(&lease::prior(&ctx.org_id))?;

@@ -305,6 +305,8 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let aud_prologue =
         build_validated_8guc_prologue(&sample_ctx, false, 3).map_err(|e| e.detail)?;
@@ -362,6 +364,8 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let direct_mixed_key = "direct_bus_cross_inn_0123456789a";
     let direct_err = cmd_bus

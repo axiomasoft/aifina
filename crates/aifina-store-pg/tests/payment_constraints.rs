@@ -149,6 +149,8 @@ async fn payment_checks_after_upgrade_and_pool_restart() -> Test {
             correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let mut tx = begin_write_tx(&pool, &owner).await?;
         for edit in bank_day::edits() {

@@ -411,6 +411,8 @@ mod tests {
             correlation_id: CommandReceiptId::from_parts(1, 0, 9),
             visible_direction_ids: "*".into(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let receipt_json = serde_json::to_vec(&json!({
             "bankDraftId": "drf-900",

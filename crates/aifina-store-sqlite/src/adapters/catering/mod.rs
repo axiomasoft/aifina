@@ -2,6 +2,7 @@
 mod apply;
 mod evidence;
 mod journal;
+mod valuate;
 use super::{metadata::Repository, sibling::SeamCommandSpec};
 use crate::standalone_db_opener::{LocalImmediateTx, verify_foreign_keys_barrier};
 use aifina_bridges::sibling::{deal::invalid, denied, unavailable};
@@ -24,10 +25,18 @@ pub const SHIFT: &str = "catering.shift";
 pub const KITCHEN: &str = "catering.kitchen";
 /// Final count import.
 pub const INVENTORY: &str = "catering.inventory";
+/// Idempotent `PENDING_VALUATION -> POSTED` stock valuation transition.
+pub const VALUATE: &str = "catering.valuate";
 /// Saved annual tax decision.
 pub const DELTA: &str = "catering.tax_delta";
 /// Consumption or inventory document valuation status lookup.
 pub const STATUS: &str = "catering.doc_status";
+/// Wire schema for kitchen consumption events.
+pub const KITCHEN_SCHEMA: &str = "resto.kitchen_consumption.v1";
+/// Wire schema for finalized inventory sheet events.
+pub const INVENTORY_SCHEMA: &str = "resto.inventory_sheet.finalized.v1";
+/// Wire schema for stock valuation posting transitions.
+pub const VALUATION_SCHEMA: &str = "resto.stock_valuation.v1";
 pub(super) const fn policy(key: &'static str) -> SeamCommandSpec {
     SeamCommandSpec {
         key,
@@ -58,11 +67,23 @@ impl Admission {
             return Err(denied());
         }
 
-        if !matches!(key, DELTA | STATUS) {
+        if key == VALUATE {
+            if event["schema"] != VALUATION_SCHEMA {
+                return Err(invalid("wrong source schema"));
+            }
+            field(event, "externalDocRef")?;
+            if let Some(kind) = event.get("eventKind").filter(|v| !v.is_null())
+                && !kind
+                    .as_str()
+                    .is_some_and(|k| matches!(k, KITCHEN_SCHEMA | INVENTORY_SCHEMA))
+            {
+                return Err(invalid("eventKind"));
+            }
+        } else if !matches!(key, DELTA | STATUS) {
             let (schema, id) = match key {
                 SHIFT => (aifina_bridges::shift_close::SHIFT_SCHEMA, "shiftUlid"),
-                KITCHEN => ("resto.kitchen_consumption.v1", "externalDocRef"),
-                INVENTORY => ("resto.inventory_sheet.finalized.v1", "externalDocRef"),
+                KITCHEN => (KITCHEN_SCHEMA, "externalDocRef"),
+                INVENTORY => (INVENTORY_SCHEMA, "externalDocRef"),
                 _ => return Err(denied()),
             };
             if event["schema"] != schema {
@@ -97,7 +118,10 @@ impl Admission {
     }
     /// Whether this admission identifies a restaurant command or read.
     pub fn is_catering(&self) -> bool {
-        matches!(self.key, SHIFT | KITCHEN | INVENTORY | DELTA | STATUS)
+        matches!(
+            self.key,
+            SHIFT | KITCHEN | INVENTORY | VALUATE | DELTA | STATUS
+        )
     }
     /// Validate the dispatch context before reserving a writer.
     pub fn check(&self, ctx: &TenantCtx, cmd: &CommandEnvelope) -> Result<()> {

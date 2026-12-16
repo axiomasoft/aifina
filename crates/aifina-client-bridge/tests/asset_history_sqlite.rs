@@ -85,6 +85,8 @@ fn sibling_scope(db: &Connection, org: OrgId, tenant_id: aifina_core::TenantId) 
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let control = "ast_01J00000000000000000000189";
     db.execute_batch(&history(&ctx.org_id).replace(ASSET, control))?;

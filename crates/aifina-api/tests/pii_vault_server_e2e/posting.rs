@@ -136,6 +136,8 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     state1
         .pii_vault

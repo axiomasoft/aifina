@@ -293,6 +293,8 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let Err(err_tok) = rep_a
         .command_bus

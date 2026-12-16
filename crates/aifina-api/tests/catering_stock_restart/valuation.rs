@@ -1,6 +1,7 @@
 //! Deterministic stock inputs and expected business rows for competing-writer tests.
 use super::*;
 const KITCHEN: &str = "/api/v1/seams/catering/kitchen-consumption";
+const VALUATE: &str = "/api/v1/seams/catering/valuations";
 const WH: &str = "cst_00000000000000000000000001";
 const EXPECT: [(&str, i64, i64); 2] = [("FIFO", 100, 500), ("AVCO", 150, 450)];
 fn sku(method: &str) -> &'static str {
@@ -68,6 +69,26 @@ fn body(method: &str, tag: u32, n: i64, amount: Option<i64>, account: &str) -> V
     }
     v
 }
+pub(super) async fn acquire_seat(
+    router: &Arc<pg::PlacementRouter>,
+    store: &Arc<pg::PgEntitlementStore>,
+    ctx: &TenantCtx,
+) -> Test<SeatLeaseGrant> {
+    let bus = pg::PgCommandBus::new(router.clone(), Arc::new(pg::PerOrgTokenBucket::new()))
+        .with_entitlement_store(store.clone());
+    let g = bus
+        .dispatch(
+            ctx,
+            CommandEnvelope {
+                command_key: "lic.seat.acquire".into(),
+                idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
+                payload: json!({"productCode":aifina_licensing::PRODUCT_CODE,"executionContextId":"catering-stock","clientKind":"kiosk_pos"}),
+            },
+        )
+        .await?;
+    Ok(serde_json::from_value(g.data)?)
+}
+
 pub(super) async fn replay(h: &Host) -> Test {
     let Some(server) = &h.server else {
         return Ok(());
@@ -82,7 +103,11 @@ pub(super) async fn replay(h: &Host) -> Test {
         idempotency_key: "warehouse-624".into(),
         payload: body("FIFO", 624, 2, Some(cost), &account),
     };
-    let receipt = bus.dispatch(&c, call(180)).await?;
+    let receipt = pg::licensing::seat_lease_repo::with_seat_grant(
+        h.seat_grant(),
+        bus.dispatch(&c, call(180)),
+    )
+    .await?;
     assert!(receipt.idempotency_replayed);
     let id = receipt.cmd_receipt_id;
     h.count(
@@ -92,14 +117,16 @@ pub(super) async fn replay(h: &Host) -> Test {
         1,
     )
     .await?;
-    let p = bus
-        .dispatch(&c, call(181))
-        .await
-        .err()
-        .ok_or("changed cover accepted")?;
+    let p = pg::licensing::seat_lease_repo::with_seat_grant(
+        h.seat_grant(),
+        bus.dispatch(&c, call(181)),
+    )
+    .await
+    .err()
+    .ok_or("changed cover accepted")?;
     assert_eq!(
         (p.status, p.code.as_str()),
-        (409, "axioma.idempotency.fingerprint_mismatch")
+        (422, "axioma.idempotency.fingerprint_mismatch")
     );
     Ok(())
 }
@@ -257,5 +284,129 @@ pub(super) async fn check(h: &Host, after: bool) -> Test {
               WHERE k.external_doc_ref='{method}' AND m.item_variant_id='{variant}' AND m.qty_micro=-1000000 AND k.cost_minor={cost} AND k.currency='RUB' AND d.code='{dr}' AND c.code='{cr}' AND p.base_amount_minor={cost} AND p.book_code='RSBU'"),1).await?;
         }
     }
+    Ok(())
+}
+
+pub(super) async fn pending_transition(
+    h: &Host,
+    app: &Router,
+    shift: &Value,
+) -> Test<(Value, String)> {
+    let item = "cst_00000000000000000000000600";
+    let lines = json!([{"itemId": item, "qtyMicro": "1000000"}]);
+    let doc = json!({"schema":"resto.kitchen_consumption.v1","economicDate":"2026-04-12","shiftPartId":shift["data"]["parts"][0]["reportId"],"externalDocRef":"PENDING-KITCHEN","warehouseId":WH,"lines":lines});
+    let signed = custody(&*h.vault, &ORG.parse()?, doc).await?;
+    let orig_ref = signed["originalDocRef"]
+        .as_str()
+        .ok_or("originalDocRef")?
+        .to_owned();
+    let accepted = h
+        .request(app, KITCHEN, &signed, "pending-kitchen", 202, "")
+        .await?;
+    assert_eq!(
+        (
+            accepted["data"]["status"].as_str(),
+            accepted["data"]["journalId"].is_null()
+        ),
+        (Some("PENDING_VALUATION"), true)
+    );
+
+    let st_path = "/api/v1/seams/catering/status/PENDING-KITCHEN";
+    let before = h
+        .request(app, st_path, &Value::Null, "pending-st-0", 200, "")
+        .await?;
+    assert_eq!(
+        (before["status"].as_str(), before["journalId"].is_null()),
+        (Some("PENDING_VALUATION"), true)
+    );
+
+    let val = json!({"schema":"resto.stock_valuation.v1","externalDocRef":"PENDING-KITCHEN","eventKind":"resto.kitchen_consumption.v1","originalDocRef":orig_ref,"lines":lines,"valuationRef":"mov_01J00000000000000000000099","cost":{"minor":"25000","currency":"RUB"},"purchased":false});
+    let mut bad_lines = val.clone();
+    bad_lines["lines"] = json!([{"itemId": item, "qtyMicro": "2000000"}]);
+    h.request(app, VALUATE, &bad_lines, "pending-bad-lines", 409, MISMATCH)
+        .await?;
+    assert_eq!(
+        h.request(app, st_path, &Value::Null, "pending-st-1", 200, "")
+            .await?["status"],
+        "PENDING_VALUATION"
+    );
+
+    let mut missing = val.clone();
+    missing["externalDocRef"] = json!("NONEXISTENT-VAL");
+    h.request(
+        app,
+        VALUATE,
+        &missing,
+        "missing-val",
+        404,
+        "aifina.resource.not_found",
+    )
+    .await?;
+
+    let posted = h.request(app, VALUATE, &val, "val-commit", 200, "").await?;
+    assert_eq!(
+        (posted["data"]["status"].as_str(), &posted["data"]["cost"]),
+        (Some("POSTED"), &json!({"minor":"25000","currency":"RUB"}))
+    );
+    let journal_id = posted["data"]["journalId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("missing journalId")?
+        .to_owned();
+    for k in ["val-commit", "val-commit-replay"] {
+        assert_eq!(
+            h.request(app, VALUATE, &val, k, 200, "").await?["data"]["journalId"],
+            journal_id
+        );
+    }
+    let mut sum_conflict = val.clone();
+    sum_conflict["cost"] = json!({"minor": "25001", "currency": "RUB"});
+    h.request(
+        app,
+        VALUATE,
+        &sum_conflict,
+        "val-sum-conflict",
+        409,
+        MISMATCH,
+    )
+    .await?;
+    h.request(app, VALUATE, &bad_lines, "val-lines-after", 409, MISMATCH)
+        .await?;
+
+    let after = h
+        .request(app, st_path, &Value::Null, "pending-st-2", 200, "")
+        .await?;
+    assert_eq!(
+        (after["status"].as_str(), after["journalId"].as_str()),
+        (Some("POSTED"), Some(journal_id.as_str()))
+    );
+    for (dr, cr) in [("20.01", "10.01"), ("90.02.1", "20.01")] {
+        h.count(&format!("fin_journal_corr_pair p JOIN fin_account_version d ON d.id=p.debit_account_ver_id AND d.org_id=p.org_id JOIN fin_account_version c ON c.id=p.credit_account_ver_id AND c.org_id=p.org_id WHERE p.org_id='{ORG}' AND p.entry_id='{journal_id}' AND d.code='{dr}' AND c.code='{cr}' AND p.base_amount_minor=25000 AND p.book_code='RSBU'"), 1).await?;
+    }
+    Ok((val, journal_id))
+}
+
+pub(super) async fn after_restart_transition(
+    h: &Host,
+    app: &Router,
+    val: &Value,
+    journal_id: &str,
+) -> Test {
+    assert_eq!(
+        h.request(app, VALUATE, val, "val-after-reopen-replay", 200, "")
+            .await?["data"]["journalId"],
+        journal_id
+    );
+    let mut sum_conflict = val.clone();
+    sum_conflict["cost"] = json!({"minor": "25001", "currency": "RUB"});
+    h.request(
+        app,
+        VALUATE,
+        &sum_conflict,
+        "val-reopen-conflict",
+        409,
+        MISMATCH,
+    )
+    .await?;
     Ok(())
 }

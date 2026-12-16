@@ -237,6 +237,8 @@ pub(super) async fn exercise() -> Result<()> {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let mut repo = SqliteCoaRepository::new(&conn);
     for (known_at_ms, expected) in [(2500, &version), (3500, &next)] {

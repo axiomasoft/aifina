@@ -64,6 +64,8 @@ fn local_ctx_for(org: &OrgId) -> Result<TenantCtx, String> {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     })
 }
 

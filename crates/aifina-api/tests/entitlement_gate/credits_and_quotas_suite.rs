@@ -95,6 +95,8 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
 
     // 2. Concurrent last-credit race: 8 parallel tasks each obtain a durable TX1 lease and try

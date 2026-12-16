@@ -98,6 +98,8 @@ fn peer_reads(db: &Connection, sibling: &OrgId, other: &OrgId, tenant: &str) -> 
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         assert_eq!(
             tax::query(db, &c, TRANSACTIONS, &json!({}), 1)?.data,

@@ -12,7 +12,6 @@ publish.workspace = true
 axioma-licensing = { workspace = true }
 aifina-core = { workspace = true }
 serde_json.workspace = true
-axioma-licensing-current = { package = "axioma-licensing", git = "https://github.com/axiomasoft/erp-sdk.git", rev = "4f8a044b08d43077ac7f4514da4ce864873b2046" }
 
 [dev-dependencies]
 aifina-ports.workspace = true

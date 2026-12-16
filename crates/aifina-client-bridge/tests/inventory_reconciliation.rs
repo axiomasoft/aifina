@@ -41,6 +41,8 @@ fn owner(n: usize) -> Check<TenantCtx> {
         correlation_id: CommandReceiptId::generate(),
         policy_epoch: 1,
         staff_epoch: 1,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     })
 }
 fn catalog(db: &Connection) -> Check<Vec<String>> {

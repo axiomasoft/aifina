@@ -27,6 +27,8 @@ async fn placed_journal_and_export() -> Check {
         staff_epoch: 1,
         visible_direction_ids: "*".into(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let peers = [
         TenantCtx {

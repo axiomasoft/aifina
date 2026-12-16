@@ -32,6 +32,8 @@ impl Warehouse {
             visible_direction_ids: "*".into(),
             correlation_id: CommandReceiptId::generate(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let org = org.as_str();
         db.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")?;

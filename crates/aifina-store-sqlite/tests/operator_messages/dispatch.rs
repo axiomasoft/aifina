@@ -60,6 +60,8 @@ async fn roaming_receipt_patches_obey_mailbox_business_day()
         correlation_id: aifina_core::CommandReceiptId::from_parts(0, 0, 1),
         visible_direction_ids: "*".into(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let dir = tempfile::tempdir()?;
     let custody = LocalVaultCasAdapter::new(dir.path(), Zeroizing::new([2; 32]))?;

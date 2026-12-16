@@ -219,8 +219,16 @@ impl PgEntitlementStore {
             } else {
                 eval.reason_code.clone()
             },
-            max_active_orgs: p.plane_c_tariffler.quotas.max_active_orgs,
-            max_concurrent_seats: p.plane_c_tariffler.quotas.max_concurrent_seats,
+            max_active_orgs: p
+                .plane_c_tariffler
+                .quotas
+                .max_active_orgs
+                .unwrap_or(u32::MAX),
+            max_concurrent_seats: p
+                .plane_c_tariffler
+                .quotas
+                .max_concurrent_seats
+                .unwrap_or(u32::MAX),
             monthly_ai_credits_minor: p.plane_c_tariffler.quotas.monthly_ai_credits_minor.clone(),
             verified_payload: Some(p.clone()),
         };

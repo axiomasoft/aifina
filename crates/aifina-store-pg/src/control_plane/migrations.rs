@@ -74,7 +74,12 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         .chain(
             aifina_schema_gen::reghub_tables::tables()
                 .into_iter()
-                .filter(|s| matches!(s.name, "reghub_capability_tokens" | "reghub_delivery")),
+                .filter(|s| {
+                    matches!(
+                        s.name,
+                        "plg_module_epoch" | "reghub_capability_tokens" | "reghub_delivery"
+                    )
+                }),
         )
 }
 

@@ -1,4 +1,5 @@
-//! Enlist the scoped metadata repository in the current fenced tenant transaction.
+//! Enlist the scoped metadata repository in the current fenced tenant transaction
+//! for catering shift, stock ingestion, and `PENDING_VALUATION -> POSTED` valuation writes.
 use super::metadata::Repository;
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandEnvelope, CommandReceipt};

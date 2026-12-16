@@ -31,6 +31,8 @@ fn scenario_runner_tier3_nine_gates_table_and_vat_math() -> Result<(), Box<dyn s
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let account = PrefixedUlid::generate("acc")?;
     let amount = Money::new(12200, CurrencyCode::RUB)?;

@@ -254,6 +254,8 @@ async fn exercise(usn: bool, fail: bool) -> Test<Vec<String>> {
             correlation_id: CommandReceiptId::generate(),
             policy_epoch: 1,
             staff_epoch: 1,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         replay(async |i, next| {
             let core = open().await?;

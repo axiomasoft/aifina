@@ -67,6 +67,8 @@ impl Fixture {
             policy_epoch: 1,
             staff_epoch: 0,
             correlation_id: aifina_core::CommandReceiptId::generate(),
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;

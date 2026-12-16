@@ -233,6 +233,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::catering::shifts,
         crate::routes::catering::kitchen,
         crate::routes::catering::inventory,
+        crate::routes::catering::valuate,
         crate::routes::catering::delta,
         crate::routes::catering::status,
         crate::routes::sibling_deals::list,

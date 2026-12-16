@@ -199,5 +199,7 @@ pub(crate) fn test_human_tenant_ctx(
             .map_err(|e| e.to_string())?,
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     })
 }

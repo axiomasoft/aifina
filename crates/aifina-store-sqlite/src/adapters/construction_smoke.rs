@@ -61,6 +61,8 @@ async fn sqlite_cst_pbu2_003_and_check_guards() -> Result<(), Box<dyn std::error
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
 
     let pbu2_id = {

@@ -39,6 +39,7 @@ pub const COMMANDS: &[SeamCommandSpec] = &[
     super::catering::policy(super::catering::SHIFT),
     super::catering::policy(super::catering::KITCHEN),
     super::catering::policy(super::catering::INVENTORY),
+    super::catering::policy(super::catering::VALUATE),
     SeamCommandSpec {
         key: aifina_bridges::sibling::deal::CREATE,
         ability: "doc.primary.draft",

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #[path = "../src/adapters/catering/fixtures.rs"]
 pub mod fixtures;
+#[path = "catering_calendar/valuation_transition.rs"]
+mod valuation_transition;
 use aifina_bridges::shift_close::project;
 use aifina_core::{
     CurrencyCode, Money, OrgTimeZone, WireMoney, canonicalize_jcs_bytes, canonicalize_jcs_string,
