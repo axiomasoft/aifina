@@ -351,7 +351,7 @@ clippy_cmd = (
 stack_gates = {
     "rust": (
         f"- During iteration: foreground `cargo check -p <crate> --lib --test <your_test>` + fast unit/SQLite tests FIRST.\n"
-        f"- Execute the EXACT §5 gate command for `{job_scope}` ONCE before commit (including `tools/bin/card-gate.sh` / {clippy_cmd}, `cargo fmt --all -- --check`, and `cargo test -p <schema_or_store> --lib` if schema/store touched).\n"
+        f"- STRICT 1-SHOT GATE RULE: NEVER run `card-gate.sh` or `clippy --all-targets` inside your edit/debug loop (iterate ONLY with `cargo check -p <crate> --tests` and single `-- <test_name>`). Before committing, you MUST achieve a final GATE_EXIT=0 on the EXACT §5 gate command for `{job_scope}` ONCE before commit (including `tools/bin/card-gate.sh` / {clippy_cmd}, `cargo fmt --all -- --check`, and `cargo test -p <schema_or_store> --lib` if schema/store touched).\n"
         f"- `SLICE_BASE` is exported as `{base_sha}` and `AIFINA_REPO_DIR` is exported as `{wt}`."
     ),
     "php": (
@@ -542,7 +542,7 @@ set +e
   export SLICE_BASE="$BASE_SHA_FULL"
   if [[ "$EXECUTOR" == astra-* ]]; then
     ASTRA_EFFORT="${EXECUTOR#astra-}"
-    systemd-run --user --scope -p MemoryHigh=7G -p MemoryMax=9G \
+    systemd-run --user --scope -p MemoryHigh=${SLICE_MEM_HIGH:-7G} -p MemoryMax=${SLICE_MEM_MAX:-9G} \
       nice -n 15 ionice -c 3 timeout "${TIMEOUT_SEC}s" \
       codex exec --skip-git-repo-check --ephemeral \
       -C "$WT" --dangerously-bypass-approvals-and-sandbox \
@@ -551,7 +551,7 @@ set +e
   else
     NEON_MODEL="gemini-4-${EXECUTOR}"
     PROMPT_TEXT=$(cat "$PROMPT_FILE")
-    systemd-run --user --scope -p MemoryHigh=7G -p MemoryMax=9G \
+    systemd-run --user --scope -p MemoryHigh=${SLICE_MEM_HIGH:-7G} -p MemoryMax=${SLICE_MEM_MAX:-9G} \
       nice -n 15 ionice -c 3 agy --model "$NEON_MODEL" --mode accept-edits \
       --print-timeout "${TIMEOUT_SEC}s" --dangerously-skip-permissions -p "$PROMPT_TEXT" > "$STDOUT_FILE" 2>&1
   fi
