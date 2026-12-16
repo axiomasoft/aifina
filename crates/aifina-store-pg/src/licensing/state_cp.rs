@@ -77,10 +77,20 @@ pub async fn apply_envelope_to_cp(
         .transpose()?;
     let grace_until_epoch = expires_at_epoch
         .map(|e| e.saturating_add(i64::from(p.plane_a_instance.grace_days).saturating_mul(86_400)));
-    let max_active_orgs =
-        i32::try_from(p.plane_c_tariffler.quotas.max_active_orgs).unwrap_or(i32::MAX);
-    let max_seats =
-        i32::try_from(p.plane_c_tariffler.quotas.max_concurrent_seats).unwrap_or(i32::MAX);
+    let max_active_orgs = i32::try_from(
+        p.plane_c_tariffler
+            .quotas
+            .max_active_orgs
+            .unwrap_or(u32::MAX),
+    )
+    .unwrap_or(i32::MAX);
+    let max_seats = i32::try_from(
+        p.plane_c_tariffler
+            .quotas
+            .max_concurrent_seats
+            .unwrap_or(u32::MAX),
+    )
+    .unwrap_or(i32::MAX);
     let monthly_credits = p
         .plane_c_tariffler
         .quotas

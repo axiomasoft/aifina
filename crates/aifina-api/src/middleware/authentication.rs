@@ -271,6 +271,8 @@ pub(super) async fn authenticate_and_verify_persona(
             correlation_id,
             visible_direction_ids: session.visible_direction_ids,
             read_sensitive: effective_read_sensitive,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         },
         active_partner_ctx,
         distributed_epochs,

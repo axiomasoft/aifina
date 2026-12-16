@@ -519,7 +519,7 @@ dependencies = [
 name = "aifina-core"
 version = "0.1.0"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "hex",
  "serde_json",
 ]
@@ -610,7 +610,7 @@ dependencies = [
  "aifina-store-pg",
  "aifina-store-sqlite",
  "aifina-testkit",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "axum",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -666,8 +666,7 @@ dependencies = [
  "aifina-core",
  "aifina-crypto-gost",
  "aifina-ports",
- "axioma-licensing 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046)",
- "axioma-licensing 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-licensing",
  "ed25519-dalek",
  "proptest",
  "serde_json",
@@ -966,7 +965,7 @@ name = "aifina-ports"
 version = "0.1.0"
 dependencies = [
  "aifina-core",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-ports",
  "serde",
  "serde_json",
  "utoipa",
@@ -1926,11 +1925,11 @@ dependencies = [
 [[package]]
 name = "axioma-api"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "axioma-authz",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "axum",
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -1947,11 +1946,11 @@ dependencies = [
 [[package]]
 name = "axioma-authz"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "aho-corasick",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "hex",
  "hmac 0.13.0",
@@ -1964,12 +1963,12 @@ dependencies = [
 [[package]]
 name = "axioma-banking"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "axioma-authz",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "axioma-parties",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -1984,9 +1983,9 @@ dependencies = [
 [[package]]
 name = "axioma-client-bridge"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -1996,9 +1995,9 @@ dependencies = [
 [[package]]
 name = "axioma-content-watch"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "serde",
  "sha2 0.11.3",
 ]
@@ -2042,29 +2041,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "axioma-core"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
-dependencies = [
- "getrandom 0.4.3",
- "hex",
- "jiff 0.2.46",
- "serde",
- "serde_json",
- "serde_json_canonicalizer",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "unicode-normalization",
-]
-
-[[package]]
 name = "axioma-edo"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "axioma-authz",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -2080,10 +2063,10 @@ dependencies = [
 [[package]]
 name = "axioma-integrations"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "hex",
@@ -2098,10 +2081,10 @@ dependencies = [
 [[package]]
 name = "axioma-launcher"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "axioma-store-sqlite",
  "base64 0.23.1",
  "ed25519-dalek",
@@ -2127,31 +2110,8 @@ name = "axioma-licensing"
 version = "0.2.0"
 source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046)",
- "base64 0.23.1",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.13.0",
- "jiff 0.2.46",
- "jsonschema",
- "rand_chacha 0.9.0",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "axioma-licensing"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
-dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -2171,11 +2131,11 @@ dependencies = [
 [[package]]
 name = "axioma-marketplace"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "arc-swap",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "base64 0.23.1",
  "ed25519-dalek",
  "futures-util",
@@ -2196,9 +2156,9 @@ dependencies = [
 [[package]]
 name = "axioma-mode-migration"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-ports",
  "axioma-schema-gen",
  "axioma-store-pg",
  "axioma-store-sqlite",
@@ -2212,10 +2172,10 @@ dependencies = [
 [[package]]
 name = "axioma-olap"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "arrow",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "bytes",
  "parquet",
  "rust_decimal",
@@ -2227,9 +2187,9 @@ dependencies = [
 [[package]]
 name = "axioma-org"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2238,10 +2198,10 @@ dependencies = [
 [[package]]
 name = "axioma-parties"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "serde",
  "serde_json",
 ]
@@ -2249,11 +2209,11 @@ dependencies = [
 [[package]]
 name = "axioma-partners"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-licensing 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-licensing",
+ "axioma-ports",
  "ed25519-dalek",
  "hex",
  "jiff 0.2.46",
@@ -2268,21 +2228,7 @@ name = "axioma-ports"
 version = "0.2.0"
 source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046)",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "axioma-ports"
-version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
-dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "hex",
  "serde",
  "serde_json",
@@ -2296,7 +2242,7 @@ dependencies = [
 [[package]]
 name = "axioma-schema-gen"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2304,19 +2250,20 @@ dependencies = [
 [[package]]
 name = "axioma-stock"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "axioma-store-pg"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
+ "axioma-schema-gen",
  "blake3",
  "hex",
  "hmac 0.13.0",
@@ -2336,12 +2283,12 @@ dependencies = [
 [[package]]
 name = "axioma-store-sqlite"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "android-native-keyring-store",
  "argon2",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "axioma-schema-gen",
  "bip39",
  "blake3",
@@ -2377,11 +2324,11 @@ dependencies = [
 [[package]]
 name = "axioma-studio"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "arc-swap",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "axioma-schema-gen",
  "base64 0.23.1",
  "cel",
@@ -2402,11 +2349,11 @@ dependencies = [
 [[package]]
 name = "axioma-submission"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "axioma-authz",
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
- "axioma-ports 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
+ "axioma-ports",
  "hex",
  "serde",
  "serde_json",
@@ -2417,9 +2364,9 @@ dependencies = [
 [[package]]
 name = "axioma-wasm-host"
 version = "0.2.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
- "axioma-core 0.2.0 (git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184)",
+ "axioma-core",
  "blake3",
  "ed25519-dalek",
  "hex",
@@ -5602,7 +5549,7 @@ dependencies = [
 [[package]]
 name = "libsqlite3-sys"
 version = "0.40.0"
-source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=77fccec83304ab4d82e4973383af726c9443e184#77fccec83304ab4d82e4973383af726c9443e184"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
 dependencies = [
  "cc",
  "sha2 0.11.3",

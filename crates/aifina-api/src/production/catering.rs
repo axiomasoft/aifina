@@ -99,6 +99,7 @@ pub(crate) async fn admit(
         Some("shifts") => catering::SHIFT,
         Some("kitchen-consumption") => catering::KITCHEN,
         Some("inventory-sheets") => catering::INVENTORY,
+        Some("valuations") => catering::VALUATE,
         Some("tax-delta") => catering::DELTA,
         Some(rest)
             if rest

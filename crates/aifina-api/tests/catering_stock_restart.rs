@@ -5,7 +5,7 @@ use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{
     ProblemDetails, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string, jcs_sha256_hex,
 };
-use aifina_ports::{CommandBus, CommandEnvelope};
+use aifina_ports::{CommandBus, CommandEnvelope, licensing::seat_lease::SeatLeaseGrant};
 use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
 use aifina_store_sqlite::{
     adapters,
@@ -94,9 +94,13 @@ struct Host {
     file: Arc<SqliteLifecycleHost>,
     server: Option<Server>,
     vault: Arc<LocalVaultCasAdapter>,
+    seat: std::sync::Mutex<Option<SeatLeaseGrant>>,
     now: i64,
 }
 impl Host {
+    fn seat_grant(&self) -> Option<SeatLeaseGrant> {
+        self.seat.lock().ok().and_then(|g| g.clone())
+    }
     async fn open(dir: &Path, name: &str, db: Option<&TestDatabase>) -> Test<Self> {
         let server = if let Some(db) = db {
             Some(Server {
@@ -113,6 +117,7 @@ impl Host {
                 dir.join("vault"),
                 [8; 32].into(),
             )?),
+            seat: std::sync::Mutex::new(None),
             now: jiff::Timestamp::now().as_second(),
         })
     }
@@ -257,9 +262,15 @@ impl Host {
             if first {
                 store.activate_axlic_for_ctx(&c, &raw, self.now).await?;
             }
+            let store = Arc::new(store);
+            if let Ok(g) = valuation::acquire_seat(&router, &store, &c).await
+                && let Ok(mut slot) = self.seat.lock()
+            {
+                *slot = Some(g);
+            }
             state.semantic_query = Arc::new(pg::PgSemanticQuery::new(router.clone()));
             state.placement_router = Some(router);
-            state.entitlement_store = Some(Arc::new(store));
+            state.entitlement_store = Some(store);
             state.configure_catering_pg(self.vault.clone(), &canonicalize_jcs_bytes(&config)?)?;
         } else {
             state.configure_catering_sqlite(
@@ -282,16 +293,18 @@ impl Host {
         if let Some(pg) = &self.server {
             let bus =
                 pg::PgCommandBus::new(pg.placement(&c), Arc::new(pg::PerOrgTokenBucket::new()));
-            let r = bus
-                .dispatch(
+            let r = pg::licensing::seat_lease_repo::with_seat_grant(
+                self.seat_grant(),
+                bus.dispatch(
                     &c,
                     CommandEnvelope {
                         command_key: key.into(),
                         payload: v,
                         idempotency_key: idem.into(),
                     },
-                )
-                .await?;
+                ),
+            )
+            .await?;
             return Ok(r.data);
         }
         c.active_role_id = "standalone_owner".into();
@@ -359,7 +372,7 @@ impl Host {
         let bytes = to_bytes(r.into_body(), 65536).await?;
         let result: Value = serde_json::from_slice(&bytes)?;
         assert_eq!(actual, status, "{key} {result}");
-        if status == 200 {
+        if matches!(status, 200 | 202) {
             assert_eq!(bytes.as_ref(), canonicalize_jcs_bytes(&result)?);
             if v.is_null() {
                 return Ok(result);
@@ -369,8 +382,8 @@ impl Host {
                 meta["cmdReceiptId"].as_str().ok_or("command id")?.parse()?;
             assert_eq!(meta["requestId"], meta["cmdReceiptId"]);
             let flag = replay.ok_or("replay header")?.to_str()?.parse::<bool>()?;
-            if key == "after-reopen" {
-                assert!(flag);
+            if key == "after-reopen" || key.ends_with("-replay") {
+                assert!(flag, "expected replay header true for {key}");
             }
         } else {
             assert!(mime.starts_with("application/problem+json"));
@@ -410,6 +423,7 @@ async fn scenario(pg: bool) -> Test {
     settlement::install(&h).await?;
     let shift = settlement::fiscal(&h, &app, true).await?;
     valuation::exercise(&h, &app, &shift).await?;
+    let (pending_val, pending_journal) = valuation::pending_transition(&h, &app, &shift).await?;
     let doc_status = h
         .request(
             &app,
@@ -438,6 +452,7 @@ async fn scenario(pg: bool) -> Test {
     let h = Host::open(root, DB, db.as_ref()).await?;
     let app = h.app(false).await?;
     settlement::restart(&h, &app, &shift).await?;
+    valuation::after_restart_transition(&h, &app, &pending_val, &pending_journal).await?;
     valuation::replay(&h).await?;
     valuation::check(&h, true).await?;
     valuation::covers(&h).await?;

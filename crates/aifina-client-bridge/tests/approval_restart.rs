@@ -164,6 +164,8 @@ async fn encrypted_history_scope_and_irreversible_taint() -> Test {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let owner = context(TenantId::generate());
     let sibling = context(owner.tenant_id.clone());

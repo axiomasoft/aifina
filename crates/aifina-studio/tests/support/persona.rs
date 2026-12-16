@@ -13,6 +13,8 @@ pub(super) fn context(role: &str) -> TenantCtx {
         correlation_id: CommandReceiptId::from_parts(1, 0, 5),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

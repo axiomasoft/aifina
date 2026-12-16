@@ -159,6 +159,8 @@ async fn delivery_authority_precedes_postgres_receipts_and_pool_access() {
         staff_epoch: 1,
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     for key in [WAKEUP, INGEST, CONFIRM, RETAIN] {
         let cmd = CommandEnvelope {
@@ -303,7 +305,7 @@ async fn retained_case(mut host: Host) -> TestResult {
         .unwrap_err();
     assert_eq!(
         (error.status, error.code.as_str()),
-        (409, "axioma.idempotency.fingerprint_mismatch")
+        (422, "axioma.idempotency.fingerprint_mismatch")
     );
     Ok(())
 }

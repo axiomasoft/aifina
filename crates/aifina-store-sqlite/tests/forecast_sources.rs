@@ -53,6 +53,8 @@ impl Fixture {
             correlation_id: CommandReceiptId::generate(),
             policy_epoch: 1,
             staff_epoch: 1,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;

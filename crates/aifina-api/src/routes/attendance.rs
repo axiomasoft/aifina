@@ -85,6 +85,8 @@ impl Host {
             correlation_id,
             visible_direction_ids: String::new(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let snapshot = s.authz.compile_snapshot_for_ctx(&ctx, now)?;
         ctx.visible_direction_ids = snapshot.direction_scope.join(",");

@@ -181,6 +181,8 @@ fn peers(db: &Connection, tenant: &TenantId, id: &str) -> Test {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Peer','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",[ctx.org_id.as_str(),ctx.tenant_id.as_str()])?;
         let e = tax::query(db, &ctx, VIEW, &json!({"batchId":id}), 1)

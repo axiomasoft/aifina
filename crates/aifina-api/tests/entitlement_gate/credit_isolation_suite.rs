@@ -210,6 +210,8 @@ async fn credit_reservations_isolate_accounts_monthly_balances_and_lease_owners(
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let ctx_b = TenantCtx {
         tenant_id: ten_b.clone(),

@@ -194,6 +194,8 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let direct_err = aifina_ports::CommandBus::dispatch(
         &direct_bus,

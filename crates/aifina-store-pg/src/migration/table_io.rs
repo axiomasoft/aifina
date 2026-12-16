@@ -383,12 +383,7 @@ mod tests {
                 );
             }
         }
-        for op_tbl in [
-            "sys_outbox",
-            "sync_entity_changelog",
-            "sys_external_effect_intent",
-            "custody_blob",
-        ] {
+        for op_tbl in ["sys_outbox", "sys_external_effect_intent", "custody_blob"] {
             assert!(dag_set.remove(op_tbl), "missing `{op_tbl}`");
             assert!(table_meta(op_tbl).is_ok());
         }

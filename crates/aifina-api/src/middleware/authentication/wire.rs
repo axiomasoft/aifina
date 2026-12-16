@@ -159,5 +159,7 @@ pub(super) async fn authenticate(
         correlation_id,
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     })
 }

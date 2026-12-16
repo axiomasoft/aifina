@@ -149,6 +149,8 @@ impl TaxFixture {
             correlation_id: CommandReceiptId::generate(),
             policy_epoch: 1,
             staff_epoch: 1,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let (org, ten) = (ctx.org_id.as_str(), ctx.tenant_id.as_str());
         let (cab, contract, party) = (

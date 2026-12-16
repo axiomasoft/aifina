@@ -17,8 +17,8 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
 };
 use aifina_licensing::{
-    AxlicSchemaValidator, EnvelopePayloadV1, HwTraitKind, TrustedKeyRing,
-    compile_axlic_schema_validator, parse_iso_utc_epoch_secs, versioned::AXLIC_SCHEMA_JSON,
+    AXLIC_SCHEMA_JSON, AxlicSchemaValidator, EnvelopePayloadV1, HwTraitKind, TrustedKeyRing,
+    compile_axlic_schema_validator, parse_iso_utc_epoch_secs,
 };
 use aifina_ports::{
     BoxFuture, EntitlementEnvelope, EntitlementMode, EntitlementPort, QuotaCheckVerdict,
@@ -172,6 +172,8 @@ impl PgEntitlementStore {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: BTreeMap::new(),
         })
     }
 }
@@ -225,28 +227,27 @@ pub(crate) fn payload_to_port_envelope(
     payload: &EnvelopePayloadV1,
     mode: EntitlementMode,
 ) -> EntitlementEnvelope {
+    let q = &payload.plane_c_tariffler.quotas;
+    let max_orgs = q.max_active_orgs.unwrap_or(u32::MAX);
+    let max_seats = q.max_concurrent_seats.unwrap_or(u32::MAX);
     let mut quotas = BTreeMap::new();
-    quotas.insert(
-        "max_orgs".to_owned(),
-        i64::from(payload.plane_c_tariffler.quotas.max_active_orgs),
-    );
-    quotas.insert(
-        "max_users".to_owned(),
-        i64::from(payload.plane_c_tariffler.quotas.max_concurrent_seats),
-    );
+    quotas.insert("max_orgs".to_owned(), i64::from(max_orgs));
+    quotas.insert("max_users".to_owned(), i64::from(max_seats));
     quotas.insert(
         "ai_tokens_month".to_owned(),
-        payload
-            .plane_c_tariffler
-            .quotas
-            .monthly_ai_credits_minor
-            .parse::<i64>()
-            .unwrap_or(0),
+        q.monthly_ai_credits_minor.parse::<i64>().unwrap_or(0),
     );
-    quotas.insert(
-        "max_concurrent_seats".into(),
-        i64::from(payload.plane_c_tariffler.quotas.max_concurrent_seats),
-    );
+    quotas.insert("max_concurrent_seats".into(), i64::from(max_seats));
+    if let Some(max_venues) = q.max_active_venues {
+        quotas.insert("max_active_venues".to_owned(), i64::from(max_venues));
+    }
+    for (key, value) in &q.extra_quotas {
+        let cap = value
+            .as_ref()
+            .and_then(|v| v.as_i64())
+            .unwrap_or(i64::from(u32::MAX));
+        quotas.insert(key.clone(), cap);
+    }
     let expires_at_epoch_seconds = payload
         .plane_a_instance
         .expires_at
@@ -313,5 +314,55 @@ impl EntitlementPort for PgEntitlementStore {
             let ctx = self.read_only_port_ctx_for_org(org_id).await?;
             self.check_quota_for_org(&ctx, quota_key, delta).await
         })
+    }
+}
+
+#[cfg(test)]
+mod quota_conversion_tests {
+    use super::*;
+
+    #[test]
+    fn optional_and_extra_quotas_map_to_port_envelope() -> Result<(), Box<dyn std::error::Error>> {
+        let payload: EnvelopePayloadV1 = serde_json::from_value(serde_json::json!({
+            "schema": aifina_licensing::AXLIC_PAYLOAD_SCHEMA_V1_1,
+            "productCode": "aifina", "edition": "enterprise",
+            "envelopeId": "ext_01J00000000000000000000001", "envelopeSeq": 1,
+            "accountId": "ten_01J00000000000000000000001", "issuedAt": "2026-12-01T00:00:00Z",
+            "planeAInstance": {
+                "contour": "venue_fleet", "instanceId": "inst_01J00000000000000000000001",
+                "leaseMode": "monthly_cloud_slice", "expiresAt": "2027-12-01T00:00:00Z",
+                "graceDays": 14, "warnBeforeDays": 14, "monotonicClockAnchorEpochSec": 1796083200,
+                "hwBinding": null
+            },
+            "planeBRegcontent": {
+                "channels": [], "updatesUntil": "2027-12-01T00:00:00Z",
+                "lawWatchDeltasEnabled": false, "tksSubmissionProvider": "offline_xml_pdf417_only",
+                "tksSubmissionOrgsQuota": 0, "stalePackReadWriteAllowed": true
+            },
+            "planeCTariffler": {
+                "assignmentRevisionId": "trf_rev_01J00000000000000000000001",
+                "tarifflerPolicyEpoch": 1, "fundingMode": "direct",
+                "activeSlots": ["app:accounting", "conf:resto"], "airgapLocalAiEd25519Pub": null,
+                "quotas": {
+                    "maxActiveOrgs": null, "maxConcurrentSeats": 12, "maxActiveVenues": 5,
+                    "maxStorageBytes": "1073741824", "monthlyAiCreditsMinor": "50000",
+                    "extraQuotas": { "max_pos_terminals": 8, "max_kds_screens": null }
+                }
+            }
+        }))?;
+        let env = payload_to_port_envelope(
+            OrgId::parse("org_01J00000000000000000000001")?,
+            &payload,
+            EntitlementMode::Active,
+        );
+        assert_eq!(env.quotas.get("max_orgs"), Some(&i64::from(u32::MAX)));
+        assert_eq!(env.quotas.get("max_concurrent_seats"), Some(&12));
+        assert_eq!(env.quotas.get("max_active_venues"), Some(&5));
+        assert_eq!(env.quotas.get("max_pos_terminals"), Some(&8));
+        assert_eq!(
+            env.quotas.get("max_kds_screens"),
+            Some(&i64::from(u32::MAX))
+        );
+        Ok(())
     }
 }

@@ -357,6 +357,7 @@ pub const MIGRATION_TABLE_DAG: &[&str] = &[
     "bank_acquiring_match",
     // P2.2 / P2.3 Data-Plane operational tables
     "sys_outbox",
+    "sys_tenant_sync_seq",
     "sync_entity_changelog",
     "sys_external_effect_intent",
     "custody_blob",

@@ -281,6 +281,8 @@ async fn live_pg19_8guc_switch_fls_dual_leg_and_audit_read_delta1_rollback() -> 
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: sess.visible_direction_ids,
         read_sensitive: sess.read_sensitive,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let mut guc_tx = TenantTx::begin(
         &rw_pool,

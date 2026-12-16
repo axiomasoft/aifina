@@ -164,6 +164,8 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     state
         .command_bus

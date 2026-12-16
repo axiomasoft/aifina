@@ -80,6 +80,8 @@ fn sibling_scope(db: &Connection, org: OrgId, tenant_id: aifina_core::TenantId) 
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     db.execute_batch(&chart(&ctx.org_id)?)?;
     let send = |c: Call| {

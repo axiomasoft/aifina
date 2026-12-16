@@ -34,6 +34,8 @@ pub(crate) async fn fixture() -> Result<(tempfile::TempDir, SqliteLifecycleHost,
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: DIRECTION.into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;

@@ -91,6 +91,8 @@ fn sample_tenant(actor_kind: ActorKind) -> TenantCtx {
         correlation_id: CommandReceiptId::from_parts(1, 0, 9),
         visible_direction_ids: "*".into(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 fn decode_by_profile(

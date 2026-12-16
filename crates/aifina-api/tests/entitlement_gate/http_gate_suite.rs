@@ -190,6 +190,8 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let slot_err = state
         .command_bus

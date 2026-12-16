@@ -264,6 +264,8 @@ impl PgPartnerCluster {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".to_owned(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let store = state
             .entitlement_store
@@ -284,6 +286,8 @@ impl PgPartnerCluster {
         let trf_sk = SigningKey::from_bytes(&TEST_TARIFFLER_SEED);
         let payload = TarifflerSnapshotPayloadV1 {
             schema: "entitlement.snapshot.v1".to_owned(),
+            product_code: None,
+            edition: None,
             account_id: acc_id.to_owned(),
             assignment_revision_id: format!("trf_rev_{}", &org_id[4..]),
             policy_epoch: 1,
@@ -295,11 +299,15 @@ impl PgPartnerCluster {
             slot_paid_through: None,
             airgap_local_ai_ed25519_pub: None,
             quotas: PlaneCQuotasV1 {
-                max_active_orgs: 5,
-                max_concurrent_seats: 10,
+                max_active_orgs: Some(5),
+                max_concurrent_seats: Some(10),
+                max_active_venues: None,
                 max_storage_bytes: "1000000000".to_owned(),
                 monthly_ai_credits_minor: "50000".to_owned(),
+                extra_quotas: Default::default(),
             },
+            scope_key: None,
+            scope_attrs: None,
         };
         let signed =
             AxlicIssuerService::sign_tariffler_snapshot(TEST_TARIFFLER_KEY_ID, &trf_sk, payload)

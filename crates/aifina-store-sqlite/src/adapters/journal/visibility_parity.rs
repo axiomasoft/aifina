@@ -23,6 +23,8 @@ fn trial_balance_visibility_matches_the_shared_golden_totals()
         active_role_id: "owner".into(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let fixture = VisibilityFixture::new(owner.org_id.as_str(), owner.actor_id.as_str())?;
     conn.execute_batch(&fixture.setup_sql())?;

@@ -42,6 +42,8 @@ impl Host {
             correlation_id: aifina_core::CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let org = ctx.org_id.to_string();
         metadata_database::seed_pg_org_and_accounts(

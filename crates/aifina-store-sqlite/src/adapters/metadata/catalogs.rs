@@ -266,6 +266,8 @@ fn person_surrogate_obeys_installed_catalog_trigger() -> Result<(), Box<dyn std:
         active_role_id: "owner".into(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let mut repo = Repository {
         conn: &conn,

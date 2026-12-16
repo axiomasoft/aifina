@@ -131,6 +131,8 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         correlation_id: aifina_core::CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
 
     // 1. Primary sends 5 external effects (seq 1..=5) cleanly before outage!

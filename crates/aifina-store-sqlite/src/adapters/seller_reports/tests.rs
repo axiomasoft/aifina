@@ -89,6 +89,8 @@ impl Fixture {
             correlation_id: CommandReceiptId::generate(),
             policy_epoch: 1,
             staff_epoch: 1,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let org = ctx.org_id.as_str();
         let cab = PrefixedUlid::generate("cab")?;

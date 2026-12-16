@@ -52,6 +52,8 @@ async fn header(
         visible_direction_ids: s.visible_direction_ids,
         read_sensitive: s.read_sensitive,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let bus = seated_bus::SeatedBus::open(placement, &ctx, true).await?;
     let json = canonicalize_jcs_string(&bus.grant).map_err(|e| e.to_string())?;

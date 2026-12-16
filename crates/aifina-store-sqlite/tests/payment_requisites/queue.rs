@@ -97,6 +97,8 @@ async fn sealed_claim_rechecks_active_directory_and_saved_form() -> Test {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let party = PartyId::from_parts(1, 0, 5);
     let tx = host.begin_immediate_write().await?;

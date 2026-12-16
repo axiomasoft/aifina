@@ -27,6 +27,8 @@ fn context() -> TenantCtx {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

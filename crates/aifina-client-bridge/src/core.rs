@@ -270,6 +270,8 @@ impl LocalCoreEngine {
             correlation_id,
             visible_direction_ids: "*".to_owned(),
             read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         })
     }
 

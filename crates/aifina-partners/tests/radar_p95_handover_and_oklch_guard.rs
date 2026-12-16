@@ -170,6 +170,8 @@ fn make_test_issuer_and_snapshot()
         &trf_sk,
         TarifflerSnapshotPayloadV1 {
             schema: "entitlement.snapshot.v1".to_owned(),
+            product_code: None,
+            edition: None,
             account_id: "acc_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             assignment_revision_id: "trf_rev_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned(),
             policy_epoch: 1,
@@ -181,11 +183,15 @@ fn make_test_issuer_and_snapshot()
             )])),
             airgap_local_ai_ed25519_pub: None,
             quotas: PlaneCQuotasV1 {
-                max_active_orgs: 1,
-                max_concurrent_seats: 25,
+                max_active_orgs: Some(1),
+                max_concurrent_seats: Some(25),
+                max_active_venues: None,
                 max_storage_bytes: "1073741824".to_owned(),
                 monthly_ai_credits_minor: "100000".to_owned(),
+                extra_quotas: BTreeMap::new(),
             },
+            scope_key: None,
+            scope_attrs: None,
         },
     )
     .map_err(|e| e.to_string())?;

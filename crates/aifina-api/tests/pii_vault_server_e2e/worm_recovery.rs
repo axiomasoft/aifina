@@ -67,6 +67,8 @@ pub(super) async fn verify(fixture: &VaultFixture) -> Result<(), String> {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let rep = state3
         .pii_vault

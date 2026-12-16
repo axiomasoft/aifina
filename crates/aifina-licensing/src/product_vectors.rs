@@ -1,10 +1,13 @@
 //! Unmodified Tariffler tests/Fixtures/Axlic vectors.
-use crate::{TrustedKeyRing, verify_installed_axlic, versioned::*};
+use crate::{
+    AxlicVerifyOptions, TrustedKeyRing, parse_and_verify_axlic_for_product,
+    parse_and_verify_axlic_with_options, verify_installed_axlic,
+};
 
 #[test]
 fn signed_issuer_products() -> Result<(), Box<dyn std::error::Error>> {
     let keys = include_str!("golden/keys.json");
-    let ring = crate::versioned::TrustedKeyRing::from_json_str(keys)?;
+    let ring = TrustedKeyRing::from_json_str(keys)?;
     let host = TrustedKeyRing::from_json_str(keys)?;
     for (raw, orgs, seats, sha) in [
         (

@@ -49,6 +49,8 @@ fn mk_ctx(org: &OrgId, t: &TenantId) -> TenantCtx {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 fn j(s: &str) -> Value {

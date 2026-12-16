@@ -195,6 +195,8 @@ fn make_ctx(ten_seq: u64, org_seq: u64) -> TenantCtx {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

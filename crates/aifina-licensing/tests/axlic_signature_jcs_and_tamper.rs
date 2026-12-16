@@ -214,6 +214,8 @@ fn axlic_issuer_service_verifies_tariffler_snapshot_and_signs_jcs() -> Result<()
         &trf_sk,
         TarifflerSnapshotPayloadV1 {
             schema: "entitlement.snapshot.v1".to_owned(),
+            product_code: None,
+            edition: None,
             account_id: "ten_01JEC9M4R8W2X7K5N3P6Q1V8YZ".to_owned(),
             assignment_revision_id: "trf_rev_01JEC9N8Z1A2B3C4D5E6F7G8H9".to_owned(),
             policy_epoch: 15,
@@ -228,16 +230,22 @@ fn axlic_issuer_service_verifies_tariffler_snapshot_and_signs_jcs() -> Result<()
             )])),
             airgap_local_ai_ed25519_pub: None,
             quotas: PlaneCQuotasV1 {
-                max_active_orgs: 5,
-                max_concurrent_seats: 10,
+                max_active_orgs: Some(5),
+                max_concurrent_seats: Some(10),
+                max_active_venues: None,
                 max_storage_bytes: "10737418240".to_owned(),
                 monthly_ai_credits_minor: "500000".to_owned(),
+                extra_quotas: BTreeMap::new(),
             },
+            scope_key: None,
+            scope_attrs: None,
         },
     )
     .map_err(|e| e.to_string())?;
 
     let params = AxlicIssueParams {
+        product_code: None,
+        edition: None,
         envelope_id: "ext_01JEC9P0A4B8C2D6E1F5G9H3JM".to_owned(),
         previous_envelope_seq: 11,
         issued_at: "2026-12-03T18:00:00Z".to_owned(),
@@ -250,6 +258,10 @@ fn axlic_issuer_service_verifies_tariffler_snapshot_and_signs_jcs() -> Result<()
         warn_before_days: 14,
         monotonic_clock_anchor_epoch_sec: 1_796_320_800,
         hw_binding: None,
+        hub_identity_pub_key: None,
+        online_lease_until: None,
+        activation_hold_until: None,
+        rebind_lineage_parent: None,
         channels: vec!["ru-federal-2026+".to_owned()],
         updates_until: "2027-12-03T23:59:59Z".to_owned(),
         law_watch_deltas_enabled: true,

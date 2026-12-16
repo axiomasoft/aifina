@@ -92,6 +92,8 @@ pub(super) async fn open(
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: String::new(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let worker_prologue = TenantPrologueCtx::from_verified_tenant_ctx(&worker_ctx, 1, false)
         .map_err(|e| e.to_string())?;
@@ -205,6 +207,8 @@ pub(super) async fn open(
                 correlation_id: CommandReceiptId::generate(),
                 visible_direction_ids: "*".to_owned(),
                 read_sensitive: false,
+                operational_unit_id: None,
+                scope_attrs: Default::default(),
             };
             es.activate_axlic_for_ctx(&boot_ctx, &raw_axlic, now_s)
                 .await

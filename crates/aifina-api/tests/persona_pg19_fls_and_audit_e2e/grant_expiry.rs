@@ -283,6 +283,8 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let attempt_bump = |pool: sqlx::PgPool, ctx: TenantCtx, ver: i64, ts_ms: i64| async move {
         let prologue = TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)?;

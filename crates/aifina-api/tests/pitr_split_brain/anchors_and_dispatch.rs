@@ -187,6 +187,8 @@ async fn external_anchors_token_bounds_desktop_keychain_and_ambiguous_dispatch()
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
 
     let gw = MockExternalGateway::default();

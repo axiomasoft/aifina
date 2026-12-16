@@ -215,6 +215,8 @@ pub(super) fn test_ctx() -> TenantCtx {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

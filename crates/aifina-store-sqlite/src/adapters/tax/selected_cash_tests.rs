@@ -154,17 +154,8 @@ impl Case {
         ))?;
         crate::adapters::journal::apply_journal_migration(&db)?;
         let ctx = TenantCtx {
-            tenant_id: TenantId::generate(),
-            org_id: OrgId::generate(),
-            actor_id: ActorId::generate(),
-            actor_kind: ActorKind::Human,
-            session_id: SessionId::generate(),
-            active_role_id: "standalone_owner".into(),
-            visible_direction_ids: "*".into(),
             read_sensitive: true,
-            correlation_id: CommandReceiptId::generate(),
-            policy_epoch: 1,
-            staff_epoch: 1,
+            ..aifina_testkit::human_ctx("standalone_owner")
         };
         let org = &ctx.org_id;
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Company','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",params![org.as_str(),ctx.tenant_id.as_str()])?;

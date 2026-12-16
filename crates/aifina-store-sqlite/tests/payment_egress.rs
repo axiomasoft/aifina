@@ -62,6 +62,8 @@ async fn unsigned_connector_and_registry_boundaries() -> Check {
         policy_epoch: 1,
         staff_epoch: 1,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let dir = tempfile::tempdir()?;
     let id = PaymentId::parse("pay_01J00000000000000000000043")?;

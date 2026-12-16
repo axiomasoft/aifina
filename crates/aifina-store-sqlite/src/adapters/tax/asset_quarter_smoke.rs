@@ -23,6 +23,8 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
         correlation_id: CommandReceiptId::generate(),
         policy_epoch: 1,
         staff_epoch: 1,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")?;

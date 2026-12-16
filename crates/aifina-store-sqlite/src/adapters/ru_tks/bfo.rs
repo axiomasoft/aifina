@@ -46,6 +46,8 @@ mod tests {
             read_sensitive: true,
             visible_direction_ids: "dir_01J00000000000000000000001".into(),
             correlation_id: CommandReceiptId::generate(),
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         };
         let conn = rusqlite::Connection::open_in_memory().expect("SQLite");
         let err =

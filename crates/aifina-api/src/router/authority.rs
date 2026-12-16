@@ -319,6 +319,8 @@ fn worker_context(tenant_id: TenantId, org_id: OrgId) -> TenantCtx {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     }
 }
 

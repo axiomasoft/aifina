@@ -145,6 +145,8 @@ fn scopes(db: &Connection, org: &OrgId, tenant: &TenantId) -> Check {
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let read = |who: &TenantCtx, k: &str, n| {
         tax::query(db, who, k, &json!({"id":pay(n)}), 1).map(|p| p.data)

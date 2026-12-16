@@ -243,6 +243,8 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let direct_err = rep_a
         .command_bus
@@ -326,6 +328,8 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
         correlation_id: CommandReceiptId::generate(),
         visible_direction_ids: "*".to_owned(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let expired_tx_res = with_authz_valid_until_ms(
         Some(1_000), // expired epoch ms (1970)

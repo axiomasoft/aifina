@@ -7,17 +7,43 @@ use aifina_ports::DualDbSqlTx;
 use journal::CateringTransaction;
 use serde::{Deserialize, Serialize};
 
-// Cash and detailed receipt IDs need not occur in slips_jcs. Keep their index
-// with the committed source digest, outside the replayed HTTP response.
-#[derive(Serialize, Deserialize)]
-struct StoredReceipt {
-    #[serde(flatten)]
-    receipt: CommandReceipt,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    fiscal_receipts: Vec<ExtensionId>,
+// Cash and detailed receipt IDs need not occur in slips_jcs, and inventory
+// fairValue/grouping inputs are bound to the verified original outside the HTTP reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InventoryOrigin {
+    pub(super) fair_value: Money,
+    pub(super) period: String,
+    pub(super) custodian: String,
+    pub(super) comparison_group: String,
 }
 
-fn conflict() -> ProblemDetails {
+impl InventoryOrigin {
+    pub(super) fn parse(v: &Value) -> Result<Self> {
+        let fair_value: Money = serde_json::from_value(v["fairValue"].clone()).map_err(invalid)?;
+        if fair_value.minor < 0 {
+            return Err(invalid("negative fairValue"));
+        }
+        Ok(Self {
+            fair_value,
+            period: field(v, "period")?.to_owned(),
+            custodian: field(v, "custodian")?.to_owned(),
+            comparison_group: field(v, "comparisonGroup")?.to_owned(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct StoredReceipt {
+    #[serde(flatten)]
+    pub(super) receipt: CommandReceipt,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) fiscal_receipts: Vec<ExtensionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) inventory_origin: Option<InventoryOrigin>,
+}
+
+pub(super) fn conflict() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.idempotency.fingerprint_mismatch",
         "source or HTTP key already bound",
@@ -33,6 +59,9 @@ pub async fn write(
     now: i64,
 ) -> Result<CommandReceipt> {
     a.check(ctx, cmd)?;
+    if a.key == VALUATE {
+        return valuate::apply_valuation(tx, ctx, cmd, a, now).await;
+    }
     let v = &cmd.payload;
     let org = ctx.org_id.as_str();
     let tenant = ctx.tenant_id.as_str();
@@ -46,7 +75,12 @@ pub async fn write(
     )?;
     let mut db = tx.data();
     let owner=evidence::one(db.rows("SELECT functional_currency FROM core_organization WHERE id=$1 AND tenant_account_id=$2 AND deleted_at IS NULL AND write_fence_state='ACTIVE'",bind![org,tenant]).await?).map_err(|_|denied())?;
-    db.lock(org, &format!("{}.{source}", a.key)).await?;
+    let lock_key = if a.key == SHIFT {
+        format!("{}.{source}", a.key)
+    } else {
+        format!("catering.doc.{source}")
+    };
+    db.lock(org, &lock_key).await?;
     db.lock(org, &format!("catering.receipt.{}", cmd.idempotency_key))
         .await?;
     let (sql, args) = if a.key == SHIFT {
@@ -87,12 +121,12 @@ pub async fn write(
     let date = field(v, "economicDate")?.parse().map_err(invalid)?;
     let config = evidence::settings(&mut tx.data(), ctx, date, now).await?;
     let currency = serde_json::from_value(json!(owner["functional_currency"])).map_err(invalid)?;
-    let (status, mut data, fiscal_receipts) = if a.key == SHIFT {
+    let (status, mut data, fiscal_receipts, inventory_origin) = if a.key == SHIFT {
         let (data, ids) = shifts(tx, a, v, &config, currency, now).await?;
-        (200, data, ids)
+        (200, data, ids, None)
     } else {
-        let (status, data) = stock(tx, a, v, &config, date, now).await?;
-        (status, data, Vec::new())
+        let (status, data, origin) = stock(tx, a, v, &config, date, now).await?;
+        (status, data, Vec::new(), origin)
     };
     data["installation"] = json!(a.external_system);
     let receipt = CommandReceipt {
@@ -104,6 +138,7 @@ pub async fn write(
     let stored = StoredReceipt {
         receipt,
         fiscal_receipts,
+        inventory_origin,
     };
     tx.data().execute("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,status_code,result_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,'COMPLETED',$6,$7,$8,$8)",bind![org,ctx.correlation_id.as_str(),a.key,cmd.idempotency_key.as_str(),a.digest.as_str(),i64::from(status),canonicalize_jcs_string(&stored).map_err(invalid)?,now]).await?;
     Ok(stored.receipt)
@@ -270,6 +305,63 @@ struct Valuation {
     employee_liable: bool,
     shortage_group: (String, String, String),
 }
+pub(super) fn prepare_stock_valuation<'a>(
+    data: &'a aifina_tax::domain::pack::PackData,
+    date: BusinessDate,
+    event_kind: &str,
+    valuation: &Value,
+    inventory_origin: Option<&InventoryOrigin>,
+) -> Result<(
+    Vec<crate::engines::catering::posting::Entry<'a>>,
+    Money,
+    String,
+)> {
+    let books = Books::from_pack(data, date).ok_or_else(|| invalid("missing posting policy"))?;
+    let (legs, cost) = if event_kind == KITCHEN_SCHEMA {
+        let cost: Money = serde_json::from_value(valuation["cost"].clone()).map_err(invalid)?;
+        if cost.minor < 0 {
+            return Err(invalid("negative valuation cost"));
+        }
+        let purchased = valuation["purchased"]
+            .as_bool()
+            .ok_or_else(|| invalid("missing stock category"))?;
+        let crate::engines::catering::posting::Valuation::Confirmed { cost, entries } =
+            books.kitchen(Some(cost), purchased)?
+        else {
+            return Err(invalid("missing valuation"));
+        };
+        (entries, cost)
+    } else {
+        let origin = inventory_origin.ok_or_else(|| invalid("missing original inventory"))?;
+        let cost: Valuation = serde_json::from_value(valuation.clone()).map_err(invalid)?;
+        if cost.shortage.minor < 0 {
+            return Err(invalid("negative shortage"));
+        }
+        let group = &cost.shortage_group;
+        let sheet = Inventory {
+            surplus: origin.fair_value,
+            shortage: cost.shortage,
+            surplus_group: Some((
+                origin.period.as_str(),
+                origin.custodian.as_str(),
+                origin.comparison_group.as_str(),
+            )),
+            shortage_group: Some((&group.0, &group.1, &group.2)),
+            norm: &cost.norm,
+            norm_basis: cost.norm_basis,
+            employee_liable: cost.employee_liable,
+        };
+        (
+            books
+                .inventory(Some(&sheet))?
+                .ok_or_else(|| invalid("missing inventory postings"))?,
+            cost.shortage,
+        )
+    };
+    let valuation_ref = field(valuation, "valuationRef")?.to_owned();
+    Ok((legs, cost, valuation_ref))
+}
+
 async fn stock(
     tx: &mut impl CateringTransaction,
     a: &Admission,
@@ -277,7 +369,7 @@ async fn stock(
     config: &Value,
     date: BusinessDate,
     now: i64,
-) -> Result<(u16, Value)> {
+) -> Result<(u16, Value, Option<InventoryOrigin>)> {
     let ctx = &a.ctx;
     let org = ctx.org_id.as_str();
     let tenant = ctx.tenant_id.as_str();
@@ -305,9 +397,12 @@ async fn stock(
         evidence::one(tx.data().rows("SELECT c.id FROM cst_record c JOIN core_organization g ON g.id=c.org_id WHERE c.org_id=$1 AND g.tenant_account_id=$2 AND c.id=$3 AND NOT c.is_sandbox",bind![org,tenant,id]).await?)?;
     }
     evidence::one(tx.data().rows("SELECT id FROM resto_shift_report WHERE org_id=$1 AND tenant_id=$2 AND id=$3 AND economic_date=$4",bind![org,tenant,shift,date.to_string()]).await?)?;
-    if a.key == KITCHEN {
+    let inventory_origin = if a.key == KITCHEN {
         shift_close::parse_consumption(&canonicalize_jcs_bytes(v).map_err(invalid)?)?;
-    }
+        None
+    } else {
+        Some(InventoryOrigin::parse(v)?)
+    };
     let costs = if a.key == KITCHEN {
         "kitchenValuations"
     } else {
@@ -316,47 +411,19 @@ async fn stock(
     let mut sealed = None;
     if let Some(valuation) = config[costs].get(field(v, "originalDocRef")?) {
         let (_, data) = evidence::pack(&mut tx.data(), ctx, date, field(config, "region")?).await?;
-        let books =
-            Books::from_pack(&data, date).ok_or_else(|| invalid("missing posting policy"))?;
-        let (legs, cost) = if a.key == KITCHEN {
-            let cost = serde_json::from_value(valuation["cost"].clone()).map_err(invalid)?;
-            let purchased = valuation["purchased"]
-                .as_bool()
-                .ok_or_else(|| invalid("missing stock category"))?;
-            let crate::engines::catering::posting::Valuation::Confirmed { cost, entries } =
-                books.kitchen(Some(cost), purchased)?
-            else {
-                return Err(invalid("missing valuation"));
-            };
-            (entries, cost)
+        let event_kind = if a.key == KITCHEN {
+            KITCHEN_SCHEMA
         } else {
-            let cost: Valuation = serde_json::from_value(valuation.clone()).map_err(invalid)?;
-            let group = &cost.shortage_group;
-            let sheet = Inventory {
-                surplus: serde_json::from_value(v["fairValue"].clone()).map_err(invalid)?,
-                shortage: cost.shortage,
-                surplus_group: Some((
-                    field(v, "period")?,
-                    field(v, "custodian")?,
-                    field(v, "comparisonGroup")?,
-                )),
-                shortage_group: Some((&group.0, &group.1, &group.2)),
-                norm: &cost.norm,
-                norm_basis: cost.norm_basis,
-                employee_liable: cost.employee_liable,
-            };
-            (
-                books
-                    .inventory(Some(&sheet))?
-                    .ok_or_else(|| invalid("missing inventory postings"))?,
-                cost.shortage,
-            )
+            INVENTORY_SCHEMA
         };
-        sealed = Some((
-            journal::seal(tx, ctx, date, &legs, now).await?,
-            cost,
-            field(valuation, "valuationRef")?,
-        ));
+        let (legs, cost, proof) = prepare_stock_valuation(
+            &data,
+            date,
+            event_kind,
+            valuation,
+            inventory_origin.as_ref(),
+        )?;
+        sealed = Some((journal::seal(tx, ctx, date, &legs, now).await?, cost, proof));
     }
     let id = ExtensionId::generate();
     let status = if sealed.is_some() {
@@ -364,11 +431,17 @@ async fn stock(
     } else {
         "PENDING_VALUATION"
     };
-    let (journal, cost, ccy, proof) = sealed
-        .as_ref()
-        .map_or(("", String::new(), "", ""), |(j, c, p)| {
-            (j.as_str(), c.minor.to_string(), c.currency.as_str(), *p)
-        });
+    let (journal, cost, ccy, proof) =
+        sealed
+            .as_ref()
+            .map_or(("", String::new(), "", ""), |(j, c, p)| {
+                (
+                    j.as_str(),
+                    c.minor.to_string(),
+                    c.currency.as_str(),
+                    p.as_str(),
+                )
+            });
     tx.data()
         .execute(
             include_str!("stock.sql"),
@@ -395,5 +468,6 @@ async fn stock(
     Ok((
         if sealed.is_some() { 200 } else { 202 },
         json!({"documentId":id,"status":status,"journalId":sealed.map(|s|s.0)}),
+        inventory_origin,
     ))
 }

@@ -24,6 +24,8 @@ fn opening_and_lineage_guards() -> Result<(), Box<dyn std::error::Error>> {
         visible_direction_ids: "*".into(),
         correlation_id: CommandReceiptId::generate(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let opening = PrefixedUlid::generate("row")?;
     let item = PrefixedUlid::generate("itm")?;

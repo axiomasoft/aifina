@@ -220,11 +220,15 @@ mod tests {
         let v = PlaneCVerdict {
             active_slots: BTreeSet::from(["app:accounting".into()]),
             slot_paid_through: BTreeMap::new(),
-            max_active_orgs: 1,
-            max_concurrent_seats: 10,
+            max_active_orgs: Some(1),
+            max_concurrent_seats: Some(10),
+            max_active_venues: None,
             max_storage_bytes: 0,
             tariffler_policy_epoch: 1,
             monthly_ai_credits_minor: 0,
+            extra_quotas: BTreeMap::new(),
+            scope_key: None,
+            scope_attrs: BTreeMap::new(),
         };
         assert_eq!(
             ThreePlaneEvaluator::require_slot(&v, "conf:construction")

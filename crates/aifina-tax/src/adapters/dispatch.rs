@@ -247,6 +247,8 @@ mod tests {
             correlation_id: CommandReceiptId::generate(),
             visible_direction_ids: "*".into(),
             read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
         }
     }
 

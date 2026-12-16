@@ -52,6 +52,8 @@ fn fixture() -> Result<(Connection, TenantCtx, PostingGroup)> {
         staff_epoch: 1,
         visible_direction_ids: "*".into(),
         read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let org = ctx.org_id.as_str();
     db.execute_batch(&cash_and_receivable_accounts(org, "RUB"))?;

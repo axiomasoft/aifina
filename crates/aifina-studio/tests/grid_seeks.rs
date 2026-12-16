@@ -171,6 +171,8 @@ async fn account_card_enforces_catalog_edges_and_binding() -> Result<(), Box<dyn
         staff_epoch: 1,
         visible_direction_ids: "*".into(),
         read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     };
     let mut doc = AccountCard
         .get_ui_schema(&ctx, "ledger.manual_memo")

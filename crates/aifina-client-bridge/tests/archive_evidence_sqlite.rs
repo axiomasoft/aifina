@@ -43,6 +43,8 @@ fn context(org: OrgId) -> Res<TenantCtx> {
         visible_direction_ids: "*".into(),
         read_sensitive: true,
         correlation_id: CommandReceiptId::generate(),
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
     })
 }
 fn schema(db: &Connection) -> Res {
