@@ -64,24 +64,47 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
         let mut c = ctx.clone();
         c.correlation_id = CommandReceiptId::generate();
         let adm = Admission::verify(&c, "pos".into(), key, &payload, &cas).await?;
-        let tx = host.begin_immediate_write().await.map_err(|e| {
+        let unavail = |e: aifina_store_sqlite::standalone_db_opener::SqliteOpenError| {
             aifina_core::ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
-        })?;
-        let receipt = local_write(
-            &tx,
-            &c,
-            &CommandEnvelope {
-                command_key: key.into(),
-                idempotency_key: idem.into(),
-                payload,
-            },
-            &adm,
+        };
+        let tx = host.begin_immediate_write().await.map_err(unavail)?;
+        let env = CommandEnvelope {
+            command_key: key.into(),
+            idempotency_key: idem.into(),
+            payload,
+        };
+        let receipt = local_write(&tx, &c, &env, &adm, 1_800_000_000_000)?;
+        tx.commit().map_err(unavail)?;
+        Ok(receipt)
+    };
+    let expect_conflict = async |idem: &str, payload: Value| -> Result<(), Error> {
+        let err = dispatch(VALUATE, idem, payload)
+            .await
+            .err()
+            .ok_or(format!("expected 409 for {idem}"))?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (409, "aifina.idempotency.fingerprint_mismatch")
+        );
+        Ok(())
+    };
+    let doc_status = async |ext_ref: &str| -> Result<(Option<String>, Option<String>, i64), Error> {
+        let tx = host.begin_immediate_write().await?;
+        let st = tax::query(
+            tx.conn()?,
+            &ctx,
+            STATUS,
+            &json!({"externalDocRef": ext_ref}),
             1_800_000_000_000,
         )?;
-        tx.commit().map_err(|e| {
-            aifina_core::ProblemDetails::from_code("aifina.store.unavailable", e.to_string())
-        })?;
-        Ok(receipt)
+        let seals: i64 = tx
+            .conn()?
+            .query_row("SELECT count(*) FROM fin_entry_seal", [], |r| r.get(0))?;
+        Ok((
+            st.data["status"].as_str().map(str::to_owned),
+            st.data["journalId"].as_str().map(str::to_owned),
+            seals,
+        ))
     };
     let s = dispatch(SHIFT, "shift-1", custody(&cas, &ctx.org_id, shift()).await?).await?;
     let part_id = s.data["parts"][0]["reportId"].as_str().ok_or("part")?;
@@ -93,15 +116,9 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
         (202, Some("PENDING_VALUATION"))
     );
     let val = json!({"schema":"resto.stock_valuation.v1","externalDocRef":"issue-cal","eventKind":"resto.kitchen_consumption.v1","originalDocRef":kdoc["originalDocRef"],"lines":lines,"valuationRef":"mov_cal_1","cost":{"minor":"12500","currency":"RUB"},"purchased":false});
-    let mut bad_lines = val.clone();
-    bad_lines["lines"] = json!([{"itemId":"cst_00000000000000000000000002","qtyMicro":"2000000"}]);
-    assert_eq!(
-        dispatch(VALUATE, "v-bad-lines", bad_lines)
-            .await
-            .err()
-            .map(|e| e.status),
-        Some(409)
-    );
+    let mut bad = val.clone();
+    bad["lines"] = json!([{"itemId":"cst_00000000000000000000000002","qtyMicro":"2000000"}]);
+    expect_conflict("v-bad-lines", bad).await?;
     let posted = dispatch(VALUATE, "v-1", val.clone()).await?;
     assert_eq!(
         (
@@ -115,37 +132,34 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
         .as_str()
         .ok_or("journalId")?
         .to_owned();
-    let r1 = dispatch(VALUATE, "v-1", val.clone()).await?;
-    let r2 = dispatch(VALUATE, "v-2", val.clone()).await?;
-    assert_eq!(
-        (r1.idempotency_replayed, r1.data["journalId"].as_str()),
-        (true, Some(jid.as_str()))
-    );
-    assert_eq!(
-        (r2.idempotency_replayed, r2.data["journalId"].as_str()),
-        (true, Some(jid.as_str()))
-    );
+    for idem in ["v-1", "v-2"] {
+        let r = dispatch(VALUATE, idem, val.clone()).await?;
+        assert_eq!(
+            (r.idempotency_replayed, r.data["journalId"].as_str()),
+            (true, Some(jid.as_str()))
+        );
+    }
     let mut bad_sum = val.clone();
     bad_sum["cost"] = json!({"minor":"12501","currency":"RUB"});
-    assert_eq!(
-        dispatch(VALUATE, "v-sum", bad_sum)
-            .await
-            .err()
-            .map(|e| e.status),
-        Some(409)
-    );
+    expect_conflict("v-sum", bad_sum).await?;
     let mut bad_cat = val;
     bad_cat["purchased"] = json!(true);
-    assert_eq!(
-        dispatch(VALUATE, "v-cat", bad_cat)
-            .await
-            .err()
-            .map(|e| e.status),
-        Some(409)
-    );
+    expect_conflict("v-cat", bad_cat).await?;
     let idoc = custody(&cas, &ctx.org_id, json!({"schema":"resto.inventory_sheet.finalized.v1","economicDate":"2026-06-14","shiftPartId":part_id,"externalDocRef":"inv-cal","warehouseId":"cst_00000000000000000000000001","fairValue":{"minor":"80000","currency":"RUB"},"period":"2026-06","custodian":"chef","comparisonGroup":"fruit","lines":[{"itemId":"cst_00000000000000000000000002","qtyMicro":"0"}]})).await?;
+    let inv_orig = idoc["originalDocRef"].clone();
     assert_eq!(dispatch(INVENTORY, "inv-1", idoc).await?.status_code, 202);
-    let ival = json!({"schema":"resto.stock_valuation.v1","externalDocRef":"inv-cal","eventKind":"resto.inventory_sheet.finalized.v1","valuationRef":"inv-ledger-1","shortage":{"minor":"105000","currency":"RUB"},"normBasis":{"minor":"25000","currency":"RUB"},"norm":"documented_allowance","employeeLiable":false,"shortageGroup":["2026-06","chef","fruit"],"fairValue":{"minor":"80000","currency":"RUB"},"period":"2026-06","custodian":"chef","comparisonGroup":"fruit"});
+    let (_, _, seals_before) = doc_status("inv-cal").await?;
+    let ival = json!({"schema":"resto.stock_valuation.v1","externalDocRef":"inv-cal","eventKind":"resto.inventory_sheet.finalized.v1","originalDocRef":inv_orig,"valuationRef":"inv-ledger-1","shortage":{"minor":"105000","currency":"RUB"},"normBasis":{"minor":"25000","currency":"RUB"},"norm":"documented_allowance","employeeLiable":false,"shortageGroup":["2026-06","chef","fruit"],"fairValue":{"minor":"80000","currency":"RUB"},"period":"2026-06","custodian":"chef","comparisonGroup":"fruit"});
+    let mut bad_surplus = ival.clone();
+    bad_surplus["fairValue"] = json!({"minor":"80001","currency":"RUB"});
+    expect_conflict("iv-surplus", bad_surplus).await?;
+    let mut bad_group = ival.clone();
+    bad_group["comparisonGroup"] = json!("veg");
+    expect_conflict("iv-group", bad_group).await?;
+    assert_eq!(
+        doc_status("inv-cal").await?,
+        (Some("PENDING_VALUATION".into()), None, seals_before)
+    );
     let iposted = dispatch(VALUATE, "iv-1", ival.clone()).await?;
     let ijid = iposted.data["journalId"]
         .as_str()
@@ -155,27 +169,25 @@ async fn pending_valuation_to_posted_idempotent_and_conflict() -> Result<(), Err
         dispatch(VALUATE, "iv-2", ival.clone()).await?.data["journalId"],
         ijid
     );
-    let mut ibad = ival;
+    let mut ival_minimal = ival.clone();
+    for k in ["fairValue", "period", "custodian", "comparisonGroup"] {
+        ival_minimal.as_object_mut().ok_or("obj")?.remove(k);
+    }
+    assert_eq!(
+        dispatch(VALUATE, "iv-min", ival_minimal).await?.data["journalId"],
+        ijid
+    );
+    let mut ibad = ival.clone();
     ibad["shortage"] = json!({"minor":"105001","currency":"RUB"});
-    assert_eq!(
-        dispatch(VALUATE, "iv-bad", ibad)
-            .await
-            .err()
-            .map(|e| e.status),
-        Some(409)
-    );
+    expect_conflict("iv-bad", ibad).await?;
+    let mut bad_nu = ival;
+    bad_nu["normBasis"] = json!({"minor":"25001","currency":"RUB"});
+    expect_conflict("iv-nu", bad_nu).await?;
+    for (ext, exp) in [("issue-cal", jid.as_str()), ("inv-cal", ijid.as_str())] {
+        let (st, j, _) = doc_status(ext).await?;
+        assert_eq!((st.as_deref(), j.as_deref()), (Some("POSTED"), Some(exp)));
+    }
     let tx = host.begin_immediate_write().await?;
-    let st = tax::query(
-        tx.conn()?,
-        &ctx,
-        STATUS,
-        &json!({"externalDocRef":"issue-cal"}),
-        1_800_000_000_000,
-    )?;
-    assert_eq!(
-        (st.data["status"].as_str(), st.data["journalId"].as_str()),
-        (Some("POSTED"), Some(jid.as_str()))
-    );
     let amounts: (i64, i64, i64, i64, i64) = tx.conn()?.query_row(
         include_str!("../../src/adapters/catering/fixtures/inventory.sql"),
         [ijid.as_str()],

@@ -1,6 +1,7 @@
 //! Deterministic stock inputs and expected business rows for competing-writer tests.
 use super::*;
 const KITCHEN: &str = "/api/v1/seams/catering/kitchen-consumption";
+const INVENTORY: &str = "/api/v1/seams/catering/inventory-sheets";
 const VALUATE: &str = "/api/v1/seams/catering/valuations";
 const WH: &str = "cst_00000000000000000000000001";
 const EXPECT: [(&str, i64, i64); 2] = [("FIFO", 100, 500), ("AVCO", 150, 450)];
@@ -383,7 +384,60 @@ pub(super) async fn pending_transition(
     for (dr, cr) in [("20.01", "10.01"), ("90.02.1", "20.01")] {
         h.count(&format!("fin_journal_corr_pair p JOIN fin_account_version d ON d.id=p.debit_account_ver_id AND d.org_id=p.org_id JOIN fin_account_version c ON c.id=p.credit_account_ver_id AND c.org_id=p.org_id WHERE p.org_id='{ORG}' AND p.entry_id='{journal_id}' AND d.code='{dr}' AND c.code='{cr}' AND p.base_amount_minor=25000 AND p.book_code='RSBU'"), 1).await?;
     }
+    inventory_transition(h, app, shift, item).await?;
     Ok((val, journal_id))
+}
+
+async fn inventory_transition(h: &Host, app: &Router, shift: &Value, item: &str) -> Test {
+    let inv = custody(&*h.vault, &ORG.parse()?, json!({"schema":"resto.inventory_sheet.finalized.v1","economicDate":"2026-04-12","shiftPartId":shift["data"]["parts"][0]["reportId"],"externalDocRef":"PENDING-INV","warehouseId":WH,"fairValue":{"minor":"80000","currency":"RUB"},"period":"2026-04","custodian":"chef","comparisonGroup":"fruit","lines":[{"itemId":item,"qtyMicro":"0"}]})).await?;
+    h.request(app, INVENTORY, &inv, "pending-inv", 202, "")
+        .await?;
+    let seals_before = h
+        .one("SELECT CAST(count(*) AS TEXT) FROM fin_entry_seal")
+        .await?;
+    let ival = json!({"schema":"resto.stock_valuation.v1","externalDocRef":"PENDING-INV","eventKind":"resto.inventory_sheet.finalized.v1","originalDocRef":inv["originalDocRef"],"valuationRef":"inv-http-1","shortage":{"minor":"105000","currency":"RUB"},"normBasis":{"minor":"25000","currency":"RUB"},"norm":"documented_allowance","employeeLiable":false,"shortageGroup":["2026-04","chef","fruit"],"fairValue":{"minor":"80000","currency":"RUB"},"period":"2026-04","custodian":"chef","comparisonGroup":"fruit"});
+    for (k, field, val) in [
+        (
+            "inv-surplus",
+            "fairValue",
+            json!({"minor":"80001","currency":"RUB"}),
+        ),
+        ("inv-group", "comparisonGroup", json!("veg")),
+    ] {
+        let mut bad = ival.clone();
+        bad[field] = val;
+        h.request(app, VALUATE, &bad, k, 409, MISMATCH).await?;
+    }
+    let st_path = "/api/v1/seams/catering/status/PENDING-INV";
+    let pending = h
+        .request(app, st_path, &Value::Null, "inv-st-0", 200, "")
+        .await?;
+    assert_eq!(
+        (pending["status"].as_str(), pending["journalId"].is_null()),
+        (Some("PENDING_VALUATION"), true)
+    );
+    assert_eq!(
+        h.one("SELECT CAST(count(*) AS TEXT) FROM fin_entry_seal")
+            .await?,
+        seals_before
+    );
+    let posted = h.request(app, VALUATE, &ival, "inv-post", 200, "").await?;
+    let ijid = posted["data"]["journalId"]
+        .as_str()
+        .ok_or("inv journalId")?
+        .to_owned();
+    let mut bad_nu = ival;
+    bad_nu["normBasis"] = json!({"minor":"25001","currency":"RUB"});
+    h.request(app, VALUATE, &bad_nu, "inv-nu-conflict", 409, MISMATCH)
+        .await?;
+    let after = h
+        .request(app, st_path, &Value::Null, "inv-st-1", 200, "")
+        .await?;
+    assert_eq!(
+        (after["status"].as_str(), after["journalId"].as_str()),
+        (Some("POSTED"), Some(ijid.as_str()))
+    );
+    h.count(&format!("fin_journal_corr_pair p JOIN fin_account_version d ON d.id=p.debit_account_ver_id AND d.org_id=p.org_id JOIN fin_account_version c ON c.id=p.credit_account_ver_id AND c.org_id=p.org_id WHERE p.org_id='{ORG}' AND p.entry_id='{ijid}' AND d.code='20.01' AND c.code='94' AND p.base_amount_minor=25000 AND p.nu_amount_minor=25000 AND p.book_code='RSBU'"), 1).await
 }
 
 pub(super) async fn after_restart_transition(
