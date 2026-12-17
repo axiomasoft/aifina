@@ -2,6 +2,44 @@ use super::*;
 
 pub(super) fn collect(rel_file: &str, file: &File, symbols: &mut Vec<SymbolFact>) {
     PublicSymbolVisitor { rel_file, symbols }.visit_file(file);
+    // Explicit facade exports are often the only local definition of an SDK contract.
+    if rel_file.ends_with("/src/lib.rs") {
+        for item in &file.items {
+            if let syn::Item::Use(import) = item
+                && matches!(import.vis, Visibility::Public(_))
+            {
+                collect_export(rel_file, &import.tree, "", symbols);
+            }
+        }
+    }
+}
+
+fn collect_export(file: &str, tree: &syn::UseTree, prefix: &str, symbols: &mut Vec<SymbolFact>) {
+    use syn::UseTree;
+    let (name, path) = match tree {
+        UseTree::Path(p) => {
+            return collect_export(file, &p.tree, &format!("{prefix}{}::", p.ident), symbols);
+        }
+        UseTree::Group(group) => {
+            for item in &group.items {
+                collect_export(file, item, prefix, symbols);
+            }
+            return;
+        }
+        UseTree::Name(n) if n.ident != "self" => (&n.ident, format!("{prefix}{}", n.ident)),
+        UseTree::Rename(r) if r.rename != "_" => {
+            (&r.rename, format!("{prefix}{} as {}", r.ident, r.rename))
+        }
+        // A glob cannot be resolved without the upstream source.
+        _ => return,
+    };
+    symbols.push(SymbolFact {
+        kind: "use".into(),
+        name: name.to_string(),
+        signature: format!("pub use {path}"),
+        file: file.into(),
+        line: u32::try_from(name.span().start().line).unwrap_or(1),
+    });
 }
 
 struct PublicSymbolVisitor<'a> {

@@ -13,7 +13,7 @@ use aifina_authz::{
     AdaptiveSodEngine, ApprovalDecision, PersonaId, RoleAbilityGrant, SodGovernanceMode,
     UserRoleAssignment,
 };
-use aifina_core::{CommandReceiptId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, ulid::generate_id};
 use aifina_ports::{CommandEnvelope, CommandReceipt};
 use aifina_store_pg::{
     PlacementRouter, TenantPrologueCtx, TenantTx, TenantTxPrologue, bump_authz_rules_version_in_tx,

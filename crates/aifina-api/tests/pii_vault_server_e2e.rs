@@ -185,3 +185,6 @@ async fn live_pg19_restart_persistence_outbox_zero_pii_and_pitr_worm_boot_gate()
     restart::verify_persisted(&fixture, &created, &expired).await?;
     worm_recovery::verify(&fixture).await
 }
+
+#[path = "support/seat_header.rs"]
+mod seat_header;

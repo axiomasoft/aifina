@@ -67,7 +67,7 @@ impl Sources {
         let mut apps = Vec::new();
         for (name, stack) in [
             ("aifina-client", "flutter-native"),
-            ("aifina-web", "react19-ts"),
+            ("aifina-web", "vue3-ts"),
         ] {
             let relative_path = format!("apps/{name}");
             let path = root.join(&relative_path);
@@ -79,7 +79,7 @@ impl Sources {
                 !e.file_type().is_dir()
                     || !matches!(
                         e.file_name().to_str(),
-                        Some(".dart_tool" | "build" | "node_modules" | "dist")
+                        Some(".dart_tool" | "build" | "node_modules" | "dist" | "dist-embed")
                     )
             }) {
                 let entry = entry.map_err(|e| CtxError::InvalidArgs(e.to_string()))?;
@@ -89,7 +89,7 @@ impl Sources {
                 let path = entry.path();
                 if matches!(
                     path.extension().and_then(|v| v.to_str()),
-                    Some("dart" | "ts" | "tsx")
+                    Some("dart" | "ts" | "tsx" | "vue")
                 ) {
                     source_files.push(relative_slash_path(root, path)?);
                     inputs.insert(entry.into_path());

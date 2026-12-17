@@ -121,6 +121,10 @@ impl EntitlementPgHarness {
         apply_control_plane_migrations(&su)
             .await
             .map_err(|e| e.to_string())?;
+        sqlx::query("ALTER ROLE cp_entitlement_applier WITH PASSWORD 'aifina_ap_pw'")
+            .execute(&su)
+            .await
+            .map_err(|e| e.to_string())?;
         for ddl in [
             PG19_SDK_BASELINE_TABLES_RLS_SQL,
             DATA_PLANE_IDEMPOTENCY_DDL_SQL,
@@ -264,7 +268,9 @@ impl EntitlementPgHarness {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
-            cp_entitlement_applier_dsn: None,
+            cp_entitlement_applier_dsn: Some(
+                self.pg.direct_dsn("cp_entitlement_applier", "aifina_ap_pw"),
+            ),
             oidc: Default::default(),
             default_pod_id: Some(self.pod_id.clone()),
             default_pod_rw_dsn: Some(self.pg.odyssey_runtime_dsn()),

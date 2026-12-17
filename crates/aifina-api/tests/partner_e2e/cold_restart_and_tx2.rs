@@ -155,18 +155,22 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
                 None,
                 now_secs(),
                 Some("pre-revoke dual control".to_owned()),
-            );
+            )?;
             Ok(rec.approval_id)
         })
         .map_err(|e| e.detail)?;
 
     // Revoke staff_id on Replica B!
+    let seat = crate::seat_header::acquire(addr_b, "tok_owner_b").await?;
     let (st_rev, val_rev) = http_req(
         addr_b,
         Method::POST,
         &format!("/api/v1/partner/staff/{staff_id}/revoke-instant"),
         "tok_owner_b",
-        &[("X-Human-Actor-Proof", "hp_owner_b")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_owner_b"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "COLD_AND_TX2_TEST" })),
     )
     .await?;
@@ -331,7 +335,10 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let expired_tx_res = with_authz_valid_until_ms(
+    let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &acct_ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let expired_tx_res = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(Some(grant), with_authz_valid_until_ms(
         Some(1_000), // expired epoch ms (1970)
         rep_a.command_bus.dispatch(
             &acct_ctx,
@@ -341,7 +348,7 @@ async fn cold_restart_revalidates_direct_commands_dual_control_background_jobs_a
                 payload: json!({"id":"dir_01J00000000000000000000524","name":"Partner authorization check"}),
             },
         ),
-    )
+    ))
     .await;
     let Err(err_prob) = expired_tx_res else {
         return Err("deferred authz_valid_until trigger MUST roll back TX2".to_owned());

@@ -29,16 +29,11 @@ pub(super) async fn handle_upsert_party(
         .and_then(Value::as_str)
         .unwrap_or("org")
         .to_owned();
-    let party_id = payload
-        .get("partyId")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| {
-            PrefixedUlid::generate("pty").map_or_else(
-                |_| "pty_01J00000000000000000000001".to_owned(),
-                |u| u.to_string(),
-            )
-        });
+    let supplied = payload.get("partyId").and_then(Value::as_str);
+    let party_id = match resolve_id(&state, &pctx, "pty", supplied).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
 
     let now_secs = current_epoch_secs(&state);
     let now_ms = now_secs.saturating_mul(1000);
@@ -47,10 +42,10 @@ pub(super) async fn handle_upsert_party(
     let mut persisted_name = format!("Физлицо #{party_id}");
     let mut subject_id_opt = None;
     let prepared_person_write: Option<Arc<PreparedPersonPartyWrite>> = if kind == "person" {
-        let subject_id = PrefixedUlid::generate("pii").map_or_else(
-            |_| "pii_01J00000000000000000000001".to_owned(),
-            |u| u.to_string(),
-        );
+        let subject_id = match resolve_id(&state, &pctx, "pii", None).await {
+            Ok(id) => id,
+            Err(response) => return response,
+        };
         // Blocker 3 & Major 7 invariant: serialize raw `piiPayload` directly into a `Zeroizing<Vec<u8>>`
         // buffer, strictly partition statutory `CORE_PII` vs operational contacts (`phone`,
         // `mobilePhone`, `email`, `notes`, etc.) using the zeroizing parser, and immediately drop

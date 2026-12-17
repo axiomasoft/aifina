@@ -2,13 +2,13 @@
 # AiFina Safe Lock-Aware Disk Guard & Slot Hygiene (`disk-guard.sh`)
 # Usage:
 #   disk-guard.sh [--prune-slot <a|b|c>] [--own-slot <a|b|c>] [--prune-idle-slots]
-#                 [--reap-only] [--check-only] [--min-gb <N>] [--soft-gb <N>]
+#                 [--reap-only|--artifacts-only] [--check-only] [--min-gb <N>] [--soft-gb <N>]
 # Safety guarantees (A11):
 #   - Holds exclusive flock on any sibling slot for the ENTIRE duration of prune_idle_slot.
 #   - --own-slot <id> bypasses lock acquisition ONLY for that single caller-owned slot,
 #     NEVER for sibling slots during opportunistic <SOFT_GB pruning!
 #   - NEVER age-evicts warm unique .rlib/.rmeta/.so dependencies.
-#   - NEVER runs global `docker volume prune -f` (only removes volumes of dead owned containers via `docker rm -f -v`).
+#   - NEVER runs global `docker volume prune -f` (only removes volumes of dead owned containers via `docker rm -v`).
 #   - Measures free disk on $STATE_DIR's actual filesystem (not blindly `/`).
 set -euo pipefail
 
@@ -19,6 +19,7 @@ PRUNE_SLOT=""
 OWN_SLOT=""
 PRUNE_IDLE_SLOTS=0
 REAP_ONLY=0
+ARTIFACTS_ONLY=0
 CHECK_ONLY=0
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +27,7 @@ while [[ $# -gt 0 ]]; do
     --prune-slot) PRUNE_SLOT="$2"; shift 2 ;;
     --own-slot) OWN_SLOT="$2"; shift 2 ;;
     --prune-idle-slots) PRUNE_IDLE_SLOTS=1; shift ;;
+    --artifacts-only) ARTIFACTS_ONLY=1; shift ;;
     --reap-only) REAP_ONLY=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
     --min-gb) MIN_GB="$2"; shift 2 ;;
@@ -35,6 +37,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+for slot_id in "$PRUNE_SLOT" "$OWN_SLOT"; do
+  case "$slot_id" in
+    a|b|c|"") ;;
+    *) echo "Invalid slot: $slot_id" >&2; exit 2 ;;
+  esac
+done
+if [[ -n "$OWN_SLOT" && "$OWN_SLOT" != "$PRUNE_SLOT" ]] || (( ARTIFACTS_ONLY && REAP_ONLY )); then
+  echo "Conflicting disk guard options" >&2
+  exit 2
+fi
 mkdir -p "$STATE_DIR"
 
 reap_dead_pg_containers() {
@@ -42,17 +54,18 @@ reap_dead_pg_containers() {
   local name status pid
   while IFS=$'\t' read -r name status; do
     [[ -z "$name" ]] && continue
+    [[ "$status" == Exited* || "$status" == Dead* ]] || continue
     # 1. Legacy pattern: aifina-*-<pid>-<port> -> reap if PID is dead
     if [[ "$name" =~ -([0-9]+)-[0-9]+$ ]]; then
       pid="${BASH_REMATCH[1]}"
       if ! kill -0 "$pid" 2>/dev/null; then
-        docker rm -f -v "$name" >/dev/null 2>&1 || true
+        docker rm -v "$name" >/dev/null 2>&1 || true
       fi
       continue
     fi
     # 2. Live TestPg19 pattern (pg19.rs:81-86): aifina-*-tst_* -> reap only if Exited/Dead (never kill live running tests!)
-    if [[ "$name" == aifina-*-tst_* ]] && [[ "$status" == Exited* || "$status" == Dead* || "$status" == Created* ]]; then
-      docker rm -f -v "$name" >/dev/null 2>&1 || true
+    if [[ "$name" == aifina-*-tst_* ]]; then
+      docker rm -v "$name" >/dev/null 2>&1 || true
     fi
   done < <(docker ps -a --format '{{.Names}}\t{{.Status}}' 2>/dev/null | grep -E '^aifina-' || true)
 }
@@ -62,12 +75,17 @@ do_prune_dir() {
   local slot_dir="$STATE_DIR/cargo-target-${slot_id}"
   [[ -d "$slot_dir" ]] || return 0
 
+  if [[ -L "$slot_dir" || -L "$slot_dir/debug" || -L "$slot_dir/debug/deps" || -L "$slot_dir/debug/examples" ]]; then
+    echo "DISK_GUARD_SKIP_PRUNE: symlink in slot $slot_id" >&2
+    return 0
+  fi
+
   # 1. Remove leaked incremental caches and host release/ (preserve wasm32-wasip2/release & debug/build)
   rm -rf "$slot_dir/debug/incremental" "$slot_dir/release" 2>/dev/null || true
 
   # 2. Remove dead Flutter FFI staticlibs + large examples
   if [[ -d "$slot_dir/debug/deps" ]]; then
-    rm -f "$slot_dir/debug/deps"/libaifina_client_bridge*.a 2>/dev/null || true
+    find "$slot_dir/debug/deps" -maxdepth 1 -type f -name 'libaifina_client_bridge*.a' -links 1 -delete 2>/dev/null || true
   fi
   if [[ -d "$slot_dir/debug/examples" ]]; then
     find "$slot_dir/debug/examples" -maxdepth 1 -type f -size +10M -delete 2>/dev/null || true
@@ -75,10 +93,14 @@ do_prune_dir() {
 
   # 3. Hash-group-coherent dedup + stale test executable pruning (>20MB, keeping utility bins)
   if [[ -d "$slot_dir/debug/deps" ]] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$slot_dir/debug/deps" <<'PY' || true
-import collections, os, stat, sys
+    local grace=7200
+    if (( $(avail_gb_for_state) < SOFT_GB )); then grace=0; fi
+    python3 - "$slot_dir/debug/deps" "$grace" <<'PY' || true
+import collections, os, stat, sys, time
 
 deps_dir = sys.argv[1]
+# Cargo uses different hashes for clippy, tests and builds even at the same revision.
+cutoff = time.time() - int(sys.argv[2])
 KEEP_BINS = ("aifina_parser_worker", "aifina-parser-worker", "aifina_ctx", "aifina-ctx", "aifina_ci", "aifina-ci")
 
 by_prefix_hash = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -96,7 +118,7 @@ for entry in os.scandir(deps_dir):
     root, ext = os.path.splitext(name)
 
     if ext == "" and (st.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)):
-        if st.st_size > 20 * 1024 * 1024 and not name.startswith(KEEP_BINS):
+        if st.st_nlink == 1 and st.st_size > 20 * 1024 * 1024 and not name.startswith(KEEP_BINS):
             try:
                 os.unlink(entry.path)
                 removed_bins += 1
@@ -112,7 +134,9 @@ for entry in os.scandir(deps_dir):
     prefix, suffix = root.rsplit("-", 1)
     if len(suffix) != 16:
         continue
-    by_prefix_hash[prefix][suffix].append((st.st_mtime, entry.path, st.st_size))
+    if ext == ".d" and any(os.path.isfile(os.path.join(deps_dir, "lib" + root + e)) for e in (".rmeta", ".rlib", ".so")):
+        prefix = "lib" + prefix
+    by_prefix_hash[prefix][suffix].append((st.st_mtime, entry.path, st.st_size, st.st_nlink))
 
 removed_deps = 0
 freed_deps = 0
@@ -127,7 +151,9 @@ for prefix, hash_map in by_prefix_hash.items():
         reverse=True,
     )
     for _, files in ranked[keep:]:
-        for _, path, sz in files:
+        if any(mtime > cutoff or links > 1 for mtime, _, _, links in files):
+            continue
+        for _, path, sz, _ in files:
             try:
                 os.unlink(path)
                 removed_deps += 1
@@ -158,7 +184,9 @@ prune_slot_safely() {
   fi
 
   # Belt-and-suspenders: skip if any process references this target dir
-  if pgrep -f "cargo-target-${slot_id}(/| |\$|\")" >/dev/null 2>&1; then
+  local refs
+  refs=$(pgrep -af "cargo-target-${slot_id}(/| |\$|\")" || true)
+  if [[ "$refs" == *"$slot_dir"* ]]; then
     echo "DISK_GUARD_SKIP_PRUNE: slot ${slot_id} referenced by running process" >&2
     return 0
   fi
@@ -182,8 +210,9 @@ avail_gb_for_state() {
 }
 
 if (( CHECK_ONLY == 0 )); then
-  find /tmp -maxdepth 1 -name 'aifina_*' -mmin +120 -exec rm -rf {} + 2>/dev/null || true
-  reap_dead_pg_containers
+  if (( ARTIFACTS_ONLY == 0 )); then
+    reap_dead_pg_containers
+  fi
 
   if (( REAP_ONLY == 0 )); then
     if [[ -n "$PRUNE_SLOT" ]]; then
@@ -205,7 +234,7 @@ fi
 AVAIL_GB=$(avail_gb_for_state)
 
 # Below SOFT_GB: opportunistically prune ONLY unlocked sibling slots (OWN_SLOT never bypasses sibling locks!)
-if (( CHECK_ONLY == 0 && REAP_ONLY == 0 && AVAIL_GB < SOFT_GB )); then
+if (( CHECK_ONLY == 0 && REAP_ONLY == 0 && ! PRUNE_IDLE_SLOTS && AVAIL_GB < SOFT_GB )); then
   for s in a b c; do
     [[ "$s" == "$PRUNE_SLOT" ]] && continue
     prune_slot_safely "$s"

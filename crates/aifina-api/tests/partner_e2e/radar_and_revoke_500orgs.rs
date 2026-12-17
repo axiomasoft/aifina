@@ -351,13 +351,17 @@ async fn radar_500_orgs_p95_zero_pod_sql_and_subsecond_revocation() -> Result<()
     assert_eq!(st_del_pre, StatusCode::OK);
 
     // Authorized instant revoke on Replica B -> measure cross-replica rejection on Replica A across pod_01 & pod_02!
+    let seat = crate::seat_header::acquire(addr_b, "tok_firm1_owner").await?;
     let t_revoke = Instant::now();
     let (st_rev, val_rev) = http_req(
         addr_b,
         Method::POST,
         &format!("/api/v1/partner/staff/{staff_id}/revoke-instant"),
         "tok_firm1_owner",
-        &[("X-Human-Actor-Proof", "hp_firm1_owner")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_firm1_owner"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "STAFF_OFFBOARDED" })),
     )
     .await?;

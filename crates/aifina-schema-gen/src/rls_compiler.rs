@@ -1,12 +1,11 @@
 //! Paired `ENABLE + FORCE RLS` SQL compiler facade delegating RLS policy generation to
 //! [`axioma_schema_gen::rls_compiler`] with [`AifinaDdlHooks`].
 
-use std::path::Path;
+pub use crate::released_migrations::emit_all_migrations;
 
 use crate::dual_db_ddl_generator::{
     AifinaDdlHooks, DialectScope, DualDbDdlCompiler, SchemaGenError, TableSpec,
 };
-use crate::rls_manifest::baseline_table_specs;
 
 pub use axioma_schema_gen::rls_compiler::{RlsCompiledArtifact, compile_studio_branch_policy};
 
@@ -84,41 +83,4 @@ pub fn compile_all_sqlite_migration(specs: &[TableSpec]) -> Result<String, Schem
         out.push_str(crate::ru_vat_tables::SQLITE_GUARDS);
     }
     Ok(out)
-}
-
-/// Compiles and writes deterministic PG 19 and SQLite STRICT migrations into the repository.
-pub fn emit_all_migrations(repo_root: &Path) -> Result<RlsCompiledArtifact, String> {
-    let specs = baseline_table_specs();
-    let pg19_sql = compile_all_pg19_migration(&specs).map_err(|e| e.to_string())?;
-    let sqlite_sql = compile_all_sqlite_migration(&specs).map_err(|e| e.to_string())?;
-
-    let targets = [
-        (
-            repo_root.join("infra/pg19/migrations/0003_sdk_baseline_tables_paired_force_rls.sql"),
-            &pg19_sql,
-        ),
-        (
-            repo_root.join("migrations/pg/0003_sdk_baseline_tables_paired_force_rls.sql"),
-            &pg19_sql,
-        ),
-        (
-            repo_root.join("migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
-            &sqlite_sql,
-        ),
-    ];
-
-    for (path, content) in targets {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create `{}`: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, content)
-            .map_err(|e| format!("failed to write `{}`: {e}", path.display()))?;
-    }
-
-    Ok(RlsCompiledArtifact {
-        pg19_sql,
-        sqlite_sql,
-        table_count: specs.len(),
-    })
 }

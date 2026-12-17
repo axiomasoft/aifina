@@ -2,6 +2,12 @@
 #![forbid(unsafe_code)]
 #[path = "enterprise_vertical_dual_db/artifacts.rs"]
 mod artifacts;
+#[path = "support/journal_command.rs"]
+mod journal_host;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
+#[path = "support/seated_bus.rs"]
+mod seated_bus;
 use aifina_config_enterprise::{LocalEnterprise, Package};
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
@@ -262,8 +268,7 @@ async fn encrypted_orders_and_tombstones() -> Test {
 }
 
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx,
-    begin_write_tx, metadata_database,
+    PgPool, PgSemanticQuery, PlacementRouter, TenantPrologueCtx, begin_write_tx, metadata_database,
 };
 use aifina_testkit::TestPg19;
 use axum::{body::Body, http::Request};
@@ -313,7 +318,7 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
     }
     let pool = PgPool::connect(&pg.dsn(DB, "aifina_runtime", "metadata_runtime")).await?;
     let router = placement(&pool, &[&ctx, &other]);
-    let bus = PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new()));
+    let bus = seated_bus::SeatedBus::open(router.clone(), &ctx, true).await?;
     let q = PgSemanticQuery::new(router);
     for (key, v) in base_commands() {
         write(&bus, &ctx, key, v).await?;
@@ -362,6 +367,14 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         body["data"],
         json!({"id":PROJECT,"name":"Harbor","archived":true})
     );
+    let header =
+        axum::http::HeaderValue::from_str(&aifina_core::canonicalize_jcs_string(&bus.grant)?)?;
+    let app = app.layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            req.headers_mut().insert("x-seat-grant", header.clone());
+            async move { req }
+        },
+    ));
     let (status, _, bytes) = http_host::post(
         &app,
         "/api/v1/metadata/commands/ent.order.save",

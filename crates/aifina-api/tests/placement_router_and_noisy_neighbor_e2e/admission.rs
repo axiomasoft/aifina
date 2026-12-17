@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), String> {
+pub(super) async fn verify(db: &Database, tenants: &Tenants, grant: String) -> Result<(), String> {
     // --- 3. Live HTTP Noisy Neighbor Shield: 20 slow Org A vs fast Org B on Shared Pod ---
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
         dsn: db.pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
@@ -138,6 +138,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), Strin
     for _ in 0..20usize {
         let idx = seq.fetch_add(1, Ordering::SeqCst);
         let slow_article = article_body(200 + idx, &format!("Slow {idx}"))?;
+        let grant = grant.clone();
         handles.push(tokio::spawn(async move {
             let t0 = Instant::now();
             let idem = format!("idem-e2e-noisy-neighbor-a-{idx:02}");
@@ -147,6 +148,7 @@ pub(super) async fn verify(db: &Database, tenants: &Tenants) -> Result<(), Strin
                 "/api/v1/metadata/commands/org.article.create",
                 vec![
                     ("Authorization", "Bearer tok_nn_a"),
+                    ("X-Seat-Grant", &grant),
                     ("Content-Type", "application/json"),
                     ("Idempotency-Key", &idem),
                 ],

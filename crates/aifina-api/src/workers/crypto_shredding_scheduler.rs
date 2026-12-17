@@ -80,15 +80,15 @@ pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
     let mut outcomes = Vec::new();
 
     for sid in expired_ids {
-        let corr = PrefixedUlid::generate("cmd")
-            .map_or_else(|_| format!("cmd_sched_{now_epoch_secs}"), |u| u.to_string());
+        let corr =
+            PrefixedUlid::generate("cmd").map_err(|e| PiiVaultError::Storage(e.to_string()))?;
         match service
             .shred_expired_subject_by_schedule(
                 mandate,
                 officer_verifying_key,
                 &sid,
                 signers.to_vec(),
-                &corr,
+                corr.as_str(),
                 now_epoch_secs,
             )
             .await

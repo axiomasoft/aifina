@@ -42,6 +42,7 @@ pub(super) fn build_custom_axlic(
     };
     let payload = json!({
         "schema": "axioma.entitlement.envelope.v1",
+        "productCode": aifina_licensing::PRODUCT_CODE,
         "envelopeId": format!("env_01J000000000000000000008{:02}", seq.rem_euclid(90)),
         "envelopeSeq": seq,
         "accountId": account_id,

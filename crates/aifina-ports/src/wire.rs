@@ -2,13 +2,13 @@
 //!
 //! The OpenAPI schema derive is behind the `openapi` feature so the port layer stays free of
 //! HTTP dependencies for every other consumer.
-use aifina_core::{CurrencyCode, Money, money::validate_canonical_int_string};
+use aifina_core::{CurrencyCode, Money, WireMoney, money::validate_canonical_int_string};
 use serde::{Deserialize, Serialize};
 
 /// Canonical wire representation of Money (`minor` strictly `type: "string"`, NO `format`!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "WireMoney", deny_unknown_fields)]
 pub struct MoneyDto {
     /// 3-character uppercase ISO 4217 currency code (e.g. `"RUB"`).
     #[cfg_attr(feature = "openapi", schema(example = "RUB"))]
@@ -37,6 +37,12 @@ impl TryFrom<MoneyDto> for Money {
 
 impl From<Money> for MoneyDto {
     fn from(m: Money) -> Self {
+        WireMoney::from(m).into()
+    }
+}
+
+impl From<WireMoney> for MoneyDto {
+    fn from(m: WireMoney) -> Self {
         Self {
             currency: m.currency.as_str().to_owned(),
             minor: m.minor.to_string(),

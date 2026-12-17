@@ -124,6 +124,7 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         "CP entitlement outbox must deliver seq=2 to pod"
     );
 
+    let seat = crate::seat_header::acquire(addr1, "tok_owner").await?;
     // Test 300s clock tolerance (anchor ahead by +300s -> allowed!)
     let scope_key = PgEntitlementStore::scope_key_for(h.ten_id.as_str(), None);
     sqlx::query("UPDATE public.lic_clock_anchor SET hwm_epoch_secs = $2 WHERE scope_key = $1")
@@ -142,6 +143,7 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         &[
             ("authorization", auth_owner),
             ("idempotency-key", "idem_p26_300s_ok_000001"),
+            ("X-Seat-Grant", &seat),
         ],
         Some(direction.clone()),
     )
@@ -197,14 +199,18 @@ async fn persistence_restart_clock_rollback_pair_tamper_cp_outbox_and_bypass() -
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let direct_err = aifina_ports::CommandBus::dispatch(
-        &direct_bus,
-        &bypass_ctx,
-        CommandEnvelope {
-            command_key: "doc.primary.create".to_owned(),
-            idempotency_key: "idem_p26_direct_rollback_1".to_owned(),
-            payload: json!({ "amount": { "minor": "100", "currency": "RUB" } }),
-        },
+    let grant = serde_json::from_str(&seat).map_err(|e| e.to_string())?;
+    let direct_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        aifina_ports::CommandBus::dispatch(
+            &direct_bus,
+            &bypass_ctx,
+            CommandEnvelope {
+                command_key: "doc.primary.create".to_owned(),
+                idempotency_key: "idem_p26_direct_rollback_1".to_owned(),
+                payload: json!({ "amount": { "minor": "100", "currency": "RUB" } }),
+            },
+        ),
     )
     .await
     .err()

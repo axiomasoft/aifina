@@ -223,10 +223,31 @@ async fn t07_chunk_batch_2500_rows_40_cols() -> Result<(), String> {
     )
     .await
     .map_err(|e| e.to_string())?;
-    let outbox_chunks = batch_insert_outbox_chunked_on_worker(&typed_worker, &prologue, &events)
+    // Both logins are supported. A duplicate in chunk two must roll back chunk one.
+    let native = DataPlanePoolFactory::connect_worker(
+        &pg.dsn("aifina_worker", "aifina_worker_dev"),
+        4,
+        3_000,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut repeated = events.clone();
+    repeated.push(events[0].clone());
+    assert!(
+        batch_insert_outbox_chunked_on_worker(&native, &prologue, &repeated)
+            .await
+            .is_err()
+    );
+    let outbox_chunks = batch_insert_outbox_chunked_on_worker(&native, &prologue, &events)
         .await
         .map_err(|e| e.to_string())?;
     assert_eq!(outbox_chunks, 2);
+    assert_eq!(
+        batch_insert_outbox_chunked_on_worker(&typed_worker, &prologue, &[])
+            .await
+            .map_err(|e| e.to_string())?,
+        0
+    );
 
     // Keyset-paginate ALL 550 events via `after_event_id` cursor and assert 0 skipped events!
     // Poll with fresh read snapshots in case another parallel test briefly holds an older xid.

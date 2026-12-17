@@ -1,5 +1,5 @@
 //! Prepare signed documents through MCP and verify durable posting after restart.
-use super::{Test, decision, journal_host, write};
+use super::{Test, actor_seats::ActorSeats, decision, journal_host, licensed_bus, write};
 use aifina_api::{
     ApiConfig, ApiState,
     mcp::{McpJsonRpcRequest, dispatch_stateless_mcp},
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-struct Observed(PgCommandBus, Mutex<Vec<(CommandReceiptId, bool)>>);
+struct Observed(ActorSeats, Mutex<Vec<(CommandReceiptId, bool)>>);
 impl CommandBus for Observed {
     fn dispatch<'a>(
         &'a self,
@@ -183,7 +183,7 @@ async fn signed(state: &ApiState, agent: &TenantCtx, source: &Source) -> Test {
 pub(super) async fn exercise(
     admin: &PgPool,
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &ActorSeats,
     c: &TenantCtx,
     delegated: bool,
 ) -> Test {
@@ -209,7 +209,10 @@ pub(super) async fn exercise(
     let router = journal_host::placement(pool, &[c]);
     let limit = Arc::new(PerOrgTokenBucket::new());
     let observed = Arc::new(Observed(
-        PgCommandBus::new(router.clone(), limit.clone()),
+        ActorSeats(licensed_bus::licensed_bus(
+            PgCommandBus::new(router.clone(), limit.clone()),
+            router.clone(),
+        )?),
         Mutex::default(),
     ));
     let state = ApiState::with_pg_components(

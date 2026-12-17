@@ -100,6 +100,7 @@ pub(crate) fn build_signed_axlic(
     let sk = SigningKey::from_bytes(&TEST_AXLIC_SEED);
     let payload = json!({
         "schema": "axioma.entitlement.envelope.v1",
+        "productCode": aifina_licensing::PRODUCT_CODE,
         "envelopeId": format!("env_01J000000000000000000007{:02}", envelope_seq.rem_euclid(90)),
         "envelopeSeq": envelope_seq,
         "accountId": account_id,

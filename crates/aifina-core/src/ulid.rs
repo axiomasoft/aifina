@@ -10,6 +10,19 @@ pub use axioma_core::ulid::{
 #[doc(hidden)]
 pub use axioma_core::ulid::__serde;
 
+/// Generate a text key for persistence or return a retryable error before writing anything.
+pub fn generate_id(prefix: &'static str) -> Result<String, crate::ProblemDetails> {
+    PrefixedUlid::generate(prefix)
+        .map(|id| id.to_string())
+        .map_err(|_| {
+            crate::problem_from_code(
+                "aifina.infra.upstream_unavailable",
+                "Could not allocate a unique identifier",
+            )
+            .with_status(503)
+        })
+}
+
 /// Accounting, tax, treasury, and fixed-asset domain identifiers (AiFina-only).
 pub mod accounting {
     axioma_core::define_typed_id!(
@@ -39,6 +52,19 @@ pub use accounting::{AccountId, AssetId, JournalEntryId, TaxId};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_text_keys_are_unique_or_fail_without_a_placeholder()
+    -> Result<(), crate::ProblemDetails> {
+        let first = generate_id("aud")?;
+        let second = generate_id("aud")?;
+        assert!(PrefixedUlid::parse_with_prefix("aud", &first).is_ok());
+        assert!(first < second);
+        let error = generate_id("invalid-prefix").expect_err("invalid prefix must fail");
+        assert_eq!(error.status, 503);
+        assert!(error.retryable);
+        Ok(())
+    }
 
     #[test]
     fn accounting_typed_ids_validate_prefixes_and_roundtrip() -> Result<(), UlidError> {

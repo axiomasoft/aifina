@@ -63,6 +63,10 @@ pub(super) async fn prepare(tenants: &Tenants) -> Result<Database, String> {
     apply_control_plane_migrations(&su_primary)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("ALTER ROLE cp_entitlement_applier WITH PASSWORD 'aifina_ap_pw'")
+        .execute(&su_primary)
+        .await
+        .map_err(|e| e.to_string())?;
     for (name, ddl) in [
         ("tenant prologue", PG19_8GUC_AND_PAIRED_RLS_DDL_SQL),
         ("SDK baseline", PG19_SDK_BASELINE_TABLES_RLS_SQL),

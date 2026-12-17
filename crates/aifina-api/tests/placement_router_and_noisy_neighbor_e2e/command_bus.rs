@@ -4,6 +4,7 @@ pub(super) async fn verify(
     db: &Database,
     server: &Server,
     tenants: &Tenants,
+    grant: &str,
 ) -> Result<(), String> {
     struct RejectingCommandBus {
         calls: Arc<AtomicU64>,
@@ -120,6 +121,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_bus_rej"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-bus-reject-001"),
         ],
         Some(article_body(103, "must-be-rejected-by-bus")?),
@@ -205,6 +207,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_bus_wrap"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-bus-reject-001"),
         ],
         Some(article_body(103, "must-be-rejected-by-bus")?),

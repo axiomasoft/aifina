@@ -79,9 +79,34 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
 
     // Major 3: Authoritative `fin_journal_entry` period resolution in `LEGACY_STATUTORY_COMPLETION`!
     // Activate seq=1 (expired past 14d grace, `paidThroughPeriod = "2026-10"`, ZERO open close_run).
-    let env_legacy = build_custom_axlic(
+    // Acquire while active, then enter legacy mode without shrinking the pool.
+    // A still-valid seat isolates the authoritative-period check from seat admission.
+    let active = build_custom_axlic(
         h.ten_id.as_str(),
         1,
+        9,
+        None,
+        Some("2026-10"),
+        &["app:accounting"],
+        None,
+    )?;
+    let (status, _, raw, _) = http_call(
+        addr,
+        Method::POST,
+        "/api/v1/org/entitlements/activate-axlic",
+        &[
+            ("authorization", "Bearer tok_admin"),
+            ("x-human-actor-proof", "proof_hum_p26"),
+            ("idempotency-key", "idem_initial_active_0001"),
+        ],
+        Some(json!({"envelope": active})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    let seat = crate::seat_header::acquire(addr, "tok_owner").await?;
+    let env_legacy = build_custom_axlic(
+        h.ten_id.as_str(),
+        2,
         10,
         Some(&iso_from_epoch(now_s - 86_400 * 30)),
         Some("2026-10"),
@@ -95,12 +120,12 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         &[
             ("authorization", "Bearer tok_admin"),
             ("x-human-actor-proof", "proof_hum_p26"),
-            ("idempotency-key", "idem_r2_legacy_seq1_0001"),
+            ("idempotency-key", "idem_r2_legacy_seq2_0001"),
         ],
         Some(json!({ "envelope": env_legacy })),
     )
     .await?;
-    assert_eq!(st_act, StatusCode::OK, "activate legacy seq 1: {raw_act}");
+    assert_eq!(st_act, StatusCode::OK, "activate legacy seq 2: {raw_act}");
 
     let ent_paid = "jrn_01J00000000000000000000801";
     let ent_unpaid = "jrn_01J00000000000000000000802";
@@ -120,6 +145,7 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         &format!("/api/v1/ledger/entries/{ent_paid}/red-storno"),
         &[
             ("authorization", "Bearer tok_owner"),
+            ("X-Seat-Grant", &seat),
             ("idempotency-key", "idem_r2_paid_storno_http"),
         ],
         Some(json!({ "occurredOn":"2026-10-16", "reason": "paid period correction" })),
@@ -138,6 +164,7 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         &format!("/api/v1/ledger/entries/{ent_unpaid}/red-storno"),
         &[
             ("authorization", "Bearer tok_owner"),
+            ("X-Seat-Grant", &seat),
             ("idempotency-key", "idem_r2_unpaid_storno_ht"),
         ],
         Some(json!({ "periodYm": "2026-01", "reason": "spoofed period hint" })),
@@ -167,10 +194,15 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    state
-        .command_bus
-        .dispatch(
-            &owner_ctx,
+    let grant: aifina_ports::licensing::seat_lease::SeatLeaseGrant =
+        serde_json::from_str(&seat).map_err(|e| e.to_string())?;
+    let dispatch = |cmd| {
+        aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+            Some(grant.clone()),
+            state.command_bus.dispatch(&owner_ctx, cmd),
+        )
+    };
+    dispatch(
             CommandEnvelope {
                 command_key: "ledger.red_storno".to_owned(),
                 idempotency_key: "idem_r2_direct_paid_0001".to_owned(),
@@ -180,34 +212,24 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         .await
         .map_err(|e| format!("direct paid red-storno must succeed: {e}"))?;
 
-    let err_spoof = state
-        .command_bus
-        .dispatch(
-            &owner_ctx,
-            CommandEnvelope {
-                command_key: "ledger.red_storno".to_owned(),
-                idempotency_key: "idem_r2_direct_spoof_001".to_owned(),
-                payload: json!({ "entryId": ent_unpaid, "periodYm": "2026-01" }),
-            },
-        )
-        .await
-        .err()
-        .ok_or_else(|| "direct unpaid red-storno with spoofed periodYm must fail 402".to_owned())?;
+    let err_spoof = dispatch(CommandEnvelope {
+        command_key: "ledger.red_storno".to_owned(),
+        idempotency_key: "idem_r2_direct_spoof_001".to_owned(),
+        payload: json!({ "entryId": ent_unpaid, "periodYm": "2026-01" }),
+    })
+    .await
+    .err()
+    .ok_or_else(|| "direct unpaid red-storno with spoofed periodYm must fail 402".to_owned())?;
     assert_eq!(err_spoof.status, 402);
 
-    let err_hint_only = state
-        .command_bus
-        .dispatch(
-            &owner_ctx,
-            CommandEnvelope {
-                command_key: "ledger.red_storno".to_owned(),
-                idempotency_key: "idem_r2_direct_hint_0001".to_owned(),
-                payload: json!({ "periodYm": "2026-01" }),
-            },
-        )
-        .await
-        .err()
-        .ok_or_else(|| "payload-only periodYm hint without DB record must fail 402".to_owned())?;
+    let err_hint_only = dispatch(CommandEnvelope {
+        command_key: "ledger.red_storno".to_owned(),
+        idempotency_key: "idem_r2_direct_hint_0001".to_owned(),
+        payload: json!({ "periodYm": "2026-01" }),
+    })
+    .await
+    .err()
+    .ok_or_else(|| "payload-only periodYm hint without DB record must fail 402".to_owned())?;
     assert_eq!(err_hint_only.status, 402);
 
     // Major 2: Production PG hardware probe (`local_hw_traits: None` -> real host probe) satisfies
@@ -220,7 +242,7 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
             .map_err(|e| e.to_string())?;
         let env_hw = build_custom_axlic(
             h.ten_id.as_str(),
-            2,
+            3,
             11,
             None,
             Some("2028-12"),
@@ -249,12 +271,14 @@ async fn license_checks_use_the_stored_journal_period_and_hardware_quorum() -> R
         );
         assert_eq!(j_hw_act["entitlement"]["planeAState"], "VALID");
 
+        let seat = crate::seat_header::acquire(addr, "tok_owner").await?;
         let (st_hw_wr, _, raw_hw_wr, _) = http_call(
             addr,
             Method::POST,
             "/api/v1/metadata/commands/org.direction.create",
             &[
                 ("authorization", "Bearer tok_owner"),
+                ("X-Seat-Grant", &seat),
                 ("idempotency-key", "idem_r2_hw_unchanged_wr1"),
             ],
             Some(direction.clone()),

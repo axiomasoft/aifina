@@ -158,6 +158,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
     assert_eq!(st_ok, StatusCode::OK, "activate seq 2 failed: {raw_ok}");
     assert_eq!(j_ok["entitlement"]["envelopeSeq"], 2);
 
+    let seat = crate::seat_header::acquire(addr, "tok_owner").await?;
     let idem_memo = "idem_p26_memo_commit_0001";
     let (st_m1, _, raw_m1, _) = http_call(
         addr,
@@ -166,6 +167,7 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
         &[
             ("authorization", &auth_owner),
             ("idempotency-key", idem_memo),
+            ("X-Seat-Grant", &seat),
         ],
         Some(direction_body.clone()),
     )
@@ -193,21 +195,21 @@ async fn http_9barrier_grace_readonly_inv_bill_2_slots_and_idempotency_order() -
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let slot_err = state
-        .command_bus
-        .dispatch(
+    let grant = serde_json::from_str(&seat).map_err(|e| e.to_string())?;
+    let slot_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        state.command_bus.dispatch(
             &slot_ctx,
             CommandEnvelope {
                 command_key: "construction.project.create".to_owned(),
                 idempotency_key: "idem_p26_slot_const_0001".to_owned(),
                 payload: json!({ "name": "Bridge-1" }),
             },
-        )
-        .await
-        .err()
-        .ok_or_else(|| {
-            "missing conf:construction must return 402 even for builtin.owner".to_owned()
-        })?;
+        ),
+    )
+    .await
+    .err()
+    .ok_or_else(|| "missing conf:construction must return 402 even for builtin.owner".to_owned())?;
     assert_eq!(slot_err.status, 402);
     assert_eq!(slot_err.code, "axioma.license.slot_not_entitled");
 

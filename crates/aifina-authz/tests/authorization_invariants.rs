@@ -23,7 +23,7 @@ use serde_json::Value;
 
 #[test]
 fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use()
--> Result<(), String> {
+-> Result<(), Box<dyn std::error::Error>> {
     let org = OrgId::parse("org_01J00000000000000000000051").map_err(|e| e.to_string())?;
     let mut engine = AdaptiveSodEngine::default();
     let mut audit = InMemorySodAuditSink::default();
@@ -65,7 +65,7 @@ fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use
         None,
         t0,
         None,
-    );
+    )?;
     ctx.completed_approval_id = Some(apr.approval_id.clone());
     assert!(
         engine.evaluate_and_record(&ctx, None, &mut audit).is_err(),
@@ -85,7 +85,9 @@ fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use
         None,
         t0,
         None,
-    );
+    )?;
+    assert_ne!(apr.approval_id, apr_rej.approval_id);
+    assert!(aifina_core::PrefixedUlid::parse_with_prefix("apr", &apr.approval_id).is_ok());
     engine
         .approvals
         .decide(
@@ -137,7 +139,7 @@ fn dual_control_final_execution_verifies_decision_digest_epochs_and_one_time_use
         None,
         t0,
         None,
-    );
+    )?;
     engine
         .approvals
         .decide(

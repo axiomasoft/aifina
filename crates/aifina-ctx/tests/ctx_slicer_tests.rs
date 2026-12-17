@@ -24,6 +24,53 @@ fn temporary_repo_root() -> Result<PathBuf, String> {
 }
 
 #[test]
+fn workspace_lookup_tracks_target_dependencies_sdk_exports_and_vue_components()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = temporary_repo_root()?;
+    for (file, contents) in [
+        ("Cargo.toml", "[workspace]\nmembers = ['hooks', 'shared']"),
+        ("shared/Cargo.toml", "[package]\nname = 'shared'"),
+        (
+            "hooks/Cargo.toml",
+            "[package]\nname = 'hooks'\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\ncommon = { package = 'shared', path = '../shared' }",
+        ),
+        (
+            "hooks/src/lib.rs",
+            "pub use sdk::{wire::Money, query::Read as Lookup};\nuse sdk::Private;",
+        ),
+        ("apps/aifina-web/src/Shell.vue", "<template />"),
+        ("apps/aifina-web/dist-embed/output.ts", "generated"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
+        std::fs::write(path, contents)?;
+    }
+    let facts = build_ast_facts(&root)?;
+    assert_eq!(facts.crates[0].dependencies, ["shared"]);
+    assert_eq!(facts.crates[1].dependents, ["hooks"]);
+    let symbols = &facts.crates[0].public_symbols;
+    assert_eq!(symbols.len(), 2);
+    assert_eq!(symbols[0].name, "Lookup");
+    assert_eq!(symbols[0].signature, "pub use sdk::query::Read as Lookup");
+    assert_eq!(symbols[1].signature, "pub use sdk::wire::Money");
+    assert_eq!(facts.ui_apps[0].stack, "vue3-ts");
+    assert_eq!(
+        facts.ui_apps[0].source_files,
+        ["apps/aifina-web/src/Shell.vue"]
+    );
+    write_ast_facts_atomic(&root, &facts)?;
+    std::fs::write(root.join("apps/aifina-web/dist-embed/output.ts"), "rebuilt")?;
+    verify_freshness(&root)?;
+    std::fs::write(root.join("apps/aifina-web/src/Shell.vue"), "<script />")?;
+    assert!(matches!(
+        verify_freshness(&root),
+        Err(aifina_ctx::CtxError::Stale(_))
+    ));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn sql_tables_prefer_shipped_declarations_and_track_each_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = temporary_repo_root()?;
@@ -126,9 +173,13 @@ fn ast_facts_build_is_byte_deterministic_and_within_budgets() -> Result<(), Stri
         slice.len()
     );
     assert!(slice_ms < 150, "slice took {slice_ms} ms (>= 150 ms)");
-    // `CommandBus` and `SemanticQuery` moved to `axioma-ports` in erp-sdk (E1.1); the slicer
-    // indexes this repository only, so the ports-crate probe uses a port defined here.
     assert!(slice.contains("BankConnectorPort"));
+    for (query, owner) in [("WireMoney", "aifina-core"), ("CommandBus", "aifina-ports")] {
+        let result = locate_query(&disk_facts, query).map_err(|e| e.to_string())?;
+        let lookup: serde_json::Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+        assert_eq!(lookup["matches"][0]["name"], query);
+        assert_eq!(lookup["matches"][0]["crate"], owner);
+    }
     Ok(())
 }
 

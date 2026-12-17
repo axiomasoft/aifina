@@ -11,6 +11,10 @@ fn money_dto_and_wire_money_canonicalize_identically() -> Result<(), Box<dyn std
         assert_eq!(Money::try_from(dto)?, money);
         assert_eq!(jcs, format!(r#"{{"currency":"RUB","minor":"{minor}"}}"#));
         assert_eq!(jcs, canonicalize_jcs_string(&WireMoney::from(money))?);
+        assert_eq!(
+            serde_json::from_str::<MoneyDto>(&jcs)?,
+            MoneyDto::from(money)
+        );
         let back: WireMoney = serde_json::from_str(&jcs)?;
         assert_eq!(back, WireMoney::from(money));
     }
@@ -26,6 +30,7 @@ fn money_dto_rejects_non_canonical_strings() -> Result<(), Box<dyn std::error::E
             currency: "RUB".to_owned(),
             minor: bad.to_owned(),
         };
+        assert!(serde_json::from_str::<MoneyDto>(&canonicalize_jcs_string(&dto)?).is_err());
         assert!(serde_json::from_str::<WireMoney>(&canonicalize_jcs_string(&dto)?).is_err());
         assert_eq!(
             Money::try_from(dto),
@@ -34,6 +39,20 @@ fn money_dto_rejects_non_canonical_strings() -> Result<(), Box<dyn std::error::E
         );
     }
     Ok(())
+}
+
+#[test]
+fn dto_and_wire_reject_the_same_malformed_money_objects() {
+    for raw in [
+        r#"{"currency":"USD","minor":42}"#,
+        r#"{"currency":"usd","minor":"42"}"#,
+        r#"{"currency":"USD","minor":"42","extra":true}"#,
+        r#"{"currency":"USD","minor":"42","minor":"43"}"#,
+        r#"{"currency":"USD","minor":"9223372036854775808"}"#,
+    ] {
+        assert!(serde_json::from_str::<MoneyDto>(raw).is_err(), "{raw}");
+        assert!(serde_json::from_str::<WireMoney>(raw).is_err(), "{raw}");
+    }
 }
 
 #[test]

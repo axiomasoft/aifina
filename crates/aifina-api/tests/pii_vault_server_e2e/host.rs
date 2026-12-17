@@ -26,6 +26,7 @@ pub(super) async fn boot(fixture: &VaultFixture) -> Result<Arc<ApiState>, String
         let sk = ed25519_dalek::SigningKey::from_bytes(&lic_seed);
         let payload = serde_json::json!({
             "schema": "axioma.entitlement.envelope.v1",
+            "productCode": aifina_licensing::PRODUCT_CODE,
             "envelopeId": "env_01J00000000000000000000099",
             "envelopeSeq": 1,
             "accountId": ten_id.as_str(),

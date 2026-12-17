@@ -14,5 +14,8 @@ test-hooks = []
 [dependencies]
 axioma-schema-gen = { workspace = true }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

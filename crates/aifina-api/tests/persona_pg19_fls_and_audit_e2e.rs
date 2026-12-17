@@ -8,6 +8,12 @@
 //!   RFC 9457 `ProblemDetails` with ZERO protected bytes and ZERO committed audit rows.
 
 #![forbid(unsafe_code)]
+#[path = "support/actor_seats.rs"]
+mod actor_seats;
+#[path = "support/journal_command.rs"]
+mod journal_host;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
 
 #[path = "persona_pg19_fls_and_audit_e2e/http.rs"]
 mod http;

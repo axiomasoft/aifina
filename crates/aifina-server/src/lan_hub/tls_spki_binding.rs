@@ -103,7 +103,15 @@ pub(super) fn issue(
         binding,
         certificate: STANDARD.encode(cert.der()),
     };
-    let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    // Feature unification can enable two rustls providers in the workspace.
+    // Bind this listener locally without changing the process-wide default.
+    #[expect(
+        deprecated,
+        reason = "LAN Hub explicitly enables the ring backend in Cargo.toml"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], private.into())?;
     publish(

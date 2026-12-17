@@ -296,17 +296,21 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
-    let Err(err_tok) = rep_a
-        .command_bus
-        .dispatch(
+    let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Err(err_tok) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        rep_a.command_bus.dispatch(
             &owner_ctx,
             CommandEnvelope {
                 command_key: "ledger.post_manual_memo".to_owned(),
                 idempotency_key: "inflight_tok_409_pre_pod".to_owned(),
                 payload: json!({ "bookCode": "RSBU", "confirmationTokenId": tok_confirm_id }),
             },
-        )
-        .await
+        ),
+    )
+    .await
     else {
         return Err(
             "stale confirmationTokenId MUST return 409 immediately post CP commit".to_owned(),
@@ -314,17 +318,21 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
     };
     assert_eq!(err_tok.status, 409, "expected 409: {err_tok:?}");
 
-    let Err(err_agt) = rep_a
-        .command_bus
-        .dispatch(
+    let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Err(err_agt) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        rep_a.command_bus.dispatch(
             &owner_ctx,
             CommandEnvelope {
                 command_key: "ledger.post_manual_memo".to_owned(),
                 idempotency_key: "inflight_agt_409_pre_pod".to_owned(),
                 payload: json!({ "bookCode": "RSBU", "autonomyGrantId": agt_grant_id }),
             },
-        )
-        .await
+        ),
+    )
+    .await
     else {
         return Err("stale autonomyGrantId MUST return 409 immediately post CP commit".to_owned());
     };
@@ -340,12 +348,14 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
         .await
         .map_err(|e| e.to_string())?;
 
+    let seat = crate::seat_header::acquire(addr_a, "tok_owner_a").await?;
     let (st_resume, val_resume) = http_req(
         addr_a,
         Method::POST,
         &format!("/api/v1/partner/clients/{org_a}/handover"),
         "tok_owner_a",
         &[
+            ("X-Seat-Grant", &seat),
             ("Idempotency-Key", idemp_key),
             ("X-Human-Actor-Proof", "hp_owner_a"),
         ],
@@ -373,6 +383,7 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
         &format!("/api/v1/partner/clients/{org_a}/handover"),
         "tok_owner_a",
         &[
+            ("X-Seat-Grant", &seat),
             ("Idempotency-Key", idemp_key),
             ("X-Human-Actor-Proof", "hp_owner_a"),
         ],
@@ -398,17 +409,21 @@ async fn handover_resumes_after_crash_and_rejects_stale_in_flight_tokens() -> Re
     .await?;
 
     // Post-handover TX2 with invalidated token STILL returns 409!
-    let Err(err_tok_post) = rep_a
-        .command_bus
-        .dispatch(
+    let grant = crate::seat::acquire(rep_a.command_bus.as_ref(), &owner_ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Err(err_tok_post) = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        rep_a.command_bus.dispatch(
             &owner_ctx,
             CommandEnvelope {
                 command_key: "ledger.post_manual_memo".to_owned(),
                 idempotency_key: "inflight_tok_409_post_pod".to_owned(),
                 payload: json!({ "bookCode": "RSBU", "confirmationTokenId": tok_confirm_id }),
             },
-        )
-        .await
+        ),
+    )
+    .await
     else {
         return Err("invalidated token MUST still return 409 after handover".to_owned());
     };

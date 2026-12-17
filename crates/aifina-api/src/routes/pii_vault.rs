@@ -22,7 +22,7 @@ use parties::handle_upsert_party;
 
 use std::sync::Arc;
 
-use aifina_core::{ActorKind, PrefixedUlid, ProblemDetails, canonicalize_jcs_string};
+use aifina_core::{ActorKind, ProblemDetails, canonicalize_jcs_string, ulid::generate_id};
 use aifina_org::pii_vault::retention::utc_date_from_epoch_secs;
 use aifina_org::pii_vault::{
     ArchiveReadRequest, CipherSlot, DestructionReasonCode, OperationalReadRequest,
@@ -127,6 +127,26 @@ fn estimate_value_json_bytes(val: &Value) -> usize {
             })
             .sum::<usize>()
             .saturating_add(2),
+    }
+}
+
+async fn resolve_id(
+    state: &ApiState,
+    pctx: &PipelineRequestContext,
+    prefix: &'static str,
+    supplied: Option<&str>,
+) -> Result<String, Response<Body>> {
+    if let Some(id) = supplied {
+        return Ok(id.to_owned());
+    }
+    match generate_id(prefix) {
+        Ok(id) => Ok(id),
+        Err(error) => {
+            release_claim_best_effort(state, pctx).await;
+            Err(jcs_problem_response(&error.with_correlation_id(
+                pctx.tenant_ctx.correlation_id.to_string(),
+            )))
+        }
     }
 }
 

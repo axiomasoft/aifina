@@ -20,6 +20,10 @@ pub(super) async fn start() -> Result<VaultFixture, String> {
     apply_control_plane_migrations(&su)
         .await
         .map_err(|e| e.to_string())?;
+    sqlx::query("ALTER ROLE cp_entitlement_applier WITH PASSWORD 'aifina_ap_pw'")
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
     for ddl in [
         PG19_SDK_BASELINE_TABLES_RLS_SQL,
         DATA_PLANE_IDEMPOTENCY_DDL_SQL,
@@ -189,7 +193,9 @@ pub(super) async fn start() -> Result<VaultFixture, String> {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
-            cp_entitlement_applier_dsn: None,
+            cp_entitlement_applier_dsn: Some(
+                pg.direct_dsn("cp_entitlement_applier", "aifina_ap_pw"),
+            ),
             oidc: Default::default(),
             default_pod_id: Some(pod_id.to_owned()),
             default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),
@@ -232,7 +238,9 @@ pub(super) async fn start() -> Result<VaultFixture, String> {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
-            cp_entitlement_applier_dsn: None,
+            cp_entitlement_applier_dsn: Some(
+                pg.direct_dsn("cp_entitlement_applier", "aifina_ap_pw"),
+            ),
             oidc: Default::default(),
             default_pod_id: Some(pod_id.to_owned()),
             default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),
@@ -272,7 +280,7 @@ pub(super) async fn start() -> Result<VaultFixture, String> {
     let pg_cfg = PgServerConfig {
         payroll_egress_config_path: None,
         cp_dsn: pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
-        cp_entitlement_applier_dsn: None,
+        cp_entitlement_applier_dsn: Some(pg.direct_dsn("cp_entitlement_applier", "aifina_ap_pw")),
         oidc: Default::default(),
         default_pod_id: Some(pod_id.to_owned()),
         default_pod_rw_dsn: Some(pg.odyssey_runtime_dsn()),

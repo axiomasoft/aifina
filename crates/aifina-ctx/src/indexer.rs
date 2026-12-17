@@ -63,7 +63,7 @@ pub struct CrateFacts {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolFact {
-    /// Symbol kind (`mod` | `trait` | `struct` | `enum` | `fn`).
+    /// Symbol kind (`mod` | `trait` | `struct` | `enum` | `fn` | `use`).
     pub kind: String,
     /// Symbol name.
     pub name: String,
@@ -95,7 +95,7 @@ pub struct TableFact {
 pub struct UiAppFact {
     /// App identifier (`aifina-client` | `aifina-web`).
     pub name: String,
-    /// Stack kind (`flutter-native` | `react19-ts`).
+    /// Stack kind (`flutter-native` | `vue3-ts`).
     pub stack: String,
     /// Relative root directory.
     pub relative_path: String,
@@ -138,11 +138,23 @@ pub fn build_ast_facts(repo_root: &Path) -> Result<AstFactsIndex, CtxError> {
             })?
             .to_owned();
 
-        let deps = crate_toml
-            .get("dependencies")
+        // Index normal dependencies for every target, including WASM-only hooks.
+        let targets = crate_toml
+            .get("target")
             .and_then(toml::Value::as_table)
-            .map(|t| t.keys().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(toml::Table::values);
+        let deps = std::iter::once(&crate_toml)
+            .chain(targets)
+            .filter_map(|section| section.get("dependencies")?.as_table())
+            .flatten()
+            .map(|(alias, spec)| {
+                spec.get("package")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(alias)
+                    .to_owned()
+            })
+            .collect();
 
         let mut symbols = Vec::new();
         for rs_file in rust_files {

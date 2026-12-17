@@ -151,10 +151,7 @@ pub(super) async fn handle_grant_role(
         .unwrap_or("role_grant")
         .to_owned();
 
-    let assignment_id = PrefixedUlid::generate("asn").map_or_else(
-        |_| format!("asn_{target_user}_{now_secs}"),
-        |u| u.to_string(),
-    );
+    let assignment_id = generate_id("asn")?;
     let assignment = UserRoleAssignment {
         id: assignment_id,
         org_id: ctx.org_id.clone(),

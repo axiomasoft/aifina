@@ -5,6 +5,7 @@ pub(super) async fn verify(
     prod_addr: SocketAddr,
     prod_addr_2: SocketAddr,
     lsn1: &str,
+    grant: &str,
 ) -> Result<(), String> {
     // Major 4: Ensure standby has replayed up to Server 2's cached watermark BEFORE pausing
     // standby WAL replay, so a stale cached watermark on Server 2 WOULD have caused a stale
@@ -66,6 +67,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
         ],
         Some(m4_body.clone()),
@@ -85,6 +87,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
         ],
         Some(m4_body.clone()),
@@ -145,6 +148,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-m4-lsn-fail-001"),
         ],
         Some(m4_body),
@@ -190,6 +194,7 @@ pub(super) async fn verify(
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-standby-write-002"),
         ],
         Some(body_c2),

@@ -196,16 +196,15 @@ pub(super) async fn handle_register_retention_mandate(
         .with_correlation_id(corr_id);
         return jcs_problem_response(&prob);
     };
-    let mandate_id = body
+    let supplied = body
         .get("mandateId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| {
-            PrefixedUlid::generate("mnd")
-                .map_or_else(|_| format!("mnd_{now_secs}"), |u| u.to_string())
-        });
+        .filter(|s| !s.is_empty());
+    let mandate_id = match resolve_id(&state, &pctx, "mnd", supplied).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
 
     let mandate = if let Some(sig_hex) = body
         .get("signatureHex")

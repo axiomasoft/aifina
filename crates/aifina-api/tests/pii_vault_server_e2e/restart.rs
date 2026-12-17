@@ -82,12 +82,14 @@ pub(super) async fn verify_persisted(
     );
 
     // Full shred still blocked by persisted 402-FZ hold -> 423!
+    let admin_seat = crate::seat_header::acquire(addr2, "tok_pg_admin").await?;
     let (st_423, raw_423, _) = http_call(
         addr2,
         Method::POST,
         &format!("/api/v1/org/pii/subjects/{created_sid}/revoke"),
         &[
             ("Authorization", "Bearer tok_pg_admin"),
+            ("X-Seat-Grant", &admin_seat),
             ("Idempotency-Key", "idem_pg19_shred_held_01"),
             ("X-Human-Actor-Proof", "mfa_pg_admin"),
         ],
@@ -104,6 +106,7 @@ pub(super) async fn verify_persisted(
         &format!("/api/v1/org/pii/subjects/{created_sid}/revoke"),
         &[
             ("Authorization", "Bearer tok_pg_admin"),
+            ("X-Seat-Grant", &admin_seat),
             ("Idempotency-Key", "idem_pg19_wd_0001"),
             ("X-Human-Actor-Proof", "mfa_pg_admin"),
         ],

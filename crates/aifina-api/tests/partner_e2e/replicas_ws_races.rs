@@ -128,12 +128,16 @@ async fn replica_boot_requires_a_key_and_ws_revocation_survives_signal_loss() ->
         })));
     let ws_task_a = tokio::spawn(async move { open_ws_with_ticket(addr_a, &ticket_a).await });
     reached_a.notified().await;
+    let seat = crate::seat_header::acquire(addr_b, "tok_owner_b").await?;
     let (st_rev0, _) = http_req(
         addr_b,
         Method::POST,
         &format!("/api/v1/partner/staff/{}/revoke-instant", staff_ids[0].0),
         "tok_owner_b",
-        &[("X-Human-Actor-Proof", "hp_owner_b")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_owner_b"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "WS_RACE_A" })),
     )
     .await?;
@@ -167,7 +171,10 @@ async fn replica_boot_requires_a_key_and_ws_revocation_survives_signal_loss() ->
         Method::POST,
         &format!("/api/v1/partner/staff/{}/revoke-instant", staff_ids[1].0),
         "tok_owner_b",
-        &[("X-Human-Actor-Proof", "hp_owner_b")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_owner_b"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "WS_RACE_B" })),
     )
     .await?;
@@ -227,7 +234,10 @@ async fn replica_boot_requires_a_key_and_ws_revocation_survives_signal_loss() ->
         Method::POST,
         &format!("/api/v1/partner/staff/{}/revoke-instant", staff_ids[2].0),
         "tok_owner_b",
-        &[("X-Human-Actor-Proof", "hp_owner_b")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_owner_b"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "WS_RACE_C" })),
     )
     .await?;
@@ -286,7 +296,10 @@ async fn replica_boot_requires_a_key_and_ws_revocation_survives_signal_loss() ->
         Method::POST,
         &format!("/api/v1/partner/staff/{}/revoke-instant", staff_ids[3].0),
         "tok_owner_b",
-        &[("X-Human-Actor-Proof", "hp_owner_b")],
+        &[
+            ("X-Seat-Grant", &seat),
+            ("X-Human-Actor-Proof", "hp_owner_b"),
+        ],
         Some(json!({ "partnerFirmId": firm_1, "reason": "SIGNAL_LOSS_TEST" })),
     )
     .await?;

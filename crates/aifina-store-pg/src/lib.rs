@@ -34,7 +34,8 @@ pub use axioma_mode_migration::{
     AxiomaBaselineMigrationCatalog, MigrationTableCatalog, MigrationTableMeta,
     NoopPostCutoverVerifier, PostCutoverCheck, PostCutoverVerifier,
 };
-pub use axioma_store_pg::{outbox, sync, token_bucket};
+pub mod outbox;
+pub use axioma_store_pg::{sync, token_bucket};
 pub mod partners;
 pub mod pii_vault_pg;
 pub mod placement_router;

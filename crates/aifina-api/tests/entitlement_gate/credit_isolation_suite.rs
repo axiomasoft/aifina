@@ -178,7 +178,7 @@ async fn credit_reservations_isolate_accounts_monthly_balances_and_lease_owners(
             1,
             None,
             Some("2028-12"),
-            &["app:accounting", "addon:ai_autopilot"],
+            &["app:accounting", "addon:ai_autopilot", "addon:ai_metered"],
             5,
             "500",
         )?;

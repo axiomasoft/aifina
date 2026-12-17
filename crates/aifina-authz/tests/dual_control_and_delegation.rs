@@ -22,7 +22,8 @@ fn org1() -> OrgId {
 }
 
 #[test]
-fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass() -> Result<(), String> {
+fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass()
+-> Result<(), Box<dyn std::error::Error>> {
     let org = org1();
     let t0 = 1_775_000_000i64;
     let mut engine = AdaptiveSodEngine::default();
@@ -176,7 +177,7 @@ fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass() -> Result<()
         Some("usr_deputy".to_owned()),
         t0,
         None,
-    );
+    )?;
     assert_eq!(
         engine
             .approvals
@@ -259,7 +260,7 @@ fn sod01_73h_latch_delegation_run_as_dual_control_and_break_glass() -> Result<()
         None,
         t0,
         None,
-    );
+    )?;
     let rev_err = engine
         .approvals
         .decide(

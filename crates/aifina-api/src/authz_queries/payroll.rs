@@ -102,16 +102,8 @@ impl AuthzSemanticQuery {
                         "injected authz_read_audit PG insert failure (Δ1)",
                     ));
                 }
-                let aud_id = PrefixedUlid::generate("ara")
-                    .map_err(|e| {
-                        ProblemDetails::from_code(
-                            "aifina.infra.upstream_unavailable",
-                            e.to_string(),
-                        )
-                    })?
-                    .to_string();
                 let entry = ReadAuditEntry {
-                    id: aud_id,
+                    id: generate_id("ara")?,
                     org_id: ctx.org_id.clone(),
                     user_id: ctx.actor_id.to_string(),
                     actor_kind: ctx.actor_kind,

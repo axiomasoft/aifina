@@ -1,5 +1,9 @@
 //! Populated approval journal upgrades, tenant guards and production confirmation receipts.
 #![forbid(unsafe_code)]
+#[path = "support/actor_seats.rs"]
+mod actor_seats;
+#[path = "support/licensed_bus.rs"]
+mod licensed_bus;
 use aifina_core::{PrefixedUlid, TenantCtx};
 use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, begin_write_tx, metadata_database as database,
@@ -304,6 +308,11 @@ async fn approval_history_and_signed_posting() -> Test {
     for other in [&sibling, &foreign] {
         assert!(agent_events::project(&reads, other, id).await?.data["event"].is_null());
         isolation(&pool, &owner, other).await?;
+    }
+    let router = journal_host::placement(&pool, &contexts);
+    let bus = actor_seats::ActorSeats(licensed_bus::licensed_bus(bus, router)?);
+    for ctx in contexts {
+        licensed_bus::activate_license(&bus.0, ctx, 1).await?;
     }
     conformance::exercise(&bus, &reads, &foreign, 201).await?;
     let mut tx = write(&pool, &foreign).await?;

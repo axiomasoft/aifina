@@ -117,7 +117,7 @@ fn deputy_assignment_after_24_hours_does_not_replace_second_decision() -> Test {
         Some(actor(4).to_string()),
         100,
         None,
-    );
+    )?;
     assert_eq!(pending.required_count, 2);
     let id = pending.approval_id;
     for (now, count, assigned, escalated) in [

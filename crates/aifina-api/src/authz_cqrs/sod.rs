@@ -176,7 +176,7 @@ impl AuthzCommandBus {
                         None,
                         now_secs,
                         None,
-                    );
+                    )?;
                     prob.detail = format!("{} (approvalId={})", prob.detail, apr.approval_id);
                 }
                 return Err(prob);

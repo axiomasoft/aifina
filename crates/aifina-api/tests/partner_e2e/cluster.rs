@@ -90,6 +90,10 @@ impl PgPartnerCluster {
         apply_control_plane_migrations(&su_cp)
             .await
             .map_err(|e| format!("cp migrations: {e}"))?;
+        sqlx::query("ALTER ROLE cp_entitlement_applier WITH PASSWORD 'aifina_ap_pw'")
+            .execute(&su_cp)
+            .await
+            .map_err(|e| e.to_string())?;
 
         for db in ["pod_01", "pod_02"] {
             sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {db}")))
@@ -207,7 +211,9 @@ impl PgPartnerCluster {
         PgServerConfig {
             payroll_egress_config_path: None,
             cp_dsn: self.pg.direct_dsn("aifina_cp_runtime", "aifina_cp_pw"),
-            cp_entitlement_applier_dsn: None,
+            cp_entitlement_applier_dsn: Some(
+                self.pg.direct_dsn("cp_entitlement_applier", "aifina_ap_pw"),
+            ),
             oidc: Default::default(),
             default_pod_id: Some("pod_01".to_owned()),
             default_pod_rw_dsn: Some(self.pod1_dsn.clone()),

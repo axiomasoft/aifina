@@ -1,6 +1,8 @@
 //! Production OIDC Ed25519 JWKS, Web BFF, 2-replica PG `NOTIFY` `< 1s` revocation, Step-Up JTI.
 #[path = "support/cp_pg_fixture.rs"]
 mod fix;
+#[path = "support/seat.rs"]
+mod seat;
 use aifina_api::*;
 use aifina_authz::SodGovernanceMode;
 use aifina_core::{TenantCtx, WireMoney, jcs_sha256_hex};
@@ -91,6 +93,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         audience: Some("aifina-api".into()),
     };
     let mut addrs = Vec::new();
+    let mut grant = None;
     for i in 0..2 {
         let p = (pod, tmp.path(), lsk.verifying_key());
         let s = Arc::new(boot(&db, p, oidc.clone(), &ctx, stop.clone()).await?);
@@ -104,6 +107,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
             let env = serde_json::to_string(&serde_json::from_str::<Value>(&raw)?["envelope"])?;
             let st = s.entitlement_store.as_ref().ok_or("st")?;
             st.activate_axlic_for_ctx(&ctx, &env, NOW).await?;
+            grant = Some(seat::acquire(s.command_bus.as_ref(), &ctx).await?);
         }
         addrs.push(serve(build_router(s), stop.clone()).await?);
     }
@@ -183,6 +187,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
             assert_eq!(req(c.post(tu(a1)).bearer_auth(&old)).await?.0, 401);
         }
     }
+    let header = aifina_core::canonicalize_jcs_string(&grant.ok_or("missing grant")?)?;
     let j_ok = jwt(&sk1, "k1", &ctx, (1, 2, 2, 1))?;
     let body = json!({"amount":{"minor":"1250050","currency":"RUB"},"targets":[{"inn":"7707083893","documentId":"pay_01J00000000000000000000001"}]});
     let amt: WireMoney = serde_json::from_value(body["amount"].clone())?;
@@ -204,7 +209,11 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         ("idem_stepup_case_03", &p1, &bs, 201, ""),
         ("idem_stepup_case_04", &p1, &bs, 403, rep),
     ] {
-        let rb = c.post(&u).bearer_auth(&j_ok).header("Idempotency-Key", k);
+        let rb = c
+            .post(&u)
+            .bearer_auth(&j_ok)
+            .header("X-Seat-Grant", &header)
+            .header("Idempotency-Key", k);
         let rb = rb.header("Content-Type", "application/json");
         let (got, jb, _) = req(rb.header("X-Human-Actor-Proof", p).body(b.clone())).await?;
         assert!(got == st && (cd.is_empty() || jb["code"] == cd), "{k}:{jb}");

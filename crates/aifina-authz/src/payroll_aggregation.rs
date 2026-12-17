@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ActorKind, OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{ActorKind, OrgId, ProblemDetails, ulid::generate_id};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ability_catalog::SensitivityLevel;
@@ -261,8 +261,13 @@ where
 
     if requires_audit_read(snapshot.active_persona, sensitivity) {
         let entry = ReadAuditEntry {
-            id: PrefixedUlid::generate("aud")
-                .map_or_else(|_| format!("aud_{occurred_at_ms}"), |u| u.to_string()),
+            id: match generate_id("aud") {
+                Ok(id) => id,
+                Err(err) => {
+                    tx.rollback();
+                    return Err(err);
+                }
+            },
             org_id: snapshot.org_id.clone(),
             user_id: snapshot.user_id.clone(),
             actor_kind: snapshot.actor_kind,

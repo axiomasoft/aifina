@@ -10,7 +10,7 @@ pub use delegation::revalidate_background_step;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{OrgId, PrefixedUlid, ProblemDetails};
+use aifina_core::{OrgId, ProblemDetails, ulid::generate_id};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::lookup_ability;
@@ -123,9 +123,8 @@ impl DualControlStore {
         deputy_approver_id: Option<String>,
         now_secs: i64,
         reason: Option<String>,
-    ) -> DualControlApproval {
-        let approval_id = PrefixedUlid::generate("apr")
-            .map_or_else(|_| format!("apr_{now_secs}"), |u| u.to_string());
+    ) -> Result<DualControlApproval, ProblemDetails> {
+        let approval_id = generate_id("apr")?;
         let record = DualControlApproval {
             approval_id: approval_id.clone(),
             org_id,
@@ -146,7 +145,7 @@ impl DualControlStore {
             reason,
         };
         self.approvals.insert(approval_id, record.clone());
-        record
+        Ok(record)
     }
 
     /// Lists approvals visible for `org_id`.

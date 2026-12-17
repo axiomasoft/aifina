@@ -181,11 +181,26 @@ fn verifies_sync_bitemporal_pinning_leak_free_cas_and_multicountry_parity()
     // 1. AxiomaSyncSchema PG server tables (FORCE RLS + InitPlan)
     for name in core::sync::PG_SYNC_TABLES {
         assert!(pg.contains(&format!("CREATE TABLE IF NOT EXISTS public.{name}")));
-        assert!(pg.contains(&format!(
-            "ALTER TABLE public.{name} FORCE ROW LEVEL SECURITY;"
-        )));
-        assert!(pg.contains("USING (tenant_id = (SELECT axioma.current_tenant_id()))"));
-        assert!(!sq.contains(&format!("CREATE TABLE IF NOT EXISTS {name} (")));
+        if matches!(
+            name,
+            core::sync::SYNC_SEQUENCE_TABLE | core::sync::SYNC_ENTITY_CHANGELOG_TABLE
+        ) {
+            assert!(sq.contains(&format!("CREATE TABLE IF NOT EXISTS {name} (")));
+            assert!(pg.contains(&format!(
+                "CALL axioma.install_paired_force_rls('public', '{name}', 'org_id', NULL, NULL, false, false, false);"
+            )), "{name}");
+        } else {
+            assert!(
+                pg.contains(&format!(
+                    "ALTER TABLE public.{name} FORCE ROW LEVEL SECURITY;"
+                )),
+                "{name}"
+            );
+            assert!(pg.contains(&format!(
+                "CREATE POLICY axg_tenant ON public.{name} AS RESTRICTIVE FOR ALL TO axioma_app USING (tenant_id = (SELECT axioma.current_tenant_id())) WITH CHECK (tenant_id = (SELECT axioma.current_tenant_id()))"
+            )), "{name}");
+            assert!(!sq.contains(&format!("CREATE TABLE IF NOT EXISTS {name} (")));
+        }
     }
     assert!(pg.contains("cas_salt_enc BYTEA NOT NULL"));
 

@@ -1058,6 +1058,7 @@ name = "aifina-schema-gen"
 version = "0.1.0"
 dependencies = [
  "axioma-schema-gen",
+ "tempfile",
 ]
 
 [[package]]

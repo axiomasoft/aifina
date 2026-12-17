@@ -1,5 +1,37 @@
 use super::*;
 
+/// Count each canonical array element once. Re-encoding every growing prefix
+/// made both queries quadratic in the number of returned symbols.
+fn bounded_response<T: Serialize>(
+    mut header: serde_json::Value,
+    field: &str,
+    items: Vec<T>,
+    limit: usize,
+) -> Result<String, CtxError> {
+    let encode = |value: &serde_json::Value| {
+        canonicalize_jcs_string(value).map_err(|e| CtxError::Json(e.to_string()))
+    };
+    header[field] = serde_json::json!([]);
+    let mut size = encode(&header)?.len();
+    let mut kept = Vec::new();
+    for item in items {
+        let item = serde_json::to_value(item).map_err(|e| CtxError::Json(e.to_string()))?;
+        size += encode(&item)?.len() + usize::from(!kept.is_empty());
+        if size > limit {
+            break;
+        }
+        kept.push(item);
+    }
+    header[field] = serde_json::Value::Array(kept);
+    let out = encode(&header)?;
+    if out.len() > limit {
+        return Err(CtxError::InvalidArgs(format!(
+            "{field} response exceeded {limit} bytes"
+        )));
+    }
+    Ok(out)
+}
+
 /// `L1` Progressive Locate (`<= 2560` bytes): finds matching crates, public symbols, tables, and UI files.
 pub fn locate_query(facts: &AstFactsIndex, query: &str) -> Result<String, CtxError> {
     let q = query.trim().to_ascii_lowercase();
@@ -64,36 +96,18 @@ pub fn locate_query(facts: &AstFactsIndex, query: &str) -> Result<String, CtxErr
         }
     }
 
-    // Truncate matches greedily so the canonical JCS output strictly fits `<= MAX_LOCATE_BYTES` (2560 B).
-    let total_found = matches.len();
-    let mut kept = Vec::new();
-    for item in matches {
-        kept.push(item);
-        let probe = serde_json::json!({
-            "query": query,
-            "total": total_found,
-            "matches": kept,
-        });
-        let candidate =
-            canonicalize_jcs_string(&probe).map_err(|e| CtxError::Json(e.to_string()))?;
-        if candidate.len() > MAX_LOCATE_BYTES {
-            kept.pop();
-            break;
-        }
-    }
-
-    let final_obj = serde_json::json!({
-        "query": query,
-        "total": total_found,
-        "matches": kept,
+    // Exact matches must survive truncation even when many signatures mention the type.
+    matches.sort_by_key(|item| {
+        !item["name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&q))
     });
-    let out = canonicalize_jcs_string(&final_obj).map_err(|e| CtxError::Json(e.to_string()))?;
-    if out.len() > MAX_LOCATE_BYTES {
-        return Err(CtxError::InvalidArgs(format!(
-            "locate response exceeded {MAX_LOCATE_BYTES} bytes"
-        )));
-    }
-    Ok(out)
+    bounded_response(
+        serde_json::json!({"query": query, "total": matches.len()}),
+        "matches",
+        matches,
+        MAX_LOCATE_BYTES,
+    )
 }
 
 /// `L2` Progressive Slice (`<= 12288` bytes, `< 150 ms`): returns public signatures, traits,
@@ -114,8 +128,8 @@ pub fn slice_module(facts: &AstFactsIndex, module_name: &str) -> Result<String, 
         })?;
 
     // Prioritize traits, structs, enums, mods, then functions, fitting strictly within MAX_SLICE_BYTES.
-    let mut ordered_syms = target.public_symbols.clone();
-    ordered_syms.sort_by_key(|s| {
+    let mut ordered_syms: Vec<_> = target.public_symbols.iter().collect();
+    ordered_syms.sort_by_key(|&s| {
         let prio = match s.kind.as_str() {
             "trait" => 0u8,
             "struct" => 1,
@@ -123,41 +137,40 @@ pub fn slice_module(facts: &AstFactsIndex, module_name: &str) -> Result<String, 
             "mod" => 3,
             _ => 4,
         };
-        (prio, s.file.clone(), s.line, s.name.clone())
+        (prio, &s.file, s.line, &s.name)
     });
 
-    let total_syms = ordered_syms.len();
-    let mut kept_syms = Vec::new();
-    for sym in ordered_syms {
-        kept_syms.push(sym);
-        let probe = serde_json::json!({
+    bounded_response(
+        serde_json::json!({
             "crate": target.name,
             "path": target.relative_path,
             "dependencies": target.dependencies,
             "dependents": target.dependents,
-            "totalSymbols": total_syms,
-            "symbols": kept_syms,
-        });
-        let encoded = canonicalize_jcs_string(&probe).map_err(|e| CtxError::Json(e.to_string()))?;
-        if encoded.len() > MAX_SLICE_BYTES {
-            kept_syms.pop();
-            break;
-        }
-    }
+            "totalSymbols": ordered_syms.len(),
+        }),
+        "symbols",
+        ordered_syms,
+        MAX_SLICE_BYTES,
+    )
+}
 
-    let final_slice = serde_json::json!({
-        "crate": target.name,
-        "path": target.relative_path,
-        "dependencies": target.dependencies,
-        "dependents": target.dependents,
-        "totalSymbols": total_syms,
-        "symbols": kept_syms,
-    });
-    let out = canonicalize_jcs_string(&final_slice).map_err(|e| CtxError::Json(e.to_string()))?;
-    if out.len() > MAX_SLICE_BYTES {
-        return Err(CtxError::InvalidArgs(format!(
-            "slice output for `{module_name}` exceeded {MAX_SLICE_BYTES} bytes"
-        )));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_budget_includes_jcs_escaping_and_array_separators() -> Result<(), CtxError> {
+        let first = "рубль\n\"";
+        let full = serde_json::json!({"matches":[first,"two"]});
+        let limit = canonicalize_jcs_string(&full)
+            .map_err(|e| CtxError::Json(e.to_string()))?
+            .len();
+        let run = |max| bounded_response(serde_json::json!({}), "matches", vec![first, "two"], max);
+        assert_eq!(run(limit)?.len(), limit);
+        let short: serde_json::Value =
+            serde_json::from_str(&run(limit - 1)?).map_err(|e| CtxError::Json(e.to_string()))?;
+        assert_eq!(short, serde_json::json!({"matches":[first]}));
+        assert!(run(1).is_err());
+        Ok(())
     }
-    Ok(out)
 }

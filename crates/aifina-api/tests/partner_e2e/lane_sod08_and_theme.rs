@@ -328,12 +328,13 @@ async fn partner_lanes_enforce_assertion_scope_sod08_and_theme_permissions() -> 
     .await?;
     assert_eq!(st_unauth_put, StatusCode::FORBIDDEN);
 
+    let seat = crate::seat_header::acquire(addr, "tok_firm1_owner").await?;
     let (st_put, val_put) = http_req(
         addr,
         Method::PUT,
         "/api/v1/partner/whitelabel/theme",
         "tok_firm1_owner",
-        &[],
+        &[("X-Seat-Grant", &seat)],
         Some(json!({ "partnerFirmId": firm_1, "brandName": "Crimson", "primaryHex": "#E60000" })),
     )
     .await?;

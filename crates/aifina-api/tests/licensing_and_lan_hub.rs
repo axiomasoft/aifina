@@ -211,7 +211,13 @@ impl Office {
                 .decode(signed["certificate"].as_str().ok_or("leaf")?)?
                 .into(),
         )?;
-        let tls = ClientConfig::builder()
+        #[expect(
+            deprecated,
+            reason = "match the explicit LAN Hub backend in both feature sets"
+        )]
+        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+        let tls = ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let mut stream = TlsConnector::from(std::sync::Arc::new(tls))

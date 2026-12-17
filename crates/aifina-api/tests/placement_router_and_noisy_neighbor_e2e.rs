@@ -261,8 +261,13 @@ async fn placement_router_noisy_neighbor_and_standby_lsn_e2e() -> Result<(), Str
     };
     let db = database::prepare(&tenants).await?;
     let server = server::open(&db.pg, &tenants).await?;
-    let (peer, lsn) = receipts::replay(&server, &db, &tenants).await?;
-    replica_fallback::verify(&db, server.addr, peer, &lsn).await?;
-    command_bus::verify(&db, &server, &tenants).await?;
-    admission::verify(&db, &tenants).await
+    let grant = seat_header::acquire(server.addr, "tok_org_c").await?;
+    let (peer, lsn) = receipts::replay(&server, &db, &tenants, &grant).await?;
+    replica_fallback::verify(&db, server.addr, peer, &lsn, &grant).await?;
+    command_bus::verify(&db, &server, &tenants, &grant).await?;
+    let noisy_grant = seat_header::acquire(server.addr, "tok_org_a").await?;
+    admission::verify(&db, &tenants, noisy_grant).await
 }
+
+#[path = "support/seat_header.rs"]
+mod seat_header;

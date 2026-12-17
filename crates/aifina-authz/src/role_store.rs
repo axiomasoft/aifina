@@ -5,7 +5,7 @@ mod assignments;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{OrgId, PrefixedUlid, ProblemDetails, ProblemViolation};
+use aifina_core::{OrgId, ProblemDetails, ProblemViolation, ulid::generate_id};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{WriteTier, lookup_ability};
@@ -185,8 +185,7 @@ impl PersonaRoleRegistry {
                 format!("source role `{source_role_id}` not found"),
             )
         })?;
-        let new_id = PrefixedUlid::generate("rol")
-            .map_or_else(|_| format!("rol_{new_key}"), |u| u.to_string());
+        let new_id = generate_id("rol")?;
         let cloned = RoleRecord {
             id: new_id.clone(),
             org_id: Some(org_id.clone()),

@@ -205,6 +205,7 @@ impl PgPartnerCluster {
         let sk = SigningKey::from_bytes(&TEST_AXLIC_ISSUER_SEED);
         let payload = json!({
             "schema": "axioma.entitlement.envelope.v1",
+            "productCode": aifina_licensing::PRODUCT_CODE,
             "envelopeId": format!("env_{}", &acc_id[4..]),
             "envelopeSeq": 1,
             "accountId": acc_id,

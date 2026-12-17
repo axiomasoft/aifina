@@ -13,6 +13,9 @@ use treasury_fixture::TreasuryFixture;
 async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(), String> {
     let (pg, su) = TestDatabase::create("aifina_api_p24_r3", true).await?;
 
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&su)
+        .await
+        .map_err(|e| e.to_string())?;
     let ten_id = TenantId::parse("ten_01J00000000000000000000078").map_err(|e| e.to_string())?;
     let org_id = OrgId::parse("org_01J00000000000000000000078").map_err(|e| e.to_string())?;
     let actor_owner =
@@ -67,17 +70,17 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
     });
 
     let admission = Arc::new(PerOrgTokenBucket::new());
-    let pg_bus: Arc<dyn CommandBus> = Arc::new(PgCommandBus::new_pre_admitted(
-        Arc::clone(&router),
-        Arc::clone(&admission),
-    ));
+    let pg_bus = Arc::new(actor_seats::ActorSeats(licensed_bus::licensed_bus(
+        PgCommandBus::new_pre_admitted(Arc::clone(&router), Arc::clone(&admission)),
+        router.clone(),
+    )?));
     let pg_query: Arc<dyn SemanticQuery> = Arc::new(PgSemanticQuery::new(Arc::clone(&router)));
     let shutdown = CancellationToken::new();
     let state = Arc::new(ApiState::with_pg_components(
         ApiConfig::default(),
         Arc::clone(&router),
         admission,
-        pg_bus,
+        pg_bus.clone(),
         pg_query,
         shutdown.clone(),
     ));
@@ -317,6 +320,7 @@ async fn grant_expiry_concurrent_role_updates_and_payment_replay() -> Result<(),
         ..make_ctx()
     };
     let ctx_owner = make_ctx();
+    licensed_bus::activate_license(&pg_bus.0, &ctx_owner, 1).await?;
     let ctx_cfo = TenantCtx {
         actor_id: actor_cfo.clone(),
         session_id: ses_cfo.clone(),

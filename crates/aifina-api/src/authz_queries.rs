@@ -13,7 +13,7 @@ use aifina_authz::{
     ReadAuditEntry, SensitivityLevel, execute_fail_closed_audited_read, guard_mcp_payroll_sample,
     requires_audit_read,
 };
-use aifina_core::{PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string};
+use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, ulid::generate_id};
 use aifina_partners::conveyor::ConveyorAction;
 use aifina_partners::staff_epoch_revoker::PartnerEpochRepository as _;
 use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};

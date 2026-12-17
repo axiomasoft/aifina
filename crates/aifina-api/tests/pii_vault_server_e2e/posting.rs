@@ -22,12 +22,14 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
     });
 
     let pty_id = "pty_01J00000000000000000000655";
+    let acct_seat = crate::seat_header::acquire(addr1, "tok_pg_acct").await?;
     let (st_c, raw_c, json_c) = http_call(
         addr1,
         Method::POST,
         "/api/v1/org/parties",
         &[
             ("Authorization", "Bearer tok_pg_acct"),
+            ("X-Seat-Grant", &acct_seat),
             ("Idempotency-Key", "idem_pg19_party_0001"),
         ],
         Some(json!({
@@ -71,6 +73,7 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
         "/api/v1/org/parties",
         &[
             ("Authorization", "Bearer tok_pg_acct"),
+            ("X-Seat-Grant", &acct_seat),
             ("Idempotency-Key", "idem_pg19_party_dup_fail"),
         ],
         Some(dup_body.clone()),
@@ -110,6 +113,7 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
         "/api/v1/org/parties",
         &[
             ("Authorization", "Bearer tok_pg_acct"),
+            ("X-Seat-Grant", &acct_seat),
             ("Idempotency-Key", "idem_pg19_party_dup_fail"),
         ],
         Some(dup_body),
@@ -160,12 +164,14 @@ pub(super) async fn create_and_stop(fixture: &VaultFixture) -> Result<(String, S
         .await
         .map_err(|e| e.to_string())?;
 
+    let admin_seat = crate::seat_header::acquire(addr1, "tok_pg_admin").await?;
     let (st_mnd, raw_mnd, json_mnd) = http_call(
         addr1,
         Method::POST,
         "/api/v1/org/pii/retention-mandates",
         &[
             ("Authorization", "Bearer tok_pg_admin"),
+            ("X-Seat-Grant", &admin_seat),
             ("Idempotency-Key", "idem_pg19_mandate_0001"),
             ("X-Human-Actor-Proof", "mfa_pg_admin"),
         ],

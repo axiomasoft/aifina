@@ -63,7 +63,7 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
         1,
         None,
         Some("2028-12"),
-        &["app:accounting", "addon:ai_autopilot"],
+        &["app:accounting", "addon:ai_autopilot", "addon:ai_metered"],
         2,
         "500",
     )?;
@@ -100,7 +100,7 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
     };
 
     // 2. Concurrent last-credit race: 8 parallel tasks each obtain a durable TX1 lease and try
-    // RESERVE(300) against 500 limit. Strictly 1 must succeed; 7 must receive 402 `ai_credits_exhausted`.
+    // RESERVE(300) against 500 limit. Strictly 1 must succeed; 7 must receive 402 `CAP_EXCEEDED`.
     let router1 = state1
         .placement_router
         .as_ref()
@@ -148,12 +148,10 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
             Ok(res) => winners.push(res),
             Err(prob) => {
                 assert_eq!(prob.status, 402, "expected 402 exhausted, got {prob:?}");
-                assert_eq!(prob.code, "aifina.license.slot_not_entitled");
+                assert_eq!(prob.code, "CAP_EXCEEDED");
                 assert!(
-                    prob.violations
-                        .iter()
-                        .any(|v| v.code == "ai_credits_exhausted"),
-                    "must cite ai_credits_exhausted"
+                    prob.violations.iter().any(|v| v.code == "CAP_EXCEEDED"),
+                    "must cite CAP_EXCEEDED"
                 );
                 exhausted_count += 1;
             }
@@ -167,7 +165,7 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
     assert_eq!(exhausted_count, 7);
     let win = &winners[0];
 
-    // 3. Wrong lease_token on SETTLE -> 409; valid SETTLE(120) -> reserved=0, spent=120.
+    // 3. An unknown lease cannot reveal a reservation on SETTLE -> 404; valid SETTLE(120) -> reserved=0, spent=120.
     let foreign_err = store1
         .settle_ai_credits(
             &ctx,
@@ -182,7 +180,8 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
         .await
         .err()
         .ok_or_else(|| "foreign lease_token must fail SETTLE".to_owned())?;
-    assert_eq!(foreign_err.status, 409);
+    assert_eq!(foreign_err.status, 404);
+    assert_eq!(foreign_err.code, "aifina.validation.not_found");
 
     let settle_ok = store1
         .settle_ai_credits(
@@ -246,22 +245,34 @@ async fn controllm_concurrent_credit_race_expire_release_and_max_orgs_quota() ->
         .map_err(|e| e.to_string())?;
     assert!(released >= 1, "restart sweep must reclaim expired lease");
 
-    // Stale SETTLE with old token after EXPIRE_RELEASE must fail 409!
-    let stale_settle = store2
-        .settle_ai_credits(
-            &ctx,
-            &CreditSettleRequest {
-                tenant_account_id: h.ten_id.to_string(),
-                billing_month: "2026-12".to_owned(),
-                operation_key: exp_res.operation_key_uuid,
-                lease_token: exp_res.lease_token,
-                actual_minor: 50,
-            },
-        )
+    // A delayed provider receipt is charged once to the original wallet,
+    // including after expiry and when retried from a later billing month.
+    let mut late = CreditSettleRequest {
+        tenant_account_id: h.ten_id.to_string(),
+        billing_month: "2027-01".to_owned(),
+        operation_key: exp_res.operation_key_uuid,
+        lease_token: exp_res.lease_token,
+        actual_minor: 50,
+    };
+    for _ in 0..2 {
+        let result = store2
+            .settle_ai_credits(&ctx, &late)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(result.ledger.reserved_minor, 0);
+        assert_eq!(result.ledger.spent_minor, 170);
+    }
+    late.actual_minor += 1;
+    let conflict = store2
+        .settle_ai_credits(&ctx, &late)
         .await
         .err()
-        .ok_or_else(|| "SETTLE after EXPIRE_RELEASE must return 409".to_owned())?;
-    assert_eq!(stale_settle.status, 409);
+        .ok_or("changed receipt must fail")?;
+    assert_eq!(conflict.status, 409);
+    let totals: (i64, i64) = sqlx::query_as(
+        "SELECT reserved_minor,spent_minor FROM aifina_cp.cp_account_ai_credit_budget WHERE tenant_account_id=$1 AND period_ym='2026-12'",
+    ).bind(h.ten_id.as_str()).fetch_one(&h.su).await.map_err(|e| e.to_string())?;
+    assert_eq!(totals, (0, 170));
 
     // 5. maxActiveOrgs = 1 protects Org 1 (has OPEN close_run despite higher quota_rank=10) and demotes Org 2!
     let cr_id = PgEntitlementStore::deterministic_ulid("lic", "close_run_org1");

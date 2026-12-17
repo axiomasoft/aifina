@@ -9,10 +9,9 @@
 pub mod dual_db_ddl_generator;
 pub mod entity_envelope;
 pub mod promote_ddl;
-#[cfg(any(test, feature = "test-hooks"))]
 pub mod release_identifiers;
-#[cfg(test)]
 mod release_parity;
+mod released_migrations;
 pub mod rls_compiler;
 pub mod rls_manifest;
 pub mod schemas;
@@ -24,6 +23,7 @@ pub use dual_db_ddl_generator::{
     SchemaNamespace, SyncClass, TableSpec, classify_table_namespace, validate_pg18_compat,
     validate_plugin_ddl, validate_sqlite_text_json_only, validate_strict_namespace,
 };
+pub use released_migrations::check_migrations;
 pub use rls_compiler::{
     RlsCompiledArtifact, compile_all_pg19_migration, compile_all_sqlite_migration,
     compile_pg19_rls_block, emit_all_migrations,

@@ -37,7 +37,7 @@ pub(super) async fn open(
     let pg_cfg = PgServerConfig {
         payroll_egress_config_path: None,
         cp_dsn: pg.primary_dsn("aifina_cp_runtime", "aifina_cprt_pw"),
-        cp_entitlement_applier_dsn: None,
+        cp_entitlement_applier_dsn: Some(pg.primary_dsn("cp_entitlement_applier", "aifina_ap_pw")),
         oidc: Default::default(),
         default_pod_id: Some(POD_ID.to_owned()),
         default_pod_rw_dsn: Some(pg.odyssey_rw_dsn("aifina_runtime", "aifina_rt_pw")),
@@ -160,6 +160,7 @@ pub(super) async fn open(
         {
             let payload = serde_json::json!({
                 "schema": "axioma.entitlement.envelope.v1",
+                "productCode": aifina_licensing::PRODUCT_CODE,
                 "envelopeId": format!("env_01J0000000000000000000001{idx}"),
                 "envelopeSeq": 1,
                 "accountId": ten.as_str(),

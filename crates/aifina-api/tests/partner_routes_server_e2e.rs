@@ -7,3 +7,8 @@
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
 mod partner_e2e;
+
+#[path = "support/seat.rs"]
+mod seat;
+#[path = "support/seat_header.rs"]
+mod seat_header;

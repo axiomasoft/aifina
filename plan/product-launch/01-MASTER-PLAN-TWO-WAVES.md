@@ -2,7 +2,7 @@
 
 > **Дата финализации Этапа 2:** 2026-12-14 (полный синтез всех **17 отчётов Deep Research `DR-01..17`** включая `DR-07` Flutter UI & `Themeply` + консилиум **Gemini 4 Neon XHigh + GPT-6.3 Astra xH + Claude Opus 5.5 High** + боевой конвейер исполнения Волны 1 по 5 ретроспективам PASS-2).  
 > **Визуальный атлас, диаграммы, карта пакетов и полная выжимка консилиума:** [`07-CONSILIUM-SYNTHESIS-AND-ECOSYSTEM-MAP.md`](07-CONSILIUM-SYNTHESIS-AND-ECOSYSTEM-MAP.md)  
-> **Все 8 нормативных ADR:** [`adr/ADR-PL-01..08`](adr/) · **Слой 1 (исполнимые вехи):** [`wave1/INDEX.md`](wave1/INDEX.md) · **Слой 2 (подробный backlog):** [`wave2/WAVE2-BACKLOG.md`](wave2/WAVE2-BACKLOG.md)
+> **Все 8 нормативных ADR:** [`adr/ADR-PL-01..08`](adr/) · **Слой 1 (исполнимые вехи):** [`wave1/INDEX.md`](wave1/INDEX.md) · **Слой 2** [Очередь и карточки](wave2/INDEX.md) · [`wave2/WAVE2-BACKLOG.md`](wave2/WAVE2-BACKLOG.md)
 
 ---
 
@@ -12,9 +12,9 @@
    - Цель — быстро собрать весь программный комплекс (Портал + Биллинг + LAN Hub + Desktop Flutter + Web Vue 3.5 + Предприятие + Встроенный ИИ-агент + MVP PubHub), **протестировать и утвердить все живые контракты** на 5 эталонных маршрутах **`J1..J5`** (включая 5 отказов потери ответа после фиксации и PITR-восстановление) и **вскрыть все реальные сложности до глубокой детализации**.
    - Строго **8 компактных вех** в 3-трековом параллельном графе (`W1-M1` → `[M2→M3 | M4→M5 | M6]` → `M7` → `M8`) с ранними контрольными точками после `M3`, `M5`, `M6`.
    - Заложены **все 12 несущих швов** (Identity, Authority, Events, Money, License, Schema Evolution, Offline, Execution, Migration, Plugins, AI, Recovery), чтобы в Слое 2 ничего не переписывать.
-2. **Слой 2 — Отложенная глубокая детализация (`wave2/WAVE2-BACKLOG.md`, `W2-01..W2-09`):**
+2. **Слой 2 — [Очередь W2-01…W2-09](wave2/INDEX.md):**
    - Подробно фиксирует **ЧТО и КАК** нужно достроить (все P1/P2 кейсы, слепые зоны, масштабирование до 600 SMB на 1 сервере, полный Rust Write `Tariffler`, JS/TS WASM-тир, мобильный клиент, боевой Web УКЭП MV3/LNA, SEP-1865 L3, Air-Gap AI + OCR, платный MoR `PubHub`, подключение `FlexCRM` и `AiResto`), чтобы не потерять ни одной мысли.
-   - Разбивка Слоя 2 на исполнимые карточки выполняется **СТРОГО ПОСЛЕ зелёной приёмки `W1-M8`**!
+   - Перед реализацией подтвердить W1-M8c по J1–J5 и проверить зависимости выбранного среза.
 3. **Заморозка `~/projects/flexcrm`:** до зелёного `W1-M8` ровно **0 коммитов** в `flexcrm`; все переносимые контракты фиксируются в [`02-FLEXCRM-ADOPTION-SUMMARY.md`](02-FLEXCRM-ADOPTION-SUMMARY.md).
 
 ---
@@ -46,10 +46,10 @@
 
 ---
 
-## 4. Слой 2 (`W2-01 .. W2-09`) — старт детализации ТОЛЬКО после `W1-M8` GREEN
+## 4. Слой 2 (`W2-01 .. W2-09`) — [очередь реализации после приёмки W1-M8c](wave2/INDEX.md)
 
 Полное ТЗ со всеми деталями, краевыми кейсами и PoC хранится в [`wave2/WAVE2-BACKLOG.md`](wave2/WAVE2-BACKLOG.md) и покрывает:
-`W2-01` (B2B2C Бухфирма, HA LAN Hub, TPM/VMClock, USB HSM, `*.plex.direct`), `W2-02` (полное «Предприятие», BPM, бюджеты, JS/TS WASM ADR, `promote/*`, `Shadow-Canary`, No-Code Studio), `W2-03` (полный Rust Write `Tariffler`, `paritone` v2, `billium-client-php`, `controllm-proxy-rust`), `W2-04` (Mobile iOS/Android `AfLayoutClass.compact`, Windows Impeller Vulkan/Mica, боевой Web УКЭП MV3/LNA, SEP-1865 L3, 10 аномалий 1С), `W2-05` (Hybrid Sync 353 таблиц), `W2-06` (Air-Gap AI `Qwen3.5`, OCR `agenthub`, стриминг-PII, 5 автономных агентов, `Loqum`), `W2-07` (платный MoR `PubHub` `0%/15%`, НПД, партнёрка), `W2-08` (`FlexCRM`, `AiResto`, Filament 5, White-Label), `W2-09` (2-ярусное Облако 600 SMB + Odyssey + `OnlineOrgMover`, Multi-Node, Forgejo, Astra ГОСТ).
+`W2-01` (B2B2C Бухфирма, HA LAN Hub, TPM/VMClock, USB HSM, `*.plex.direct`), `W2-02` (полное «Предприятие», BPM, бюджеты, JS/TS WASM ADR, `promote/*`, `Shadow-Canary`, No-Code Studio), `W2-03` (полный Rust Write `Tariffler`, `paritone` v2, `billium-client-php`, `controllm-proxy-rust`), `W2-04` (Mobile iOS/Android `AfLayoutClass.compact`, Windows Impeller Vulkan/Mica, боевой Web УКЭП MV3/LNA, SEP-1865 L3, 10 аномалий 1С), `W2-05` (Hybrid Sync по фактическому реестру таблиц), `W2-06` (Air-Gap AI `Qwen3.5`, OCR `agenthub`, стриминг-PII, 5 автономных агентов, `Loqum`), `W2-07` (платный MoR `PubHub` `0%/15%`, НПД, партнёрка), `W2-08` (`FlexCRM`, `AiResto`, Filament 5, White-Label), `W2-09` (2-ярусное Облако 600 SMB + Odyssey + `OnlineOrgMover`, Multi-Node, Forgejo, Astra ГОСТ).
 
 ---
 

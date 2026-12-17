@@ -56,13 +56,8 @@ impl DelegationRecord {
                 "delegator does not currently hold the delegated ability",
             ));
         }
-        let id = PrefixedUlid::generate("del")
-            .map_err(|e| {
-                ProblemDetails::from_code("aifina.infra.id_generation_failed", e.to_string())
-            })?
-            .to_string();
         Ok(Self {
-            id,
+            id: generate_id("del")?,
             org_id,
             from_user_id: from_user_id.into(),
             to_user_id: to_user_id.into(),

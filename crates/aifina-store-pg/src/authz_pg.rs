@@ -109,8 +109,7 @@ pub async fn insert_sys_audit_record_in_tx(
     now_ms: i64,
 ) -> Result<(), PgStoreError> {
     let org_id = entry.org_id.to_string();
-    let rec_id =
-        PrefixedUlid::generate("aud").map_or_else(|_| format!("aud_{now_ms}"), |u| u.to_string());
+    let rec_id = PrefixedUlid::generate("aud").map_err(|e| PgStoreError::Backend(e.to_string()))?;
     let ak = match actor_kind {
         ActorKind::Human => "human",
         ActorKind::Ai => "ai",
@@ -122,7 +121,7 @@ pub async fn insert_sys_audit_record_in_tx(
              object_type, object_id, reason, correlation_id)
          VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10)",
     )
-    .bind(&rec_id)
+    .bind(rec_id.as_str())
     .bind(now_ms)
     .bind(&org_id)
     .bind(ak)
@@ -191,14 +190,13 @@ pub async fn bump_authz_rules_version_in_tx(
         )));
     }
 
-    let id = PrefixedUlid::generate("arv")
-        .map_or_else(|_| format!("arv_{bumped_at_ms}"), |u| u.to_string());
+    let id = PrefixedUlid::generate("arv").map_err(|e| PgStoreError::Backend(e.to_string()))?;
     sqlx::query(
         "INSERT INTO public.authz_rules_version
             (id, created_at, org_id, version, subject_user_id, bumped_at, cause)
          VALUES ($1, $2, $3, $4, $5, $2, $6)",
     )
-    .bind(&id)
+    .bind(id.as_str())
     .bind(bumped_at_ms)
     .bind(org_id)
     .bind(version)

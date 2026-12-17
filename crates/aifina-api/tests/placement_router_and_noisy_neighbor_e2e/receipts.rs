@@ -4,6 +4,7 @@ pub(super) async fn replay(
     server: &Server,
     db: &Database,
     tenants: &Tenants,
+    grant: &str,
 ) -> Result<(SocketAddr, String), String> {
     // Reject override headers fail-closed
     for (hdr, val) in [
@@ -35,6 +36,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-standby-write-001"),
         ],
         Some(body_c1.clone()),
@@ -93,6 +95,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-standby-write-001"),
         ],
         Some(body_c1.clone()),
@@ -124,6 +127,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
         ],
         Some(xlsx_req_body.clone()),
@@ -209,6 +213,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-standby-write-001"),
         ],
         Some(body_c1),
@@ -238,6 +243,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
         ],
         Some(xlsx_req_body.clone()),
@@ -266,6 +272,7 @@ pub(super) async fn replay(
         vec![
             ("Authorization", "Bearer tok_org_c_srv2"),
             ("Content-Type", "application/json"),
+            ("X-Seat-Grant", grant),
             ("Idempotency-Key", "idem-e2e-xlsx-restart-001"),
             ("Range", "bytes=0-15"),
         ],
