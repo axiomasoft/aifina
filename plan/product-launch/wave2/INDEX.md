@@ -1,18 +1,18 @@
 # Волна 2 · очередь работ
 
-Срез AiFina `def67da382a4ea27a45e9d5bc8ce57429e8feb7e`, ERP SDK `4f8a044b08d43077ac7f4514da4ce864873b2046`. [Требования](WAVE2-BACKLOG.md) сохраняют полный объём, включая крайние случаи и целевые показатели. Девять карточек разбиты на 56 задач с условиями начала и проверяемым результатом. Разработка функций W2 и приёмка W1 учитываются раздельно.
+Исходная база приёмки AiFina `11066cb222fb41f2b0c4d419e3f49eb90fdaa6af`, ERP SDK `4f8a044b08d43077ac7f4514da4ce864873b2046`. [Требования](WAVE2-BACKLOG.md) сохраняют полный объём, включая крайние случаи и целевые показатели. Девять карточек разбиты на 56 задач с условиями начала и проверяемым результатом. Разработка функций W2 и приёмка W1 учитываются раздельно.
 
 ## Вход из первой волны
 
-До допуска к реализации сверить [W1-M8c §6c](../wave1/W1-M8.md), [сценарии J1–J5](../06-GOLDEN-E2E-JOURNEYS-AND-ACCEPTANCE.md) и [12 контрактов](../seams.v1.json) на одном наборе ревизий. В этом срезе отсутствуют цель `golden_journeys_e2e` и отчёт `LAYER1-GREEN-REPORT.md`. Статус приёмки требует подтверждения. Для каждого маршрута приложить результат, SHA, доказательство восстановления и повтора после потерянного ответа. Ниже указаны существующие точки проверки отдельных участков.
+В [отчёте W1-M8c](../wave1/LAYER1-GREEN-REPORT.md) зафиксированы локальные результаты, границы проверки и входы девяти блоков. Цель [golden_journeys_e2e](../../../crates/aifina-api/tests/golden_journeys_e2e.rs) связывает сценарии с исполняемыми тестами и [12 контрактами](../seams.v1.json). Формальный допуск по [W1-M8 §6c](../wave1/W1-M8.md) остаётся открытым. До переноса сверять [SHA и доступность пакетов](../02-FLEXCRM-ADOPTION-SUMMARY.md) и результаты на тех же ревизиях.
 
-| Маршрут | Пакет и цель Cargo | Что ещё подтвердить на стыке |
+| Маршрут | Опорные цели | Инвариант для следующей волны |
 |---|---|---|
-| J1 | `aifina-launcher / slot_ab_autoupdate_and_rollback`, `aifina-licensing / axlic_signature_jcs_and_tamper` | Покупка и повторная активация после перезапуска оставляют одно право |
-| J2 | `aifina-api / seat_lease_admission_and_inv_bill2`, `enterprise_vertical_dual_db` | Потеря ответа на захват места и повтор документа не расходуют второй слот или резерв |
-| J3 | `aifina-host-deployer / provisioning_saga_and_pitr`, `aifina-api / oidc_bff_and_stepup`, `cp_entitlement_cas` | Повтор заказа, смена размещения и PITR не возвращают старому узлу право записи |
-| J4 | `aifina-api / dual_mcp_security_and_j4`, `approval_restart`, `aifina-store-pg / ai_budget_and_chat_rls` | Восстановить платёжный период RESERVE и ровно один SETTLE после PITR |
-| J5 | `aifina-api / reghub_pubhub_install_and_revoke` | Доставка квитанции после рестарта издателя и отзыв в обоих клиентах |
+| J1 | `slot_ab_autoupdate_and_rollback`, `opening_restart`, `licensing_and_lan_hub`, Portal Kit LicensingTest | После потери ответа и перезапуска остаётся одна активация |
+| J2 | `seat_lease_admission_and_inv_bill2`, `licensing_and_lan_hub`, `enterprise_vertical_dual_db` | Занято одно место, старая аренда отвергается. Повтор документа не расходует второй резерв |
+| J3 | `provisioning_saga_and_pitr`, `oidc_bff_and_stepup`, `cp_entitlement_cas` | Повтор заказа не создаёт вторую БД. Старый писатель не допускается после PITR |
+| J4 | `dual_mcp_security_and_j4`, `approval_restart`, `ai_budget_and_chat_rls`, `provisioning_saga_and_pitr` | Тариф и период RESERVE сохраняются, SETTLE учитывается один раз |
+| J5 | `reghub_pubhub_install_and_revoke`, `golden_journeys_e2e`, PubHub publication | Подтверждение относится к конкретной доставке. После отзыва сохраняются данные и закрыта запись |
 
 ## Порядок и параллелизм
 

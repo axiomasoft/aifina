@@ -1,30 +1,34 @@
-# Резюме передачи в FlexCRM (FlexCRM Adoption Handoff — Актуализировано по итогам Этапа 2)
+# Передача компонентов в FlexCRM
 
-> **Статус:** Замороженный контрактный документ Этапа 2 (заполняется точными тегами релизов `v0.1.x` на финише `W1-M8`).  
-> **Жёсткое правило:** Репозиторий `~/projects/flexcrm` в течение всего Слоя 1 **НЕ редактируется (0 коммитов)**. Все общие пакеты гарантированно проходят транзитивный CI **`ZeroLaravelGate`** (`composer why illuminate/*` = 0 под `conflict: { "laravel/framework": "*" }`) и правило **`S21: Load zero vendor migrations`**, чтобы FlexCRM подключил их в `W2-08` без единого конфликта.
+Срез от 17.12.2026. Доступны исходники всех шести зафиксированных пакетов. Для передачи релизов по диапазону версий пока нет подтверждённых тегов на проверенных SHA. Результаты локальных проверок и ограничения приведены в [отчёте W1-M8c](wave1/LAYER1-GREEN-REPORT.md). Подключения к FlexCRM в этом срезе нет.
 
----
+## Проверенные исходники
 
-## 1. Финальная карта переиспользования для FlexCRM (`ADR-PL-01..08`)
+Для каждой строки получена отдельная копия точного коммита из `github.com/axiomasoft`. Значения в последней колонке получены через `git ls-remote` при приёмке. Они помогают отличать проверенный код от новых изменений в ветках.
 
-| Компонент из `flexcrm/plan-root/` | Что готово после Слоя 1 AiFina (`W1-M1..W1-M8`) | Что останется сделать в FlexCRM (`W2-08`) |
+| Компонент и проверенный SHA | Версия и граница совместимости | Удалённый HEAD |
 |---|---|---|
-| **Кросс-языковой фундамент и миграции (`S21`)** | **`axiomasoft/paritone` (`paritone-php` + `paritone-migrate-php`)**: `paritone-migrations.v1`, `ax_schema_migrations` (`schema_namespace` в PK), единая SQL `ax_schema_fingerprint()`, `identifier-registry.v1`, `Wire + Schema + Behavior` conformance. **0 `laravel/framework` / `illuminate/*`**, **0 `loadMigrationsFrom()`**! | Добавить в хостовый CLI `flexcrm migrations:import-vendor --verify` → `database/host-migrations.lock.json` и исполнение под прямой ролью `ax_migrator` |
-| **Портал `flex1.ru` + OIDC SSO (без Laravel!)** | **`axiomasoft/portal-kit-core` (Layer 1) + `axiomasoft/portal-kit-oidc` (Layer 1.5, 0 Laravel!) + `@axiomasoft/portal-kit-ui` (Vue 3.5 + Nuxt UI v4 + `Themeply`)**: 9 коммерческих доменов, все 5 инвариантов FlexCRM (мультистрочная корзина, pre-reserved `instance_id`, `UNIQUE (origin_order_line_id)`, смена поддомена `prt_domains`, `S21`), 152-ФЗ JIT Consent Gate, EdDSA JWKS SSO + BFF (`__Host-*`, `Sec-Fetch-Site: same-origin`) | Написать тонкий **`FlexCrmPortalProfile`** (`<= 5` PHP-классов, формат `acc_<16hex>` строго внутри профиля) + `flexcrm/central-bridge` (`WireKernel`/`IntentWorker`) + CSS-бренд `Themeply` |
-| **Двуязычный `Tariffler` и биллинг `Billium`** | `packages/tariffler` переведён на `paritone-migrations.v1` (37 таблиц `trf_*` без Laravel Blueprint и без `loadMigrationsFrom()`) + поведенческие векторы `spec/v1/behavior/`; `billium-rust` в режиме `legacy_adopt` (43 SQL не сломаны) + контракт `Draft→Accepted→Booked` `QuoteSnapshot` | В `W2-03`/`W2-08`: подключить pure-PHP **`axiomasoft/billium-client-php`** (0 Laravel, UDS `curl_share_init_persistent`) и декуплинг PHP-ядра `tariffler` от Illuminate |
-| **Выделенная БД + Docker + Поддомены (`*.flexcrm.ru`)** | Подписанный Rust **`Host Deployer Agent`** (продукт-агностичные лейблы `axioma.*`!), Caddy `2.11.9+` wildcard DNS-01, `pgBackRest 2.60.1+` + PITR E2E, строгий порядок Саги `PLACEMENT → ENTITLEMENT → ADMITTED → READY` | Подключить существующий `TenantDatabaseCloner` / `compose.prod.yaml` ячеек FlexCRM (`crm`, `files`, `messenger`, `feed`, `ai`) |
-| **Веб-стек и дизайн-система** | Единый стек **Vue 3.5 + TS 5.9 + Vite + Nuxt UI v4 + Tailwind v4 + `Themeply`** + выверенный `AxDataGrid` (`@tanstack/vue-table v9`, `CAP_PX=10M`, ESLint-бан `UTable`) | Переиспользовать токены `Themeply` и компоненты оболочки, сохраняя CRM-экраны `flexcrm/design/` |
-| **Магазин расширений и кабинет разработчика** | Работающий единый **`PubHub`** (загрузка, модерация SoD, Ed25519/TUF, `deliveries`, `install_receipts`, отзыв) + клиент в `portal-kit` | Подключить канал `flexcrm` (`native_vertical`, `VerticalHost`, `InstallAppAction`) |
-| **Интеграция «Бухгалтерия AiFina в сделке FlexCRM»** | В `apps/aifina-web` собран отдельный **Vanilla TS + Shadow DOM + `adoptedStyleSheets`** Web Component **`<aifina-deal-invoices>` (`<= 25 KiB gzipped`, 0 Vue runtime!)** + `X-Sibling-Token` + `aifina.federation.*` | Включить вкладку счетов/актов/светофора 54.1 в карточке сделки FlexCRM по согласию компании |
+| Paritone · `27d3e21acb84d6ad4e8f9cd86d5dfdab54638d93` | `paritone-migrations.v1`, Rust migrator 0.1.0, PHP ^8.4. Пакеты `axiomasoft/paritone-php` и `axioma/paritone-migrate-php` | `9eaf071823b7fb751aa18f92baa498733ae9e980` |
+| Portal Kit · `c856176b94b9e8e917425cabfa2200aa89da95b7` | `axiomasoft/portal-kit-core` и `axiomasoft/portal-kit-oidc` для PHP >=8.4 <8.7. Composer path 0.1.0. `@axiomasoft/portal-kit-ui` имеет флаг private | `1dc5ffd0dc7ae0b7cf36aa25a646e8c1af99ce8b` |
+| PubHub · `9a34b34e57683eaba1185c95b504387c9ba4e945` | Служба 0.1.0, Cargo publish=false. `axiomasoft/pubhub` для PHP ^8.4 содержит миграции. Клиент находится в Portal Kit | `9a34b34e57683eaba1185c95b504387c9ba4e945` |
+| Tariffler · `371dcbd8b064215dd9c4cff34e74ed26997198d7` | Локальный alias `dev-main as 0.1.0`, PHP >=8.4 <8.7. Core зависит от Illuminate 12 или 13. Для переноса нужен независимый клиент | `974b6ea74d342ee4d643e5d3b1823a2c74cde0ab` |
+| Billium Rust · `434971e30974d0a38cabc9eff06dc687fc8784d6` | Workspace 0.1.0. `QuoteSnapshot` проверен с Rust 1.99.1 по rust-version. Внешний файл toolchain запрашивает 1.100.1 | `7242aa5433063d9454590e79ac98c0334bc5b918` |
+| Themeon · `372e439983ee38db8832487272224a8c33db995c` | `@themeply/{core,vue,tailwind,flutter}` 0.0.0. Веб-приложение AiFina использует архивы в `apps/aifina-web/vendor` | `cd643b9987e0d7e1d6b18907e7c7459954d9b4b6` |
 
----
+В историческом листе W1-M8c упомянут локальный тег Tariffler `v0.1.0` на `dd76560b591eda93035de16e3e649688108efcab`. На удалённом сервере при текущей проверке тег не найден. Тег Themeon `0.1` указывает на `efd1b2dfd41d407bd474ace17bb0533584491b0a`. Для нового потребителя нужно отдельно проверить доступность релизных артефактов и соответствие их исходникам.
 
-## 2. Чеклист версий при передаче в FlexCRM (заполняется в `W1-M8`)
+## Границы переноса
 
-- [ ] `axiomasoft/paritone-php` + `axioma/paritone-migrate-php` — `v0.1.x` (транзитивный `ZeroLaravelGate` GREEN на PHP 8.6)
-- [ ] `axiomasoft/portal-kit-core` + `axiomasoft/portal-kit-oidc` — `v0.1.x` (транзитивный `ZeroLaravelGate` GREEN на PHP 8.6)
-- [ ] `@axiomasoft/portal-kit-ui` + `@themeply/vue` — `v0.1.x` (Vue 3.5 + Nuxt UI v4)
-- [ ] `axiomasoft/tariffler` — `v0.1.x` (`paritone-migrations.v1`, 0 `loadMigrationsFrom()`)
-- [ ] `axiomasoft/pubhub` + `pubhub-client` — `v0.1.x`
-- [ ] `axiomasoft/billium-rust` — подтверждённый релиз с `QuoteSnapshot` (в `W2-03`: pure-PHP `billium-client-php`)
-- [ ] `<aifina-deal-invoices>` (Vanilla TS Shadow DOM, `<= 25 KiB gzipped`) + `aifina.federation.*`
+| Область | Что можно использовать | Что проверить при подключении |
+|---|---|---|
+| Схема и события | Paritone, `ax_schema_migrations`, fingerprint PostgreSQL 19, JCS и реестр идентификаторов | Назначить свой namespace, роли и префиксы. Сверить независимые PHP/Rust миграции перед сменой владельца БД |
+| Портал и SSO | Переносимые core и OIDC, PKCE, Ed25519, раздельные контексты покупателя, автора и модератора | Проверить профиль и изоляцию в W2-08. В корневом приложении Portal Kit есть Laravel 13. Переносимая часть ограничена отдельными пакетами без Laravel |
+| Лицензии и расчёты | Подписанные `.axlic`, `productCode`, раздельные ревизии, фиксированный расчёт Billium | Сверить модели плательщика и UUID, выпустить независимые PHP-клиенты в W2-03. PHPStan Tariffler требует исправления у владельца |
+| Выделенное размещение | Журнал Host Deployer, подписанные команды, ограниченные контейнеры и восстановление pgBackRest | Нужны собственные ресурсы, домены, TLS и проверка аварийного восстановления на целевой площадке |
+| Интерфейс | Vue 3.5.47, TS 5.9.3, Vite 7.3.8, Nuxt UI 4.13.2, TanStack Vue Table 9.3.1, виртуализация и токены Themeply | Проверить версии архивов, интеграцию с темой и большой таблицей в целевом приложении |
+| Расширения | PubHub, SoD, подписанный target, выдача и отзыв, привязка квитанции к доставке | Согласовать канал продукта, издателя организационного разрешения, проверку отзыва и отображение архивных данных |
+| Встраивание в сделку | `<aifina-deal-invoices>`, Shadow DOM, отдельная сборка без Vue, 5 332 байта gzip при лимите 25 КиБ. Последнее изменение исходника и сборщика `06e5b3ecf168f90f9c5abc8b3be9c972e516e96a` | Проверить токен, origin и права в целевой сделке после допуска к W2-08 |
+
+## Контроль исходного репозитория
+
+Исторический отпечаток из отчёта ветки `013705b7` равен `ce6de7fd94274940432c9453cb890c88e738cd8246210172ea6b3b8bdaabbfc3`. После изменений владельца в начале этой приёмки зафиксированы HEAD `c722bdb3b189278e4607f578733bc60dadddc7a4` и отпечаток `ab5ffdf3de21a488fb53b712145e2f38c0047cc3238577d64339ce0820033bcf`. Итоговое сравнение охватывает только текущую сессию. Историческая неизменность по этим данным не устанавливается.
