@@ -1,9 +1,12 @@
 //! Workbench recovery over the production pg command host.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "metadata_restart/http_host.rs"]
 mod http_host;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 include!("support/primary_pg.rs");
 const DB: &str = "workbench_receipts";
 use aifina_core::{CommandReceiptId, JournalEntryId, canonicalize_jcs_bytes};

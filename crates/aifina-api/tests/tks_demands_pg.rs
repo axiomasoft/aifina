@@ -1,4 +1,7 @@
 //! Operator pages on the runtime role, including an API denial and a cold pool.
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantId};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
@@ -20,10 +23,9 @@ mod demands;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
 use demands::*;
 use journal_host::*;
+use seat_client::license as licensed_bus;
 const DB: &str = "demands";
 
 #[tokio::test]
@@ -47,13 +49,13 @@ async fn poll_resume_and_answer() -> TestResult {
         .execute(tx.conn())
         .await?;
     tx.commit().await?;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &[&c]))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &[&c]))?;
     licensed_bus::activate_license(&bus, &c, 1).await?;
     assert_eq!(
         query(&reads, &c, "ru.tks.outbox", json!({})).await?,
         json!([])
     );
-    let cycle = async |bus: &aifina_store_pg::PgCommandBus,
+    let cycle = async |bus: &crate::pg_session::SessionBus,
                        reads: &aifina_store_pg::PgSemanticQuery,
                        reopened| {
         exercise(
@@ -71,6 +73,7 @@ async fn poll_resume_and_answer() -> TestResult {
     drop((bus, reads));
     pool.close().await;
     let (pool, bus, reads) = open(pg, &[&c]).await?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &[&c]))?;
     let ids = cycle(&bus, &reads, true).await?;
     assert_eq!(ids, first);
     let [desk, counter, archive] = &ids;

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use aifina_core::TenantCtx;
-use aifina_store_pg::{PgCommandBus, PgSemanticQuery};
+use aifina_store_pg::PgSemanticQuery;
 use aifina_testkit::{TestPg19, settlement_scenario::SettlementScenario};
 use axum::{
     body::Body,
@@ -17,7 +17,7 @@ use super::http_host::{host, post};
 use super::{command, query};
 
 pub(super) async fn verify_concurrent_double_clearing_race(
-    bus: Arc<PgCommandBus>,
+    bus: Arc<crate::pg_session::SessionBus>,
     reads: &PgSemanticQuery,
     c: &TenantCtx,
     scenario: &SettlementScenario,

@@ -2,8 +2,13 @@
 //! expanded settlement balances (FSBU 4/2023 p.12), `BLAKE3` dimension interning, replay,
 //! concurrency, tenant isolation, RLS catalog checks, DB guards, and HTTP lease replay.
 
+#[path = "support/journal_command.rs"]
+mod journal_host;
+use pg_session::client as seat_client;
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
@@ -43,20 +48,23 @@ pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<Placement
 async fn open(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+) -> Result<(PgPool, pg_session::SessionBus, PgSemanticQuery), String> {
     let pool = PgPool::connect(&pg.dsn(DB, "aifina_runtime", "coa_runtime_pw"))
         .await
         .map_err(|e| e.to_string())?;
     let router = placement(&pool, contexts);
     Ok((
         pool,
-        PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+        pg_session::SessionBus::new(
+            PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+            router.clone(),
+        )?,
         PgSemanticQuery::new(router),
     ))
 }
 
 pub(crate) async fn dispatch(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     ctx: &TenantCtx,
     key: &str,
     idem: &str,

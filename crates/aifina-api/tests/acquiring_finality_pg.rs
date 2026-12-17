@@ -1,5 +1,6 @@
 //! Final settlement under the application role, including cold receipt replay.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "../../aifina-store-pg/tests/acquiring_storage/catalog.rs"]
@@ -8,8 +9,9 @@ mod catalog;
 mod installation;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[path = "support/acquiring_finality.rs"]
@@ -18,7 +20,7 @@ mod scenario;
 mod seed;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
-use aifina_store_pg::{PgCommandBus, PgPool, metadata_database as database};
+use aifina_store_pg::{PgPool, metadata_database as database};
 use aifina_store_sqlite::engines::bank::acquiring::{RECONCILE, VIEW};
 use aifina_testkit::{TestPg19, document_scenario::Call, vat_scenario::fixtures};
 use journal_host::*;
@@ -33,7 +35,7 @@ const DB: &str = "acquiring_finality";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 
 async fn send(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, ProblemDetails> {
@@ -53,7 +55,11 @@ fn denied<T>(result: Result<T, ProblemDetails>, status: u16, code: &str) -> Test
     Ok(())
 }
 
-async fn rejected_uploads(pg: &TestPg19, c: &TenantCtx, bus: &PgCommandBus) -> Test {
+async fn rejected_uploads(
+    pg: &TestPg19,
+    c: &TenantCtx,
+    bus: &crate::pg_session::SessionBus,
+) -> Test {
     use authenticated_http::*;
     let (pool, app) = open_http_host(
         pg,
@@ -144,7 +150,7 @@ async fn allocation_rollback_race_and_lost_response() -> Test {
         THEN RAISE EXCEPTION 'allocated fee'; END IF; RETURN NEW; END $$;
       CREATE TRIGGER reject_fee BEFORE INSERT ON fin_entry_seal FOR EACH ROW EXECUTE FUNCTION fail_allocated_fee();").execute(&admin).await?;
     let (pool, base, q) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let installer = TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.to_owned()
@@ -181,7 +187,7 @@ async fn allocation_rollback_race_and_lost_response() -> Test {
     denied(send(&bus, &c, changed("changed")).await, 422, REJECTED)?;
     denied(
         send(&bus, &c, changed("race-a")).await,
-        409,
+        422,
         "axioma.idempotency.fingerprint_mismatch",
     )?;
     persisted(&pool, &c, true).await?;
@@ -194,7 +200,7 @@ async fn allocation_rollback_race_and_lost_response() -> Test {
     for _ in 0..2 {
         aifina_store_pg::adapters::tax::migrate(&admin).await?;
         let (pool, base, q) = open(pg, &contexts).await?;
-        let bus = licensed_bus(base, placement(&pool, &contexts))?;
+        let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
         for (tag, receipt) in [
             ("race-b", lost.as_str()),
             ("race-a", first.cmd_receipt_id.as_str()),
@@ -232,11 +238,7 @@ async fn allocation_rollback_race_and_lost_response() -> Test {
             )?;
         }
         for call in [finalize("race-a"), finalize("wrong")] {
-            denied(
-                send(&bus, &wrong, call).await,
-                403,
-                "axioma.authz.access_denied",
-            )?;
+            denied(send(&bus, &wrong, call).await, 403, "SEAT_LEASE_INVALID")?;
         }
         installation::isolation(&pool, &c, &[&sibling, &foreign]).await?;
         persisted(&pool, &c, true).await?;

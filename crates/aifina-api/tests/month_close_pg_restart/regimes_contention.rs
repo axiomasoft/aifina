@@ -1,7 +1,7 @@
 use super::*;
 use aifina_core::{ProblemDetails, TaxId, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
-use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
 use aifina_testkit::{
     month_close_fixtures::seed_weekday_production_calendar_sql, vat_scenario::fixtures,
 };
@@ -16,7 +16,7 @@ const SETTLE: &str = "ru.regimes.ausn.settle";
 
 pub(super) async fn install(
     admin: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     osno: bool,
 ) -> TestResult<String> {
@@ -113,7 +113,7 @@ pub(super) async fn reader<'a>(pool: &'a PgPool, c: &TenantCtx) -> TestResult<Te
 
 async fn race(
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     first: CommandEnvelope,
     second: CommandEnvelope,
@@ -176,7 +176,7 @@ async fn race(
 }
 
 async fn mismatch(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     c: &TenantCtx,
     unit: &str,
@@ -190,23 +190,32 @@ async fn mismatch(
         limit: 1,
         cursor: None,
     };
-    for denied in [
-        reads
-            .execute(&wrong, q)
-            .await
-            .err()
-            .ok_or("accepted foreign read")?,
-        bus.dispatch(&wrong, markup(unit, "2026-03", "new-key", true))
-            .await
-            .err()
-            .ok_or("accepted foreign submission")?,
-        bus.dispatch(&wrong, markup(unit, "2026-03", "submit", true))
-            .await
-            .err()
-            .ok_or("accepted foreign replay")?,
+    for (denied, code) in [
+        (
+            reads
+                .execute(&wrong, q)
+                .await
+                .err()
+                .ok_or("accepted foreign read")?,
+            "axioma.authz.access_denied",
+        ),
+        (
+            bus.dispatch(&wrong, markup(unit, "2026-03", "new-key", true))
+                .await
+                .err()
+                .ok_or("accepted foreign submission")?,
+            "SEAT_LEASE_INVALID",
+        ),
+        (
+            bus.dispatch(&wrong, markup(unit, "2026-03", "submit", true))
+                .await
+                .err()
+                .ok_or("accepted foreign replay")?,
+            "SEAT_LEASE_INVALID",
+        ),
     ] {
         assert_eq!(denied.status, 403, "{denied:?}");
-        assert_eq!(denied.code, "axioma.authz.access_denied");
+        assert_eq!(denied.code, code);
     }
     Ok(())
 }
@@ -220,6 +229,7 @@ async fn markup_submits_once_across_distinct_and_shared_command_keys() -> TestRe
     // Exercise the underlying command bus without incidental license clock writes
     // serializing distinct submission keys before they reach the settlement adapter.
     let (pool, bus, reads) = open(pg, &[&c]).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, crate::placement(&pool, &[&c]))?;
     let unit = install(&admin, &bus, &c, false).await?;
     for (month, key, other, deadline) in [
         ("2026-03", "submit", "other", "2026-04-07"),
@@ -303,7 +313,7 @@ async fn markup_submits_once_across_distinct_and_shared_command_keys() -> TestRe
 pub(super) async fn june_close(
     admin: &PgPool,
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     c: &TenantCtx,
 ) -> TestResult {

@@ -1,5 +1,7 @@
 //! PG19 USN production host restart, fault/rollback, real pack overlay history, and L27 E2E.
 #![forbid(unsafe_code)]
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{metadata_database as database, *};
@@ -12,21 +14,20 @@ use std::{error::Error, sync::OnceLock};
 
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
 use journal_host::{command, ctx, initialize, open, placement, query};
+use pg_session::client::license as licensed_bus;
 type Res<T = ()> = Result<T, Box<dyn Error>>;
 const DB: &str = "usn_pg_restart";
 const COA: &str = include_str!("../../../packs/ru/data/coa/rsbu_94n_baseline.jcs.json");
 const LOT: &str = "tax.usn.record_lot_event";
-type Lic = (PgPool, PgCommandBus, PgSemanticQuery);
+type Lic = (PgPool, pg_session::SessionBus, PgSemanticQuery);
 async fn open_lic(pg: &TestPg19, cs: &[&TenantCtx]) -> Res<Lic> {
     let (p, b, r) = open(pg, cs).await?;
-    let lb = licensed_bus::licensed_bus(b, placement(&p, cs))?;
+    let lb = pg_session::SessionBus::new(b, placement(&p, cs))?;
     Ok((p, lb, r))
 }
 async fn go(
-    b: &PgCommandBus,
+    b: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     k: &'static str,
     id: &str,
@@ -116,7 +117,14 @@ async fn pg19_usn_restart_fault_rollback_and_l27_lifecycle() -> Res {
         idempotency_key: Call::new(LOT, "flt-r", Value::Null).idempotency,
         payload: cf_p,
     };
-    assert_eq!(bus.dispatch(&c, cf_e).await.expect_err("409").status, 409);
+    let mismatch = bus
+        .dispatch(&c, cf_e)
+        .await
+        .expect_err("conflicting lot payload");
+    assert_eq!(
+        (mismatch.status, mismatch.code.as_str()),
+        (422, "axioma.idempotency.fingerprint_mismatch")
+    );
     assert_eq!(qi(&admin, "seals_pg", oc, None).await?, s0);
     let pr = TenantPrologueCtx::from_tenant_ctx(&c, 1, "*", false, false)?;
     let mut tx = TenantTx::begin(&admin, TenantTxPrologue::write(pr)).await?;

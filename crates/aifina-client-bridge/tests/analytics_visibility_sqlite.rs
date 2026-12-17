@@ -237,11 +237,12 @@ async fn scoped_cohorts_and_durable_audit() -> Check {
         ];
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
-        db.execute_batch(&setup(&org)?)?;
-        for (p, n) in others.iter().zip([11, 17]) {
+        for p in std::iter::once(&c).chain(&others) {
             db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
             VALUES(?1,?2,1,'Company','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[p.org_id.as_str(),p.tenant_id.as_str()])?;
             db.execute_batch(&setup(&p.org_id)?)?;
+        }
+        for (p, n) in others.iter().zip([11, 17]) {
             let entry = aifina_core::JournalEntryId::generate();
             let mut fact = JournalFixture::new(
                 p.org_id.as_str(),

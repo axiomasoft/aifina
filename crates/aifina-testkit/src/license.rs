@@ -42,6 +42,25 @@ pub fn signed_license_for_account(
     seq: i64,
     cutoff: &str,
 ) -> Result<String, String> {
+    signed_license_for_slots(
+        sk,
+        account_id,
+        seq,
+        cutoff,
+        &["app:accounting", "addon:ai_autopilot", "conf:payroll_zup"],
+        10,
+    )
+}
+
+/// Issue the signed account envelope with the scenario's exact configuration slots.
+pub fn signed_license_for_slots(
+    sk: &ed25519_dalek::SigningKey,
+    account_id: &str,
+    seq: i64,
+    cutoff: &str,
+    slots: &[&str],
+    seats: u32,
+) -> Result<String, String> {
     use base64::Engine as _;
     use ed25519_dalek::Signer as _;
     let payload = serde_json::json!({
@@ -74,11 +93,11 @@ pub fn signed_license_for_account(
             "assignmentRevisionId": "trf_rev_01J9Z8K4M2N6P8Q0R2S4T6V8W0",
             "tarifflerPolicyEpoch": 1,
             "fundingMode": "direct",
-            "activeSlots": ["app:accounting", "addon:ai_autopilot", "conf:payroll_zup"],
+            "activeSlots": slots,
             "airgapLocalAiEd25519Pub": null,
             "quotas": {
                 "maxActiveOrgs": 10,
-                "maxConcurrentSeats": 10,
+                "maxConcurrentSeats": seats,
                 "maxStorageBytes": "10737418240",
                 "monthlyAiCreditsMinor": "500000"
             }

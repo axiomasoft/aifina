@@ -1,6 +1,6 @@
 //! A real seat bound to each dispatch, including concurrent and spawned commands.
 #[path = "seat.rs"]
-mod seat;
+pub(crate) mod seat;
 use super::licensed_bus::{activate_license, licensed_bus};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{

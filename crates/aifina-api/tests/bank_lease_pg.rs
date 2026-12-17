@@ -3,8 +3,9 @@
 mod bank_lease;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use pg_session::client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 use aifina_core::TenantCtx;
@@ -165,7 +166,7 @@ async fn connection_upgrades_fenced_claim_and_journal_after_pool_restart() -> Ch
         }
         let (pool, base, reads) = open(pg, &scopes).await?;
         let router = placement(&pool, &scopes);
-        let bus = licensed_bus(base, router.clone())?;
+        let bus = pg_session::SessionBus::new(base, router.clone())?;
         let store = Arc::new(PgBankStore(router, Arc::new(PerOrgTokenBucket::new())));
         if !reopened {
             check(&pool, &c, false).await?;

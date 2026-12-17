@@ -416,7 +416,11 @@ pub(super) async fn after(
     assert!(replay);
     assert_eq!(ack, receipt);
     close.body["wbReward"]["documentRef"] = json!("changed");
-    denied(send(close).await, 409, conflict)?;
+    denied(
+        send(close).await,
+        aifina_testkit::document_scenario::idempotency_mismatch_status(conflict),
+        conflict,
+    )?;
     assert_eq!(view["payout"]["status"], "MATCHED_ZERO_DELTA");
     let periods = view["rewardPeriods"].as_array().ok_or("periods")?;
     assert_eq!(periods.len(), 2);

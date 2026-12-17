@@ -8,9 +8,20 @@ const HISTORY: &str = "SELECT count(*) FROM bnk_statement_tx t JOIN bnk_statemen
  JOIN cat_contract c ON c.org_id=t.org_id JOIN fin_account_version v ON v.org_id=c.org_id
  WHERE t.id='pay_00000000000000000000000008' AND t.amount_minor=366000000 AND i.source_sha256='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
  AND c.id='cnt_00000000000000000000000001' AND v.code='LEGACY' AND v.name_i18n='{}'";
-fn history() -> String {
+fn history() -> Check<String> {
+    use aifina_treasury::dedup::{StatementScope, econ_fp_sha256};
+    let scope = StatementScope {
+        org: ORG.parse()?,
+        account: BANK.parse()?,
+    };
+    let advance = serde_json::from_value(serde_json::json!({
+        "externalEntryId":"","status":"POSTED_SETTLED","bookingDate":DAY,
+        "amount":{"minor":"366000000","currency":"RUB"},"isCredit":true,
+        "counterpartyName":"Buyer","counterpartyInn":"7707654321","purpose":"Advance","occurrenceSeq":0
+    }))?;
+    let fingerprint = econ_fp_sha256(&scope, &advance)?;
     let base = include_str!("../fixtures/sibling/identities.sql");
-    format!("
+    Ok(format!("
     INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)
     VALUES('cur_00000000000000000000000001','RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING; {base}
     INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path)
@@ -25,7 +36,7 @@ fn history() -> String {
     INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES('{ORG}','{BANK}','{BANK}','{ACCOUNT}','044525225','RUB');
     INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES('{ORG}','{BANK}','{BANK}','{}','{DAY}','{DAY}');
     INSERT INTO bnk_statement_tx(id,org_id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
-    VALUES('pay_00000000000000000000000008','{ORG}','{BANK}','{BANK}','{DAY}',366000000,'RUB',TRUE,FALSE,'{}',0,'{}:0','POSTED_SETTLED','Buyer','7707654321','Advance');","a".repeat(64),"b".repeat(64),"b".repeat(64))
+    VALUES('pay_00000000000000000000000008','{ORG}','{BANK}','{BANK}','{DAY}',366000000,'RUB',TRUE,FALSE,'{}',0,'{}:0','POSTED_SETTLED','Buyer','7707654321','Advance');","a".repeat(64),fingerprint,fingerprint))
 }
 fn archive(root: &Path, pg: bool) -> Check<String> {
     let file = if pg {
@@ -64,7 +75,7 @@ async fn sqlite(path: &Path, old: Option<&str>) -> Check<Vec<String>> {
             ))?,
             0
         );
-        db.execute_batch(&history())?;
+        db.execute_batch(&history()?)?;
         assert_eq!(n(HISTORY)?, 1);
         adapters::tax::migrate(db)?;
     }
@@ -154,7 +165,7 @@ async fn postgres(name: &'static str, old: Option<String>) -> Check<(TestDatabas
         );
         let scope = pg::TenantPrologueCtx::from_verified_tenant_ctx(&context()?, 1, false)?;
         let mut tx = pg::TenantTx::begin(&admin, pg::TenantTxPrologue::write(scope)).await?;
-        sqlx::raw_sql(AssertSqlSafe(history()))
+        sqlx::raw_sql(AssertSqlSafe(history()?))
             .execute(tx.conn())
             .await?;
         assert_eq!(

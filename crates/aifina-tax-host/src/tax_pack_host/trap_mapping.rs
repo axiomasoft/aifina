@@ -27,8 +27,19 @@ fn instr(ops: &[Instruction<'_>]) -> Function {
 }
 
 fn spin() -> Function {
+    // A bare branch can exhaust the instruction budget before the timer ticks.
+    // Keep the divisor data-dependent and nonzero. This exercises the real
+    // epoch callback without changing either production budget.
     instr(&[
         Instruction::Loop(BlockType::Empty),
+        Instruction::I64Const(i64::MAX),
+        Instruction::GlobalGet(0),
+        Instruction::I64ExtendI32U,
+        Instruction::I64Const(1),
+        Instruction::I64Or,
+        Instruction::I64DivU,
+        Instruction::I32WrapI64,
+        Instruction::GlobalSet(0),
         Instruction::Br(0),
         Instruction::End,
         Instruction::I32Const(0),

@@ -1,5 +1,6 @@
 //! Production lease commands and scoped HTTP reads after a PG19 register upgrade.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(dead_code, reason = "Only the month-close policy setup is required")]
 #[path = "month_close_pg_restart/guards_and_upgrade.rs"]
 mod guards_and_upgrade;
@@ -7,12 +8,13 @@ mod guards_and_upgrade;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
+    PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
 use aifina_testkit::{
@@ -136,7 +138,7 @@ async fn isolation(h: &Pg<'_>, others: &[&TenantCtx]) -> Res {
             Some("42501")
         );
         tx.rollback().await?;
-        other.close().await;
+        other.close().await?;
     }
     assert_eq!(checkpoint(h).await?, before);
     Ok(())
@@ -144,7 +146,7 @@ async fn isolation(h: &Pg<'_>, others: &[&TenantCtx]) -> Res {
 struct Pg<'a> {
     actor: &'a TenantCtx,
     pool: PgPool,
-    bus: PgCommandBus,
+    bus: crate::pg_session::SessionBus,
     reads: PgSemanticQuery,
     http_pool: PgPool,
     app: axum::Router,
@@ -152,17 +154,21 @@ struct Pg<'a> {
 impl<'a> Pg<'a> {
     async fn start(actor: &'a TenantCtx) -> Res<Self> {
         let (pool, bus, reads) = open(shared_pg()?, &[actor]).await?;
-        let bus = licensed_bus(bus, placement(&pool, &[actor]))?;
-        let (http_pool, app) = http::open_http_host(
-            shared_pg()?,
-            DB,
-            actor,
-            placement,
-            licensed_bus,
-            &[("accountant", "chief_accountant")],
-            |_| {},
-        )
-        .await?;
+        let bus = pg_session::SessionBus::new(bus, placement(&pool, &[actor]))?;
+        let (http_pool, app) = http::seat_http::SESSION
+            .scope(
+                bus.grant(actor).await?,
+                http::open_http_host(
+                    shared_pg()?,
+                    DB,
+                    actor,
+                    placement,
+                    licensed_bus,
+                    &[("accountant", "chief_accountant")],
+                    |_| {},
+                ),
+            )
+            .await?;
         Ok(Self {
             actor,
             pool,
@@ -172,9 +178,22 @@ impl<'a> Pg<'a> {
             app,
         })
     }
-    async fn close(&self) {
+    async fn close(&self) -> Res {
+        let grant = self.bus.grant(self.actor).await?;
+        let release = CommandEnvelope {
+            command_key: "lic.seat.release".into(),
+            idempotency_key: aifina_core::CommandReceiptId::generate().to_string(),
+            payload: json!({}),
+        };
+        let reply = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+            Some(grant),
+            self.bus.dispatch(self.actor, release),
+        )
+        .await?;
+        assert_eq!(reply.data["released"], true);
         self.pool.close().await;
         self.http_pool.close().await;
+        Ok(())
     }
     async fn http_read(&self, id: &str, status: u16) -> Res<Value> {
         let req = Request::get(format!("/api/v1/leases?contractId={id}"))
@@ -270,11 +289,11 @@ impl Host for Pg<'_> {
             host.send(c).await
         };
         let pair = tokio::join!(run(self, a), run(&peer, b));
-        peer.close().await;
+        peer.close().await?;
         Ok(pair)
     }
     async fn reopen(&mut self, inject: bool) -> Res {
-        self.close().await;
+        self.close().await?;
         let admin = PgPool::connect(&shared_pg()?.dsn(DB, "postgres", "metadata_admin")).await?;
         sqlx::raw_sql(
             "DROP TRIGGER IF EXISTS schedule_cut ON fa_lease_schedule;
@@ -324,7 +343,7 @@ async fn servicing_and_surrender_survive_pool_restart() -> Res {
         original,
         ["ast_01J00000000000000000000190|FIXED|RUB|rev_01J00000000000000000000190|120000|1000"]
     );
-    h.close().await;
+    h.close().await?;
     // The test bootstrap installs today's baseline (including the child FKs).
     // First exercise the production upgrade that widens their legacy parent.
     aifina_store_pg::apply_month_close_migration(&admin).await?;
@@ -334,11 +353,11 @@ async fn servicing_and_surrender_survive_pool_restart() -> Res {
         schema(&admin).await?;
         let h = Pg::start(&owner).await?;
         assert_eq!(h.rows(PRIOR).await?, original);
-        h.close().await;
+        h.close().await?;
     }
     admin.close().await;
     let (pool, bus, _) = open(pg, &contexts).await?;
-    let bus = licensed_bus(bus, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     for c in contexts {
         licensed_bus::activate_license(&bus, c, 42).await?;
     }
@@ -364,7 +383,7 @@ async fn servicing_and_surrender_survive_pool_restart() -> Res {
             tx.rollback().await?;
             isolation(&h, &[&sibling, &foreign]).await?;
         }
-        h.close().await;
+        h.close().await?;
     }
     assert_eq!(outcomes[0], outcomes[1]);
     Ok(())

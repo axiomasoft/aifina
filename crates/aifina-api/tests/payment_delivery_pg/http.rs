@@ -26,7 +26,7 @@ pub(super) async fn host(
     let router = placement(pool, &[c]);
     let admission = Arc::new(PerOrgTokenBucket::new());
     let bus = licensed_bus(
-        PgCommandBus::new_pre_admitted(router.clone(), admission.clone()),
+        aifina_store_pg::PgCommandBus::new_pre_admitted(router.clone(), admission.clone()),
         router.clone(),
     )?;
     let mut state = ApiState::with_pg_components(
@@ -34,7 +34,7 @@ pub(super) async fn host(
         router.clone(),
         admission,
         Arc::new(bus),
-        Arc::new(PgSemanticQuery::new(router)),
+        Arc::new(PgSemanticQuery::new(router.clone())),
         CancellationToken::new(),
     );
     let mut keys = TrustedKeyRing::empty();
@@ -117,10 +117,16 @@ pub(super) async fn host(
             },
         );
     }
+    use crate::authenticated_http::seat_http;
     let state = Arc::new(state);
     Ok((
         state.clone(),
-        crate::authenticated_http::jwt_harness::router(state),
+        seat_http::client(
+            router,
+            c,
+            crate::authenticated_http::jwt_harness::router(state),
+        )
+        .await?,
     ))
 }
 

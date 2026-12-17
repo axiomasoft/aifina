@@ -106,7 +106,8 @@ impl Host for Native {
             (500, "aifina.infra.sqlite_write_failed"),
             "{detail}"
         );
-        assert_eq!(detail, "before_commit");
+        // Internal trigger details must stay behind the native boundary.
+        assert_eq!(detail, "Internal server error");
         Ok(())
     }
     async fn reopen(&mut self) -> Res {

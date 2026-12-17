@@ -113,7 +113,7 @@ impl Host for Native {
                 500,
                 "aifina.infra.sqlite_write_failed"
             )?,
-            "before_commit"
+            "Internal server error"
         );
         Ok(())
     }

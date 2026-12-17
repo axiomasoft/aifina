@@ -4,13 +4,13 @@
 
 use aifina_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_string};
 use aifina_ledger::domain::coa::AccountVersion;
-use aifina_store_pg::{PgCommandBus, PgSemanticQuery};
+use aifina_store_pg::PgSemanticQuery;
 use serde_json::{Value, json};
 
 use super::{MGMT_JCS, dispatch, query};
 
 pub(super) async fn seed_dim_targets(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     ctx_a: &TenantCtx,
     ctx_b: &TenantCtx,
     itm_a: &PrefixedUlid,
@@ -47,7 +47,7 @@ pub(super) async fn seed_dim_targets(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn exercise(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     ctx_a: &TenantCtx,
     itm_a: &PrefixedUlid,

@@ -305,7 +305,7 @@ async fn scoped_calls_window_and_half_open_cancellation() -> Res {
 
 /// Block the actual outbound request, then cancel a dispatch with no checked-out writer.
 pub(super) async fn cancel_before_writer(
-    bus: &aifina_store_pg::PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     pool: &super::PgPool,
     c: &TenantCtx,
     post: &super::Call,

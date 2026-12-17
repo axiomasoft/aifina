@@ -1,6 +1,10 @@
 //! PostgreSQL 19 RU VAT 2026 authenticated HTTP restart, RBAC/OpenAPI, Paired FORCE RLS,
 //! independent tenant discriminator, lock-order, concurrency race, and frozen P4.1 upgrade E2E.
 
+#[path = "support/seat.rs"]
+mod seat;
+#[path = "support/seat_client.rs"]
+mod seat_client;
 use std::sync::OnceLock;
 
 use aifina_api::openapi::RuVatOpenApi;
@@ -19,8 +23,7 @@ use aifina_store_pg::metadata_database as database;
 mod journal_host;
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[path = "support/vat_http.rs"]
 mod vat_http;
 #[path = "support/vat_rollback.rs"]
@@ -138,7 +141,7 @@ async fn restart_rbac_rls_concurrency_and_upgrade() -> TestRes {
     ];
     let (hp1, app1, bus) = open_http(pg, HISTORY_DB, placement, &[&c, &sib], &sessions).await?;
     for org in [&c, &sib] {
-        licensed_bus::activate_license(&bus, org, 1).await?;
+        licensed_bus::activate_license(bus.as_ref(), org, 1).await?;
     }
     drop(bus);
     // The scenario futures are boxed: inlined into the test future they overflowed the
@@ -326,7 +329,7 @@ async fn restart_rbac_rls_concurrency_and_upgrade() -> TestRes {
     )
     .await;
     assert!(
-        matches!(ft_w, Err(ref e) if e.starts_with("403 ") && e.contains("axioma.authz.access_denied")),
+        matches!(ft_w, Err(ref e) if e.starts_with("403 ") && e.contains("SEAT_LEASE_INVALID")),
         "got {ft_w:?}"
     );
 

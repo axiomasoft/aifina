@@ -1,5 +1,6 @@
 //! Signed posting, pivot rollback and competing close under runtime FORCE RLS.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[expect(
@@ -12,6 +13,8 @@ mod bank;
 mod evidence;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{PgPool, TenantPrologueCtx, begin_write_tx, metadata_database as database};
@@ -209,6 +212,7 @@ async fn crash_windows(pg: &TestPg19, admin: &PgPool, c: &TenantCtx, prefix: &Sn
         .execute(admin)
         .await?;
         let (pool, bus, reads) = open(pg, &[c]).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[c]))?;
         let err = bus
             .dispatch(
                 c,
@@ -233,6 +237,7 @@ async fn crash_windows(pg: &TestPg19, admin: &PgPool, c: &TenantCtx, prefix: &Sn
             .execute(admin)
             .await?;
         let (pool, bus, reads) = open(pg, &[c]).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[c]))?;
         assert_eq!(inspect(&pool, c, Phase::Running).await?, *prefix);
         drop((bus, reads));
         pool.close().await;
@@ -242,6 +247,12 @@ async fn crash_windows(pg: &TestPg19, admin: &PgPool, c: &TenantCtx, prefix: &Sn
 
 #[tokio::test]
 async fn pivot_and_cross_book_compensation() -> Check {
+    pg_session::CLIENTS
+        .scope(Default::default(), recover_pivot())
+        .await
+}
+
+async fn recover_pivot() -> Check {
     if !child("pivot_and_cross_book_compensation")? {
         return Ok(());
     }
@@ -272,6 +283,7 @@ async fn pivot_and_cross_book_compensation() -> Check {
     }
     seed.commit().await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     command(
         &bus,
         c,
@@ -298,6 +310,7 @@ async fn pivot_and_cross_book_compensation() -> Check {
     crash_windows(pg, &admin, c, &prefix).await?;
 
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     prefix.digest(&reads, c, &peer, 2).await?;
     assert_eq!(
         query(
@@ -324,6 +337,7 @@ async fn pivot_and_cross_book_compensation() -> Check {
     pool.close().await;
 
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let blocked = inspect(&pool, c, Phase::Blocked).await?;
     blocked.preserves(&prefix);
     assert!(command(&bus, c, pivot()).await?.1);

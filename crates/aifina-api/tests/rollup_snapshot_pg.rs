@@ -1,5 +1,8 @@
 //! Runtime-role reads, paired policies, installed stripes and recovery on PG19.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_analytics::rollup::lambda_tail_merger::stripe_for_sequence;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
@@ -262,6 +265,7 @@ async fn upgraded_serial_and_interrupted_snapshots() -> Check {
         tx.commit().await?;
     }
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     for c in &peers {
         assert!(!command(&bus, c, post(1)).await?.1);
         compact(&pool, c).await?;
@@ -291,6 +295,7 @@ async fn upgraded_serial_and_interrupted_snapshots() -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     current(&q, &owner, 49).await?;
     let mut worker = prologue(&owner)?;
     worker.actor_id = "sys:rollup".into();
@@ -337,6 +342,7 @@ async fn upgraded_serial_and_interrupted_snapshots() -> Check {
     database::apply_dp_ddl(&admin).await?;
     admin.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     replay(&issued, send(&bus, &owner, retry).await?);
     let e = bus
         .dispatch(&owner, envelope(post(59)))

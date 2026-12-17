@@ -1,5 +1,6 @@
 //! Runtime seller settlement after populated upgrades.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(dead_code, reason = "Shared seller entitlement only")]
 #[path = "export_compliance_restart/cases.rs"]
 mod cases;
@@ -13,9 +14,9 @@ mod http;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[expect(dead_code, reason = "The default license lacks the seller slot")]
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod scoped;
 #[expect(dead_code, reason = "Types referenced by the shared license module")]
@@ -24,7 +25,7 @@ mod signed;
 use aifina_core::{TenantCtx, jcs_sha256_hex};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::metadata_database::seed_pg_org_and_accounts as seed_org;
-use aifina_store_pg::{self as pg, PgCommandBus, PgPool, metadata_database as database};
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
 use aifina_testkit::seller_scenario::*;
 use aifina_testkit::{TestPg19, document_scenario::Call};
 use controls::*;
@@ -193,7 +194,7 @@ async fn isolation(pool: &PgPool, owner: &TenantCtx, other: &TenantCtx) -> Test 
     }
     Ok(())
 }
-async fn send(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Response {
+async fn send(bus: &crate::pg_session::SessionBus, c: &TenantCtx, call: Call) -> Response {
     let mut user = c.clone();
     user.correlation_id = aifina_core::CommandReceiptId::generate();
     if call.key == "tax.install_pack" {
@@ -237,7 +238,7 @@ async fn exercise(
         upgrade(pg, name, contexts, usn, &catalog(org, &rel, true)?, fresh).await?;
     let connect = async || -> Test<_> {
         let (pool, bus, reads) = open_in(pg, contexts, name).await?;
-        let bus = licensed_bus::licensed_bus(bus, placement_in(&pool, contexts, name))?;
+        let bus = pg_session::SessionBus::new(bus, placement_in(&pool, contexts, name))?;
         Ok((pool, bus, reads))
     };
     let (pool, bus, reads) = connect().await?;

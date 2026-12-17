@@ -82,7 +82,9 @@ fn open(path: &Path, key: u8) -> Result<Arc<SqliteLifecycleHost>> {
         1,
     )?))
 }
+#[derive(Clone)]
 struct Replica {
+    seat: Option<axum::http::HeaderValue>,
     state: Arc<ApiState>,
     app: Router,
 }
@@ -133,6 +135,7 @@ impl Replica {
         let state = Arc::new(s);
         Ok(Self {
             app: build_router(state.clone()),
+            seat: None,
             state,
         })
     }
@@ -147,6 +150,9 @@ impl Replica {
                 .body(Body::from(canonicalize_jcs_bytes(body)?))?
         };
         let mut request = request;
+        if let Some(grant) = &self.seat {
+            request.headers_mut().insert("x-seat-grant", grant.clone());
+        }
         request
             .headers_mut()
             .insert("X-Sibling-Token", token.parse()?);
@@ -326,6 +332,33 @@ async fn exercise(path: Option<&Path>) -> Result {
             .map_err(|e| format!("{e:?}"))?;
         tx.commit()?;
     }
+    let grant = if f.host.is_none() {
+        Some(seat::acquire(f.a.state.command_bus.as_ref(), &ctx()?).await?)
+    } else {
+        None
+    };
+    let header = grant
+        .as_ref()
+        .map(aifina_core::canonicalize_jcs_string)
+        .transpose()?
+        .map(|s| s.parse::<axum::http::HeaderValue>())
+        .transpose()?;
+    pg::licensing::seat_lease_repo::with_seat_grant(grant, restarts(f, path, header)).await
+}
+
+#[path = "support/seat.rs"]
+mod seat;
+
+async fn restarts(
+    mut f: Cluster,
+    path: Option<&Path>,
+    grant: Option<axum::http::HeaderValue>,
+) -> Result {
+    let bind = |f: &mut Cluster| {
+        f.a.seat.clone_from(&grant);
+        f.b.seat.clone_from(&grant);
+    };
+    bind(&mut f);
     claims::race(&f).await?;
     let invoice = invoices::create(&f).await?;
     let executed = closing::execute(&f).await?;
@@ -337,14 +370,16 @@ async fn exercise(path: Option<&Path>) -> Result {
     if let Some(p) = path {
         assert!(open(p, 8).is_err());
     }
-    let f = Cluster::start(path).await?;
+    let mut f = Cluster::start(path).await?;
+    bind(&mut f);
     claims::expiry(&f).await?;
     invoices::replay(&f, &invoice).await?;
     let mut received = std::collections::BTreeSet::new();
     invoices::delivery(&f, &mut received, false).await?;
     closing::compensate(&f, &executed).await?;
     f.close().await?;
-    let f = Cluster::start(path).await?;
+    let mut f = Cluster::start(path).await?;
+    bind(&mut f);
     closing::verify(&f).await?;
     closing::read_event(&f, &event).await?;
     invoices::verify_books(&f).await?;
@@ -380,6 +415,9 @@ async fn postgres_restart() -> Result {
     }
     let (db, admin) = TestDatabase::create("sibling", true).await?;
     sqlx::raw_sql(AssertSqlSafe(seed()?))
+        .execute(&admin)
+        .await?;
+    sqlx::query("ALTER ROLE cp_entitlement_applier PASSWORD 'sibling_test_applier'")
         .execute(&admin)
         .await?;
     pg::apply_data_plane_p23_migrations(&admin).await?;
@@ -434,6 +472,7 @@ async fn postgres_restart() -> Result {
             "AIFINA_CP_PG_DSN",
             db.dsn("aifina_cp_runtime", "aifina_cp_pw"),
         )
+        .env("AIFINA_CP_ENTITLEMENT_APPLIER_DSN", db.dsn("cp_entitlement_applier","sibling_test_applier"))
         .env("AIFINA_DP_RW_DSN", db.dsn("aifina_runtime", "aifina_rt_pw"))
         .env("AIFINA_DP_POD_ID", "sibling")
         .env("AIFINA_PII_RETENTION_KEYRING_PATH", p.join("retention.jcs"))

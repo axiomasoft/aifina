@@ -153,7 +153,13 @@ pub async fn exercise<H: Host>(h: &mut H, disrupt: bool) -> Res<String> {
         .await
         .err()
         .ok_or("changed body must conflict")?;
-    assert_eq!((status, code.as_str()), (409, H::MISMATCH));
+    assert_eq!(
+        (status, code.as_str()),
+        (
+            crate::document_scenario::idempotency_mismatch_status(H::MISMATCH),
+            H::MISMATCH
+        )
+    );
     assert_eq!(h.rows(H::RECEIPTS).await?, before);
     assert_eq!(outcome(h, &id, &post.idempotency).await?, result);
     Ok(result)

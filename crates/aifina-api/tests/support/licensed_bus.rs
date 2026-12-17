@@ -5,10 +5,16 @@ use aifina_store_pg::PgCommandBus;
 use aifina_testkit::document_scenario::Call;
 use std::sync::Arc;
 
-pub(super) fn licensed_bus(
+pub(crate) fn licensed_bus(
     bus: PgCommandBus,
     router: Arc<aifina_store_pg::PlacementRouter>,
 ) -> Result<PgCommandBus, String> {
+    Ok(bus.with_entitlement_store(entitlements(router)?))
+}
+
+pub(crate) fn entitlements(
+    router: Arc<aifina_store_pg::PlacementRouter>,
+) -> Result<Arc<aifina_store_pg::PgEntitlementStore>, String> {
     let mut keys = aifina_licensing::TrustedKeyRing::empty();
     keys.insert(
         "axioma-lic-ed25519-2026-q4",
@@ -25,11 +31,11 @@ pub(super) fn licensed_bus(
         },
     )
     .map_err(|e| e.to_string())?;
-    Ok(bus.with_entitlement_store(Arc::new(store)))
+    Ok(Arc::new(store))
 }
 
-pub(super) async fn activate_license(
-    bus: &PgCommandBus,
+pub(crate) async fn activate_license(
+    bus: &impl aifina_ports::CommandBus,
     ctx: &TenantCtx,
     lic_epoch: i64,
 ) -> Result<(), String> {

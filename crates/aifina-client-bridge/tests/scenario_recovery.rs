@@ -165,7 +165,7 @@ async fn encrypted_pivot_and_batch_compensation() -> Check {
             (500, code),
             "{table}: {err:?}"
         );
-        assert!(err.detail.contains("stop pivot"), "{err:?}");
+        assert_eq!(err.detail, "Internal server error", "{err:?}");
         core = restart(core, &dir, &seal).await?;
         assert_eq!(inspect(&core, Phase::Running).await?, prefix);
         let tx = core.settlement_ports().0.begin_immediate_write().await?;

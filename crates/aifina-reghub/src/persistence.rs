@@ -94,12 +94,15 @@ async fn install(
     let m = n.module_id.as_str();
     let org = c.org_id.as_str();
     db.lock_entity(org, m).await?;
-    let prev=db.query_rows("SELECT d.id,d.release_id,d.afpkg_sha256,e.state FROM reghub_delivery d JOIN plg_module_epoch e USING(module_id)
+    let prev=db.query_rows("SELECT d.id,d.release_id,d.afpkg_sha256,e.state,COALESCE(o.payload_jcs,'{}') AS receipt
+      FROM reghub_delivery d JOIN plg_module_epoch e USING(module_id)
+      LEFT JOIN sys_outbox o ON o.org_id=d.org_id AND o.event_id=d.id AND o.topic='install_receipt'
       WHERE d.org_id=$1 AND d.module_id=$2",scope(c,m)).await?;
     if let Some(old) = prev.first() {
         if old.text("release_id")? != n.release_id.as_str()
             || old.text("afpkg_sha256")? != n.afpkg_sha256
             || old.text("state")? != "ACTIVE"
+            || parse(old.text("receipt")?)?["deliveryId"].as_str() != n.delivery_id.as_deref()
         {
             return Err(conflict());
         }
@@ -121,9 +124,12 @@ async fn install(
     let keys = BTreeMap::from([("axioma_ir_gate_v2".into(), *key)]);
     studio_revision::change_with_verifiers(db, c, false, &cmd, false, Some(&keys)).await?;
     grant(db, c, m, &json!(n.scopes)).await?;
-    let payload = jcs(
-        &json!({"eventId":id,"moduleId":m,"releaseId":n.release_id,"afpkgSha256":n.afpkg_sha256}),
-    )?;
+    let mut event =
+        json!({"eventId":id,"moduleId":m,"releaseId":n.release_id,"afpkgSha256":n.afpkg_sha256});
+    if let Some(delivery) = &n.delivery_id {
+        event["deliveryId"] = json!(delivery);
+    }
+    let payload = jcs(&event)?;
     db.execute("INSERT INTO sys_outbox(org_id,event_id,topic,payload_jcs,status,created_at_ms,occurred_at_ms) VALUES($1,$2,'install_receipt',$3,'PENDING',$4,$4)",vec![org.into(),id.as_str().into(),payload.into(),now.into()]).await?;
     Ok(json!({"receipt":id,"replayed":false}))
 }
@@ -258,7 +264,15 @@ pub async fn read(
                 .i("n")?
         )),
         "pending" => {
-            let rows=db.query_rows("SELECT event_id,payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='install_receipt' AND status='PENDING' AND ($2='' OR event_id=$2) ORDER BY event_id LIMIT 1",vec![org.into(),text(p,"event")?.into()]).await?;
+            // Prefer the requested delivery when several installs await ACK.
+            // The caller compares the exact signed ID before posting anything.
+            let preferred = match p["delivery"].as_str() {
+                Some(id) => format!(r#"%"deliveryId":"{id}"%"#),
+                None => r#"%"deliveryId":%"#.to_owned(),
+            };
+            let rows=db.query_rows("SELECT event_id,payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='install_receipt' AND status='PENDING' AND ($2='' OR event_id=$2)
+                ORDER BY CASE WHEN payload_jcs LIKE $3 THEN $4 ELSE 1-$4 END,event_id LIMIT 1",
+                vec![org.into(),text(p,"event")?.into(),preferred.into(),i64::from(p["delivery"].is_null()).into()]).await?;
             match rows.first() {
                 Some(r) => {
                     Ok(json!({"event":r.text("event_id")?,"payload":r.text("payload_jcs")?}))

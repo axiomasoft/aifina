@@ -89,3 +89,20 @@ fn money_dto_distinguishes_range_and_currency_errors() -> Result<(), Box<dyn std
     }
     Ok(())
 }
+
+#[test]
+fn aggregate_above_js_safe_integer_keeps_every_digit() -> Result<(), Box<dyn std::error::Error>> {
+    let jcs = r#"{"currency":"RUB","minor":"9007199254740993"}"#;
+    let wire: WireMoney = serde_json::from_str(jcs)?;
+    let dto: MoneyDto = serde_json::from_str(jcs)?;
+    assert_eq!(wire.minor, 9_007_199_254_740_993);
+    assert_eq!(dto.minor, "9007199254740993");
+    assert_eq!(canonicalize_jcs_string(&wire)?, jcs);
+    assert_eq!(canonicalize_jcs_string(&dto)?, jcs);
+    // An aggregate is valid on the wire but exceeds the per-entry GL limit.
+    assert_eq!(
+        Money::try_from(dto),
+        Err("aifina.core.money_out_of_gl_range".into())
+    );
+    Ok(())
+}

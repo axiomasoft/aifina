@@ -253,7 +253,23 @@ pub async fn replay(
         let code = if c.active_role_id == "standalone_owner" {
             "aifina.authz.access_denied"
         } else {
-            "axioma.authz.access_denied"
+            // Paired RLS on reads, principal-bound admission before receipt replay.
+            problem(
+                query
+                    .execute(&wrong, source())
+                    .await
+                    .err()
+                    .ok_or("foreign tenant read")?,
+                403,
+                "axioma.authz.access_denied",
+            );
+            // Generation reads custody evidence before entering the command
+            // transaction. Sealing reaches the write admission check directly.
+            if call.key == GENERATE {
+                "axioma.authz.access_denied"
+            } else {
+                "SEAT_LEASE_INVALID"
+            }
         };
         problem(
             bus.dispatch(&wrong, envelope(call.clone()))

@@ -60,7 +60,7 @@ async fn setup(ctx: &TenantCtx) -> R<(Arc<ApiState>, PgPool, String)> {
         PgCommandBus::new_pre_admitted(router.clone(), admission.clone()),
         router.clone(),
     )?);
-    licensed_bus::activate_license(&bus, ctx, 1).await?;
+    licensed_bus::activate_license(bus.as_ref(), ctx, 1).await?;
     let grant=bus.dispatch(ctx,CommandEnvelope{
         command_key:"lic.seat.acquire".into(),idempotency_key:"app-seat-acquire".into(),
         payload:json!({"productCode":aifina_licensing::PRODUCT_CODE,"executionContextId":"workbench","clientKind":"kiosk_pos"})

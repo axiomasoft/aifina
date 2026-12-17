@@ -216,12 +216,14 @@ async fn seed(core: &Core) -> Check<[TenantCtx; 2]> {
     ];
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    db.execute_batch(&cash_and_receivable_accounts(OWNER, "USD"))?;
-    for p in &peers {
+    for p in std::iter::once(&owner).chain(&peers) {
         let org = p.org_id.as_str();
         db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
             VALUES(?1,?2,1,'Company','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[org,p.tenant_id.as_str()])?;
         db.execute_batch(&cash_and_receivable_accounts(org, "USD"))?;
+    }
+    for p in &peers {
+        let org = p.org_id.as_str();
         let id = aifina_core::JournalEntryId::generate();
         let mut f = JournalFixture::new(
             org,

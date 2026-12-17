@@ -120,6 +120,11 @@ fn integrity(db: &Connection) -> Check<Vec<String>> {
 
 async fn upgrade(mut ctx: TenantCtx, clean: Vec<String>) -> Check {
     ctx.org_id = OrgId::parse(LEGACY)?;
+    ctx.tenant_id = TenantId::parse(&format!(
+        "{}_{}",
+        TenantId::PREFIX,
+        LEGACY.strip_prefix("org_").ok_or("legacy org id")?
+    ))?;
     ctx.read_sensitive = true;
     let dir = tempfile::tempdir()?;
     let key = zeroize::Zeroizing::new([12; 32]);

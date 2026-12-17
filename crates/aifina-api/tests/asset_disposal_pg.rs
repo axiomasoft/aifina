@@ -1,21 +1,22 @@
 //! Runtime-role asset revisions on an upgraded PostgreSQL register.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/asset_archive.rs"]
 mod archive;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[path = "asset_disposal_pg/oci.rs"]
 mod oci;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PgCommandBus, PgPiiVaultStore, PgPool, PgSemanticQuery, TenantPrologueCtx,
-    metadata_database as database,
+    PgPiiVaultStore, PgPool, PgSemanticQuery, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
 };
 use aifina_testkit::{
@@ -83,13 +84,13 @@ async fn catalog(pool: &PgPool) -> Res<Vec<String>> {
 struct Runtime<'a> {
     actor: &'a TenantCtx,
     pool: PgPool,
-    bus: PgCommandBus,
+    bus: crate::pg_session::SessionBus,
     reads: PgSemanticQuery,
 }
 impl<'a> Runtime<'a> {
     async fn start(actor: &'a TenantCtx) -> Res<Self> {
         let (pool, bus, reads) = open(instance()?, &[actor]).await?;
-        let bus = licensed_bus(bus, placement(&pool, &[actor]))?;
+        let bus = pg_session::SessionBus::new(bus, placement(&pool, &[actor]))?;
         Ok(Self {
             actor,
             pool,
@@ -381,7 +382,7 @@ async fn disposal_after_register_upgrade() -> Res {
         h.pool.close().await;
     }
     let (pool, bus, _) = open(pg, &contexts).await?;
-    let bus = licensed_bus(bus, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     for c in contexts {
         licensed_bus::activate_license(&bus, c, 42).await?;
     }

@@ -1,5 +1,6 @@
 //! Live PG19 halfvec projection, paired RLS and authenticated bank memory.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(
     dead_code,
     reason = "Use the authenticated host for read-only requests"
@@ -8,12 +9,10 @@
 mod authenticated_http;
 #[path = "support/categorization.rs"]
 mod fixture;
-#[expect(
-    dead_code,
-    reason = "Use raw CQRS responses to assert typed error details"
-)]
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
 use aifina_store_pg::{
     PgPool, TenantPrologueCtx, TenantTx, apply_data_plane_p23_migrations, begin_write_tx,
@@ -331,6 +330,7 @@ async fn pg_confirmed_history() -> Check {
     http(pg, &c).await?;
     pool.close().await;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     assert_eq!(catalog(&pool).await?, keys);
     verify(&reads, &c, &foreign, false).await?;
     let mut setup = write(&admin, &c).await?;

@@ -172,7 +172,13 @@ pub const DATA_PLANE_P27_PARTNER_TX2_DDL_SQL: &str = include_str!("../sql/0005_p
 pub const DATA_PLANE_P26_LICENSING_DDL_SQL: &str = include_str!("../sql/0004_licensing.sql");
 
 /// Data Plane P2.6 DDL Part 2/2 (crash-safe ControLLM AI credit budget & reservations).
-pub const DATA_PLANE_P26_CREDITS_DDL_SQL: &str = include_str!("../sql/0004b_licensing_credits.sql");
+// Submit both statements in one implicit transaction. The old unscoped
+// function must never be visible between migration steps during an upgrade.
+pub const DATA_PLANE_P26_CREDITS_DDL_SQL: &str = concat!(
+    include_str!("../sql/0004b_licensing_credits.sql"),
+    "\n",
+    include_str!("../sql/0006_credit_expiry_scope.sql"),
+);
 
 /// Data Plane P2.3 DDL Part 1/3 (`sys_org_local_epoch`, CDC log/receipt/digest, runtime lineage, sync seq, effect admission).
 pub const ORG_LOCAL_EPOCH_CDC_LINEAGE_DDL_SQL: &str =

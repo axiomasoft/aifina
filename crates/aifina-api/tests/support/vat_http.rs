@@ -1,6 +1,7 @@
 //! Shared authenticated HTTP + license harness for multi-org/multi-tenant VAT restart E2E.
 
 use super::jwt_harness;
+use crate::seat_client as client;
 use std::sync::Arc;
 
 use aifina_api::{ApiConfig, ApiState, BearerSession};
@@ -36,7 +37,7 @@ pub(super) async fn open_http(
     let q = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
-        router,
+        router.clone(),
         adm,
         bus.clone(),
         q,
@@ -84,7 +85,34 @@ pub(super) async fn open_http(
             max_age_seconds: 300,
         });
     }
-    Ok((pool, jwt_harness::router(Arc::new(state)), bus))
+    let mut seats = std::collections::HashMap::new();
+    for c in routes {
+        let seat = client::connect(router.clone(), c).await?;
+        let header = axum::http::HeaderValue::from_str(&canonicalize_jcs_string(&seat)?)?;
+        for &(tok, actor, _) in sessions {
+            // The forged-tenant probe presents the owner's real header so a
+            // missing seat cannot mask the paired tenant / org check.
+            if c.org_id == actor.org_id
+                && (c.actor_id == actor.actor_id || c.tenant_id != actor.tenant_id)
+            {
+                seats.insert(format!("Bearer {tok}"), header.clone());
+            }
+        }
+    }
+    let app = jwt_harness::router(Arc::new(state)).layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            if let Some(grant) = req
+                .headers()
+                .get("authorization")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|k| seats.get(k))
+            {
+                req.headers_mut().insert("x-seat-grant", grant.clone());
+            }
+            async move { req }
+        },
+    ));
+    Ok((pool, app, bus))
 }
 
 pub(super) async fn http_post(

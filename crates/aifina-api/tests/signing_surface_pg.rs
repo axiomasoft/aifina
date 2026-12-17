@@ -1,5 +1,9 @@
 //! Signing admission on a real PG host with no enrolled provider.
 #![forbid(unsafe_code)]
+#[path = "support/seat.rs"]
+mod seat;
+#[path = "support/seat_client.rs"]
+mod seat_client;
 use aifina_core::{ActorKind, SessionId};
 use aifina_ports::HumanActorProof;
 use aifina_store_pg::{TenantPrologueCtx, metadata_database as database, tenant_tx::begin_read_tx};

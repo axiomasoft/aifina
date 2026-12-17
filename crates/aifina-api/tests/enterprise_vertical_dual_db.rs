@@ -1,11 +1,13 @@
 //! Built-in Enterprise package and its hot lifecycle on both data planes.
 #![forbid(unsafe_code)]
+use seated_bus::seat;
 #[path = "enterprise_vertical_dual_db/artifacts.rs"]
 mod artifacts;
 #[path = "support/journal_command.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+#[path = "support/seat_client.rs"]
+mod seat_client;
+use seat_client::license as licensed_bus;
 #[path = "support/seated_bus.rs"]
 mod seated_bus;
 use aifina_config_enterprise::{LocalEnterprise, Package};
@@ -329,6 +331,10 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
     let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM pg_class WHERE relname LIKE 'ent\\_%' AND relkind='r' AND relrowsecurity AND relforcerowsecurity").fetch_one(&admin).await?;
     assert_eq!(count, 6);
     scenario(&bus, &q, &ctx).await?;
+    assert_eq!(
+        read(&q, &ctx, "ent.reference", reference()).await?,
+        json!({"id":PROJECT,"name":"Harbor","archived":true})
+    );
     error(
         read(&q, &other, "ent.reference", reference())
             .await

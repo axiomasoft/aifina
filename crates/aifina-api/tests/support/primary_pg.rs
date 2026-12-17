@@ -3,8 +3,8 @@ use aifina_core::{DocumentId, ProblemDetails, TenantCtx};
 use aifina_docs::{ports::PrimaryDocumentRepository, transaction::CqrsRepository};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PgCommandBus, PgPool,
-    PgSemanticQuery, PgStoreError, TenantPrologueCtx, metadata_database as database,
+    PG19_8GUC_AND_PAIRED_RLS_DDL_SQL, PG19_SDK_BASELINE_TABLES_RLS_SQL, PgPool, PgSemanticQuery,
+    PgStoreError, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_tx_hook,
 };
@@ -41,12 +41,13 @@ async fn fixture(admin: &PgPool, c: &TenantCtx, sql: String) -> Res {
 struct Runtime<'a> {
     actor: &'a TenantCtx,
     pool: PgPool,
-    bus: PgCommandBus,
+    bus: crate::pg_session::SessionBus,
     reads: PgSemanticQuery,
 }
 impl<'a> Runtime<'a> {
     async fn start(actor: &'a TenantCtx) -> Res<Self> {
         let (pool, bus, reads) = open(pg()?, &[actor]).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[actor]))?;
         Ok(Self {
             actor,
             pool,
@@ -215,6 +216,7 @@ async fn upgrade(admin: &PgPool, c: &TenantCtx) -> Res<Vec<String>> {
     .await?;
     old.close().await;
     let (pool, bus, reads) = open_in(pg()?, &[c], PRIOR).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement_in(&pool, &[c], PRIOR))?;
     assert_eq!(projection(&pool, c, GRAPH).await?, ORIGINAL);
     let result = catalog(&pool).await?;
     let view = query(&reads, c, "docs.primary", json!({"id":DOC})).await?;
@@ -223,6 +225,7 @@ async fn upgrade(admin: &PgPool, c: &TenantCtx) -> Res<Vec<String>> {
     drop((bus, reads));
     pool.close().await;
     let (pool, bus, _) = open_in(pg()?, &[c], PRIOR).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement_in(&pool, &[c], PRIOR))?;
     assert_eq!(command(&bus, c, stock()?).await?, (DOC.into(), true));
     assert_eq!(projection(&pool, c, GRAPH).await?, ORIGINAL);
     pool.close().await;

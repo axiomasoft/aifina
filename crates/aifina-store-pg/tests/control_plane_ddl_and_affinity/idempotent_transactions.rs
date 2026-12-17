@@ -196,7 +196,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
         other => return Err(format!("expected AlreadyCompleted, got {other:?}")),
     }
 
-    // Mutated payload fingerprint -> 409 aifina.idempotency.fingerprint_mismatch
+    // Mutated payload fingerprint -> 422 axioma.idempotency.fingerprint_mismatch
     let mut tx_bad = aifina_store_pg::begin_write_tx(&pool_tx, &prologue)
         .await
         .map_err(|e| e.to_string())?;
@@ -217,7 +217,7 @@ async fn sqlx_4423_cancel_race_and_t14_idempotency() -> Result<(), String> {
     ));
     if let Err(err) = mismatch {
         let prob = err.to_problem_details();
-        assert_eq!(prob.status, 409);
+        assert_eq!(prob.status, 422);
         assert_eq!(prob.code, "axioma.idempotency.fingerprint_mismatch");
     }
     tx_bad.rollback().await.map_err(|e| e.to_string())?;

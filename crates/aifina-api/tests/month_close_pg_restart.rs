@@ -2,14 +2,16 @@
 //! redacted HR PII, EgressPort NPD & bound EFS-1, restricted direction summary, RLS,
 //! DB guards, late replacement fault rollback, concurrency, and real P3.6 upgrade tests.
 
+use pg_session::client as seat_client;
 #[path = "support/copilot_preview.rs"]
 mod copilot_preview;
 #[path = "month_close_pg_restart/licensed_host.rs"]
 mod licensed_host;
-use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use licensed_bus::licensed_bus;
+use licensed_host::{ensure_schema_and_orgs, open_with_payroll};
+use seat_client::license as licensed_bus;
 
 #[path = "month_close_pg_restart/guards_and_upgrade.rs"]
 mod guards_and_upgrade;
@@ -174,13 +176,18 @@ async fn month_close_pbu18_hr_lite_http_lease_and_rls_survive_pg_restart() -> Re
     let may_body = json!({"bookCode": "RSBU", "postingPeriod": "2026-05"});
     // Persisted license state cannot substitute for admission by this writer.
     let (unchecked_pool, unchecked_bus, _) = open(pg, &[&owner]).await?;
-    let missing = command(
-        &unchecked_bus,
-        &owner,
-        Call::new(
-            "ledger.month_close.run",
-            "no-captured-license",
-            json!({"bookCode": "RSBU", "postingPeriod": "2026-05"}),
+    // Satisfy the seat gate to test the independent license admission check.
+    let grant = bus.grant(&owner).await.map_err(|e| e.to_string())?;
+    let missing = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(
+        Some(grant),
+        command(
+            &unchecked_bus,
+            &owner,
+            Call::new(
+                "ledger.month_close.run",
+                "no-captured-license",
+                json!({"bookCode": "RSBU", "postingPeriod": "2026-05"}),
+            ),
         ),
     )
     .await;

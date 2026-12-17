@@ -1,6 +1,8 @@
 //! Signed release and immutable posting evidence survive a runtime pool restart under FORCE RLS.
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seated_bus::seat;
+#[path = "support/seat_client.rs"]
+mod seat_client;
+use seat_client::license as licensed_bus;
 #[path = "support/seated_bus.rs"]
 mod seated_bus;
 use aifina_store_pg::metadata_database as database;

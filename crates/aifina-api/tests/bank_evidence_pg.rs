@@ -1,4 +1,5 @@
 //! Bank reconciliation, order rejection and forced tenant isolation on one PG19 server.
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/bank_catalog.rs"]
@@ -7,15 +8,16 @@ mod bank_catalog;
 mod bank_day;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgStoreError, metadata_database as database,
-    treasury::PgBankStore, with_pg_pre_commit_guard,
+    PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
+    with_pg_pre_commit_guard,
 };
 use aifina_store_sqlite::engines::bank::{
     payment_orders::VIEW, proxyma::deliver, statement::TRANSACTIONS,
@@ -149,7 +151,7 @@ async fn postgres_bank_day() -> Check {
                 open_in(pg, &contexts, db).await?
             };
             let router = placement_in(&pool, &contexts, db);
-            let bus = licensed_bus(base, router.clone())?;
+            let bus = pg_session::SessionBus::new(base, router.clone())?;
             let store = PgBankStore(router, Arc::new(PerOrgTokenBucket::new()));
             let write = async |call: Call| -> Check<Receipt> {
                 let r = send(&bus, &c, call).await?;
@@ -195,11 +197,7 @@ async fn postgres_bank_day() -> Check {
             } else if let Some(saved) = &evidence {
                 saved.verify(write, read).await?;
                 for call in [order(true), morning()] {
-                    denied(
-                        send(&bus, &wrong, call).await,
-                        403,
-                        "axioma.authz.access_denied",
-                    )?;
+                    denied(send(&bus, &wrong, call).await, 403, "SEAT_LEASE_INVALID")?;
                 }
                 for (key, filters) in [(VIEW, json!({"orderId":ENP})), (TRANSACTIONS, json!({}))] {
                     denied(

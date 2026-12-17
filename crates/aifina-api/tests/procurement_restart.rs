@@ -1,4 +1,6 @@
 //! Signed procurements on an upgraded encrypted file and a routed PG19 database.
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
@@ -35,8 +37,7 @@ mod catalog;
     reason = "Use placement with a populated predecessor database"
 )]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use pg_session::client::license as licensed_bus;
 #[path = "procurement_restart/milestones.rs"]
 mod milestones;
 #[path = "support/pg_database.rs"]
@@ -69,6 +70,7 @@ fn context() -> Check<TenantCtx> {
         tenant_id: TEN.parse()?,
         org_id: ORG.parse()?,
         actor_id: ACTOR.parse()?,
+        session_id: "ses_01J00000000000000000000001".parse()?,
         ..journal_host::ctx()
     })
 }
@@ -82,6 +84,7 @@ fn local(path: &Path, key: u8) -> Check<Arc<SqliteLifecycleHost>> {
     )?))
 }
 struct Server {
+    bus: pg_session::SessionBus,
     runtime: PgPool,
     admin: PgPool,
 }
@@ -104,8 +107,20 @@ struct Host {
 impl Host {
     async fn open(dir: &Path, db: Option<&TestDatabase>, now: i64) -> Check<Self> {
         let server = if let Some(db) = db {
+            let runtime = PgPool::connect(&db.dsn("aifina_runtime", "aifina_rt_pw")).await?;
+            let owner = context()?;
+            let sibling = TenantCtx {
+                org_id: OTHER.parse()?,
+                ..owner.clone()
+            };
+            let router = journal_host::placement(&runtime, &[&owner, &sibling]);
+            let bus = pg_session::SessionBus::new(
+                pg::PgCommandBus::new(router.clone(), Arc::default()),
+                router,
+            )?;
             Some(Server {
-                runtime: PgPool::connect(&db.dsn("aifina_runtime", "aifina_rt_pw")).await?,
+                bus,
+                runtime,
                 admin: PgPool::connect(&db.dsn("postgres", "api_fixture_admin")).await?,
             })
         } else {
@@ -215,9 +230,8 @@ impl Host {
     ) -> Result<Value, ProblemDetails> {
         let now = self.now * 1000;
         if let Some(pg) = &self.server {
-            let bus =
-                pg::PgCommandBus::new(pg.placement(&c), Arc::new(pg::PerOrgTokenBucket::new()));
-            let r = bus
+            let r = pg
+                .bus
                 .dispatch(
                     &c,
                     CommandEnvelope {

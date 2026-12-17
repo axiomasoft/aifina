@@ -1,4 +1,7 @@
 //! PostgreSQL 19 contract using the tenant transaction and a new connection pool on reopen.
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_testkit::{TestPg19, document_scenario::Call, journal_scenario::exercise};
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
@@ -36,6 +39,8 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
         .await
         .map_err(|e| e.to_string())?;
     let (pool, bus, reads) = open(pg, &[&c, &other, &scoped]).await?;
+    let bus =
+        pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&c, &other, &scoped]))?;
     let scenario = exercise(
         async |call| command(&bus, &c, call).await,
         async |key: &str, v| query(&reads, &c, key, v).await,
@@ -44,6 +49,8 @@ async fn journal_replay_isolation_and_concurrent_reversal() -> Result<(), String
     drop((bus, reads));
     pool.close().await;
     let (pool, bus, reads) = open(pg, &[&c, &other, &scoped]).await?;
+    let bus =
+        pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&c, &other, &scoped]))?;
     scenario
         .verify_restart(
             async |call| command(&bus, &c, call).await,

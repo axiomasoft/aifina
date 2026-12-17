@@ -17,13 +17,16 @@ use std::{collections::BTreeMap, fs, path::Path};
 #[path = "scripts.rs"]
 mod scripts;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../packages/agentools");
 
 fn corpus() -> Test<BTreeMap<String, Value>> {
+    let root = std::env::var_os("AIFINA_PROJECTS_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .join("packages/agentools/fixtures/v1/vectors");
     let mut cases = BTreeMap::new();
     for (level, count) in [("l1", 120), ("l2", 56), ("l3", 37)] {
         let start = cases.len();
-        for entry in fs::read_dir(Path::new(ROOT).join("fixtures/v1/vectors").join(level))? {
+        for entry in fs::read_dir(root.join(level))? {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
                 continue;

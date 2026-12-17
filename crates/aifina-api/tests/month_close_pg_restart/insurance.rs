@@ -6,7 +6,7 @@ mod insurance_ledger;
 use aifina_core::TenantCtx;
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, adapters::payroll::delivery_claim::PgClaims,
+    PerOrgTokenBucket, PgPool, adapters::payroll::delivery_claim::PgClaims,
     apply_data_plane_p23_migrations,
 };
 use aifina_testkit::payroll_egress::ReceiptJournal;
@@ -117,7 +117,7 @@ async fn install(pg: &TestPg19, owner: &TenantCtx) -> Check<PgPool> {
     tx.commit().await?;
     Ok(db)
 }
-async fn send_as(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Outcome {
+async fn send_as(bus: &crate::pg_session::SessionBus, c: &TenantCtx, call: Call) -> Outcome {
     let key = call.key;
     bus.dispatch(
         c,
@@ -238,6 +238,7 @@ async fn authenticated_delivery() -> Check {
         let router = placement_in(&pool, &[&owner], UPGRADE);
         let bus = licensed_bus(bus, router.clone())?
             .with_payroll_handler(payroll_handler(operator.clone()));
+        let bus = crate::pg_session::SessionBus::new(bus, router.clone())?;
         let send = async |c: Call| send_as(&bus, &hr, c).await;
         let claims = PgClaims(&router, &PerOrgTokenBucket::new(), &hr);
         if let Some(key) = pending.take() {

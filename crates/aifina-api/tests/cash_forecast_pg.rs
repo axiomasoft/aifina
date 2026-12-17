@@ -1,4 +1,5 @@
 //! Statutory projections through the live PG19 host, including populated migration and replay.
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/forecast_cases.rs"]
@@ -9,8 +10,9 @@ mod forecast_sources;
 mod isolation;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[path = "cash_forecast_pg/transport.rs"]
@@ -18,7 +20,7 @@ mod transport;
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
+    PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
     metadata_database as database, with_pg_pre_commit_guard, with_pg_tx_hook,
 };
 use aifina_store_sqlite::engines::bank::forecast::{GENERATE, VIEW};
@@ -38,7 +40,7 @@ const DB: &str = "cash_forecast";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 
 async fn send(
-    bus: &PgCommandBus,
+    bus: &dyn CommandBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, ProblemDetails> {
@@ -147,7 +149,7 @@ async fn persisted(pool: &PgPool, c: &TenantCtx, count: usize) -> Check<Vec<Save
 
 async fn failures(
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     q: &PgSemanticQuery,
     c: &TenantCtx,
     other: &TenantCtx,
@@ -167,7 +169,12 @@ async fn failures(
             let mut call = EXPECT[0].call();
             call.body["horizonDays"] = json!(days);
             refused(read(q, who, call.body.to_owned()).await, 403, code)?;
-            refused(send(bus, who, call).await, 403, code)?;
+            let write_code = if who.tenant_id == c.tenant_id {
+                code
+            } else {
+                "SEAT_LEASE_INVALID"
+            };
+            refused(send(bus, who, call).await, 403, write_code)?;
         }
     }
     refused(
@@ -185,7 +192,7 @@ async fn failures(
 
 async fn generate(
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     q: &PgSemanticQuery,
     c: &TenantCtx,
 ) -> Check<Vec<Saved>> {
@@ -227,7 +234,7 @@ async fn generate(
         conflict.body = pair[1].filters();
         refused(
             send(bus, c, conflict).await,
-            409,
+            422,
             "axioma.idempotency.fingerprint_mismatch",
         )?;
         // Lose the ACK. The receipt and aggregate are recovered independently from the store.
@@ -257,6 +264,7 @@ async fn generate(
 
 async fn reopen(pg: &TestPg19, c: &TenantCtx, saved: &[Saved]) -> Check {
     let (pool, bus, q) = open(pg, &[c]).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &[c]))?;
     isolation::catalog(&pool).await?;
     assert_eq!(persisted(&pool, c, 6).await?, saved);
     for (case, row) in EXPECT.iter().zip(saved) {
@@ -295,7 +303,7 @@ async fn live_role_isolation_statutory_series_and_receipt_recovery() -> Check {
     isolation::catalog(&admin).await?;
     sqlx::query(isolation::CURRENCY).execute(&admin).await?;
     let (pool, bus, q) = open(pg, &contexts).await?;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     let (sql, calls) = sources(&owner.org_id, true)?;
     let mut bootstrap = role_tx(&admin, &owner, "postgres", true).await?;
     sqlx::raw_sql(AssertSqlSafe(sql))

@@ -7,3 +7,6 @@ incremental = true
 [env]
 # Propagate the single workspace clippy.toml to every member crate.
 CLIPPY_CONF_DIR = { value = ".", relative = true }
+# Debug builds of the authenticated HTTP and PG transaction futures overflow
+# libtest's 2 MiB thread stack. Keep caller-provided limits and release binaries intact.
+RUST_MIN_STACK = { value = "16777216", force = false }

@@ -332,7 +332,7 @@ async fn numeric_evidence_and_refusal_keep_the_original_receipts_after_upgrade()
         .unwrap_err();
     assert_eq!(
         (error.status, error.code.as_str()),
-        (409, "axioma.idempotency.fingerprint_mismatch")
+        (422, "axioma.idempotency.fingerprint_mismatch")
     );
     for _ in 0..2 {
         let e = svc.resume(&bus, &query, &c).await.unwrap_err();

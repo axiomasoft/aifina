@@ -56,10 +56,12 @@ pub(super) async fn seed_art86_fixtures(
 
     sqlx::query(
         "INSERT INTO aifina_cp.cp_tenant_placement (org_id, tenant_account_id, pod_id, db_name, placement_epoch, freeze_state) \
-         VALUES ($1, $2, 'pod_art86', 'aifina_api_p22', 1, 'ACTIVE') ON CONFLICT (org_id) DO NOTHING",
+         VALUES ($1, $2, 'pod_art86', 'aifina_api_p22', 1, 'ACTIVE'), \
+                ($3, $2, 'pod_art86', 'aifina_api_p22', 1, 'ACTIVE') ON CONFLICT (org_id) DO NOTHING",
     )
     .bind(org_alpha)
     .bind(ten_id)
+    .bind(org_beta)
     .execute(su)
     .await
     .map_err(|e| format!("seed cp_tenant_placement: {e}"))?;

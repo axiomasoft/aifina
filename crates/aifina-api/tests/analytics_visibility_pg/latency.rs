@@ -43,6 +43,7 @@ async fn load(admin: &PgPool, pool: &PgPool, c: &TenantCtx) -> Check {
         .await?;
     tx.commit().await?;
     let bus = PgCommandBus::new(placement(pool, &[c]), Arc::new(PerOrgTokenBucket::new()));
+    let bus = pg_session::SessionBus::new(bus, placement(pool, &[c]))?;
     let small = send(&bus, c, posting(13, 1, 1, 1)?).await?;
     let large = send(&bus, c, posting(14, 1, 1, 1)?).await?;
     let insert = async |from: i64, to: i64| -> Check<u64> {

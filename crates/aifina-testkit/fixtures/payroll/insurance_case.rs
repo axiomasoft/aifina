@@ -194,7 +194,13 @@ pub(super) async fn replay(ctx: &TenantCtx, send: &impl AsyncFn(Call) -> Outcome
     assert_eq!(inbound(ctx, certified(), send).await, Ok(true));
     let mut mismatch = certified();
     mismatch.body["benefit"]["priorDays"] = json!(1);
-    assert_eq!(inbound(ctx, mismatch, send).await, Err((409, code.into())));
+    assert_eq!(
+        inbound(ctx, mismatch, send).await,
+        Err((
+            aifina_testkit::document_scenario::idempotency_mismatch_status(code),
+            code.into()
+        ))
+    );
 }
 pub(super) const REJECTED: &str = "SELECT count(*) FROM pay_sedo_eln_case WHERE status='Requested' AND revision=8 AND deadline='2026-06-17' AND certified AND NOT awaiting_earnings";
 pub(super) async fn verdict(ctx: &TenantCtx, accept: bool, send: &impl AsyncFn(Call) -> Outcome) {

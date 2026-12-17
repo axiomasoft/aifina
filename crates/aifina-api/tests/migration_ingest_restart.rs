@@ -1,5 +1,9 @@
 //! Migration intake through authenticated HTTP and PostgreSQL custody.
 #![forbid(unsafe_code)]
+#[path = "support/seat.rs"]
+mod seat;
+#[path = "support/seat_client.rs"]
+mod seat_client;
 use aifina_core::{CommandReceiptId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CustodyBlobRef, FileCustodyPort};
 use aifina_store_pg::{

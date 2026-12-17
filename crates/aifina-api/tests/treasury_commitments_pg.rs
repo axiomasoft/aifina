@@ -1,5 +1,6 @@
 //! Real PG19 approval races, independent debit allocation and restart under FORCE RLS.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/treasury_catalog.rs"]
@@ -8,8 +9,9 @@ mod catalog;
 mod installation;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[path = "support/treasury_commitments.rs"]
@@ -19,7 +21,7 @@ mod transport;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
+    PgPool, PgPreCommitGuard, PgSemanticQuery, PgStoreError, PgTx2Hook,
     metadata_database as database, with_pg_pre_commit_guard, with_pg_tx_hook,
 };
 use aifina_store_sqlite::engines::bank::treasury_requests::{
@@ -43,7 +45,7 @@ const ROLE: &str = "axioma_app";
 static PG: OnceLock<Result<TestPg19, String>> = OnceLock::new();
 
 async fn send(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, ProblemDetails> {
@@ -194,7 +196,7 @@ async fn contend(app: &axum::Router) -> Check<(u64, u64, u64)> {
 }
 
 // Opposite input orders must acquire the same two budget locks in stable ID order.
-async fn batches(bus: &PgCommandBus, c: &TenantCtx, winner: u64) -> Check {
+async fn batches(bus: &crate::pg_session::SessionBus, c: &TenantCtx, winner: u64) -> Check {
     let gate = tokio::sync::Barrier::new(2);
     let run = async |a, b| {
         gate.wait().await;
@@ -215,7 +217,7 @@ async fn batches(bus: &PgCommandBus, c: &TenantCtx, winner: u64) -> Check {
 async fn allocate(
     pool: &PgPool,
     c: &TenantCtx,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     winner: u64,
     other: u64,
 ) -> Check<String> {
@@ -289,17 +291,36 @@ async fn approval_contention_isolation_and_cold_replay() -> Check {
     sqlx::raw_sql(AssertSqlSafe(sql)).execute(tx.conn()).await?;
     tx.commit().await?;
     let (mut pool, base, mut q) = open(pg, &contexts).await?;
-    let mut bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let mut bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let installer = TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.to_owned()
     };
-    activate_license(&bus, &installer, 1).await?;
+    // The contention case has forty-two independent finance principals.
+    let license = aifina_testkit::license::signed_license_for_slots(
+        &aifina_testkit::license::test_signing_key(),
+        c.tenant_id.as_str(),
+        1,
+        "2029-12-31T23:59:59Z",
+        &["app:accounting"],
+        50,
+    )?;
+    command(
+        &bus,
+        &installer,
+        Call::new(
+            "lic.envelope.override",
+            "finance-license",
+            serde_json::from_str(&license)?,
+        ),
+    )
+    .await?;
+    let approvals = transport::seats(&pool, &c).await?;
     command(&bus, &installer, install).await?;
     let root = tempfile::tempdir()?;
     let dir = root.path();
     evidence(dir, &c.org_id, true)?;
-    let (mut web, mut app) = transport::host(pg, &c).await?;
+    let (mut web, mut app) = transport::host(pg, &c, &approvals).await?;
     for call in limits() {
         command(&bus, &c, call).await?;
     }
@@ -343,8 +364,8 @@ async fn approval_contention_isolation_and_cold_replay() -> Check {
             aifina_store_pg::adapters::tax::migrate(&admin).await?;
             let base;
             (pool, base, q) = open(pg, &contexts).await?;
-            bus = licensed_bus(base, placement(&pool, &contexts))?;
-            (web, app) = transport::host(pg, &c).await?;
+            bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
+            (web, app) = transport::host(pg, &c, &approvals).await?;
         }
         let replay = send(&bus, &accountant, settle(winner, 140, "forty")).await?;
         assert!(replay.idempotency_replayed);
@@ -388,7 +409,7 @@ async fn approval_contention_isolation_and_cold_replay() -> Check {
         denied(
             send(&bus, &wrong, limits()[0].to_owned()).await,
             403,
-            "axioma.authz.access_denied",
+            "SEAT_LEASE_INVALID",
         )?;
         counts(&pool, &c, effects(winner, 100)?).await?;
     }

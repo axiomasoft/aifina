@@ -62,14 +62,15 @@ pub(super) async fn upgrade(admin: &PgPool, c: &TenantCtx, fresh: &[String]) -> 
     let contexts = [c, &peers[0], &peers[1]];
     let bundle = publish(1, 0)?.body["bundle"].take();
     let raw = aifina_core::canonicalize_jcs_string(&bundle)?;
+    let digest = first_ast_digest()?;
     for (actor, amounts) in contexts
         .iter()
         .zip([&[50, 25][..], &[50, 25, 25], &[51, 25, 24]])
     {
         sqlx::query("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES($1,$2,1,'Fleet','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{}')").bind(actor.org_id.as_str()).bind(actor.tenant_id.as_str()).execute(&old).await?;
         sqlx::query("INSERT INTO studio_schema_revision(org_id,is_sandbox,module_key,revision_id,bundle_ast_sha256,bundle_jcs)
-            VALUES($1,true,'acme.fleet',$2,'sha256:0447fabd0035060c083f639c3f9a271659629bda37e7a6bab5de7c713a8cadcb',$3)")
-            .bind(actor.org_id.as_str()).bind(FIRST).bind(&raw).execute(&old).await?;
+            VALUES($1,true,'acme.fleet',$2,$3,$4)")
+            .bind(actor.org_id.as_str()).bind(FIRST).bind(&digest).bind(&raw).execute(&old).await?;
         sqlx::query("INSERT INTO studio_schema_head(org_id,is_sandbox,module_key,revision_id,generation) VALUES($1,true,'acme.fleet',$2,1)")
             .bind(actor.org_id.as_str()).bind(FIRST).execute(&old).await?;
         for (i, &amount) in amounts.iter().enumerate() {

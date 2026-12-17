@@ -222,8 +222,10 @@ pub fn scopes(c: &TenantCtx) -> [(TenantCtx, i64, i64, Option<&'static str>); 5]
         ("*", true, 54, 1912, None),
         (DIR, true, 54, 1912, None),
         ("*", false, 52, 1780, None),
-        ("", true, 51, 1721, Some("191")),
-        ("", false, 50, 1656, Some("256")),
+        // Suppress even a pool of 3 or 4 contributors when differencing
+        // the sensitive and direction slices would identify a single party.
+        ("", true, 51, 1721, None),
+        ("", false, 50, 1656, None),
     ]
     .map(|(directions, sensitive, n, total, sealed)| {
         let mut reader = c.clone();

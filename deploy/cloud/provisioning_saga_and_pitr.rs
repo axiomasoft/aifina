@@ -23,7 +23,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{process::Command, sync::OnceLock};
+use std::{os::unix::fs::MetadataExt, process::Command, sync::OnceLock};
 use tower::ServiceExt;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -62,8 +62,22 @@ fn license_keys() -> TrustedKeyRing {
 }
 async fn activate(cp: &PgPool, tenant: &str, seq: i64) -> Res<String> {
     let raw = signed_license_for_account(&test_signing_key(), tenant, seq, "2029-12-31T23:59:59Z")?;
-    let envelope =
-        axioma_core::canonicalize_jcs_string(&serde_json::from_str::<Value>(&raw)?["envelope"])?;
+    // Switch plans on renewal. Existing holds retain the original tariff.
+    let mut payload = serde_json::from_str::<Value>(&raw)?["envelope"]["payload"].take();
+    let plan = if seq == 1 {
+        "addon:ai_subscription"
+    } else {
+        "addon:ai_metered"
+    };
+    payload["planeCTariffler"]["activeSlots"] = json!(["app:accounting", plan]);
+    payload["planeCTariffler"]["tarifflerPolicyEpoch"] = json!(seq);
+    let envelope = aifina_licensing::axlic_issuer::sign_payload_value_as_axlic(
+        KEY_ID,
+        &test_signing_key(),
+        &payload,
+        &license_keys(),
+    )?
+    .envelope_jcs;
     let license = verify_installed_axlic(&envelope, &license_keys(), None)?;
     let result = apply_envelope_to_cp(cp, &license, PlaneAState::Valid, NOW, NOW).await?;
     assert_eq!(
@@ -106,6 +120,10 @@ impl Stack {
         docker(&[
             "run",
             "-d",
+            // Caddy restricts its admin socket to its owner. Match the test
+            // directory owner without granting another user access to the API.
+            "--user",
+            &format!("{}:{}", path.metadata()?.uid(), path.metadata()?.gid()),
             "--name",
             &stack.net,
             "--network",
@@ -156,7 +174,7 @@ async fn post(app: &Router, cmd: &Value, key: &SigningKey, status: u16) -> Res<V
     } else {
         "application/problem+json"
     };
-    assert_eq!(response.headers()["content-type"], mime);
+    assert_eq!(response.headers()["content-type"], mime, "{cmd} {actual}");
     let v: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await?)?;
     assert_eq!(actual, status, "{v}");
     if status != 200 {
@@ -277,6 +295,12 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
     for c in [&create, &payment, &redelivery] {
         assert_eq!(post(&app, c, &key, 200).await?["idempotent_replay"], true);
     }
+    // The two reservation operation IDs have independent receipts for the
+    // same order. Only one instance and one CREATE_DATABASE step may exist.
+    assert_eq!(db.query_row("SELECT count(*) FROM orders WHERE origin_order_line_id=?1 AND instance_id=?2 AND state='DATABASE_READY'",
+        [&line, inst], |row| row.get::<_,i64>(0))?, 1);
+    assert_eq!(db.query_row("SELECT group_concat(target,',' ORDER BY target) FROM operations WHERE origin_order_line_id=?1 AND state=target",
+        [&line], |row| row.get::<_,String>(0))?, "DATABASE_READY,INSTANCE_RESERVED,INSTANCE_RESERVED");
     let drift = command(2, "COMMIT_PLACEMENT");
     reject(&app, &drift, &key, 409, "OPERATION_PAYLOAD_CONFLICT").await?;
     assert_eq!(count().await?, 1);

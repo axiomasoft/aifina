@@ -1,5 +1,8 @@
 //! Durable MCP reports through authenticated HTTP, a routed PG19 bus and immutable custody.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_api::authz_runtime::AuthzRuntime;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CustodyBlobRef, FileCustodyPort};
@@ -99,10 +102,13 @@ async fn exercise(
     let c = contexts[0];
     let org = c.org_id.as_str();
     let (pool, app, _) = host(pg, c, root).await?;
-    let bus = aifina_store_pg::PgCommandBus::new(
+    let bus = pg_session::SessionBus::new(
+        aifina_store_pg::PgCommandBus::new(
+            journal_host::placement_in(&pool, contexts, UPGRADED),
+            Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
+        ),
         journal_host::placement_in(&pool, contexts, UPGRADED),
-        Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
-    );
+    )?;
     for (size, status, code) in ARGUMENT_LIMITS {
         error(&rpc(&app, malformed(size)?, status).await?, status, code)?;
     }
@@ -211,7 +217,7 @@ async fn exercise(
     assert_eq!(report_reads().await?, reads_before);
     let router = journal_host::placement_in(&pool, contexts, UPGRADED);
     let q = aifina_store_pg::PgSemanticQuery::new(router.clone());
-    projection(&q, c, &uri, &claim_before).await?;
+    projection(&q, c, &uri, &claim_before, "aifina.auth.permission_denied").await?;
     let custody = aifina_store_pg::PgFileCustody::new(
         router,
         Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),

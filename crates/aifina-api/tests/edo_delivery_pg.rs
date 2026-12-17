@@ -1,6 +1,9 @@
 //! Runtime-role EDO delivery, populated migration and replay through independent pools.
 #![cfg(test)]
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, TenantPrologueCtx,
@@ -89,6 +92,7 @@ async fn upgrade(pg: &TestPg19, admin: &PgPool, c: &TenantCtx) -> Res {
 async fn isolation(pg: &TestPg19, contexts: &[&TenantCtx]) -> Res {
     let owner = contexts[0];
     let (pool, bus, reads) = open(pg, contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, contexts))?;
     let saved = rows(&pool, owner, CURSORS).await?;
     let data = rows(&pool, owner, ROWS).await?;
     for &other in &contexts[1..] {
@@ -194,6 +198,7 @@ async fn tenant_mailbox_recovery() -> Res {
             .await?;
         }
         let (pool, bus, reads) = open(pg, &contexts).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
         let router = placement(&pool, &contexts);
         let gate = Arc::new(PerOrgTokenBucket::new());
         let store = PgEdoStore(router.clone(), gate.clone());

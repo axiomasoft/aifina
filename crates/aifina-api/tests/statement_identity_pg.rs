@@ -1,5 +1,6 @@
 //! Bank identity, admission and sealed ledger effects through PG19 runtime pools.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[expect(dead_code, reason = "Shared catalog also checks payment orders")]
@@ -17,8 +18,9 @@ mod bank_day;
 mod contract;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[expect(dead_code, reason = "Use the isolated signature verifier environment")]
@@ -27,9 +29,9 @@ mod signed_host;
 #[path = "support/statement_storage.rs"]
 mod storage;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
-use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, metadata_database as database, treasury::PgBankStore,
+    PerOrgTokenBucket, PgPool, metadata_database as database, treasury::PgBankStore,
 };
 use aifina_store_sqlite::engines::bank::{proxyma::deliver, statement::TRANSACTIONS};
 use aifina_testkit::{TestPg19, document_scenario::Call};
@@ -155,7 +157,12 @@ async fn http(pg: &TestPg19, c: &TenantCtx, id: &str) -> Check {
     Ok(())
 }
 
-async fn rollback(admin: &PgPool, pool: &PgPool, bus: &PgCommandBus, c: &TenantCtx) -> Check {
+async fn rollback(
+    admin: &PgPool,
+    pool: &PgPool,
+    bus: &crate::pg_session::SessionBus,
+    c: &TenantCtx,
+) -> Check {
     sqlx::raw_sql("CREATE FUNCTION fail_import_row() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN IF EXISTS(SELECT 1 FROM bnk_statement_tx WHERE org_id=NEW.org_id AND import_id=NEW.import_id)
       THEN RAISE EXCEPTION 'partial import'; END IF; RETURN NEW; END $$;
@@ -227,7 +234,7 @@ async fn routed_statement_replay() -> Check {
                 open_in(pg, &contexts, db).await?
             };
             let router = placement_in(&pool, &contexts, db);
-            let bus = licensed_bus(base, router.clone())?;
+            let bus = pg_session::SessionBus::new(base, router.clone())?;
             let store = PgBankStore(router, Arc::new(PerOrgTokenBucket::new()));
             let write = async |call: Call| -> Check<Receipt> {
                 let r = send(&bus, &c, call).await?;
@@ -290,11 +297,7 @@ async fn routed_statement_replay() -> Check {
                     http(pg, &c, &id).await?;
                 }
                 for call in [file("foreign"), morning()] {
-                    denied(
-                        send(&bus, &wrong, call).await,
-                        403,
-                        "axioma.authz.access_denied",
-                    )?;
+                    denied(send(&bus, &wrong, call).await, 403, "SEAT_LEASE_INVALID")?;
                 }
                 denied(
                     q.execute(

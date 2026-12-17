@@ -13,7 +13,7 @@ tokio::task_local! {
 
 // AuthzCommandBus scopes its own guard over TX2, shadowing the HTTP caller's guard.
 // Run the real authorization check first, then inject the same fault inside that scope.
-struct ApprovalBus(PgCommandBus);
+struct ApprovalBus(aifina_store_pg::PgCommandBus);
 
 impl CommandBus for ApprovalBus {
     fn dispatch<'a>(
@@ -41,7 +41,29 @@ impl CommandBus for ApprovalBus {
     }
 }
 
-pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)> {
+type Grants = std::collections::HashMap<String, axum::http::HeaderValue>;
+
+pub(super) async fn seats(pool: &PgPool, c: &TenantCtx) -> Check<Grants> {
+    let mut headers = Grants::new();
+    for n in 1..=HELD {
+        if n == AUDIT {
+            continue;
+        }
+        let actor = TenantCtx {
+            actor_id: auth(n).principal,
+            session_id: aifina_core::SessionId::from_parts(9, 0, n),
+            ..c.clone()
+        };
+        let grant = seat_client::connect(placement(pool, &[c]), &actor).await?;
+        headers.insert(
+            format!("Bearer user-{n}"),
+            aifina_core::canonicalize_jcs_string(&grant)?.parse()?,
+        );
+    }
+    Ok(headers)
+}
+
+pub(super) async fn host(pg: &TestPg19, c: &TenantCtx, grants: &Grants) -> Check<(PgPool, Router)> {
     let mut configured = Err("no session".to_owned());
     let host = open_http_host(
         pg,
@@ -110,7 +132,21 @@ pub(super) async fn host(pg: &TestPg19, c: &TenantCtx) -> Check<(PgPool, Router)
     )
     .await?;
     configured?;
-    Ok(host)
+    let grants = Arc::new(grants.clone());
+    let app = host.1.layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            if let Some(seat) = req
+                .headers()
+                .get("authorization")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|k| grants.get(k))
+            {
+                req.headers_mut().insert("x-seat-grant", seat.clone());
+            }
+            async move { req }
+        },
+    ));
+    Ok((host.0, app))
 }
 pub(super) async fn submit(
     app: &Router,

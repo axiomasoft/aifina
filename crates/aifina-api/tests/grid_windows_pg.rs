@@ -1,6 +1,9 @@
 //! Account-card HTTP contract over the live application role and a single PG19 host.
 #![forbid(unsafe_code)]
 #![cfg(test)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use aifina_store_pg::{
@@ -274,6 +277,7 @@ async fn authenticated_windows_across_interruption_race_and_replay() -> Check {
     }
     admin.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     for peer in &peers {
         assert!(!command(&bus, peer, post(3)).await?.1);
     }
@@ -302,6 +306,7 @@ async fn authenticated_windows_across_interruption_race_and_replay() -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     let (http, app) = http_host::host(pg, &c).await?;
     Boundary::first(&fetch(&app, request(7), 200).await?)?;
     let barrier = tokio::sync::Barrier::new(3);
@@ -325,6 +330,7 @@ async fn authenticated_windows_across_interruption_race_and_replay() -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     replay(&issued, send(&bus, &c, post(42)).await?);
     let entry = query(&q, &c, "fin.journal_entry", json!({"entryId":issued.0})).await?;
     assert_eq!(entry["identities"][0]["id"], issued.0);

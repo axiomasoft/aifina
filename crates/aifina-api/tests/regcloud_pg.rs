@@ -1,4 +1,7 @@
 //! Signed import against PostgreSQL with real idempotency leases and tenant fences.
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{PgPool, metadata_database as database};
@@ -15,8 +18,7 @@ use tokio::{sync::Barrier, time::timeout};
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[path = "support/tax_predecessor.rs"]
 mod predecessor;
 #[path = "regcloud_pg/regcontent.rs"]
@@ -126,7 +128,7 @@ async fn import(
         } else {
             open(pg, &[&c]).await
         }?;
-        let bus = licensed_bus::licensed_bus(bus, placement_in(&pool, &[&c], db))?;
+        let bus = pg_session::SessionBus::new(bus, placement_in(&pool, &[&c], db))?;
         Ok::<_, String>((pool, bus, reads))
     };
     let (pool, bus, reads) = connect().await?;
@@ -198,12 +200,7 @@ async fn import(
     mismatch.tenant_id = aifina_core::TenantId::generate();
     for (who, call, status, code) in [
         (&c, s.invalid()?, 403, "aifina.authz.access_denied"),
-        (
-            &mismatch,
-            s.apply("tenant"),
-            403,
-            "axioma.authz.access_denied",
-        ),
+        (&mismatch, s.apply("tenant"), 403, "SEAT_LEASE_INVALID"),
         (&manager, s.invalid()?, 422, "aifina.tax.tuf_invalid"),
         (&manager, s.apply("retry"), 500, "aifina.tax.storage_error"),
     ] {

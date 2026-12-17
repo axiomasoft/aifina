@@ -109,7 +109,8 @@ pub(super) async fn certificate(
     let text = Command::new("pdftotext")
         .arg(file.path())
         .arg("-")
-        .output()?;
+        .output()
+        .map_err(|e| format!("pdftotext failed to start: {e}"))?;
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout)?;
     assert!(

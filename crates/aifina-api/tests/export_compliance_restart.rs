@@ -1,5 +1,6 @@
 //! Runtime seller decisions across fresh and populated PostgreSQL installations.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "export_compliance_restart/cases.rs"]
 mod cases;
 #[path = "support/authenticated_http.rs"]
@@ -10,9 +11,9 @@ mod http;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[expect(dead_code, reason = "The default license lacks the seller slot")]
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "export_compliance_restart/scenario.rs"]
 mod scenario;
 #[path = "support/role_tx.rs"]
@@ -21,7 +22,7 @@ mod scoped;
 mod signed;
 use aifina_core::{TenantCtx, jcs_sha256_hex};
 use aifina_ports::{CommandBus, CommandEnvelope, CommandReceipt, QueryRequest, SemanticQuery};
-use aifina_store_pg::{self as pg, PgCommandBus, PgPool, metadata_database as database};
+use aifina_store_pg::{self as pg, PgPool, metadata_database as database};
 use aifina_testkit::{TestPg19, document_scenario::Call};
 use cases::*;
 use journal_host::*;
@@ -217,7 +218,7 @@ async fn isolation(pool: &PgPool, owner: &TenantCtx, other: &TenantCtx, report: 
 }
 
 async fn dispatch(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, aifina_core::ProblemDetails> {
@@ -281,7 +282,7 @@ async fn durable_export_decisions() -> Test {
     let (admin, digest) = install(pg, &contexts).await?;
     let connect = async || {
         let (pool, bus, reads) = open(pg, &contexts).await?;
-        let bus = licensed_bus::licensed_bus(bus, placement(&pool, &contexts))?;
+        let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
         Ok::<_, String>((pool, bus, reads))
     };
     let (pool, bus, reads) = connect().await?;
@@ -409,7 +410,7 @@ async fn durable_export_decisions() -> Test {
         .ok_or("conflict")?;
     assert_eq!(
         (e.status, e.code.as_str()),
-        (409, "axioma.idempotency.fingerprint_mismatch")
+        (422, "axioma.idempotency.fingerprint_mismatch")
     );
     audit(&pool, &owner, &after).await?;
     assert_eq!(history_hash(&pool, &owner).await?, digest);

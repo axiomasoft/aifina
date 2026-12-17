@@ -110,12 +110,14 @@ fn issued_inventory_enforces_missing_file_or_complete_matrix() -> TestResult {
             .try_into()
             .map_err(|_| "key length")?,
     )?;
-    // These signed manifests predate the controls. Never silently classify a
+    // The three federal inventories were re-signed in 4e1aa5f1 with only
+    // wasm_module_sha256 changed. All file entries still predate the controls.
+    // Never silently classify a
     // newly issued archive as a historical missing-file case.
     let mut historical = std::collections::BTreeSet::from([
         "e65be873ce2f55726151f7e5ffe4e40b7516e54c2e89a104525f8305c5e5f0d6",
-        "b2b5296b7c851c7b7a2b60147d10149f243ea8e95d1bff9e55e0dfdfcd97335f",
-        "55ef86c383a3587b232010928e8ce16780c2c9395378e8b462661d3bc05218fa",
+        "abda79158c8e9c5edd3109cdc7b9feda7e5e689aab7adc10905a433ea0d9e064",
+        "b0b941b90026382ecd0abf4743f69f40a72cee059dcadcbfe0b29e66b1a0300e",
         "04b39e1c2101aaf7b72f642f14febf0f6155ed3fc4b2a26362964bde0c68a2c6",
         "ca4f8099b451d579b4da2d2d4c957e996c39237dfe9364a06918196e598eb1a8",
         "793edda4502299ad1c14d27ed29cf4548a7544f47e778abcd451f66cf8ce5af6",
@@ -131,7 +133,7 @@ fn issued_inventory_enforces_missing_file_or_complete_matrix() -> TestResult {
         "bb973e0eb7523985a8ecc293b4618880a0f298f7f4e69d62775f3f65d698c6ec",
         "73d9df3ee5d606915f66dbeac1cd955fcdb9e3711e2cd789d1c64b4cf65728f8",
         "cfa0925e1b1510d6c2d7c7a1dd892e76700ce99767462867aab9c594d1de135b",
-        "b39e9abdf53dafdbeee19bf75ffc536dc71ce5d0b8807642e07de0b0b7b94d0e",
+        "611c26fa1fa575078f7b87234a69343a7f2c351a73add768dcbf7fac903e1cb4",
     ]);
     for pack in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs"))? {
         let releases = pack?.path().join("atcp/releases");

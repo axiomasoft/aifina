@@ -254,7 +254,7 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
     let scope = TenantPrologueCtx::from_verified_tenant_ctx(&ctx, 1, false)?;
     let mut tx = begin_write_tx(&pool, &scope).await?;
     let mut requests = Vec::new();
-    for _ in 0..11 {
+    for _ in 0..12 {
         let id = CommandReceiptId::generate().to_string();
         let lease = CommandReceiptId::generate().to_string();
         sqlx::query("INSERT INTO cmd_receipt(org_id,id,command_type,idempotency_key,payload_sha256,status,lease_token,lease_until_epoch_secs,created_at,updated_at)
@@ -284,6 +284,35 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
         lease_token: hold.lease_token,
         actual_minor: 4321,
     };
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 0);
+    let first = requests.remove(0);
+    let expired = pod.reserve_ai_credits(&ctx, &first).await?;
+    assert!(!expired.idempotent_replayed);
+    let replay = pod.reserve_ai_credits(&ctx, &first).await?;
+    assert!(replay.idempotent_replayed);
+    assert_eq!(replay.operation_key_uuid, expired.operation_key_uuid);
+    assert_eq!(replay.lease_token, expired.lease_token);
+    assert_eq!(replay.ledger.reserved_minor, 5000);
+    let mut tx = begin_write_tx(&pool, &scope).await?;
+    let changed = sqlx::query("UPDATE lic_ai_credit_reservation SET lease_expires_at=now() WHERE org_id=$1 AND operation_key_uuid=$2")
+        .bind(org).bind(&expired.operation_key_uuid).execute(tx.conn()).await?;
+    assert_eq!(changed.rows_affected(), 1);
+    tx.commit().await?;
+    // A different organization on the very same pool cannot release this hold.
+    let other_scope = TenantPrologueCtx::from_verified_tenant_ctx(&other, 1, false)?;
+    let mut tx = begin_write_tx(&pool, &other_scope).await?;
+    let count: i32 = sqlx::query_scalar("SELECT axioma.lic_expire_release_ai_credits()")
+        .fetch_one(tx.conn())
+        .await?;
+    assert_eq!(count, 0);
+    tx.commit().await?;
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 1);
+    assert_eq!(pod.expire_release_stale_credit_leases().await?, 0);
+    let mut tx = begin_write_tx(&pool, &scope).await?;
+    let state: (String,i64,i64) = sqlx::query_as("SELECT r.state,b.reserved_minor,b.spent_minor FROM lic_ai_credit_reservation r JOIN lic_ai_credit_budget b USING(org_id,period_ym) WHERE r.org_id=$1 AND r.operation_key_uuid=$2")
+        .bind(org).bind(&expired.operation_key_uuid).fetch_one(tx.conn()).await?;
+    assert_eq!(state, ("EXPIRED".into(), 0, 0));
+    tx.commit().await?;
     let local = settle(pod.reserve_ai_credits(&ctx, &requests.remove(0)).await?);
     pod.apply_credit_event(&ctx, &local, CreditEvent::Dispatch)
         .await?;
@@ -323,12 +352,13 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
     ledger
         .apply_credit_event(&ctx, &req, CreditEvent::Dispatch)
         .await?;
-    ledger.settle_ai_credits(&ctx, &req).await?;
+    let original = ledger.settle_ai_credits(&ctx, &req).await?;
     pool.close().await;
     cp.close().await;
     let pool = PgPool::connect(&dsn).await?;
     let reopened = store(&pool, &ctx, Some(PgPool::connect(&cp_dsn).await?))?;
     let receipt = reopened.settle_ai_credits(&ctx, &req).await?.ledger;
+    assert_eq!(receipt, original.ledger);
     assert_eq!(
         (
             receipt.reserved_minor,
@@ -337,9 +367,9 @@ async fn budget_and_chat_isolation() -> Result<(), Error> {
         ),
         (0, 4321, 5000)
     );
-    let row:(i64,i64,i64,String,String)=sqlx::query_as("SELECT b.reserved_minor,b.spent_minor,b.configured_limit_minor,r.period_ym,r.state
+    let rows:Vec<(i64,i64,i64,String,String)>=sqlx::query_as("SELECT b.reserved_minor,b.spent_minor,b.configured_limit_minor,r.period_ym,r.state
         FROM aifina_cp.cp_account_ai_credit_budget b JOIN aifina_cp.cp_account_ai_credit_reservation r USING(tenant_account_id,period_ym)
-        WHERE b.tenant_account_id=$1 AND r.id LIKE 'ail_%'").bind(tenant).fetch_one(&admin).await?;
-    assert_eq!(row, (0, 4321, 5000, "2026-12".into(), "SETTLED".into()));
+        WHERE b.tenant_account_id=$1 AND r.id LIKE 'ail_%'").bind(tenant).fetch_all(&admin).await?;
+    assert_eq!(rows, [(0, 4321, 5000, "2026-12".into(), "SETTLED".into())]);
     Ok(())
 }

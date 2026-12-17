@@ -4,18 +4,22 @@
 use aifina_config_payroll::application::egress_verify::issue_efs1_step_up_proof;
 use aifina_config_payroll::application::hr::HrVaultKeys;
 use aifina_core::{PrefixedUlid, TenantCtx};
-use aifina_store_pg::{PgCommandBus, PgSemanticQuery};
+use aifina_store_pg::PgSemanticQuery;
 use aifina_testkit::document_scenario::Call;
 use aifina_testkit::month_close_fixtures::{rub_json, valid_snils};
 use aifina_testkit::month_close_scenario::MonthCloseScenario;
 use serde_json::{Value, json};
 
 pub(super) async fn exercise_pg_egress_and_direction_summary(
-    hosts: (&PgCommandBus, &PgSemanticQuery),
+    hosts: (&crate::pg_session::SessionBus, &PgSemanticQuery),
     owner: &TenantCtx,
     scenario: &MonthCloseScenario,
     host_secret: &[u8; 32],
-    run_cmd: impl AsyncFn(&PgCommandBus, &TenantCtx, Call) -> Result<(String, bool), String>,
+    run_cmd: impl AsyncFn(
+        &crate::pg_session::SessionBus,
+        &TenantCtx,
+        Call,
+    ) -> Result<(String, bool), String>,
     run_qry: impl AsyncFn(&PgSemanticQuery, &TenantCtx, &str, Value) -> Result<Value, String>,
 ) -> Result<Call, String> {
     let (bus, reads) = hosts;
@@ -166,7 +170,7 @@ pub(super) async fn exercise_pg_egress_and_direction_summary(
 pub(super) async fn exercise_http_payroll(
     app: &axum::Router,
     pool: &aifina_store_pg::PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     owner: &TenantCtx,
     mut confirmation: Call,
     journal: &aifina_testkit::payroll_egress::ReceiptJournal,

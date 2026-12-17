@@ -1,11 +1,14 @@
 //! Signed Studio publication and concurrent index repair under the real PG19 application role.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "studio_indexes_pg/catalog.rs"]
 mod catalog;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
     PgPool, PgStoreError, TenantPrologueCtx, adapters::metadata::studio_index::build_on_pod,
@@ -44,7 +47,7 @@ async fn rows(pool: &PgPool, c: &TenantCtx) -> Res<Vec<String>> {
     tx.commit().await?;
     Ok(result)
 }
-async fn interrupted(pool: &PgPool, bus: &aifina_store_pg::PgCommandBus, c: &TenantCtx) -> Res {
+async fn interrupted(pool: &PgPool, bus: &crate::pg_session::SessionBus, c: &TenantCtx) -> Res {
     let org = c.org_id.to_string();
     let err=with_pg_tx_hook(Arc::new(move |tx|{
         let org=org.clone();
@@ -61,6 +64,26 @@ async fn interrupted(pool: &PgPool, bus: &aifina_store_pg::PgCommandBus, c: &Ten
     );
     assert_eq!(rows(pool, c).await?, ["ledger:0:0"]);
     Ok(())
+}
+// The full signed bundle is independently pinned by restored(). The AST
+// digest excludes the attestation and covers the posting hook's WIT world.
+fn first_ast_digest() -> Res<String> {
+    let mut ast = publish(1, 0)?.body["bundle"].take();
+    let attestation = ast["publishGates"]
+        .as_object_mut()
+        .and_then(|gates| gates.remove("attestation"))
+        .ok_or("missing attestation")?;
+    let digest = format!("sha256:{}", aifina_core::jcs_sha256_hex(&ast)?);
+    assert_eq!(attestation["bundleAstSha256"], digest);
+    let world = &mut ast["documents"][0]["proCodeHooks"][0]["wasiWorld"];
+    assert_eq!(world, "aifina:docs/doc-posting-hook@1.0.0");
+    // Check the pre-rename ABI against its original digest as well.
+    *world = "axioma:docs/doc-posting-hook@1.0.0".into();
+    assert_eq!(
+        aifina_core::jcs_sha256_hex(&ast)?,
+        "0447fabd0035060c083f639c3f9a271659629bda37e7a6bab5de7c713a8cadcb"
+    );
+    Ok(digest)
 }
 async fn projection(c: &TenantCtx, generation: i64) -> Res {
     let (pool, app) = http::open_http_host(
@@ -114,7 +137,7 @@ async fn projection(c: &TenantCtx, generation: i64) -> Res {
                 &data["paths"]["/api/v1/studio/modules/{module}/schema"]["get"]["x-aifina-studio"];
             assert_eq!(
                 ir["publishGates"]["attestation"]["bundleAstSha256"],
-                "sha256:0447fabd0035060c083f639c3f9a271659629bda37e7a6bab5de7c713a8cadcb"
+                first_ast_digest()?
             );
             assert_eq!(ir["catalogs"][0]["fields"][0]["indexed"], true);
             assert_eq!(ir["documents"][0]["headerFields"][0]["indexed"], false);
@@ -188,6 +211,7 @@ async fn indexes(
         )
     };
     let (p, bus, q) = open(pg, &[other]).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&p, &[other]))?;
     let independent = publish(1, 0)?;
     let mut blocker = begin_write_tx(pool, &scope(c)?).await?;
     // A prior writer lets CREATE CONCURRENTLY install the invalid catalog row,
@@ -274,6 +298,7 @@ async fn indexes(
 }
 async fn scenario(c: &TenantCtx, serial: Option<bool>) -> Res<(bool, Vec<String>)> {
     let (pool, bus, q) = open(pg()?, &[c]).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[c]))?;
     let first = send(&bus, c, publish(1, 0)?).await?;
     assert!(!first.idempotency_replayed);
     populate(&bus, c).await?;
@@ -298,12 +323,34 @@ async fn scenario(c: &TenantCtx, serial: Option<bool>) -> Res<(bool, Vec<String>
                 let err = send(&bus, c, waybill(n, 9900, false))
                     .await
                     .err()
-                    .ok_or("sandbox write")?;
+                    .ok_or("sandbox waybill without a published branch")?;
+                assert_eq!((err.status,err.code.as_str()),(422,"aifina.studio.invalid_revision"));
+                // The Studio command resolves the sandbox branch. Exercise the
+                // production write guard separately with a non-overlay command.
+                let production = aifina_testkit::document_scenario::Call::new(
+                    "org.direction.create", &format!("direction-{n}"),
+                    json!({"id":aifina_core::PrefixedUlid::generate("dir")?, "name":format!("direction {n}")}),
+                );
+                let err=send(&bus,c,production).await.err().ok_or("sandbox write")?;
                 assert_eq!(
                     (err.status, err.code.as_str()),
                     (403, "axioma.security.rls_violation")
                 );
-                assert!(err.detail.contains("ERR_SANDBOX_WRITE_FORBIDDEN"));
+                assert!(err.detail.contains("\"studio_branch\" for table \"cmd_receipt\""),"{err:?}");
+
+                // RLS rejects the receipt before the downstream production guard.
+                // Confirm the guard independently inside a valid overlay transaction.
+                let branch = TenantPrologueCtx::from_verified_tenant_ctx(c, 1, true)?;
+                let mut tx = begin_write_tx(&pool, &branch).await?;
+                let error = sqlx::query("SELECT axioma.assert_write_admission($1)")
+                    .bind(c.org_id.as_str())
+                    .execute(tx.conn())
+                    .await
+                    .err().ok_or("production admission in sandbox")?;
+                let db = error.as_database_error().ok_or("expected PostgreSQL denial")?;
+                assert_eq!(db.code().as_deref(), Some("42501"));
+                assert!(db.message().starts_with("ERR_SANDBOX_WRITE_FORBIDDEN:"));
+                tx.rollback().await?;
             }
             Ok::<_, Box<dyn std::error::Error>>(())
         })
@@ -313,6 +360,7 @@ async fn scenario(c: &TenantCtx, serial: Option<bool>) -> Res<(bool, Vec<String>
         drop((bus, q));
         pool.close().await;
         let (pool, bus, q) = open(pg()?, &[c]).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[c]))?;
         replay(&bus, &q, c, generation + 200, receipt).await?;
         projection(c, generation + 200).await?;
         pool.close().await;
@@ -339,6 +387,7 @@ async fn studio_index_recovery() -> Res {
     let scopes = [&c, &peer, &other];
     let admin = initialize(pg()?, &scopes).await?;
     let (pool, bus, _) = open(pg()?, &scopes).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &scopes))?;
     let fresh = catalog::inspect(&pool).await?;
     sqlx::raw_sql("ALTER ROLE aifina_migrator PASSWORD 'studio_worker';
         CREATE TABLE ddl_log(tag text);

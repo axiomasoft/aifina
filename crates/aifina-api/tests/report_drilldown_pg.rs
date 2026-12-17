@@ -1,5 +1,8 @@
 //! Runtime PG19, authenticated reports, recovery and signed membership.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{CommandReceiptId, OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
@@ -185,6 +188,7 @@ async fn live_reports() -> Check {
     }
     admin.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     for peer in &peers {
         assert!(!send(&bus, peer, peer_post()).await?.2);
     }
@@ -210,6 +214,7 @@ async fn live_reports() -> Check {
     drop((bus, q));
     pool.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     let d = cash(&q, &c, 609).await?;
     permissions(&q, &c, &peers, &d).await?;
     let barrier = tokio::sync::Barrier::new(2);
@@ -245,6 +250,7 @@ async fn live_reports() -> Check {
             .success()
     );
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     replay(&first, send(&bus, &writer, collection()).await?);
     reconcile(&q, &c, 610).await?;
     authorization::exercise(pg, &c).await?;

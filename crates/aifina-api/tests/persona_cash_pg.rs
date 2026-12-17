@@ -1,14 +1,16 @@
 //! Runtime-role persona pages over authenticated Axum and a reopened PG19 pool.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[expect(dead_code, reason = "Use typed SemanticQuery for persona resolution")]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[path = "support/persona_cash.rs"]
 mod persona_cash;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{BusinessDate, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
     TenantPrologueCtx, metadata_database as database,
@@ -137,7 +139,7 @@ async fn role_specific_screens_and_unsigned_draft_denial() -> Check {
     tx.commit().await?;
     admin.close().await;
     let (pool, bus, reads) = open(pg, &[&c]).await?;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &[&c]))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &[&c]))?;
     c.active_role_id = "org_admin".into();
     licensed_bus::activate_license(&bus, &c, 1).await?;
     c.active_role_id = "chief_accountant".into();

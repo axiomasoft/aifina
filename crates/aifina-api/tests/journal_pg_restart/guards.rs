@@ -1,9 +1,7 @@
 //! Direct SQL under verified tenant GUCs, scope filtering, and serialized close/post admission.
 use super::{command, query};
 use aifina_core::TenantCtx;
-use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
-};
+use aifina_store_pg::{PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use aifina_testkit::{document_scenario::Call, journal_scenario::JournalScenario};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -18,7 +16,7 @@ pub(super) async fn begin<'a>(pool: &'a PgPool, c: &TenantCtx) -> Result<TenantT
 pub(super) async fn exercise(
     admin: &PgPool,
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     c: &TenantCtx,
     other: &TenantCtx,

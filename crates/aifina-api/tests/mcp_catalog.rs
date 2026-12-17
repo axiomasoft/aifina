@@ -42,15 +42,24 @@ fn descriptors_match_contract() {
             "2" | "3" => ("write", "confirm"),
             _ => panic!("invalid tier"),
         };
-        assert_eq!(
-            m["dev.agentools/action"],
-            json!({"sideEffect":effect,"confirmation":confirm,"idempotentCommit":true})
-        );
+        let mut action =
+            json!({"sideEffect":effect,"confirmation":confirm,"idempotentCommit":true});
+        let settlement = tool.id == ToolId::Federation(1);
+        if settlement {
+            action["side_effect"] = json!(effect);
+            action["idempotent_commit"] = json!(true);
+            let schema: Value = serde_json::from_str(include_str!(
+                "../../../contracts/schemas/f01-deal-settlement.v1.schema.json"
+            ))
+            .unwrap();
+            assert_eq!(d["outputSchema"], schema);
+        }
+        assert_eq!(m["dev.agentools/action"], action);
         let hints = json!({"readOnlyHint":fields.contains(&"read_only"),"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
         assert_eq!(d["annotations"], hints);
         assert_eq!(m["annotations"], hints);
         assert_eq!(d["inputSchema"]["additionalProperties"], false);
-        assert_eq!(d.as_object().unwrap().len(), 6);
+        assert_eq!(d.as_object().unwrap().len(), 6 + usize::from(settlement));
         assert_eq!(m.as_object().unwrap().len(), 7);
         assert_eq!(d["inputSchema"].as_object().unwrap().len(), 4);
         assert_eq!(d["inputSchema"]["type"], "object");
@@ -105,7 +114,11 @@ fn descriptors_match_contract() {
 fn check_example_schema(validator: &jsonschema::Validator, id: &str, descriptor: &Value) {
     use jsonschema::error::ValidationErrorKind as Kind;
     let mut expected = vec![
-        "+x-provenance",
+        if id == "F01" {
+            "+outputSchema,x-provenance"
+        } else {
+            "+x-provenance"
+        },
         "/_meta+ability,ai_forbidden,annotations,id,tier",
         "/_meta-com.axioma/security",
         "/annotations-title",
@@ -125,6 +138,9 @@ fn check_example_schema(validator: &jsonschema::Validator, id: &str, descriptor:
             "/inputSchema/properties:propertyName",
         ]),
         _ => {}
+    }
+    if id == "F01" {
+        expected.push("/_meta/dev.agentools~1action+idempotent_commit,side_effect");
     }
     let mut actual = Vec::new();
     for error in validator.iter_errors(descriptor) {

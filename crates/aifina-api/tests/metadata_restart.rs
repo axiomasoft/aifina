@@ -1,4 +1,9 @@
 //! PostgreSQL 19 contract using the tenant transaction and a new connection pool on reopen.
+#[path = "support/journal_command.rs"]
+mod journal_host;
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
@@ -25,21 +30,28 @@ fn ctx() -> TenantCtx {
 async fn open(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+) -> Result<(PgPool, pg_session::SessionBus, PgSemanticQuery), String> {
     let pool = PgPool::connect(&pg.dsn(DB, "aifina_runtime", "metadata_runtime"))
         .await
         .map_err(|e| e.to_string())?;
     let router = placement(&pool, contexts);
     Ok((
         pool,
-        PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+        pg_session::SessionBus::new(
+            PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+            router.clone(),
+        )?,
         PgSemanticQuery::new(router),
     ))
 }
 fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<PlacementRouter> {
     placement::placement_in(pool, contexts, DB)
 }
-async fn command(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Result<(String, bool), String> {
+async fn command(
+    bus: &crate::pg_session::SessionBus,
+    c: &TenantCtx,
+    call: Call,
+) -> Result<(String, bool), String> {
     let result = bus
         .dispatch(
             c,

@@ -1,7 +1,11 @@
 //! Exercise report delivery through the public HTTP router.
 #![forbid(unsafe_code)]
+#[path = "support/journal_command.rs"]
+mod journal_host;
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_api::{ApiConfig, ApiState, BearerSession};
 use aifina_core::{
     ActorId, ActorKind, ProblemDetails, SessionId, TenantCtx, canonicalize_jcs_bytes,

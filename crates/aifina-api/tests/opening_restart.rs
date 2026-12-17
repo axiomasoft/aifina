@@ -1,5 +1,8 @@
 //! Cutover through authenticated migration commands on an upgraded PostgreSQL 19 store.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_migration::opening::REPORT;
 use aifina_ports::{CustodyBlobRef, FileCustodyPort};
@@ -26,8 +29,7 @@ use http::jwt_harness;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[expect(
     dead_code,
     reason = "Only the historical data and digest helpers are shared with intake"
@@ -103,7 +105,7 @@ async fn opening(pg: &TestPg19, admin: &PgPool, c: &TenantCtx, root: &std::path:
         ],
     )
     .await?;
-    licensed_bus::activate_license(&bus, c, 1).await?;
+    licensed_bus::activate_license(bus.as_ref(), c, 1).await?;
     let send =
         async |call: Call| vat_http::http_cmd(&app, vat_http::sess_for(call.key), call).await;
     let (unit, event) = donor::provision(&send, rel.request).await?;
@@ -255,6 +257,8 @@ async fn postgres_cutover() -> Check {
             .fetch_all(tx.conn())
             .await?;
         tx.rollback().await?;
+        let bus =
+            pg_session::SessionBus::new(bus, journal_host::placement_in(&pool, &[&c], HISTORY))?;
         return revisions::process(stop.parse()?, ids, async |call| {
             journal_host::command(&bus, &c, call).await
         })
@@ -286,11 +290,11 @@ async fn postgres_cutover() -> Check {
     let session = async || -> Check<_> {
         let (pool, bus, reads) =
             journal_host::open_in(pg, &[&c, &sibling, &foreign], HISTORY).await?;
-        Ok((
-            pool,
+        let bus = pg_session::SessionBus::new(
             bus.with_migration_keyring(keyring(root.path())?),
-            reads,
-        ))
+            journal_host::placement_in(&pool, &[&c], HISTORY),
+        )?;
+        Ok((pool, bus, reads))
     };
     let (a, bus, _) = session().await?;
     let (b, peer, _) = session().await?;

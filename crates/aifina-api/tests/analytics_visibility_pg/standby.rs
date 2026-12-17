@@ -1,6 +1,6 @@
 //! Physical replay in a second PGDATA inside the one disposable container.
 use super::*;
-use aifina_store_pg::{PgCommandBus, PgSemanticQuery, PgStoreError, ReadRouteTarget};
+use aifina_store_pg::{PgSemanticQuery, PgStoreError, ReadRouteTarget};
 use std::process::Command;
 
 pub(super) fn postgres(pg: &TestPg19, script: &str) -> Check {
@@ -39,7 +39,7 @@ pub(super) fn port(pg: &TestPg19) -> Check<u16> {
 pub(super) async fn exercise(
     pg: &TestPg19,
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     owner: &TenantCtx,
 ) -> Check<Issued> {
     postgres(pg,"case $(stat -f -c %T /var/lib/postgresql) in tmpfs|ramfs) exit 1;; esac

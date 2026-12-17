@@ -38,7 +38,7 @@ pub(super) fn request() -> CommandEnvelope {
 pub(super) async fn queued(
     pool: &PgPool,
     c: &TenantCtx,
-    bus: &aifina_store_pg::PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
 ) -> Check<(String, String)> {
     let err = with_pg_pre_commit_guard(
         Arc::new(|| Box::pin(async { Err(PgStoreError::Backend("bank precommit".into())) })),
@@ -74,7 +74,7 @@ pub(super) async fn bootstrap(
 ) -> Check<(
     PgPool,
     PgPool,
-    aifina_store_pg::PgCommandBus,
+    crate::pg_session::SessionBus,
     aifina_store_pg::PgSemanticQuery,
 )> {
     let c = contexts[0];
@@ -91,7 +91,7 @@ pub(super) async fn bootstrap(
         .await?;
     tx.commit().await?;
     let (pool, base, reads) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let bus = crate::pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let author = TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.clone()

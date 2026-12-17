@@ -1,10 +1,12 @@
 //! Runtime stock posting, paired isolation and recovery on historical PostgreSQL catalogs.
 #![cfg(test)]
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::*;
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue,
-    apply_data_plane_p23_migrations, metadata_database as database,
+    PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue, apply_data_plane_p23_migrations,
+    metadata_database as database,
 };
 use aifina_testkit::{TestPg19, document_scenario::Call};
 use sqlx::AssertSqlSafe;
@@ -204,7 +206,7 @@ async fn verify(pool: &PgPool, c: &TenantCtx, peer: TenantCtx, sha: &str) -> Che
     }
     Ok(())
 }
-async fn send_as(bus: &PgCommandBus, c: &TenantCtx, call: Call) -> Outcome {
+async fn send_as(bus: &crate::pg_session::SessionBus, c: &TenantCtx, call: Call) -> Outcome {
     let mut user = c.clone();
     user.correlation_id = CommandReceiptId::generate();
     if matches!(call.key, RECORD | "inventory.stocktake.open") {
@@ -258,6 +260,32 @@ async fn postgres_reconciliation() -> Check {
         peer.tenant_id = c.tenant_id.clone();
         let (db, digest) = install(pg, name, sha, &c, &peer, &expected).await?;
         let (pool, bus, reads) = journal_host::open_in(pg, &[&c, &peer], name).await?;
+        let bus = pg_session::SessionBus::new(
+            bus,
+            journal_host::placement_in(&pool, &[&c, &peer], name),
+        )?;
+        let signed = aifina_testkit::license::signed_license_for_slots(
+            &aifina_testkit::license::test_signing_key(),
+            c.tenant_id.as_str(),
+            1,
+            "2029-12-31T23:59:59Z",
+            &["app:accounting", "conf:trade_warehouse"],
+            10,
+        )?;
+        let admin = TenantCtx {
+            active_role_id: "org_admin".into(),
+            ..c.clone()
+        };
+        journal_host::command(
+            &bus,
+            &admin,
+            Call::new(
+                "lic.envelope.override",
+                "warehouse-license",
+                serde_json::from_str(&signed)?,
+            ),
+        )
+        .await?;
         sqlx::raw_sql("CREATE FUNCTION reject_atp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'late stock failure'; END $$;
         CREATE TRIGGER reject_atp BEFORE INSERT ON sys_outbox FOR EACH ROW WHEN(NEW.topic='StockAtpChangedEvent') EXECUTE FUNCTION reject_atp();").execute(&db).await?;
         let send = async |call| send_as(&bus, &c, call).await;
@@ -321,6 +349,10 @@ async fn postgres_reconciliation() -> Check {
         drop((bus, reads));
         pool.close().await;
         let (pool, bus, reads) = journal_host::open_in(pg, &[&c, &peer], name).await?;
+        let bus = pg_session::SessionBus::new(
+            bus,
+            journal_host::placement_in(&pool, &[&c, &peer], name),
+        )?;
         saved
             .replay(
                 async |call| send_as(&bus, &c, call).await,

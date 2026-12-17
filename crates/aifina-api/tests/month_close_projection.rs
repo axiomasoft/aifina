@@ -1,5 +1,6 @@
 //! Prospective year close, sensitive analytics and signed rollover on PG19.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(
     dead_code,
     reason = "This contract only uses authenticated GET requests"
@@ -22,15 +23,16 @@ mod guards_and_upgrade;
 )]
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
 #[path = "month_close_pg_restart/licensed_host.rs"]
 mod licensed_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 
 use aifina_core::{TenantCtx, jcs_sha256_hex};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
+    PgPool, PgSemanticQuery, TenantPrologueCtx, TenantTx, TenantTxPrologue,
     metadata_database as database,
 };
 use aifina_testkit::{TestPg19, document_scenario::Call};
@@ -64,7 +66,7 @@ fn payroll_handler(
 
 struct Pg<'a> {
     admin: &'a PgPool,
-    bus: &'a PgCommandBus,
+    bus: &'a crate::pg_session::SessionBus,
     reads: &'a PgSemanticQuery,
     c: &'a TenantCtx,
     app: Router,
@@ -73,7 +75,7 @@ struct Pg<'a> {
 impl<'a> Pg<'a> {
     async fn new(
         admin: &'a PgPool,
-        bus: &'a PgCommandBus,
+        bus: &'a crate::pg_session::SessionBus,
         reads: &'a PgSemanticQuery,
         c: &'a TenantCtx,
     ) -> Res<Self> {

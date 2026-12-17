@@ -1,5 +1,6 @@
 //! Production command, HTTP lease recovery and app-role isolation on PG19.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "posting_recovery_pg/catalog.rs"]
 mod catalog;
 #[path = "posting_recovery_pg/enrichment.rs"]
@@ -8,6 +9,8 @@ mod enrichment;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{
     CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex,
 };
@@ -86,7 +89,7 @@ async fn wire(app: &Router, post: &Call) -> Res<(u16, bool, Bytes)> {
     assert_eq!(bytes, canonicalize_jcs_bytes(&body)?);
     Ok((status.as_u16(), replay, bytes))
 }
-async fn interruption(bus: &aifina_store_pg::PgCommandBus, c: &TenantCtx, post: &Call) -> Res {
+async fn interruption(bus: &crate::pg_session::SessionBus, c: &TenantCtx, post: &Call) -> Res {
     let org = c.org_id.to_string();
     const STAGED: &str = "SELECT EXISTS(SELECT FROM doc_header WHERE org_id=$1 AND status='POSTED')
         AND (SELECT count(*) FROM fin_journal_line WHERE org_id=$1)=16
@@ -129,6 +132,7 @@ async fn failures(c: &TenantCtx, post: &Call) -> Res<String> {
         journal_host::placement(&single, &[c]),
         Arc::new(aifina_store_pg::PerOrgTokenBucket::new()),
     );
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&single, &[c]))?;
     let backend = async || {
         sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
             .fetch_one(&single)
@@ -186,6 +190,7 @@ async fn concurrent(
     let (a, left) = app(c).await?;
     let (b, right) = app(c).await?;
     let (pool, bus, _) = journal_host::open(pg()?, &[peer]).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[peer]))?;
     let barrier = tokio::sync::Barrier::new(3);
     let run = async |router: &Router| {
         barrier.wait().await;
@@ -234,6 +239,7 @@ async fn authenticated_epoch_recovery_and_paired_isolation() -> Res {
     let contexts = [&c, &sibling, &other, &serial, &primary];
     let admin = journal_host::initialize(pg()?, &contexts).await?;
     let (pool, bus, q) = journal_host::open(pg()?, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let fresh = catalog::inspect(&pool).await?;
     catalog::upgrade(&admin, &c, &fresh).await?;
     primary_route(&admin, &primary).await?;
@@ -270,6 +276,7 @@ async fn authenticated_epoch_recovery_and_paired_isolation() -> Res {
     let receipt = failures(&c, &post).await?;
     let (lost, peer_id) = concurrent(&c, &post, &receipt, &other, tenant).await?;
     let (pool, bus, q) = journal_host::open(pg()?, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let state = check(&pool, &c, DOC, Some(&receipt)).await?;
     assert_eq!(state.0, serial_state.0);
     assert_eq!(check(&pool, &other, DOC, Some(&peer_id)).await?.0, state.0);

@@ -1,5 +1,6 @@
 //! Saved instructions through authenticated Axum, fenced PG19 dispatch and statement settlement.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(
     dead_code,
     reason = "Use the HTTP client with the authority-bound host"
@@ -18,8 +19,9 @@ mod delivery;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[expect(dead_code, reason = "Only the deployed shape and parent are needed")]
@@ -28,8 +30,8 @@ mod shapes;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{
-    PerOrgTokenBucket, PgCommandBus, PgPool, PgStoreError, metadata_database as database,
-    treasury::PgBankStore, with_pg_pre_commit_guard,
+    PerOrgTokenBucket, PgPool, PgStoreError, metadata_database as database, treasury::PgBankStore,
+    with_pg_pre_commit_guard,
 };
 use aifina_store_sqlite::engines::bank::{
     payment_orders::VIEW, proxyma::deliver, statement::TRANSACTIONS,
@@ -306,7 +308,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     let bank = Arc::new(Gateway::default());
     let vault = Arc::new(aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
     let (pool, base, _) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let mut author = c.to_owned();
     author.active_role_id = "org_admin".into();
     activate_license(&bus, &author, 1).await?;
@@ -345,7 +347,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let (pool, base, q) = open(pg, &contexts).await?;
     let router = placement(&pool, &contexts);
-    let bus = licensed_bus(base, router.clone())?;
+    let bus = pg_session::SessionBus::new(base, router.clone())?;
     let (state, app) = http::host(&pool, &c, dir.path(), &bank, vault).await?;
     let before = bank.lookups.load(SeqCst);
     bank.duplicate.get_or_init(|| tokio::sync::Barrier::new(2));
@@ -388,7 +390,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     pool.close().await;
     aifina_store_pg::adapters::tax::migrate(&admin).await?;
     let (pool, base, q) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     let replay = bus.dispatch(&c, env(order(true))).await?;
     assert!(replay.idempotency_replayed);
     assert_eq!(replay.cmd_receipt_id, saved.cmd_receipt_id);
@@ -399,10 +401,7 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
         .await
         .err()
         .ok_or("tenant write")?;
-    assert_eq!(
-        (err.status, err.code.as_str()),
-        (403, "axioma.authz.access_denied")
-    );
+    assert_eq!((err.status, err.code.as_str()), (403, "SEAT_LEASE_INVALID"));
     let err = q
         .execute(
             &wrong,

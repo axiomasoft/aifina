@@ -1,14 +1,16 @@
 //! Runtime-role Studio admission, durable upgrades and generation competition on PG19.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{ProblemDetails, SessionId, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
-    PgCommandBus, PgPool, PgSemanticQuery, PgStoreError, TenantPrologueCtx,
-    metadata_database as database,
+    PgPool, PgSemanticQuery, PgStoreError, TenantPrologueCtx, metadata_database as database,
     tenant_tx::{begin_read_tx, begin_write_tx},
     with_pg_sandbox_mode, with_pg_tx_hook,
 };
@@ -33,12 +35,14 @@ fn scope(ctx: &TenantCtx, sb: bool) -> Res<TenantPrologueCtx> {
 struct Runtime {
     ctx: TenantCtx,
     pool: PgPool,
-    bus: PgCommandBus,
+    bus: crate::pg_session::SessionBus,
     reads: PgSemanticQuery,
 }
 impl Runtime {
     async fn start(ctx: TenantCtx) -> Res<Self> {
         let (pool, bus, reads) = open(pg()?, &[&ctx]).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&ctx]))?;
+        bus.grant(&ctx).await?;
         Ok(Self {
             ctx,
             pool,
@@ -413,6 +417,12 @@ async fn http_branch(c: &TenantCtx, sb: bool) -> Res {
 
 #[tokio::test]
 async fn studio_history_under_force_rls() -> Res {
+    pg_session::CLIENTS
+        .scope(Default::default(), studio_history())
+        .await
+}
+
+async fn studio_history() -> Res {
     if !publisher("studio_history_under_force_rls")? {
         return Ok(());
     }

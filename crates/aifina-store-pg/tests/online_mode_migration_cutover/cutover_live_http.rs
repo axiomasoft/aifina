@@ -278,7 +278,7 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
     let mut su_src_conn = su_src.acquire().await.map_err(|e| e.to_string())?;
     let mut su_dst_conn = su_dst.acquire().await.map_err(|e| e.to_string())?;
     for &tbl in MIGRATION_TABLE_DAG {
-        let s_rows = read_pg_table_canonical_rows(&mut su_src_conn, org.as_str(), tbl, None)
+        let mut s_rows = read_pg_table_canonical_rows(&mut su_src_conn, org.as_str(), tbl, None)
             .await
             .map_err(|e| e.to_string())?;
         let d_rows = read_pg_table_canonical_rows(&mut su_dst_conn, org.as_str(), tbl, None)
@@ -298,6 +298,18 @@ async fn live_http_10k_cutover_zero_read_pause_and_single_commit_both_modes() ->
             d_rows.len(),
             "row count parity mismatch on `{tbl}`"
         );
+        if tbl == "sys_tenant_sync_seq" {
+            // One pre-fence switch was copied with the snapshot. The three
+            // subsequent commits each advance the destination cursor exactly once.
+            assert_eq!(s_rows.len(), 1);
+            let seq = s_rows[0]["last_commit_seq"]
+                .as_str()
+                .ok_or("missing source cursor")?
+                .parse::<i64>()
+                .map_err(|e| e.to_string())?;
+            s_rows[0]["last_commit_seq"] = json!((seq + 3).to_string());
+            assert_eq!(s_rows, d_rows, "unexpected post-cutover commit sequence");
+        }
         let sv = precompute_table_buckets(tbl, &s_rows)?;
         let dv = precompute_table_buckets(tbl, &d_rows)?;
         assert_eq!(

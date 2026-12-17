@@ -1,5 +1,8 @@
 //! Check sealed journal coverage at each committed prefix using the real PG19 role.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope};
 use aifina_store_pg::{
@@ -169,8 +172,8 @@ async fn isolation(
 async fn blocked(pool: &PgPool, pid: i32, sequence: bool) -> Check<i32> {
     Ok(tokio::time::timeout(Duration::from_secs(8), async {
         loop {
-            if let Some((waiter,allocating)) = sqlx::query_as::<_, (i32,bool)>(
-                "SELECT pid,query LIKE '%INSERT INTO fin_journal_sequence%' FROM pg_stat_activity WHERE datname=current_database()
+            if let Some((waiter, statement)) = sqlx::query_as::<_, (i32, String)>(
+                "SELECT pid,query FROM pg_stat_activity WHERE datname=current_database()
               AND usename=current_user AND $1=ANY(pg_blocking_pids(pid))",
             )
             .bind(pid)
@@ -178,7 +181,10 @@ async fn blocked(pool: &PgPool, pid: i32, sequence: bool) -> Check<i32> {
             .await?
             {
                 if sequence {
-                    assert!(allocating, "writer blocked before the sequence allocator");
+                    assert!(
+                        statement.contains("INSERT INTO fin_journal_sequence"),
+                        "writer blocked before the sequence allocator on {statement}"
+                    );
                 }
                 return Ok::<_, sqlx::Error>(waiter);
             }
@@ -309,6 +315,7 @@ async fn serialized_horizons_and_restart() -> Check {
       CREATE TRIGGER wait_seal AFTER INSERT ON fin_entry_seal FOR EACH ROW EXECUTE FUNCTION hold_seal()").execute(&admin).await?;
     admin.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     current(&q, &c, 0).await?;
     for peer in &peers {
         assert!(!command(&bus, peer, post(1)).await?.1);
@@ -341,7 +348,22 @@ async fn serialized_horizons_and_restart() -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     assert_eq!(prefix, scan(&pool, &c, 99, 0).await?);
+    // Two concurrent writers must reach the sequence allocator. Establish
+    // an already-recorded license time within tolerated clock skew so the
+    // first writer does not also hold the license high-water update lock.
+    let mut tx = begin_write_tx(&pool, &prologue(&c)?).await?;
+    let hwm = jiff::Timestamp::now().as_second() + 30;
+    sqlx::query(
+        "SELECT axioma.lic_advance_clock_or_tamper(scope_key, $2, $2, FALSE, NULL, NULL)
+        FROM lic_org_scope_binding WHERE org_id=$1",
+    )
+    .bind(c.org_id.as_str())
+    .bind(hwm)
+    .fetch_one(tx.conn())
+    .await?;
+    tx.commit().await?;
     race(&pool, &c, &bus, &q, &cursor).await?;
     let end = stream(102..=300, async |call| send(&bus, &c, call).await).await?;
     stream(1..=300, async |call| send(&bus, &serial, call).await).await?;
@@ -355,6 +377,7 @@ async fn serialized_horizons_and_restart() -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     replay(&end, send(&bus, &c, post(300)).await?);
     assert_eq!(before, scan(&pool, &c, 300, 454).await?);
     for _ in 0..2 {

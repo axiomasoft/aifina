@@ -146,7 +146,7 @@ async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Router), String
     let reads = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
-        router,
+        router.clone(),
         admission,
         bus,
         reads,
@@ -183,7 +183,12 @@ async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Router), String
             read_sensitive: false,
         },
     );
-    Ok((pool, crate::jwt_harness::router(Arc::new(state))))
+    #[path = "../support/seat_http.rs"]
+    mod seat_http;
+    Ok((
+        pool,
+        seat_http::client(router, ctx, crate::jwt_harness::router(Arc::new(state))).await?,
+    ))
 }
 
 async fn http_post(

@@ -1,5 +1,8 @@
 //! Runtime-role annual evidence, interrupted custody, concurrent approval and restart.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_ports::CommandBus;
 use aifina_store_pg::{
@@ -205,12 +208,14 @@ async fn annual(pg: &TestPg19, name: &str, full: bool, race: bool) -> TestRes<s:
     sqlx::query("INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES('cur_01J00000000000000000000643','RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING").execute(&admin).await?;
     prior::catalog(&admin, TABLES, EDGES).await?;
     fixture(&admin, &c, s::seed(&c, true, full)?).await?;
-    let open_host = async || {
-        if name == DB {
+    let open_host = async || -> TestRes<_> {
+        let (pool, bus, q) = if name == DB {
             open(pg, &contexts).await
         } else {
             open_in(pg, &contexts, name).await
-        }
+        }?;
+        let bus = pg_session::SessionBus::new(bus, placement_in(&pool, &contexts, name))?;
+        Ok((pool, bus, q))
     };
     let vault = |pool: &PgPool| {
         PgFileCustody::new(

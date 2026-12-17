@@ -1,9 +1,12 @@
 //! Primary graphs through runtime-role PG19, independent sessions and the HTTP lease.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "metadata_restart/http_host.rs"]
 mod http_host;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 include!("support/primary_pg.rs");
 const DB: &str = "primary_posting";
 

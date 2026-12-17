@@ -1,4 +1,6 @@
 //! Signed attendance imports across populated upgrades, committed response loss and reopen.
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_api::{ApiConfig, ApiState, build_router, wire::WireSignatureInput};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_core::{ActorKind, TenantCtx, canonicalize_jcs_bytes, canonicalize_jcs_string};
@@ -207,6 +209,7 @@ impl Host {
         if let Some(pg) = &self.server {
             let bus =
                 pg::PgCommandBus::new(pg.placement()?, Arc::new(pg::PerOrgTokenBucket::new()));
+            let bus = pg_session::SessionBus::new(bus, pg.placement()?)?;
             bus.dispatch(
                 &c,
                 CommandEnvelope {
@@ -287,7 +290,10 @@ async fn exercise(server: Option<&TestPg19>) -> Check {
         .finish();
     scenario(server).with_subscriber(subscriber).await?;
     let text = std::fs::read_to_string(log.path())?;
-    assert!(text.contains("attendance interruption"));
+    assert!(text.contains("internal error returned to client"));
+    assert!(text.contains("aifina.tax.storage_error"));
+    assert!(text.contains("correlation_id="));
+    assert!(!text.contains("attendance interruption"));
     revisions::private(&text);
     Ok(())
 }

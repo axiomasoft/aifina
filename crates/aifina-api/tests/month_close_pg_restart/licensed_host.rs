@@ -4,7 +4,7 @@ use super::{
     payroll_handler, placement,
 };
 use aifina_core::TenantCtx;
-use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
 use aifina_testkit::{
     TestPg19, month_close_fixtures::seed_weekday_production_calendar_sql,
     month_close_scenario::seed_month_close_tax_pack_sql,
@@ -15,15 +15,18 @@ pub(super) async fn open_with_payroll(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
     journal: Arc<aifina_testkit::payroll_egress::ReceiptJournal>,
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+) -> Result<(PgPool, crate::pg_session::SessionBus, PgSemanticQuery), String> {
     let (pool, bus, reads) = open(pg, contexts).await?;
     // HR hires require the same external custody across host restarts.
     static KEYS: std::sync::LazyLock<Arc<aifina_org::pii_vault::InMemoryExternalRetentionKeyring>> =
         std::sync::LazyLock::new(Arc::default);
     let bus = licensed_bus(bus, placement(&pool, contexts))?.with_migration_keyring(KEYS.clone());
     Ok((
-        pool,
-        bus.with_payroll_handler(payroll_handler(journal)),
+        pool.clone(),
+        crate::pg_session::SessionBus::new(
+            bus.with_payroll_handler(payroll_handler(journal)),
+            placement(&pool, contexts),
+        )?,
         reads,
     ))
 }

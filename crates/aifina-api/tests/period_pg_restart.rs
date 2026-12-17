@@ -1,5 +1,8 @@
 //! Concurrent first close and journal posting, scoped override, statutory routing,
 //! UKD/ISF adjustments, delta costing, RLS isolation, and durable replay on PG 19.
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{DocumentId, TenantCtx};
 use aifina_store_pg::{PgPool, TenantPrologueCtx, TenantTx, TenantTxPrologue};
 use aifina_testkit::{
@@ -70,7 +73,7 @@ fn period_owner(chief: &TenantCtx) -> TenantCtx {
 }
 
 async fn command_as(
-    bus: &aifina_store_pg::PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     chief: &TenantCtx,
     owner: &TenantCtx,
     call: Call,
@@ -90,6 +93,7 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     let owner = period_owner(&chief);
     let admin = ensure_schema_and_orgs(pg, &[&chief]).await?;
     let (pool, bus, reads) = open(pg, &[&chief]).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&chief]))?;
     let data = journal_scenario::exercise(
         async |c| command_as(&bus, &chief, &owner, c).await,
         async |k: &str, v| query(&reads, &chief, k, v).await,
@@ -152,6 +156,7 @@ async fn close_and_post_serialize_and_override_survives_restart() -> Result<(), 
     drop((reads, bus));
     pool.close().await;
     let (pool, bus, reads) = open(pg, &[&chief]).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&chief]))?;
     period_scenario::verify(
         &receipt,
         async |c| command_as(&bus, &chief, &owner, c).await,
@@ -205,6 +210,8 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     let admin = ensure_schema_and_orgs(pg, &[&chief, &foreign]).await?;
 
     let (pool, bus, reads) = open(pg, &[&chief, &foreign]).await?;
+    let bus =
+        pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&chief, &foreign]))?;
     let scenario = exercise_statutory_and_adjustments(
         async |c| command_as(&bus, &chief, &owner, c).await,
         async |k: &str, v| query(&reads, &chief, k, v).await,
@@ -299,6 +306,8 @@ async fn statutory_ukd_isf_and_cost_adjustment_survive_pg_restart() -> Result<()
     drop((reads, bus));
     pool.close().await;
     let (pool, bus, reads) = open(pg, &[&chief, &foreign]).await?;
+    let bus =
+        pg_session::SessionBus::new(bus, journal_host::placement(&pool, &[&chief, &foreign]))?;
     scenario
         .verify_restart(
             async |c| command_as(&bus, &chief, &owner, c).await,

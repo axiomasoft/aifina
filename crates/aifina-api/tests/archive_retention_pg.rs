@@ -1,13 +1,15 @@
 //! Runtime-role archive custody under concurrent writes and database restarts.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/archive_subject.rs"]
 mod archive_subject;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{
     CommandBus, CommandEnvelope, CustodyBlobRef, FileCustodyPort, QueryRequest, SemanticQuery,
@@ -83,7 +85,7 @@ fn envelope(c: Call) -> CommandEnvelope {
 }
 struct Host {
     pool: PgPool,
-    bus: PgCommandBus,
+    bus: crate::pg_session::SessionBus,
     reads: PgSemanticQuery,
     cas: Arc<PgFileCustody>,
 }
@@ -91,7 +93,7 @@ impl Host {
     async fn start(pg: &TestPg19, all: &[&TenantCtx]) -> Res<Self> {
         let (pool, bus, reads) = open(pg, all).await?;
         let router = placement(&pool, all);
-        let bus = licensed_bus(bus, router.clone())?;
+        let bus = pg_session::SessionBus::new(bus, router.clone())?;
         let cas = Arc::new(PgFileCustody::new(
             router,
             Arc::new(PerOrgTokenBucket::new()),

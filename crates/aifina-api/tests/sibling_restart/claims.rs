@@ -13,10 +13,7 @@ impl Cluster {
         let [left, right] = tokens;
         let launch = |r: &Replica, token: String| {
             let barrier = barrier.clone();
-            let r = Replica {
-                state: r.state.clone(),
-                app: r.app.clone(),
-            };
+            let r = r.clone();
             let (path, key, body) = (path.to_owned(), key.to_owned(), body.to_owned());
             tokio::spawn(async move {
                 barrier.wait().await;

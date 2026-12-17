@@ -1,5 +1,8 @@
 //! Runtime-role detached evidence through fenced writes, pool restarts and the real PG19 policies.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_store_pg::{
     self as pg, PerOrgTokenBucket, PgFileCustody, PgPool, TenantPrologueCtx,
@@ -223,6 +226,7 @@ async fn exercise(
     macro_rules! ports {
         ($pool:ident,$h:ident) => {
             let ($pool, bus, reads) = open(pg, &contexts).await?;
+            let bus = pg_session::SessionBus::new(bus, placement(&$pool, &contexts))?;
             let cas = PgFileCustody::new(
                 placement(&$pool, &contexts),
                 Arc::new(PerOrgTokenBucket::new()),

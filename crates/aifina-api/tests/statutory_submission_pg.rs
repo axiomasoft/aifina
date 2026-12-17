@@ -1,4 +1,7 @@
 //! Signed component, HTTP compilation, immutable evidence and authenticated refusal matrix.
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_authz::TrustedMfaEvidence;
 use aifina_core::{ActorKind, TaxId, TenantCtx};
 use aifina_ports::HumanActorProof;
@@ -15,9 +18,8 @@ use std::sync::OnceLock;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
 use journal_host::*;
+use seat_client::license as licensed_bus;
 const DB: &str = "filings";
 const AUTH: &str = "aifina.auth.ai_execution_forbidden";
 const BAD: &str = "aifina.validation.invalid_payload";
@@ -193,7 +195,7 @@ async fn sealed_declarations_and_refused_control() -> TestResult {
         .await?;
     setup.commit().await?;
     let (pool, bus, reads) = open(pg, &[&c]).await?;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &[&c]))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &[&c]))?;
     licensed_bus::activate_license(&bus, &c, 1).await?;
     let mut publisher = c.to_owned();
     publisher.active_role_id = "org_admin".into();

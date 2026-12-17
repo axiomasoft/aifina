@@ -13,8 +13,9 @@ mod catalog;
 mod installation;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use pg_session::client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[path = "support/bank_delivery.rs"]
@@ -196,7 +197,7 @@ async fn live_ticket_restart_and_refresh_matrix() -> Check {
         admin.close().await;
     }
     let (pool, base, reads) = open(pg, &contexts).await?;
-    let bus = licensed_bus(base, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
     assert_eq!(
         query(&reads, &c, CONNECTIONS, json!({})).await?,
         json!([{"id":CONN,"provider":"tochka"}])
@@ -228,7 +229,9 @@ async fn live_ticket_restart_and_refresh_matrix() -> Check {
                 "axg_scope_insert",
                 "axg_scope_select",
                 "axg_scope_update",
-                "axg_tenant"
+                "axg_tenant",
+                "studio_overlay_cas",
+                "studio_overlay_insert",
             ]
         );
         assert_eq!(sqlx::query("UPDATE cmd_receipt SET updated_at=updated_at WHERE command_type='bank.generate_sbp_qr'")

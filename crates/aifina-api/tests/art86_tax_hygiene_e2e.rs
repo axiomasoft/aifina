@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "support/journal_command.rs"]
+mod journal_host;
 #[path = "support/jwt_harness.rs"]
 mod jwt_harness;
 #[path = "art86_tax_hygiene_e2e/mandate.rs"]
@@ -12,9 +14,15 @@ mod mandate;
 mod pg_database;
 #[path = "art86_tax_hygiene_e2e/revocation.rs"]
 mod revocation;
+#[path = "support/seat.rs"]
+mod seat;
+#[path = "support/seat_client.rs"]
+mod seat_client;
 #[path = "art86_tax_hygiene_e2e/signing_advisory.rs"]
 mod signing_advisory;
 
+#[path = "support/seat_http.rs"]
+mod seat_http;
 #[path = "art86_tax_hygiene_e2e/server.rs"]
 mod server;
 use server::http_call;
@@ -51,6 +59,9 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     let (pg, su) = TestDatabase::create("aifina_api_p22", true).await?;
+    aifina_store_pg::apply_data_plane_p26_licensing_migrations(&su)
+        .await
+        .map_err(|e| e.to_string())?;
     let cp_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
         dsn: pg.dsn("aifina_cp_runtime", "aifina_cp_pw"),
         profile: PoolProfile::ControlPlaneRuntime,
@@ -88,6 +99,12 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
 
+    sqlx::query("UPDATE aifina_cp.cp_tenant_placement SET placement_epoch=3 WHERE org_id=$1")
+        .bind(org_alpha.as_str())
+        .execute(&su)
+        .await
+        .map_err(|e| e.to_string())?;
+
     let rt_pool = DataPlanePoolFactory::connect(&PoolFactoryConfig {
         dsn: pg.dsn("aifina_runtime", "aifina_rt_pw"),
         profile: PoolProfile::HttpOltp,
@@ -104,7 +121,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         org_id: org_alpha.to_string(),
         pod_id: "pod_art86".to_owned(),
         db_name: "aifina_api_p22".to_owned(),
-        tier_kind: PodTierKind::DedicatedDb,
+        tier_kind: PodTierKind::SharedPod,
         placement_epoch: 3,
         freeze_state: PlacementFreezeState::Active,
         rw_pool: rt_pool.clone(),
@@ -114,7 +131,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         org_id: org_beta.to_string(),
         pod_id: "pod_art86".to_owned(),
         db_name: "aifina_api_p22".to_owned(),
-        tier_kind: PodTierKind::DedicatedDb,
+        tier_kind: PodTierKind::SharedPod,
         placement_epoch: 1,
         freeze_state: PlacementFreezeState::Active,
         rw_pool: rt_pool.clone(),
@@ -250,8 +267,8 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     );
     state.register_human_actor_proof(HumanActorProof {
         proof_token: "hproof_beta_valid_001".to_owned(),
-        actor_user_id: actor_beta,
-        session_id: session_beta,
+        actor_user_id: actor_beta.clone(),
+        session_id: session_beta.clone(),
         issued_at_epoch_seconds: 1_765_000_000,
         max_age_seconds: 300,
     });
@@ -260,7 +277,56 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let app = crate::jwt_harness::router(Arc::clone(&state));
+    let sample_ctx = TenantCtx {
+        tenant_id: ten_id.clone(),
+        org_id: org_alpha.clone(),
+        actor_id: actor_owner.clone(),
+        actor_kind: ActorKind::Human,
+        session_id: session_owner.clone(),
+        active_role_id: "builtin.auditor".to_owned(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
+        read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
+    };
+    let owner = TenantCtx {
+        active_role_id: "builtin.chief_accountant".into(),
+        ..sample_ctx.clone()
+    };
+    let app = seat_http::client(
+        router_pg.clone(),
+        &owner,
+        crate::jwt_harness::router(Arc::clone(&state)),
+    )
+    .await?;
+    let beta = TenantCtx {
+        org_id: org_beta.clone(),
+        actor_id: actor_beta,
+        session_id: session_beta,
+        ..owner.clone()
+    };
+    let seat = seat_client::connect(router_pg.clone(), &beta)
+        .await
+        .map_err(|e| e.to_string())?;
+    let header = axum::http::HeaderValue::from_str(
+        &canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let app = app.layer(axum::middleware::map_request(
+        move |mut req: axum::extract::Request| {
+            if req
+                .headers()
+                .get("authorization")
+                .is_some_and(|value| value == "Bearer tok_beta_owner")
+            {
+                req.headers_mut().insert("x-seat-grant", header.clone());
+            }
+            async move { req }
+        },
+    ));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -293,21 +359,6 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
     assert_eq!(val_org["data"]["orgId"].as_str(), Some(org_alpha.as_str()));
     assert_eq!(val_org["data"]["orgVisible"].as_bool(), Some(true));
 
-    let sample_ctx = TenantCtx {
-        tenant_id: ten_id.clone(),
-        org_id: org_alpha.clone(),
-        actor_id: actor_owner.clone(),
-        actor_kind: ActorKind::Human,
-        session_id: session_owner.clone(),
-        active_role_id: "builtin.auditor".to_owned(),
-        policy_epoch: 1,
-        staff_epoch: 1,
-        correlation_id: CommandReceiptId::generate(),
-        visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
-        read_sensitive: false,
-        operational_unit_id: None,
-        scope_attrs: Default::default(),
-    };
     let aud_prologue =
         build_validated_8guc_prologue(&sample_ctx, false, 3).map_err(|e| e.detail)?;
     assert_eq!(aud_prologue.active_persona, "external_auditor");
@@ -368,7 +419,10 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
         scope_attrs: Default::default(),
     };
     let direct_mixed_key = "direct_bus_cross_inn_0123456789a";
-    let direct_err = cmd_bus
+    let direct_grant = seat_client::connect(router_pg.clone(), &direct_bus_ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let direct_err = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(Some(direct_grant),cmd_bus
         .dispatch(
             &direct_bus_ctx,
             CommandEnvelope {
@@ -382,7 +436,7 @@ async fn art86_tax_hygiene_and_8guc_live_e2e() -> Result<(), String> {
                     ]
                 }),
             },
-        )
+        ))
         .await;
     match direct_err {
         Err(prob) => {

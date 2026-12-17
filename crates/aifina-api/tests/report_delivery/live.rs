@@ -215,7 +215,12 @@ async fn completed(pool: &PgPool, c: &TenantCtx, key: &str) -> Check<(String, St
     Ok((id, raw, bytes))
 }
 
-async fn recover(pool: &PgPool, c: &TenantCtx, bus: &PgCommandBus, q: &PgSemanticQuery) -> Check {
+async fn recover(
+    pool: &PgPool,
+    c: &TenantCtx,
+    bus: &crate::pg_session::SessionBus,
+    q: &PgSemanticQuery,
+) -> Check {
     let serial = completed(pool, c, SERIAL).await?;
     let mut tx = begin_read_tx(pool, &prologue(c)?).await?;
     let (id, stale): (String, String) = sqlx::query_as(
@@ -290,7 +295,10 @@ async fn recover(pool: &PgPool, c: &TenantCtx, bus: &PgCommandBus, q: &PgSemanti
     Ok(())
 }
 
-async fn second(bus: &PgCommandBus, c: &TenantCtx) -> Check<(String, CommandReceiptId, bool)> {
+async fn second(
+    bus: &crate::pg_session::SessionBus,
+    c: &TenantCtx,
+) -> Check<(String, CommandReceiptId, bool)> {
     let call = posting(2);
     let r = bus
         .dispatch(
@@ -340,6 +348,7 @@ pub(super) async fn verify_delivery(pg: &TestPg19) -> Check {
     }
     admin.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &all))?;
     for peer in &peers {
         assert!(!command(&bus, peer, posting(3)).await?.1);
     }
@@ -363,6 +372,7 @@ pub(super) async fn verify_delivery(pg: &TestPg19) -> Check {
     pool.close().await;
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &all))?;
     assert_eq!(q.execute(&c, card()).await?.data["pinnedWatermark"], "1");
     let barrier = tokio::sync::Barrier::new(2);
     let send = async || {
@@ -387,6 +397,7 @@ pub(super) async fn verify_delivery(pg: &TestPg19) -> Check {
     assert_eq!(child.code(), Some(73));
 
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &all))?;
     assert_eq!(second(&bus, &c).await?, (a.0.clone(), a.1, true));
     let entry = query(&q, &c, "fin.journal_entry", json!({"entryId":a.0})).await?;
     assert_eq!(entry["identities"][0]["id"], a.0);

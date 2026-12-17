@@ -1,13 +1,15 @@
 //! Runtime-role inventory, transactional rollback, operator reservation and cold replay.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "../../aifina-testkit/tests/support/archive_delivery.rs"]
 mod delivery;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{
     BusinessDate, CommandReceiptId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
@@ -80,7 +82,7 @@ async fn snapshot(pool: &PgPool, c: &TenantCtx) -> Res<Vec<String>> {
     tx.commit().await?;
     Ok(rows)
 }
-async fn cut(bus: &PgCommandBus, c: &TenantCtx) -> Res {
+async fn cut(bus: &crate::pg_session::SessionBus, c: &TenantCtx) -> Res {
     let hook: PgTx2Hook = Arc::new(|tx| {
         Box::pin(async move {
             let count: i64 = sqlx::query_scalar(
@@ -108,7 +110,7 @@ async fn cut(bus: &PgCommandBus, c: &TenantCtx) -> Res {
 }
 async fn isolated(
     pool: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     q: &PgSemanticQuery,
     c: &TenantCtx,
     owner: &TenantCtx,
@@ -175,7 +177,7 @@ async fn operator_receipt() -> Res {
     let admin = initialize(pg, &all).await?;
     let start = async || -> Res<_> {
         let (pool, bus, q) = open(pg, &all).await?;
-        let bus = licensed_bus(bus, placement(&pool, &all))?;
+        let bus = pg_session::SessionBus::new(bus, placement(&pool, &all))?;
         schema(&pool).await?;
         Ok((pool, bus, q))
     };

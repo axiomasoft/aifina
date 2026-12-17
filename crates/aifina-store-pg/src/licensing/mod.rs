@@ -147,19 +147,22 @@ impl PgEntitlementStore {
     ) -> Result<TenantCtx, ProblemDetails> {
         let tid_str = match self.router.lookup_tenant_id_for_org(org_id.as_str()).await {
             Ok(Some(t)) => t,
-            _ => Self::deterministic_ulid("ten", org_id.as_str()),
+            _ => Self::deterministic_ulid(TenantId::PREFIX, org_id.as_str()),
         };
         let tenant_id = TenantId::parse(&tid_str).map_err(|e| {
             ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
         })?;
-        let actor_id =
-            ActorId::parse(&Self::deterministic_ulid("act", org_id.as_str())).map_err(|e| {
-                ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
-            })?;
-        let session_id = SessionId::parse(&Self::deterministic_ulid("ses", org_id.as_str()))
+        let actor_id = ActorId::parse(&Self::deterministic_ulid(ActorId::PREFIX, org_id.as_str()))
             .map_err(|e| {
                 ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
             })?;
+        let session_id = SessionId::parse(&Self::deterministic_ulid(
+            SessionId::PREFIX,
+            org_id.as_str(),
+        ))
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+        })?;
         Ok(TenantCtx {
             tenant_id,
             org_id: org_id.clone(),

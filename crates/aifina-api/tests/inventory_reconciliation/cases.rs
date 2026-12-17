@@ -253,7 +253,11 @@ impl Saved {
             self.receipt
         );
         changed.body["qtyMicro"] = json!("1000000");
-        denied(send(changed).await, 409, code);
+        denied(
+            send(changed).await,
+            aifina_testkit::document_scenario::idempotency_mismatch_status(code),
+            code,
+        );
     }
 }
 

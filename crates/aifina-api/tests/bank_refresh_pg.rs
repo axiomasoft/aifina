@@ -1,6 +1,7 @@
 //! Real PG19 bank queue, fenced placement, journal recovery and physical database snapshot.
 #![cfg(test)]
 
+use pg_session::client as seat_client;
 #[expect(
     dead_code,
     reason = "Only historical inputs are shared with the single-claim tests"
@@ -15,8 +16,9 @@ mod http_host;
 mod installation;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 #[path = "support/refresh_schedule.rs"]
@@ -111,7 +113,7 @@ async fn sixteen_contenders_ambiguous_exchange_handover_and_database_restore() -
         let (pool, base, reads) = open_in(pg, &contexts, db).await?;
         let restored = db == SNAPSHOT;
         if !restored {
-            let bus = licensed_bus(base, placement(&pool, &contexts))?;
+            let bus = pg_session::SessionBus::new(base, placement(&pool, &contexts))?;
             let again = bus.dispatch(&c, request()).await?;
             assert!(again.idempotency_replayed);
             assert_eq!(again.cmd_receipt_id.as_str(), receipt);

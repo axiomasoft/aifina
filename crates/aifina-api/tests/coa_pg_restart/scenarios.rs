@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use aifina_core::{CurrencyCode, Money, PartyId, PrefixedUlid, TenantCtx};
 use aifina_ledger::domain::coa::{AccountPolicyValidator, AccountVersion, ContractAccountBalance};
-use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
 use serde_json::{Value, json};
 
 use super::{dispatch, query};
@@ -13,7 +13,7 @@ use super::{dispatch, query};
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn verify_94n_and_negative_ports(
     admin: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     ctx_a: &TenantCtx,
     party_a: &PartyId,

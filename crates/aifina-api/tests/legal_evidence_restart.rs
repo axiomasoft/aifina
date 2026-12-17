@@ -1,5 +1,6 @@
 //! Published legal sources and retained dossiers on a live application-role connection.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/journal_host.rs"]
@@ -8,6 +9,8 @@ mod authenticated_http;
     reason = "Predecessor setup must precede the full data plane installer"
 )]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "../../aifina-client-bridge/tests/support/legal_publisher.rs"]
 #[expect(
     dead_code,
@@ -90,6 +93,7 @@ async fn setup(
         )
         .await?;
     }
+    apply_data_plane_p26_licensing_migrations(&admin).await?;
     let (app, _, _) = open(pg, contexts).await?;
     let prologue = TenantPrologueCtx::from_verified_tenant_ctx(contexts[0], 1, false)?;
     let mut tx = begin_write_tx(&app, &prologue).await?;
@@ -119,7 +123,12 @@ fn envelope(key: &str, tag: &str, payload: Value) -> CommandEnvelope {
     }
 }
 
-async fn imports(pool: &PgPool, bus: &PgCommandBus, c: &TenantCtx, packs: &[Value]) -> TestResult {
+async fn imports(
+    pool: &PgPool,
+    bus: &crate::pg_session::SessionBus,
+    c: &TenantCtx,
+    packs: &[Value],
+) -> TestResult {
     let ready = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let signal = ready.clone();
@@ -236,6 +245,7 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
     let party = PartyId::generate();
     let (admin, expected, packs) = setup(pg, &contexts, &party).await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let installer = |c: &TenantCtx| TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.clone()
@@ -268,7 +278,7 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
             json!({"as_of":"2026-03-15","party_id":party,"amount":{"minor":"43","currency":"RUB"},"prepayment":true}),
         )
     };
-    let bus = bus.with_registry(Some(registry.clone()));
+    let bus = bus.with_registry(registry.clone());
     let cut: PgTx2Hook = Arc::new(|tx| {
         Box::pin(async move {
             let staged:i64=sqlx::query_scalar("SELECT count(*) FROM pty_due_diligence_check d JOIN custody_blob b ON b.org_id=d.org_id AND b.blob_ref=d.dossier_ref WHERE hold_mode='LEGAL_HOLD'")
@@ -310,7 +320,8 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
     drop((bus, reads));
     pool.close().await;
     let (pool, bus, _) = open(pg, &contexts).await?;
-    let bus = bus.with_registry(Some(registry));
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
+    let bus = bus.with_registry(registry);
     let mut changed = refresh();
     changed.payload["amount"]["minor"] = json!("44");
     let e = bus
@@ -340,6 +351,7 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
         assert_eq!(history(&admin).await?, before);
     }
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let replay = bus.dispatch(&owner, refresh()).await?;
     assert!(replay.idempotency_replayed);
     assert_eq!(replay.cmd_receipt_id, success.cmd_receipt_id);
@@ -459,4 +471,11 @@ async fn signed_install_and_sealed_registry_retry_on_application_role() -> TestR
     pool.close().await;
     admin.close().await;
     Ok(())
+}
+
+impl pg_session::SessionBus {
+    fn with_registry(mut self, registry: Arc<RegistryHost>) -> Self {
+        self.inner = self.inner.with_registry(Some(registry));
+        self
+    }
 }

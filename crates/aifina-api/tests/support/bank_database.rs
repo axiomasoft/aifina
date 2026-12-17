@@ -4,7 +4,7 @@ pub(super) const CURRENCY:&str="INSERT INTO ref_currency(id,code,numeric_code,mi
     VALUES('cur_01J00000000000000000000643','RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING";
 
 pub(super) async fn send(
-    bus: &PgCommandBus,
+    bus: &impl aifina_ports::CommandBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<CommandReceipt, ProblemDetails> {

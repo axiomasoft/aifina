@@ -85,6 +85,7 @@ async fn populated_unstriped_projections_survive_two_upgrades() -> Check {
         .0
         .begin_immediate_write()
         .await?;
+    register(tx.conn()?, &c)?;
     tx.conn()?.execute_batch(&snapshot::seed(OWNER)?)?;
     tx.commit()?;
     let clean_page = current(&q, &c, 1).await?;
@@ -123,12 +124,15 @@ async fn populated_unstriped_projections_survive_two_upgrades() -> Check {
         tx.commit()?;
         before
     };
-    for _ in 0..2 {
+    for pass in 0..2 {
         let host = open("old.db")?;
         let tx = host.begin_immediate_write().await?;
         // Add the column before the baseline creates its stripe indexes.
         journal::apply_journal_migration(tx.conn()?)?;
         adapters::apply_data_plane_migrations(tx.conn()?)?;
+        if pass == 0 {
+            register(tx.conn()?, &c)?;
+        }
         tx.commit()?;
         let tx = host.begin_immediate_write().await?;
         let db = tx.conn()?;
@@ -219,6 +223,12 @@ async fn physical(core: &Core, n: i64, covered: i64) -> Check {
     }
     Ok(())
 }
+fn register(db: &Connection, p: &TenantCtx) -> Check {
+    db.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+            VALUES(?1,?2,1,'Company','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[p.org_id.as_str(),p.tenant_id.as_str()])?;
+    Ok(())
+}
+
 async fn peers(core: &Core, owner: &TenantCtx) -> Check<[TenantCtx; 2]> {
     let others = [
         TenantCtx {
@@ -232,9 +242,9 @@ async fn peers(core: &Core, owner: &TenantCtx) -> Check<[TenantCtx; 2]> {
         },
     ];
     let tx = core.settlement_ports().0.begin_immediate_write().await?;
+    register(tx.conn()?, owner)?;
     for p in &others {
-        tx.conn()?.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
-            VALUES(?1,?2,1,'Company','ZZ','USD','LEGAL_ENTITY',1,'ACTIVE','{}')",[p.org_id.as_str(),p.tenant_id.as_str()])?;
+        register(tx.conn()?, p)?;
         tx.conn()?
             .execute_batch(&snapshot::seed(p.org_id.as_str())?)?;
     }

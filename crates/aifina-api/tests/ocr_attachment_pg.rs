@@ -1,5 +1,8 @@
 //! Runtime-role PostgreSQL upgrade, attachment recovery and authenticated HTTP checks.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgTx2Hook, TenantPrologueCtx, adapters::tax::migrate,
@@ -252,6 +255,7 @@ async fn counts(pool: &PgPool, c: &TenantCtx) -> Res<Vec<i64>> {
 
 async fn isolation(pg: &TestPg19, contexts: &[&TenantCtx], id: &str) -> Res {
     let (pool, bus, reads) = open(pg, contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, contexts))?;
     let forged = TenantCtx {
         tenant_id: contexts[2].tenant_id.clone(),
         ..contexts[0].clone()
@@ -334,7 +338,7 @@ async fn isolation(pg: &TestPg19, contexts: &[&TenantCtx], id: &str) -> Res {
 
 async fn interrupt(
     admin: &PgPool,
-    bus: &aifina_store_pg::PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: &Call,
 ) -> Res {
@@ -403,6 +407,7 @@ async fn pg_attachment_recovery() -> Res {
     let contexts = [&c, &sibling, &foreign];
     let admin = initialize(pg, &contexts).await?;
     let (pool, bus, _) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let clean = catalog(&pool).await?;
     sqlx::raw_sql("DROP TABLE doc_primary_dedup_idx;
         INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)
@@ -434,9 +439,11 @@ async fn pg_attachment_recovery() -> Res {
     }
     let call = confirm(scan, 1);
     let (pool, bus, _) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     interrupt(&admin, &bus, &c, &call).await?;
     pool.close().await;
     let (pool, bus, _) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     assert_eq!(counts(&pool, &c).await?, STAGED);
     let mut parallel = call.clone();
     parallel.idempotency.push_str("-parallel");
@@ -451,6 +458,7 @@ async fn pg_attachment_recovery() -> Res {
     pool.close().await;
     isolation(pg, &contexts, id).await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let replay = send(&bus, &c, &call).await?;
     assert!(replay.idempotency_replayed);
     assert_eq!(replay.cmd_receipt_id, first.cmd_receipt_id);

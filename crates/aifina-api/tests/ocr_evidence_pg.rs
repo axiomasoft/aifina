@@ -1,5 +1,6 @@
 //! Runtime role, HTTP preflight rejection and primary posting recovery.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[expect(
@@ -10,8 +11,9 @@ mod authenticated_http;
 mod driver;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, ProblemDetails, TenantCtx};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgStoreError, TenantPrologueCtx, begin_write_tx,
@@ -133,6 +135,7 @@ async fn hosted_evidence() -> Res {
     let store = PgEdoStore(router, admission);
     let root = ocr::receipt_root()?;
     let calls = with_pg_custody_context(c.clone(), false, workbooks(&cas, &root, &c)).await?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     accepted(&bus, &q, &c, &calls).await?;
     let original = send(&bus, &c, &calls[0]).await?;
     let draft_id = original.data["aggregateId"].as_str().ok_or("draft")?;
@@ -188,7 +191,6 @@ async fn hosted_evidence() -> Res {
         assert_eq!(result["status"], 503);
     }
     http.close().await;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &contexts))?;
     for actor in [&c, &sibling] {
         licensed_bus::activate_license(&bus, actor, 1).await?;
     }
@@ -335,6 +337,7 @@ async fn hosted_evidence() -> Res {
     pool.close().await;
     let (pool, bus, q) = open(pg, &contexts).await?;
     protected(&pool).await?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     let (call, original) = saved.pop().ok_or("receipt")?;
     let replay = send(&bus, &c, &call).await?;
     assert!(replay.idempotency_replayed);

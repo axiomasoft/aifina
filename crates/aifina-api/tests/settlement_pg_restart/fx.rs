@@ -281,7 +281,7 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
     let reads = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
-        router,
+        router.clone(),
         admission,
         bus,
         reads,
@@ -319,7 +319,13 @@ pub(super) async fn verify_http_fx_revalue_and_rbac(
             read_sensitive: false,
         },
     );
-    let app = crate::http_host::jwt_harness::router(Arc::new(state));
+    use crate::http_host::seat_http;
+    let app = seat_http::client(
+        router,
+        c,
+        crate::http_host::jwt_harness::router(Arc::new(state)),
+    )
+    .await?;
     let req = Request::post("/api/v1/ledger/fx/revalue")
         .header("Authorization", "Bearer junior-session")
         .header("Content-Type", "application/json")

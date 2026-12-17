@@ -1,5 +1,8 @@
 //! Authenticated OCR intake on PostgreSQL 19, with runtime-role recovery and EDO contention.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
     PerOrgTokenBucket, PgFileCustody, PgPool, PgStoreError, PgTx2Hook, TenantPrologueCtx,
@@ -82,6 +85,7 @@ async fn effects(pool: &PgPool, c: &TenantCtx, org: &str) -> Res<[i64; 8]> {
 
 async fn isolation(pg: &TestPg19, contexts: &[&TenantCtx], id: &str) -> Res {
     let (pool, bus, reads) = open(pg, contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, contexts))?;
     for &other in &contexts[1..] {
         let cas = custody(&pool, other);
         let case = Case {
@@ -239,6 +243,7 @@ async fn hosted_scanner_recovery() -> Res {
     let admin = initialize(pg, &contexts).await?;
     let root = &ocr::receipt_root()?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let clean = schema(&pool).await?;
     sqlx::raw_sql("DROP TABLE doc_primary_dedup_idx;
         INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)
@@ -267,6 +272,7 @@ async fn hosted_scanner_recovery() -> Res {
     for _ in 0..2 {
         database::apply_dp_ddl(&admin).await?;
         let (pool, bus, reads) = open(pg, &contexts).await?;
+        let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
         assert_eq!(schema(&pool).await?, clean);
         let (saved, replayed) = command(&bus, &c, scan.clone()).await?;
         assert!(replayed);
@@ -280,6 +286,7 @@ async fn hosted_scanner_recovery() -> Res {
     admin.close().await;
     isolation(pg, &contexts, id).await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let cas = custody(&pool, &c);
     let case = Case {
         ctx: &c,
@@ -294,12 +301,14 @@ async fn hosted_scanner_recovery() -> Res {
     denied(failure, 503, "aifina.runtime.shutting_down")?;
     pool.close().await;
     let (pool, bus, _) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     assert_eq!(effects(&pool, &c, ORG).await?, [0, 0, 0, 1, 1, 0, 0, 0]);
     let lost = send(&bus, &c, &call).await?;
     assert!(!lost.idempotency_replayed);
     assert_eq!(aggregate(&lost)?, id);
     pool.close().await;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let cas = custody(&pool, &c);
     let store = PgEdoStore(
         placement(&pool, &contexts),
@@ -319,6 +328,7 @@ async fn hosted_scanner_recovery() -> Res {
     pool.close().await;
     http(pg, &c, &call, id).await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     let cas = custody(&pool, &c);
     with_pg_custody_context(c.clone(), false, failures.verify(&cas, &c)).await?;
     Case {

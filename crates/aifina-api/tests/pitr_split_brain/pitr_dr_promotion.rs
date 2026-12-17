@@ -8,6 +8,12 @@ mod quarantine;
 #[path = "pitr_dr_promotion/restored_pod.rs"]
 mod restored_pod;
 
+#[path = "../support/seat_client.rs"]
+mod client;
+#[path = "../support/journal_command.rs"]
+mod journal_host;
+#[path = "../support/seat.rs"]
+mod seat;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -134,6 +140,13 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         operational_unit_id: None,
         scope_attrs: Default::default(),
     };
+
+    #[path = "../support/placement.rs"]
+    mod placement;
+    let seat = client::connect(placement::placement_in(&rw_pool, &[&ctx], "db1"), &ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let header = aifina_core::canonicalize_jcs_string(&seat).map_err(|e| e.to_string())?;
 
     // 1. Primary sends 5 external effects (seq 1..=5) cleanly before outage!
     let token_a = issuer
@@ -262,6 +275,18 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         send_http(addr, Method::GET, "/api/v1/org/current", &bearer, &[], None).await?;
     assert_eq!(st_get, StatusCode::OK);
 
+    // The restored database has a PII vault. Boot admission also requires
+    // the external signed destruction history for this clean test account.
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let history = dir.path().join("destruction_history.jcs");
+    let worm_key = SigningKey::from_bytes(&[3; 32]);
+    aifina_org::pii_vault::SignedWormActHistory::build_signed(0, &[], &worm_key)
+        .and_then(|log| log.save_atomic_jcs(&history))
+        .map_err(|e| e.to_string())?;
+    state
+        .pii_vault
+        .configure_worm_history_file(history, worm_key);
+
     // 4. Execute `ClaimDisasterRecoveryWriterCommand` via HTTP with HumanActorProof + owner recovery key + SignedClearance!
     let dr_start = Instant::now();
     let new_lin = generate_lineage_uuid_v4().map_err(|e| e.to_string())?;
@@ -308,7 +333,10 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
         Method::POST,
         "/api/v1/authority/claim-dr-writer",
         &bearer,
-        &[("X-Human-Actor-Proof", &proof_tok)],
+        &[
+            ("X-Human-Actor-Proof", &proof_tok),
+            ("x-seat-grant", &header),
+        ],
         Some(dr_body),
     )
     .await?;
@@ -333,13 +361,25 @@ async fn pitr_restore_seq2_after_5_sends_zero_split_brain_and_409_superseded() -
     assert_eq!(reconciled, 3);
     assert_eq!(gw.sent_keys.lock().map_err(|_| "lock")?.len(), 5);
 
+    assert!(
+        !state.is_org_authority_fenced(org.as_str()).await,
+        "promotion left the tenant fenced, boot verification returned {:?}",
+        state
+            .verify_authority_boot_admission(&ctx, 1, None, now_ms)
+            .await
+    );
+    assert!(state.is_org_boot_verified(org.as_str(), "pod_1", 1));
+
     // Post-DR ordinary mutation now succeeds (`201`), AND zombie PC A with UNEXPIRED `token_a` gets 409 WRITER_SUPERSEDED_BY_RECOVERY on renewal AND dispatch!
     let (st_ok, body_ok) = send_http(
         addr,
         Method::POST,
         "/api/v1/metadata/commands/org.direction.create",
         &bearer,
-        &[("Idempotency-Key", "idem-after-dr-recovery-1")],
+        &[
+            ("Idempotency-Key", "idem-after-dr-recovery-1"),
+            ("x-seat-grant", &header),
+        ],
         Some(json!({ "id": "dir_01J00000000000000000000001", "name": "Recovered writer" })),
     )
     .await?;

@@ -370,7 +370,13 @@ pub async fn exercise<H: Host>(h: &mut H, serial: Option<usize>) -> Res<(usize, 
     assert_eq!(digest(h, true).await?, before);
     let mut changed = posted.clone();
     changed.body["expectedDraftRevision"] = json!(2);
-    reject(h, changed, 409, H::MISMATCH).await?;
+    reject(
+        h,
+        changed,
+        crate::document_scenario::idempotency_mismatch_status(H::MISMATCH),
+        H::MISMATCH,
+    )
+    .await?;
     let mut edit = h.get().await?;
     edit["lines"][0]["traces"][0]["code"] = json!("changed");
     reject(

@@ -1,11 +1,13 @@
 //! Runtime-role upgrade, competing seal and retention writes, and cold replay.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
     metadata_database as database,
@@ -111,7 +113,7 @@ async fn upgrade(pg: &TestPg19, all: [&TenantCtx; 3]) -> Res<Vec<String>> {
     Ok(clean)
 }
 
-async fn cut(bus: &PgCommandBus, c: &TenantCtx) -> Res {
+async fn cut(bus: &crate::pg_session::SessionBus, c: &TenantCtx) -> Res {
     let org = c.org_id.to_string();
     let hook: PgTx2Hook = Arc::new(move |tx| {
         let org = org.clone();
@@ -279,7 +281,7 @@ async fn runtime_archive_upgrade_and_replay() -> Res {
     let clean = upgrade(pg, all).await?;
     let start = async || -> Res<_> {
         let (pool, bus, q) = open(pg, &all).await?;
-        let bus = licensed_bus(bus, placement(&pool, &all))?;
+        let bus = pg_session::SessionBus::new(bus, placement(&pool, &all))?;
         assert_eq!(schema(&pool).await?, clean);
         Ok((pool, bus, q))
     };

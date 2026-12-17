@@ -52,6 +52,7 @@ pub(crate) struct Notice {
     pub(crate) afpkg_sha256: String,
     #[serde(default)]
     pub(crate) scopes: Vec<String>,
+    pub(crate) delivery_id: Option<String>,
 }
 impl Notice {
     pub(crate) fn signed(
@@ -88,6 +89,9 @@ impl Package {
         bytes: &[u8],
     ) -> Result<Self> {
         let (notice, p) = Notice::signed(ctx, key, grant, "install")?;
+        if let Some(id) = &notice.delivery_id {
+            aifina_core::PrefixedUlid::parse_with_prefix("dlv", id).map_err(invalid)?;
+        }
         if hex::encode(Sha256::digest(bytes)) != notice.afpkg_sha256 {
             return Err(denied());
         }

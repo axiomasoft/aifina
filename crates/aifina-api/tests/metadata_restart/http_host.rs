@@ -14,6 +14,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::Value;
+#[path = "../support/seat_http.rs"]
+pub(crate) mod seat_http;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -30,7 +32,7 @@ pub(super) async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Rout
     let reads = Arc::new(PgSemanticQuery::new(router.clone()));
     let state = ApiState::with_pg_components(
         ApiConfig::default(),
-        router,
+        router.clone(),
         admission,
         bus,
         reads,
@@ -67,7 +69,10 @@ pub(super) async fn host(pg: &TestPg19, ctx: &TenantCtx) -> Result<(PgPool, Rout
             read_sensitive: false,
         },
     );
-    Ok((pool, jwt_harness::router(Arc::new(state))))
+    Ok((
+        pool,
+        seat_http::client(router, ctx, jwt_harness::router(Arc::new(state))).await?,
+    ))
 }
 pub(super) async fn post(
     app: &Router,

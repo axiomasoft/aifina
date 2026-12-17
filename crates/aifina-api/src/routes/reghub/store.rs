@@ -288,28 +288,62 @@ impl CapabilityTokenStore {
         endpoint: &str,
         filter: &str,
     ) -> Res<bool> {
-        let event = self.read(c, "pending", json!({"event":filter})).await?;
+        let url = reqwest::Url::parse(endpoint).map_err(|_| unavailable())?;
+        let delivery = url
+            .path()
+            .strip_prefix("/v1/deliveries/")
+            .and_then(|path| path.strip_suffix("/install-receipt"));
+        if let Some(id) = delivery {
+            aifina_core::PrefixedUlid::parse_with_prefix("dlv", id).map_err(|_| unavailable())?;
+        }
+        let event = self
+            .read(c, "pending", json!({"event":filter,"delivery":delivery}))
+            .await?;
         if event.is_null() {
             return Ok(false);
         }
         let id = event["event"].as_str().ok_or_else(unavailable)?;
+        let payload = event["payload"].as_str().ok_or_else(unavailable)?;
+        // PubHub binds a delivery to the immutable outbox bytes. Generic
+        // event subscribers still receive the complete receipt.
+        let receipt: Value = serde_json::from_str(payload).map_err(|_| unavailable())?;
+        if receipt["eventId"] != id || receipt["deliveryId"].as_str() != delivery {
+            return Err(unavailable());
+        }
+        let body = if delivery.is_some() {
+            aifina_core::canonicalize_jcs_bytes(&json!({
+                "receipt_digest": hex::encode(Sha256::digest(payload.as_bytes()))
+            }))
+            .map_err(|_| unavailable())?
+        } else {
+            payload.as_bytes().to_vec()
+        };
         let response = client
             .post(endpoint)
             .header("Idempotency-Key", id)
             .header("Content-Type", "application/json")
-            .body(
-                event["payload"]
-                    .as_str()
-                    .ok_or_else(unavailable)?
-                    .to_owned(),
-            )
+            .body(body)
             .send()
             .await
             .map_err(|_| unavailable())?;
-        if !response.status().is_success() {
+        let response_status = response.status();
+        if !response_status.is_success() {
             return Err(unavailable());
         }
-        response.bytes().await.map_err(|_| unavailable())?;
+        let reply = response.bytes().await.map_err(|_| unavailable())?;
+        if let Some(id) = delivery {
+            if response_status != 200 {
+                return Err(unavailable());
+            }
+            aifina_core::scan_json_strict(&reply).map_err(|_| unavailable())?;
+            let ack: Value = serde_json::from_slice(&reply).map_err(|_| unavailable())?;
+            if ack["delivery_id"] != id
+                || ack["installed"] != true
+                || !ack["idempotent_replay"].is_boolean()
+            {
+                return Err(unavailable());
+            }
+        }
         self.write(c, "ack", json!({"event":id,"now":0})).await?;
         Ok(true)
     }

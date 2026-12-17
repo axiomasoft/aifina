@@ -1,4 +1,5 @@
 //! Bank classification through authenticated Axum and the real PG19 tenant writer.
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/classifier_cases.rs"]
@@ -7,8 +8,9 @@ mod classifier_cases;
 mod classifier_sources;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 use aifina_core::{ActorId, TenantCtx, canonicalize_jcs_bytes};
@@ -120,7 +122,7 @@ async fn statement_classifier() -> Check {
     bootstrap.commit().await?;
     admin.close().await;
     let (pool, bus, reads) = open(pg, &contexts).await?;
-    let bus = licensed_bus::licensed_bus(bus, placement(&pool, &contexts))?;
+    let bus = pg_session::SessionBus::new(bus, placement(&pool, &contexts))?;
     let mut author = c.clone();
     author.active_role_id = "org_admin".into();
     licensed_bus::activate_license(&bus, &author, 1).await?;
@@ -135,7 +137,7 @@ async fn statement_classifier() -> Check {
     let mut limited = c.clone();
     limited.visible_direction_ids.clear();
     for (who, code) in [
-        (&wrong, "axioma.authz.access_denied"),
+        (&wrong, "SEAT_LEASE_INVALID"),
         (&limited, "aifina.authz.access_denied"),
     ] {
         let id = tx(13).parse()?;

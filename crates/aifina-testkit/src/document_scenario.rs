@@ -168,3 +168,15 @@ impl DocumentScenario {
         Ok(())
     }
 }
+
+/// Expected response to a reused command key with different content.
+/// The SDK classifies fingerprint violations separately from native receipt conflicts.
+#[must_use]
+pub fn idempotency_mismatch_status(expected_code: &str) -> u16 {
+    if expected_code == "axioma.idempotency.fingerprint_mismatch" {
+        422
+    } else {
+        assert_eq!(expected_code, "aifina.idempotency.payload_mismatch");
+        409
+    }
+}

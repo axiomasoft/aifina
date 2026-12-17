@@ -95,6 +95,7 @@ pub(super) async fn exercise(pg: &TestPg19, c: &TenantCtx, saved: &[Saved]) -> C
 
 async fn coherent_sources(pg: &TestPg19, c: &TenantCtx, saved: &[Saved]) -> Check {
     let (pool, bus, q) = open(pg, &[c]).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &[c]))?;
     let case = EXPECT[4];
     for i in 0..6 {
         let barrier = tokio::sync::Barrier::new(2);
@@ -154,6 +155,7 @@ async fn coherent_sources(pg: &TestPg19, c: &TenantCtx, saved: &[Saved]) -> Chec
     drop((bus, q));
     pool.close().await;
     let (pool, bus, q) = open(pg, &[c]).await?;
+    let bus = crate::pg_session::SessionBus::new(bus, placement(&pool, &[c]))?;
     let replay = send(&bus, c, case.call()).await?;
     assert!(replay.idempotency_replayed);
     saved[4].check(&replay);

@@ -1,11 +1,14 @@
 //! Populated bank scenario upgrade, live tenant isolation and competing HTTP receipts.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
 #[path = "support/scenario_bank.rs"]
 mod bank;
 #[path = "support/journal_host.rs"]
 mod journal_host;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_store_pg::{
@@ -353,6 +356,7 @@ async fn scenario_receipt_exclusion_after_upgrade() -> Check {
     let contexts = [&owner, &peer, &foreign];
     let admin = initialize(pg, &contexts).await?;
     let (pool, bus, reads) = open(pg, &contexts).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &contexts))?;
     catalog(&pool).await?;
     sqlx::raw_sql(PREDECESSOR).execute(&admin).await?;
     let b = batch(&owner, true)?;

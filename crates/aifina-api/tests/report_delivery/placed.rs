@@ -90,7 +90,10 @@ async fn placed_journal_and_export() -> Check {
         }
         let q = Arc::new(PgSemanticQuery::new(router));
         verify(q.as_ref(), &owner, &peers).await?;
-        let mut state = state_for(owner.org_id.clone())?;
+        let mut state = ApiState::new(ApiConfig::default(), Default::default());
+        state.default_org_id = owner.org_id.clone();
+        state.default_tenant_id = owner.tenant_id.clone();
+        authorize(&state, owner.actor_id.clone(), owner.session_id.clone())?;
         state.semantic_query = q;
         let app = build_router(Arc::new(state));
         let r = export(app, "placed-delivery-001", None).await?;

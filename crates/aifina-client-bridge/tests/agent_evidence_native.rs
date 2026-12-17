@@ -213,7 +213,7 @@ async fn encrypted_evidence_survives_upgrade_abort_and_reopen() -> Check {
     }
     let core = reopen(core, &dir, &seal, &org, &fresh).await?;
     let (_, _, q, ctx) = core.settlement_ports();
-    projection(&q, &ctx?, &uri, &c).await?;
+    projection(&q, &ctx?, &uri, &c, "aifina.authz.access_denied").await?;
     assert_eq!(rpc(&core, preview(11)).await?, REPLY);
     error(
         &rpc(&core, preview(15)).await?,

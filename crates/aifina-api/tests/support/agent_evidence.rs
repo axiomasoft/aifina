@@ -160,6 +160,7 @@ pub(super) async fn projection(
     c: &TenantCtx,
     uri: &str,
     claim: &Value,
+    tenant_denied: &str,
 ) -> Check {
     let filters = json!({"currency":"USD","bookCode":"RSBU","period":{"start":"2026-03-01","end":"2026-03-31"}});
     let page = q
@@ -199,10 +200,7 @@ pub(super) async fn projection(
         ..c.clone()
     };
     let e = project(q, &wrong, &id).await.err().ok_or("tenant bypass")?;
-    assert_eq!(
-        (e.status, e.code.as_str()),
-        (403, "aifina.auth.permission_denied")
-    );
+    assert_eq!((e.status, e.code.as_str()), (403, tenant_denied));
     Ok(())
 }
 

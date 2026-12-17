@@ -31,7 +31,7 @@ pub(super) async fn verify_moved_placement(
     //    locally claiming `reconciliation_status = 'CLEAN', fenced_read_only = FALSE` with stale
     //    lineage/writer_epoch. Cached verification for `(org, pod_1, 1)` MUST NOT carry over to
     //    `(org, pod_2, 2)` — HTTP mutation MUST trigger fresh external-anchor verification, return
-    //    `423 LOCKED` (`aifina.sys.fenced_reconciliation`), quarantine `pod_2`, and commit ZERO writes!
+    //    `423 LOCKED` (`axioma.sys.fenced_reconciliation`), quarantine `pod_2`, and commit ZERO writes!
     assert!(
         state.is_org_boot_verified(org.as_str(), "pod_1", 1),
         "pod_1 at epoch 1 must be cached as boot-verified after DR promotion"
@@ -139,7 +139,7 @@ pub(super) async fn verify_moved_placement(
     );
     assert_eq!(
         body_pod2_423.get("code").and_then(|v| v.as_str()),
-        Some("aifina.sys.fenced_reconciliation")
+        Some("axioma.sys.fenced_reconciliation")
     );
 
     // Verify ZERO receipts were written to pod_2 AND pod_2 was quarantined in sys_runtime_lineage!

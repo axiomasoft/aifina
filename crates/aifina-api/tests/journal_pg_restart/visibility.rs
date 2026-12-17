@@ -1,7 +1,7 @@
 //! PG half of the direction-visibility contract; the SQLite half asserts the same golden totals.
 use super::{command, guards, query};
 use aifina_core::TenantCtx;
-use aifina_store_pg::{PgCommandBus, PgPool, PgSemanticQuery};
+use aifina_store_pg::{PgPool, PgSemanticQuery};
 use aifina_testkit::{
     document_scenario::Call,
     journal_visibility::{Scope, VisibilityFixture, assert_trial_balance},
@@ -11,7 +11,7 @@ use sqlx::AssertSqlSafe;
 
 pub(super) async fn exercise(
     admin: &PgPool,
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     reads: &PgSemanticQuery,
     c: &TenantCtx,
 ) -> Result<(), String> {

@@ -1,5 +1,8 @@
 //! Runtime role, physical standby and transactional turnover disclosure.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::{OrgId, TenantCtx, canonicalize_jcs_bytes};
 use aifina_ports::{CommandBus, CommandEnvelope, SemanticQuery};
 use aifina_store_pg::{
@@ -222,6 +225,7 @@ async fn disclosure_across_runtime_transactions() -> Check {
         tx.commit().await?;
     }
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     for (peer, n) in peers.iter().zip([11, 17]) {
         assert!(!command(&bus, peer, posting(12, 1, 1, n)?).await?.1);
     }
@@ -261,6 +265,7 @@ async fn disclosure_across_runtime_transactions() -> Check {
     drop((q, bus));
     pool.close().await;
     let (pool, bus, q) = open(pg, &all).await?;
+    let bus = pg_session::SessionBus::new(bus, journal_host::placement(&pool, &all))?;
     replay(&issued, send(&bus, c, last()?).await?);
     assert_eq!(audit(&pool, c).await?, after);
     sealed(

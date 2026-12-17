@@ -1,6 +1,11 @@
 //! PostgreSQL 19 settlement restart E2E, paired FORCE RLS, P3.3 upgrade, HTTP pre-admitted route,
 //! and `PROP-P3.4-02` (F01 concurrent double-clearing race — 20 concurrent tasks).
 
+#[path = "support/journal_command.rs"]
+mod journal_host;
+use pg_session::client as seat_client;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 use aifina_core::TenantCtx;
 use aifina_ports::{CommandBus, CommandEnvelope, QueryRequest, SemanticQuery};
 use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, PgSemanticQuery, PlacementRouter};
@@ -37,7 +42,7 @@ pub(crate) fn placement(pool: &PgPool, contexts: &[&TenantCtx]) -> Arc<Placement
 pub(crate) async fn open(
     pg: &TestPg19,
     contexts: &[&TenantCtx],
-) -> Result<(PgPool, PgCommandBus, PgSemanticQuery), String> {
+) -> Result<(PgPool, pg_session::SessionBus, PgSemanticQuery), String> {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(10)
         .connect(&pg.dsn(DB, "aifina_runtime", "metadata_runtime"))
@@ -46,13 +51,16 @@ pub(crate) async fn open(
     let router = placement(&pool, contexts);
     Ok((
         pool,
-        PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+        pg_session::SessionBus::new(
+            PgCommandBus::new(router.clone(), Arc::new(PerOrgTokenBucket::new())),
+            router.clone(),
+        )?,
         PgSemanticQuery::new(router),
     ))
 }
 
 pub(crate) async fn command(
-    bus: &PgCommandBus,
+    bus: &crate::pg_session::SessionBus,
     c: &TenantCtx,
     call: Call,
 ) -> Result<(String, bool), String> {
@@ -138,6 +146,12 @@ async fn assert_next_cursor(q: &PgSemanticQuery, c: &TenantCtx) -> Result<(), St
 
 #[tokio::test]
 async fn settlement_pg19_restart_rls_upgrade_http_and_concurrent_race() -> Result<(), String> {
+    pg_session::CLIENTS
+        .scope(Default::default(), settlement_history())
+        .await
+}
+
+async fn settlement_history() -> Result<(), String> {
     static INSTANCE: OnceLock<Result<TestPg19, String>> = OnceLock::new();
     let pg = INSTANCE
         .get_or_init(|| TestPg19::start("settlement", DB, "metadata_admin"))

@@ -1,5 +1,6 @@
 //! Two restarted production hosts reconcile a lost unsigned receipt on authorized activation.
 #![forbid(unsafe_code)]
+use pg_session::client as seat_client;
 #[expect(dead_code, reason = "Use just the authenticated HTTP client")]
 #[path = "support/authenticated_http.rs"]
 mod authenticated_http;
@@ -20,12 +21,13 @@ mod delivery;
 mod http;
 #[path = "support/journal_host.rs"]
 mod journal_host;
-#[path = "support/licensed_bus.rs"]
-mod licensed_bus;
+use seat_client::license as licensed_bus;
+#[path = "support/pg_session.rs"]
+mod pg_session;
 #[path = "support/role_tx.rs"]
 mod role_tx;
 use aifina_core::{TenantCtx, canonicalize_jcs_bytes};
-use aifina_store_pg::{PerOrgTokenBucket, PgCommandBus, PgPool, metadata_database as database};
+use aifina_store_pg::{PerOrgTokenBucket, PgPool, metadata_database as database};
 use aifina_store_sqlite::engines::bank::payment_orders::VIEW;
 use aifina_testkit::TestPg19;
 use bank_day::{ACCOUNT, Check, ENP, INVALID, order};
@@ -76,7 +78,7 @@ async fn lost_upload_response_is_recovered_by_two_hosts_without_replay() -> Chec
     bank.lose_ack.store(true, SeqCst);
     let vault = Arc::new(aifina_store_sqlite::os_secret_store::InMemoryOsSecretStore::new());
     let (pool, base, _) = open(pg, &[&c]).await?;
-    let bus = licensed_bus(base, placement(&pool, &[&c]))?;
+    let bus = pg_session::SessionBus::new(base, placement(&pool, &[&c]))?;
     let author = TenantCtx {
         active_role_id: "org_admin".into(),
         ..c.to_owned()
@@ -148,13 +150,13 @@ async fn lost_upload_response_is_recovered_by_two_hosts_without_replay() -> Chec
 
 async fn recover_poll(
     pool: &PgPool,
-    base: PgCommandBus,
+    base: aifina_store_pg::PgCommandBus,
     c: &TenantCtx,
     bank: &Arc<Gateway>,
 ) -> Check {
     use aifina_treasury::sync_worker::*;
     let router = placement(pool, &[c]);
-    let bus = licensed_bus(base, router.clone())?;
+    let bus = pg_session::SessionBus::new(base, router.clone())?;
     let store = aifina_store_pg::treasury::PgBankStore(router, Arc::new(PerOrgTokenBucket::new()));
     let (job, _) = command(&bus, c, poll("lost")).await?;
     let now = 2_000_000_000_000;
