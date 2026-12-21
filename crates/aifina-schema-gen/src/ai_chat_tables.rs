@@ -14,8 +14,8 @@ pub fn tables() -> Vec<TableSpec> {
         fields.push(req("created_at_ms", UnixEpochMsI64));
         fields.push(
             req("sync_class", Text)
-                .with_default("'DOC_OWNER_WINS'", "'DOC_OWNER_WINS'")
-                .with_check("sync_class = 'DOC_OWNER_WINS'"),
+                .with_default("'LOCAL_ONLY'", "'LOCAL_ONLY'")
+                .with_check("sync_class = 'LOCAL_ONLY'"),
         );
         let mut table = tbl(
             name,
@@ -26,7 +26,7 @@ pub fn tables() -> Vec<TableSpec> {
             vec![],
         );
         table.columns[0] = req("id", Id).with_check(check);
-        table.sync_class = SyncClass::ClassBDocuments;
+        table.sync_class = SyncClass::ClassDLocalDerived;
         let fk = match name {
             "ai_chat_thread" => "FOREIGN KEY (org_id) REFERENCES core_organization (id)",
             "ai_chat_message" => {
