@@ -3,6 +3,7 @@
 
 pub mod adapters;
 pub mod axf_compiler;
+pub mod compat_catalog;
 pub mod ir_canonical;
 pub mod product_shells;
 pub mod promote_cutover;
