@@ -5,8 +5,11 @@ use serde_json::json;
 
 /// Abilities for live and archived reads.
 pub fn query_ability(view: &str) -> Option<&'static str> {
-    matches!(view, "ent.reference" | "ent.status" | "ent_stock_reserve")
-        .then_some("doc.primary.read")
+    matches!(
+        view,
+        "ent.reference" | "ent.status" | "ent_stock_reserve" | "ent_price_lookup"
+    )
+    .then_some("doc.primary.read")
 }
 
 /// Read a scoped projection inside a host tenant transaction.
@@ -67,6 +70,7 @@ pub async fn query(
             let buckets=rows.iter().map(|r|Ok(json!({"month":r.text("bucket_month")?,"qtyMicro":r.i("qty_micro")?.to_string()}))).collect::<Result<Vec<_>>>()?;
             json!({"itemId":item,"buckets":buckets})
         }
+        "ent_price_lookup" => pricing::lookup(db, ctx, &q.filters).await?,
         _ => return Err(missing()),
     };
     Ok(QueryPage {

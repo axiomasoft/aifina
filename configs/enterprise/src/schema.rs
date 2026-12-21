@@ -107,6 +107,47 @@ fn tables() -> Result<Vec<TableSpec>> {
                 vec!["tenant_id", "org_id", "item_id", "bucket_month"],
             )],
         ),
+        (
+            "ent_price_list",
+            "prc",
+            "substr(id,1,4)='prc_'",
+            "DOC_OWNER_WINS",
+            vec![
+                req("effective_date", BusinessDate),
+                text("currency"),
+                text("rounding_mode"),
+                req("lines", SignedJcsText),
+                text("payload_sha256"),
+                req("known_at", UnixEpochMsI64),
+            ],
+            vec![],
+        ),
+        (
+            "ent_info_price_bitemp",
+            "pbt",
+            "substr(id,1,4)='pbt_'",
+            "LEDGER_APPEND",
+            vec![
+                id("price_list_id"),
+                id("item_id"),
+                text("currency"),
+                req("price_minor", MoneyMinorI64).with_check("price_minor >= 0"),
+                text("rounding_mode"),
+                req("effective_date", BusinessDate),
+                req("known_at", UnixEpochMsI64),
+            ],
+            vec![ix(
+                "ent_price_bitemp_lookup",
+                vec![
+                    "tenant_id",
+                    "org_id",
+                    "item_id",
+                    "currency",
+                    "effective_date",
+                    "known_at",
+                ],
+            )],
+        ),
     ] {
         let entity = if prefix == "arm" {
             "ent_acc_stock_reserve"

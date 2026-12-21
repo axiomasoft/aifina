@@ -1,11 +1,13 @@
 slot: "conf:enterprise"
-capabilities: ["ent:project@1.0", "ent:contract@1.0", "ent:reserve@1.0"]
+capabilities: ["ent:project@1.0", "ent:contract@1.0", "ent:reserve@1.0", "ent:price@1.0"]
 physical:
   ent_project: prj_
   ent_contract: ctr_
   ent_contract_stage: csg_
   ent_sales_order: ord_
   ent_acc_stock_reserve: arm_
+  ent_price_list: prc_
+  ent_info_price_bitemp: pbt_
 reserve:
   policy: block_strict_pit
   movements: ent_acc_stock_reserve_mov

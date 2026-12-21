@@ -19,10 +19,12 @@ fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
 
 mod local;
 mod orders;
+mod pricing;
 mod views;
 use aifina_core::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
 use aifina_ports::{DualDbSqlTx, sql::SqlParam};
 pub use local::LocalEnterprise;
+pub use pricing::{BitemporalPrice, PricedLine, compute_discounted_price};
 use serde_json::Value;
 pub use views::{query, query_ability};
 
@@ -57,6 +59,7 @@ pub fn command_ability(command: &str) -> Option<&'static str> {
         | "ent.contract.create"
         | "ent.stage.create"
         | "ent.order.save"
+        | "ent.price_list.post"
         | "ent.invoice.link" => Some("doc.primary.draft"),
         _ => None,
     }
@@ -174,6 +177,9 @@ pub async fn dispatch(
     }
     if command == "ent.order.save" {
         return orders::save(db, ctx, v, pg).await;
+    }
+    if command == "ent.price_list.post" {
+        return pricing::post(db, ctx, v, now, pg).await;
     }
     if command == "ent.invoice.link" {
         let project = key(v, "projectId", "prj")?;
