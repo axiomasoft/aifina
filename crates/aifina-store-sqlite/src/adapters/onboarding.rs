@@ -90,6 +90,10 @@ pub fn insert_org_and_state(
 }
 
 /// Persists a baseline chart-of-accounts row and its initial version.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat SQLite insert helper for onboarding seed accounts"
+)]
 pub fn insert_account(
     conn: &Connection,
     org: &str,
