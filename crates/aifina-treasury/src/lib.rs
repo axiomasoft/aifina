@@ -5,6 +5,7 @@ pub mod acquiring;
 pub mod adapters;
 pub mod autopilot;
 pub mod bdds_guard;
+pub mod budget_limits;
 pub mod categorization_memory;
 pub mod categorizer;
 mod connector_router;
