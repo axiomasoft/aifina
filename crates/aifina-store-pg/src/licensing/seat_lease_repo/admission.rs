@@ -94,3 +94,104 @@ pub(crate) async fn dispatch(
         idempotency_replayed: false,
     })
 }
+
+/// Minimum priority tier allowed to occupy reserved priority seats.
+pub const PRIORITY_THRESHOLD: i16 = 100;
+
+/// Minimum RDSH idle duration (in seconds) before a non-kiosk seat is LRU-evictable.
+pub const RDSH_IDLE_EVICT_SEC: i64 = 300;
+
+/// Returns `true` when `priority_tier` meets or exceeds the reserved-seat threshold.
+#[must_use]
+pub fn is_priority_eligible(priority_tier: i16) -> bool {
+    priority_tier >= PRIORITY_THRESHOLD
+}
+
+/// Returns `true` when a seat is eligible for LRU eviction.
+/// `ClientKind::KioskPos` is always excluded from LRU eviction.
+#[must_use]
+pub fn is_lru_evict_eligible(client_kind: ClientKind, idle_secs: i64) -> bool {
+    !matches!(client_kind, ClientKind::KioskPos) && idle_secs >= RDSH_IDLE_EVICT_SEC
+}
+
+/// Returns `true` when a borrowed seat has not yet expired.
+#[must_use]
+pub fn is_borrow_active(expires_at_secs: i64, now_secs: i64) -> bool {
+    now_secs < expires_at_secs
+}
+
+/// Returns `true` when the presented `fencing_seq` matches the current holder generation.
+#[must_use]
+pub fn is_fencing_current(held_seq: i64, presented_seq: i64) -> bool {
+    presented_seq == held_seq
+}
+
+/// Returns `true` when a new seat request may be admitted under the pool cap and
+/// reserved-priority partition without exceeding `max_seats`.
+#[must_use]
+pub fn can_admit_seat(
+    active_seats: i64,
+    max_seats: i64,
+    reserved_priority_seats: i64,
+    priority_tier: i16,
+) -> bool {
+    if max_seats <= 0 || active_seats >= max_seats {
+        return false;
+    }
+    if is_priority_eligible(priority_tier) {
+        return true;
+    }
+    let standard_cap = max_seats.saturating_sub(reserved_priority_seats.max(0));
+    active_seats < standard_cap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_never_exceeds_pool_cap_and_enforces_priority_boundary() {
+        // Pool of 10 seats with 2 reserved for priority >= 100.
+        assert!(can_admit_seat(7, 10, 2, 99));
+        assert!(!can_admit_seat(8, 10, 2, 99));
+        assert!(can_admit_seat(8, 10, 2, 100));
+        assert!(can_admit_seat(9, 10, 2, 100));
+        assert!(!can_admit_seat(10, 10, 2, 100));
+        assert!(!can_admit_seat(0, 0, 0, 100));
+    }
+
+    #[test]
+    fn kiosk_pos_is_excluded_from_lru_eviction() {
+        assert!(!is_lru_evict_eligible(ClientKind::KioskPos, 0));
+        assert!(!is_lru_evict_eligible(ClientKind::KioskPos, 299));
+        assert!(!is_lru_evict_eligible(ClientKind::KioskPos, 300));
+        assert!(!is_lru_evict_eligible(ClientKind::KioskPos, 9_999));
+    }
+
+    #[test]
+    fn rdsh_idle_boundary_299_and_300_seconds() {
+        for kind in [
+            ClientKind::FlutterDesktop,
+            ClientKind::FlutterMobile,
+            ClientKind::WebBrowser,
+        ] {
+            assert!(!is_lru_evict_eligible(kind, 299));
+            assert!(is_lru_evict_eligible(kind, 300));
+            assert!(is_lru_evict_eligible(kind, 301));
+        }
+    }
+
+    #[test]
+    fn borrow_seat_expiry_boundary() {
+        assert!(is_borrow_active(1_000, 999));
+        assert!(!is_borrow_active(1_000, 1_000));
+        assert!(!is_borrow_active(1_000, 1_001));
+    }
+
+    #[test]
+    fn fencing_seq_rejects_stale_and_mismatched_generations() {
+        assert!(is_fencing_current(5, 5));
+        assert!(!is_fencing_current(5, 4));
+        assert!(!is_fencing_current(5, 6));
+    }
+}

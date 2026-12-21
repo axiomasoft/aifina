@@ -9,7 +9,10 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 mod admission;
-pub use admission::with_seat_grant;
+pub use admission::{
+    PRIORITY_THRESHOLD, RDSH_IDLE_EVICT_SEC, can_admit_seat, is_borrow_active, is_fencing_current,
+    is_lru_evict_eligible, is_priority_eligible, with_seat_grant,
+};
 pub(crate) use admission::{dispatch, list, verify_write_admission};
 
 struct Seats<'a, 'b> {
