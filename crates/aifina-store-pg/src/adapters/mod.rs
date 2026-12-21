@@ -31,6 +31,7 @@ pub mod sibling;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;
+pub mod tenant_changelog;
 
 /// Report plans evaluated on routed tenant transactions.
 pub mod reports;

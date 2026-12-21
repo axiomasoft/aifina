@@ -248,6 +248,39 @@ pub(crate) async fn handle_sync_pull_deltas(
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(500);
 
+    if let Some(cursor_tenant) = params.get("tenantId")
+        && cursor_tenant != pctx.tenant_ctx.tenant_id.as_str()
+    {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.sync.cursor_tenant_mismatch",
+            "sync cursor belongs to a different tenant",
+        ));
+    }
+    if let Some(cursor_org) = params.get("orgId")
+        && cursor_org != pctx.tenant_ctx.org_id.as_str()
+    {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.sync.cursor_org_mismatch",
+            "sync cursor belongs to a different organization",
+        ));
+    }
+    if let Some(raw_sv) = params.get("schemaVersion") {
+        let parsed = raw_sv.parse::<u32>().ok();
+        if parsed != Some(aifina_store_pg::adapters::tenant_changelog::SYNC_SCHEMA_VERSION_CURRENT)
+        {
+            return jcs_problem_response(&ProblemDetails::from_code(
+                "aifina.sync.schema_incompatible",
+                "sync cursor schemaVersion is incompatible with this server",
+            ));
+        }
+    }
+    if seq < 0 {
+        return jcs_problem_response(&ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "serverCommitSeq must be non-negative",
+        ));
+    }
+
     let route = match router.resolve(pctx.tenant_ctx.org_id.as_str()).await {
         Ok(r) => r,
         Err(e) => return jcs_problem_response(&e.to_problem_details()),
