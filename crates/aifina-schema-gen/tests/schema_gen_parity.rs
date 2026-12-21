@@ -458,3 +458,88 @@ fn rejects_temporal_and_sealed_specs_without_composite_pk() {
         Err(SchemaGenError::InvalidTableSpec { .. })
     ));
 }
+
+#[test]
+fn sync_class_registry_covers_all_baseline_and_compiled_tables() -> Result<(), SchemaGenError> {
+    use aifina_schema_gen::{
+        SyncClass, SyncOwner, extract_compiled_table_names, is_secret_or_local_derived,
+        reconcile_dialect_tables, sync_registry, wire_sync_class_tag,
+    };
+    use std::collections::BTreeMap;
+
+    let specs = baseline_table_specs();
+    let registry = sync_registry();
+    assert_eq!(
+        registry.len(),
+        specs.len(),
+        "every baseline table must have an explicit sync registry entry"
+    );
+
+    let mut by_name = BTreeMap::new();
+    for entry in &registry {
+        assert!(
+            by_name.insert(entry.name, *entry).is_none(),
+            "duplicate table `{}` in sync registry",
+            entry.name
+        );
+        // Every sync class maps to a stable wire tag
+        assert!(!wire_sync_class_tag(entry.sync_class).is_empty());
+        // Local derived tables and secrets must be excluded from tenant sync envelopes
+        if entry.sync_class == SyncClass::ClassDLocalDerived
+            || is_secret_or_local_derived(entry.name, entry.sync_class)
+        {
+            assert!(
+                entry.excluded_from_sync,
+                "table `{}` is local-derived or secret and must be excluded from sync",
+                entry.name
+            );
+        }
+    }
+
+    // Reconcile dialect parity report against compiled PG19 and SQLite DDL
+    let report = reconcile_dialect_tables();
+    assert_eq!(report.total_baseline, specs.len());
+    assert_eq!(
+        report.pg_tables.len(),
+        report.common_tables.len() + report.pg_only.len()
+    );
+    assert_eq!(
+        report.sqlite_tables.len(),
+        report.common_tables.len() + report.sqlite_only.len()
+    );
+    for (name, owner) in &report.pg_only {
+        assert_eq!(
+            *owner,
+            SyncOwner::CloudAuthoritative,
+            "PG-only table `{name}` must be CloudAuthoritative"
+        );
+    }
+    for (name, owner) in &report.sqlite_only {
+        assert_eq!(
+            *owner,
+            SyncOwner::ClientLocalOnly,
+            "SQLite-only table `{name}` must be ClientLocalOnly"
+        );
+    }
+
+    let pg_sql = compile_all_pg19_migration(&specs)?;
+    let sq_sql = compile_all_sqlite_migration(&specs)?;
+    let pg_compiled = extract_compiled_table_names(&pg_sql);
+    let sq_compiled = extract_compiled_table_names(&sq_sql);
+
+    for table in &pg_compiled {
+        assert!(
+            by_name.contains_key(table.as_str()),
+            "compiled PG table `{table}` has no sync-class & owner decision"
+        );
+    }
+    for table in &sq_compiled {
+        let lookup = table.strip_prefix("_raw_").unwrap_or(table.as_str());
+        assert!(
+            by_name.contains_key(lookup),
+            "compiled SQLite table `{table}` has no sync-class & owner decision"
+        );
+    }
+
+    Ok(())
+}

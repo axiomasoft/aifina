@@ -29,8 +29,10 @@ pub use rls_compiler::{
     compile_pg19_rls_block, emit_all_migrations,
 };
 pub use rls_manifest::{
-    RlsTableCategory, baseline_table_specs, global_catalog_table_names,
-    shared_nullable_org_table_names, tenant_scoped_table_names, worm_table_names,
+    DialectParityReport, RlsTableCategory, SyncOwner, SyncTableEntry, baseline_table_specs,
+    classify_sync_owner, extract_compiled_table_names, global_catalog_table_names,
+    is_secret_or_local_derived, reconcile_dialect_tables, shared_nullable_org_table_names,
+    sync_registry, tenant_scoped_table_names, wire_sync_class_tag, worm_table_names,
 };
 pub use schemas::{
     SchemaModule, SchemaRegistry, baseline_schema_registry, compose_baseline_specs,

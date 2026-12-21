@@ -3,8 +3,14 @@
 //! Splits table definitions into focused domain builders and exposes
 //! deterministic category queries for `aifina-ci` (`C01..C08` and `M01..M14`).
 
+pub mod sync_registry;
 pub(crate) mod tables;
 pub use crate::ai_chat_tables::tables as ai_chat_tables;
+pub use sync_registry::{
+    DialectParityReport, SyncOwner, SyncTableEntry, classify_sync_owner,
+    extract_compiled_table_names, is_secret_or_local_derived, reconcile_dialect_tables,
+    sync_registry, wire_sync_class_tag,
+};
 
 use crate::dual_db_ddl_generator::{DialectScope, TableSpec};
 
