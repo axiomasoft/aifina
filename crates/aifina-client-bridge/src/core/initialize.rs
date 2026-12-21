@@ -82,7 +82,7 @@ impl LocalCoreEngine {
                 "aifina.infra.storage_io",
                 "Data Directory Create Failed",
                 e.to_string(),
-                None,
+                Some(super::preflight::DATA_HINT.to_owned()),
             )
         })?;
 
@@ -125,6 +125,8 @@ impl LocalCoreEngine {
                 Some("Place authority_seal_dir strictly outside app_data_dir.".to_owned()),
             )
         })?;
+
+        super::preflight::check_writer(&base_dir, &seal_dir)?;
 
         // Generate fresh Ed25519 authority keypair & lineage before persisting anything.
         let mut seed = Zeroizing::new([0u8; 32]);
@@ -181,7 +183,7 @@ impl LocalCoreEngine {
                     "aifina.auth.keystore_init_failed",
                     "Keystore Init Failed",
                     e.to_string(),
-                    None,
+                    Some(super::preflight::vault_hint()),
                 )
             })
         })

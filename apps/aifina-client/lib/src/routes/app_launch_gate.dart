@@ -40,7 +40,8 @@ class _Launch extends State<AppLaunchGate> {
     try {
       await action();
     } catch (e) {
-      message = e is ProblemDetails ? 'Ошибка ${e.code}. Проверьте данные и повторите.' : 'Проверьте данные и повторите.';
+      const retry = 'Проверьте данные и повторите.';
+      message = e is ProblemDetails ? 'Ошибка ${e.code}. ${e.hint ?? retry}' : retry;
     } finally {
       if (mounted) setState(() => busy = false);
     }

@@ -83,10 +83,10 @@ impl LocalCoreEngine {
                             "aifina.auth.os_vault_unavailable",
                             "OS Vault Unavailable",
                             e.to_string(),
-                            Some(
-                                "Unlock via SLOT_2_MASTER_PASSWORD and rebind SLOT_1_OS_VAULT."
-                                    .to_owned(),
-                            ),
+                            Some(format!(
+                                "{} Можно войти с мастер-паролем.",
+                                super::preflight::vault_hint()
+                            )),
                         )
                     })
                 }
@@ -113,7 +113,7 @@ impl LocalCoreEngine {
                                 "aifina.auth.os_vault_unavailable",
                                 "OS Vault Rebind Failed",
                                 e.to_string(),
-                                None,
+                                Some(super::preflight::vault_hint()),
                             )
                         })?;
                         ks.write_atomic_jcs(&ks_path_clone).map_err(|e| {
@@ -153,7 +153,10 @@ impl LocalCoreEngine {
                                     "aifina.auth.keystore_init_failed",
                                     "Password Rotation Failed",
                                     e.to_string(),
-                                    None,
+                                    Some(
+                                        "Повторите восстановление без смены мастер-пароля."
+                                            .to_owned(),
+                                    ),
                                 )
                             })?;
                         dirty = true;
@@ -166,7 +169,7 @@ impl LocalCoreEngine {
                                 "aifina.auth.os_vault_unavailable",
                                 "OS Vault Rebind Failed",
                                 e.to_string(),
-                                None,
+                                Some(super::preflight::vault_hint()),
                             )
                         })?;
                         dirty = true;
@@ -249,6 +252,7 @@ impl LocalCoreEngine {
         let (host, signing_key_opt) = match anchor.mode() {
             InstanceWriteMode::ActiveWriter => {
                 let sk = load_authority_signing_key(&authority_key_path, &verifying_key)?;
+                super::preflight::check_writer(&base_dir, &seal_dir)?;
                 let h = SqliteLifecycleHost::open(
                     &db_path,
                     &dek,

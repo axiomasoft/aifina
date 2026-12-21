@@ -26,6 +26,7 @@ pack-ru = [
 test-hooks = []
 
 [dependencies]
+tempfile.workspace = true
 aifina-treasury.workspace = true
 axioma-client-bridge.workspace = true
 aifina-api.workspace = true
@@ -77,7 +78,6 @@ tower.workspace = true
 lopdf.workspace = true
 zip.workspace = true
 encoding_rs.workspace = true
-tempfile = { workspace = true }
 aifina-pack-ru-pack-builder.workspace = true
 aifina-testkit = { workspace = true, features = ["finbridge", "migration-archive", "wasm-guest", "ru-harness"] }
 

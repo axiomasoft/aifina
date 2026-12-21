@@ -28,6 +28,7 @@ mod mcp_loopback;
 mod onboarding;
 mod open;
 mod persona;
+mod preflight;
 mod receipts;
 mod tks_approval;
 mod ukep;
