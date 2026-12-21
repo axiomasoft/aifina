@@ -17,12 +17,17 @@ fn invalid(_: impl std::fmt::Display) -> ProblemDetails {
         .with_status(422)
 }
 
+mod contracts;
 mod local;
 mod orders;
 mod pricing;
 mod views;
 use aifina_core::{ActorKind, DocumentId, PrefixedUlid, TenantCtx};
 use aifina_ports::{DualDbSqlTx, sql::SqlParam};
+pub use contracts::{
+    ApprovalGraph, ApprovalInstance, ApprovalNode, ContractVersion, EscalationEvent,
+    OptionalCapabilityGuard, StepState, TransitionOutcome,
+};
 pub use local::LocalEnterprise;
 pub use pricing::{BitemporalPrice, PricedLine, compute_discounted_price};
 use serde_json::Value;
