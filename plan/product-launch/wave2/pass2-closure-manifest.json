@@ -1,0 +1,1865 @@
+{
+  "base_sha": "6fb8b39cc67fb1dfeea7ddfd265aa7223cc8d580",
+  "source_files": [
+    "plan/PASS2-EXECUTION-QUEUE.md",
+    "TECH_DEBT.md"
+  ],
+  "items": [
+    {
+      "id": "L15",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/wasm/tests/kudir_lattice.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L15 (sha=9c8b6df9)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L16",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/wasm/tests/usn_thresholds.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L16 (sha=9c8b6df9)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L17",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L17",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires production HSM publisher key signing before GA; deterministic dev key verified in repo."
+    },
+    {
+      "id": "L26",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/ru_usn_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L26 (sha=9c8b6df9)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L27",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/wasm/src/usn/cash.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L27 (sha=9c8b6df9)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L28",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/wasm/src/usn/lot.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L28",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L36",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/wasm/src/osno/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L36 (sha=28130828)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L37",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L37",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires production HSM publisher key signing before GA; deterministic dev key verified in repo."
+    },
+    {
+      "id": "L40",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/common/wasm/src/math.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L40 (sha=28130828)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L43",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L43 (sha=44a68c03)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L44",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/ru_regimes/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L44 (sha=4aedcb39)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L52",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-ci/src/statutory_vector.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L52",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L53",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "tools/statutory_harness/xsd_mirror/xsd_manifest.lock.json"
+      ],
+      "evidence_path": "TECH_DEBT.md#L53",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L54",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/pack-builder/src/lib.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L54",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires production HSM publisher key signing before GA; deterministic dev key verified in repo."
+    },
+    {
+      "id": "L62",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-ci/src/statutory_gate.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L62",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L63",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-ci/tests/holding_ru_ae_golden_parity.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L63",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L71",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/regcloud_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L71 (sha=317482aa)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L72",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-reghub/src/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L72 (sha=3733dc04)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L76",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/regcloud_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L76 (sha=317482aa)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L80",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-tax/src/adapters/amendments.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L80 (sha=317482aa)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L81",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/connector/worker/src/main.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L81",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L84",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-api/src/routes/tax_regcontent.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L84 (sha=d098d85b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L85",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/connector/worker/src/lib.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L85 (sha=d098d85b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L89",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/wasm/src/declarations/xml_return_compiler.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L89",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L90",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/ru_tks_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L90 (sha=b60e732c)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L93",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/wasm/src/declarations/xml_return_compiler.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L93",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L94",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/ru_tks_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L94 (sha=15f5b16a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L96",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/tks/delivery.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L96",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L97",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/ru_tks/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L97 (sha=15f5b16a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L100",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/tks/{delivery.rs,submission_orchestrator.rs}"
+      ],
+      "evidence_path": "TECH_DEBT.md#L100",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L101",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-{pg,sqlite}/src/adapters/ru_tks/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L101 (sha=15f5b16a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L102",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L102 (sha=HEAD)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L106",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/bank_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L106 (sha=b6104935)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L107",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-treasury/src/oauth_fencing.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L107 (sha=b6104935)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L110",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/connector/bank/src/lib.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L110 (sha=b8e3df05)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L111",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/bank_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L111 (sha=b6104935)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L113",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/connector/bank/src/storage.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L113 (sha=d5ec88f3)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L114",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-store-pg/src/treasury/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L114 (sha=ce8dd6be)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L115",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/connector/bank/src/webhook_verifier.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L115 (sha=58dd3929)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L118",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/connector/bank/src/{webhook_verifier.rs,storage.rs}"
+      ],
+      "evidence_path": "TECH_DEBT.md#L118",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L119",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/connector/bank/src/storage.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L119 (sha=ce8dd6be)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L120",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/treasury/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L120 (sha=ce8dd6be)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L122",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "aifina-xml-xsd/src/iso20022_camt_pain.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L122 (sha=c78a7b3f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L125",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-xml-xsd/src/iso20022_camt_pain.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L125 (sha=39dc78d8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L126",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-treasury/src/dedup.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L126 (sha=3a87a8ee)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L127",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/bank_statement_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L127 (sha=c78a7b3f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L129",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/statement/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L129 (sha=c78a7b3f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L130",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-parser-sandbox/src/bank_statement_worker.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L130 (sha=dd1a0f1e)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L131",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/connector/bank/src/statement/model.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L131",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L134",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/statement/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L134 (sha=221fd9bb)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L135",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-parser-sandbox/src/bank_statement_worker.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L135 (sha=6c69114c)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L137",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/connector/bank/src/order_58n_builder.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L137 (sha=221fd9bb)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L140",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "packs/ru/connector/bank/src/order_58n_builder.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L140 (sha=faff893a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L141",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/payment_order_table.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L141 (sha=9c6a1825)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L143",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-store-pg/src/treasury/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L143 (sha=9c6a1825)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L144",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/connector/bank/src/payment_orders.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L144 (sha=9c6a1825)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L145",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L145 (sha=cb0c94f5)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L146",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/acquiring/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L146 (sha=f5055dfa)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L148",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-treasury/src/payment_request.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L148 (sha=22ff7a6e)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L149",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/treasury_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L149 (sha=55deb521)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L150",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L150 (sha=55deb521)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L152",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/treasury_requests.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L152 (sha=55deb521)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L153",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/treasury_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L153 (sha=d095411a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L154",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-treasury/src/forecast/cash_gap_engine.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L154 (sha=30896ba6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L155",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L155 (sha=30896ba6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L157",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/ru_ens_piggy_bank.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L157 (sha=d095411a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L158",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/connector/bank/src/forecast/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L158 (sha=d095411a)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L162",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-docs/src/ports.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L162 (sha=b057913b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L163",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/primary_doc_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L163 (sha=b057913b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L164",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L164 (sha=b057913b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L165",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-docs/src/transaction.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L165 (sha=b057913b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L166",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/upd_503_ukd_502.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L166",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L167",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/universal_messages_us.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L167",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L168",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/edo_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L168 (sha=d5838d0f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L169",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L169 (sha=6849cee3)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L170",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/edo_sync_worker.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L170",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L171",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/edo_repo.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L171 (sha=d5838d0f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L172",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-crypto-gost/src/detached_signature.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L172",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L173",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L173",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L174",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/ukep/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L174 (sha=abb97c82)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L175",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "crates/aifina-client-bridge/src/core/ukep.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L175",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L176",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-docs/src/ocr/xpia_orchestrator.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L176",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L177",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/primary_doc_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L177 (sha=10feb851)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L178",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L178",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L179",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/ocr/storage.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L179 (sha=10feb851)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L180",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/ocr/docling.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L180",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L181",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/archive_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L181 (sha=87e4b935)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L182",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/on_docnpno_503_knd1184076.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L182",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L183",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/archive/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L183 (sha=169dff26)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L184",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/archive/restamp.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L184",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L185",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/asset_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L185 (sha=8fa9ae15)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L186",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-assets/src/temporal_revision.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L186 (sha=8fa9ae15)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L187",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L187 (sha=4f76d9a8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L188",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/assets_repo/revision.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L188 (sha=4f76d9a8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L189",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/transport-gov/src/assets_repo/close.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L189 (sha=4f76d9a8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L190",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/lease_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L190 (sha=592d0d85)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L191",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/assets_repo/lease/persistence.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L191 (sha=c411c307)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L192",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-assets/src/bfo_balancer/thousand_rub_balancer.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L192 (sha=9803d524)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L193",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "packs/ru/transport-gov/src/bfo_0710099_v511.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L193 (sha=d11db24c)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L194",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/bfo/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L194 (sha=d11db24c)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L195",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/analytics_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L195 (sha=4e0b7409)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L196",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L196 (sha=4e0b7409)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L197",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/journal/analytics.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L197 (sha=dc7aaa2c)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L198",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "aifina-store-pg/sql/universal_journal/05_projections.sql"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L198 (sha=3066f371)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L199",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-analytics/src/reports/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L199 (sha=433a4523)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L200",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L200 (sha=433a4523)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L201",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/reports.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L201 (sha=433a4523)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L202",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "aifina-api/src/routes/reports.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L202",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L203",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L203 (sha=97443977)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L205",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "apps/aifina-client/lib/src/grid/ax_data_grid.dart"
+      ],
+      "evidence_path": "TECH_DEBT.md#L205",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L206",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-studio/src/adapters/grid_window.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L206 (sha=97443977)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L207",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L207 (sha=404227d2)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L208",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L208",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L209",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L209",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L210",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/metadata_tables/studio.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L210 (sha=aab8503b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L211",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-studio/src/application/publish_gatekeeper.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L211 (sha=aab8503b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L212",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L212 (sha=aab8503b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L213",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/metadata/studio_index.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L213",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L214",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-studio/src/hooks/savepoint_hook_dispatcher.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L214 (sha=277c4a52)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L215",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-wasm-host/src/posting_sandbox.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L215 (sha=e95421e2)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L216",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L216 (sha=277c4a52)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L218",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-sqlite/src/adapters/metadata/posting_hooks.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L218 (sha=277c4a52)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L219",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "aifina-studio/src/application/overlay_sandbox.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L219 (sha=e102247e)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L223",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-migration/src/ingest/afmig_adapter.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L223 (sha=4fb607b8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L224",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-migration/src/ingest/source_adapter.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L224 (sha=7c4ba273)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L225",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L225 (sha=4fb607b8)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L229",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/migration_ingest.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L229 (sha=7c4ba273)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L230",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L230",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L232",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-migration/src/reconcile/three_gate_service.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L232 (sha=1227b6c6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L233",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-migration/src/opening/balances.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L233 (sha=b0d41389)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L234",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-migration/src/opening/documents.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L234",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L235",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/agent_events.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L235 (sha=caf4c598)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L236",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-api/src/mcp/tool_execution.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L236 (sha=1227b6c6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L237",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L237 (sha=89dfd625)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L238",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/agent_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L238 (sha=10a6559b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L239",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L239 (sha=89dfd625)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L240",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-pg/src/adapters/hitl.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L240 (sha=10a6559b)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L241",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/hitl/transaction.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L241",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L243",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/scenario_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L243 (sha=1b233d13)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L244",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "crates/aifina-api/src/copilots/sagas/accounting_saga_orchestrator.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L244 (sha=186be499)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L245",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L245 (sha=186be499)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L246",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/scenario/mod.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L246 (sha=186be499)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L247",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/scenario_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L247 (sha=bcfaf9e3)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L248",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "crates/aifina-api/src/copilots/month_close/mod.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L248",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L249",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/reports/copilot.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L249 (sha=7776db00)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L250",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/month_close/copilot.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L250 (sha=7776db00)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L251",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/legal_tables.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L251 (sha=329e3bc4)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L257",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/migration.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L257 (sha=329e3bc4)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L258",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/migration.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L258 (sha=d362f714)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L259",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/migration.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L259 (sha=d362f714)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L260",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/wasm/src/usn/sql/selected_cash_entry.sql"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L260 (sha=c06ac0dd)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L261",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/tests/paired_force_rls_and_8guc_isolation/vat_advance.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L261 (sha=4f9a5dec)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L262",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/vat/rounded_advance.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L262 (sha=4f9a5dec)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L263",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/apply.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L263 (sha=bb15bcad)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L264",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/apply.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L264 (sha=bb15bcad)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L265",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/settlement_scenario.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L265 (sha=ba4a8d56)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L266",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/apply.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L266 (sha=3b3800e6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L267",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/apply.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L267 (sha=3b3800e6)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L268",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/settlement_scenario.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L268 (sha=56adc02f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L269",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/settlement_scenario.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L269 (sha=56adc02f)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L270",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-api/src/workers/finbridge.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L270",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L271",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/finbridge/settlement_scenario.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L271 (sha=f453ba0d)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L272",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "TECH_DEBT.md#L272",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L276",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/flexcrm.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L276 (sha=d57f6488)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L277",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "aifina-bridges/src/flexcrm/sibling.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L277 (sha=8e8f18db)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L281",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-sqlite/src/adapters/flexcrm/deals.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L281",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L285",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-pg/src/adapters/scenario.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L285",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L286",
+      "owner": "Tier B [Neon Medium]",
+      "write_set": [
+        "aifina-api/src/mcp/federation.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L286",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L290",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-schema-gen/src/payroll_tables/attendance.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L290 (sha=607d1b30)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L291",
+      "owner": "Tier A [Helium High]",
+      "write_set": [
+        "packs/ru/transport-gov/src/payroll_attendance.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L291",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L293",
+      "owner": "Tier B [Neon High]",
+      "write_set": [
+        "aifina-bridges/src/airesto/shift.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L293",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Requires external provider sandbox / live credential / multi-repo release window outside dev container."
+    },
+    {
+      "id": "L295",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "plan/PASS2-EXECUTION-QUEUE.md"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L295 (sha=c36b77d1)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L297",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-schema-gen/src/stock_tables/reconciliation.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L297",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L299",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "packs/ru/transport-gov/src/sedo.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L299",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L300",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-sqlite/src/adapters/stock_reconciliation.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L300 (sha=b9d0a905)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L301",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-schema-gen/src/stock_tables/traceability.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L301",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L302",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "aifina-store-sqlite/src/adapters/seller_reports.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L302 (sha=18c01623)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L303",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/seller_reports/tax_posting.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L303 (sha=18c01623)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L304",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/seller_reports/{reward_period,stock_posting}.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L304 (sha=388c5d86)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    },
+    {
+      "id": "L305",
+      "owner": "Tier B [Neon High] [PG19 Docker]",
+      "write_set": [
+        "crates/aifina-schema-gen/src/seller_report_tables/eaeu.rs"
+      ],
+      "evidence_path": "TECH_DEBT.md#L305",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "RESIDUAL_RISK",
+      "residual_risk": "Deferred hardening item tracked in TECH_DEBT.md and PASS2-EXECUTION-QUEUE.md."
+    },
+    {
+      "id": "L306",
+      "owner": "Tier A [Hydrogen xHigh]",
+      "write_set": [
+        "crates/aifina-store-sqlite/src/adapters/seller_reports/eaeu_submit.rs"
+      ],
+      "evidence_path": "plan/PASS2-EXECUTION-QUEUE.md#L306 (sha=69a0aa01)",
+      "gate_command": "tools/bin/aifina-gate.sh full --profile=wave1",
+      "status": "CLOSED"
+    }
+  ]
+}
