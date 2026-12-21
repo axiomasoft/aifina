@@ -5,18 +5,18 @@ packages:
     dependency: transitive
     description:
       name: _fe_analyzer_shared
-      sha256: "1c5591cc6f252d5f440d96ab87c03e43504be552a3fa49d7cb7563f04c51fb0a"
+      sha256: "382eb47d696a0c17fe583f2542aa5492e0d52573c817d9e3ad626a02844e5a4e"
       url: "https://pub.dev"
     source: hosted
-    version: "111.0.0"
+    version: "112.0.0"
   analyzer:
     dependency: "direct dev"
     description:
       name: analyzer
-      sha256: "6c39bd5486a310e56217bed7cb1691377959f31be4227e41750107db7e6dd55c"
+      sha256: "6efeb296e805e7e4b67d1685193ffb6a34eb39486b16bdfc8e38b31e59ccb946"
       url: "https://pub.dev"
     source: hosted
-    version: "14.7.0"
+    version: "14.8.0"
   args:
     dependency: transitive
     description:
@@ -158,14 +158,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutter_inappwebview_internal_annotations:
-    dependency: transitive
-    description:
-      name: flutter_inappwebview_internal_annotations
-      sha256: e30fba942e3debea7b7e6cdd4f0f59ce89dd403a9865193e3221293b6d1544c6
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.3.0"
   flutter_localizations:
     dependency: "direct main"
     description: flutter
@@ -297,10 +289,10 @@ packages:
     dependency: transitive
     description:
       name: native_toolchain_c
-      sha256: "120b6fc66acd8a5ddeaeb1e59b78836bb3ec9919bd9d9dfb1e2401985710c2c0"
+      sha256: "6c049c1ca4854a8dc0f118042eefef3e3eac572ad9e5f4047e44cf3dcb9191f0"
       url: "https://pub.dev"
     source: hosted
-    version: "0.19.6"
+    version: "0.19.7"
   native_toolchain_rust:
     dependency: transitive
     description:
@@ -446,10 +438,10 @@ packages:
     dependency: "direct main"
     description:
       name: telosnex_inappwebview
-      sha256: "7ff1c651f8d81b8244ca954707cfa1b93250ef0d821a79dc1460a6b6bcaef295"
+      sha256: d5f32905b7f774cfa04d3b210d29c7f040f8d65bd1945225ebed7e4ae03ec61a
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.5"
+    version: "1.1.6"
   telosnex_inappwebview_android:
     dependency: transitive
     description:
@@ -458,6 +450,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.4"
+  telosnex_inappwebview_internal_annotations:
+    dependency: transitive
+    description:
+      name: telosnex_inappwebview_internal_annotations
+      sha256: d2f8c9087fdfdd6ccc80a8de004493b26c1cd5261ad5b5fecb129c334b4e7d46
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.0"
   telosnex_inappwebview_ios:
     dependency: transitive
     description:
@@ -470,10 +470,10 @@ packages:
     dependency: transitive
     description:
       name: telosnex_inappwebview_linux
-      sha256: "8bd6822f194cb38b985a275ac33b5df62272391372ac29463e817c20756dfa16"
+      sha256: be6db3e30ad77d5c3ef67bbc9232a24ff60c360efe87dbc80d13afa3c22a5bcf
       url: "https://pub.dev"
     source: hosted
-    version: "1.0.5"
+    version: "1.0.7"
   telosnex_inappwebview_macos:
     dependency: transitive
     description:
@@ -486,10 +486,10 @@ packages:
     dependency: transitive
     description:
       name: telosnex_inappwebview_platform_interface
-      sha256: "0c62e7168c1e351d81bbef2266a7ff7b5bcea940162520023cf1650bfa3e9742"
+      sha256: "36f69dcf5f195cf989d13d3f4788e1b3513d323eda355f467be20e52d7d38470"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.3"
+    version: "1.1.4"
   telosnex_inappwebview_web:
     dependency: transitive
     description:
@@ -558,10 +558,10 @@ packages:
     dependency: transitive
     description:
       name: vector_math
-      sha256: fa49e1674cb84acb900141714e6c6e1f9ae099827c24d141430ff6819db4e1bc
+      sha256: "92b9910f66ed1057fd4da7b040ae7c74cafacf885bdc81be496928d5049b032d"
       url: "https://pub.dev"
     source: hosted
-    version: "2.4.4"
+    version: "2.4.3"
   vm_service:
     dependency: transitive
     description:
