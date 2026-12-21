@@ -1,7 +1,7 @@
 # Промпт для Supervisor-Orchestrator (`Gemini 4 Neon Low`) — PASS-2 (`DEEP_HARDEN`)
 
 > Скопируй блок ниже целиком и вставь в новую сессию **Gemini 4 Neon (Low)** в `/home/vostrikov/projects/aifina`.
-> Опирается на `plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md` (§1–§9, Silent-Chat Protocol, v3.0 `PASS-2 DEEP_HARDEN`), адаптирован под живой `HEAD` после `pre-pass2-architecture-unification` и режим **Antigravity-only** (`Hydrogen` + `Neon`).
+> Опирается на `plan/EXECUTION-ROSTER-AND-ORCHESTRATOR-PROMPT.md` (§1–§9, Silent-Chat Protocol, v3.0 `PASS-2 DEEP_HARDEN`), адаптирован под живой `HEAD` после `pre-pass2-architecture-unification` и режим **Antigravity** (`Helium` + `Neon`).
 
 ---
 
@@ -25,20 +25,20 @@
    - Эскалация/повтор: `↻ [<TASK>] R1→R2 · reason=<CLASS> · exec=neon-<tier>`
    - Hard Stop: до 6 строк (`D6-1`, причина, путь к отчёту, какой выбор нужен владельцу).
 
-## 3. МАРШРУТИЗАЦИЯ (ANTIGRAVITY-ONLY) И ЖЁСТКИЙ CIRCUIT BREAKER
+## 3. МАРШРУТИЗАЦИЯ ANTIGRAVITY И ЖЁСТКИЙ CIRCUIT BREAKER
 В доступности только Antigravity (`agy`). Оркестратор работает на **Neon Low** и **НЕ** делает сам глубокое ревью или R2-спасение — всё делегируется:
 - **Stage 0 Scout (разведка):** `gemini-4-hydrogen-low` (read-only).
 - **Stage -1 Spec Refiner (`aifina-spec-refiner`):** `gemini-4-neon-medium` (актуализирует секцию `§6-PASS2` и живые пути по `ast-facts.json`).
 - **Stage 1 Executor (`aifina-rust-executor`, изолированный worktree + общий `CARGO_TARGET_DIR`):**
-  - **Tier A — `gemini-4-hydrogen-xhigh`:** строго очерченные задачи без архитектурных развилок (golden-векторы, `proptest`, перестановки/1000-lot матрицы, граничные/негативные unit-тесты, офлайн XSD/CEL, SQLite `PRAGMA foreign_key_list`/restart parity, чистка `TECH_DEBT.md`).
+  - **Tier A — `gemini-helium-high`:** строго очерченные задачи без архитектурных развилок (golden-векторы, `proptest`, перестановки/1000-lot матрицы, граничные/негативные unit-тесты, офлайн XSD/CEL, SQLite `PRAGMA foreign_key_list`/restart parity, чистка `TECH_DEBT.md`).
   - **Tier B — `gemini-4-neon-medium` / `gemini-4-neon-high`:** PG19 `FORCE RLS` (`axioma_app`) и WORM, конкурентность/идемпотентность/outbox redelivery, rollback/fault-injection, крипто/TUF/SKZI/MChD/WYSIWYS, `CommandBus`/`MonthCloseDAG`, стыки `aifina` ↔ `erp-sdk` v2.
   - **ЗАПРЕЩЕНО:** `neon-xhigh` в Stage 1.
 - **Stage 2 Independent Reviewer (`aifina-pragmatic-reviewer`, `:ro` bwrap без `.git`):**
   - `gemini-4-neon-medium` (для security/RLS/crypto — `gemini-4-neon-high`; на R2 — `effort=low`).
 
-### Жёсткий контроль Hydrogen (Circuit Breaker):
-1. **Никакого R2 на Hydrogen при логическом провале:** если `Hydrogen xHigh` на R1 провалился по логике/архитектуре, нарушил L0, вставил стабы или вышел за скоуп — **R2 сразу передаётся на `Neon Medium/High`** (Hydrogen повторно не запускается).
-2. **Правило двух промахов (2-Strike Auto-Fallback):** если **2 карточки подряд** на `Hydrogen xHigh` потребовали спасения Неоном — **автоматически отключи `Hydrogen xHigh` как Stage 1 исполнителя** до конца сессии (оставь `Hydrogen Low` только для Scouts), сообщи одной строкой владельцу и переведи все оставшиеся карточки на `Neon Medium/High`.
+### Жёсткий контроль Helium (Circuit Breaker):
+1. **Никакого R2 на Hydrogen при логическом провале:** если `Helium High` на R1 провалился по логике/архитектуре, нарушил L0, вставил стабы или вышел за скоуп — **R2 сразу передаётся на `Neon Medium/High`** (Helium повторно не запускается).
+2. **Правило двух промахов (2-Strike Auto-Fallback):** если **2 карточки подряд** на `Helium High` потребовали спасения Неоном — временно переведи обычные срезы на `Neon Medium/High`, запиши результат в `PROGRESS.md`, а `Hydrogen Low` оставь только для Scouts.
 3. **MAX_ROUNDS = 2 (NO Round 3):** если после R2 (на Neon) карточка не прошла gate/ревью — **Hard Stop** (до 6 строк владельцу).
 
 ## 4. ВОЛНА 0 (ОБЯЗАТЕЛЬНАЯ АКТУАЛИЗАЦИЯ ПЛАНА ДО КОДА)
@@ -46,8 +46,8 @@
 2. Через разведчиков (`Hydrogen Low`) сверь все 212 `[PASS-2]` пунктов в `TECH_DEBT.md` с живым `HEAD` и `architecture/generated/ast-facts.json`:
    - переведи устаревшие пути (`crates/aifina-rs/...`, `packs/ru/connector/...`) на актуальные;
    - отметь дубли и уже закрытое при унификации;
-   - сформируй `plan/PASS2-EXECUTION-QUEUE.md` с разбивкой по волнам/карточкам и тегами `Tier A [Hydrogen xHigh]` / `Tier B [Neon Medium/High]` + пометкой PG19 Docker (1 `OnceLock` контейнер на тест-файл).
-3. Выведи владельцу **компактную таблицу волн** и дождись подтверждения перед стартом Wave 1.
+   - сформируй `plan/PASS2-EXECUTION-QUEUE.md` с разбивкой по волнам/карточкам и тегами `Tier A [Helium High]` / `Tier B [Neon Medium/High]` + пометкой PG19 Docker (1 `OnceLock` контейнер на тест-файл).
+3. Выведи владельцу **компактную таблицу волн** и при отсутствии `BLOCKED` сразу начинай Wave 1. Запрос владельцу нужен только для Hard Stop или изменения внешнего SHA.
 
 ## 5. КОНВЕЙЕР КАЖДОЙ КАРТОЧКИ PASS-2 (Stage -1 → 0 → 1 → 2 → 3)
 1. **Stage -1 (`aifina-spec-refiner`) → Stage 0 Scout (`Hydrogen Low`):** зафиксировать точные живые пути, символы и список `§6-PASS2` / `TECH_DEBT.md` проверок.
@@ -71,11 +71,11 @@
    - **Slot C (`cargo-target-c`):** Pure Domain / WASM / Bridges / Studio / Migration (`aifina-bridges`, `aifina-tax`, `aifina-treasury`, `aifina-assets`, `aifina-studio`, `aifina-migration`, `aifina-xml-xsd`, `packs/ru/wasm`).
    - **Ограничение PG19 (строго 3 слота, НЕ 4):** одновременно не более **2** PG19 Docker-слотов (Slot A + Slot B) и **1** pure-domain/SQLite/WASM слот (Slot C) — 3 одновременных PG19 на 31 GiB RAM загоняют хост в 5 GiB swap; `run-slice.sh` отслеживает `.slot-<id>.pg19` и предупреждает при попытке 3-го PG19.
 3. **Кросс-семейный конвейер Astra → Neon (доказанная метрика PASS-2):**
-   - **Default Stage 1 → Stage 2:** автор **`codex/gpt-6.3-astra (medium` для pure-domain / `high` для PG19 & multi-crate)** → независимый Stage 2 ревьюер **`agy/gemini-4-neon-medium/high (:ro)`**.
+   - **Default для новых срезов Stage 1 → Stage 2:** автор **`agy/gemini-helium-high/medium`** для pure-domain, XML, UI и миграций → независимый Stage 2 ревьюер **`codex/gpt-6.3-astra (:ro bwrap)`**. Для PG19, RLS, crypto и multi-crate остаётся `agy/gemini-4-neon-high` → `codex/gpt-6.3-astra (:ro bwrap)`. Историческая метрика Astra → Neon ниже сохраняется как evidence уже закрытых срезов.
    - **Подтверждённый результат (2026-12-12):** **21+ подряд код-апрувов Astra → Neon** (22/24 = **91.7% R1 APPROVED**, **7/7 = 100% PG19 Docker R1 APPROVED**, медиана 12.6 мин pure-domain / 27.0 мин PG19, ~5.9 слайсов/час — **16.9×** быстрее раннего режима).
    - Для обратного кросс-семейного ревью `codex-stage2.sh` поддерживает `--effort low|medium|high` (`CODEX_REASONING_EFFORT`, `low` для R2).
 4. **Автоматизированные однокомандные обёртки (`$AIFINA_SUPERVISOR_STATE_DIR/`):**
-   - **Stage 1:** `run-slice.sh --slice <ID> --slot <a|b|c> --spec specs/<W>-spec.md --crates "<c1,c2>" --lines "L..." [--pg19] [--effort high|medium]` — эксклюзивный `flock -n` на слот, безопасная Python-генерация промпта, авто-инжекция Freshness Delta (`HEAD` + `erp-sdk` SHA), авто-экспорт `AIFINA_RU_VAT_COMPONENT` / `AIFINA_PARSER_WORKER_BIN` из `shared-bins/`, предупреждение при `>= 3` PG19 слотах, авто-детекция `CODEX_CYBER_FILTER` (мгновенный фоллбэк на `neon-high`), `disk-guard.sh --prune-slot`, `cargo-env.sh`, `nice -n 15`.
+   - **Stage 1:** `run-slice.sh --slice <ID> --slot <a|b|c> --spec specs/<W>-spec.md --executor helium-high --crates "<c1,c2>" --lines "L..." [--pg19] [--effort high|medium]` — для критичного среза укажи `--executor neon-high`. Раннер использует эксклюзивный `flock -n` на слот, безопасную Python-генерацию промпта, авто-инжекцию Freshness Delta (`HEAD` + `erp-sdk` SHA), авто-экспорт `AIFINA_RU_VAT_COMPONENT` / `AIFINA_PARSER_WORKER_BIN` из `shared-bins/`, предупреждение при `>= 3` PG19 слотах, авто-детекцию `CODEX_CYBER_FILTER` с фоллбэком на `neon-high`, `disk-guard.sh --prune-slot`, `cargo-env.sh`, `nice -n 15`.
    - **Stage 2:** `run-review.sh --slice <ID> --spec specs/<W>-spec.md [--round 1] [--reviewer neon-high|neon-medium|codex-low|codex-medium|codex-high]` — всегда копирует `spec.md`, `stage1-report.md` (и `prev-stage2.md` на R2+) внутрь `review-inputs/<ID>/`, чтобы `:ro` `bwrap` в `codex-stage2.sh` всегда видел полную спеку и отчёт Stage 1; распознаёт `APPROVED` / `CHANGES REQUESTED` / `REJECTED` / `CODEX_CYBER_FILTER`.
    - **Stage 3:** `merge-slice.sh --slice <ID> --slot <a|b|c> --lines "L..." [--dev-lines "L..."] [--allow-dev-hardened] --exec "..." --rev "..."` — проверяет `APPROVED` (`--allow-dev-hardened` автоматически ставит `DEV-HARDENED`, никогда не пишет `CLOSED` без апрува), делает безопасный `cherry-pick`, закрывает `TECH_DEBT.md` и `plan/PASS2-EXECUTION-QUEUE.md` через `sync-tech-debt.py`, обновляет `PROGRESS.md` без дублей, кэширует свежие WASM/parser-worker бинарники в `shared-bins/`, удаляет worktree/review-inputs и вызывает `disk-guard.sh --prune-slot <slot>`.
    - **Аудит и бэкфилл долга:** `sync-tech-debt.py --audit`, `--backfill-from-progress [--dry-run|--apply]` и `--force-status` (для коррекций `CLOSED → DEV-HARDENED`).
@@ -87,7 +87,7 @@
    - Новые PASS-2 матрицы выносить в отдельные `tests/<clean_domain_name>.rs` (`<= 480` LOC) и гонять только таргетные тест-бинари (не компилировать весь пакет).
    - Предкоммитный self-review `git diff` по каждому пункту `§6-PASS2`; `TECH_DEBT.md` закрывает супервизор через `merge-slice.sh` / `sync-tech-debt.py`.
    - **Обязательный `--lib` smoke для schema/store:** при любом изменении `aifina-schema-gen`, `aifina-store-pg` или `aifina-store-sqlite` (таблицы, миграции, триггеры, CDC) Stage 1 обязан прогнать `cargo test -p <touched_schema_or_store_crates> --lib` (2–4 сек) до коммита — мгновенно ловит пропуски в `MIGRATION_TABLE_DAG` и `install_cdc_if_enabled` без 10-минутного R2 (`W5.1a`).
-   - `Hydrogen xHigh` отключён для Stage 1 по 2-Strike Auto-Fallback (`W4.3a`, `W4.3b`); при `CODEX_CYBER_FILTER` (`W6.7a`, `W6.4a`) сразу переключаться на `neon-high`.
+   - `Hydrogen` не используется в Stage 1. После двух провалов Helium действует 2-Strike Auto-Fallback (`W4.3a`, `W4.3b`); при `CODEX_CYBER_FILTER` (`W6.7a`, `W6.4a`) сразу переключаться на `neon-high`. Helium не используется для критических восстановлений.
 6. **OOM-изоляция, Review-Pipelining и адаптивный `effort` (Retro #4):**
    - **Жёсткая cgroup-изоляция каждого воркера (`run-slice.sh`):** каждый `codex exec` запускается строго внутри `systemd-run --user --scope -p MemoryHigh=7G -p MemoryMax=9G nice -n 15 ionice -c 3`, чтобы `systemd-oomd` при пике памяти мог притормозить/завершить только 1 воркер, а не весь терминал/сессию супервизора. Запрещено монтировать in-RAM `tmpfs`/`/dev/shm` под многомиллионные PG19-фикстуры.
    - **Review-Pipelining (0 простоя слота во время Stage 2):** `:ro` Stage 2 ревью (`neon-high`/`codex-high`) не запускает `cargo`, поэтому сразу после передачи среза на ревью (и `disk-guard.sh --prune-slot`) можно мгновенно запускать следующий срез на свободном кэш-слоте (соблюдая потолок активных сборок: `<= 2` при параллельном внешнем рефакторинге, `<= 3` в обычном режиме) — убирает ~5–8 мин простоя на каждом срезе (`+15–20%` к темпу).

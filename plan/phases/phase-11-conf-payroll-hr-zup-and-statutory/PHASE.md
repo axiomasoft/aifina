@@ -57,18 +57,18 @@ P11.1 задаёт кадровый период, GiST-паритет `T11`, zer
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P11.1` | [`P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md`](./P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P9.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.2` | [`P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md`](./P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P11.1` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.3` | [`P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md`](./P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P11.2` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.4` | [`P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md`](./P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P11.3` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.5` | [`P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md`](./P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P11.4` | `parallel = 1` | `Stage 2 (M3)` |
-| `P11.6` | [`P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md`](./P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `codex/gpt-6.2-astra (medium)` | `P11.5` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.1` | [`P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md`](./P11.1-hr-core-staffing-gist-efs1-outbox-and-zero-ddl-zup-switch.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P9.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.2` | [`P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md`](./P11.2-displacement-matrix-retro-engine-and-tk137-advance-gate.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P11.1` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.3` | [`P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md`](./P11.3-pp922-540-avg-earnings-rk-sn-2006-sedo-sfr-and-9601.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-medium` | `codex/gpt-6.3-astra (medium)` | `P11.2` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.4` | [`P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md`](./P11.4-ndfl-2026-5step-rk-sn-450k-and-sme-15pct-mrot-contributions.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.3-astra (high)` | `P11.3` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.5` | [`P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md`](./P11.5-dual-key-hr-pii-vault-k3-70-summary-and-fssp-229fz.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.3-astra (high)` | `P11.4` | `parallel = 1` | `Stage 2 (M3)` |
+| `P11.6` | [`P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md`](./P11.6-statutory-6ndfl-rsv-psv-efs1-xsd-and-ks-qualification.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P11.5` | `parallel = 1` | `Stage 2 (M3)` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 11`)
 
-Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P11.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` внутри `bwrap --ro-bind` без `.git/`):
+Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P11.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.3-astra` внутри `bwrap --ro-bind` без `.git/`):
 
 1. **Квитанции кросс-провайдерного ревью (`ADR-075`):** все 6 карточек `P11.1..P11.6` закрыты валидными `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL` с подтверждением `Adversarial Verifier`), `round3 == 0`.
 2. **Аудит нулевого `ALTER TABLE` базового ядра (`INV-ZUP-ZERO-DDL-SWITCH`):** Супервизор фиксирует `PHASE_BASE_SHA` перед стартом `P11.1`. Дельта миграций между этим SHA и `P11.6` сохраняется для аудитора. В ней отсутствуют операции `ALTER TABLE` на `hr_person`, `hr_employment`, `pay_calc_register`, `hr_pii_vault`, `pay_ndfl_ledger` и `pay_garnishment_order`. Команда `git diff --exit-code "$PHASE_BASE_SHA" "$CANDIDATE_SHA" -- tools/statutory_harness/vectors tools/statutory_harness/vectors.lock.json` подтверждает неизменность корпуса (`D6-2`).

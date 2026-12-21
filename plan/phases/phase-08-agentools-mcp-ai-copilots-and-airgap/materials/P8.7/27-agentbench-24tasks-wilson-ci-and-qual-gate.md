@@ -284,7 +284,7 @@ pub fn meter_wasm_instruction_count(
 - **Трёхконтурный побайтовый паритет:** `SHA-256(JCS(dump_sqlite)) == SHA-256(JCS(dump_onprem)) == SHA-256(JCS(dump_cloud_pg19_odyssey))` (`0` копеек расхождения).
 - **Протокольные и регуляторные корпуса:** `Canary Gate` (`L01..L17`), `213/213` векторов `agentools` L1–L3, `51/51` мутантов `p6.2-admission`, `324/324` locked векторов НК РФ/ФСБУ (`aifina-xml-xsd` офлайн + CEL КС), `14/14` убитых мутантов `rls-mutation-suite M01..M14` + квалификация `axioma_ledger_guard`, мутационный скор финансовых/налоговых крейтов `>= 90.0%`.
 - **Триада поставки:** Rust Core (`0` `DuckDB`, `0` C11 FFI) + Thin Flutter Native (`! -d apps/aifina-client/web`) + Thin React 19 TS (`tsc --strict`, `0` `any`, `0` `number` для денег) + `SBOM CycloneDX 1.6` + `evidence_digest = sha256(jcs(qualification_evidence_report))`.
-- **Mandatory Double Review (`ADR-075`, `D6-4`):** запрет `CONDITIONAL_PASS_MECHANICAL`; ровно две квитанции `APPROVED` (`blocker == 0 && major == 0`) от двух разных не-авторских провайдеров (`codex/gpt-6.2-astra xhigh` + `agy/gemini-4-carbon-medium`) на один `candidate_sha` и `evidence_digest`; пересечение с `author_history` → немедленный `EXIT 64`.
+- **Mandatory Double Review (`ADR-075`, `D6-4`):** запрет `CONDITIONAL_PASS_MECHANICAL`; ровно две квитанции `APPROVED` (`blocker == 0 && major == 0`) от двух разных не-авторских провайдеров (`codex/gpt-6.3-astra xhigh` + `agy/gemini-4-carbon-medium`) на один `candidate_sha` и `evidence_digest`; пересечение с `author_history` → немедленный `EXIT 64`.
 
 ---
 

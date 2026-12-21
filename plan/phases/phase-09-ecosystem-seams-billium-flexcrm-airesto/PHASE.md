@@ -47,18 +47,18 @@ flowchart LR
 
 | Task ID | Карточка задачи | Репозиторий | Context Scout | Исполнитель (`Executor`) | Независимый ревьюер (`Reviewer`) | Конкретные зависимости | Параллелизм | Профиль |
 |---|---|---|---|---|---|---|---|---|
-| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (high)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-medium` | `agy/gemini-4-carbon-medium` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-hydrogen-high` | `codex/gpt-6.2-astra (medium)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
-| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-4-neon-high` | `codex/gpt-6.2-astra (medium)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.1` | [`P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md`](./P9.1-finbridge-billium-10facts-9801-quarantine-and-acc62-recon.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (high)` | `P8.7` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.2` | [`P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md`](./P9.2-flexcrm-sibling-token-deal-custom-element-and-skwasm.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-medium` | `codex/gpt-6.3-astra (medium)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.3` | [`P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md`](./P9.3-flexcrm-federated-mcp-ue-advance-lock-and-php-dart-saga.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P9.2` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.4` | [`P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md`](./P9.4-flexcrm-attendance-t13-dual-mode-payroll-bridge.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-medium` | `codex/gpt-6.3-astra (medium)` | `P9.3` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.5` | [`P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md`](./P9.5-airesto-shift-close-ttk-fsbu28-and-3b-catering-guard.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P9.1` | `parallel = 1` | `Stage 2 (M2)` |
+| `P9.6` | [`P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md`](./P9.6-agelto-44fz-223fz-igk-treasury-and-55igk-shield.md) | `aifina` | `agy/gemini-4-hydrogen-low` | `agy/gemini-helium-high` | `codex/gpt-6.3-astra (medium)` | `P9.4, P9.5` | `parallel = 1` | `Stage 2 (M2)` |
 
 ---
 
 ## 4. Критерий приёмки `Phase GREEN Auditor` (`Phase 09`)
 
-Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P9.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.2-astra` поверх `bwrap --ro-bind` архива без `.git/`):
+Запускается Оркестратором строго после `git merge --ff-only` закрывающей карточки **`P9.6`** в свежем `:ro` контексте не-автора фазы (`codex/gpt-6.3-astra` поверх `bwrap --ro-bind` архива без `.git/`):
 
 1. **Полнота квитанций и кросс-провайдерная чистота (`ADR-075`):** все 6 карточек `P9.1..P9.6` имеют валидные квитанции `APPROVED` (либо `CONDITIONAL_PASS_MECHANICAL`, подтверждённый `Adversarial Verifier`) в `${AIFINA_SUPERVISOR_STATE_DIR}/reviews/review-attempts.jsonl` с `0` совпадений провайдера `executor == reviewer` и `round3 == 0`.
 2. **Неприкосновенность границ и эталонов (`D6-2`):** Супервизор сохраняет входной SHA перед первым писателем фазы в `PHASE_BASE_SHA`. Команда `git diff --exit-code "$PHASE_BASE_SHA" "$CANDIDATE_SHA" -- tools/statutory_harness/vectors tools/statutory_harness/vectors.lock.json` подтверждает неизменность корпуса.

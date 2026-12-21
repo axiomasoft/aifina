@@ -8,11 +8,11 @@
 #   run-slice.sh --slice W1-M1a-aifina --slot c --spec plan/product-launch/wave1/W1-M1.md \
 #     [--repo /home/vostrikov/projects/aifina] [--mode wave1|pass2] [--round 1|2] \
 #     [--stack rust|php|vue|flutter|polyglot|infra] \
-#     [--executor astra-high|astra-medium|neon-high|neon-medium] \
+#     [--executor helium-high|helium-medium|helium-xhigh|astra-high|astra-medium|neon-high|neon-medium] \
 #     [--crates "aifina-core,aifina-server"] [--lines "L263,L264"] \
 #     [--slice-label "Slice a"] [--job-scope "W1-M1a-aifina"] [--effort high|medium] \
 #     [--pg19] [--docker-build] [--max-loc 1800] [--base HEAD] [--timeout 5400] \
-#     [--scout <file>] [--extra-note "..."] [--force-fresh] [--allow-r3-recovery] \
+#     [--scout <file>] [--extra-note "..."] [--force-fresh] [--allow-helium-xhigh] [--allow-r3-recovery] \
 #     [--render-only] [--dry-run]
 set -euo pipefail
 
@@ -45,6 +45,7 @@ TIMEOUT_SEC="5400"
 SCOUT_FILE=""
 EXTRA_NOTE=""
 FORCE_FRESH=0
+ALLOW_HELIUM_XHIGH=0
 ALLOW_R3=0
 RENDER_ONLY=0
 DRY_RUN=0
@@ -77,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --scout) SCOUT_FILE="$2"; shift 2 ;;
     --extra-note) EXTRA_NOTE="$2"; shift 2 ;;
     --force-fresh) FORCE_FRESH=1; shift ;;
+    --allow-helium-xhigh) ALLOW_HELIUM_XHIGH=1; shift ;;
     --allow-r3-recovery) ALLOW_R3=1; shift ;;
     --render-only) RENDER_ONLY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -111,10 +113,20 @@ if (( ROUND > 2 )) && (( ALLOW_R3 == 0 )); then
 fi
 
 if [[ -z "$EXECUTOR" ]]; then
-  EXECUTOR="astra-${EFFORT}"
+  if [[ "$MODE" == "wave1" ]]; then
+    EXECUTOR="astra-${EFFORT}"
+  else
+    EXECUTOR="helium-${EFFORT}"
+  fi
 fi
 case "$EXECUTOR" in
-  astra-medium|astra-high|neon-medium|neon-high) ;;
+  helium-medium|helium-high|astra-medium|astra-high|neon-medium|neon-high) ;;
+  helium-xhigh)
+    if (( ALLOW_HELIUM_XHIGH == 0 )); then
+      echo "EXECUTOR_FORBIDDEN: helium-xhigh requires an explicit --allow-helium-xhigh after the three-slice canary gate." >&2
+      exit 2
+    fi
+    ;;
   neon-xhigh)
     if (( ALLOW_R3 == 0 || ROUND < 3 )); then
       echo "EXECUTOR_FORBIDDEN: neon-xhigh is reserved strictly for R3 RCA Recovery (--round 3 --allow-r3-recovery)." >&2
@@ -122,7 +134,7 @@ case "$EXECUTOR" in
     fi
     ;;
   hydrogen-*|*hydrogen*)
-    echo "EXECUTOR_FORBIDDEN: Hydrogen is permanently disabled for Stage 1 (2-Strike Auto-Fallback W4.3a/W4.3b). Use astra-{medium,high} or neon-{medium,high}." >&2
+    echo "EXECUTOR_FORBIDDEN: Hydrogen is reserved for Stage 0 scouts. Use helium-{medium,high} for ordinary Stage 1 work or neon-{medium,high} for critical work." >&2
     exit 2
     ;;
   *) echo "Invalid --executor '$EXECUTOR'" >&2; exit 2 ;;
@@ -535,7 +547,7 @@ PRE_RUN_HEAD=$(git -C "$WT" rev-parse HEAD)
 echo "▶ [$SLICE] START · r=$ROUND · mode=$MODE · stack=$STACK · slot=$SLOT · exec=$EXECUTOR · pg19=$PG19 · repo=$(basename "$REPO_REAL") · base=${BASE_SHA_FULL:0:12}"
 set +e
 (
-  # Strict CWD + AIFINA_REPO_DIR + SLICE_BASE isolation for BOTH Astra and Neon (fixes A07!)
+  # Strict CWD + AIFINA_REPO_DIR + SLICE_BASE isolation for all Stage 1 models (fixes A07!)
   cd -- "$WT"
   export AIFINA_REPO_DIR="$WT"
   export AIFINA_SPEC_ROOT="$SPEC_ROOT"
@@ -549,10 +561,14 @@ set +e
       -m gpt-6.3-astra -c "model_reasoning_effort=\"${ASTRA_EFFORT}\"" \
       - < "$PROMPT_FILE" > "$STDOUT_FILE" 2>&1
   else
-    NEON_MODEL="gemini-4-${EXECUTOR}"
+    if [[ "$EXECUTOR" == helium-* ]]; then
+      AGY_MODEL="gemini-${EXECUTOR}"
+    else
+      AGY_MODEL="gemini-4-${EXECUTOR}"
+    fi
     PROMPT_TEXT=$(cat "$PROMPT_FILE")
     systemd-run --user --scope -p MemoryHigh=${SLICE_MEM_HIGH:-7G} -p MemoryMax=${SLICE_MEM_MAX:-9G} \
-      nice -n 15 ionice -c 3 agy --model "$NEON_MODEL" --mode accept-edits \
+      nice -n 15 ionice -c 3 agy --model "$AGY_MODEL" --mode accept-edits \
       --print-timeout "${TIMEOUT_SEC}s" --dangerously-skip-permissions -p "$PROMPT_TEXT" > "$STDOUT_FILE" 2>&1
   fi
 )

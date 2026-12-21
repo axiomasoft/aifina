@@ -233,7 +233,7 @@ pub const EXIT_AUTHOR_HISTORY_COLLISION: i32 = 64; // HARD STOP D6-4
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ReviewReceipt {
     pub task_id: String,
-    pub reviewer_model: String,     // "codex/gpt-6.2-astra (xhigh)" | "agy/gemini-4-carbon-medium (:ro)"
+    pub reviewer_model: String,     // "codex/gpt-6.3-astra (xhigh)" | "agy/gemini-4-carbon-medium (:ro)"
     pub status: String,             // "APPROVED" | "CONDITIONAL_PASS_MECHANICAL" | "CHANGES_REQUESTED"
     pub round_no: u8,
     pub blocker_count: u32,
@@ -276,12 +276,12 @@ pub fn verify_p12_6_double_review(
         })
         .collect();
 
-    let has_astra = approved.iter().any(|r| r.reviewer_model.starts_with("codex/gpt-6.2-astra"));
+    let has_astra = approved.iter().any(|r| r.reviewer_model.starts_with("codex/gpt-6.3-astra"));
     let has_carbon = approved.iter().any(|r| r.reviewer_model.starts_with("agy/gemini-4-carbon-medium"));
     if approved.len() != 2 || !has_astra || !has_carbon {
         return Err((
             1,
-            "aifina.release.double_review_incomplete: required codex/gpt-6.2-astra (xhigh) + agy/gemini-4-carbon-medium (:ro)".into(),
+            "aifina.release.double_review_incomplete: required codex/gpt-6.3-astra (xhigh) + agy/gemini-4-carbon-medium (:ro)".into(),
         ));
     }
     Ok(())

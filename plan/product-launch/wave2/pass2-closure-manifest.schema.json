@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aifina.local/plan/product-launch/wave2/pass2-closure-manifest.schema.json",
+  "type": "object",
+  "required": ["base_sha", "source_files", "items"],
+  "properties": {
+    "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "source_files": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 2
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "owner", "write_set", "evidence_path", "gate_command", "status"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^L[0-9]+$" },
+          "owner": { "type": "string", "minLength": 1 },
+          "write_set": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "evidence_path": { "type": "string", "minLength": 1 },
+          "gate_command": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["CLOSED", "RESIDUAL_RISK"] },
+          "residual_risk": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "status": { "const": "RESIDUAL_RISK" } } },
+            "then": { "required": ["residual_risk"] }
+          }
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
