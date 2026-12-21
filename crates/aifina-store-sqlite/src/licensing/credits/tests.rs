@@ -171,6 +171,24 @@ async fn credits_year_boundary_and_debt() -> Result<(), Error> {
         ),
         (50, 37, 100)
     );
+    let mut wrong_amount = first.clone();
+    wrong_amount.actual_minor = 38;
+    let err_409 = store
+        .settle_ai_credits_on_conn(db, org, &wrong_amount, JAN + 91)
+        .expect_err("mismatched replay amount must conflict");
+    assert_eq!(
+        (err_409.status, err_409.code.as_str()),
+        (409, "aifina.conflict.revision_mismatch")
+    );
+    let mut foreign_token = first.clone();
+    foreign_token.lease_token = "lt_foreign_0000000000000000000000".into();
+    let err_404 = store
+        .settle_ai_credits_on_conn(db, org, &foreign_token, JAN + 92)
+        .expect_err("foreign lease token must not be found");
+    assert_eq!(
+        (err_404.status, err_404.code.as_str()),
+        (404, "aifina.validation.not_found")
+    );
     for (period, spent, carry, slot) in [
         ("2026-12", 74, 0, "addon:ai_subscription@1"),
         ("2027-01", 3, 1_000_000, "addon:ai_metered@2"),
@@ -247,6 +265,16 @@ async fn credits_conversation_isolation() -> Result<(), Error> {
 
 #[test]
 fn credits_usage_boundaries() {
+    assert_eq!(
+        CreditEvent::Settle.charge(37).expect("valid settle"),
+        ("SETTLED", 37, 0)
+    );
+    assert_eq!(
+        CreditEvent::Release
+            .charge(37)
+            .expect("release ignores actual"),
+        ("RELEASED", 0, 0)
+    );
     for (tokens, ticks_per_token) in [(-1, 1), (1, -1), (i64::MAX, i64::MAX)] {
         let p = CreditEvent::Usage {
             tokens,
