@@ -37,25 +37,35 @@ pub const ACTIVE: [&str; 8] = [
 /// Trusted UI only.
 pub const COMMIT: &str = "app.commit_approved";
 
-fn fields(name: &str) -> &'static [(&'static str, &'static str)] {
+fn fields(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
     match name {
-        "app.discover_capabilities" => &[],
-        "data.search_entities" => &[("query", "string")],
-        "data.run_semantic_query" => &[("viewKey", "string"), ("filters", "object")],
-        "doc.stage_draft" => &[("draft", "object")],
-        "doc.propose_commit" => &[("docId", "string")],
-        "ui.render_inline_table" => &[
+        "app.discover_capabilities" => Some(&[]),
+        "data.search_entities" => Some(&[("query", "string")]),
+        "data.run_semantic_query" => Some(&[("viewKey", "string"), ("filters", "object")]),
+        "doc.stage_draft" => Some(&[("draft", "object")]),
+        "doc.propose_commit" => Some(&[("docId", "string")]),
+        "ui.render_inline_table" => Some(&[
             ("viewKey", "string"),
             ("filters", "object"),
             ("screenEpoch", "string"),
-        ],
-        _ => &[("target", "string"), ("screenEpoch", "string")],
+        ]),
+        "ui.navigate" | "ui.open_report" | "ui.highlight_control" => {
+            Some(&[("target", "string"), ("screenEpoch", "string")])
+        }
+        _ => None,
     }
+}
+
+/// Return true if the tool name has a closed input schema in this profile.
+pub fn has_schema(name: &str) -> bool {
+    fields(name).is_some()
 }
 
 /// Validate callers against the same closed schemas used in discovery.
 pub fn accepts(name: &str, args: &Value) -> bool {
-    let schema = fields(name);
+    let Some(schema) = fields(name) else {
+        return false;
+    };
     let extra = usize::from(name == "ui.render_inline_table" && args["narrative"].is_string());
     args.as_object().is_some_and(|o| {
         o.len() == schema.len() + extra
@@ -70,8 +80,11 @@ pub fn accepts(name: &str, args: &Value) -> bool {
 pub fn discovery<E>(wire_name: impl Fn(&str) -> Result<String, E>) -> Result<impl Serialize, E> {
     let mut tools = Vec::new();
     for name in ACTIVE {
+        let Some(schema) = fields(name) else {
+            continue;
+        };
         let mut properties = serde_json::Map::new();
-        for &(key, kind) in fields(name) {
+        for &(key, kind) in schema {
             properties.insert(key.into(), json!({"type":kind}));
         }
         let required: Vec<_> = properties.keys().cloned().collect();
