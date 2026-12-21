@@ -13,8 +13,9 @@ use aifina_store_pg::cp_get_auth_epoch;
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, State},
-    http::StatusCode,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
     response::Response,
     routing::post,
 };
@@ -209,12 +210,77 @@ pub(super) fn configure(
     Ok(())
 }
 
+fn host_matches(header_value: &str, expected_host: &str) -> bool {
+    let candidate = if let Some(rest) = header_value.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h).unwrap_or(header_value)
+    } else {
+        header_value
+            .split_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(header_value)
+    };
+    candidate.eq_ignore_ascii_case(expected_host)
+}
+
+pub(super) fn check_host_and_origin(
+    host_header: Option<&str>,
+    origin_header: Option<&str>,
+    expected_host: &str,
+    portal_origin: Option<&str>,
+) -> std::result::Result<(), (u16, &'static str)> {
+    let Some(host) = host_header else {
+        return Err((403, "LAN_HOST_MISSING"));
+    };
+    if !host_matches(host, expected_host) {
+        return Err((403, "LAN_HOST_MISMATCH"));
+    }
+    if let Some(origin) = origin_header {
+        let Ok(url) = reqwest::Url::parse(origin) else {
+            return Err((403, "LAN_ORIGIN_MISMATCH"));
+        };
+        if url.scheme() != "https" {
+            return Err((403, "LAN_ORIGIN_MISMATCH"));
+        }
+        let matches_hub = url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case(expected_host));
+        let matches_portal = portal_origin.is_some_and(|p| p.eq_ignore_ascii_case(origin));
+        if !matches_hub && !matches_portal {
+            return Err((403, "LAN_ORIGIN_MISMATCH"));
+        }
+    }
+    Ok(())
+}
+
+async fn reject_dns_rebinding(
+    State((expected_host, portal_origin)): State<(String, Option<String>)>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if let Err((status, code)) =
+        check_host_and_origin(host, origin, &expected_host, portal_origin.as_deref())
+    {
+        return denied(status, code);
+    }
+    next.run(req).await
+}
+
 pub(super) fn routes(
     home: PathBuf,
     binding: SignedBinding,
     api: Arc<ApiState>,
     staff: Vec<Employee>,
     signer: SigningKey,
+    expected_host: String,
+    portal_origin: Option<String>,
 ) -> Result<Router> {
     std::fs::create_dir_all(home.join("devices"))?;
     let state = Arc::new(Pairing {
@@ -236,5 +302,9 @@ pub(super) fn routes(
         .route("/api/v1/lan/pair", post(pair))
         .route("/api/v1/lan/login", post(login))
         .layer(DefaultBodyLimit::max(2048))
+        .layer(middleware::from_fn_with_state(
+            (expected_host, portal_origin),
+            reject_dns_rebinding,
+        ))
         .with_state(state))
 }

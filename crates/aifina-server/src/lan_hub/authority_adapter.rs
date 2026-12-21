@@ -215,7 +215,15 @@ impl LocalLanAuthorityAdapter {
             &self.identity,
             jiff::Timestamp::now().as_second(),
         )?;
-        let routes = pairing::routes(self.home, binding, api, self.office.staff, self.session_key)?;
+        let routes = pairing::routes(
+            self.home,
+            binding,
+            api,
+            self.office.staff,
+            self.session_key,
+            self.office.host,
+            self.office.portal,
+        )?;
         Ok((tls, routes))
     }
 

@@ -151,3 +151,152 @@ impl PlacementRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod failover_tests {
+    use super::lsn_to_u64;
+
+    /// Snapshot of a LAN Hub / PostgreSQL node used during confirmed-LSN leader failover checks.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NodeReplicaState {
+        node_id: String,
+        confirmed_lsn: String,
+        is_leader: bool,
+    }
+
+    /// Active seat-lease grant record tracked across leader failover.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct FailoverLeaseGrant {
+        grant_id: String,
+        holder_id: String,
+        fencing_epoch: u64,
+        confirmed_lsn: String,
+    }
+
+    /// Returns `true` only when `node` is the elected leader AND its confirmed WAL LSN
+    /// is at least `required_lsn`. A lagging replica can never issue a seat lease grant.
+    fn is_node_eligible_for_lease_grant(node: &NodeReplicaState, required_lsn: &str) -> bool {
+        if !node.is_leader {
+            return false;
+        }
+        match (lsn_to_u64(&node.confirmed_lsn), lsn_to_u64(required_lsn)) {
+            (Some(node_lsn), Some(req_lsn)) => node_lsn >= req_lsn,
+            _ => false,
+        }
+    }
+
+    /// Selects the failover leader from `nodes` whose confirmed LSN is at least
+    /// `min_confirmed_lsn`, picking the highest confirmed LSN (tie-break by `node_id`).
+    fn select_failover_leader<'a>(
+        nodes: &'a [NodeReplicaState],
+        min_confirmed_lsn: &str,
+    ) -> Option<&'a NodeReplicaState> {
+        let min_lsn = lsn_to_u64(min_confirmed_lsn)?;
+        nodes
+            .iter()
+            .filter_map(|n| {
+                let lsn = lsn_to_u64(&n.confirmed_lsn)?;
+                (lsn >= min_lsn).then_some((lsn, n))
+            })
+            .max_by(|(a_lsn, a), (b_lsn, b)| {
+                a_lsn.cmp(b_lsn).then_with(|| b.node_id.cmp(&a.node_id))
+            })
+            .map(|(_, node)| node)
+    }
+
+    /// Reconciles active seat-lease grants after a lost response and leader switch so that
+    /// strictly one grant remains active per `holder_id` (highest `fencing_epoch`, then
+    /// highest confirmed LSN).
+    fn reconcile_single_active_grant<'a>(
+        grants: &'a [FailoverLeaseGrant],
+        holder_id: &str,
+    ) -> Option<&'a FailoverLeaseGrant> {
+        grants
+            .iter()
+            .filter(|g| g.holder_id == holder_id)
+            .filter_map(|g| lsn_to_u64(&g.confirmed_lsn).map(|lsn| (g.fencing_epoch, lsn, g)))
+            .max_by(|(a_ep, a_lsn, a), (b_ep, b_lsn, b)| {
+                a_ep.cmp(b_ep)
+                    .then_with(|| a_lsn.cmp(b_lsn))
+                    .then_with(|| b.grant_id.cmp(&a.grant_id))
+            })
+            .map(|(_, _, grant)| grant)
+    }
+
+    #[test]
+    fn lagging_replica_cannot_issue_seat_lease_grant() {
+        let leader_ok = NodeReplicaState {
+            node_id: "hub-a".into(),
+            confirmed_lsn: "0/1000200".into(),
+            is_leader: true,
+        };
+        let lagging_leader = NodeReplicaState {
+            node_id: "hub-b".into(),
+            confirmed_lsn: "0/1000100".into(),
+            is_leader: true,
+        };
+        let replica_caught_up = NodeReplicaState {
+            node_id: "hub-c".into(),
+            confirmed_lsn: "0/1000300".into(),
+            is_leader: false,
+        };
+
+        assert!(is_node_eligible_for_lease_grant(&leader_ok, "0/1000200"));
+        assert!(!is_node_eligible_for_lease_grant(
+            &lagging_leader,
+            "0/1000200"
+        ));
+        assert!(!is_node_eligible_for_lease_grant(
+            &replica_caught_up,
+            "0/1000200"
+        ));
+        assert!(!is_node_eligible_for_lease_grant(&leader_ok, "not-an-lsn"));
+    }
+
+    #[test]
+    fn select_leader_prefers_highest_confirmed_lsn() {
+        let nodes = vec![
+            NodeReplicaState {
+                node_id: "hub-b".into(),
+                confirmed_lsn: "0/1000100".into(),
+                is_leader: false,
+            },
+            NodeReplicaState {
+                node_id: "hub-a".into(),
+                confirmed_lsn: "0/1000400".into(),
+                is_leader: false,
+            },
+            NodeReplicaState {
+                node_id: "hub-c".into(),
+                confirmed_lsn: "0/1000400".into(),
+                is_leader: false,
+            },
+        ];
+
+        let winner = select_failover_leader(&nodes, "0/1000200");
+        assert_eq!(winner.map(|n| n.node_id.as_str()), Some("hub-a"));
+        assert!(select_failover_leader(&nodes, "0/2000000").is_none());
+    }
+
+    #[test]
+    fn single_grant_remains_active_after_lost_response_and_failover() {
+        let grants = vec![
+            FailoverLeaseGrant {
+                grant_id: "gr_1".into(),
+                holder_id: "usr_1".into(),
+                fencing_epoch: 1,
+                confirmed_lsn: "0/1000200".into(),
+            },
+            FailoverLeaseGrant {
+                grant_id: "gr_2".into(),
+                holder_id: "usr_1".into(),
+                fencing_epoch: 2,
+                confirmed_lsn: "0/1000300".into(),
+            },
+        ];
+
+        let active = reconcile_single_active_grant(&grants, "usr_1");
+        assert_eq!(active.map(|g| g.grant_id.as_str()), Some("gr_2"));
+        assert!(reconcile_single_active_grant(&grants, "usr_unknown").is_none());
+    }
+}
