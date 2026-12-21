@@ -22,6 +22,7 @@ mod lease;
 pub mod metadata;
 pub mod migration_ingest;
 pub mod month_close;
+pub mod onboarding;
 pub mod onec_import;
 pub mod payroll;
 pub mod periods;

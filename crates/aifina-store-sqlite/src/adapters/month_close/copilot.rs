@@ -14,7 +14,11 @@ pub fn findings(
     live: PrecheckFacts,
     bytes: Option<&[u8]>,
 ) -> Result<serde_json::Value, ProblemDetails> {
-    month_close::findings(period, currency, sd, live, bytes, |archive| {
+    let report = month_close::findings(period, currency, sd, live, bytes, |archive| {
         aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files)
+    })?;
+    serde_json::to_value(report).map_err(|e| {
+        ProblemDetails::from_code("aifina.copilot.invalid_month_close_inputs", e.to_string())
+            .with_status(422)
     })
 }

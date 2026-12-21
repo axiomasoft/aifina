@@ -89,7 +89,7 @@ pub(crate) async fn query(
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_err)?;
-                return copilot::findings(
+                let report = copilot::findings(
                     &posting_period,
                     cur,
                     sd,
@@ -98,7 +98,14 @@ pub(crate) async fn query(
                     |archive| {
                         aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files)
                     },
-                );
+                )?;
+                return serde_json::to_value(report).map_err(|e| {
+                    ProblemDetails::from_code(
+                        "aifina.copilot.invalid_month_close_inputs",
+                        e.to_string(),
+                    )
+                    .with_status(422)
+                });
             };
             let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,

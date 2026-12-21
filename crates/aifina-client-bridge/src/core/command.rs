@@ -49,12 +49,12 @@ impl CommandBus for SqliteLocalCommandBus {
                 jiff::Timestamp::now().as_second(),
             )?;
             let (studio_key, sandbox) = overlay_sandbox::local_operation(&cmd.command_key);
-            let revision = studio_revision::admit_local(ctx, studio_key, payload, sandbox)?;
-            let expected_version = command_envelope::stored_version(version)?;
             let payload_jcs = canonicalize_jcs_string(payload).map_err(|e| {
                 ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
                     .with_status(400)
             })?;
+            let revision = studio_revision::admit_local(ctx, studio_key, &payload_jcs, sandbox)?;
+            let expected_version = command_envelope::stored_version(version)?;
             scan_json_strict(payload_jcs.as_bytes()).map_err(|e| {
                 ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
                     .with_status(400)

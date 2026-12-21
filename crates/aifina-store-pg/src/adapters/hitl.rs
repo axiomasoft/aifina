@@ -63,7 +63,8 @@ impl PgCommandBus {
                         let owned:Option<String>=sqlx::query_scalar("SELECT id FROM cmd_receipt WHERE org_id=$1 AND idempotency_key=$2 AND lease_token=$3 AND lease_until_epoch_secs>$4 AND status='IN_PROGRESS' FOR UPDATE").bind(ctx.org_id.as_str()).bind(&key).bind(token).bind(now/1000).fetch_optional(&mut *conn).await.map_err(|e|PgStoreError::Backend(e.to_string()))?;
                         if owned.is_none(){return Err(PgStoreError::IdempotencyRevisionMismatch(key))}
                         if let Some(payload)=posting{
-                            crate::adapters::metadata::dispatch(conn,&ctx,"doc.primary.post",&payload,&key,now,false).await.map_err(PgStoreError::Metadata)?;
+                            let payload_value: serde_json::Value = serde_json::from_str(&payload).map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                            crate::adapters::metadata::dispatch(conn,&ctx,"doc.primary.post",&payload_value,&key,now,false).await.map_err(PgStoreError::Metadata)?;
                         }
                         Ok(())
                     })

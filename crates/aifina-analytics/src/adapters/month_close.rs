@@ -8,7 +8,7 @@ use aifina_ledger::{
     domain::month_close::{inputs::PrecheckFacts, precheck::PrecheckAuditEngine},
     ports::month_close::MonthCloseStageData,
 };
-use serde_json::{Value, json};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -52,6 +52,37 @@ fn load_rules(
     MonthCloseRules::from_verified_document(&document)
 }
 
+/// Typed month-close copilot findings row.
+#[derive(Debug, Clone, Serialize)]
+pub struct MonthCloseFindingRow {
+    /// Control rule identifier.
+    pub rule_code: String,
+    /// Finding severity level.
+    pub severity: aifina_ledger::domain::month_close::precheck::PrecheckSeverity,
+    /// Referenced domain object key.
+    pub object_ref: String,
+    /// Human-readable diagnostic message.
+    pub message: String,
+}
+
+/// Typed month-close copilot report returned to store adapters.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthCloseFindingsReport {
+    /// Evaluated accounting period (`YYYY-MM`).
+    pub posting_period: String,
+    /// Canonical JCS SHA-256 digest of the period schedule.
+    pub schedule_sha256: String,
+    /// SHA-256 digest of the active signed pack archive.
+    pub pack_sha256: String,
+    /// Number of control checks evaluated.
+    pub checks_evaluated: u8,
+    /// Whether all blocking controls passed.
+    pub passed: bool,
+    /// Evaluated finding rows.
+    pub rows: Vec<MonthCloseFindingRow>,
+}
+
 /// Both adapters use the same inventory check and finding-to-grid mapping.
 /// The host supplies its ATCP decoder. Never open an archive before checking
 /// the period's pinned digest, even if the storage query matched a release.
@@ -62,7 +93,7 @@ pub fn findings(
     live: PrecheckFacts,
     bytes: Option<&[u8]>,
     read_files: impl FnOnce(&[u8]) -> Result<BTreeMap<String, Vec<u8>>, ProblemDetails>,
-) -> Result<Value, ProblemDetails> {
+) -> Result<MonthCloseFindingsReport, ProblemDetails> {
     let schedule = sd
         .copilot
         .ok_or_else(|| invalid("missing period copilot schedules"))?;
@@ -91,10 +122,24 @@ pub fn findings(
         tax: controls.tax,
     };
     let report = snapshot.evaluate(period, &rules)?;
-    let rows = report.findings.into_iter().map(|f| json!({"rule_code":f.rule_code,"severity":f.severity,"object_ref":f.object_ref,"message":f.message})).collect::<Vec<_>>();
-    Ok(
-        json!({"postingPeriod":period,"scheduleSha256":schedule_digest,"packSha256":pack_digest,"checksEvaluated":report.checks_evaluated,"passed":report.passed,"rows":rows}),
-    )
+    let rows = report
+        .findings
+        .into_iter()
+        .map(|f| MonthCloseFindingRow {
+            rule_code: f.rule_code,
+            severity: f.severity,
+            object_ref: f.object_ref,
+            message: f.message,
+        })
+        .collect();
+    Ok(MonthCloseFindingsReport {
+        posting_period: period.to_owned(),
+        schedule_sha256: schedule_digest,
+        pack_sha256: pack_digest,
+        checks_evaluated: report.checks_evaluated,
+        passed: report.passed,
+        rows,
+    })
 }
 
 #[test]

@@ -205,8 +205,8 @@ impl Scenario {
 }
 
 /// Validate the same typed scenario shape advertised at the MCP boundary.
-pub fn valid_scenario(value: &Value) -> bool {
-    Scenario::deserialize(value).is_ok()
+pub fn valid_scenario(raw_json: &str) -> bool {
+    serde_json::from_str::<Scenario>(raw_json).is_ok()
 }
 
 impl Report {

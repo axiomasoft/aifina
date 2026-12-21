@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod statform_xml;
+#[cfg(test)]
+mod statform_xml_tests;
 
 use crate::json::{JVal, parse_json, req_i64, req_obj, req_str};
 use crate::math::{PackErr, RoundingMode};

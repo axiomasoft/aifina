@@ -60,38 +60,17 @@ pub(super) fn pack(root: &Path, mut files: Files, ast: &Value, report: &Value) -
 // immutable across previews and discard the overlay even if rendering fails.
 pub(super) fn render(files: &Files) -> Result<Vec<u8>> {
     let fixture = parse(std::str::from_utf8(&files["fixture.json"]).map_err(invalid)?)?;
-    let mut db = rusqlite::Connection::open_in_memory().map_err(invalid)?;
-    db.execute_batch(include_str!(
-        "../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"
-    ))
-    .map_err(invalid)?;
-    db.execute_batch(
-        "CREATE TABLE preview(doc TEXT PRIMARY KEY, body TEXT NOT NULL, revision BLOB) STRICT",
-    )
-    .map_err(invalid)?;
     let id = fixture["documentId"]
         .as_str()
         .ok_or_else(|| invalid("documentId"))?;
-    db.execute(
-        "INSERT INTO preview VALUES(?1,?2,NULL)",
-        [
-            id,
-            &crate::canonicalize_jcs_string(&fixture).map_err(invalid)?,
-        ],
+    let fixture_jcs = crate::canonicalize_jcs_string(&fixture).map_err(invalid)?;
+    let input = aifina_store_sqlite::adapters::onboarding::render_addon_preview_input(
+        include_str!("../../../../../migrations/sqlite/0003_sdk_baseline_tables_strict.sql"),
+        id,
+        &fixture_jcs,
+        &files[IR],
     )
     .map_err(invalid)?;
-    let tx = db.savepoint().map_err(invalid)?;
-    let input: String = tx
-        .query_row(
-            "UPDATE preview SET revision=?2 WHERE doc=?1 RETURNING json_object(
-            'title',json_extract(CAST(revision AS TEXT),'$.title'),
-            'destination',json_extract(body,'$.destination'),
-            'minor',json_extract(body,'$.total.minor'),
-            'currency',json_extract(body,'$.total.currency'))",
-            rusqlite::params![id, files[IR]],
-            |r| r.get(0),
-        )
-        .map_err(invalid)?;
     let pdf = TypstWorkerPool::new(Default::default())
         .map_err(invalid)?
         .compile_pdfa(RenderTypstPdfaRequest {

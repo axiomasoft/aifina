@@ -62,12 +62,13 @@ pub fn dispatch(
             now,
             sandbox,
         };
+        let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
         let ns = studio_revision::namespaces(
             &mut crate::adapters::tax::transaction::Transaction(repo.conn),
             ctx,
             sandbox,
             key,
-            v,
+            &payload_json,
         )
         .await?;
         let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
@@ -77,7 +78,6 @@ pub fn dispatch(
             String::from("MAIN")
         };
         let config = DocumentConfig::new(9000, &node)?;
-        let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
         let handled = if aifina_ledger::adapters::periods::lock_ability(key).is_some() {
             crate::adapters::periods::locks::apply(conn, ctx, key, &payload_json, now)?;
             true

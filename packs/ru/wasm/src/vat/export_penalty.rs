@@ -5,7 +5,7 @@ use crate::{
         JVal, as_obj, jcs_obj, parse_json, req_arr, req_i64, req_minor_str, req_obj, req_str,
         to_jcs_string,
     },
-    math::{PackErr, checked_gl_i64, div_rounded_i128, parse_rounding_mode},
+    math::{PackErr, RoundingMode, checked_gl_i64, div_rounded_i128, parse_rounding_mode},
 };
 use alloc::{string::ToString, vec, vec::Vec};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,22 @@ use sha2::{Digest, Sha256};
 fn ordinal(raw: &str) -> Result<i64, PackErr> {
     let (year, month, day) = crate::osno::parse_iso_date(raw)?;
     Ok(crate::osno::days_from_civil(year, month, day))
+}
+
+fn segment_amount(
+    outstanding: i64,
+    rate_num: i64,
+    rate_den: i64,
+    days: i64,
+    band: i64,
+    rounding: RoundingMode,
+) -> Result<i128, PackErr> {
+    let bad = || PackErr::invalid("invalid export penalty schedule or balance");
+    let numerator = (i128::from(outstanding) * i128::from(rate_num))
+        .checked_mul(i128::from(days))
+        .ok_or_else(bad)?;
+    let divisor = if band == 2 { 150 } else { 300 };
+    div_rounded_i128(numerator, i128::from(rate_den) * divisor, rounding)
 }
 
 pub(super) fn run(snapshot: &str) -> Result<Vec<DeltaOut>, PackErr> {
@@ -72,11 +88,7 @@ pub(super) fn run(snapshot: &str) -> Result<Vec<DeltaOut>, PackErr> {
             continue;
         }
         let days = through.min(last) - from + 1;
-        let numerator = (i128::from(outstanding) * i128::from(n))
-            .checked_mul(i128::from(days))
-            .ok_or_else(bad)?;
-        let divisor = if band == 2 { 150 } else { 300 };
-        let amount = div_rounded_i128(numerator, i128::from(d) * divisor, rounding)?;
+        let amount = segment_amount(outstanding, n, d, days, band, rounding)?;
         total = total.checked_add(amount).ok_or_else(bad)?;
         amounts.push(JVal::Str(checked_gl_i64(amount, "segment")?.to_string()));
     }

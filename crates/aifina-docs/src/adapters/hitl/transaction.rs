@@ -49,7 +49,7 @@ pub async fn apply(
     now: i64,
     key: &str,
     pg: bool,
-) -> Result<Option<Value>, ProblemDetails> {
+) -> Result<Option<String>, ProblemDetails> {
     let p = &a.proposal;
     let org = ctx.org_id.as_str();
     if p.org_id != ctx.org_id
@@ -191,7 +191,11 @@ pub async fn apply(
         let meta=canonicalize_jcs_string(&json!({"event":event,"cmdReceiptId":receipt_id,"actor":ctx.actor_id,"previousAccount":a.initial_account,"account":a.account,"challenge":challenge})).map_err(invalid)?;
         require_single_decision(db.execute("INSERT INTO agt_events(org_id,id,run_id,tool_name,confirmation_id,hitl_decision,created_at_ms,arguments,result,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",vec![org.into(),PrefixedUlid::generate("evt").map_err(invalid)?.as_str().into(),id.into(),TOOL.into(),confirmation.as_str().into(),decision.into(),now.into(),"{}".into(),a.response.clone().into(),meta.into()]).await?)?;
     }
-    Ok((!rejecting).then(
-        || json!({"docId":p.target_id,"expectedDraftRevision":a.source.revision,"journal":group}),
-    ))
+    if rejecting {
+        Ok(None)
+    } else {
+        let payload =
+            json!({"docId":p.target_id,"expectedDraftRevision":a.source.revision,"journal":group});
+        Ok(Some(canonicalize_jcs_string(&payload).map_err(invalid)?))
+    }
 }

@@ -1,16 +1,8 @@
 //! Scheduled 152-FZ retention-expiry crypto-shredding worker (`CANDIDATE_30D` &
 //! `today_utc > effective_retain_until`, `P2.5`).
-//!
-//! Security & Major 6 invariants:
-//! - Acquires the exact same per-(tenant, subject) serialization lock (`FOR UPDATE` on PG 19,
-//!   `BEGIN IMMEDIATE` on SQLite) as hold registration, hold release, and manual shredding so a
-//!   concurrent hold registration can never be bypassed by a scheduler sweep.
-//! - NEVER fabricates a [`aifina_ports::HumanActorProof`]. Every sweep requires a cryptographically
-//!   verified, Ed25519-signed [`ScheduledRetentionMandate`] issued by a registered responsible
-//!   human officer and executes as `ActorKind::Service` with `initiator_user_id` attributed to
-//!   the authorizing officer.
-//! - Wired directly into the live `aifina-server` production startup loop via
-//!   [`spawn_crypto_shredding_scheduler`].
+//! Acquires the per-(tenant, subject) lock, requires an officer-signed
+//! [`ScheduledRetentionMandate`] (never fabricates `HumanActorProof`), and runs as
+//! `ActorKind::Service` inside `aifina-server`.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,11 +43,6 @@ pub struct SchedulerSweepReport {
 }
 
 /// Runs one serialized retention-expiry sweep for `mandate.org_id` at `now_epoch_secs`.
-///
-/// Strictly verifies `mandate` against `officer_verifying_key`, executes as `ActorKind::Service`
-/// with `initiator_user_id = mandate.authorized_by_officer_id` (NEVER fabricating a
-/// `HumanActorProof` and NEVER executable by `ActorKind::Ai`), and re-verifies eligibility under
-/// the DB subject lock inside [`PiiVaultService::shred_expired_subject_by_schedule`].
 pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
     store: &S,
     service: &PiiVaultService<S>,
@@ -107,12 +94,7 @@ pub async fn run_expiry_sweep_for_org<S: PiiVaultStore>(
     Ok((report, outcomes))
 }
 
-/// Executes one production scheduler tick across every organization with a registered,
-/// officer-signed [`ScheduledRetentionMandate`] on `state.pii_vault` (loaded on boot from
-/// persistent config/file storage and updated via `POST /api/v1/org/pii/retention-mandates`).
-///
-/// Called periodically by [`spawn_crypto_shredding_scheduler`] inside `aifina-server` and
-/// directly invocable in deterministic E2E tests.
+/// Executes one scheduler tick across organizations with a registered [`ScheduledRetentionMandate`].
 pub async fn run_scheduled_expiry_tick(
     state: &ApiState,
     now_epoch_secs: i64,
@@ -132,9 +114,6 @@ pub async fn run_scheduled_expiry_tick(
             tracing::warn!(
                 org_id = %mandate.org_id,
                 mandate_id = %mandate.mandate_id,
-                valid_from_secs = mandate.valid_from_secs,
-                valid_until_secs = mandate.valid_until_secs,
-                now_epoch_secs,
                 "skipping scheduled retention mandate outside validity window"
             );
             continue;
@@ -173,9 +152,7 @@ pub async fn run_scheduled_expiry_tick(
             scope_attrs: Default::default(),
         };
 
-        // Blocker 6 invariant: `service_for_signer` wires the write-ahead external WORM sink into
-        // `PiiDestructionOrchestrator`, so every scheduled destruction act is appended & fsynced
-        // to external WORM history STRICTLY BEFORE Phase 4 DB commit!
+        // Append & fsync to external WORM history before Phase 4 DB commit.
         let (report, _outcomes) = with_pg_custody_context(service_ctx.clone(), false, async {
             match state.pii_vault.store_for_ctx(&service_ctx)? {
                 ResolvedPiiVaultStore::Sqlite(s) => {

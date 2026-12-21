@@ -349,19 +349,19 @@ pub async fn change_with_verifiers(
     })
 }
 
-/// Execute a signed report or return the persisted active revision.
+/// Execute a signed report or return the persisted active revision as JSON text.
 pub async fn view(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     sandbox: bool,
     module: &str,
     report: Option<&str>,
-) -> Result<Value, ProblemDetails> {
+) -> Result<String, ProblemDetails> {
     let Some(head) = read(db, ctx, sandbox, module).await? else {
-        return Ok(Value::Null);
+        return Ok("null".to_owned());
     };
     let Some(key) = report else {
-        return serde_json::to_value(&head).map_err(invalid);
+        return aifina_core::canonicalize_jcs_string(&head).map_err(invalid);
     };
     // CST has no trusted row-level direction dimension; scoped readers fail closed.
     if ctx.visible_direction_ids != "*" {
@@ -387,7 +387,7 @@ pub async fn view(
             plan.accumulate(r.text("branch")?, r.text("data")?)?;
         }
     }
-    serde_json::to_value(plan.result()?).map_err(invalid)
+    aifina_core::canonicalize_jcs_string(&plan.result()?).map_err(invalid)
 }
 
 /// Resolve namespaces outside the legacy custom prefixes against published definitions.
@@ -396,8 +396,9 @@ pub async fn namespaces(
     ctx: &TenantCtx,
     sandbox: bool,
     key: &str,
-    v: &Value,
+    raw_json: &str,
 ) -> Result<Vec<String>, ProblemDetails> {
+    let v: Value = serde_json::from_str(raw_json).map_err(invalid)?;
     let mut allowed = vec!["cst".to_string(), "custom".into()];
     if !matches!(key, "studio.record.create" | "studio.link.create") {
         return Ok(allowed);
@@ -436,15 +437,16 @@ pub async fn namespaces(
 pub fn admit_local(
     ctx: &TenantCtx,
     key: &str,
-    body: &Value,
+    body_json: &str,
     sandbox: bool,
 ) -> Result<bool, ProblemDetails> {
+    let body: Value = serde_json::from_str(body_json).map_err(invalid)?;
     let revision = matches!(key, PREVIEW | PUBLISH | ROLLBACK);
     if revision || sandbox {
         authorize_write(ctx, sandbox, true)?;
     }
     if revision {
-        RevisionCommand::parse(key, body, sandbox)?;
+        RevisionCommand::parse(key, &body, sandbox)?;
     }
     Ok(revision)
 }

@@ -27,7 +27,16 @@ pub fn sqlite(
     .ok_or_else(|| invalid("SQLite transaction yielded"))?
     .map_err(sqlite_error)?
     {
-        super::metadata::dispatch(conn, ctx, "doc.primary.post", &payload, key, now, false)?;
+        let payload_value: serde_json::Value = serde_json::from_str(&payload).map_err(invalid)?;
+        super::metadata::dispatch(
+            conn,
+            ctx,
+            "doc.primary.post",
+            &payload_value,
+            key,
+            now,
+            false,
+        )?;
     }
     Ok(())
 }

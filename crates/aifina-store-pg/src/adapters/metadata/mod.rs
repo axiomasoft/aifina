@@ -102,18 +102,18 @@ pub async fn dispatch(
         now,
         sandbox,
     };
+    let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
     let ns = aifina_docs::adapters::studio_revision::namespaces(
         &mut crate::adapters::tax::transaction::Transaction(repo.conn),
         ctx,
         sandbox,
         key,
-        v,
+        &payload_json,
     )
     .await?;
     let allowed: Vec<_> = ns.iter().map(String::as_str).collect();
     let node = "MAIN".to_string();
     let config = DocumentConfig::new(9000, &node)?;
-    let payload_json = aifina_core::canonicalize_jcs_string(v).map_err(invalid)?;
     if aifina_ledger::adapters::dispatch(&mut repo, &config, key, &payload_json, idempotency)
         .await?
         || aifina_parties::adapters::dispatch(

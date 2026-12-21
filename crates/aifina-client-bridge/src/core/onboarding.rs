@@ -4,7 +4,7 @@ use aifina_core::{
     BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TenantCtx,
     canonicalize_jcs_string,
 };
-use rusqlite::{Connection, params};
+use aifina_store_sqlite::adapters::onboarding as store;
 use serde_json::{Value, json};
 
 pub(super) const START: &str = "onboarding.start";
@@ -28,18 +28,9 @@ pub(super) fn profile() -> Result<Value, ProblemDetails> {
     Ok(profile)
 }
 fn demo() -> Result<(String, String, i64), ProblemDetails> {
-    let mut template = Connection::open_in_memory().map_err(db)?;
-    template
-        .deserialize_bytes(
-            "main",
-            include_bytes!("../../../../packs/ru/demo_gorizont_template.sqlite3mc"),
-        )
-        .map_err(db)?;
-    template
-        .query_row("SELECT name,tax_id,invoice_minor FROM company", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .map_err(db)
+    store::read_demo_company(include_bytes!(
+        "../../../../packs/ru/demo_gorizont_template.sqlite3mc"
+    ))
 }
 fn valid_id(id: &str, profile: &Value) -> bool {
     let Some(checks) = profile["checks"][id.len().to_string()].as_array() else {
@@ -60,12 +51,11 @@ fn valid_id(id: &str, profile: &Value) -> bool {
                 .is_some_and(|c| u64::from(*c - b'0') == sum % 11 % 10)
         })
 }
-pub(super) fn is_demo(conn: &Connection, ctx: &TenantCtx) -> Result<bool, ProblemDetails> {
-    conn.query_row("SELECT EXISTS(SELECT 1 FROM sys_onboarding_state WHERE tenant_id=?1 AND org_id=?2 AND branch='demo')",
-        (ctx.tenant_id.as_str(),ctx.org_id.as_str()),|r|r.get(0)).map_err(db)
+pub(super) fn is_demo(conn: &store::Connection, ctx: &TenantCtx) -> Result<bool, ProblemDetails> {
+    store::is_demo(conn, ctx)
 }
 pub(super) fn start(
-    conn: &Connection,
+    conn: &store::Connection,
     ctx: &TenantCtx,
     input: &Value,
     now: i64,
@@ -117,8 +107,20 @@ pub(super) fn start(
         .as_str()
         .ok_or_else(|| invalid("currency"))?;
     let settings=canonicalize_jcs_string(&json!({"taxId":id,"regime":input["regime"],"accounts":cfg["accounts"],"isDemo":branch=="demo"})).map_err(db)?;
-    conn.execute("INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,?3,?4,?5,?6,'LEGAL_ENTITY',1,'ACTIVE',?7)",params![org,ctx.tenant_id.as_str(),now,name,cfg["jurisdiction"].as_str(),currency,settings]).map_err(db)?;
-    conn.execute("INSERT INTO sys_onboarding_state(onboarding_id,tenant_id,org_id,actor_id,persona_id,branch,tax_confirmed_at,tax_confirmed_by,egrul_enrichment_pending) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![onboarding.as_str(),ctx.tenant_id.as_str(),org,actor,persona,branch,sign.map(|_|now),sign,sign.is_some() && input["enriched"]!=true]).map_err(db)?;
+    store::insert_org_and_state(
+        conn,
+        ctx,
+        onboarding.as_str(),
+        &name,
+        cfg["jurisdiction"].as_str(),
+        currency,
+        &settings,
+        persona,
+        branch,
+        sign,
+        sign.is_some() && input["enriched"] != true,
+        now,
+    )?;
     for (role, kind) in [
         ("cash", "active"),
         ("receivable", "active_passive"),
@@ -130,13 +132,21 @@ pub(super) fn start(
             .as_str()
             .ok_or_else(|| invalid("missing chart role"))?;
         let account = next("acc")?;
-        conn.execute("INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on) VALUES(?1,?2,?3,?4,'SHARED',?5,?6,'2000-01-01')",params![org,account.as_str(),now,code,kind,currency]).map_err(db)?;
-        conn.execute("INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at) VALUES(?1,?2,?3,?4,?5,'balance',?6,TRUE,'{}','/','2000-01-01',?3)",params![org,next("acv")?.as_str(),now,account.as_str(),code,kind]).map_err(db)?;
+        store::insert_account(
+            conn,
+            org,
+            account.as_str(),
+            next("acv")?.as_str(),
+            code,
+            kind,
+            currency,
+            now,
+        )?;
     }
     Ok(onboarding.to_string())
 }
 pub(super) fn invoice(
-    conn: &Connection,
+    conn: &store::Connection,
     ctx: &TenantCtx,
     key: &str,
     now: i64,
@@ -144,11 +154,11 @@ pub(super) fn invoice(
     let cfg = profile()?;
     let (_, _, minor) = demo()?;
     let org = ctx.org_id.as_str();
-    if conn.execute("UPDATE sys_onboarding_state SET demo_dirty_ops_cnt=demo_dirty_ops_cnt+1 WHERE tenant_id=?1 AND org_id=?2 AND branch='demo' AND actor_id=?3",(ctx.tenant_id.as_str(),org,ctx.actor_id.as_str())).map_err(db)?!=1 {return Err(invalid("demo only"))}
-    let version = |role: &str| {
-        let raw:String=conn.query_row("SELECT id FROM fin_account_version WHERE org_id=?1 AND code=?2 AND superseded_by_id IS NULL",(org,cfg["accounts"][role].as_str()),|r|r.get(0)).map_err(db)?;
-        PrefixedUlid::parse(&raw).map_err(db)
-    };
+    if store::bump_demo_dirty_ops(conn, ctx)? != 1 {
+        return Err(invalid("demo only"));
+    }
+    let version =
+        |role: &str| store::active_account_version(conn, org, cfg["accounts"][role].as_str());
     let amount = Money::new(
         minor,
         CurrencyCode::parse(cfg["currency"].as_str().unwrap_or_default()).map_err(db)?,

@@ -122,14 +122,15 @@ impl Repository<'_> {
                 .unwrap_or(Value::Null)),
             MetadataQuery::Studio(module, report) => {
                 let mut tx = crate::adapters::tax::transaction::Transaction(self.conn);
-                super::studio_revision::view(
+                let raw = super::studio_revision::view(
                     &mut tx,
                     self.ctx,
                     self.sandbox,
                     &module,
                     report.as_deref(),
                 )
-                .await
+                .await?;
+                serde_json::from_str(&raw).map_err(invalid)
             }
             MetadataQuery::Custom(id) => {
                 let row = self
