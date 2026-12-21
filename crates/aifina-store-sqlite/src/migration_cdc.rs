@@ -14,6 +14,16 @@ pub use snapshot::export_sqlite_snapshot_with_boundary;
 pub use snapshot::export_sqlite_snapshot_with_sync_seq;
 pub use snapshot::read_sqlite_table_bucket_rows;
 pub use snapshot::read_sqlite_table_canonical_rows;
+mod resumable_snapshot;
+pub use resumable_snapshot::SnapshotApplyResult;
+pub use resumable_snapshot::SnapshotBlock;
+pub use resumable_snapshot::SnapshotManifest;
+pub use resumable_snapshot::SnapshotTailDelta;
+pub use resumable_snapshot::apply_staged_snapshot_and_tail;
+pub use resumable_snapshot::ensure_snapshot_staging_schema;
+pub use resumable_snapshot::snapshot_sha256_hex;
+pub use resumable_snapshot::stage_snapshot_block;
+pub use resumable_snapshot::staged_block_indices;
 
 use std::collections::{BTreeSet, HashSet};
 
