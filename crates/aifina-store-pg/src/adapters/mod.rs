@@ -19,6 +19,8 @@ pub mod primary_docs;
 pub mod procurement;
 /// `RegHub` `plg_module_epoch` monotonic fencing and `work_step_log` parking inside `TenantTx`.
 pub mod reghub;
+/// Server-side `CLOUD_REPLICA` command admissibility & idempotent confirmation adapter.
+pub mod replica_command_queue;
 /// RU OSNO 25%, AUSN 8%/20%, PSN, tourist & corporate property CQRS adapters, Stage 8 WASM, and migrations.
 pub mod ru_regimes;
 pub mod ru_tks;
