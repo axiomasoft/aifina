@@ -12,6 +12,7 @@ pub mod bwrap_runner;
 pub mod compat;
 #[cfg(target_os = "linux")]
 mod container;
+pub mod ingest_guard;
 pub mod ipc;
 pub mod os_sandbox_runner;
 pub mod plugin_proc;
