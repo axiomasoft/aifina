@@ -56,6 +56,8 @@ mod stock_traceability;
 mod stock_traceability_rows;
 #[cfg(test)]
 mod stock_traceability_tests;
+/// 10-class sync conflict resolution matrix for cloud/desktop reconciliation.
+pub mod sync_conflict_matrix;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;
