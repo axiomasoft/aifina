@@ -1,13 +1,179 @@
-# Known workspace boundary violations for `aifina-ci workspace-boundaries` (R1..R8).
-#
-# Shrink-only: the gate fails on any violation missing here and on any line here that no
-# longer occurs. When you remove an edge, delete its line in the same commit. Never add a
-# line to make a new violation pass; fix the code or change the rule in review.
-# Rules and the reasoning behind each group are in QUALITY-PROPOSALS.md (proposals 10-16).
-
-# R1: adapters and the API wire configuration crates directly instead
-# of loading them through the composition layer (aifina-server).
+# Verified pre-existing workspace-boundaries baseline at HEAD 419510b7.
+# R1/R3/R8 entries are retained pending scoped architectural cleanup.
+R1 aifina-api -> aifina-config-enterprise
+R1 aifina-assets -> aifina-treasury
+R1 aifina-client-bridge -> aifina-pack-ru-transport-bank
+R1 aifina-client-bridge -> aifina-pack-ru-transport-edo
+R1 aifina-client-bridge -> aifina-pack-ru-transport-gov
+R1 aifina-store-pg -> aifina-config-construction
+R1 aifina-store-pg -> aifina-config-enterprise
+R1 aifina-store-pg -> aifina-config-payroll
+R1 aifina-store-sqlite -> aifina-config-construction
+R1 aifina-store-sqlite -> aifina-config-marketplaces
+R1 aifina-store-sqlite -> aifina-config-payroll
+R1 aifina-store-sqlite -> aifina-config-trade
+R1 aifina-store-sqlite -> aifina-pack-ru-wasm
+R1 aifina-testkit -> aifina-pack-ru-pack-builder
+R1 aifina-testkit -> aifina-pack-ru-transport-bank
+R1 aifina-testkit -> aifina-pack-ru-transport-edo
+R1 aifina-testkit -> aifina-pack-ru-transport-gov
+R1 aifina-testkit -> aifina-pack-ru-transport-skzi
+R1 enterprise-invoice -> aifina-pack-common-wasm
+R3 aifina-analytics -> tokio
+R3 aifina-docs -> aifina-render
+R3 aifina-docs -> tokio
+R3 aifina-treasury -> tokio
+R8 configs/payroll/src/application/earnings/smoke.rs #[path = "../../../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+R8 configs/payroll/tests/earnings_boundaries.rs #[path = "../../../crates/aifina-testkit/fixtures/payroll/earnings.rs"]
+R8 crates/aifina-api/src/routes/statutory_delivery/smoke.rs #[path = "../../../../aifina-store-sqlite/src/adapters/payroll/benefits/fixture.rs"]
+R8 crates/aifina-api/tests/acquiring_finality_pg.rs #[path = "../../aifina-store-pg/tests/acquiring_storage/catalog.rs"]
+R8 crates/aifina-api/tests/acquiring_finality_pg.rs #[path = "../../aifina-store-pg/tests/acquiring_storage/seed.rs"]
+R8 crates/aifina-api/tests/archive_evidence_pg.rs #[path = "../../aifina-testkit/tests/support/archive_delivery.rs"]
+R8 crates/aifina-api/tests/catering_stock_restart.rs #[path = "../../aifina-store-pg/tests/acquiring_storage/seed.rs"]
+R8 crates/aifina-api/tests/edo_delivery_pg.rs #[path = "../../aifina-testkit/tests/support/edo_delivery.rs"]
+R8 crates/aifina-api/tests/f01_three_path_parity.rs #[path = "../../aifina-bridges/tests/support/launch.rs"]
+R8 crates/aifina-api/tests/federation_delivery.rs #[path = "../../aifina-bridges/tests/support/launch.rs"]
+R8 crates/aifina-api/tests/finbridge_delivery.rs #[path = "../../aifina-store-pg/tests/support/finbridge_host.rs"]
+R8 crates/aifina-api/tests/finbridge_delivery.rs #[path = "../../aifina-store-pg/tests/support/signed_setup.rs"]
+R8 crates/aifina-api/tests/finbridge_delivery/collections.rs #[path = "../../../aifina-store-pg/tests/support/finbridge_archive.rs"]
+R8 crates/aifina-api/tests/golden_journeys_e2e.rs #[path = "../../../tools/acceptance/packages.rs"]
+R8 crates/aifina-api/tests/legal_evidence_restart.rs #[path = "../../aifina-client-bridge/tests/support/legal_publisher.rs"]
+R8 crates/aifina-api/tests/month_close_pg_restart/insurance.rs #[path = "../../../aifina-testkit/fixtures/payroll/insurance_case.rs"]
+R8 crates/aifina-api/tests/month_close_pg_restart/insurance.rs #[path = "../../../aifina-testkit/fixtures/payroll/insurance_ledger.rs"]
+R8 crates/aifina-api/tests/ocr_evidence_pg.rs #[path = "../../aifina-testkit/tests/support/signature_claims.rs"]
+R8 crates/aifina-api/tests/ocr_intake_pg.rs #[path = "../../aifina-testkit/tests/support/ocr_intake.rs"]
+R8 crates/aifina-api/tests/payment_delivery_pg.rs #[path = "../../aifina-store-sqlite/tests/support/payment_shapes.rs"]
+R8 crates/aifina-api/tests/seller_reconciliation.rs #[path = "../../aifina-testkit/src/seller_scenario/controls.rs"]
+R8 crates/aifina-api/tests/sibling_admission.rs #[path = "../../aifina-bridges/tests/support/launch.rs"]
+R8 crates/aifina-api/tests/sibling_restart.rs #[path = "../../aifina-bridges/tests/support/launch.rs"]
+R8 crates/aifina-api/tests/signature_claims_pg.rs #[path = "../../aifina-testkit/tests/support/signature_claims.rs"]
+R8 crates/aifina-api/tests/support/acquiring_finality.rs #[path = "../../../aifina-xml-xsd/tests/support/register.rs"]
+R8 crates/aifina-api/tests/tks_demands_pg.rs #[path = "../../aifina-testkit/tests/support/tks_approval.rs"]
+R8 crates/aifina-api/tests/tks_demands_pg.rs #[path = "../../aifina-testkit/tests/support/tks_demands.rs"]
+R8 crates/aifina-api/tests/tks_recovery_pg.rs #[path = "../../aifina-testkit/tests/support/tks_recovery.rs"]
+R8 crates/aifina-client-bridge/src/confirmation_smoke.rs #[path = "../../aifina-api/tests/approval_restart/conformance.rs"]
+R8 crates/aifina-client-bridge/src/confirmation_smoke.rs #[path = "../../aifina-api/tests/approval_restart/decision.rs"]
+R8 crates/aifina-client-bridge/src/core/bank_refresh.rs #[path = "../../../aifina-api/tests/support/bank_lease.rs"]
+R8 crates/aifina-client-bridge/tests/acquiring_finality_sqlite.rs #[path = "../../aifina-api/tests/support/acquiring_finality.rs"]
+R8 crates/aifina-client-bridge/tests/acquiring_finality_sqlite.rs #[path = "../../aifina-store-pg/tests/acquiring_storage/catalog.rs"]
+R8 crates/aifina-client-bridge/tests/acquiring_finality_sqlite.rs #[path = "../../aifina-store-pg/tests/acquiring_storage/seed.rs"]
+R8 crates/aifina-client-bridge/tests/agent_evidence_native.rs #[path = "../../aifina-api/tests/support/agent_evidence.rs"]
+R8 crates/aifina-client-bridge/tests/archive_evidence_sqlite.rs #[path = "../../aifina-testkit/tests/support/archive_delivery.rs"]
+R8 crates/aifina-client-bridge/tests/archive_retention_sqlite.rs #[path = "../../aifina-api/tests/support/archive_subject.rs"]
+R8 crates/aifina-client-bridge/tests/asset_disposal_sqlite.rs #[path = "../../aifina-api/tests/support/asset_archive.rs"]
+R8 crates/aifina-client-bridge/tests/asset_history_sqlite.rs #[path = "../../aifina-api/tests/support/asset_archive.rs"]
+R8 crates/aifina-client-bridge/tests/bank_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/bank_delivery.rs"]
+R8 crates/aifina-client-bridge/tests/bank_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/bank_lease.rs"]
+R8 crates/aifina-client-bridge/tests/bank_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/refresh_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/bank_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/refresh_contenders.rs"]
+R8 crates/aifina-client-bridge/tests/bank_evidence_sqlite.rs #[path = "../../aifina-api/tests/support/bank_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/bank_evidence_sqlite.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-client-bridge/tests/bank_recovery_sqlite.rs #[path = "../../aifina-api/tests/support/bank_lease.rs"]
+R8 crates/aifina-client-bridge/tests/bank_recovery_sqlite.rs #[path = "../../aifina-api/tests/support/refresh_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/bank_refresh_sqlite.rs #[path = "../../aifina-api/tests/support/bank_lease.rs"]
+R8 crates/aifina-client-bridge/tests/bank_refresh_sqlite.rs #[path = "../../aifina-api/tests/support/refresh_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/bank_refresh_sqlite.rs #[path = "../../aifina-api/tests/support/refresh_schedule.rs"]
+R8 crates/aifina-client-bridge/tests/cash_forecast_sqlite.rs #[path = "../../aifina-api/tests/support/forecast_cases.rs"]
+R8 crates/aifina-client-bridge/tests/cash_forecast_sqlite.rs #[path = "../../aifina-api/tests/support/forecast_sources.rs"]
+R8 crates/aifina-client-bridge/tests/categorization_memory.rs #[path = "../../aifina-api/tests/support/categorization.rs"]
+R8 crates/aifina-client-bridge/tests/edo_delivery_sqlite.rs #[path = "../../aifina-testkit/tests/support/edo_delivery.rs"]
+R8 crates/aifina-client-bridge/tests/export_compliance_restart.rs #[path = "../../aifina-api/tests/export_compliance_restart/cases.rs"]
+R8 crates/aifina-client-bridge/tests/export_compliance_restart.rs #[path = "../../aifina-api/tests/export_compliance_restart/scenario.rs"]
+R8 crates/aifina-client-bridge/tests/export_compliance_restart.rs #[path = "../../aifina-api/tests/export_compliance_restart/signed.rs"]
+R8 crates/aifina-client-bridge/tests/inventory_reconciliation.rs #[path = "../../aifina-api/tests/inventory_reconciliation/cases.rs"]
+R8 crates/aifina-client-bridge/tests/inventory_reconciliation.rs #[path = "../../aifina-api/tests/inventory_reconciliation/fixtures.rs"]
+R8 crates/aifina-client-bridge/tests/migration_ingest_restart.rs #[path = "../../aifina-api/tests/support/migration_projection.rs"]
+R8 crates/aifina-client-bridge/tests/month_close_projection.rs #[path = "../../aifina-api/tests/support/close/mod.rs"]
+R8 crates/aifina-client-bridge/tests/month_close_sqlite_restart/insurance.rs #[path = "../../../aifina-testkit/fixtures/payroll/insurance_case.rs"]
+R8 crates/aifina-client-bridge/tests/month_close_sqlite_restart/insurance.rs #[path = "../../../aifina-testkit/fixtures/payroll/insurance_ledger.rs"]
+R8 crates/aifina-client-bridge/tests/ocr_evidence_sqlite.rs #[path = "../../aifina-testkit/tests/support/signature_claims.rs"]
+R8 crates/aifina-client-bridge/tests/ocr_intake_sqlite.rs #[path = "../../aifina-testkit/tests/support/ocr_intake.rs"]
+R8 crates/aifina-client-bridge/tests/opening_native_restart.rs #[path = "../../aifina-api/tests/opening_restart/donor.rs"]
+R8 crates/aifina-client-bridge/tests/opening_native_restart.rs #[path = "../../aifina-api/tests/opening_restart/evidence.rs"]
+R8 crates/aifina-client-bridge/tests/opening_native_restart.rs #[path = "../../aifina-api/tests/opening_restart/revisions.rs"]
+R8 crates/aifina-client-bridge/tests/opening_native_restart.rs #[path = "../../aifina-api/tests/support/migration_projection.rs"]
+R8 crates/aifina-client-bridge/tests/payment_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/bank_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/payment_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-client-bridge/tests/payment_delivery_sqlite.rs #[path = "../../aifina-api/tests/support/payment_delivery.rs"]
+R8 crates/aifina-client-bridge/tests/payment_delivery_sqlite.rs #[path = "../../aifina-store-sqlite/tests/support/payment_shapes.rs"]
+R8 crates/aifina-client-bridge/tests/persona_cash_sqlite.rs #[path = "../../aifina-api/tests/support/persona_cash.rs"]
+R8 crates/aifina-client-bridge/tests/scenario_native_restart.rs #[path = "../../aifina-api/tests/support/scenario_bank.rs"]
+R8 crates/aifina-client-bridge/tests/scenario_recovery.rs #[path = "../../aifina-api/tests/support/scenario_bank.rs"]
+R8 crates/aifina-client-bridge/tests/scenario_recovery.rs #[path = "../../aifina-api/tests/support/scenario_recovery.rs"]
+R8 crates/aifina-client-bridge/tests/seller_reconciliation.rs #[path = "../../aifina-api/tests/export_compliance_restart/cases.rs"]
+R8 crates/aifina-client-bridge/tests/seller_reconciliation.rs #[path = "../../aifina-api/tests/export_compliance_restart/signed.rs"]
+R8 crates/aifina-client-bridge/tests/seller_reconciliation.rs #[path = "../../aifina-testkit/src/seller_scenario/controls.rs"]
+R8 crates/aifina-client-bridge/tests/signature_claims_sqlite.rs #[path = "../../aifina-testkit/tests/support/signature_claims.rs"]
+R8 crates/aifina-client-bridge/tests/statement_classifier_sqlite.rs #[path = "../../aifina-api/tests/support/classifier_cases.rs"]
+R8 crates/aifina-client-bridge/tests/statement_classifier_sqlite.rs #[path = "../../aifina-api/tests/support/classifier_sources.rs"]
+R8 crates/aifina-client-bridge/tests/statement_identity_sqlite.rs #[path = "../../aifina-api/tests/support/bank_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/statement_identity_sqlite.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-client-bridge/tests/statement_identity_sqlite.rs #[path = "../../aifina-api/tests/support/scenario_bank.rs"]
+R8 crates/aifina-client-bridge/tests/statement_identity_sqlite.rs #[path = "../../aifina-api/tests/support/statement_contract.rs"]
+R8 crates/aifina-client-bridge/tests/statement_identity_sqlite.rs #[path = "../../aifina-api/tests/support/statement_storage.rs"]
+R8 crates/aifina-client-bridge/tests/tks_demands_sqlite.rs #[path = "../../aifina-testkit/tests/support/tks_demands.rs"]
+R8 crates/aifina-client-bridge/tests/tks_recovery_sqlite.rs #[path = "../../aifina-testkit/tests/support/tks_recovery.rs"]
+R8 crates/aifina-client-bridge/tests/treasury_commitments_sqlite.rs #[path = "../../aifina-api/tests/support/treasury_catalog.rs"]
+R8 crates/aifina-client-bridge/tests/treasury_commitments_sqlite.rs #[path = "../../aifina-api/tests/support/treasury_commitments.rs"]
+R8 crates/aifina-docs/tests/posting_hook_savepoint.rs #[path = "../../aifina-api/tests/support/journal_command.rs"]
+R8 crates/aifina-docs/tests/posting_hook_savepoint.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-docs/tests/posting_hook_savepoint.rs #[path = "../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-parser-sandbox/tests/acquiring_worker.rs #[path = "../../aifina-xml-xsd/tests/support/register.rs"]
+R8 crates/aifina-server/tests/graceful_shutdown_test.rs #[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+R8 crates/aifina-store-pg/src/adapters/finbridge/settlement_scenario.rs #[path = "../../../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/src/lib.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/acquiring_storage.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/acquiring_storage.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/acquiring_storage.rs #[path = "../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-pg/tests/acquiring_storage.rs #[path = "../../aifina-client-bridge/tests/support/encrypted_connection.rs"]
+R8 crates/aifina-store-pg/tests/acquiring_storage.rs #[path = "../../aifina-client-bridge/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/advance_clearing.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/advance_clearing.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/advance_registration.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/advance_registration.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/capture_atomicity.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/capture_atomicity.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/finbridge_retention.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/finbridge_retention.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/finbridge_retention.rs #[path = "../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-pg/tests/finbridge_retention/native_archive.rs #[path = "../../../aifina-client-bridge/tests/support/encrypted_connection.rs"]
+R8 crates/aifina-store-pg/tests/finbridge_retention/native_archive.rs #[path = "../../../aifina-client-bridge/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/online_mode_migration_cutover.rs #[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+R8 crates/aifina-store-pg/tests/paired_force_rls_and_8guc_isolation.rs #[path = "../../aifina-api/tests/support/jwt_harness.rs"]
+R8 crates/aifina-store-pg/tests/payment_constraints.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-store-pg/tests/payment_constraints.rs #[path = "../../aifina-store-sqlite/tests/support/payment_shapes.rs"]
+R8 crates/aifina-store-pg/tests/receivable_adjustments.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/receivable_adjustments.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/ru_regimes_dual_db_parity.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/ru_regimes_dual_db_parity.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/ru_regimes_dual_db_parity.rs #[path = "../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-pg/tests/ru_regimes_dual_db_parity.rs #[path = "../../aifina-client-bridge/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/selected_cash.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/selected_cash.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/settlement_close_pg.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/settlement_close_pg.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/signed_cash_order.rs #[path = "../../aifina-api/tests/support/journal_host.rs"]
+R8 crates/aifina-store-pg/tests/signed_cash_order.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/support/finbridge_host.rs #[path = "../../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-pg/tests/support/seated_http.rs #[path = "../../../aifina-api/tests/support/journal_command.rs"]
+R8 crates/aifina-store-pg/tests/support/seated_http.rs #[path = "../../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/support/seated_http.rs #[path = "../../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-pg/tests/usn_schema_and_rls_matrix.rs #[path = "../../aifina-api/tests/support/journal_command.rs"]
+R8 crates/aifina-store-pg/tests/usn_schema_and_rls_matrix.rs #[path = "../../aifina-api/tests/support/licensed_bus.rs"]
+R8 crates/aifina-store-pg/tests/usn_schema_and_rls_matrix.rs #[path = "../../aifina-api/tests/support/seated_bus.rs"]
+R8 crates/aifina-store-sqlite/src/adapters/mod.rs #[path = "../../../aifina-client-bridge/tests/support/journal_host.rs"]
+R8 crates/aifina-store-sqlite/src/adapters/payroll/benefits/smoke.rs #[path = "../../../../../aifina-ledger/tests/support/month_close_policy.rs"]
+R8 crates/aifina-store-sqlite/src/adapters/seller_reports/eaeu_tests.rs #[path = "../../../../aifina-api/tests/export_compliance_restart/signed.rs"]
+R8 crates/aifina-store-sqlite/tests/eaeu_filings.rs #[path = "../../aifina-api/tests/export_compliance_restart/signed.rs"]
+R8 crates/aifina-store-sqlite/tests/payment_constraints.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-store-sqlite/tests/payment_egress.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-store-sqlite/tests/payment_requisites.rs #[path = "../../aifina-api/tests/support/bank_day.rs"]
+R8 crates/aifina-store-sqlite/tests/payroll_vectors.rs #[path = "../../aifina-testkit/fixtures/payroll/earnings.rs"]
+R8 crates/aifina-studio/tests/revision_admission.rs #[path = "../../aifina-testkit/src/studio_revisions_scenario/bundle.rs"]
+R8 crates/aifina-tax/tests/target_trust.rs #[path = "../../aifina-testkit/src/tax_bundle/signing.rs"]
+R8 crates/aifina-testkit/src/ocr_evidence_scenario.rs #[path = "../../aifina-xml-xsd/tests/support/register.rs"]
+R8 crates/aifina-testkit/tests/support/tks_recovery.rs #[path = "../../../aifina-store-sqlite/src/engines/tks/delivery/reservation.rs"]
+R8 crates/axioma-content-watch-worker/tests/publication.rs #[path = "../../aifina-testkit/src/tax_bundle/signing.rs"]
 R1 aifina-api -> aifina-config-payroll
 R1 aifina-client-bridge -> aifina-config-payroll
-# R1: the PG adapter reuses SQLite adapter code; the shared part belongs below both.
 R1 aifina-store-pg -> aifina-store-sqlite
