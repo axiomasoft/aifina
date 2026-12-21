@@ -101,7 +101,7 @@ async fn scenario(bus: &dyn CommandBus, q: &dyn SemanticQuery, ctx: &TenantCtx) 
     write(bus, &admin, "ent.configure", operation(true)).await?;
     assert_eq!(
         status().await?,
-        json!({"status":"ACTIVE","capabilities":["ent:project@1.0","ent:contract@1.0","ent:reserve@1.0"]})
+        json!({"status":"ACTIVE","capabilities":["ent:project@1.0","ent:contract@1.0","ent:reserve@1.0","ent:price@1.0"]})
     );
     for (key, v) in [
         ("ent.project.create", json!({"id":PROJECT,"name":"Harbor"})),
@@ -329,7 +329,7 @@ async fn tenant_orders_and_archived_invoice_http() -> Test {
         .execute(&admin)
         .await?;
     let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM pg_class WHERE relname LIKE 'ent\\_%' AND relkind='r' AND relrowsecurity AND relforcerowsecurity").fetch_one(&admin).await?;
-    assert_eq!(count, 6);
+    assert_eq!(count, 8);
     scenario(&bus, &q, &ctx).await?;
     assert_eq!(
         read(&q, &ctx, "ent.reference", reference()).await?,
