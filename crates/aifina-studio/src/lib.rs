@@ -5,6 +5,7 @@ pub mod adapters;
 pub mod axf_compiler;
 pub mod ir_canonical;
 pub mod product_shells;
+pub mod promote_cutover;
 pub mod ui_plugin_l1;
 
 pub use axioma_studio::{domain, hooks};
