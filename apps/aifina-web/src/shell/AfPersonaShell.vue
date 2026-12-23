@@ -24,6 +24,7 @@ import {formatMoneyMinor} from '../money/wireMoney';
 import ChatDrawer from '../ai-chat/ChatDrawer.vue';
 import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
 import {ContributionRegistry,type Contribution,type Catalogue,type Epoch} from '../extensions/ContributionRegistry';
+import {CMD_RECEIPT_RE,isDefinitivePostRejection,isValidPostReceipt} from '../workbench/postAttempts';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -39,6 +40,58 @@ const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
 const WIDE_BREAKPOINT_PX=1366;
 const SAFE_DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+const SAFE_REF_RE=/^[A-Za-z0-9._:-]{1,64}$/;
+const LOCAL_HELP_LINES:readonly string[]=[
+  'Ввод текста: сочетания клавиш (в том числе Shift+R / «К») не срабатывают внутри полей поиска, имени и причины.',
+  'Исправление записи: используйте видимую кнопку «Исправить документ» или Shift+R вне текстового поля.',
+  'Потеря связи: в браузере работа идёт по сети (локальная база доступна в настольном и мобильном клиенте); при наличии разрешённого снимка видны его дата и ограничение.',
+  'Прерванное действие: не повторяйте отправку вручную — дождитесь связи и сверьте квитанцию по ключу операции.',
+  'Поддержка: сообщайте только код обращения. Не передавайте документы, текст переписки и реквизиты.',
+];
+type ActionStatus='pending'|'committed'|'rejected'|'uncertain';
+type LastActionState={
+  goal:string;
+  status:ActionStatus;
+  attemptKey:string;
+  docId:string;
+  revision:number;
+  idempotencyKey:string;
+  receiptRef:string;
+  journalEntryId:string|null;
+  supportRef:string;
+  note:string;
+};
+function safeRef(raw:string|undefined):string {
+  const trimmed=(raw??'').trim();
+  return SAFE_REF_RE.test(trimmed)?trimmed:'';
+}
+function isAuthFailure(e:unknown):boolean {
+  return e instanceof PersonaProblem && (
+    e.status===401 || e.status===403 || e.code.startsWith('aifina.auth.') || e.code.startsWith('axioma.auth.')
+  );
+}
+function isNetworkFailure(e:unknown):boolean {
+  if(e instanceof TypeError)return true;
+  if(e instanceof PersonaProblem){
+    if(isAuthFailure(e))return false;
+    return e.retryable
+      || e.status===0
+      || e.status===408
+      || e.status===429
+      || e.status>=500
+      || e.code.includes('network')
+      || e.code.includes('timeout')
+      || e.code.includes('unavailable')
+      || e.code==='aifina.transport.unexpected_content_type';
+  }
+  return false;
+}
+function isEditableElement(el:EventTarget|null):boolean {
+  if(!(el instanceof HTMLElement))return false;
+  if(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)return true;
+  if(el.isContentEditable)return true;
+  return Boolean(el.closest('[contenteditable="true"], [contenteditable=""], [role="textbox"], [role="searchbox"], [role="combobox"]'));
+}
 const SECTION_LABELS:Record<string,string>={
   cockpit:'Обзор',
   cash:'Деньги',
@@ -110,6 +163,47 @@ const viewportWidth=ref(typeof window==='undefined'?WIDE_BREAKPOINT_PX:window.in
 const wide=computed(()=>viewportWidth.value>=WIDE_BREAKPOINT_PX);
 const railCollapsed=ref(false),menuOpen=ref(false);
 const menuVisible=computed(()=>wide.value?!railCollapsed.value:menuOpen.value);
+const errorSupportRef=ref(''),errorIsAuth=ref(false),snapshotOffline=ref(false);
+const helpOpen=ref(false),reconcilingLastAction=ref(false);
+const lastAction=shallowRef<LastActionState|null>(null);
+const helpToggle=ref<HTMLButtonElement>(),errorHelpToggle=ref<HTMLButtonElement>();
+const lastActionStatusLabel=computed(()=>{
+  const s=lastAction.value?.status;
+  if(s==='committed')return 'Подтверждено';
+  if(s==='rejected')return 'Отклонено';
+  return 'Проверяем результат';
+});
+const lastActionSummary=computed(()=>{
+  const act=lastAction.value;
+  if(!act)return '';
+  const parts=[`Последнее действие · ${act.goal}`,lastActionStatusLabel.value,act.attemptKey];
+  if(act.receiptRef)parts.push(act.receiptRef);
+  if(act.journalEntryId)parts.push(act.journalEntryId);
+  if(act.supportRef)parts.push(`Код обращения: ${act.supportRef}`);
+  return parts.join(' · ');
+});
+const errorModeText=computed(()=>{
+  if(mismatch.value)return 'Контекст компании не подтверждён. Данные прежней компании очищены.';
+  if(errorIsAuth.value)return 'Доступ не подтверждён. Выполните вход или обратитесь к администратору.';
+  if(snapshotOffline.value){
+    const date=activeFreshness.value||'дата не указана';
+    return `Режим · Сеть. Показан разрешённый снимок (${date}) — данные могут быть устаревшими, перед записью дождитесь связи и сверьте квитанцию.`;
+  }
+  return 'Режим · Сеть. Локальная база в браузере недоступна; разрешённый снимок отсутствует — повторите после восстановления связи.';
+});
+const helpModeText=computed(()=>{
+  if(snapshotOffline.value){
+    const date=activeFreshness.value||'дата не указана';
+    return `Режим · Сеть. Показан разрешённый снимок (${date}) — данные могут быть устаревшими.`;
+  }
+  return 'Режим · Сеть. Локальная база доступна только в настольном и мобильном клиенте; справка открыта без сети.';
+});
+const canReconcileLastAction=computed(()=>Boolean(
+  lastAction.value?.status==='uncertain'
+  && !mismatch.value
+  && !errorIsAuth.value
+  && (props.api.reconcilePost || props.api.lookupJournal),
+));
 const menuToggle=ref<HTMLButtonElement>(),contentEl=ref<HTMLElement>(),panelClose=ref<HTMLButtonElement>(),chatClose=ref<HTMLButtonElement>();
 let pushedDetailRoute=false;
 const scopeSeq=ref(0),bookmarkOrg=ref('');
@@ -252,17 +346,27 @@ function matchesExpectedOrg(expected:string,result:Page):boolean {
 }
 function problem(e:unknown) {
   if (isAbort(e)) return;
+  errorSupportRef.value = '';
+  errorIsAuth.value = isAuthFailure(e);
+  if (errorIsAuth.value) {
+    lastAction.value = null;
+    helpOpen.value = false;
+  }
   if (isSchemaError(e)) {
     error.value = `Неподдерживаемая версия схемы экрана (${e.message}). Обновите клиент и повторите.`;
     return;
   }
   if (e instanceof PersonaProblem) {
-    const ref = e.requestId ? ` · Код обращения: ${e.requestId}` : '';
+    errorSupportRef.value = safeRef(e.requestId);
     if (e.code === 'aifina.transport.unexpected_content_type') {
-      error.value = `Ошибка подключения к службе (получен некорректный ответ вместо JSON). ${e.code}${ref}`;
+      error.value = `Ошибка подключения к службе (получен некорректный ответ вместо JSON). ${e.code}`;
       return;
     }
-    error.value = `${e.message}${ref}`;
+    if (isNetworkFailure(e) && !e.code) {
+      error.value = 'Нет связи с сервером. Проверьте подключение и повторите.';
+      return;
+    }
+    error.value = e.message;
     return;
   }
   if (e instanceof TypeError) {
@@ -270,6 +374,56 @@ function problem(e:unknown) {
     return;
   }
   error.value = 'Unable to open workspace';
+}
+function toggleHelp(){
+  helpOpen.value=!helpOpen.value;
+}
+function closeHelp(restoreFocus=false){
+  helpOpen.value=false;
+  if(restoreFocus)void nextTick(()=>(errorHelpToggle.value??helpToggle.value)?.focus());
+}
+async function reconcileLastAction(){
+  const act=lastAction.value;
+  if(!act || act.status!=='uncertain' || reconcilingLastAction.value || mismatch.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  reconcilingLastAction.value=true;
+  try {
+    let outcome:Awaited<ReturnType<NonNullable<PersonaTransport['reconcilePost']>>>;
+    if(props.api.reconcilePost){
+      outcome=await props.api.reconcilePost(act.docId,act.revision,act.idempotencyKey);
+    } else if(props.api.lookupJournal){
+      const jrn=await props.api.lookupJournal(act.docId);
+      outcome=jrn?{outcome:'posted',journalEntryId:jrn}:{outcome:'unknown',reason:'Квитанция ещё не подтверждена.'};
+    } else {
+      return;
+    }
+    if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey)return;
+    if(outcome.outcome==='posted'){
+      const receiptRef=outcome.cmdReceiptId && CMD_RECEIPT_RE.test(outcome.cmdReceiptId)?outcome.cmdReceiptId:act.receiptRef;
+      const journalEntryId=outcome.journalEntryId ?? act.journalEntryId ?? null;
+      lastAction.value={...act,status:'committed',receiptRef,journalEntryId,note:'Подтверждено чтением квитанции без повтора.'};
+      if(journalEntryId){entry.value=journalEntryId;reversed.value=false;}
+      snapshotOffline.value=false;
+      if(!errorIsAuth.value)error.value='';
+    } else if(outcome.outcome==='draft'){
+      lastAction.value={...act,status:'rejected',note:'Подтверждено: документ остался в черновиках.'};
+    } else {
+      lastAction.value={...act,status:'uncertain',note:'Проверяем результат — квитанция ещё не подтверждена.'};
+    }
+  } catch(e){
+    if(seq!==scopeSeq.value || org!==activeOrg.value)return;
+    if(isAuthFailure(e)){
+      reset(false);
+      problem(e);
+      return;
+    }
+    errorSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):errorSupportRef.value;
+    lastAction.value={...act,status:'uncertain',note:'Не удалось сверить квитанцию. Повтор отправки остановлен.'};
+    problem(e);
+  } finally {
+    reconcilingLastAction.value=false;
+  }
 }
 function notifyScope(role=active.value?.role??attemptedRole.value) {
   emit('scopeChange',{orgId:activeOrg.value,orgTitle:activeOrgTitle.value,role});
@@ -366,7 +520,8 @@ function closePanel(restoreFocus=false){
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
-  error.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+  error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+  errorIsAuth.value=snapshotOffline.value=false;
   signed.value=reversed.value=mismatch.value=false;
   menuOpen.value=false;
   pushedDetailRoute=false;
@@ -376,6 +531,8 @@ function reset(clearOrgState=false) {
   page.value=active.value=chief.value=undefined;
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
+    helpOpen.value=false;
+    lastAction.value=null;
     lastDraft.value='';
     bookmarkOrg.value='';
     attemptedRole.value='';
@@ -409,8 +566,16 @@ async function select(d:Destination,activate=true) {
   if(unsupportedRoutes.value.has(d.screenKey))return;
   const seq=++scopeSeq.value;
   const expectedOrg=activeOrg.value;
+  const prevPage=page.value;
+  const prevActive=active.value;
+  const hadSnapshot=Boolean(prevPage && prevActive && !mismatch.value && (!expectedOrg || prevPage.orgId===undefined || prevPage.orgId===expectedOrg));
   lastAttemptedRoute.value=d.screenKey;
-  reset(false);
+  if(hadSnapshot){
+    error.value=errorSupportRef.value='';
+    errorIsAuth.value=false;
+  } else {
+    reset(false);
+  }
   attemptedRole.value=d.role;
   notifyScope(d.role);
   busy.value=true;
@@ -426,6 +591,18 @@ async function select(d:Destination,activate=true) {
       rejectOrgMismatch();
       return;
     }
+    if(hadSnapshot){
+      chat.value?.seal();
+      epoch.value++;
+      panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+      signed.value=reversed.value=mismatch.value=false;
+      menuOpen.value=false;
+      pushedDetailRoute=false;
+      selected.value=undefined;
+      localRegistry.value=new ContributionRegistry();
+      dialog.value?.close();
+    }
+    snapshotOffline.value=false;
     if(requestedDoc && result.drafts && !result.drafts.some(item=>item.id===requestedDoc)){
       routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
     }
@@ -449,8 +626,13 @@ async function select(d:Destination,activate=true) {
         const next=new Set(unsupportedRoutes.value);
         next.add(d.screenKey);
         unsupportedRoutes.value=next;
+        reset(false);
+      } else if(hadSnapshot && !isAuthFailure(e) && isNetworkFailure(e)){
+        snapshotOffline.value=true;
+        attemptedRole.value=prevActive?.role??'';
+      } else {
+        reset(false);
       }
-      activePeriod.value=activeFreshness.value=activeDay.value='';
       problem(e);
     }
   }
@@ -463,9 +645,17 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
   const seq=++scopeSeq.value;
   const nextOrg=orgId??'';
   const orgChanged=nextOrg!==activeOrg.value;
+  const hadSnapshot=!orgChanged && Boolean(page.value && active.value && !mismatch.value);
+  const keepHelp=!orgChanged && helpOpen.value;
   activeOrg.value=nextOrg;
   activeOrgTitle.value=props.orgTitle??(orgChanged?'':activeOrgTitle.value);
-  reset(orgChanged);
+  if(hadSnapshot){
+    error.value=errorSupportRef.value='';
+    errorIsAuth.value=false;
+  } else {
+    reset(orgChanged);
+    if(keepHelp)helpOpen.value=true;
+  }
   if(orgChanged){
     unsupportedRoutes.value=new Set();
     writeQueueRoute({docId:'',filter:''});
@@ -479,8 +669,10 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
       queueFilter.value=routeState.filter;
     }
   }
-  choices.value=[];
-  notifyScope('');
+  if(!hadSnapshot){
+    choices.value=[];
+    notifyScope('');
+  }
   busy.value=true;
   try {
     const nav=await api.shell(controller.signal);
@@ -489,13 +681,26 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
       rejectOrgMismatch();
       return;
     }
+    snapshotOffline.value=false;
     if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
     applyContextMeta(nav);
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
     notifyScope(nav.active?.role??'');
     if(nav.active)await select(nav.active,false);
-  } catch(e){if(!controller.signal.aborted && seq===scopeSeq.value){activePeriod.value=activeFreshness.value=activeDay.value='';problem(e);}}
+    else if(hadSnapshot)reset(false);
+  } catch(e){
+    if(!controller.signal.aborted && seq===scopeSeq.value){
+      if(hadSnapshot && !isAuthFailure(e) && !isSchemaError(e) && isNetworkFailure(e)){
+        snapshotOffline.value=true;
+      } else {
+        const wasHelp=!orgChanged && helpOpen.value && !isAuthFailure(e);
+        reset(false);
+        if(wasHelp)helpOpen.value=true;
+      }
+      problem(e);
+    }
+  }
   finally {if(!controller.signal.aborted && seq===scopeSeq.value)busy.value=false;}
 },{immediate:true});
 watch(()=>props.orgTitle,title=>{
@@ -543,15 +748,126 @@ const workbenchApi=computed<PersonaTransport>(()=>{
       }
       return result;
     },
-    post:async draft=>{
+    post:async (draft,seatGrant)=>{
       const current=page.value;
       const c=capture();
-      const ack=await api.post(draft);
-      if(stillCurrent(c) && page.value===current && ack.aggregateId===draft.id
-        && /^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ack.cmdReceiptId)
-        && ack.journalEntryId) {entry.value=ack.journalEntryId;reversed.value=false;}
-      return ack;
+      const attemptKey=safeRef(draft.idempotencyKey)||safeRef(draft.cmdId)||safeRef(draft.id);
+      if(stillCurrent(c)){
+        lastAction.value={
+          goal:'Проведение документа',
+          status:'pending',
+          attemptKey,
+          docId:draft.id,
+          revision:draft.revision,
+          idempotencyKey:draft.idempotencyKey,
+          receiptRef:'',
+          journalEntryId:null,
+          supportRef:'',
+          note:'',
+        };
+      }
+      try {
+        const ack=seatGrant?await api.post(draft,seatGrant):await api.post(draft);
+        if(stillCurrent(c)){
+          if(isValidPostReceipt(draft,ack)){
+            lastAction.value={
+              goal:'Проведение документа',
+              status:'committed',
+              attemptKey,
+              docId:draft.id,
+              revision:draft.revision,
+              idempotencyKey:draft.idempotencyKey,
+              receiptRef:ack.cmdReceiptId,
+              journalEntryId:ack.journalEntryId??null,
+              supportRef:'',
+              note:'Квитанция получена.',
+            };
+            if(page.value===current && ack.journalEntryId){
+              entry.value=ack.journalEntryId;
+              reversed.value=false;
+            }
+          } else {
+            lastAction.value={
+              goal:'Проведение документа',
+              status:'uncertain',
+              attemptKey,
+              docId:draft.id,
+              revision:draft.revision,
+              idempotencyKey:draft.idempotencyKey,
+              receiptRef:'',
+              journalEntryId:null,
+              supportRef:'',
+              note:'Получена неполная квитанция. Сверьте результат перед повтором.',
+            };
+          }
+        }
+        return ack;
+      } catch(e){
+        if(stillCurrent(c)){
+          const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+          if(isDefinitivePostRejection(e)){
+            lastAction.value={
+              goal:'Проведение документа',
+              status:'rejected',
+              attemptKey,
+              docId:draft.id,
+              revision:draft.revision,
+              idempotencyKey:draft.idempotencyKey,
+              receiptRef:'',
+              journalEntryId:null,
+              supportRef,
+              note:'Операция отклонена сервером.',
+            };
+          } else {
+            lastAction.value={
+              goal:'Проведение документа',
+              status:'uncertain',
+              attemptKey,
+              docId:draft.id,
+              revision:draft.revision,
+              idempotencyKey:draft.idempotencyKey,
+              receiptRef:'',
+              journalEntryId:null,
+              supportRef,
+              note:'Ответ на команду не получен. Сверьте квитанцию без повтора.',
+            };
+            if(isNetworkFailure(e) && page.value && !mismatch.value)snapshotOffline.value=true;
+          }
+        }
+        throw e;
+      }
     },
+    ...(api.reconcilePost?{
+      reconcilePost:async(docId,expectedRevision,idempotencyKey,signal)=>{
+        const c=capture();
+        const result=await api.reconcilePost!(docId,expectedRevision,idempotencyKey,signal);
+        if(stillCurrent(c) && lastAction.value?.docId===docId && lastAction.value.idempotencyKey===idempotencyKey){
+          const prev=lastAction.value;
+          if(result.outcome==='posted'){
+            const receiptRef=result.cmdReceiptId && CMD_RECEIPT_RE.test(result.cmdReceiptId)?result.cmdReceiptId:prev.receiptRef;
+            const journalEntryId=result.journalEntryId??prev.journalEntryId??null;
+            lastAction.value={...prev,status:'committed',receiptRef,journalEntryId,note:'Подтверждено чтением квитанции без повтора.'};
+            if(journalEntryId){entry.value=journalEntryId;reversed.value=false;}
+            snapshotOffline.value=false;
+          } else if(result.outcome==='draft'){
+            lastAction.value={...prev,status:'rejected',note:'Подтверждено: документ остался в черновиках.'};
+          } else {
+            lastAction.value={...prev,status:'uncertain',note:'Проверяем результат — квитанция ещё не подтверждена.'};
+          }
+        }
+        return result;
+      },
+    }:{}),
+    ...(api.lookupJournal?{
+      lookupJournal:async(docId,signal)=>{
+        const c=capture();
+        const journalEntryId=await api.lookupJournal!(docId,signal);
+        if(stillCurrent(c) && journalEntryId && lastAction.value?.docId===docId && lastAction.value.status==='committed'){
+          lastAction.value={...lastAction.value,journalEntryId};
+        }
+        return journalEntryId;
+      },
+    }:{}),
   };
 });
 function onResize(){
@@ -718,17 +1034,23 @@ function navigate(name:string) {
 }
 function keys(e:KeyboardEvent) {
   if(e.isComposing || e.repeat || dialog.value?.open)return;
-  if(e.altKey && e.code==='KeyP' && choices.value.length>1) {
+  if(e.code==='Escape'){
+    if(!wide.value && menuOpen.value)closeMenu(true);
+    else if(helpOpen.value)closeHelp(true);
+    else if(panel.value)closePanel(true);
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if(isEditableElement(e.target) || isEditableElement(document.activeElement))return;
+  if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyP' && choices.value.length>1) {
     const current=choices.value.findIndex(d=>d.role===active.value?.role);
     void select(choices.value[(current+1)%choices.value.length]!);
   }
-  else if(e.altKey && e.code==='KeyI')open('inspector');
-  else if(e.altKey && e.code==='KeyA')open('chat');
-  else if(e.shiftKey && e.code==='KeyR' && entry.value &&
-    !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement))open('reverse');
-  else if(e.code==='Escape' && !wide.value && menuOpen.value)closeMenu(true);
-  else if(e.code==='Escape' && panel.value)closePanel(true);
-  else if(e.altKey && /^Digit[1-8]$/.test(e.code) && plugins.value.length)
+  else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyI' && !mismatch.value)open('inspector');
+  else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyA' && !mismatch.value)open('chat');
+  else if(e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code==='KeyR' && page.value && !mismatch.value && entry.value)open('reverse');
+  else if(e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-8]$/.test(e.code) && !mismatch.value && plugins.value.length)
     domain.value=plugins.value[Number(e.code.slice(-1))-1]?.extensionUlid??'';
   else return;
   e.preventDefault();
@@ -783,12 +1105,35 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <option v-for="c in plugins" :key="c.extensionUlid" :value="c.extensionUlid">{{c.extensionSlug}}</option>
       </select>
     </nav>
-    <div v-if="error">
-      <p role="alert">{{error}}</p>
-      <button v-if="unsupportedRoutes.has(lastAttemptedRoute)" type="button" @click="backToQueue">Вернуться</button>
-      <button v-if="mismatch" type="button" @click="backToCompanies">Вернуться к списку компаний</button>
-      <button type="button" @click="retry">Повторить</button>
+    <div v-if="error" class="af-error-banner" data-af-error-banner>
+      <p role="alert">{{error}}<template v-if="errorSupportRef"> · <span data-af-support-ref>Код обращения: {{errorSupportRef}}</span></template></p>
+      <p data-af-error-mode>{{errorModeText}}</p>
+      <p v-if="lastAction && !mismatch && !errorIsAuth" data-af-last-action>{{lastActionSummary}}</p>
+      <p>Не передавайте в обращение содержимое документов, текст переписки и реквизиты.</p>
+      <div class="af-error-actions">
+        <button v-if="unsupportedRoutes.has(lastAttemptedRoute)" type="button" @click="backToQueue">Вернуться</button>
+        <button v-if="mismatch" type="button" @click="backToCompanies">Вернуться к списку компаний</button>
+        <button type="button" :disabled="busy" @click="retry">Повторить</button>
+        <button v-if="canReconcileLastAction" type="button" :disabled="reconcilingLastAction" data-af-reconcile-receipt @click="reconcileLastAction">Сверить квитанцию</button>
+        <button ref="errorHelpToggle" type="button" data-af-error-help-btn :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
+      </div>
     </div>
+    <div v-else-if="!page" class="af-premenu-help">
+      <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
+    </div>
+    <section v-if="helpOpen" class="af-local-help" data-af-local-help role="region" aria-label="Локальная помощь">
+      <div class="af-local-help-head">
+        <h2>Локальная помощь (работает без сети и ИИ)</h2>
+        <button type="button" data-af-help-close @click="closeHelp(true)">Закрыть помощь</button>
+      </div>
+      <p data-af-help-mode>{{helpModeText}}</p>
+      <p v-if="errorSupportRef" data-af-help-support-ref>Код обращения: {{errorSupportRef}}</p>
+      <p v-if="lastAction && !mismatch && !errorIsAuth" data-af-help-last-action>{{lastActionSummary}}</p>
+      <button v-if="canReconcileLastAction" type="button" :disabled="reconcilingLastAction" data-af-help-reconcile @click="reconcileLastAction">Сверить квитанцию</button>
+      <ul data-af-help-list>
+        <li v-for="(line, idx) in LOCAL_HELP_LINES" :key="idx">{{line}}</li>
+      </ul>
+    </section>
     <p v-if="routeNotice" role="status">{{routeNotice}}</p>
     <div v-if="page && !mismatch" class="context-bar" role="region" aria-label="Контекст рабочего пространства" data-af-context-bar>
       <span data-af-context-company>Компания · {{companyLabel}}</span>
@@ -797,6 +1142,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
       <span data-af-context-freshness>Свежесть · {{activeFreshness || 'не указана'}}</span>
       <button v-if="activeDay" type="button" :data-af-day="activeDay" @click="openDayDetail(activeDay)">День · {{activeDay}}</button>
       <span v-if="section" data-af-context-section>Раздел · {{sectionLabel(section)}}</span>
+      <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
       <button v-if="sections.length" ref="menuToggle" type="button" data-af-menu-toggle
         :aria-expanded="menuVisible" aria-controls="af-shell-rail" @click="toggleMenu">
         {{wide && !railCollapsed ? 'Свернуть меню' : 'Меню'}}
@@ -943,7 +1289,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
         <AfHitlApprovalDrawer v-else-if="panel==='review'" :queue="page.approvals??[]"/>
         <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="closePanel(true)"
-          @reversed="entry='';reversed=true;closePanel(true)"/>
+          @reversed="lastAction={goal:'Исправление записи',status:'committed',attemptKey:entry,docId:entry,revision:0,idempotencyKey:'',receiptRef:'',journalEntryId:entry,supportRef:'',note:'Сторно подтверждено'};entry='';reversed=true;closePanel(true)"/>
       </aside>
     </div>
   </section>
@@ -952,6 +1298,9 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 .af-shell-root {min-width:0; max-width:100%}
 .workspace-nav {display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%}
 .workspace-nav button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
+.af-error-banner,.af-local-help {padding:10px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
+.af-error-actions,.af-local-help-head,.af-premenu-help {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:6px 0}
+.af-local-help ul {margin:6px 0 0; padding-left:1.25rem}
 .context-bar {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
 .context-bar button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
 .owner-section {display:flex; flex-direction:column; gap:8px; min-width:0}
