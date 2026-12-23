@@ -19,6 +19,7 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
 }>};
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
+  queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
   dimensions?:{warehouse:string;variant:string}[]};
 export type Ack = {
   aggregateId:string;

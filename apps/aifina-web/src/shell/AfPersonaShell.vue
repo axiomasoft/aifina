@@ -585,16 +585,30 @@ async function select(d:Destination,activate=true) {
     const reuseBookmark=d.role==='chief_accountant' && lastDraft.value && (!expectedOrg || bookmarkOrg.value===expectedOrg);
     const requestedDoc=reuseBookmark?lastDraft.value:'';
     const after=requestedDoc?'='+requestedDoc:'';
-    const result=await props.api.screen(d.screenKey,after,signal);
+    let result=await props.api.screen(d.screenKey,after,signal);
     if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
     if(!matchesExpectedOrg(expectedOrg,result)){
       rejectOrgMismatch();
       return;
     }
+    if(requestedDoc && (!result.drafts || !result.drafts.some(item=>item.id===requestedDoc))){
+      routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
+      // Positional `after='=docId'` slices `d.id >= docId` and cannot confirm global queue emptiness.
+      const baseResult=await props.api.screen(d.screenKey,'',signal);
+      if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
+      if(!matchesExpectedOrg(expectedOrg,baseResult)){
+        rejectOrgMismatch();
+        return;
+      }
+      result=baseResult;
+    }
     if(hadSnapshot){
       chat.value?.seal();
       epoch.value++;
-      panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+      panel.value=section.value=domain.value=entry.value=ownerNavNotice.value='';
+      if(!requestedDoc || (result.drafts && result.drafts.some(item=>item.id===requestedDoc))){
+        routeNotice.value='';
+      }
       signed.value=reversed.value=mismatch.value=false;
       menuOpen.value=false;
       pushedDetailRoute=false;
@@ -603,9 +617,6 @@ async function select(d:Destination,activate=true) {
       dialog.value?.close();
     }
     snapshotOffline.value=false;
-    if(requestedDoc && result.drafts && !result.drafts.some(item=>item.id===requestedDoc)){
-      routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
-    }
     active.value=d;
     attemptedRole.value=d.role;
     applyContextMeta(result);

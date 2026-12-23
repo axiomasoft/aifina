@@ -330,8 +330,8 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
         ? [{id: DOC_ACT_42, label: 'Акт №42'}]
         : [{id: DOC_UPD_184, label: 'УПД №184'}, {id: DOC_ACT_42, label: 'Акт №42'}],
     );
-    const screen = vi.fn(async (_key: string, after = '') => {
-      if (after === '=' + DOC_UPD_184 && updGone) {
+    const screen = vi.fn(async (_key: string, _after = '') => {
+      if (updGone) {
         return makePage({drafts: [act42], queueCount: 23, attentionCount: 1});
       }
       return makePage({drafts: [upd184, act42], queueCount: 24, attentionCount: 2});
