@@ -3,6 +3,18 @@ import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRe
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {PersonaProblem,readQueueRoute,writeQueueRoute,type Destination,type Page,type PersonaTransport} from './personaTransport';
+import {
+  OWNER_FILTER_LABELS,
+  OWNER_NAV_BY_KEY,
+  isOwnerRouteKey,
+  readOwnerRoute,
+  resolveOwnerRoute,
+  searchOwnerNav,
+  writeOwnerRoute,
+  type OwnerRouteKey,
+  type OwnerSearchEntry,
+} from './ownerNavigation';
+import {formatMoneyDto,parseMoneyDto} from '../transport/apiClient';
 import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import AfHitlApprovalDrawer,{type Handoff} from '../renderers/AfHitlApprovalDrawer.vue';
 import WormReversalWizard from '../workbench/WormReversalWizard.vue';
@@ -89,6 +101,11 @@ function writeDetailRoute(next:{day?:string;detail?:Panel},mode:'push'|'replace'
 }
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
+const ownerActiveKey=ref<OwnerRouteKey>('cockpit');
+const ownerFilter=ref('');
+const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string}>>([]);
+const ownerSearchQuery=ref('');
+const ownerNavNotice=ref('');
 const viewportWidth=ref(typeof window==='undefined'?WIDE_BREAKPOINT_PX:window.innerWidth);
 const wide=computed(()=>viewportWidth.value>=WIDE_BREAKPOINT_PX);
 const railCollapsed=ref(false),menuOpen=ref(false);
@@ -108,6 +125,68 @@ const schema=computed(()=>page.value?.screen.document.schemaJson);
 const sections=computed(()=>active.value?.navSections?.slice(0,7)??[]);
 const companyLabel=computed(()=>activeOrgTitle.value||activeOrg.value||'не указана');
 const roleLabel=computed(()=>active.value?.title||active.value?.role||attemptedRole.value||'не назначена');
+const ownerAllowedKeys=computed<OwnerRouteKey[]>(()=>{
+  if(active.value?.role!=='owner')return [];
+  const raw=active.value.navSections;
+  if(!raw)return ['cockpit'];
+  const allowed=raw.filter(isOwnerRouteKey);
+  return allowed.length?allowed:['cockpit'];
+});
+const ownerItem=computed(()=>OWNER_NAV_BY_KEY[ownerActiveKey.value]);
+const ownerSearchResults=computed(()=>searchOwnerNav(ownerSearchQuery.value,ownerAllowedKeys.value));
+const ownerSignals=computed(()=>{
+  const bindings=page.value?.screen.bindings??{};
+  const doc=page.value?.screen.document.schemaJson;
+  const labelOf=(id:string):string=>{
+    const walk=(node:{id:string;label?:string;children?:readonly {id:string;label?:string;children?:readonly unknown[]}[]}):string=>{
+      if(node.id===id)return node.label??id;
+      for(const c of (node.children??[]) as typeof node[]){
+        const found=walk(c);
+        if(found)return found;
+      }
+      return '';
+    };
+    return doc?walk(doc.root as {id:string;label?:string;children?:readonly {id:string;label?:string;children?:readonly unknown[]}[]})||id:id;
+  };
+  const fmt=(raw:unknown):string=>{
+    try{return formatMoneyDto(parseMoneyDto(raw));}
+    catch{return '';}
+  };
+  return ownerItem.value.sourceBindings
+    .map(key=>{
+      const b=bindings[key];
+      if(!b || b.kind!=='AxfSignalData')return null;
+      return {
+        key,
+        label:labelOf(key),
+        value:fmt(b.value),
+        comparison:fmt(b.comparison),
+        scheduledDays:b.scheduledDays??[],
+      };
+    })
+    .filter((item):item is NonNullable<typeof item>=>item!==null);
+});
+const ownerVisibleSignals=computed(()=>{
+  const items=ownerSignals.value;
+  if(ownerActiveKey.value==='cash'){
+    if(ownerFilter.value==='receivables')return items.filter(s=>s.key==='overdue_receivables');
+    if(ownerFilter.value==='forecast_minimum')return items.filter(s=>s.key==='forecast_minimum'||s.key==='free_cash');
+  }
+  return items;
+});
+const ownerPrimaryLabel=computed(()=>{
+  const item=ownerItem.value;
+  if(item.routeKey==='cash' && activeDay.value && activeDay.value!=='2026-12-28'){
+    return `Показать платежи на ${activeDay.value}`;
+  }
+  return item.primary.label;
+});
+const ownerFilterLabel=computed(()=>OWNER_FILTER_LABELS[ownerFilter.value]??ownerFilter.value);
+const ownerApprovals=computed(()=>page.value?.approvals??[]);
+function formatApprovalMoney(raw:unknown):string {
+  try{return formatMoneyMinor(raw as {minor:string;currency:string});}
+  catch{return '';}
+}
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const localRegistry=shallowRef(new ContributionRegistry());
 const registry=computed(()=>props.registry??localRegistry.value);
@@ -287,7 +366,7 @@ function closePanel(restoreFocus=false){
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
-  error.value=panel.value=section.value=domain.value=entry.value=routeNotice.value='';
+  error.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   signed.value=reversed.value=mismatch.value=false;
   menuOpen.value=false;
   pushedDetailRoute=false;
@@ -301,7 +380,12 @@ function reset(clearOrgState=false) {
     bookmarkOrg.value='';
     attemptedRole.value='';
     queueFilter.value='';
+    ownerActiveKey.value='cockpit';
+    ownerFilter.value='';
+    ownerBackStack.value=[];
+    ownerSearchQuery.value='';
     writeDetailRoute({day:'',detail:''},'replace');
+    writeOwnerRoute({section:'',filter:''},'replace');
   }
 }
 function rejectOrgMismatch(){
@@ -354,6 +438,9 @@ async function select(d:Destination,activate=true) {
       if(detailRoute.day)activeDay.value=detailRoute.day;
     }
     page.value=result;
+    if(d.role==='owner'){
+      syncOwnerRouteFromUrl('replace');
+    }
     if(d.role==='chief_accountant')chief.value=result;
     notifyScope(d.role);
   } catch(e){
@@ -472,8 +559,126 @@ function onResize(){
   viewportWidth.value=window.innerWidth;
   if(wide.value)menuOpen.value=false;
 }
+function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
+  const route=readOwnerRoute();
+  const allowed=ownerAllowedKeys.value;
+  if(!allowed.length)return;
+  if(route.section){
+    const resolved=resolveOwnerRoute(route.section);
+    if(resolved.ok && allowed.includes(resolved.routeKey)){
+      ownerActiveKey.value=resolved.routeKey;
+      section.value=resolved.routeKey;
+      ownerFilter.value=route.filter||resolved.filter;
+      ownerNavNotice.value='';
+      if(route.section!==resolved.routeKey){
+        writeOwnerRoute({section:resolved.routeKey,filter:ownerFilter.value},mode);
+      }
+      return;
+    }
+    const fallback=allowed.includes(ownerActiveKey.value)?ownerActiveKey.value:allowed[0]!;
+    ownerActiveKey.value=fallback;
+    section.value=fallback;
+    ownerNavNotice.value=`Раздел «${route.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
+    return;
+  }
+  const landing=allowed.includes(ownerActiveKey.value)?ownerActiveKey.value:allowed[0]!;
+  ownerActiveKey.value=landing;
+  ownerFilter.value=route.filter;
+}
+function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true){
+  if(!ownerAllowedKeys.value.includes(nextKey)){
+    ownerNavNotice.value=`Раздел «${sectionLabel(nextKey)}» недоступен для текущей роли.`;
+    return;
+  }
+  domain.value='';
+  if(panel.value)closePanel(false);
+  if(recordBack && (ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter)){
+    ownerBackStack.value=[...ownerBackStack.value,{section:ownerActiveKey.value,filter:ownerFilter.value}];
+  }
+  ownerActiveKey.value=nextKey;
+  ownerFilter.value=nextFilter;
+  section.value=nextKey;
+  ownerNavNotice.value='';
+  if(!wide.value)menuOpen.value=false;
+  writeOwnerRoute({section:nextKey,filter:nextFilter},'push');
+  void nextTick(()=>{
+    const heading=document.querySelector<HTMLElement>('[data-af-owner-heading]');
+    (heading??contentEl.value)?.focus();
+  });
+}
+function ownerGoBack(){
+  const prev=ownerBackStack.value.at(-1);
+  if(!prev)return;
+  ownerBackStack.value=ownerBackStack.value.slice(0,-1);
+  domain.value='';
+  if(panel.value)closePanel(false);
+  ownerActiveKey.value=prev.section;
+  ownerFilter.value=prev.filter;
+  section.value=prev.section;
+  ownerNavNotice.value='';
+  writeOwnerRoute({section:prev.section,filter:prev.filter},'replace');
+  void nextTick(()=>{
+    const heading=document.querySelector<HTMLElement>('[data-af-owner-heading]');
+    (heading??contentEl.value)?.focus();
+  });
+}
+function submitOwnerSearch(){
+  const q=ownerSearchQuery.value.trim();
+  if(!q)return;
+  const first=ownerSearchResults.value[0];
+  if(first){
+    selectOwnerSearch(first);
+    return;
+  }
+  ownerNavNotice.value=`Раздел «${q}» не найден или недоступен для текущей роли.`;
+}
+function selectOwnerSearch(entry:OwnerSearchEntry){
+  ownerSearchQuery.value='';
+  goToOwnerSection(entry.routeKey,entry.filter,true);
+}
+function clearOwnerFilter(){
+  ownerFilter.value='';
+  writeOwnerRoute({section:ownerActiveKey.value,filter:''},'replace');
+}
+function executeOwnerPrimary(){
+  const item=ownerItem.value;
+  if(item.routeKey==='cockpit'){
+    goToOwnerSection('cash','forecast_minimum',true);
+  } else if(item.routeKey==='cash'){
+    if(activeDay.value){
+      openDayDetail(activeDay.value);
+    } else {
+      ownerFilter.value='due';
+      writeOwnerRoute({section:'cash',filter:'due'},'replace');
+      open('inspector');
+    }
+  } else if(item.routeKey==='taxes'){
+    ownerFilter.value='calendar';
+    writeOwnerRoute({section:'taxes',filter:'calendar'},'replace');
+    open('inspector');
+  } else if(item.routeKey==='pnl'){
+    open('inspector');
+  } else if(item.routeKey==='approvals'){
+    open('review');
+  }
+}
 function onPopState(){
   if(!page.value || mismatch.value)return;
+  if(active.value?.role==='owner'){
+    const prev=readOwnerRoute();
+    const resolved=prev.section?resolveOwnerRoute(prev.section):null;
+    if(resolved?.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
+      ownerActiveKey.value=resolved.routeKey;
+      ownerFilter.value=prev.filter||resolved.filter;
+      section.value=resolved.routeKey;
+      ownerNavNotice.value='';
+    } else if(!prev.section && ownerAllowedKeys.value.length){
+      ownerActiveKey.value=ownerAllowedKeys.value[0]!;
+      ownerFilter.value=prev.filter;
+      section.value=ownerActiveKey.value;
+      ownerNavNotice.value='';
+    }
+  }
   const route=readDetailRoute();
   if(route.day)activeDay.value=route.day;
   if(!route.detail && panel.value){
@@ -488,6 +693,21 @@ function onPopState(){
 function navigate(name:string) {
   domain.value='';
   if(panel.value)closePanel(false);
+  if(active.value?.role==='owner'){
+    const resolved=resolveOwnerRoute(name);
+    if(resolved.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
+      goToOwnerSection(resolved.routeKey,resolved.filter,true);
+      return;
+    }
+    if(sections.value.includes(name)){
+      section.value=name;
+      if(!wide.value)menuOpen.value=false;
+      ownerNavNotice.value=`Назначение раздела «${sectionLabel(name)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.`;
+      return;
+    }
+    ownerNavNotice.value=`Раздел «${name}» недоступен для текущей роли.`;
+    return;
+  }
   section.value=name;
   if(!wide.value)menuOpen.value=false;
   if(name==='approvals')open('review');
@@ -618,7 +838,89 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <AfFormRenderer v-if="extension" :key="extension.extensionUlid" :schema="extension.schema"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
         <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
-        <AfOwnerCockpitView v-else-if="page && active?.role==='owner'" :screen="page.screen"/>
+        <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
+          <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
+            <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
+              placeholder="Найти раздел: Продажи, Долги, Баланс, Календарь"/>
+            <button type="submit">Перейти</button>
+          </form>
+          <ul v-if="ownerSearchQuery.trim() && ownerSearchResults.length" class="owner-search-results" data-af-owner-search-results>
+            <li v-for="item in ownerSearchResults" :key="item.id">
+              <button type="button" :data-af-search-pick="item.id" @click="selectOwnerSearch(item)">
+                {{item.label}} · {{OWNER_NAV_BY_KEY[item.routeKey].label}}
+              </button>
+            </li>
+          </ul>
+          <p v-else-if="ownerSearchQuery.trim()" role="status" data-af-owner-search-empty>
+            Нет доступного раздела по запросу «{{ownerSearchQuery}}».
+          </p>
+          <div v-if="ownerNavNotice" role="alert" data-af-owner-route-error>
+            <span>{{ownerNavNotice}}</span>
+            <button type="button" data-af-owner-recover @click="ownerNavNotice='';goToOwnerSection(ownerActiveKey,ownerFilter,false)">
+              Вернуться к «{{ownerItem.label}}»
+            </button>
+          </div>
+          <div class="owner-section-head">
+            <button v-if="ownerBackStack.length" type="button" data-af-owner-back @click="ownerGoBack">Назад</button>
+            <h2 tabindex="-1" data-af-owner-heading>{{ownerItem.label}}</h2>
+            <p class="owner-source" data-af-owner-source>Источник: {{ownerItem.sourceLabel}}</p>
+            <p v-if="ownerFilter" class="owner-filter" data-af-owner-filter>
+              Фильтр: {{ownerFilterLabel}}
+              <button type="button" data-af-owner-filter-clear @click="clearOwnerFilter">Сбросить фильтр</button>
+            </p>
+            <p>{{ownerItem.content}}</p>
+            <button type="button" :data-af-owner-primary="ownerItem.primary.actionId" @click="executeOwnerPrimary">
+              {{ownerPrimaryLabel}}
+            </button>
+          </div>
+          <template v-if="ownerActiveKey==='cockpit'">
+            <AfOwnerCockpitView :screen="page.screen"/>
+            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+          </template>
+          <div v-else-if="ownerActiveKey==='cash'" class="owner-cards" data-af-owner-view="cash">
+            <p v-if="ownerFilter==='calendar'" role="status" data-af-owner-calendar-note>
+              Календарь платежей на основе подтверждённых источников. Справочные дни резерва требуют проверки календаря.
+            </p>
+            <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
+              <h3>{{sig.label}}</h3>
+              <strong>{{sig.value || '—'}}</strong>
+              <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+            </article>
+            <p v-if="!ownerVisibleSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+          </div>
+          <div v-else-if="ownerActiveKey==='taxes'" class="owner-cards" data-af-owner-view="taxes">
+            <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
+              <h3>{{sig.label}}</h3>
+              <strong>{{sig.value || '—'}}</strong>
+              <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+              <p v-if="sig.scheduledDays.length" data-af-tax-days>
+                Справочные дни: {{sig.scheduledDays.join(' / ')}} (подтверждённый календарь компании не подключён).
+              </p>
+            </article>
+            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+          </div>
+          <div v-else-if="ownerActiveKey==='pnl'" class="owner-cards" data-af-owner-view="pnl">
+            <p v-if="ownerFilter==='sales' || ownerFilter==='balance'" role="status" data-af-owner-pnl-note>
+              Открыт срез «{{ownerFilterLabel}}». Детализация по статьям и балансу появится после подключения источника.
+            </p>
+            <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
+              <h3>{{sig.label}}</h3>
+              <strong>{{sig.value || '—'}}</strong>
+              <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+            </article>
+            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+          </div>
+          <div v-else-if="ownerActiveKey==='approvals'" class="owner-cards" data-af-owner-view="approvals">
+            <article v-for="(item, idx) in ownerApprovals" :key="item.proposal.targetId || idx" :data-af-approval="item.proposal.targetId">
+              <h3>{{item.proposal.targetId}}</h3>
+              <p>Состояние: {{item.requestState}} · {{item.bucket}}</p>
+              <p v-if="item.proposal.preview">
+                Было: {{formatApprovalMoney(item.proposal.preview.before)}} · Станет: {{formatApprovalMoney(item.proposal.preview.after)}}
+              </p>
+            </article>
+            <p v-if="!ownerApprovals.length" role="status">{{ownerItem.whenEmpty}}</p>
+          </div>
+        </section>
         <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant'" ref="form"
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
@@ -652,6 +954,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 .workspace-nav button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
 .context-bar {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
 .context-bar button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
+.owner-section {display:flex; flex-direction:column; gap:8px; min-width:0}
+.owner-search {display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%}
+.owner-search input {flex:1; min-width:160px; max-width:100%; box-sizing:border-box}
+.owner-search-results {list-style:none; padding:0; margin:0; display:flex; flex-wrap:wrap; gap:6px}
+.owner-cards {display:grid; gap:8px; min-width:0}
+.owner-cards article {padding:10px; border:1px solid currentColor; border-radius:.4rem; min-width:0; overflow-wrap:anywhere}
+.owner-source {font-size:.9rem; opacity:.85}
+.owner-filter {display:flex; flex-wrap:wrap; align-items:center; gap:6px}
 .layout {display:flex; gap:16px; min-width:0}
 .layout-narrow {flex-direction:column}
 .canvas {flex:1; min-width:0; max-width:100%; overflow-wrap:anywhere; scroll-margin-top:5rem}
