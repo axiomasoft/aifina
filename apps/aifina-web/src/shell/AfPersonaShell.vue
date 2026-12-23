@@ -2,7 +2,7 @@
 import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRef,watch} from 'vue';
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
-import {PersonaProblem,type Destination,type Page,type PersonaTransport} from './personaTransport';
+import {PersonaProblem,readQueueRoute,writeQueueRoute,type Destination,type Page,type PersonaTransport} from './personaTransport';
 import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import AfHitlApprovalDrawer,{type Handoff} from '../renderers/AfHitlApprovalDrawer.vue';
 import WormReversalWizard from '../workbench/WormReversalWizard.vue';
@@ -27,6 +27,11 @@ const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
 const scopeSeq=ref(0),bookmarkOrg=ref('');
+const initialRoute=readQueueRoute();
+const queueFilter=ref(initialRoute.filter);
+const unsupportedRoutes=shallowRef(new Set<string>());
+const routeNotice=ref('');
+const lastAttemptedRoute=ref('');
 const form=ref<InstanceType<typeof AfFormRenderer>>();
 const session=shallowRef<AbortController>();
 const dialog=ref<HTMLDialogElement>(),signing=ref(false),signed=ref(false);
@@ -119,7 +124,21 @@ function problem(e:unknown) {
 function notifyScope(role=active.value?.role??attemptedRole.value) {
   emit('scopeChange',{orgId:activeOrg.value,orgTitle:activeOrgTitle.value,role});
 }
-function retry(){reload.value++;}
+function retry(){
+  if(lastAttemptedRoute.value && unsupportedRoutes.value.has(lastAttemptedRoute.value)){
+    const next=new Set(unsupportedRoutes.value);
+    next.delete(lastAttemptedRoute.value);
+    unsupportedRoutes.value=next;
+    const dest=choices.value.find(d=>d.screenKey===lastAttemptedRoute.value);
+    if(dest){void select(dest,true);return;}
+  }
+  reload.value++;
+}
+function backToQueue(){
+  const fallback=choices.value.find(d=>d.role==='chief_accountant' && !unsupportedRoutes.value.has(d.screenKey));
+  if(fallback){void select(fallback,true);return;}
+  backToCompanies();
+}
 function backToCompanies(){
   reset(true);
   choices.value=[];
@@ -129,7 +148,7 @@ function open(panelName:Panel){panel.value=panel.value===panelName?'':panelName;
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
-  error.value=panel.value=section.value=domain.value=entry.value='';
+  error.value=panel.value=section.value=domain.value=entry.value=routeNotice.value='';
   signed.value=reversed.value=mismatch.value=false;
   selected.value=undefined;
   localRegistry.value=new ContributionRegistry();
@@ -139,6 +158,7 @@ function reset(clearOrgState=false) {
     lastDraft.value='';
     bookmarkOrg.value='';
     attemptedRole.value='';
+    queueFilter.value='';
   }
 }
 function rejectOrgMismatch(){
@@ -146,11 +166,23 @@ function rejectOrgMismatch(){
   mismatch.value=true;
   error.value='Контекст компании не совпадает с выбранной областью. Документ не открыт.';
 }
+function bookmarkDoc(id:string){
+  lastDraft.value=id;
+  bookmarkOrg.value=activeOrg.value;
+  if(routeNotice.value)return;
+  writeQueueRoute({docId:id});
+}
+function updateFilter(filter:string){
+  queueFilter.value=filter;
+  writeQueueRoute({filter});
+}
 async function select(d:Destination,activate=true) {
   const signal=session.value?.signal;
   if(!signal || signal.aborted || (activate && busy.value) || !roles.includes(d.role as PersonaId))return;
+  if(unsupportedRoutes.value.has(d.screenKey))return;
   const seq=++scopeSeq.value;
   const expectedOrg=activeOrg.value;
+  lastAttemptedRoute.value=d.screenKey;
   reset(false);
   attemptedRole.value=d.role;
   notifyScope(d.role);
@@ -159,19 +191,32 @@ async function select(d:Destination,activate=true) {
     if(activate)await props.api.activate(d.role,signal);
     if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
     const reuseBookmark=d.role==='chief_accountant' && lastDraft.value && (!expectedOrg || bookmarkOrg.value===expectedOrg);
-    const after=reuseBookmark?'='+lastDraft.value:'';
+    const requestedDoc=reuseBookmark?lastDraft.value:'';
+    const after=requestedDoc?'='+requestedDoc:'';
     const result=await props.api.screen(d.screenKey,after,signal);
     if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
     if(!matchesExpectedOrg(expectedOrg,result)){
       rejectOrgMismatch();
       return;
     }
+    if(requestedDoc && result.drafts && !result.drafts.some(item=>item.id===requestedDoc)){
+      routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
+    }
     active.value=d;
     attemptedRole.value=d.role;
     page.value=result;
     if(d.role==='chief_accountant')chief.value=result;
     notifyScope(d.role);
-  } catch(e){if(!signal.aborted && seq===scopeSeq.value)problem(e);}
+  } catch(e){
+    if(!signal.aborted && seq===scopeSeq.value){
+      if(isSchemaError(e)){
+        const next=new Set(unsupportedRoutes.value);
+        next.add(d.screenKey);
+        unsupportedRoutes.value=next;
+      }
+      problem(e);
+    }
+  }
   finally {if(!signal.aborted && seq===scopeSeq.value)busy.value=false;}
 }
 watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
@@ -184,6 +229,19 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
   activeOrg.value=nextOrg;
   activeOrgTitle.value=props.orgTitle??(orgChanged?'':activeOrgTitle.value);
   reset(orgChanged);
+  if(orgChanged){
+    unsupportedRoutes.value=new Set();
+    writeQueueRoute({docId:'',filter:''});
+  } else if(!lastDraft.value){
+    const routeState=readQueueRoute();
+    if(routeState.docId){
+      lastDraft.value=routeState.docId;
+      bookmarkOrg.value=nextOrg;
+    }
+    if(routeState.filter && !queueFilter.value){
+      queueFilter.value=routeState.filter;
+    }
+  }
   choices.value=[];
   notifyScope('');
   busy.value=true;
@@ -196,6 +254,7 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
     }
     if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
     if(nav.orgTitle)activeOrgTitle.value=nav.orgTitle;
+    if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
     notifyScope(nav.active?.role??'');
     if(nav.active)await select(nav.active,false);
@@ -316,7 +375,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 <template>
   <section>
     <nav aria-label="Workspace">
-      <button v-for="d in choices" v-target="d.screenKey" :key="d.role" :disabled="busy" :aria-pressed="active?.role===d.role"
+      <button v-for="d in choices" v-target="d.screenKey" :key="d.role"
+        :disabled="busy || unsupportedRoutes.has(d.screenKey)"
+        :data-af-unsupported-route="unsupportedRoutes.has(d.screenKey) ? 'true' : undefined"
+        :aria-pressed="active?.role===d.role"
         @click="select(d)">{{d.title}}</button>
       <select v-if="plugins.length" v-model="domain" aria-label="Домены">
         <option value="">Основной</option>
@@ -325,9 +387,11 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
     </nav>
     <div v-if="error">
       <p role="alert">{{error}}</p>
+      <button v-if="unsupportedRoutes.has(lastAttemptedRoute)" type="button" @click="backToQueue">Вернуться</button>
       <button v-if="mismatch" type="button" @click="backToCompanies">Вернуться к списку компаний</button>
       <button type="button" @click="retry">Повторить</button>
     </div>
+    <p v-if="routeNotice" role="status">{{routeNotice}}</p>
     <div v-show="page" class="layout">
       <nav class="rail" aria-label="Разделы">
         <button v-for="name in sections" :key="name" :title="name" :aria-pressed="section===name"
@@ -368,8 +432,9 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
         <DetailSplitDocWorkbench v-if="chief" :page="chief" :api="workbenchApi" :org-id="activeOrg"
+          :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :active="active?.role==='chief_accountant' && !report && !extension"
-          :bookmark="id=>{lastDraft=id;bookmarkOrg=activeOrg;}"/>
+          :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
         <button @click="panel=''">Закрыть</button>

@@ -61,3 +61,43 @@ export const personaTransport:PersonaTransport={
 export function nodes(node:UiNodeBase):UiNodeBase[]{
   return [node,...(node.children??[]).flatMap(nodes)];
 }
+
+const SAFE_DOC_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+export function readQueueRoute(search = window.location.search, pathname = window.location.pathname): { docId: string; filter: string } {
+  const params = new URLSearchParams(search);
+  const queryDoc = params.get('doc')?.trim() ?? '';
+  const pathMatch = /^\/docs\/primary\/([^/]+)/.exec(pathname);
+  const rawDoc = queryDoc || (pathMatch?.[1] ? decodeURIComponent(pathMatch[1]) : '');
+  const docId = SAFE_DOC_ID_RE.test(rawDoc) ? rawDoc : '';
+  const rawFilter = (params.get('filter') ?? '').trim();
+  const filter = rawFilter.length <= 160 ? rawFilter : rawFilter.slice(0, 160);
+  return { docId, filter };
+}
+
+export function writeQueueRoute(next: { docId?: string; filter?: string }): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  let changed = false;
+  if ('docId' in next) {
+    const val = next.docId && SAFE_DOC_ID_RE.test(next.docId) ? next.docId : '';
+    const prev = url.searchParams.get('doc') ?? '';
+    if (val !== prev) {
+      if (val) url.searchParams.set('doc', val);
+      else url.searchParams.delete('doc');
+      changed = true;
+    }
+  }
+  if ('filter' in next) {
+    const val = (next.filter ?? '').trim().slice(0, 160);
+    const prev = url.searchParams.get('filter') ?? '';
+    if (val !== prev) {
+      if (val) url.searchParams.set('filter', val);
+      else url.searchParams.delete('filter');
+      changed = true;
+    }
+  }
+  if (changed) {
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+}

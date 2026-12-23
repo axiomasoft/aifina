@@ -15,20 +15,32 @@ function isAccessOrSchemaError(e:unknown):boolean {
   return false;
 }
 
-export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:PersonaTransport;active:boolean;bookmark:(id:string)=>void;orgId?:string}) => {
+export const DetailSplitDocWorkbench = defineComponent((props:{
+  page:Page;
+  api:PersonaTransport;
+  active:boolean;
+  bookmark:(id:string)=>void;
+  orgId?:string|undefined;
+  initialFilter?:string|undefined;
+  onFilterChange?:((filter:string)=>void)|undefined;
+}) => {
   const registry=inject(registryKey,null);
   const [queueRef,setQueue]=state<Draft[]>(props.page.drafts??[]);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [paletteRef,setPalette]=state(false),[itemsRef,setItems]=state<Item[]>([]);
+  const [filterRef,setFilter]=state(props.initialFilter??'');
   const [lookupRef,setLookup]=state(false),[errorRef,setError]=state('');
   const [sectionRef,setSection]=state('');
   const chord=shallowRef(false),searchEpoch=shallowRef(0),queueEpoch=shallowRef(0);
   const sent=shallowRef(new Set<string>()),host=shallowRef<HTMLElement|null>(null);
+  watch(() => props.initialFilter, next => {
+    if (next !== undefined && next !== filterRef.value) setFilter(next);
+  });
   watch(() => props.orgId, () => {
     ++queueEpoch.value;
     ++searchEpoch.value;
     sent.value = new Set();
-    setQueue([]);setItems([]);setStatuses({});setError('');setPalette(false);setLookup(false);chord.value=false;
+    setQueue([]);setItems([]);setStatuses({});setError('');setFilter('');setPalette(false);setLookup(false);chord.value=false;
   });
   watch(() => props.page, page => {
     ++queueEpoch.value;
@@ -45,6 +57,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
     const statuses = statusesRef.value;
     const palette = paletteRef.value;
     const items = itemsRef.value;
+    const filter = filterRef.value;
     const lookup = lookupRef.value;
     const error = errorRef.value;
     const section = sectionRef.value;
@@ -53,6 +66,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
   const all=nodes(schema.root);
   const canPost=all.some(n=>n.id==='posting_toolbar');
   async function search(term:string){
+    setFilter(term);
+    props.onFilterChange?.(term);
     const epoch=++searchEpoch.value;
     try{const result=await api.search(term);if(epoch===searchEpoch.value)setItems(result);}
     catch(e){
@@ -101,7 +116,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
   }
   function keys(e:KeyboardEvent){
     if(e.isComposing)return;
-    if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();setPalette(true);void search('');return;}
+    if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();setPalette(true);void search(filterRef.value);return;}
     if(e.key==='Escape'){setPalette(false);setLookup(false);host.value?.focus();return;}
     if(palette)return;
     if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post();return;}
@@ -115,9 +130,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
   if(!active)return null;
   const postButton=<button onClick={post}>Post document</button>;
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title}>
-    <h2>{schema.title}</h2><button onClick={()=>{setPalette(true);void search('');}}>Command palette</button>
-    {palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" onInput={e=>void search((e.target as HTMLInputElement).value)}/>
-      {items.map(i=><button key={i.id} onClick={()=>{setPalette(false);void fetchPage('='+i.id,true);}}>{i.label}</button>)}
+    <h2>{schema.title}</h2><button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>
+    {palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/>
+      {items.map(i=><button key={i.id} onClick={()=>{setPalette(false);props.bookmark(i.id);void fetchPage('='+i.id,true);}}>{i.label}</button>)}
       <button onClick={()=>setPalette(false)}>Close</button></aside>}
     {error&&<p role="alert">{error}</p>}
     {current&&<div key={current.id} style={{display:'grid',gridTemplateColumns:'1fr 2fr',gap:'1rem'}}>
@@ -147,4 +162,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
     <output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId']});
+}, {props:['page','api','active','bookmark','orgId','initialFilter','onFilterChange']});
