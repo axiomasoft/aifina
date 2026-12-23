@@ -113,5 +113,6 @@ fn finding(code: &str, object: &str, message: &str, severity: PrecheckSeverity) 
         object_ref: object.into(),
         message: message.into(),
         severity,
+        finding_ref: None,
     }
 }

@@ -4,6 +4,7 @@ use aifina_core::{BusinessDate, ProblemDetails, canonicalize_jcs_string};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+use super::finding_ref::{FindingReferenceV2, FindingScope, build_ledger_finding_ref};
 use super::inputs::{AssetScheduleInput, PrecheckFacts};
 use super::month_close_err;
 
@@ -29,6 +30,9 @@ pub struct PrecheckFinding {
     pub object_ref: String,
     /// Human-readable diagnostic message (zero raw PII).
     pub message: String,
+    /// Optional versioned v2 provenance reference (`None` keeps legacy v1 wire shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_ref: Option<FindingReferenceV2>,
 }
 
 /// Canonical MC-01..MC-36 report stored in `fin_month_close_run.precheck_36_report_jcs`.
@@ -55,6 +59,26 @@ impl PrecheckReport {
                 500,
             )
         })
+    }
+
+    /// Attaches immutable v2 origin references to all findings in this report.
+    pub fn with_finding_refs_v2(
+        mut self,
+        scope: &FindingScope<'_>,
+        include_copilot_translation: bool,
+    ) -> Result<Self, ProblemDetails> {
+        for f in &mut self.findings {
+            if f.finding_ref.is_none() {
+                f.finding_ref = Some(build_ledger_finding_ref(
+                    scope,
+                    &f.rule_code,
+                    f.severity,
+                    &f.object_ref,
+                    include_copilot_translation,
+                )?);
+            }
+        }
+        Ok(self)
     }
 
     /// Fails closed with offending rule & object if any blocking finding exists.
@@ -158,6 +182,7 @@ impl PrecheckAuditEngine {
                 severity: PrecheckSeverity::Blocking,
                 object_ref: obj,
                 message: msg,
+                finding_ref: None,
             });
         };
         let nw: BTreeSet<BusinessDate> = facts.non_working_dates.iter().copied().collect();
