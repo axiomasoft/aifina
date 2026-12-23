@@ -1,5 +1,6 @@
 //! Bank command and query adapters shared by the PostgreSQL and standalone writers.
 mod balance;
+pub(crate) mod dispute;
 mod draft;
 pub(crate) mod intent;
 pub mod model;

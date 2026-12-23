@@ -166,6 +166,12 @@ pub async fn enqueue(
         statement::resolution::COMMAND => {
             return statement::resolution::resolve(db, ctx, raw, now).await;
         }
+        statement::dispute::OPEN_COMMAND => {
+            return statement::dispute::open_command(db, ctx, raw).await;
+        }
+        statement::dispute::DECIDE_COMMAND => {
+            return statement::dispute::decide_command(db, ctx, raw, now).await;
+        }
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
         statement::SYNC => {
             #[derive(serde::Deserialize)]
@@ -406,6 +412,10 @@ pub async fn query(
         aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY => {
             scope(db, ctx).await?;
             statement::intent::lookup_by_intent(db, ctx, filters).await
+        }
+        statement::dispute::READ_QUERY => {
+            scope(db, ctx).await?;
+            statement::dispute::read_query(db, ctx, filters).await
         }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;
