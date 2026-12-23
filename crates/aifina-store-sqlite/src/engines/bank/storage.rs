@@ -296,7 +296,26 @@ pub async fn transition(
                     if poll.account20 == batch.account20 && poll.period == batch.period => {}
                 _ => return Err(invalid("unexpected statement scope")),
             }
-            // Win the reservation before applying any rows; import failure rolls the CAS back.
+            // Read the persisted request before updating state so review-only pulls
+            // hold their classified payload instead of auto-applying movements.
+            let stored_jcs = optional_row(
+                db,
+                "SELECT request_jcs FROM bnk_sync_job WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING' AND job_kind='STATEMENT' AND dispatch_fence=$4",
+                vec![
+                    org.into(),
+                    w.job.as_str().into(),
+                    w.connection.as_str().into(),
+                    w.dispatch_fence.into(),
+                ],
+            )
+            .await?
+            .and_then(|mut r| r.remove("request_jcs"));
+            let review_intent = stored_jcs
+                .as_deref()
+                .filter(|raw| statement::intent::is_review_intent(raw))
+                .map(statement::intent::parse_review_intent)
+                .transpose()?;
+            // Win the reservation before applying any rows; import or staging failure rolls the CAS back.
             let (generation, fence) = recovery::numbers(&w)?;
             let changed=db.execute(
                 "UPDATE bnk_sync_job SET state='DONE' WHERE org_id=$1 AND id=$2 AND connection_id=$3 AND state='DISPATCHING' AND job_kind='STATEMENT' AND dispatch_fence=$6
@@ -306,10 +325,23 @@ pub async fn transition(
             if changed == 0 {
                 return Ok(Progress::Idle);
             }
-            let receipt = statement::import_poll(db, ctx, &w.connection, &batch).await?;
+            let persisted = if let Some(intent) = review_intent {
+                statement::intent::stage_worker_reply(
+                    db,
+                    ctx,
+                    &w.connection,
+                    &w.job,
+                    &key,
+                    &intent,
+                    &batch,
+                )
+                .await?
+            } else {
+                statement::import_poll(db, ctx, &w.connection, &batch).await?
+            };
             db.execute(
                 "UPDATE bnk_sync_job SET request_jcs=$1 WHERE org_id=$2 AND id=$3",
-                vec![receipt.into(), org.into(), w.job.as_str().into()],
+                vec![persisted.into(), org.into(), w.job.as_str().into()],
             )
             .await?
         }

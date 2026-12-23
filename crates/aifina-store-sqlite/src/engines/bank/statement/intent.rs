@@ -44,10 +44,104 @@ struct IntentLookup {
     intent_key: String,
 }
 
+/// Marker persisted once a review-only worker reply is held for comparison.
+pub(crate) const PARSED_AWAITING_REVIEW: &str = "PARSED_AWAITING_REVIEW";
+
+/// Canonical staged worker reply stored in `bnk_sync_job.request_jcs` after receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StagedReviewReply {
+    pub(crate) contract_version: String,
+    pub(crate) mode: String,
+    pub(crate) stage_status: String,
+    pub(crate) batch_sha256: String,
+    pub(crate) attempt: aifina_treasury::statement_import::ImportAttemptView,
+}
+
 /// Check whether a persisted `request_jcs` represents a review-mode pull intent.
 #[must_use]
 pub(crate) fn is_review_intent(raw: &str) -> bool {
     raw.starts_with('{') && serde_json::from_str::<ReviewSyncIntent>(raw).is_ok()
+}
+
+/// Decode a persisted review-mode pull intent strictly.
+pub(crate) fn parse_review_intent(raw: &str) -> Result<ReviewSyncIntent, ProblemDetails> {
+    serde_json::from_str(raw).map_err(invalid)
+}
+
+/// Check whether a persisted `request_jcs` holds a staged review reply awaiting comparison.
+#[must_use]
+pub(crate) fn parse_staged_reply(raw: &str) -> Option<StagedReviewReply> {
+    raw.starts_with('{')
+        .then(|| serde_json::from_str::<StagedReviewReply>(raw).ok())
+        .flatten()
+}
+
+/// Build a zero-write `StagedReviewReply` JSON from a validated worker batch.
+pub(crate) async fn stage_worker_reply(
+    db: &mut impl super::StatementStore,
+    ctx: &TenantCtx,
+    connection: &PaymentId,
+    job_id: &PaymentId,
+    intent_key: &str,
+    intent: &ReviewSyncIntent,
+    batch: &aifina_ports::RawBankStatementBatch,
+) -> Result<String, ProblemDetails> {
+    let catalog = super::accounts(db, ctx, connection).await?;
+    let account = catalog
+        .get(&batch.account20)
+        .ok_or_else(|| invalid("provider returned a foreign account"))?;
+    for e in &batch.entries {
+        if e.booking_date < batch.period.start()
+            || e.booking_date > batch.period.end()
+            || e.amount.currency != account.currency
+            || e.amount.minor < 0
+        {
+            return Err(invalid("inconsistent statement"));
+        }
+    }
+    let prior = super::rows::load(
+        db,
+        ctx,
+        "AND account_id=$2",
+        vec![ctx.org_id.as_str().into(), account.id.as_str().into()],
+    )
+    .await?;
+    let scope = aifina_treasury::dedup::StatementScope {
+        org: ctx.org_id.clone(),
+        account: account.id.clone(),
+    };
+    let account_id: PaymentId = account.id.as_str().parse().map_err(invalid)?;
+    let classified = super::stage::classify_account(
+        &scope,
+        account_id,
+        &batch.account20,
+        account.currency,
+        &batch.entries,
+        None,
+        &batch.period,
+        &prior,
+    )?;
+    let batch_sha256 = jcs_sha256_hex(batch).map_err(invalid)?;
+    let attempt = aifina_treasury::statement_import::ImportAttemptView {
+        contract_version: intent.contract_version.clone(),
+        attempt_id: job_id.clone(),
+        intent_key: intent_key.to_owned(),
+        preview_version: 1,
+        state: aifina_treasury::statement_import::AttemptState::Parsed,
+        source_kind: aifina_treasury::statement_import::AttemptSourceKind::ApiPoll,
+        period: batch.period,
+        accounts: vec![classified],
+        legacy_fallback_used: false,
+    };
+    let staged = StagedReviewReply {
+        contract_version: intent.contract_version.clone(),
+        mode: REVIEW_ONLY_MODE.to_owned(),
+        stage_status: PARSED_AWAITING_REVIEW.to_owned(),
+        batch_sha256,
+        attempt,
+    };
+    encode(&staged)
 }
 
 /// Persist or replay a review-mode sync intent under the organization/connection lock.
@@ -180,6 +274,19 @@ pub(crate) async fn lookup_by_intent(
         return Ok("null".into());
     };
     let request_jcs = row.get("request_jcs").map(String::as_str).unwrap_or("");
+    if let Some(staged) = parse_staged_reply(request_jcs) {
+        return encode_value(&json!({
+            "aggregateId": row.get("id"),
+            "connectionId": row.get("connection_id"),
+            "jobKind": row.get("job_kind"),
+            "status": row.get("state"),
+            "intentKey": req.intent_key,
+            "mode": REVIEW_ONLY_MODE,
+            "stageStatus": staged.stage_status,
+            "batchSha256": staged.batch_sha256,
+            "attempt": staged.attempt,
+        }));
+    }
     let review_mode = is_review_intent(request_jcs);
     encode_value(&json!({
         "aggregateId": row.get("id"),
@@ -191,6 +298,9 @@ pub(crate) async fn lookup_by_intent(
     }))
 }
 
+#[cfg(test)]
+#[path = "hold_tests.rs"]
+mod hold_tests;
 #[cfg(test)]
 #[path = "intent_tests.rs"]
 mod tests;

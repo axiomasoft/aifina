@@ -169,6 +169,13 @@ pub(super) async fn claim(
     let op = match kind {
         "DRAFT" => payment_orders::operation(db, ctx, &job, raw).await?,
         "QR" => Operation::Qr(serde_json::from_str(raw).map_err(invalid)?),
+        _ if statement::intent::is_review_intent(raw) => {
+            let intent = statement::intent::parse_review_intent(raw)?;
+            Operation::Poll(StatementPoll {
+                account20: intent.account20,
+                period: intent.period,
+            })
+        }
         _ if raw.starts_with('{') => Operation::Poll(serde_json::from_str(raw).map_err(invalid)?),
         _ => Operation::Statement(serde_json::from_str(raw).map_err(invalid)?),
     };
