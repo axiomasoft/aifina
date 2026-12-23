@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show IOException;
 
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -37,6 +38,92 @@ String? _readContextString(PersonaJson? map, List<String> keys) {
 }
 
 const double _kWideBreakpointPx = 1366;
+final _kSafeProblemCodeRe = RegExp(r'^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$');
+final _kSafeRefTokenRe = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
+
+const List<String> _kLocalHelpLines = <String>[
+  'Ввод текста: сочетания клавиш (в том числе Shift+R / «К») не срабатывают внутри полей поиска, имени и причины.',
+  'Исправление записи: используйте видимую кнопку «Исправление» или Shift+R вне текстового поля.',
+  'Потеря связи: локальная база доступна без сети; в сетевом режиме при наличии снимка видны его дата и ограничение.',
+  'Прерванное действие: не повторяйте отправку вручную — дождитесь связи и сверьте квитанцию по ключу операции.',
+  'Поддержка: сообщайте только код обращения. Не передавайте документы, текст переписки и реквизиты.',
+];
+
+String _safeCode(Object failure) {
+  if (failure is ProblemDetails && _kSafeProblemCodeRe.hasMatch(failure.code)) {
+    return failure.code;
+  }
+  return '';
+}
+
+String _safeRef(String raw) {
+  final trimmed = raw.trim();
+  return _kSafeRefTokenRe.hasMatch(trimmed) ? trimmed : '';
+}
+
+String _safeSupportRef(Object failure) {
+  if (failure is ProblemDetails) return _safeRef(failure.traceId);
+  return '';
+}
+
+bool _isAuthFailure(Object failure) {
+  if (failure is! ProblemDetails) return false;
+  return failure.status == 401 ||
+      failure.status == 403 ||
+      failure.code.startsWith('aifina.auth.') ||
+      failure.code.startsWith('axioma.auth.');
+}
+
+bool _isNetworkFailure(Object failure) {
+  if (failure is TimeoutException || failure is IOException) return true;
+  if (failure is ProblemDetails) {
+    if (_isAuthFailure(failure)) return false;
+    return failure.retryable ||
+        failure.status == 0 ||
+        failure.status == 408 ||
+        failure.status == 429 ||
+        failure.status >= 500 ||
+        failure.code.contains('network') ||
+        failure.code.contains('timeout') ||
+        failure.code.contains('unavailable');
+  }
+  return false;
+}
+
+bool _isTextInputFocused() {
+  final ctx = FocusManager.instance.primaryFocus?.context;
+  if (ctx == null) return false;
+  if (ctx.widget is EditableText) return true;
+  return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+}
+
+enum _ActionStatus { pending, committed, rejected, uncertain }
+
+class _LastActionState {
+  const _LastActionState({
+    required this.goal,
+    required this.status,
+    required this.attemptKey,
+    this.receiptRef = '',
+    this.errorCode = '',
+    this.supportRef = '',
+    this.note = '',
+  });
+
+  final String goal;
+  final _ActionStatus status;
+  final String attemptKey;
+  final String receiptRef;
+  final String errorCode;
+  final String supportRef;
+  final String note;
+
+  String get statusLabel => switch (status) {
+    _ActionStatus.pending || _ActionStatus.uncertain => 'Проверяем результат',
+    _ActionStatus.committed => 'Подтверждено',
+    _ActionStatus.rejected => 'Отклонено',
+  };
+}
 
 class AfDualPersonaShell extends StatefulWidget {
   const AfDualPersonaShell({super.key, required this.api, required this.account, this.orgId});
@@ -83,11 +170,15 @@ class _Shell extends State<AfDualPersonaShell> {
 
   List<PersonaJson> choices = [];
   final pages = <String, PersonaJson>{};
-  String active = '', error = '';
+  String active = '', error = '', errorSupportRef = '';
   String lastDraft = '', panel = '', section = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   List<String> rail = [], help = [];
   bool busy = true, account = false, railCollapsed = false, menuOpen = false, contextMismatch = false;
+  bool snapshotOffline = false;
+  _LastActionState? _lastAction;
+
+  bool get _isLocalMode => widget.api is NativePersonaTransport;
 
   void toggle(String value) => setState(() => panel = panel == value ? '' : value);
 
@@ -104,6 +195,7 @@ class _Shell extends State<AfDualPersonaShell> {
     pages.clear();
     active = '';
     error = '';
+    errorSupportRef = '';
     lastDraft = '';
     panel = '';
     section = '';
@@ -116,6 +208,8 @@ class _Shell extends State<AfDualPersonaShell> {
     account = false;
     menuOpen = false;
     contextMismatch = false;
+    snapshotOffline = false;
+    _lastAction = null;
   }
 
   void _applyContextMeta(PersonaJson source) {
@@ -158,9 +252,25 @@ class _Shell extends State<AfDualPersonaShell> {
   KeyEventResult shortcuts(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
-    if (keys.isShiftPressed && event.physicalKey == PhysicalKeyboardKey.keyR) {
+    final inTextInput = _isTextInputFocused();
+    if (event.physicalKey == PhysicalKeyboardKey.escape) {
+      if (menuOpen) {
+        _closeMenu();
+      } else if (panel.isNotEmpty) {
+        toggle(panel);
+      } else {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    if (inTextInput) return KeyEventResult.ignored;
+    if (keys.isShiftPressed &&
+        !keys.isControlPressed &&
+        !keys.isMetaPressed &&
+        !keys.isAltPressed &&
+        event.physicalKey == PhysicalKeyboardKey.keyR) {
       toggle('correction');
-    } else if (keys.isAltPressed) {
+    } else if (keys.isAltPressed && !keys.isControlPressed && !keys.isMetaPressed) {
       switch (event.physicalKey) {
         case PhysicalKeyboardKey.keyP:
           final d = choices.where((d) => d['role'] != active).firstOrNull;
@@ -171,14 +281,6 @@ class _Shell extends State<AfDualPersonaShell> {
           toggle('assistant');
         default:
           return KeyEventResult.ignored;
-      }
-    } else if (event.physicalKey == PhysicalKeyboardKey.escape) {
-      if (menuOpen) {
-        _closeMenu();
-      } else if (panel.isNotEmpty) {
-        toggle(panel);
-      } else {
-        return KeyEventResult.ignored;
       }
     } else {
       return KeyEventResult.ignored;
@@ -203,17 +305,30 @@ class _Shell extends State<AfDualPersonaShell> {
   }
 
   String _message(Object failure) {
-    if (failure is ProblemDetails && RegExp(r'^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$').hasMatch(failure.code)) {
-      return failure.code;
+    final code = _safeCode(failure);
+    if (code.isNotEmpty) return code;
+    if (_isNetworkFailure(failure)) {
+      return _isLocalMode
+          ? 'Ошибка обмена. Локальная база доступна без сети.'
+          : 'Нет связи с сервером. Проверьте подключение и повторите.';
     }
     return 'Unable to open workspace';
   }
 
   Future<void> open({bool notifyStart = true}) async {
     final epoch = ++_contextEpoch;
-    if (notifyStart) {
+    final keepHelp = panel == 'help';
+    final hasSnapshot = active.isNotEmpty && pages[active] != null && !contextMismatch;
+    if (notifyStart && !hasSnapshot) {
       setState(() {
         _clearContext();
+        if (keepHelp) panel = 'help';
+        busy = true;
+      });
+    } else if (notifyStart) {
+      setState(() {
+        error = '';
+        errorSupportRef = '';
         busy = true;
       });
     }
@@ -224,11 +339,17 @@ class _Shell extends State<AfDualPersonaShell> {
         setState(_rejectOrgMismatch);
         return;
       }
+      snapshotOffline = false;
       _applyContextMeta(nav);
       if (widget.api is NativePersonaTransport) {
-        final profile = await widget.api.load('onboarding.profile');
-        if (!mounted || epoch != _contextEpoch) return;
-        help = ((profile['help'] as PersonaJson)['workspace'] as List<Object?>).cast<String>();
+        try {
+          final profile = await widget.api.load('onboarding.profile');
+          if (!mounted || epoch != _contextEpoch) return;
+          help = ((profile['help'] as PersonaJson)['workspace'] as List<Object?>).cast<String>();
+        } catch (_) {
+          if (!mounted || epoch != _contextEpoch) return;
+          help = [];
+        }
       }
       choices = (nav['destinations'] as List<Object?>).cast<PersonaJson>();
       if (nav['active'] case final PersonaJson d) {
@@ -236,8 +357,15 @@ class _Shell extends State<AfDualPersonaShell> {
       }
     } catch (e) {
       if (mounted && epoch == _contextEpoch) {
-        _clearContext();
+        if (hasSnapshot && _isNetworkFailure(e)) {
+          snapshotOffline = true;
+        } else {
+          final wasHelp = panel == 'help';
+          _clearContext();
+          if (wasHelp && !_isAuthFailure(e)) panel = 'help';
+        }
         error = _message(e);
+        errorSupportRef = _safeSupportRef(e);
       }
     } finally {
       if (mounted && epoch == _contextEpoch) setState(() => busy = false);
@@ -250,8 +378,18 @@ class _Shell extends State<AfDualPersonaShell> {
   }
 
   Future<void> _selectWithEpoch(PersonaJson d, bool switchRole, int epoch, {bool notifyStart = true}) async {
-    chat?.dispose();
-    chat = null;
+    final prevActive = active;
+    final prevPage = prevActive.isNotEmpty ? pages[prevActive] : null;
+    final hadSnapshot = switchRole && prevPage != null && !contextMismatch;
+    final prevRail = List<String>.from(rail);
+    final prevSection = section;
+    final prevPanel = panel;
+    final prevChat = chat;
+    if (!hadSnapshot) {
+      chat?.dispose();
+      chat = null;
+    }
+    var activated = !switchRole;
     void resetSelection() {
       busy = true;
       active = '';
@@ -260,10 +398,20 @@ class _Shell extends State<AfDualPersonaShell> {
       section = '';
       menuOpen = false;
       contextMismatch = false;
+      snapshotOffline = false;
       error = '';
+      errorSupportRef = '';
     }
     if (notifyStart) {
-      setState(resetSelection);
+      setState(() {
+        if (hadSnapshot) {
+          busy = true;
+          error = '';
+          errorSupportRef = '';
+        } else {
+          resetSelection();
+        }
+      });
     } else {
       resetSelection();
     }
@@ -271,6 +419,9 @@ class _Shell extends State<AfDualPersonaShell> {
       if (switchRole) {
         await widget.api.activate(d['role'] as String);
         if (!mounted || epoch != _contextEpoch) return;
+        activated = true;
+        prevChat?.dispose();
+        if (hadSnapshot) resetSelection();
       }
       final page = await widget.api.load(
         d['screenKey'] as String,
@@ -285,6 +436,7 @@ class _Shell extends State<AfDualPersonaShell> {
       UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
       _applyContextMeta(page);
       _applyContextMeta(screen);
+      snapshotOffline = false;
       active = d['role'] as String;
       pages[active] = page;
       chat = ChatSession(
@@ -298,12 +450,29 @@ class _Shell extends State<AfDualPersonaShell> {
       if (rail.isNotEmpty) section = rail.first;
     } catch (e) {
       if (mounted && epoch == _contextEpoch) {
-        pages.clear();
-        active = '';
-        rail = [];
-        section = '';
-        panel = '';
+        if (hadSnapshot && !activated && _isNetworkFailure(e)) {
+          active = prevActive;
+          pages[prevActive] = prevPage;
+          rail = prevRail;
+          section = prevSection;
+          panel = prevPanel;
+          chat = prevChat;
+          snapshotOffline = true;
+        } else {
+          if (hadSnapshot) {
+            prevChat?.dispose();
+            chat = null;
+          }
+          pages.clear();
+          active = '';
+          rail = [];
+          section = '';
+          panel = '';
+          snapshotOffline = false;
+          if (_isAuthFailure(e)) _lastAction = null;
+        }
         error = _message(e);
+        errorSupportRef = _safeSupportRef(e);
       }
     } finally {
       if (mounted && epoch == _contextEpoch) setState(() => busy = false);
@@ -390,7 +559,13 @@ class _Shell extends State<AfDualPersonaShell> {
           ),
         ),
       AfButton(onPressed: () => toggle('checklist'), child: const Text('Первые шаги')),
-      AfButton(onPressed: () => toggle('help'), child: const Text('?')),
+      if (active.isNotEmpty && !account)
+        AfButton(
+          key: const ValueKey('shell_correction_toggle'),
+          onPressed: () => toggle('correction'),
+          child: const Text('Исправление'),
+        ),
+      AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?')),
       if (chat != null) AfButton(onPressed: () => toggle('assistant'), child: const Text('AI Chat')),
       if (!account)
         for (final d in choices)
@@ -439,28 +614,77 @@ class _Shell extends State<AfDualPersonaShell> {
       ),
   ];
 
-  Widget _errorBanner() => AfCard(
-    key: const ValueKey('shell_error_banner'),
-    child: Wrap(
-      spacing: 8,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(error, softWrap: true),
-        AfButton(
-          key: const ValueKey('shell_retry_btn'),
-          onPressed: busy ? null : open,
-          child: const Text('Повторить'),
-        ),
-      ],
-    ),
-  );
+  Widget _errorBanner() {
+    final snapshotDate = freshness.isNotEmpty ? freshness : 'дата не указана';
+    return AfCard(
+      key: const ValueKey('shell_error_banner'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(error, softWrap: true),
+              if (errorSupportRef.isNotEmpty)
+                Text('Код обращения · $errorSupportRef', key: const ValueKey('shell_support_ref'), softWrap: true),
+              AfButton(
+                key: const ValueKey('shell_retry_btn'),
+                onPressed: busy ? null : open,
+                child: const Text('Повторить'),
+              ),
+              AfButton(
+                key: const ValueKey('shell_error_help_btn'),
+                onPressed: () => setState(() => panel = 'help'),
+                child: const Text('Локальная помощь'),
+              ),
+            ],
+          ),
+          Text(
+            _isLocalMode
+                ? 'Режим · Локальная база. Своя база доступна без сети.'
+                : snapshotOffline
+                ? 'Режим · Сеть. Показан разрешённый снимок ($snapshotDate) — данные могут быть устаревшими, перед записью дождитесь связи и сверьте квитанцию.'
+                : 'Режим · Сеть. Разрешённый снимок отсутствует — повторите после восстановления связи.',
+            key: const ValueKey('shell_error_mode'),
+            softWrap: true,
+          ),
+          if (_lastAction case final _LastActionState act)
+            Text(
+              'Последнее действие · ${act.goal} · ${act.statusLabel} · ${act.attemptKey}'
+              '${act.supportRef.isNotEmpty ? ' · Код обращения · ${act.supportRef}' : ''}',
+              key: const ValueKey('shell_error_last_action'),
+              softWrap: true,
+            ),
+          const Text(
+            'Не передавайте в обращение содержимое документов, текст переписки и реквизиты.',
+            softWrap: true,
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _panelContent() => switch (panel) {
-    'help' => ContextualHelpCard(help),
+    'help' => ContextualHelpCard(
+      help,
+      isLocalMode: _isLocalMode,
+      snapshotFreshness: snapshotOffline ? (freshness.isNotEmpty ? freshness : 'дата не указана') : '',
+      supportRef: errorSupportRef,
+      lastAction: _lastAction,
+    ),
     'checklist' => OnboardingChecklist(active, account, lastDraft.isNotEmpty),
     'assistant' => chat == null ? const SizedBox() : ChatDrawer(chat!, active == 'chief_accountant' ? lastDraft : ''),
-    'correction' => CorrectionPanel(widget.api, widget.orgId),
+    'correction' => CorrectionPanel(
+      widget.api,
+      widget.orgId,
+      lastAction: _lastAction,
+      onActionChanged: (next) {
+        if (!mounted) return;
+        setState(() => _lastAction = next);
+      },
+    ),
     _ => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -608,11 +832,51 @@ class _Shell extends State<AfDualPersonaShell> {
   }
 }
 
-class ContextualHelpCard extends StatelessWidget{
-  const ContextualHelpCard(this.lines,{super.key});
+class ContextualHelpCard extends StatelessWidget {
+  const ContextualHelpCard(
+    this.lines, {
+    super.key,
+    this.isLocalMode = false,
+    this.snapshotFreshness = '',
+    this.supportRef = '',
+    _LastActionState? lastAction,
+  }) : _lastAction = lastAction;
   final List<String> lines;
-  @override Widget build(BuildContext context)=>AfCard(child:Column(children:[
-    for(final s in (lines.isEmpty?['Alt+I · Инспектор','Alt+A · Помощник','Shift+R · Исправление']:lines).take(5))Text(s)]));
+  final bool isLocalMode;
+  final String snapshotFreshness;
+  final String supportRef;
+  final _LastActionState? _lastAction;
+  @override
+  Widget build(BuildContext context) {
+    final items = lines.isEmpty ? _kLocalHelpLines : [...lines.take(5), ..._kLocalHelpLines];
+    return AfCard(
+      key: const ValueKey('shell_local_help_card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Локальная помощь (работает без сети и ИИ)', softWrap: true),
+          Text(
+            isLocalMode
+                ? 'Режим · Локальная база (своя база доступна без сети).'
+                : snapshotFreshness.isNotEmpty
+                ? 'Режим · Сеть. Ограничение снимка: $snapshotFreshness — без связи новые данные недоступны.'
+                : 'Режим · Сеть. При обрыве сети повторите загрузку после восстановления связи.',
+            softWrap: true,
+          ),
+          if (supportRef.isNotEmpty)
+            Text('Код обращения · $supportRef', softWrap: true),
+          if (_lastAction case final _LastActionState act)
+            Text(
+              'Последнее действие · ${act.goal} · ${act.statusLabel} · ${act.attemptKey}'
+              '${act.receiptRef.isNotEmpty ? ' · Квитанция · ${act.receiptRef}' : ''}'
+              '${act.supportRef.isNotEmpty ? ' · Код обращения · ${act.supportRef}' : ''}',
+              softWrap: true,
+            ),
+          for (final s in items) Text(s, softWrap: true),
+        ],
+      ),
+    );
+  }
 }
 
 class OnboardingChecklist extends StatelessWidget{
@@ -624,32 +888,276 @@ class OnboardingChecklist extends StatelessWidget{
 }
 
 class CorrectionPanel extends StatefulWidget {
-  const CorrectionPanel(this.api,this.org,{super.key});
+  const CorrectionPanel(
+    this.api,
+    this.org, {
+    super.key,
+    _LastActionState? lastAction,
+    ValueChanged<_LastActionState?>? onActionChanged,
+  }) : _lastAction = lastAction,
+       _onActionChanged = onActionChanged;
   final PersonaTransport api;
   final String? org;
-  @override State<CorrectionPanel> createState()=>_Correction();
+  final _LastActionState? _lastAction;
+  final ValueChanged<_LastActionState?>? _onActionChanged;
+  @override
+  State<CorrectionPanel> createState() => _Correction();
 }
-class _Correction extends State<CorrectionPanel>{
-  String entry='',date='',reason='',result='',key='';
-  bool busy=false;
-  Future<void> correct()async{
-    if(busy||widget.org==null)return;
-    setState(()=>busy=true);
-    try{
-      if(key.isEmpty)key=operationId();
-      final response=await widget.api.migrationOperation({'write':true,'key':'ledger.red_storno'},
-        {'entryId':entry,'occurredOn':date,'reason':reason},widget.org!,key);
-      result='Сторно · ${response["aggregateId"]??(response["data"] as PersonaJson)["aggregateId"]}';
-    }catch(_){result='Проверьте период или обратитесь к главному бухгалтеру';}
-    finally{if(mounted)setState(()=>busy=false);}
+
+class _Correction extends State<CorrectionPanel> {
+  static const _goal = 'Исправление записи (сторно)';
+  String entry = '', date = '', reason = '', result = '', key = '';
+  bool busy = false;
+  bool reconciling = false;
+  _LastActionState? _localAction;
+
+  _LastActionState? get _currentAction => widget._lastAction ?? _localAction;
+
+  bool get _hasUncertainAttempt => _currentAction?.status == _ActionStatus.uncertain;
+
+  @override
+  void initState() {
+    super.initState();
+    final prior = widget._lastAction;
+    if (prior != null && prior.status == _ActionStatus.uncertain) {
+      key = prior.attemptKey;
+    }
   }
-  @override Widget build(BuildContext context)=>Column(children:[
-    const Text('Исправить документ'),
-    AfTextField(enabled:!busy,label:'Было · номер записи',onChanged:(v)=>setState((){entry=v;key='';})),
-    AfTextField(enabled:!busy,label:'Дата исправления',onChanged:(v)=>setState((){date=v;key='';})),
-    AfTextField(enabled:!busy,label:'Причина',onChanged:(v)=>setState((){reason=v;key='';})),
-    Text('Станет · обратная запись за $date. Исходная запись сохранится.'),
-    AfButton(onPressed:busy||entry.isEmpty||date.isEmpty||reason.isEmpty?null:correct,child:const Text('Создать сторно')),
-    Text(result)
-  ]);
+
+  void _setAction(_LastActionState? next) {
+    _localAction = next;
+    widget._onActionChanged?.call(next);
+  }
+
+  Future<void> correct() async {
+    if (busy || reconciling || _hasUncertainAttempt) return;
+    if (widget.org == null || widget.org!.isEmpty) {
+      setState(() => result = 'Компания не выбрана — исправление недоступно.');
+      return;
+    }
+    if (key.isEmpty) key = operationId();
+    final attemptKey = key;
+    setState(() {
+      busy = true;
+      result = 'Проверяем результат · $attemptKey';
+      _setAction(_LastActionState(goal: _goal, status: _ActionStatus.pending, attemptKey: attemptKey));
+    });
+    try {
+      final response = await widget.api.migrationOperation(
+        {'write': true, 'key': 'ledger.red_storno'},
+        {'entryId': entry, 'occurredOn': date, 'reason': reason},
+        widget.org!,
+        attemptKey,
+      );
+      final data = response['data'];
+      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
+      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      if (aggId.isEmpty && receiptId.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          result = 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.';
+          _setAction(
+            _LastActionState(
+              goal: _goal,
+              status: _ActionStatus.uncertain,
+              attemptKey: attemptKey,
+              note: 'Неполная квитанция. Сверьте результат без повтора.',
+            ),
+          );
+        });
+        return;
+      }
+      if (!mounted) return;
+      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+      setState(() {
+        key = '';
+        result = aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef';
+        _setAction(
+          _LastActionState(
+            goal: _goal,
+            status: _ActionStatus.committed,
+            attemptKey: attemptKey,
+            receiptRef: receiptRef,
+          ),
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      if (_isNetworkFailure(e)) {
+        setState(() {
+          result =
+              'Проверяем результат · $attemptKey$refSuffix. '
+              'Ответ оборван — повторная отправка не выполнялась.';
+          _setAction(
+            _LastActionState(
+              goal: _goal,
+              status: _ActionStatus.uncertain,
+              attemptKey: attemptKey,
+              errorCode: code,
+              supportRef: ref,
+              note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+            ),
+          );
+        });
+      } else {
+        setState(() {
+          key = '';
+          result = code.isNotEmpty
+              ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
+              : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix';
+          _setAction(
+            _LastActionState(
+              goal: _goal,
+              status: _ActionStatus.rejected,
+              attemptKey: attemptKey,
+              errorCode: code,
+              supportRef: ref,
+            ),
+          );
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> reconcile() async {
+    final current = _currentAction;
+    if (reconciling || busy || current == null || current.status != _ActionStatus.uncertain) return;
+    setState(() => reconciling = true);
+    try {
+      final response = await widget.api.load('studio.journal', entry.isNotEmpty ? entry : current.attemptKey);
+      if (!mounted) return;
+      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
+          response['idempotencyKey'] == current.attemptKey;
+      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
+      final rawReceipt = response['cmdReceiptId'];
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
+          ? _safeRef(rawReceipt)
+          : aggId;
+      if (matchedKey && receiptRef.isNotEmpty) {
+        setState(() {
+          key = '';
+          result = 'Квитанция подтверждена · $receiptRef';
+          _setAction(
+            _LastActionState(
+              goal: _goal,
+              status: _ActionStatus.committed,
+              attemptKey: current.attemptKey,
+              receiptRef: receiptRef,
+            ),
+          );
+        });
+      } else {
+        setState(() {
+          result =
+              'Проверяем результат · ${current.attemptKey}. '
+              'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.';
+          _setAction(
+            _LastActionState(
+              goal: _goal,
+              status: _ActionStatus.uncertain,
+              attemptKey: current.attemptKey,
+              supportRef: current.supportRef,
+              note: 'Связь восстановлена, автоматическая сверка квитанции недоступна; повтор не выполнялся.',
+            ),
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      setState(() {
+        result = code.isNotEmpty
+            ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
+            : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.';
+        _setAction(
+          _LastActionState(
+            goal: _goal,
+            status: _ActionStatus.uncertain,
+            attemptKey: current.attemptKey,
+            errorCode: code.isNotEmpty ? code : current.errorCode,
+            supportRef: ref.isNotEmpty ? ref : current.supportRef,
+            note: 'Сверка не завершена; повтор не выполнялся.',
+          ),
+        );
+      });
+    } finally {
+      if (mounted) setState(() => reconciling = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _currentAction;
+    final locked = busy || reconciling || _hasUncertainAttempt;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Исправить документ'),
+        AfTextField(
+          enabled: !locked,
+          label: 'Было · номер записи',
+          onChanged: (v) => setState(() {
+            entry = v;
+            if (!_hasUncertainAttempt) key = '';
+          }),
+        ),
+        AfTextField(
+          enabled: !locked,
+          label: 'Дата исправления',
+          onChanged: (v) => setState(() {
+            date = v;
+            if (!_hasUncertainAttempt) key = '';
+          }),
+        ),
+        AfTextField(
+          enabled: !locked,
+          label: 'Причина',
+          onChanged: (v) => setState(() {
+            reason = v;
+            if (!_hasUncertainAttempt) key = '';
+          }),
+        ),
+        Text('Станет · обратная запись за $date. Исходная запись сохранится.', softWrap: true),
+        AfButton(
+          key: const ValueKey('correction_submit_btn'),
+          onPressed: locked || entry.isEmpty || date.isEmpty || reason.isEmpty ? null : correct,
+          child: const Text('Создать сторно'),
+        ),
+        if (current != null && current.status == _ActionStatus.uncertain)
+          AfButton(
+            key: const ValueKey('correction_reconcile_btn'),
+            onPressed: reconciling ? null : reconcile,
+            child: const Text('Сверить результат'),
+          ),
+        if (current != null)
+          AfCard(
+            key: const ValueKey('correction_last_action'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Цель · ${current.goal}', softWrap: true),
+                Text('Состояние · ${current.statusLabel}', softWrap: true),
+                Text('Ключ операции · ${current.attemptKey}', softWrap: true),
+                if (current.receiptRef.isNotEmpty)
+                  Text('Квитанция · ${current.receiptRef}', softWrap: true),
+                if (current.supportRef.isNotEmpty)
+                  Text('Код обращения · ${current.supportRef}', softWrap: true),
+                if (current.note.isNotEmpty) Text(current.note, softWrap: true),
+              ],
+            ),
+          ),
+        if (result.isNotEmpty) Text(result, softWrap: true),
+      ],
+    );
+  }
 }
