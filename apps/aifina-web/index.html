@@ -6,7 +6,15 @@
     <title>AiFina 2.0 Web Shell</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <noscript>
+        <div role="alert">
+          <h1>Не удалось загрузить ресурсы приложения</h1>
+          <p>Для работы AiFina требуется JavaScript. Включите его в браузере и повторите загрузку страницы.</p>
+          <a href="">Повторить загрузку</a>
+        </div>
+      </noscript>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,6 +1,7 @@
 import {parseWireJson} from '../money/wireMoney';
 import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
+import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
@@ -32,6 +33,9 @@ export async function request<T>(path:string,body?:object,key?:string,signal?:Ab
   if(signal)init.signal=signal;
   if(body){headers['Content-Type']='application/json';init.method='POST';init.body=canonicalBody(body);}
   const response=await bff.request('/api/v1/'+path,init);
+  if(!isJsonContentType(response.headers.get('content-type'))){
+    throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+  }
   return parseWireJson(await response.text()) as T;
 }
 export const personaTransport:PersonaTransport={

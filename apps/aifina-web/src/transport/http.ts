@@ -19,19 +19,54 @@ export async function fetchWithTimeout(
   return response;
 }
 
+const SAFE_REQUEST_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export function isJsonContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json'
+    || mediaType === 'text/json'
+    || (mediaType.startsWith('application/') && mediaType.endsWith('+json'));
+}
+
+export function readRequestId(response: Response, payload?: unknown): string {
+  const headerId = response.headers.get('x-request-id') ?? response.headers.get('x-correlation-id');
+  if (headerId && SAFE_REQUEST_ID.test(headerId)) return headerId;
+  if (payload && typeof payload === 'object' && 'correlationId' in payload
+    && typeof payload.correlationId === 'string' && SAFE_REQUEST_ID.test(payload.correlationId)) {
+    return payload.correlationId;
+  }
+  return '';
+}
+
 /** Keep the server code for display and the retry decision for callers, without copying diagnostic text. */
 export class HttpProblem extends Error {
-  private constructor(readonly status: number, readonly code: string, readonly retryable: boolean) {
+  private constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly retryable: boolean,
+    readonly requestId: string = '',
+  ) {
     super(code || 'HTTP ' + status);
     this.name = 'HttpProblem';
   }
 
+  static unexpectedContentType(status: number, requestId = ''): HttpProblem {
+    return new HttpProblem(status, 'aifina.transport.unexpected_content_type', true, requestId);
+  }
+
   static async from(response: Response): Promise<HttpProblem> {
     const data: unknown = await response.json().catch(() => null);
+    const requestId = readRequestId(response, data);
     if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
       && /^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$/.test(data.code)) {
-      return new HttpProblem(response.status, data.code, 'retryable' in data && data.retryable === true);
+      return new HttpProblem(
+        response.status,
+        data.code,
+        'retryable' in data && data.retryable === true,
+        requestId,
+      );
     }
-    return new HttpProblem(response.status, '', false);
+    return new HttpProblem(response.status, '', false, requestId);
   }
 }

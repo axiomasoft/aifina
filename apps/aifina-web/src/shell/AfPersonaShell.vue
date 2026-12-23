@@ -74,7 +74,23 @@ async function deliver(kind:string,target:string,id:string){
   return targets.deliver({id,target,kind:'focus',formSession:targets.session});
 }
 let bridge:Promise<SigningBridgePort>|undefined;
-function problem(e:unknown) {error.value=e instanceof PersonaProblem?e.message:'Unable to open workspace';}
+function problem(e:unknown) {
+  if (e instanceof PersonaProblem) {
+    const ref = e.requestId ? ` · Код обращения: ${e.requestId}` : '';
+    if (e.code === 'aifina.transport.unexpected_content_type') {
+      error.value = `Ошибка подключения к службе (получен некорректный ответ вместо JSON). ${e.code}${ref}`;
+      return;
+    }
+    error.value = `${e.message}${ref}`;
+    return;
+  }
+  if (e instanceof TypeError) {
+    error.value = 'Ошибка подключения к службе. Проверьте доступность сервера и повторите.';
+    return;
+  }
+  error.value = 'Unable to open workspace';
+}
+function retry(){reload.value++;}
 function open(panelName:Panel){panel.value=panel.value===panelName?'':panelName;}
 function reset() {
   chat.value?.seal();
@@ -194,7 +210,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <option v-for="c in plugins" :key="c.extensionUlid" :value="c.extensionUlid">{{c.extensionSlug}}</option>
       </select>
     </nav>
-    <p v-if="error" role="alert">{{error}}</p>
+    <div v-if="error">
+      <p role="alert">{{error}}</p>
+      <button type="button" @click="retry">Повторить</button>
+    </div>
     <div v-show="page" class="layout">
       <nav class="rail" aria-label="Разделы">
         <button v-for="name in sections" :key="name" :title="name" :aria-pressed="section===name"
