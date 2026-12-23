@@ -21,6 +21,8 @@ class UnsavedReceiptForm extends StatelessWidget {
     required this.onChanged,
     required this.onClose,
     required this.onReset,
+    this.onOpenSupplierPicker,
+    this.hasPendingSupplier = false,
   });
 
   final UnsavedReceiptDraft draft;
@@ -35,6 +37,8 @@ class UnsavedReceiptForm extends StatelessWidget {
   final ValueChanged<UnsavedReceiptDraft> onChanged;
   final VoidCallback onClose;
   final VoidCallback onReset;
+  final VoidCallback? onOpenSupplierPicker;
+  final bool hasPendingSupplier;
 
   @override
   Widget build(BuildContext context) {
@@ -80,8 +84,32 @@ class UnsavedReceiptForm extends StatelessWidget {
             key: const ValueKey('chief_unsaved_counterparty'),
             controller: counterpartyController,
             label: 'Контрагент',
-            onChanged: (v) => onChanged(draft.copyWith(counterparty: v)),
+            onChanged: (v) => onChanged(draft.copyWith(counterparty: v, partyId: '')),
           ),
+          if (draft.partyId.isNotEmpty || onOpenSupplierPicker != null)
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (draft.partyId.isNotEmpty)
+                  AfBadge(
+                    'Выбран · ${draft.partyId}',
+                    key: const ValueKey('chief_unsaved_party_id'),
+                    role: 'ink',
+                  ),
+                if (onOpenSupplierPicker != null)
+                  AfButton(
+                    key: const ValueKey('chief_pick_supplier_btn'),
+                    onPressed: onOpenSupplierPicker,
+                    child: Text(
+                      hasPendingSupplier
+                          ? 'Возобновить подбор поставщика'
+                          : 'Подобрать поставщика',
+                    ),
+                  ),
+              ],
+            ),
           AfTextField(
             key: const ValueKey('chief_unsaved_sum'),
             controller: sumController,

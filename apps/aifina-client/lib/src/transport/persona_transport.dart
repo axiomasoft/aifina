@@ -8,7 +8,11 @@ abstract interface class PersonaTransport {
   Future<PersonaJson> postDraft(PersonaJson draft);
 }
 
-class NativePersonaTransport implements PersonaTransport {
+abstract interface class SupplierPartyApi {
+  Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey});
+}
+
+class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
   String activeRole = 'owner';
@@ -46,9 +50,26 @@ class NativePersonaTransport implements PersonaTransport {
     );
     return {'cmdReceiptId': ack.cmdReceiptId, 'aggregateId': ack.aggregateId};
   }
+
+  @override
+  Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) async {
+    final ack = await host.dispatchCommand(
+      CommandEnvelope(
+        cmdId: idempotencyKey,
+        orgId: (payload['orgId'] as String?) ?? '',
+        idempotencyKey: idempotencyKey,
+        commandType: 'org.party.upsert',
+        payloadJcs: _formJson(payload),
+      ),
+    );
+    return {
+      'data': {'partyId': ack.aggregateId, 'name': payload['name']},
+      'meta': {'cmdReceiptId': ack.cmdReceiptId},
+    };
+  }
 }
 
-class HttpPersonaTransport implements PersonaTransport {
+class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -88,6 +109,10 @@ class HttpPersonaTransport implements PersonaTransport {
       'aggregateId': (result['data'] as PersonaJson)['aggregateId'],
     };
   }
+
+  @override
+  Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) =>
+      request('org/parties', body: payload, key: idempotencyKey);
 }
 
 extension MigrationWizardTransport on PersonaTransport {

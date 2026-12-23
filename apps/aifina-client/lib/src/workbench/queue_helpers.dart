@@ -61,6 +61,7 @@ final class UnsavedReceiptDraft {
     this.number = '',
     this.date = '',
     this.counterparty = '',
+    this.partyId = '',
     this.sumText = '',
     this.note = '',
   });
@@ -68,6 +69,7 @@ final class UnsavedReceiptDraft {
   final String number;
   final String date;
   final String counterparty;
+  final String partyId;
   final String sumText;
   final String note;
 
@@ -75,6 +77,7 @@ final class UnsavedReceiptDraft {
       number.trim().isNotEmpty ||
       date.trim().isNotEmpty ||
       counterparty.trim().isNotEmpty ||
+      partyId.trim().isNotEmpty ||
       sumText.trim().isNotEmpty ||
       note.trim().isNotEmpty;
 
@@ -82,12 +85,14 @@ final class UnsavedReceiptDraft {
     String? number,
     String? date,
     String? counterparty,
+    String? partyId,
     String? sumText,
     String? note,
   }) => UnsavedReceiptDraft(
     number: number ?? this.number,
     date: date ?? this.date,
     counterparty: counterparty ?? this.counterparty,
+    partyId: partyId ?? this.partyId,
     sumText: sumText ?? this.sumText,
     note: note ?? this.note,
   );
