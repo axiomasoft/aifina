@@ -59,7 +59,7 @@ export class HttpProblem extends Error {
     const data: unknown = await response.json().catch(() => null);
     const requestId = readRequestId(response, data);
     if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
-      && /^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$/.test(data.code)) {
+      && /^(?:(?:aifina|axioma)\.[a-z0-9_.-]{1,96}|[A-Z][A-Z0-9_]{2,63})$/.test(data.code)) {
       return new HttpProblem(
         response.status,
         data.code,

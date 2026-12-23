@@ -172,6 +172,7 @@ function endSession() {
 
 async function logout() {
   if (!window.confirm('Выйти из AiFina? Несохранённые изменения будут потеряны.')) return;
+  window.dispatchEvent(new Event('aifina:seat-release-requested'));
   const pending = bff.logout();
   window.dispatchEvent(new Event('aifina:session-expired'));
   channel?.postMessage('logout');

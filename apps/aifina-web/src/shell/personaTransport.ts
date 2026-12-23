@@ -3,6 +3,7 @@ import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
 import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
+import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string};
@@ -22,13 +23,21 @@ export interface PersonaTransport {
   activate(role:string,signal?:AbortSignal):Promise<void>;
   screen(key:string,after?:string,signal?:AbortSignal):Promise<Page>;
   search(query:string):Promise<Item[]>;
-  post(draft:Draft):Promise<Ack>;
+  post(draft:Draft,seatGrant?:SeatLeaseGrant):Promise<Ack>;
+  seats?:SeatLeaseApi;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
-export async function request<T>(path:string,body?:object,key?:string,signal?:AbortSignal):Promise<T>{
+export async function request<T>(
+  path:string,
+  body?:object,
+  key?:string,
+  signal?:AbortSignal,
+  seatGrant?:SeatLeaseGrant,
+):Promise<T>{
   const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
   if(key) headers['Idempotency-Key']=key;
+  if(seatGrant) headers['X-Seat-Grant']=seatGrantHeader(seatGrant);
   const init:RequestInit={headers,credentials:'same-origin'};
   if(signal)init.signal=signal;
   if(body){headers['Content-Type']='application/json';init.method='POST';init.body=canonicalBody(body);}
@@ -47,16 +56,22 @@ export const personaTransport:PersonaTransport={
     return page;
   },
   search:async query=>(await request<{items:Item[]}>('ui/command-palette/search',{query})).items,
-  post:async d=>{
+  post:async (d,seatGrant)=>{
     const receipt=await request<{data:{aggregateId:string};meta:{cmdReceiptId:string}}>(
-      'docs/primary/'+encodeURIComponent(d.id)+'/post',{expectedDraftRevision:d.revision,resources:d.resources},d.idempotencyKey);
+      'docs/primary/'+encodeURIComponent(d.id)+'/post',
+      {expectedDraftRevision:d.revision,resources:d.resources},
+      d.idempotencyKey,
+      undefined,
+      seatGrant,
+    );
     const ack:Ack={aggregateId:receipt.data.aggregateId,cmdReceiptId:receipt.meta.cmdReceiptId};
     if(ack.aggregateId===d.id && ack.cmdReceiptId){
       const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(d.id)).catch(()=>null);
       if(linked)ack.journalEntryId=linked.journalEntryId;
     }
     return ack;
-  }
+  },
+  seats:createSeatLeaseApi(),
 };
 export function nodes(node:UiNodeBase):UiNodeBase[]{
   return [node,...(node.children??[]).flatMap(nodes)];
