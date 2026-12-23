@@ -5,6 +5,66 @@ import 'package:flutter/services.dart';
 
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../transport/aifina_transport.dart';
+import 'queue_helpers.dart';
+import 'unsaved_receipt_form.dart';
+
+enum _PostAttemptStatus { pending, uncertain, posted }
+
+final class _PostAttempt {
+  const _PostAttempt({
+    required this.status,
+    required this.attemptKey,
+    this.journalEntryId = '',
+    this.supportRef = '',
+    this.errorCode = '',
+    this.note = '',
+    this.reconciling = false,
+  });
+
+  final _PostAttemptStatus status;
+  final String attemptKey;
+  final String journalEntryId;
+  final String supportRef;
+  final String errorCode;
+  final String note;
+  final bool reconciling;
+
+  _PostAttempt copyWith({
+    _PostAttemptStatus? status,
+    String? journalEntryId,
+    String? supportRef,
+    String? errorCode,
+    String? note,
+    bool? reconciling,
+  }) => _PostAttempt(
+    status: status ?? this.status,
+    attemptKey: attemptKey,
+    journalEntryId: journalEntryId ?? this.journalEntryId,
+    supportRef: supportRef ?? this.supportRef,
+    errorCode: errorCode ?? this.errorCode,
+    note: note ?? this.note,
+    reconciling: reconciling ?? this.reconciling,
+  );
+}
+
+sealed class _FailedQueueOp {
+  const _FailedQueueOp();
+}
+
+final class _FailedOpen extends _FailedQueueOp {
+  const _FailedOpen(this.docId, this.label);
+  final String docId;
+  final String label;
+}
+
+final class _FailedRefresh extends _FailedQueueOp {
+  const _FailedRefresh();
+}
+
+final class _FailedSearch extends _FailedQueueOp {
+  const _FailedSearch(this.term);
+  final String term;
+}
 
 class DetailSplitDocWorkbench extends StatefulWidget {
   const DetailSplitDocWorkbench({
@@ -14,119 +74,683 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     required this.bookmark,
     required this.active,
     this.postTarget,
+    this.orgId,
+    this.orgTitle = '',
+    this.period = '',
+    this.initialFilter = '',
+    this.onFilterChange,
   });
+
   final PersonaJson page;
   final PersonaTransport api;
   final bool active;
   final FocusNode? postTarget;
   final ValueChanged<String> bookmark;
+  final String? orgId;
+  final String orgTitle;
+  final String period;
+  final String initialFilter;
+  final ValueChanged<String>? onFilterChange;
+
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
 }
 
 class _Workbench extends State<DetailSplitDocWorkbench> {
   late List<PersonaJson> queue;
-  final sent = <String>{}, statuses = <String, String>{};
+  final sent = <String>{};
+  final statuses = <String, String>{};
+  final attempts = <String, _PostAttempt>{};
   final host = FocusNode(), date = FocusNode(), number = FocusNode();
+  final filterFocus = FocusNode(), detailPaneFocus = FocusNode();
+  final _rowFocusNodes = <String, FocusNode>{};
+  final _lineFocusNodes = <int, FocusNode>{};
+  final _filterController = TextEditingController();
+  final _unsavedNumber = TextEditingController();
+  final _unsavedDate = TextEditingController();
+  final _unsavedCounterparty = TextEditingController();
+  final _unsavedSum = TextEditingController();
+  final _unsavedNote = TextEditingController();
+
   List<PersonaJson> results = [];
-  bool palette = false, lookup = false, chord = false;
-  String section = '', error = '';
+  String? searchedFilter;
+  String selectedId = '', highlightedId = '';
+  bool inDetailView = false, palette = false, lookup = false, chord = false;
+  bool loading = false, unsavedOpen = false, hasDraftsArray = false;
+  int? queueCount, attentionCount;
+  bool? queueEmptyConfirmedFlag;
+  String section = '', error = '', errorSupportRef = '', missingNotice = '';
+  QueueErrorKind errorKind = QueueErrorKind.none;
+  _FailedQueueOp? lastFailedOp;
+  String filter = '';
+  UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
+  final historyBack = <QueueRouteState>[];
+  final historyForward = <QueueRouteState>[];
   int searchEpoch = 0, queueEpoch = 0;
+
   PersonaJson get screen => widget.page['screen'] as PersonaJson;
   PersonaJson get schema => (screen['document'] as PersonaJson)['schemaJson'] as PersonaJson;
   List<PersonaJson> get nodes => screenNodes(schema['root'] as PersonaJson).toList();
   bool get canPost => nodes.any((n) => n['id'] == 'posting_toolbar');
+
+  PersonaJson? get _currentDraft {
+    if (!inDetailView) return null;
+    if (selectedId.isNotEmpty) {
+      for (final d in queue) {
+        if (d['id'] == selectedId) return d;
+      }
+    }
+    return queue.isEmpty ? null : queue.first;
+  }
+
+  FocusNode _rowFocus(String id) => _rowFocusNodes.putIfAbsent(id, FocusNode.new);
+  FocusNode _lineFocus(int lineNo) => _lineFocusNodes.putIfAbsent(lineNo, FocusNode.new);
+
+  void _syncMeta(PersonaJson payload) {
+    hasDraftsArray = payload['drafts'] is List<Object?>;
+    queueCount = parseOptionalCount(payload['queueCount']);
+    attentionCount = parseOptionalCount(payload['attentionCount']);
+    final rawEmpty = payload['queueEmptyConfirmed'];
+    queueEmptyConfirmedFlag = rawEmpty is bool ? rawEmpty : null;
+  }
+
+  void _resetUnsavedControllers() {
+    _unsavedNumber.clear();
+    _unsavedDate.clear();
+    _unsavedCounterparty.clear();
+    _unsavedSum.clear();
+    _unsavedNote.clear();
+    unsavedDraft = const UnsavedReceiptDraft();
+  }
+
+  void _clearScopedData({required bool clearUnsaved}) {
+    queue = <PersonaJson>[];
+    results = <PersonaJson>[];
+    searchedFilter = null;
+    selectedId = '';
+    highlightedId = '';
+    inDetailView = false;
+    missingNotice = '';
+    palette = false;
+    lookup = false;
+    chord = false;
+    hasDraftsArray = false;
+    queueCount = null;
+    attentionCount = null;
+    queueEmptyConfirmedFlag = null;
+    if (clearUnsaved) {
+      unsavedOpen = false;
+      _resetUnsavedControllers();
+    }
+  }
+
+  void _hydrateFromPage(PersonaJson page, {required List<PersonaJson> previous}) {
+    if (!matchesExpectedOrg(page, widget.orgId)) {
+      _clearScopedData(clearUnsaved: true);
+      error = 'Контекст компании не совпадает с выбранной областью. Документы не открыты.';
+      errorKind = QueueErrorKind.auth;
+      return;
+    }
+    _syncMeta(page);
+    queue = extractQueueDrafts(page).where((d) {
+      final id = d['id'];
+      if (id is String && (sent.contains(id) || attempts.containsKey(id))) return false;
+      return widget.orgId == null || widget.orgId!.isEmpty || d['orgId'] == null || d['orgId'] == widget.orgId;
+    }).map((d) {
+      final saved = previous
+          .where((v) => v['id'] == d['id'] && v['orgId'] == d['orgId'] && v['revision'] == d['revision'])
+          .firstOrNull;
+      return mergeDraftResources(d, saved);
+    }).toList();
+    if (queue.isNotEmpty) {
+      final keep = queue.where((d) => d['id'] == selectedId).firstOrNull;
+      selectedId = (keep ?? queue.first)['id'] as String;
+      if (highlightedId.isEmpty) highlightedId = selectedId;
+      inDetailView = true;
+      unsavedOpen = false;
+    } else {
+      selectedId = '';
+      inDetailView = false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    queue = (widget.page['drafts'] as List<Object?>).cast<PersonaJson>().toList();
+    filter = widget.initialFilter;
+    _filterController.text = filter;
+    queue = <PersonaJson>[];
+    _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
   }
 
   @override
   void didUpdateWidget(DetailSplitDocWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.orgId != oldWidget.orgId) {
+      ++queueEpoch;
+      ++searchEpoch;
+      sent.clear();
+      statuses.clear();
+      attempts.clear();
+      historyBack.clear();
+      historyForward.clear();
+      filter = widget.initialFilter;
+      _filterController.text = filter;
+      error = '';
+      errorSupportRef = '';
+      errorKind = QueueErrorKind.none;
+      lastFailedOp = null;
+      loading = false;
+      _clearScopedData(clearUnsaved: true);
+      _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
+      return;
+    }
+    if (widget.initialFilter != oldWidget.initialFilter && widget.initialFilter != filter) {
+      filter = widget.initialFilter;
+      _filterController.text = filter;
+    }
     if (widget.page == oldWidget.page) return;
     ++queueEpoch;
     final previous = queue;
-    queue = (widget.page['drafts'] as List<Object?>).cast<PersonaJson>().where((d) => !sent.contains(d['id'])).map((d) {
-      final saved = previous
-          .where((v) => v['id'] == d['id'] && v['orgId'] == d['orgId'] && v['revision'] == d['revision'])
-          .firstOrNull;
-      return {...d, if (saved != null) 'resources': saved['resources']};
-    }).toList();
+    error = '';
+    errorSupportRef = '';
+    errorKind = QueueErrorKind.none;
+    lastFailedOp = null;
+    loading = false;
     palette = false;
     lookup = false;
     chord = false;
+    _hydrateFromPage(widget.page, previous: previous);
   }
 
   @override
   void dispose() {
+    ++queueEpoch;
+    ++searchEpoch;
     host.dispose();
     date.dispose();
     number.dispose();
+    filterFocus.dispose();
+    detailPaneFocus.dispose();
+    for (final n in _rowFocusNodes.values) {
+      n.dispose();
+    }
+    for (final n in _lineFocusNodes.values) {
+      n.dispose();
+    }
+    _filterController.dispose();
+    _unsavedNumber.dispose();
+    _unsavedDate.dispose();
+    _unsavedCounterparty.dispose();
+    _unsavedSum.dispose();
+    _unsavedNote.dispose();
     super.dispose();
   }
 
-  Future<void> search(String q) async {
+  void _handleReadError(Object failure, _FailedQueueOp op) {
+    final kind = classifyQueueError(failure);
+    if (kind == QueueErrorKind.auth) {
+      _clearScopedData(clearUnsaved: true);
+    }
+    errorKind = kind;
+    errorSupportRef = safeQueueSupportRef(failure);
+    error = describeQueueError(failure);
+    lastFailedOp = op;
+  }
+
+  Future<void> search(String q, {bool syncRoute = true, bool showList = false}) async {
+    filter = q;
+    if (_filterController.text != q) _filterController.text = q;
+    if (syncRoute) widget.onFilterChange?.call(q);
     final epoch = ++searchEpoch;
+    final org = widget.orgId;
     try {
       final r = await widget.api.load('studio.palette', q);
-      if (mounted && epoch == searchEpoch) setState(() => results = (r['items'] as List<Object?>).cast<PersonaJson>());
+      if (!mounted || epoch != searchEpoch || widget.orgId != org) return;
+      if (!matchesExpectedOrg(r, org)) {
+        setState(() {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          error = 'Контекст компании не совпадает с выбранной областью. Поиск очищен.';
+        });
+        return;
+      }
+      setState(() {
+        results = (r['items'] as List<Object?>? ?? const <Object?>[])
+            .whereType<PersonaJson>()
+            .toList();
+        searchedFilter = q.trim();
+        if (showList) inDetailView = false;
+        if (lastFailedOp is _FailedSearch) {
+          error = '';
+          errorSupportRef = '';
+          errorKind = QueueErrorKind.none;
+          lastFailedOp = null;
+        }
+      });
     } catch (e) {
-      if (mounted && epoch == searchEpoch) setState(() => error = e.toString());
+      if (!mounted || epoch != searchEpoch || widget.orgId != org) return;
+      setState(() => _handleReadError(e, _FailedSearch(q)));
+    }
+  }
+
+  Future<void> openDraftById(
+    String docId, {
+    String label = '',
+    bool pushHistory = true,
+  }) async {
+    final epoch = ++queueEpoch;
+    final org = widget.orgId;
+    final prevRoute = QueueRouteState(docId: inDetailView ? selectedId : '', filter: filter);
+    setState(() {
+      loading = true;
+      error = '';
+      errorSupportRef = '';
+      errorKind = QueueErrorKind.none;
+      lastFailedOp = null;
+      unsavedOpen = false;
+    });
+    try {
+      final data = await widget.api.load('studio.chief_workbench', '=$docId');
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!matchesExpectedOrg(data, org)) {
+        setState(() {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          error = 'Контекст компании не совпадает с выбранной областью. Документ не открыт.';
+        });
+        return;
+      }
+      final incoming = extractQueueDrafts(data);
+      final found = incoming.where((d) => d['id'] == docId).firstOrNull;
+      if (found == null) {
+        final activeFilter = filter.trim();
+        final display = label.isNotEmpty ? label : docId;
+        setState(() {
+          _syncMeta(data);
+          inDetailView = false;
+          selectedId = '';
+          highlightedId = '';
+          palette = false;
+          lookup = false;
+          final cleaned = queue
+              .where((d) => d['id'] != docId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
+              .toList();
+          final seen = cleaned.map((d) => d['id']).toSet();
+          for (final item in incoming) {
+            if (item['id'] != docId &&
+                !sent.contains(item['id']) &&
+                !attempts.containsKey(item['id']) &&
+                seen.add(item['id'])) {
+              cleaned.add(item);
+            }
+          }
+          queue = cleaned;
+          missingNotice =
+              'Документ $display больше не найден в очереди. '
+              'Показаны оставшиеся задачи${activeFilter.isNotEmpty ? ' по текущему фильтру' : ''}.';
+        });
+        widget.bookmark('');
+        if (activeFilter.isNotEmpty) {
+          final refreshed = await widget.api.load('studio.palette', filter);
+          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          setState(() {
+            results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
+                .whereType<PersonaJson>()
+                .toList();
+            searchedFilter = activeFilter;
+          });
+        } else {
+          setState(() {
+            results = <PersonaJson>[];
+            searchedFilter = null;
+          });
+        }
+        return;
+      }
+
+      final existingLocal = queue
+          .where((d) => d['id'] == found['id'] && d['orgId'] == found['orgId'] && d['revision'] == found['revision'])
+          .firstOrNull;
+      final merged = mergeDraftResources(found, existingLocal);
+      final issue = getDraftAttentionLine(merged);
+      setState(() {
+        _syncMeta(data);
+        final idx = queue.indexWhere((d) => d['id'] == merged['id']);
+        if (idx >= 0) {
+          queue[idx] = merged;
+        } else {
+          queue = [
+            merged,
+            ...queue.where((d) => !sent.contains(d['id']) && !attempts.containsKey(d['id'])),
+          ];
+        }
+        if (pushHistory && prevRoute != QueueRouteState(docId: merged['id'] as String, filter: filter)) {
+          historyBack.add(prevRoute);
+          historyForward.clear();
+        }
+        selectedId = merged['id'] as String;
+        highlightedId = selectedId;
+        inDetailView = true;
+        missingNotice = '';
+        palette = false;
+        lookup = false;
+      });
+      widget.bookmark(merged['id'] as String);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !inDetailView || selectedId != merged['id']) return;
+        final target = issue != null ? _lineFocus(issue.lineNo) : detailPaneFocus;
+        target.requestFocus();
+      });
+    } catch (e) {
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      setState(() => _handleReadError(e, _FailedOpen(docId, label)));
+    } finally {
+      if (mounted && epoch == queueEpoch) setState(() => loading = false);
+    }
+  }
+
+  Future<void> refreshQueue() async {
+    final epoch = ++queueEpoch;
+    final org = widget.orgId;
+    final prevOpenId = inDetailView ? selectedId : '';
+    final prevOpenDraft = prevOpenId.isEmpty
+        ? null
+        : queue.where((d) => d['id'] == prevOpenId).firstOrNull;
+    final prevOpenLabel = prevOpenDraft != null ? draftDisplayLabel(prevOpenDraft) : prevOpenId;
+    setState(() {
+      loading = true;
+      error = '';
+      errorSupportRef = '';
+      errorKind = QueueErrorKind.none;
+      lastFailedOp = null;
+    });
+    try {
+      final data = await widget.api.load('studio.chief_workbench', '');
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!matchesExpectedOrg(data, org)) {
+        setState(() {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+        });
+        return;
+      }
+      final incoming = extractQueueDrafts(data);
+      final nextQueue = incoming
+          .where((d) => !sent.contains(d['id']) && !attempts.containsKey(d['id']))
+          .map((d) {
+            final saved = queue
+                .where((old) => old['id'] == d['id'] && old['orgId'] == d['orgId'] && old['revision'] == d['revision'])
+                .firstOrNull;
+            return mergeDraftResources(d, saved);
+          })
+          .toList();
+      final missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
+      setState(() {
+        _syncMeta(data);
+        queue = nextQueue;
+        if (missing) {
+          inDetailView = false;
+          selectedId = '';
+          highlightedId = '';
+          missingNotice =
+              'Документ $prevOpenLabel больше не найден в очереди. '
+              'Показаны оставшиеся задачи${filter.trim().isNotEmpty ? ' по текущему фильтру' : ''}.';
+        } else {
+          missingNotice = '';
+        }
+      });
+      if (missing) widget.bookmark('');
+      if (filter.trim().isNotEmpty) {
+        final refreshed = await widget.api.load('studio.palette', filter);
+        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        setState(() {
+          results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
+              .whereType<PersonaJson>()
+              .toList();
+          searchedFilter = filter.trim();
+        });
+      }
+    } catch (e) {
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      setState(() => _handleReadError(e, const _FailedRefresh()));
+    } finally {
+      if (mounted && epoch == queueEpoch) setState(() => loading = false);
     }
   }
 
   Future<void> fetch(String after, bool replace) async {
     final epoch = ++queueEpoch;
+    final org = widget.orgId;
     try {
       final r = await widget.api.load('studio.chief_workbench', after);
-      if (!mounted || epoch != queueEpoch) return;
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!matchesExpectedOrg(r, org)) return;
       setState(() {
         if (replace) queue.clear();
         final seen = {...sent, ...queue.map((d) => d['id'])};
         queue.addAll(
-          (r['drafts'] as List<Object?>).cast<PersonaJson>().where((d) => seen.add(d['id'])).take(3 - queue.length),
+          extractQueueDrafts(r).where((d) => seen.add(d['id'])).take((3 - queue.length).clamp(0, 3)),
         );
       });
     } catch (e) {
-      if (mounted && epoch == queueEpoch) setState(() => error = e.toString());
+      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      setState(() => _handleReadError(e, const _FailedRefresh()));
+    }
+  }
+
+  void returnToQueue({bool pushHistory = false}) {
+    final focusId = selectedId.isNotEmpty ? selectedId : highlightedId;
+    if (pushHistory && inDetailView) {
+      historyBack.add(QueueRouteState(docId: selectedId, filter: filter));
+      historyForward.clear();
+    }
+    setState(() {
+      inDetailView = false;
+      palette = false;
+      lookup = false;
+      unsavedOpen = false;
+      if (focusId.isNotEmpty) highlightedId = focusId;
+    });
+    widget.bookmark('');
+    if (focusId.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || inDetailView) return;
+        _rowFocus(focusId).requestFocus();
+      });
+    }
+  }
+
+  void _applyHistoryRoute(QueueRouteState target) {
+    filter = target.filter;
+    _filterController.text = filter;
+    widget.onFilterChange?.call(filter);
+    if (target.docId.isEmpty) {
+      final focusId = selectedId.isNotEmpty ? selectedId : highlightedId;
+      setState(() {
+        inDetailView = false;
+        palette = false;
+        lookup = false;
+        unsavedOpen = false;
+        if (focusId.isNotEmpty) highlightedId = focusId;
+      });
+      widget.bookmark('');
+      if (focusId.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || inDetailView) return;
+          _rowFocus(focusId).requestFocus();
+        });
+      }
+      if (target.filter.trim().isNotEmpty) {
+        unawaited(search(target.filter, syncRoute: false));
+      }
+    } else {
+      unawaited(openDraftById(target.docId, pushHistory: false));
+    }
+  }
+
+  void goBackInHistory() {
+    if (historyBack.isEmpty) return;
+    final current = QueueRouteState(docId: inDetailView ? selectedId : '', filter: filter);
+    final prev = historyBack.removeLast();
+    historyForward.add(current);
+    _applyHistoryRoute(prev);
+  }
+
+  void goForwardInHistory() {
+    if (historyForward.isEmpty) return;
+    final current = QueueRouteState(docId: inDetailView ? selectedId : '', filter: filter);
+    final next = historyForward.removeLast();
+    historyBack.add(current);
+    _applyHistoryRoute(next);
+  }
+
+  void retryLastFailed() {
+    final op = lastFailedOp;
+    if (op is _FailedOpen) {
+      unawaited(openDraftById(op.docId, label: op.label, pushHistory: false));
+    } else if (op is _FailedSearch) {
+      unawaited(search(op.term));
+    } else {
+      unawaited(refreshQueue());
     }
   }
 
   Future<void> post() async {
-    if (queue.isEmpty || !canPost) return;
-    final d = queue.first, id = d['id'] as String;
+    final d = _currentDraft;
+    if (d == null || !canPost) return;
+    final id = d['id'] as String;
     if (!sent.add(id)) return;
+    final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
+    final org = widget.orgId;
     setState(() {
-      queue.removeAt(0);
+      queue.removeWhere((item) => item['id'] == id);
       statuses[id] = 'PENDING_SERVER_ACK';
+      attempts[id] = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
       lookup = false;
+      if (queue.isNotEmpty) {
+        selectedId = queue.first['id'] as String;
+        highlightedId = selectedId;
+        inDetailView = true;
+      } else {
+        selectedId = '';
+        inDetailView = false;
+      }
     });
     host.requestFocus();
     unawaited(fetch(last, false));
     try {
       final ack = await widget.api.postDraft(d);
-      if (!mounted ||
-          ack['aggregateId'] != id ||
-          !RegExp(r'^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$').hasMatch(ack['cmdReceiptId'] as String? ?? ''))
-        return;
-      setState(() => statuses[id] = 'POSTED');
-      final linked = await widget.api.load('studio.journal', id);
-      final j = linked['journalEntryId'];
-      if (mounted && j is String) setState(() => statuses[id] = 'POSTED $j');
-    } catch (e) {
-      if (!mounted) return;
+      if (!mounted || widget.orgId != org || !isValidQueuePostReceipt(ack, id)) return;
       setState(() {
-        error = e.toString();
-        if (statuses[id] == 'PENDING_SERVER_ACK') {
-          sent.remove(id);
-          statuses[id] = 'Posting failed';
-          queue = [d, ...queue].take(3).toList();
+        statuses[id] = 'POSTED';
+        attempts[id] = attempts[id]!.copyWith(status: _PostAttemptStatus.posted);
+      });
+      final linked = await widget.api.load('studio.journal', id);
+      if (!mounted || widget.orgId != org) return;
+      final j = linked['journalEntryId'];
+      if (j is String && j.isNotEmpty) {
+        setState(() {
+          statuses[id] = 'POSTED $j';
+          attempts[id] = attempts[id]!.copyWith(journalEntryId: j);
+        });
+      }
+    } catch (e) {
+      if (!mounted || widget.orgId != org) return;
+      final kind = classifyQueueError(e);
+      setState(() {
+        if (kind == QueueErrorKind.auth) {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          errorSupportRef = safeQueueSupportRef(e);
+          error = describeQueueError(e);
+          attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
+          );
+          statuses[id] = 'Проверяем результат';
+        } else if (kind == QueueErrorKind.transient) {
+          errorKind = QueueErrorKind.transient;
+          errorSupportRef = safeQueueSupportRef(e);
+          error = describeQueueError(e);
+          statuses[id] = 'Проверяем результат';
+          attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
+          );
+        } else {
+          error = e.toString();
+          errorKind = QueueErrorKind.other;
+          if (statuses[id] == 'PENDING_SERVER_ACK') {
+            sent.remove(id);
+            attempts.remove(id);
+            statuses[id] = 'Posting failed';
+            queue = [d, ...queue].take(3).toList();
+            selectedId = id;
+            inDetailView = true;
+          }
         }
       });
     }
+  }
+
+  Future<void> reconcileAttempt(String docId) async {
+    final attempt = attempts[docId];
+    if (attempt == null || attempt.status != _PostAttemptStatus.uncertain || attempt.reconciling) return;
+    final org = widget.orgId;
+    setState(() => attempts[docId] = attempt.copyWith(reconciling: true));
+    try {
+      final response = await widget.api.load('studio.journal', docId);
+      if (!mounted || widget.orgId != org) return;
+      final matched = matchJournalReconcileRef(response, attemptKey: attempt.attemptKey);
+      setState(() {
+        if (matched != null) {
+          attempts[docId] = attempt.copyWith(
+            status: _PostAttemptStatus.posted,
+            journalEntryId: matched,
+            reconciling: false,
+            note: 'Квитанция подтверждена чтением журнала.',
+          );
+          statuses[docId] = 'POSTED $matched';
+          if (errorKind == QueueErrorKind.transient) {
+            error = '';
+            errorSupportRef = '';
+            errorKind = QueueErrorKind.none;
+          }
+        } else {
+          attempts[docId] = attempt.copyWith(
+            reconciling: false,
+            note: 'Связь восстановлена, но квитанция ещё не найдена — повтор не выполнялся.',
+          );
+        }
+      });
+    } catch (e) {
+      if (!mounted || widget.orgId != org) return;
+      setState(() {
+        attempts[docId] = attempt.copyWith(
+          reconciling: false,
+          supportRef: safeQueueSupportRef(e).isNotEmpty ? safeQueueSupportRef(e) : attempt.supportRef,
+          note: 'Сверка не завершена — повтор не выполнялся.',
+        );
+      });
+    }
+  }
+
+  bool _isTypingInMutableInput() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    final editable = ctx.widget is EditableText
+        ? ctx.widget as EditableText
+        : ctx.findAncestorWidgetOfExactType<EditableText>();
+    return editable != null && !editable.readOnly;
   }
 
   KeyEventResult key(FocusNode _, KeyEvent event) {
@@ -134,28 +758,34 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final k = event.physicalKey, ctrl = HardwareKeyboard.instance.isControlPressed;
     if (ctrl && k == PhysicalKeyboardKey.keyK) {
       setState(() => palette = true);
-      search('');
-    } else if (k == PhysicalKeyboardKey.escape) {
+      unawaited(search(''));
+      return KeyEventResult.handled;
+    }
+    if (k == PhysicalKeyboardKey.escape) {
       setState(() {
         palette = false;
         lookup = false;
+        unsavedOpen = false;
       });
       host.requestFocus();
-    } else if (palette)
-      return KeyEventResult.ignored;
-    else if (ctrl && k == PhysicalKeyboardKey.enter) {
-      post();
+      return KeyEventResult.handled;
+    }
+    if (palette || unsavedOpen || _isTypingInMutableInput()) return KeyEventResult.ignored;
+    if (ctrl && k == PhysicalKeyboardKey.enter) {
+      if (inDetailView) unawaited(post());
     } else if (k == PhysicalKeyboardKey.f4) {
-      setState(() => lookup = true);
+      if (inDetailView) setState(() => lookup = true);
     } else if (k == PhysicalKeyboardKey.f2) {
-      number.requestFocus();
+      if (inDetailView) number.requestFocus();
     } else if (!host.hasPrimaryFocus) {
       chord = false;
       return KeyEventResult.ignored;
     } else {
       final binding = (screen['bindings'] as PersonaJson)['page_root'] as PersonaJson;
-      final letter=k.usbHidUsage-PhysicalKeyboardKey.keyA.usbHidUsage;
-      final target = letter<0||letter>25?null:(binding['sectionChords'] as PersonaJson)['G ${String.fromCharCode(65+letter)}'];
+      final letter = k.usbHidUsage - PhysicalKeyboardKey.keyA.usbHidUsage;
+      final target = letter < 0 || letter > 25
+          ? null
+          : (binding['sectionChords'] as PersonaJson)['G ${String.fromCharCode(65 + letter)}'];
       if (chord && target is String) setState(() => section = target);
       chord = k == PhysicalKeyboardKey.keyG;
       if (!chord && target == null) return KeyEventResult.ignored;
@@ -163,90 +793,356 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     return KeyEventResult.handled;
   }
 
-  Widget document(PersonaJson d) {
-    final fields = <String, FocusNode>{'doc_number': number, 'doc_date': date};
-    return Row(
-      key: ValueKey(d['id']),
+  Widget _queueHeader(bool emptyConfirmed) {
+    final totalCount = queueCount ?? (hasDraftsArray ? queue.length : null);
+    final derivedAttention = queue.any(hasDraftAttention)
+        ? queue.where(hasDraftAttention).length
+        : null;
+    final totalAttention = attentionCount ?? derivedAttention;
+    return AfCard(
+      key: const ValueKey('chief_queue_panel'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Очередь документов', softWrap: true),
+              if (totalCount != null && error.isEmpty)
+                AfBadge('В очереди: $totalCount', key: const ValueKey('chief_queue_count'), role: 'ink'),
+              if (totalAttention != null && error.isEmpty)
+                AfBadge(
+                  'Требуют внимания: $totalAttention',
+                  key: const ValueKey('chief_attention_count'),
+                  role: totalAttention > 0 ? 'tax.urgent' : 'ink',
+                ),
+              if (historyBack.isNotEmpty)
+                AfButton(
+                  key: const ValueKey('chief_history_back_btn'),
+                  onPressed: goBackInHistory,
+                  child: const Text('Назад'),
+                ),
+              if (historyForward.isNotEmpty)
+                AfButton(
+                  key: const ValueKey('chief_history_forward_btn'),
+                  onPressed: goForwardInHistory,
+                  child: const Text('Вперёд'),
+                ),
+              AfButton(
+                key: const ValueKey('chief_refresh_btn'),
+                onPressed: loading ? null : refreshQueue,
+                child: Text(loading ? 'Обновление…' : 'Обновить очередь'),
+              ),
+              if (emptyConfirmed)
+                AfButton(
+                  key: const ValueKey('chief_create_receipt_btn'),
+                  primary: true,
+                  onPressed: () => setState(() => unsavedOpen = true),
+                  child: const Text('Создать поступление'),
+                ),
+            ],
+          ),
+          if (error.isEmpty) ...[
+            AfTextField(
+              key: const ValueKey('chief_queue_filter_input'),
+              controller: _filterController,
+              focusNode: filterFocus,
+              label: 'Фильтр очереди',
+              onChanged: (v) => setState(() => filter = v),
+              onEditingComplete: () => unawaited(search(filter, showList: true)),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                AfButton(
+                  key: const ValueKey('chief_filter_apply_btn'),
+                  onPressed: () => unawaited(search(filter, showList: true)),
+                  child: const Text('Применить фильтр'),
+                ),
+                if (filter.isNotEmpty || searchedFilter != null)
+                  AfButton(
+                    key: const ValueKey('chief_filter_clear_btn'),
+                    onPressed: () {
+                      setState(() {
+                        filter = '';
+                        _filterController.clear();
+                        results = <PersonaJson>[];
+                        searchedFilter = null;
+                      });
+                      widget.onFilterChange?.call('');
+                    },
+                    child: const Text('Сбросить фильтр'),
+                  ),
+              ],
+            ),
+          ],
+          if (missingNotice.isNotEmpty)
+            AfCard(
+              key: const ValueKey('chief_doc_missing_notice'),
+              child: Text(missingNotice, softWrap: true),
+            ),
+          if (emptyConfirmed && !unsavedOpen)
+            const Text('Очередь пуста. Можно создать локальный черновик поступления.', softWrap: true),
+          if (!inDetailView && searchedFilter != null && error.isEmpty) _filteredResults(),
+          if (!inDetailView && searchedFilter == null && queue.isNotEmpty) _queueRows(),
+        ],
+      ),
+    );
+  }
+
+  Widget _filteredResults() {
+    if (results.isEmpty) {
+      return Text(
+        'По фильтру «$searchedFilter» документы не найдены.',
+        key: const ValueKey('chief_filter_empty'),
+        softWrap: true,
+      );
+    }
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: Column(
-            children: [
-              const Text('Source document'),
-              for (final box in (d['ocrBoxes'] as List<Object?>).whereType<PersonaJson>())
-                if (fields.containsKey(box['field']))
-                  AfButton(
-                    onPressed: () => fields[box['field']]?.requestFocus(),
-                    child: Text(box['label'] as String),
+        Text('Найдено по фильтру «$searchedFilter»: ${results.length}', softWrap: true),
+        for (final item in results)
+          if (item['id'] case final String id)
+            Semantics(
+              selected: highlightedId == id || (inDetailView && selectedId == id),
+              child: Focus(
+                focusNode: _rowFocus(id),
+                child: AfButton(
+                  key: ValueKey('chief_search_row_$id'),
+                  primary: highlightedId == id || (inDetailView && selectedId == id),
+                  onPressed: () => unawaited(openDraftById(id, label: (item['label'] as String?) ?? id)),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text((item['label'] as String?) ?? id, softWrap: true),
+                      if (item['needsAttention'] == true)
+                        const AfBadge('Требует внимания', role: 'tax.urgent'),
+                      if (item['attentionReason'] case final String r when r.isNotEmpty)
+                        Text(r, softWrap: true),
+                    ],
                   ),
-            ],
-          ),
-        ),
-        Expanded(
-          flex: 2,
-          child: Column(
-            children: [
-              Text(d['id'] as String),
-              for (final n in nodes.where((n) => fields.containsKey(n['id'])))
-                AfTextField(
-                  focusNode: fields[n['id']],
-                  readOnly: true,
-                  initialValue: d[n['id'] == 'doc_date' ? 'date' : 'number'] as String,
-                  label: n['label'] as String,
                 ),
-              for (final line in (d['lines'] as List<Object?>).cast<PersonaJson>()) ...[
-                Text('${line['id']} ${MoneyDto.fromJson(line['amount'] as PersonaJson).formatDisplay()}'),
-                if (lookup) ...[
-                  const Text('Line dimensions'),
-                  for (final r in (widget.page['dimensions'] as List<Object?>? ?? []).cast<PersonaJson>())
-                    AfButton(
-                      onPressed: () => setState(() {
-                        (d['resources'] as PersonaJson)[line['id'] as String] = {
-                          'scopeKind': 'STOCK_SKU',
-                          'warehouseId': r['warehouse'],
-                          'itemVariantId': r['variant'],
-                        };
-                      }),
-                      child: Text("${r['warehouse']} / ${r['variant']}"),
-                    ),
-                  if ((d['resources'] as PersonaJson)[line['id']] case final PersonaJson r)
-                    Text("Selected ${r['warehouseId']} / ${r['itemVariantId']}"),
-                ],
-              ],
-              for (final n in nodes.where(
-                (n) => n['queryRef'] != null && (n['id'] as String).endsWith('_preview'),
-              )) ...[
-                Text((n['columns'] as List<Object?>).cast<PersonaJson>().map((c) => c['title']).join(' · ')),
-                for (final row in (d[n['id']] as List<Object?>? ?? []).cast<PersonaJson>())
-                  Text(
-                    "${row['debit_account']} · ${row['credit_account']} · ${MoneyDto.fromJson(row['amount'] as PersonaJson).formatDisplay()}",
-                  ),
-              ],
-              if (canPost) Focus(focusNode: widget.postTarget, canRequestFocus: false,
-                child: AfButton(onPressed: post, child: const Text('Post document'))),
+              ),
+            ),
+      ],
+    );
+  }
+
+  Widget _queueRows() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final d in queue)
+        if (d['id'] case final String id) ...[
+          Semantics(
+            selected: highlightedId == id || (inDetailView && selectedId == id),
+            child: Focus(
+              focusNode: _rowFocus(id),
+              child: AfButton(
+                key: ValueKey('chief_queue_row_$id'),
+                primary: highlightedId == id || (inDetailView && selectedId == id),
+                onPressed: () => unawaited(openDraftById(id, label: draftDisplayLabel(d))),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(draftDisplayLabel(d), softWrap: true),
+                    if (d['date'] case final String dt when dt.isNotEmpty) Text(dt, softWrap: true),
+                    if (hasDraftAttention(d))
+                      AfBadge(
+                        formatAttentionSummary(d),
+                        key: ValueKey('chief_queue_row_attention_$id'),
+                        role: 'tax.urgent',
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+    ],
+  );
+
+  Widget document(PersonaJson d) {
+    final fields = <String, FocusNode>{'doc_number': number, 'doc_date': date};
+    final docId = d['id'] as String;
+    final attention = getDraftAttentionLine(d);
+    final lines = draftLinesOf(d);
+    final boxes = (d['ocrBoxes'] as List<Object?>? ?? const <Object?>[]).whereType<PersonaJson>();
+    final resources = d['resources'] is PersonaJson ? d['resources'] as PersonaJson : <String, Object?>{};
+    return Focus(
+      focusNode: detailPaneFocus,
+      child: Column(
+        key: ValueKey(docId),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              AfButton(
+                key: const ValueKey('chief_back_to_queue_btn'),
+                onPressed: () => returnToQueue(pushHistory: true),
+                child: const Text('Вернуться к очереди'),
+              ),
+              Text(
+                d['docKind'] is String && (d['docKind'] as String).trim().isNotEmpty
+                    ? draftDisplayLabel(d)
+                    : 'Документ · ${draftDisplayLabel(d)}',
+                key: const ValueKey('chief_detail_title'),
+                softWrap: true,
+              ),
             ],
           ),
-        ),
-      ],
+          if (hasDraftAttention(d))
+            AfCard(
+              key: const ValueKey('chief_detail_attention_banner'),
+              child: Text(formatAttentionSummary(d), softWrap: true),
+            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Source document'),
+                    for (final box in boxes)
+                      if (fields.containsKey(box['field']))
+                        AfButton(
+                          onPressed: () => fields[box['field']]?.requestFocus(),
+                          child: Text(box['label'] as String),
+                        ),
+                  ],
+                ),
+              ),
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(docId),
+                    for (final n in nodes.where((n) => fields.containsKey(n['id'])))
+                      AfTextField(
+                        focusNode: fields[n['id']],
+                        readOnly: true,
+                        initialValue: d[n['id'] == 'doc_date' ? 'date' : 'number'] as String,
+                        label: n['label'] as String,
+                      ),
+                    for (var i = 0; i < lines.length; i++) ...[
+                      Builder(
+                        builder: (_) {
+                          final line = lines[i];
+                          final lineNo = lineNumberOf(line, i);
+                          final lineIssueRaw = line['issueReason'];
+                          final lineIssue = lineIssueRaw is String && lineIssueRaw.trim().isNotEmpty
+                              ? lineIssueRaw.trim()
+                              : (attention != null && attention.lineNo == lineNo ? attention.reason : '');
+                          final isIssue = lineIssue.isNotEmpty;
+                          final amountText = MoneyDto.fromJson(line['amount'] as PersonaJson).formatDisplay();
+                          final lineText = '${line['id']} $amountText';
+                          return Focus(
+                            key: ValueKey('chief_line_${docId}_$lineNo'),
+                            focusNode: _lineFocus(lineNo),
+                            child: isIssue
+                                ? AfCard(
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text('Строка $lineNo', softWrap: true),
+                                        const AfBadge('Требует внимания', role: 'status.danger'),
+                                        Text(lineText, softWrap: true),
+                                        Text(
+                                          lineIssue,
+                                          key: ValueKey('chief_line_issue_$lineNo'),
+                                          softWrap: true,
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                : Text(lineText, softWrap: true),
+                          );
+                        },
+                      ),
+                      if (lookup) ...[
+                        const Text('Line dimensions'),
+                        for (final r in (widget.page['dimensions'] as List<Object?>? ?? const <Object?>[])
+                            .whereType<PersonaJson>())
+                          AfButton(
+                            onPressed: () => setState(() {
+                              resources[lines[i]['id'] as String] = {
+                                'scopeKind': 'STOCK_SKU',
+                                'warehouseId': r['warehouse'],
+                                'itemVariantId': r['variant'],
+                              };
+                            }),
+                            child: Text("${r['warehouse']} / ${r['variant']}"),
+                          ),
+                        if (resources[lines[i]['id']] case final PersonaJson r)
+                          Text("Selected ${r['warehouseId']} / ${r['itemVariantId']}"),
+                      ],
+                    ],
+                    for (final n in nodes.where(
+                      (n) => n['queryRef'] != null && (n['id'] as String).endsWith('_preview'),
+                    )) ...[
+                      Text((n['columns'] as List<Object?>).cast<PersonaJson>().map((c) => c['title']).join(' · ')),
+                      for (final row in (d[n['id']] as List<Object?>? ?? const <Object?>[]).whereType<PersonaJson>())
+                        Text(
+                          "${row['debit_account']} · ${row['credit_account']} · ${MoneyDto.fromJson(row['amount'] as PersonaJson).formatDisplay()}",
+                        ),
+                    ],
+                    if (canPost)
+                      Focus(
+                        focusNode: widget.postTarget,
+                        canRequestFocus: false,
+                        child: AfButton(onPressed: post, child: const Text('Post document')),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     if (!widget.active) return const SizedBox();
-    if (queue.isNotEmpty) widget.bookmark(queue.first['id'] as String);
+    final activeDraft = _currentDraft;
+    if (inDetailView && activeDraft != null) widget.bookmark(activeDraft['id'] as String);
+    final emptyConfirmed = isQueueEmptyConfirmed(
+      hasDraftsArray: hasDraftsArray,
+      queueCount: queueCount,
+      queueEmptyConfirmedFlag: queueEmptyConfirmedFlag,
+      visibleQueueCount: queue.length,
+      attemptsCount: attempts.length,
+      hasError: error.isNotEmpty,
+      loading: loading,
+      hasFilter: filter.trim().isNotEmpty || searchedFilter != null,
+    );
     return Focus(
       focusNode: host,
       autofocus: true,
       onKeyEvent: key,
       child: SingleChildScrollView(
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(schema['title'] as String),
+            Text(schema['title'] as String, softWrap: true),
             AfButton(
               onPressed: () {
                 setState(() => palette = true);
-                search('');
+                unawaited(search(''));
               },
               child: const Text('Command palette'),
             ),
@@ -254,21 +1150,74 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               AfTextField(
                 autofocus: true,
                 label: 'Search drafts',
-                onChanged: search,
+                onChanged: (v) => unawaited(search(v)),
               ),
               for (final i in results)
                 AfButton(
                   onPressed: () {
                     setState(() => palette = false);
-                    fetch('=${i['id']}', true);
+                    unawaited(openDraftById(i['id'] as String, label: (i['label'] as String?) ?? ''));
                   },
                   child: Text(i['label'] as String),
                 ),
             ],
-            if (error.isNotEmpty) Text(error),
-            if (queue.isNotEmpty) document(queue.first),
+            if (error.isNotEmpty)
+              AfCard(
+                key: const ValueKey('chief_error_banner'),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(error, softWrap: true),
+                    if (errorSupportRef.isNotEmpty && !error.contains(errorSupportRef))
+                      Text('Код обращения · $errorSupportRef', softWrap: true),
+                    AfButton(
+                      key: const ValueKey('chief_retry_btn'),
+                      onPressed: loading ? null : retryLastFailed,
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            _queueHeader(emptyConfirmed),
+            if (unsavedOpen)
+              UnsavedReceiptForm(
+                draft: unsavedDraft,
+                numberController: _unsavedNumber,
+                dateController: _unsavedDate,
+                counterpartyController: _unsavedCounterparty,
+                sumController: _unsavedSum,
+                noteController: _unsavedNote,
+                orgTitle: widget.orgTitle,
+                period: widget.period,
+                onChanged: (next) => setState(() => unsavedDraft = next),
+                onClose: () => setState(() => unsavedOpen = false),
+                onReset: () => setState(_resetUnsavedControllers),
+              ),
+            if (inDetailView && activeDraft != null) document(activeDraft),
             if (section.isNotEmpty) Text(section),
-            for (final entry in statuses.entries) Text('${entry.key} ${entry.value}'),
+            for (final entry in statuses.entries) Text('${entry.key} ${entry.value}', softWrap: true),
+            for (final entry in attempts.entries)
+              if (entry.value.status == _PostAttemptStatus.uncertain)
+                AfCard(
+                  key: ValueKey('chief_attempt_uncertain_${entry.key}'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Проверяем результат · ${entry.key}', softWrap: true),
+                      Text('Ключ операции · ${entry.value.attemptKey}', softWrap: true),
+                      if (entry.value.supportRef.isNotEmpty)
+                        Text('Код обращения · ${entry.value.supportRef}', softWrap: true),
+                      if (entry.value.note.isNotEmpty) Text(entry.value.note, softWrap: true),
+                      AfButton(
+                        key: ValueKey('chief_reconcile_btn_${entry.key}'),
+                        onPressed: entry.value.reconciling ? null : () => unawaited(reconcileAttempt(entry.key)),
+                        child: const Text('Проверить результат'),
+                      ),
+                    ],
+                  ),
+                ),
           ],
         ),
       ),
