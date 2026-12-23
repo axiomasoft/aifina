@@ -8,7 +8,11 @@ use serde::Deserialize;
 
 use crate::application::month_close_dag::MonthCloseDagOrchestrator;
 use crate::domain::coa::BookScope;
+use crate::domain::month_close::finding_lookup::{
+    PreflightSnapshotWithOrigin, attach_origin_snapshot,
+};
 use crate::domain::month_close::month_close_err;
+use crate::domain::month_close::precheck::PrecheckReport;
 use crate::ports::month_close::{
     ConfigureMonthClosePolicyCommand, MonthCloseRepository, RunMonthCloseCommand,
     SetMonthCloseInputsCommand,
@@ -151,6 +155,21 @@ pub fn parse_query(key: &str, raw: &str) -> Result<Option<MonthCloseQuery>, Prob
         },
         _ => return Ok(None),
     }))
+}
+
+/// Attaches immutable v2 origin references and preserves the exact legacy v1 JCS snapshot.
+pub fn attach_preflight_origin(
+    report: PrecheckReport,
+    org_id: &str,
+    book_code: BookScope,
+    include_copilot_translation: bool,
+) -> Result<PreflightSnapshotWithOrigin, ProblemDetails> {
+    attach_origin_snapshot(
+        report,
+        org_id,
+        book_code.as_str(),
+        include_copilot_translation,
+    )
 }
 
 /// Dispatches a registered month-close write command inside the caller's open transaction.

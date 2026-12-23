@@ -4,6 +4,8 @@
 pub mod cost_allocation;
 /// Stage 9: 3-channel balance-sheet deferred tax (`PBU 18/02` Order No. 121n).
 pub mod deferred_tax;
+/// Lookup resolution and pre-translation snapshot preservation for `FindingReferenceV2`.
+pub mod finding_lookup;
 /// Versioned (`v2`) month-close finding references distinguishing origin across catalogs.
 pub mod finding_ref;
 /// Typed zero-float stage input structures loaded transactionally for `MonthCloseDAG`.
