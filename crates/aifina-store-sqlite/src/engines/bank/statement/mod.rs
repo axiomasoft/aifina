@@ -4,6 +4,7 @@ mod draft;
 pub(crate) mod intent;
 pub mod model;
 pub(super) mod resolution;
+pub(crate) mod stage;
 /// Persisted bank statement row codecs and SQL loaders.
 pub use aifina_treasury::adapters::sql::statement_rows as rows;
 use aifina_treasury::dedup::IncrementalPositionMode;
@@ -30,14 +31,9 @@ use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
     WireMoney, jcs_sha256_hex,
 };
-use aifina_parser_sandbox::{SandboxedParserHost, resolve_parser_worker_binary};
-use aifina_ports::{
-    RawBankStatementBatch,
-    tabular::{BankFileCatalog, BankFileFormat, BankStatementParserPort},
-};
+use aifina_ports::{RawBankStatementBatch, tabular::BankFileFormat};
 use aifina_tax::ports::TaxStorePort;
 use aifina_treasury::dedup::{StatementDedupEngine, StatementScope};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -90,7 +86,7 @@ struct ImportFile {
     file_base64: String,
 }
 
-struct Account {
+pub(crate) struct Account {
     id: PrefixedUlid,
     currency: CurrencyCode,
     exponent: u8,
@@ -133,71 +129,31 @@ pub(crate) async fn import_file(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let cmd: ImportFile = serde_json::from_str(raw).map_err(invalid)?;
-    DateRange::new(cmd.period.start(), cmd.period.end()).map_err(invalid)?;
-    let catalog = accounts(db, ctx, &cmd.connection_id).await?;
-    let request = BankFileCatalog {
-        format: cmd.format,
-        period: cmd.period,
-        accounts: catalog
-            .iter()
-            .map(|(n, a)| (n.clone(), (a.currency, a.exponent)))
-            .collect(),
-    };
-    if cmd.file_base64.len() > aifina_parser_sandbox::ipc::MAX_IPC_FRAME_BYTES.div_ceil(3) * 4 {
-        return Err(invalid("statement exceeds worker capacity"));
-    }
-    let worker = resolve_parser_worker_binary().ok_or_else(|| {
-        ProblemDetails::from_code("aifina.parser.unavailable", "parser worker unavailable")
-            .with_status(503)
-    })?;
-    let file = SandboxedParserHost::new(worker, None).parse_statement(
-        &request,
-        &STANDARD.decode(&cmd.file_base64).map_err(invalid)?,
-    )?;
-    // Outer totals are validated in isolation but deliberately absent from
-    // daily_balances. Bind these accounts to the source file as well.
-    let envelopes: BTreeSet<_> = file
-        .batches
-        .iter()
-        .filter(|b| cmd.format == BankFileFormat::ClientBank && b.period.start() != b.period.end())
-        .map(|b| b.account20.clone())
-        .collect();
-    let source = (!envelopes.is_empty())
-        .then(|| jcs_sha256_hex(&cmd.file_base64))
-        .transpose()
-        .map_err(invalid)?;
+    let mut staged = stage::parse_without_merge(
+        db,
+        ctx,
+        &cmd.connection_id,
+        cmd.format,
+        cmd.period,
+        &cmd.file_base64,
+        None,
+    )
+    .await?;
     let mut imports = Vec::new();
-    // A file can contain several dated sections for one account. Merge movements
-    // together before applying any final-day hold expiration.
-    let mut batches = BTreeMap::<String, RawBankStatementBatch>::new();
-    for batch in file.batches {
-        if let Some(prior) = batches.get_mut(&batch.account20) {
-            prior.period = DateRange::new(
-                prior.period.start().min(batch.period.start()),
-                prior.period.end().max(batch.period.end()),
-            )
-            .map_err(invalid)?;
-            prior.entries.extend(batch.entries);
-        } else {
-            batches.insert(batch.account20.clone(), batch);
-        }
-    }
-    let mut evidence = BTreeMap::<String, DailyPairs>::new();
-    for (key, pair) in file.daily_balances {
-        let (number, date) = key.rsplit_once(':').ok_or_else(|| invalid("balance key"))?;
-        let day = BusinessDate::parse(date).map_err(invalid)?;
-        evidence.entry(number.into()).or_default().insert(day, pair);
-    }
-    for (number, batch) in batches {
-        let account = catalog
+    for (number, batch) in staged.batches {
+        let account = staged
+            .catalog
             .get(&number)
             .ok_or_else(|| invalid("unknown account"))?;
-        let pairs = evidence.remove(&number).unwrap_or_default();
-        let envelope = source.as_deref().filter(|_| envelopes.contains(&number));
+        let pairs = staged.evidence.remove(&number).unwrap_or_default();
+        let envelope = staged
+            .source
+            .as_deref()
+            .filter(|_| staged.envelopes.contains(&number));
         imports.push(merge(db, ctx, account, &batch, pairs, envelope, false).await?);
     }
     encode(
-        &serde_json::json!({"aggregateId":cmd.connection_id,"imports":imports,"unknownAccounts":file.unknown_accounts}),
+        &serde_json::json!({"aggregateId":staged.connection_id,"imports":imports,"unknownAccounts":staged.unknown_accounts}),
     )
 }
 

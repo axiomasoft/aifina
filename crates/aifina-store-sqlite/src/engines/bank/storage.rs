@@ -143,6 +143,16 @@ pub async fn enqueue(
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
+        aifina_treasury::statement_import::STAGE_FILE_COMMAND => {
+            return statement::stage::stage_file_preview(
+                db,
+                ctx,
+                raw,
+                &aifina_treasury::statement_import::ImportContractPolicy::v2_enabled(),
+                None,
+            )
+            .await;
+        }
         aifina_treasury::statement_import::REQUEST_SYNC_COMMAND => {
             return statement::intent::enqueue_review_sync(
                 db,
