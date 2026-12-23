@@ -36,7 +36,30 @@ server {
     add_header Referrer-Policy "no-referrer" always;
     add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
 
+    # Never serve SPA HTML fallback for API, MCP, WebSocket, or health probe paths.
+    location ~ ^/(?:api|mcp|ws|healthz|readyz)(?:/|$) {
+        default_type application/problem+json;
+        return 404 '{"type":"about:blank","title":"Not Found","status":404,"code":"aifina.route.not_found"}';
+    }
+
+    # Missing static assets and embedded bundles must fail with 404, never index.html.
+    location ^~ /assets/ {
+        try_files $uri =404;
+    }
+
+    location ^~ /embed/ {
+        try_files $uri =404;
+    }
+
+    location ~* \.(?:js|mjs|css|json|map|wasm|png|jpe?g|gif|svg|ico|webp|woff2?)$ {
+        try_files $uri =404;
+    }
+
+    # SPA HTML fallback is restricted strictly to GET/HEAD document navigation.
     location / {
+        limit_except GET HEAD {
+            deny all;
+        }
         try_files $uri $uri/ /index.html;
     }
 }
