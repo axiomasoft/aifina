@@ -10,12 +10,13 @@ export interface UnsavedReceiptDraft {
   readonly number: string;
   readonly date: string;
   readonly counterparty: string;
+  readonly counterpartyId?: string;
   readonly sumText: string;
   readonly note: string;
 }
 
 export function createEmptyReceiptDraft(date = ''): UnsavedReceiptDraft {
-  return {number: '', date, counterparty: '', sumText: '', note: ''};
+  return {number: '', date, counterparty: '', counterpartyId: '', sumText: '', note: ''};
 }
 
 export function hasUnsavedContent(draft: UnsavedReceiptDraft): boolean {
@@ -23,6 +24,7 @@ export function hasUnsavedContent(draft: UnsavedReceiptDraft): boolean {
     draft.number.trim()
     || draft.date.trim()
     || draft.counterparty.trim()
+    || draft.counterpartyId?.trim()
     || draft.sumText.trim()
     || draft.note.trim(),
   );

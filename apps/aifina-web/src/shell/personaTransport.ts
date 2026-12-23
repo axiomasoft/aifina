@@ -33,6 +33,39 @@ export type ReconcileResult =
   | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
   | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};
+export type SupplierMatchCandidate = {
+  readonly partyId:string;
+  readonly name:string;
+  readonly kind?:string;
+  readonly dedupFingerprint?:string|null;
+  readonly matchReason?:string;
+};
+export type SupplierMatchInput = {
+  readonly name:string;
+  readonly dedupFingerprint?:string;
+  readonly searchQuery?:string;
+  readonly kind?:'org';
+};
+export type SupplierMatchResult = {
+  readonly matches:SupplierMatchCandidate[];
+  readonly duplicateFound:boolean;
+  readonly legacyResponse?:boolean;
+};
+export type SupplierCreateInput = {
+  readonly name:string;
+  readonly dedupFingerprint?:string;
+  readonly confirmCreate?:boolean;
+  readonly checkDuplicates?:boolean;
+  readonly kind?:'org';
+  readonly idempotencyKey:string;
+};
+export type SupplierCreateResult = {
+  readonly partyId:string;
+  readonly name:string;
+  readonly kind:string;
+  readonly idempotencyReplayed?:boolean;
+  readonly cmdReceiptId?:string|null;
+};
 export interface PersonaTransport {
   shell(signal?:AbortSignal):Promise<Navigation>;
   activate(role:string,signal?:AbortSignal):Promise<void>;
@@ -42,16 +75,18 @@ export interface PersonaTransport {
   seats?:SeatLeaseApi;
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
+  matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
+  createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
-export async function request<T>(
+async function requestWithResponse<T>(
   path:string,
   body?:object,
   key?:string,
   signal?:AbortSignal,
   seatGrant?:SeatLeaseGrant,
-):Promise<T>{
+):Promise<{data:T; response:Response}>{
   const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
   if(key) headers['Idempotency-Key']=key;
   if(seatGrant) headers['X-Seat-Grant']=seatGrantHeader(seatGrant);
@@ -62,7 +97,55 @@ export async function request<T>(
   if(!isJsonContentType(response.headers.get('content-type'))){
     throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
   }
-  return parseWireJson(await response.text()) as T;
+  return {data:parseWireJson(await response.text()) as T, response};
+}
+
+export async function request<T>(
+  path:string,
+  body?:object,
+  key?:string,
+  signal?:AbortSignal,
+  seatGrant?:SeatLeaseGrant,
+):Promise<T>{
+  return (await requestWithResponse<T>(path,body,key,signal,seatGrant)).data;
+}
+
+function makePartyRequestKey(prefix:string):string {
+  const raw = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '')
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+  return `${prefix}${raw}`.slice(0, 128);
+}
+
+function parsePartyMatchEnvelope(raw:unknown):SupplierMatchResult {
+  if(!raw || typeof raw !== 'object') return {matches:[], duplicateFound:false, legacyResponse:true};
+  const env = raw as Record<string,unknown>;
+  const data = env['data'] && typeof env['data'] === 'object' ? env['data'] as Record<string,unknown> : env;
+  if(!Array.isArray(data['matches'])){
+    return {matches:[], duplicateFound:false, legacyResponse:true};
+  }
+  const matches:SupplierMatchCandidate[]=[];
+  for(const item of data['matches']){
+    if(!item || typeof item !== 'object') continue;
+    const row = item as Record<string,unknown>;
+    const partyId = typeof row['partyId'] === 'string' ? row['partyId'] : '';
+    if(!partyId) continue;
+    const name = typeof row['name'] === 'string' && row['name'] ? row['name'] : partyId;
+    const candidate:SupplierMatchCandidate = {
+      partyId,
+      name,
+      ...(typeof row['kind'] === 'string' ? {kind:row['kind']} : {}),
+      ...(typeof row['dedupFingerprint'] === 'string' || row['dedupFingerprint'] === null
+        ? {dedupFingerprint:row['dedupFingerprint'] as string|null}
+        : {}),
+      ...(typeof row['matchReason'] === 'string' ? {matchReason:row['matchReason']} : {}),
+    };
+    matches.push(candidate);
+  }
+  return {
+    matches,
+    duplicateFound:data['duplicateFound'] === true || matches.length > 0,
+  };
 }
 export const personaTransport:PersonaTransport={
   shell:signal=>request('ui/shell',undefined,undefined,signal),
@@ -96,6 +179,49 @@ export const personaTransport:PersonaTransport={
   lookupJournal:async (docId,signal)=>{
     const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal);
     return linked.journalEntryId ?? null;
+  },
+  matchSuppliers:async (input,signal)=>{
+    const body:Record<string,unknown>={
+      kind:input.kind??'org',
+      name:input.name.trim(),
+      matchOnly:true,
+    };
+    const fp=input.dedupFingerprint?.trim();
+    if(fp)body['dedupFingerprint']=fp;
+    const sq=input.searchQuery?.trim();
+    if(sq)body['searchQuery']=sq;
+    const raw=await request<unknown>('org/parties',body,makePartyRequestKey('idem_pm_'),signal);
+    return parsePartyMatchEnvelope(raw);
+  },
+  createSupplier:async (input,signal)=>{
+    const body:Record<string,unknown>={
+      kind:input.kind??'org',
+      name:input.name.trim(),
+      checkDuplicates:input.checkDuplicates??true,
+    };
+    const fp=input.dedupFingerprint?.trim();
+    if(fp)body['dedupFingerprint']=fp;
+    if(input.confirmCreate===true)body['confirmCreate']=true;
+    const {data,response}=await requestWithResponse<unknown>('org/parties',body,input.idempotencyKey,signal);
+    if(!data || typeof data !== 'object'){
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const env=data as Record<string,unknown>;
+    const payload=env['data'] && typeof env['data'] === 'object' ? env['data'] as Record<string,unknown> : env;
+    const meta=env['meta'] && typeof env['meta'] === 'object' ? env['meta'] as Record<string,unknown> : {};
+    const partyId=typeof payload['partyId'] === 'string' ? payload['partyId'] : '';
+    if(!partyId){
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const replayed=response.headers.get('x-idempotency-replayed')==='true' || meta['idempotencyReplayed']===true;
+    const cmdReceiptId=typeof meta['cmdReceiptId'] === 'string' ? meta['cmdReceiptId'] : null;
+    return {
+      partyId,
+      name:typeof payload['name'] === 'string' && payload['name'] ? payload['name'] : input.name.trim(),
+      kind:typeof payload['kind'] === 'string' && payload['kind'] ? payload['kind'] : (input.kind??'org'),
+      idempotencyReplayed:replayed,
+      cmdReceiptId,
+    };
   },
   reconcilePost:async (docId,_expectedRevision,_idempotencyKey,signal)=>{
     try{

@@ -39,6 +39,30 @@ export function readRequestId(response: Response, payload?: unknown): string {
   return '';
 }
 
+export interface ProblemViolation {
+  readonly field: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+function parseViolations(data: unknown): readonly ProblemViolation[] {
+  if (!data || typeof data !== 'object' || !('violations' in data)) return [];
+  const raw = (data as Record<string, unknown>)['violations'];
+  if (!Array.isArray(raw)) return [];
+  const out: ProblemViolation[] = [];
+  for (const item of raw) {
+    if (out.length >= 50) break;
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const field = typeof row['field'] === 'string' ? row['field'] : '';
+    const code = typeof row['code'] === 'string' ? row['code'] : '';
+    const message = typeof row['message'] === 'string' ? row['message'] : '';
+    if (!code && !message) continue;
+    out.push({ field, code, message });
+  }
+  return out;
+}
+
 /** Keep the server code for display and the retry decision for callers, without copying diagnostic text. */
 export class HttpProblem extends Error {
   private constructor(
@@ -46,6 +70,7 @@ export class HttpProblem extends Error {
     readonly code: string,
     readonly retryable: boolean,
     readonly requestId: string = '',
+    readonly violations: readonly ProblemViolation[] = [],
   ) {
     super(code || 'HTTP ' + status);
     this.name = 'HttpProblem';
@@ -58,6 +83,7 @@ export class HttpProblem extends Error {
   static async from(response: Response): Promise<HttpProblem> {
     const data: unknown = await response.json().catch(() => null);
     const requestId = readRequestId(response, data);
+    const violations = parseViolations(data);
     if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
       && /^(?:(?:aifina|axioma)\.[a-z0-9_.-]{1,96}|[A-Z][A-Z0-9_]{2,63})$/.test(data.code)) {
       return new HttpProblem(
@@ -65,8 +91,9 @@ export class HttpProblem extends Error {
         data.code,
         'retryable' in data && data.retryable === true,
         requestId,
+        violations,
       );
     }
-    return new HttpProblem(response.status, '', false, requestId);
+    return new HttpProblem(response.status, '', false, requestId, violations);
   }
 }

@@ -742,6 +742,24 @@ const workbenchApi=computed<PersonaTransport>(()=>{
     !c.signal?.aborted && c.seq===scopeSeq.value && c.org===activeOrg.value;
   return {
     ...api,
+    ...(api.matchSuppliers ? {
+      matchSuppliers: async (input, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.matchSuppliers!(input, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        return result;
+      },
+    } : {}),
+    ...(api.createSupplier ? {
+      createSupplier: async (input, signal) => {
+        const c = capture();
+        const merged = signal && c.signal ? AbortSignal.any([signal, c.signal]) : (signal ?? c.signal);
+        const result = await api.createSupplier!(input, merged);
+        if (!stillCurrent(c)) throw new DOMException('Scope changed', 'AbortError');
+        return result;
+      },
+    } : {}),
     search:async q=>{
       const c=capture();
       const items=await api.search(q);
