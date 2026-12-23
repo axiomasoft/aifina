@@ -212,6 +212,22 @@ pub(super) async fn report(
     }
     let mut scrubbed = page.data;
     vault.mask(&mut scrubbed);
+    if tool == CHECKS {
+        let fresh = crate::authz_queries::report_context(host.authz, &ctx, now)?;
+        if fresh.policy_epoch != ctx.policy_epoch
+            || fresh.staff_epoch != ctx.staff_epoch
+            || fresh.org_id != ctx.org_id
+            || fresh.active_role_id != ctx.active_role_id
+        {
+            return Err(forbidden());
+        }
+        scrubbed = super::close_findings_guard::filter_close_findings(
+            scrubbed,
+            ctx.org_id.as_str(),
+            book,
+            period,
+        )?;
+    }
     let mut masked_args = args.clone();
     vault.mask(&mut masked_args);
     let mut metadata = json!({"fingerprint":fingerprint,"request":request,"scope":scope});

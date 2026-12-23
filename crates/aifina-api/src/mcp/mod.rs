@@ -13,6 +13,7 @@
 pub(crate) mod app;
 pub mod catalog;
 pub mod claim_check;
+mod close_findings_guard;
 pub mod disclosure;
 mod federation;
 #[cfg(test)]
