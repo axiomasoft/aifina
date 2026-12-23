@@ -143,6 +143,16 @@ pub async fn enqueue(
         payment_orders::CREATE => return payment_orders::create(db, ctx, raw).await,
         DRAFT => return payment_orders::enqueue(db, ctx, raw, idem, now).await,
         statement::IMPORT => return statement::import_file(db, ctx, raw).await,
+        aifina_treasury::statement_import::REQUEST_SYNC_COMMAND => {
+            return statement::intent::enqueue_review_sync(
+                db,
+                ctx,
+                raw,
+                idem,
+                &aifina_treasury::statement_import::ImportContractPolicy::v2_enabled(),
+            )
+            .await;
+        }
         statement::resolution::COMMAND => {
             return statement::resolution::resolve(db, ctx, raw, now).await;
         }
@@ -351,6 +361,10 @@ pub async fn query(
         payment_orders::VIEW => payment_orders::view(db, ctx, filters).await,
         CONNECTIONS => connections(db, ctx).await,
         statement::TRANSACTIONS => statement::transactions(db, ctx).await,
+        aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY => {
+            scope(db, ctx).await?;
+            statement::intent::lookup_by_intent(db, ctx, filters).await
+        }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;
             statement::model::preview(db, ctx, filters).await

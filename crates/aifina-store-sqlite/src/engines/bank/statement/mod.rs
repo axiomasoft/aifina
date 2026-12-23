@@ -1,6 +1,7 @@
 //! Bank command and query adapters shared by the PostgreSQL and standalone writers.
 mod balance;
 mod draft;
+pub(crate) mod intent;
 pub mod model;
 pub(super) mod resolution;
 /// Persisted bank statement row codecs and SQL loaders.
