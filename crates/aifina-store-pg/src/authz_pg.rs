@@ -405,3 +405,57 @@ pub async fn commit_audited_pg_read<T>(
     tx.commit().await?;
     Ok(payload)
 }
+
+/// Persisted `public.authz_user_role` joined with `public.authz_role.key` for boot hydration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedUserRoleRow {
+    /// Assignment ID (`asn_...`).
+    pub id: String,
+    /// User ID (`usr_...`).
+    pub user_id: String,
+    /// Role key (`builtin.*` or org-scoped custom key).
+    pub role_key: String,
+    /// Assignment activation timestamp (epoch seconds).
+    pub valid_from_secs: i64,
+    /// Optional expiry timestamp (epoch seconds).
+    pub valid_to_secs: Option<i64>,
+    /// Principal that granted the role.
+    pub granted_by: String,
+    /// Grant reason metadata.
+    pub grant_reason: String,
+}
+
+/// Reads active role assignments for `org_id` inside a fenced read-only `TenantTx`.
+pub async fn query_active_user_role_assignments_in_tx(
+    tx: &mut TenantTx<'_>,
+    org_id: &str,
+) -> Result<Vec<PersistedUserRoleRow>, PgStoreError> {
+    let rows = sqlx::query(
+        "SELECT ur.id, ur.user_id, r.key AS role_key, ur.valid_from, ur.valid_to, \
+                ur.granted_by, ur.grant_reason \
+         FROM public.authz_user_role ur \
+         JOIN public.authz_role r \
+           ON r.id = ur.role_id \
+          AND (r.org_id IS NULL OR r.org_id = ur.org_id) \
+         WHERE ur.org_id = $1 \
+           AND UPPER(r.status) = 'ACTIVE' \
+         ORDER BY ur.valid_from ASC, ur.id ASC",
+    )
+    .bind(org_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|e| crate::tenant_tx::map_sqlx_error(e, org_id))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| PersistedUserRoleRow {
+            id: r.get("id"),
+            user_id: r.get("user_id"),
+            role_key: r.get("role_key"),
+            valid_from_secs: r.get("valid_from"),
+            valid_to_secs: r.get("valid_to"),
+            granted_by: r.get("granted_by"),
+            grant_reason: r.get("grant_reason"),
+        })
+        .collect())
+}

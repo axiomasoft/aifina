@@ -81,6 +81,14 @@ impl PersonaRoleRegistry {
         Ok(self.bump_rules_version(&org_id))
     }
 
+    /// Returns `true` if an assignment with `(org_id, id)` is already loaded.
+    #[must_use]
+    pub fn has_assignment_id(&self, org_id: &OrgId, id: &str) -> bool {
+        self.assignments
+            .iter()
+            .any(|a| &a.org_id == org_id && a.id == id)
+    }
+
     /// Revokes a user's role grant and bumps `authz_rules_version` atomically.
     pub fn revoke_user_role(&mut self, org_id: &OrgId, user_id: &str, role_id: &str) -> u64 {
         self.assignments

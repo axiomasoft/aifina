@@ -19,6 +19,8 @@ use tokio_util::sync::CancellationToken as Stop;
 pub const BFF_SESSION_COOKIE_NAME: &str = "__Host-af_sess";
 /// Mandatory CSRF header paired with `Sec-Fetch-Site: same-origin` and exact `Origin`.
 pub const BFF_CSRF_HEADER_NAME: &str = "X-Axioma-CSRF";
+const DEFAULT_BFF_ALLOWED_ORIGIN: &str = "https://app.aifina.ru";
+const BFF_ALLOWED_ORIGINS_ENV: &str = "AIFINA_BFF_ALLOWED_ORIGINS";
 const ACRS: &str = "urn:axioma:acr:stepup:mfa|urn:axioma:acr:stepup:otp|aal2|aal3";
 const E_POL: &str = "aifina.auth.policy_epoch_stale";
 const E_STF: &str = "aifina.auth.partner_staff_revoked";
@@ -130,6 +132,28 @@ pub fn parse_host_session_cookie(hdrs: &H) -> Res<Option<String>> {
     }
     Ok(vals.into_iter().next().filter(|v| !v.is_empty()))
 }
+fn bff_origin_allowed_with_list(origin: Option<&str>, allowlist: Option<&str>) -> bool {
+    let Some(origin) = origin.map(str::trim) else {
+        return false;
+    };
+    if origin.is_empty() || origin == "null" {
+        return false;
+    }
+    match allowlist {
+        Some(list) if !list.trim().is_empty() => list
+            .split(',')
+            .map(str::trim)
+            .filter(|allowed| !allowed.is_empty() && *allowed != "null" && *allowed != "*")
+            .any(|allowed| eq_ct(allowed, origin)),
+        _ => eq_ct(DEFAULT_BFF_ALLOWED_ORIGIN, origin),
+    }
+}
+
+fn bff_origin_allowed(headers: &H) -> bool {
+    let env_list = std::env::var(BFF_ALLOWED_ORIGINS_ENV).ok();
+    bff_origin_allowed_with_list(hdr(headers, header::ORIGIN.as_str()), env_list.as_deref())
+}
+
 pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -> Res<AuthRes<'a>> {
     let cookie = parse_host_session_cookie(h)?;
     let u = |msg: &str| pr("aifina.auth.unauthenticated", msg, 401);
@@ -151,7 +175,7 @@ pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -
     st.apply_session_persona_override(&mut sess);
     let safe = matches!(*m, M::GET | M::HEAD | M::OPTIONS);
     let sfs = hdr(h, "Sec-Fetch-Site") == Some("same-origin");
-    let orig = hdr(h, header::ORIGIN.as_str()) == Some("https://app.aifina.ru");
+    let orig = bff_origin_allowed(h);
     let ok = safe || (sfs && orig && eq_ct(hdr(h, BFF_CSRF_HEADER_NAME).unwrap_or(""), &csrf));
     ok.then_some(())
         .ok_or_else(|| pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403))?;
@@ -263,4 +287,45 @@ pub(crate) async fn handle_bff_logout(State(st): AppSt, h: H) -> Response<Body> 
         let _ = st.bff_sessions.0.lock().map(|mut g| g.remove(&cid));
     }
     cookie_resp(Sc::OK, &json!({"loggedOut": true}), "; Max-Age=0")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bff_origin_allowed_with_list;
+
+    #[test]
+    fn bff_origin_allowlist_defaults_strict_and_rejects_wildcards_or_null() {
+        assert!(bff_origin_allowed_with_list(
+            Some("https://app.aifina.ru"),
+            None
+        ));
+        assert!(!bff_origin_allowed_with_list(
+            Some("https://127.0.0.1:35501"),
+            None
+        ));
+        assert!(bff_origin_allowed_with_list(
+            Some("https://app.aifina.ru"),
+            Some("   ")
+        ));
+        let custom = Some("https://app.aifina.ru, https://127.0.0.1:35501, * , null");
+        assert!(bff_origin_allowed_with_list(
+            Some("https://127.0.0.1:35501"),
+            custom
+        ));
+        assert!(bff_origin_allowed_with_list(
+            Some("https://app.aifina.ru"),
+            custom
+        ));
+        assert!(!bff_origin_allowed_with_list(
+            Some("https://127.0.0.1:35501/"),
+            custom
+        ));
+        assert!(!bff_origin_allowed_with_list(Some("null"), custom));
+        assert!(!bff_origin_allowed_with_list(Some("*"), custom));
+        assert!(!bff_origin_allowed_with_list(
+            Some("https://evil.example"),
+            custom
+        ));
+        assert!(!bff_origin_allowed_with_list(None, custom));
+    }
 }

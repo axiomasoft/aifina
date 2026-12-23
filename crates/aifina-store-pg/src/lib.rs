@@ -53,10 +53,10 @@ pub use authority::{
     VerifiedAuthorityClaims, external_effect_idempotency_key, generate_lineage_uuid_v4,
 };
 pub use authz_pg::{
-    EXECUTIVE_PAYROLL_ABILITY_KEY, bump_authz_rules_version_in_tx, commit_audited_pg_read,
-    insert_authz_read_audit_in_tx, insert_sys_audit_record_in_tx,
-    persist_last_active_persona_in_tx, query_journal_lines_fls_at_in_tx,
-    query_journal_lines_fls_in_tx, read_current_8guc_context,
+    EXECUTIVE_PAYROLL_ABILITY_KEY, PersistedUserRoleRow, bump_authz_rules_version_in_tx,
+    commit_audited_pg_read, insert_authz_read_audit_in_tx, insert_sys_audit_record_in_tx,
+    persist_last_active_persona_in_tx, query_active_user_role_assignments_in_tx,
+    query_journal_lines_fls_at_in_tx, query_journal_lines_fls_in_tx, read_current_8guc_context,
 };
 pub use migration::{
     CATCHUP_TAIL_MAX_ROWS, CUTOVER_HARD_WATCHDOG_MS, CUTOVER_LOCK_TIMEOUT_MS,

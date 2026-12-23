@@ -185,6 +185,20 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
         "authority boot admission passed for hosted orgs"
     );
 
+    if let Some(router) = state.placement_router.as_deref() {
+        let hydrated_roles = aifina_api::authz_runtime::hydrate_authz_from_pg(
+            &state.authz,
+            router,
+            default_pod_id.as_deref(),
+        )
+        .await
+        .map_err(|p| format!("authz boot hydration failed ({}: {})", p.code, p.detail))?;
+        tracing::info!(
+            hydrated_roles,
+            "hydrated active authz role assignments from PostgreSQL"
+        );
+    }
+
     if let Some(hub) = &hub {
         if verified_count != 1 {
             return Err("expected one local placement".into());

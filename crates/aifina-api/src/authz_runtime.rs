@@ -3,7 +3,10 @@
 //! persistent `StickyPayrollRouter`, session-local `PiiScrubber`, and fail-closed `AuditRead` `Δ1`).
 
 mod decisions;
+mod pg_hydrate;
 mod sessions;
+
+pub use pg_hydrate::hydrate_authz_from_pg;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
