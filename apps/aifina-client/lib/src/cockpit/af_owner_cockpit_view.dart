@@ -30,12 +30,28 @@ class AfOwnerCockpitView extends StatelessWidget {
                 label: b['intent'] as String,
                 child: AfCard(
                   key: ValueKey(n['id'] as String),
-                  child: AfListTile(
-                    title: Text(n['label'] as String),
-                    subtitle: Text(
-                      'Comparison ${money(b['comparison'])}${b['scheduledDays'] == null ? '' : ' · ${(b['scheduledDays'] as List<Object?>).join(' / ')}'}',
-                    ),
-                    trailing: Text(money(b['value'])),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final title = Text(n['label'] as String, softWrap: true);
+                      final subtitle = Text(
+                        'Comparison ${money(b['comparison'])}${b['scheduledDays'] == null ? '' : ' · ${(b['scheduledDays'] as List<Object?>).join(' / ')}'}',
+                        softWrap: true,
+                      );
+                      final trailing = Text(money(b['value']), softWrap: true);
+                      final stacked = constraints.maxWidth < 400 || MediaQuery.textScalerOf(context).scale(14) > 18;
+                      if (stacked) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 4,
+                          children: [title, trailing, subtitle],
+                        );
+                      }
+                      return AfListTile(
+                        title: title,
+                        subtitle: subtitle,
+                        trailing: trailing,
+                      );
+                    },
                   ),
                 ),
               ),
