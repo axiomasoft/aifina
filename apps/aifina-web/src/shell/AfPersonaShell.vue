@@ -20,11 +20,13 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort;registry?:ContributionRegistry}>();
-const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean]}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined}>();
+const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''),error=ref('');
-const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false);
+const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
+const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
+const scopeSeq=ref(0),bookmarkOrg=ref('');
 const form=ref<InstanceType<typeof AfFormRenderer>>();
 const session=shallowRef<AbortController>();
 const dialog=ref<HTMLDialogElement>(),signing=ref(false),signed=ref(false);
@@ -74,7 +76,31 @@ async function deliver(kind:string,target:string,id:string){
   return targets.deliver({id,target,kind:'focus',formSession:targets.session});
 }
 let bridge:Promise<SigningBridgePort>|undefined;
+function isAbort(e:unknown):boolean {
+  return (e instanceof DOMException && e.name==='AbortError')
+    || (e instanceof Error && e.name==='AbortError');
+}
+function isSchemaError(e:unknown):e is Error {
+  return e instanceof Error && (
+    e.message==='UNSUPPORTED_UI_SCHEMA_VERSION'
+    || e.message==='UNALLOWED_PARENT'
+    || e.message.startsWith('UNALLOWED_CHILD:')
+    || e.message.startsWith('DUPLICATE_NODE_ID:')
+    || e.message.startsWith('AXF_MAX_CONTAINER_DEPTH_EXCEEDED:')
+  );
+}
+function matchesExpectedOrg(expected:string,result:Page):boolean {
+  if(!expected)return true;
+  if(result.orgId && result.orgId!==expected)return false;
+  if(result.drafts && result.drafts.some(d=>d.orgId && d.orgId!==expected))return false;
+  return true;
+}
 function problem(e:unknown) {
+  if (isAbort(e)) return;
+  if (isSchemaError(e)) {
+    error.value = `Неподдерживаемая версия схемы экрана (${e.message}). Обновите клиент и повторите.`;
+    return;
+  }
   if (e instanceof PersonaProblem) {
     const ref = e.requestId ? ` · Код обращения: ${e.requestId}` : '';
     if (e.code === 'aifina.transport.unexpected_content_type') {
@@ -90,62 +116,147 @@ function problem(e:unknown) {
   }
   error.value = 'Unable to open workspace';
 }
+function notifyScope(role=active.value?.role??attemptedRole.value) {
+  emit('scopeChange',{orgId:activeOrg.value,orgTitle:activeOrgTitle.value,role});
+}
 function retry(){reload.value++;}
+function backToCompanies(){
+  reset(true);
+  choices.value=[];
+  emit('returnToCompanies');
+}
 function open(panelName:Panel){panel.value=panel.value===panelName?'':panelName;}
-function reset() {
+function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   error.value=panel.value=section.value=domain.value=entry.value='';
-  signed.value=reversed.value=false;
+  signed.value=reversed.value=mismatch.value=false;
   selected.value=undefined;
   localRegistry.value=new ContributionRegistry();
   dialog.value?.close();
-  page.value=active.value=undefined;
+  page.value=active.value=chief.value=undefined;
+  if(clearOrgState){
+    lastDraft.value='';
+    bookmarkOrg.value='';
+    attemptedRole.value='';
+  }
+}
+function rejectOrgMismatch(){
+  reset(true);
+  mismatch.value=true;
+  error.value='Контекст компании не совпадает с выбранной областью. Документ не открыт.';
 }
 async function select(d:Destination,activate=true) {
   const signal=session.value?.signal;
   if(!signal || signal.aborted || (activate && busy.value) || !roles.includes(d.role as PersonaId))return;
-  reset();
+  const seq=++scopeSeq.value;
+  const expectedOrg=activeOrg.value;
+  reset(false);
+  attemptedRole.value=d.role;
+  notifyScope(d.role);
   busy.value=true;
   try {
     if(activate)await props.api.activate(d.role,signal);
-    if(signal.aborted)return;
-    const after=d.role==='chief_accountant' && lastDraft.value?'='+lastDraft.value:'';
+    if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
+    const reuseBookmark=d.role==='chief_accountant' && lastDraft.value && (!expectedOrg || bookmarkOrg.value===expectedOrg);
+    const after=reuseBookmark?'='+lastDraft.value:'';
     const result=await props.api.screen(d.screenKey,after,signal);
-    if(signal.aborted)return;
+    if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
+    if(!matchesExpectedOrg(expectedOrg,result)){
+      rejectOrgMismatch();
+      return;
+    }
     active.value=d;
+    attemptedRole.value=d.role;
     page.value=result;
     if(d.role==='chief_accountant')chief.value=result;
-  } catch(e){if(!signal.aborted)problem(e);}
-  finally {if(!signal.aborted)busy.value=false;}
+    notifyScope(d.role);
+  } catch(e){if(!signal.aborted && seq===scopeSeq.value)problem(e);}
+  finally {if(!signal.aborted && seq===scopeSeq.value)busy.value=false;}
 }
-watch([()=>props.api,reload],async ([api])=>{
+watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
   const controller=new AbortController();
   session.value=controller;
   onWatcherCleanup(()=>controller.abort());
-  reset();
-  lastDraft.value='';
-  chief.value=undefined;
+  const seq=++scopeSeq.value;
+  const nextOrg=orgId??'';
+  const orgChanged=nextOrg!==activeOrg.value;
+  activeOrg.value=nextOrg;
+  activeOrgTitle.value=props.orgTitle??(orgChanged?'':activeOrgTitle.value);
+  reset(orgChanged);
   choices.value=[];
+  notifyScope('');
   busy.value=true;
   try {
     const nav=await api.shell(controller.signal);
-    if(controller.signal.aborted)return;
+    if(controller.signal.aborted || seq!==scopeSeq.value)return;
+    if(nextOrg && nav.orgId && nav.orgId!==nextOrg){
+      rejectOrgMismatch();
+      return;
+    }
+    if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
+    if(nav.orgTitle)activeOrgTitle.value=nav.orgTitle;
     choices.value=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
+    notifyScope(nav.active?.role??'');
     if(nav.active)await select(nav.active,false);
-  } catch(e){if(!controller.signal.aborted)problem(e);}
-  finally {if(!controller.signal.aborted)busy.value=false;}
+  } catch(e){if(!controller.signal.aborted && seq===scopeSeq.value)problem(e);}
+  finally {if(!controller.signal.aborted && seq===scopeSeq.value)busy.value=false;}
 },{immediate:true});
-function ready(){if(!page.value)reload.value++;}
+watch(()=>props.orgTitle,title=>{
+  if(title!==undefined)activeOrgTitle.value=title;
+  notifyScope();
+});
+function onScopeChanged(event:Event){
+  const detail=(event as CustomEvent<{orgId?:string}>).detail;
+  if(detail?.orgId && activeOrg.value && detail.orgId===activeOrg.value)return;
+  session.value?.abort();
+  scopeSeq.value++;
+  reset(true);
+  choices.value=[];
+  mismatch.value=true;
+  busy.value=false;
+  error.value='Компания изменена в другой вкладке. Вернитесь к списку компаний и повторите выбор.';
+}
+function ready(){if(!page.value && !mismatch.value)reload.value++;}
 const workbenchApi=computed<PersonaTransport>(()=>{
   const api=props.api;
-  return {...api,search:q=>api.search(q),screen:(...args)=>api.screen(...args),post:async draft=>{
-    const current=page.value;
-    const ack=await api.post(draft);
-    if(page.value===current && ack.aggregateId===draft.id && /^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ack.cmdReceiptId)
-      && ack.journalEntryId) {entry.value=ack.journalEntryId;reversed.value=false;}
-    return ack;
-  }};
+  const capture=()=>{
+    const seq=scopeSeq.value;
+    const org=activeOrg.value;
+    const signal=session.value?.signal;
+    return {seq,org,signal};
+  };
+  const stillCurrent=(c:{seq:number;org:string;signal:AbortSignal|undefined})=>
+    !c.signal?.aborted && c.seq===scopeSeq.value && c.org===activeOrg.value;
+  return {
+    ...api,
+    search:async q=>{
+      const c=capture();
+      const items=await api.search(q);
+      if(!stillCurrent(c))throw new DOMException('Scope changed','AbortError');
+      return items;
+    },
+    screen:async(key,after,signal)=>{
+      const c=capture();
+      const merged=signal && c.signal ? AbortSignal.any([signal,c.signal]) : (signal ?? c.signal);
+      const result=await api.screen(key,after,merged);
+      if(!stillCurrent(c))throw new DOMException('Scope changed','AbortError');
+      if(!matchesExpectedOrg(c.org,result)){
+        rejectOrgMismatch();
+        throw await PersonaProblem.from(Response.json({code:'aifina.auth.org_mismatch'},{status:409}));
+      }
+      return result;
+    },
+    post:async draft=>{
+      const current=page.value;
+      const c=capture();
+      const ack=await api.post(draft);
+      if(stillCurrent(c) && page.value===current && ack.aggregateId===draft.id
+        && /^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ack.cmdReceiptId)
+        && ack.journalEntryId) {entry.value=ack.journalEntryId;reversed.value=false;}
+      return ack;
+    },
+  };
 });
 function navigate(name:string) {
   domain.value=panel.value='';
@@ -171,10 +282,12 @@ function keys(e:KeyboardEvent) {
 }
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
+window.addEventListener('aifina:scope-changed',onScopeChanged);
 onBeforeUnmount(()=>{
   targets.dispose();
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
+  window.removeEventListener('aifina:scope-changed',onScopeChanged);
 });
 async function sign(){
   const envelope=intent.value;
@@ -212,6 +325,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
     </nav>
     <div v-if="error">
       <p role="alert">{{error}}</p>
+      <button v-if="mismatch" type="button" @click="backToCompanies">Вернуться к списку компаний</button>
       <button type="button" @click="retry">Повторить</button>
     </div>
     <div v-show="page" class="layout">
@@ -253,13 +367,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
-        <DetailSplitDocWorkbench v-if="chief" :page="chief" :api="workbenchApi"
-          :active="active?.role==='chief_accountant' && !report && !extension" :bookmark="id=>lastDraft=id"/>
+        <DetailSplitDocWorkbench v-if="chief" :page="chief" :api="workbenchApi" :org-id="activeOrg"
+          :active="active?.role==='chief_accountant' && !report && !extension"
+          :bookmark="id=>{lastDraft=id;bookmarkOrg=activeOrg;}"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
         <button @click="panel=''">Закрыть</button>
         <ChatDrawer ref="chat" :visible="panel==='chat'" :screen="active.screenKey" :epoch="epoch"
-          :draft-id="active.role==='chief_accountant'?lastDraft:''" :org="page.drafts?.[0]?.orgId??''" :deliver="deliver"/>
+          :draft-id="active.role==='chief_accountant'?lastDraft:''" :org="activeOrg||page.drafts?.[0]?.orgId||''" :deliver="deliver"/>
         <slot name="chat"/>
       </div>
       <aside v-if="panel && panel!=='chat' && page" :aria-label="panel">

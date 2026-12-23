@@ -5,7 +5,7 @@ import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
-export type Navigation = {active:Destination|null; destinations:Destination[]};
+export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string};
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
   date:string; number:string; ocrBoxes:{field:string; label:string}[];
@@ -14,7 +14,7 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
 }>};
-export type Page = {screen:Screen; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
+export type Page = {screen:Screen; orgId?:string; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
 export type Ack = {aggregateId:string; cmdReceiptId:string; journalEntryId?:string|null};
 export type Item = {id:string; label:string};
 export interface PersonaTransport {

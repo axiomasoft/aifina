@@ -17,6 +17,7 @@ const router = createRouter({
 });
 const queryClient = new QueryClient({defaultOptions:{queries:{gcTime:180_000}}});
 window.addEventListener('aifina:session-expired', () => queryClient.clear());
+window.addEventListener('aifina:scope-changed', () => queryClient.clear());
 createApp(RouterView).use(router).use(createPinia()).use(VueQueryPlugin,{queryClient})
   .use(themeplyPlugin, {storageKey:null}).use(ui).mount('#root');
 document.getElementById('root')?.setAttribute('data-af-mounted', '1');

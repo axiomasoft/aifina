@@ -114,6 +114,7 @@ async function chooseInstance(instance: InstanceOption) {
   }
   clearReturnTarget();
   emit('selectInstance', instance, check.path);
+  channel?.postMessage({type:'scope-changed', orgId: instance.orgId});
   if (route.fullPath !== check.path) {
     await router.replace(check.path);
   }
@@ -132,6 +133,7 @@ async function openInstanceHome() {
     return;
   }
   emit('selectInstance', instance, home);
+  channel?.postMessage({type:'scope-changed', orgId: instance.orgId});
   await router.replace(home);
   state.value = 'ready';
 }
@@ -193,12 +195,34 @@ function onReturn(event: PageTransitionEvent) {
   }
 }
 
+function returnToCompanies() {
+  abortController?.abort();
+  selected.value = null;
+  notice.value = '';
+  errorCode.value = '';
+  requestId.value = '';
+  if (props.instances && props.instances.length > 0) {
+    state.value = 'select';
+    return;
+  }
+  void runCheck();
+}
+
 onMounted(() => {
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel('aifina:session');
-    channel.onmessage = () => {
-      endSession();
-      window.dispatchEvent(new Event('aifina:session-expired'));
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      if (event.data === 'logout') {
+        endSession();
+        window.dispatchEvent(new Event('aifina:session-expired'));
+        return;
+      }
+      if (event.data && typeof event.data === 'object' && 'type' in event.data && event.data.type === 'scope-changed') {
+        const nextOrgId = 'orgId' in event.data && typeof event.data.orgId === 'string' ? event.data.orgId : '';
+        if (!selected.value?.orgId || nextOrgId !== selected.value.orgId) {
+          window.dispatchEvent(new CustomEvent('aifina:scope-changed', {detail: {orgId: nextOrgId}}));
+        }
+      }
     };
   }
   window.addEventListener('pageshow', onReturn);
@@ -218,7 +242,10 @@ onBeforeUnmount(() => {
 
 <template>
   <button v-if="state === 'ready'" type="button" @click="logout">Выйти</button>
-  <Shell v-if="state === 'ready'" :key="selected?.orgId ?? 'default'" />
+  <Shell v-if="state === 'ready'" :key="selected?.orgId ?? 'default'"
+    :org-id="selected?.orgId" :org-title="selected?.title"
+    :show-company-switch="Boolean(instances && instances.length > 1)"
+    @return-to-companies="returnToCompanies" />
   <section v-else class="entry-gate" aria-label="Вход и выбор установки">
     <template v-if="state === 'checking'">
       <h1>AiFina</h1>

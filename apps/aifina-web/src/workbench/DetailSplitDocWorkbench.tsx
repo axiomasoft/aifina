@@ -1,10 +1,21 @@
 import {registryKey} from '../ui-schema/UiDirectiveRegistry';
 import {inject,withDirectives,defineComponent, shallowRef, watch, watchEffect} from 'vue';
 import {state} from '../state';
-import {nodes,type Draft,type Item,type Page,type PersonaTransport} from '../shell/personaTransport';
+import {nodes,PersonaProblem,type Draft,type Item,type Page,type PersonaTransport} from '../shell/personaTransport';
 import {formatMoneyDto,parseMoneyDto} from '../transport/apiClient';
 
-export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:PersonaTransport;active:boolean;bookmark:(id:string)=>void}) => {
+function isAbort(e:unknown):boolean {
+  return (e instanceof DOMException && e.name==='AbortError')
+    || (e instanceof Error && e.name==='AbortError');
+}
+
+function isAccessOrSchemaError(e:unknown):boolean {
+  if (e instanceof PersonaProblem && (e.status===403 || e.code==='aifina.auth.org_mismatch')) return true;
+  if (e instanceof Error && e.message==='UNSUPPORTED_UI_SCHEMA_VERSION') return true;
+  return false;
+}
+
+export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:PersonaTransport;active:boolean;bookmark:(id:string)=>void;orgId?:string}) => {
   const registry=inject(registryKey,null);
   const [queueRef,setQueue]=state<Draft[]>(props.page.drafts??[]);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
@@ -13,9 +24,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
   const [sectionRef,setSection]=state('');
   const chord=shallowRef(false),searchEpoch=shallowRef(0),queueEpoch=shallowRef(0);
   const sent=shallowRef(new Set<string>()),host=shallowRef<HTMLElement|null>(null);
+  watch(() => props.orgId, () => {
+    ++queueEpoch.value;
+    ++searchEpoch.value;
+    sent.value = new Set();
+    setQueue([]);setItems([]);setStatuses({});setError('');setPalette(false);setLookup(false);chord.value=false;
+  });
   watch(() => props.page, page => {
     ++queueEpoch.value;
-    setQueue(existing=>(page.drafts??[]).filter(d=>!sent.value.has(d.id)).map(d=>{
+    setQueue(existing=>(page.drafts??[]).filter(d=>!sent.value.has(d.id)&&(!props.orgId||!d.orgId||d.orgId===props.orgId)).map(d=>{
       const saved=existing.find(old=>old.id===d.id && old.orgId===d.orgId && old.revision===d.revision);
       return saved?{...d,resources:saved.resources}:d;
     }));
@@ -38,18 +55,33 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
   async function search(term:string){
     const epoch=++searchEpoch.value;
     try{const result=await api.search(term);if(epoch===searchEpoch.value)setItems(result);}
-    catch(e){if(epoch===searchEpoch.value)setError(String(e));}
+    catch(e){
+      if(isAbort(e)||epoch!==searchEpoch.value)return;
+      if(isAccessOrSchemaError(e)){setItems([]);setQueue([]);}
+      setError(String(e));
+    }
   }
   async function fetchPage(after:string,replace:boolean){
     const epoch=++queueEpoch.value;
     try{
       const data=await api.screen(schema.schemaId,after);
-      if(epoch===queueEpoch.value)setQueue(old=>{
+      if(epoch!==queueEpoch.value)return;
+      const incoming=data.drafts??[];
+      if(props.orgId && incoming.some(d=>d.orgId && d.orgId!==props.orgId)){
+        setQueue([]);setItems([]);
+        setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+        return;
+      }
+      setQueue(old=>{
         const drafts=replace?[]:old;
         const seen=new Set(drafts.map(d=>d.id));
-        return [...drafts,...(data.drafts??[]).filter(d=>!seen.has(d.id)&&!sent.value.has(d.id))].slice(0,3);
+        return [...drafts,...incoming.filter(d=>!seen.has(d.id)&&!sent.value.has(d.id))].slice(0,3);
       });
-    }catch(e){if(epoch===queueEpoch.value)setError(String(e));}
+    }catch(e){
+      if(isAbort(e)||epoch!==queueEpoch.value)return;
+      if(isAccessOrSchemaError(e)){setQueue([]);setItems([]);}
+      setError(String(e));
+    }
   }
   function post(){
     if(!current||!canPost||sent.value.has(current.id))return;
@@ -115,4 +147,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{page:Page;api:Per
     <output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}
   </section>;
   };
-}, {props:['page','api','active','bookmark']});
+}, {props:['page','api','active','bookmark','orgId']});
