@@ -54,7 +54,13 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         acquiring::RECONCILE | statement::CATEGORIZE | RESOLVE_INCIDENT => {
             Some("bank.statement.post")
         }
-        statement::IMPORT | statement::SYNC | NOTICE => Some("bank.statement.import_match"),
+        statement::IMPORT
+        | statement::SYNC
+        | NOTICE
+        | crate::statement_import::STAGE_FILE_COMMAND
+        | crate::statement_import::REQUEST_SYNC_COMMAND
+        | crate::statement_import::ACCEPT_COMMAND
+        | crate::statement_import::CANCEL_COMMAND => Some("bank.statement.import_match"),
         _ => treasury_requests::command_ability(key),
     }
 }
@@ -77,7 +83,13 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     }
     matches!(
         key,
-        CONNECTIONS | payment_orders::VIEW | statement::TRANSACTIONS | acquiring::VIEW
+        CONNECTIONS
+            | payment_orders::VIEW
+            | statement::TRANSACTIONS
+            | acquiring::VIEW
+            | crate::statement_import::READ_ATTEMPT_QUERY
+            | crate::statement_import::LOOKUP_BY_INTENT_QUERY
+            | crate::statement_import::UNPROCESSED_REPORT_QUERY
     )
     .then_some("bank.statement.read")
 }
