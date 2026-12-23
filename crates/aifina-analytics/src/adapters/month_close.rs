@@ -63,6 +63,9 @@ pub struct MonthCloseFindingRow {
     pub object_ref: String,
     /// Human-readable diagnostic message.
     pub message: String,
+    /// Optional versioned v2 provenance reference preserving origin across catalog translation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_ref: Option<aifina_ledger::domain::month_close::finding_ref::FindingReferenceV2>,
 }
 
 /// Typed month-close copilot report returned to store adapters.
@@ -77,10 +80,13 @@ pub struct MonthCloseFindingsReport {
     pub pack_sha256: String,
     /// Number of control checks evaluated.
     pub checks_evaluated: u8,
-    /// Whether all blocking controls passed.
+    /// Whether all blocking controls (including unmapped ledger blockers) passed.
     pub passed: bool,
     /// Evaluated finding rows.
     pub rows: Vec<MonthCloseFindingRow>,
+    /// Unmapped blocking ledger findings retained so missing pairs never lift a book block.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmapped_ledger_blockers: Vec<MonthCloseFindingRow>,
 }
 
 /// Both adapters use the same inventory check and finding-to-grid mapping.
@@ -88,6 +94,24 @@ pub struct MonthCloseFindingsReport {
 /// the period's pinned digest, even if the storage query matched a release.
 pub fn findings(
     period: &str,
+    currency: CurrencyCode,
+    sd: MonthCloseStageData,
+    live: PrecheckFacts,
+    bytes: Option<&[u8]>,
+    read_files: impl FnOnce(&[u8]) -> Result<BTreeMap<String, Vec<u8>>, ProblemDetails>,
+) -> Result<MonthCloseFindingsReport, ProblemDetails> {
+    findings_with_scope(period, "", "", currency, sd, live, bytes, read_files)
+}
+
+/// Scoped variant attaching explicit `(org_id, book_code, schedule_sha256)` origin metadata.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scoped copilot entry preserves existing findings() signature while accepting org and book"
+)]
+pub fn findings_with_scope(
+    period: &str,
+    org_id: &str,
+    book_code: &str,
     currency: CurrencyCode,
     sd: MonthCloseStageData,
     live: PrecheckFacts,
@@ -121,24 +145,35 @@ pub fn findings(
         statements: controls.statements,
         tax: controls.tax,
     };
-    let report = snapshot.evaluate(period, &rules)?;
-    let rows = report
-        .findings
-        .into_iter()
-        .map(|f| MonthCloseFindingRow {
+    let scope = aifina_ledger::domain::month_close::finding_ref::FindingScope {
+        org_id,
+        book_code,
+        posting_period: period,
+        check_version: &schedule_digest,
+    };
+    let outcome = snapshot.evaluate_with_scope(period, &rules, &scope)?;
+    let to_row =
+        |f: aifina_ledger::domain::month_close::precheck::PrecheckFinding| MonthCloseFindingRow {
             rule_code: f.rule_code,
             severity: f.severity,
             object_ref: f.object_ref,
             message: f.message,
-        })
+            finding_ref: f.finding_ref,
+        };
+    let rows = outcome.report.findings.into_iter().map(to_row).collect();
+    let unmapped_ledger_blockers = outcome
+        .unmapped_ledger_blockers
+        .into_iter()
+        .map(to_row)
         .collect();
     Ok(MonthCloseFindingsReport {
         posting_period: period.to_owned(),
         schedule_sha256: schedule_digest,
         pack_sha256: pack_digest,
-        checks_evaluated: report.checks_evaluated,
-        passed: report.passed,
+        checks_evaluated: outcome.report.checks_evaluated,
+        passed: outcome.effective_passed,
         rows,
+        unmapped_ledger_blockers,
     })
 }
 
