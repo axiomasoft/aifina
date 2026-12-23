@@ -20,6 +20,109 @@ export interface SessionProbeResult {
 }
 
 const RETURN_TARGET_KEY = 'aifina:return-target';
+const CONSUMED_CALLBACK_KEY = 'aifina:consumed-callback-hashes';
+const inFlightCallbackHashes = new Set<string>();
+
+export type CallbackOutcome =
+  | { readonly status: 'completed'; readonly target: string }
+  | { readonly status: 'already_consumed'; readonly target: string }
+  | { readonly status: 'missing'; readonly target: string }
+  | { readonly status: 'failed'; readonly target: string; readonly code: string; readonly requestId: string };
+
+async function fingerprintToken(raw: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Fallback non-reversible FNV-1a mix for environments lacking SubtleCrypto.
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv_${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function readConsumedHashes(storage: Storage | undefined): string[] {
+  try {
+    const raw = storage?.getItem(CONSUMED_CALLBACK_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function markHashConsumed(hash: string, storage: Storage | undefined): void {
+  try {
+    const list = readConsumedHashes(storage).filter(h => h !== hash);
+    list.push(hash);
+    storage?.setItem(CONSUMED_CALLBACK_KEY, JSON.stringify(list.slice(-16)));
+  } catch {
+    // Ignore privacy-mode storage errors.
+  }
+}
+
+export function resetCallbackMemoryGuardForTests(): void {
+  inFlightCallbackHashes.clear();
+}
+
+export interface CallbackParams {
+  readonly token: string;
+  readonly target: string;
+}
+
+export function extractCallbackParams(
+  query: Record<string, unknown>,
+  fallbackTarget = '/',
+): CallbackParams {
+  const first = (value: unknown): string => {
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim();
+    return '';
+  };
+  const token = first(query.code) || first(query.bearer);
+  const rawNext = first(query.next) || first(query.returnTo) || fallbackTarget;
+  return { token, target: sanitizeReturnTarget(rawNext) };
+}
+
+/**
+ * Completes a one-time portal callback exchange at most once per token fingerprint.
+ * Callers must strip the query string from browser history before or alongside this call.
+ */
+export async function completeAuthCallback(options: {
+  readonly token: string;
+  readonly target: string;
+  readonly exchange?: (token: string) => Promise<void>;
+  readonly storage?: Storage | undefined;
+}): Promise<CallbackOutcome> {
+  const target = sanitizeReturnTarget(options.target);
+  const token = options.token.trim();
+  const storage = 'storage' in options ? options.storage : globalThis.sessionStorage;
+  if (!token) {
+    return { status: 'missing', target };
+  }
+  const hash = await fingerprintToken(token);
+  if (inFlightCallbackHashes.has(hash) || readConsumedHashes(storage).includes(hash)) {
+    return { status: 'already_consumed', target };
+  }
+  inFlightCallbackHashes.add(hash);
+  markHashConsumed(hash, storage);
+  try {
+    const exchange = options.exchange ?? startSession;
+    await exchange(token);
+    clearReturnTarget(storage);
+    return { status: 'completed', target };
+  } catch (error) {
+    if (error instanceof HttpProblem) {
+      return { status: 'failed', target, code: error.code, requestId: error.requestId };
+    }
+    return { status: 'failed', target, code: 'aifina.auth.callback_failed', requestId: '' };
+  } finally {
+    inFlightCallbackHashes.delete(hash);
+  }
+}
 
 export async function startSession(bearer:string) {
   await bff.login(bearer);
