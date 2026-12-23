@@ -1,7 +1,17 @@
 import {registryKey} from '../ui-schema/UiDirectiveRegistry';
-import {inject,onBeforeUnmount,withDirectives,defineComponent, shallowRef, watch, watchEffect} from 'vue';
+import {inject,nextTick,onBeforeUnmount,withDirectives,defineComponent, shallowRef, watch, watchEffect} from 'vue';
 import {state} from '../state';
-import {nodes,PersonaProblem,type Draft,type Item,type Page,type PersonaTransport,type ReconcileResult} from '../shell/personaTransport';
+import {
+  nodes,
+  PersonaProblem,
+  readQueueRoute,
+  writeQueueRoute,
+  type Draft,
+  type Item,
+  type Page,
+  type PersonaTransport,
+  type ReconcileResult,
+} from '../shell/personaTransport';
 import {formatMoneyDto,parseMoneyDto} from '../transport/apiClient';
 import {
   createSeatLeaseManager,
@@ -19,17 +29,27 @@ import {
   saveStoredAttempts,
   type PostAttempt,
 } from './postAttempts';
+import {
+  createEmptyReceiptDraft,
+  describeReadError,
+  draftLabel,
+  formatAttentionSummary,
+  getDraftAttentionLine,
+  hasDraftAttention,
+  hasUnsavedContent,
+  isAbortError,
+  isAccessOrSchemaError,
+  isAuthProblem,
+  isQueueEmptyConfirmed,
+  lineNumberOf,
+  mergeDraftResources,
+  type UnsavedReceiptDraft,
+} from './queueHelpers';
 
-function isAbort(e:unknown):boolean {
-  return (e instanceof DOMException && e.name==='AbortError')
-    || (e instanceof Error && e.name==='AbortError');
-}
-
-function isAccessOrSchemaError(e:unknown):boolean {
-  if (e instanceof PersonaProblem && (e.status===403 || e.code==='aifina.auth.org_mismatch')) return true;
-  if (e instanceof Error && e.message==='UNSUPPORTED_UI_SCHEMA_VERSION') return true;
-  return false;
-}
+type FailedQueueOp =
+  | {readonly kind:'open'; readonly docId:string; readonly label:string}
+  | {readonly kind:'refresh'}
+  | {readonly kind:'search'; readonly term:string};
 
 function isSeatBlockedStatus(status:SeatSnapshot['status']):boolean {
   return status==='exhausted' || status==='contested' || status==='revoked' || status==='error';
@@ -53,35 +73,42 @@ function seatMessage(snap:SeatSnapshot):string {
   return '';
 }
 
-function mergeDraftResources(server:Draft, local:Draft|undefined):Draft {
-  if (!local || local.id!==server.id || local.orgId!==server.orgId) return server;
-  const lineIds = new Set(server.lines.map(l=>l.id));
-  const preserved:Draft['resources'] = {...server.resources};
-  for (const [lineId, res] of Object.entries(local.resources)) {
-    if (lineIds.has(lineId)) preserved[lineId] = res;
-  }
-  return {...server, resources: preserved};
-}
-
 export const DetailSplitDocWorkbench = defineComponent((props:{
   page:Page;
   api:PersonaTransport;
   active:boolean;
   bookmark:(id:string)=>void;
   orgId?:string|undefined;
+  orgTitle?:string|undefined;
+  period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
 }) => {
   const registry=inject(registryKey,null);
-  const [queueRef,setQueue]=state<Draft[]>(props.page.drafts??[]);
-  const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const initialAttempts = loadStoredAttempts(props.orgId??'');
+  const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
+  const [queueRef,setQueue]=state<Draft[]>(initialDrafts);
+  const [selectedIdRef,setSelectedId]=state<string>(initialDrafts[0]?.id??'');
+  const [highlightedIdRef,setHighlightedId]=state<string>(initialDrafts[0]?.id??'');
+  const [inDetailViewRef,setInDetailView]=state<boolean>(initialDrafts.length>0);
+  const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
   const [reconcilingRef,setReconciling]=state<Record<string,boolean>>({});
   const [selectedResultRef,setSelectedResult]=state<string>('');
   const [paletteRef,setPalette]=state(false),[itemsRef,setItems]=state<Item[]>([]);
+  const [searchedFilterRef,setSearchedFilter]=state<string|null>(null);
   const [filterRef,setFilter]=state(props.initialFilter??'');
   const [lookupRef,setLookup]=state(false),[errorRef,setError]=state('');
+  const [errorKindRef,setErrorKind]=state<''|'auth'|'other'>('');
+  const [lastFailedOpRef,setLastFailedOp]=state<FailedQueueOp|null>(null);
+  const [missingNoticeRef,setMissingNotice]=state('');
+  const [loadingRef,setLoading]=state(false);
+  const [queueCountRef,setQueueCount]=state<number|undefined>(props.page.queueCount);
+  const [attentionCountRef,setAttentionCount]=state<number|undefined>(props.page.attentionCount);
+  const [emptyConfirmedFlagRef,setEmptyConfirmedFlag]=state<boolean|undefined>(props.page.queueEmptyConfirmed);
+  const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
+  const [unsavedOpenRef,setUnsavedOpen]=state(false);
+  const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(createEmptyReceiptDraft());
   const [sectionRef,setSection]=state('');
   const [seatRef,setSeat]=state<SeatSnapshot>({
     status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:'',
@@ -93,6 +120,37 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const sent=shallowRef(new Set<string>(Object.keys(initialAttempts))),host=shallowRef<HTMLElement|null>(null);
   const attemptDrafts = new Map<string,Draft>();
   let disposed=false;
+  function currentDraft():Draft|undefined {
+    if(!inDetailViewRef.value)return undefined;
+    const list=queueRef.value;
+    if(selectedIdRef.value){
+      const match=list.find(d=>d.id===selectedIdRef.value);
+      if(match)return match;
+    }
+    return list[0];
+  }
+  function syncPageMeta(p:Page){
+    setHasDraftsArray(Array.isArray(p.drafts));
+    setQueueCount(p.queueCount);
+    setAttentionCount(p.attentionCount);
+    setEmptyConfirmedFlag(p.queueEmptyConfirmed);
+  }
+  function clearScopedData(clearUnsaved:boolean){
+    setQueue([]);
+    setItems([]);
+    setSearchedFilter(null);
+    setSelectedId('');
+    setHighlightedId('');
+    setInDetailView(false);
+    setMissingNotice('');
+    setPalette(false);
+    setLookup(false);
+    chord.value=false;
+    if(clearUnsaved){
+      setUnsavedOpen(false);
+      setUnsavedDraft(createEmptyReceiptDraft());
+    }
+  }
   function updateAttempts(updater:(prev:Record<string,PostAttempt>)=>Record<string,PostAttempt>){
     const next = updater(attemptsRef.value);
     setAttempts(next);
@@ -114,16 +172,228 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       sent.value = new Set();
       setAttempts({});
       setSelectedResult('');
+      clearScopedData(true);
+      setError('');
+      setErrorKind('');
+      setLastFailedOp(null);
     }
   };
+  const onPopState = () => {
+    if(disposed || !props.active)return;
+    const route = readQueueRoute();
+    const prevFilter = filterRef.value;
+    setFilter(route.filter);
+    props.onFilterChange?.(route.filter);
+    if(!route.docId){
+      const focusTarget = selectedIdRef.value || highlightedIdRef.value;
+      setInDetailView(false);
+      setPalette(false);
+      setLookup(false);
+      setUnsavedOpen(false);
+      if(focusTarget){
+        setHighlightedId(focusTarget);
+        void nextTick(()=>host.value?.querySelector<HTMLButtonElement>(`[data-af-queue-row="${CSS.escape(focusTarget)}"]`)?.focus());
+      }
+      if(route.filter !== prevFilter && route.filter){
+        void runSearch(route.filter, false);
+      } else if(!route.filter && searchedFilterRef.value !== null){
+        setItems([]);
+        setSearchedFilter(null);
+      }
+      return;
+    }
+    void openDraftById(route.docId, route.docId, false);
+  };
+  async function runSearch(term:string, syncRoute = true){
+    setFilter(term);
+    if(syncRoute)props.onFilterChange?.(term);
+    const epoch=++searchEpoch.value;
+    const org=props.orgId;
+    try{
+      const result=await props.api.search(term);
+      if(disposed || epoch!==searchEpoch.value || props.orgId!==org)return;
+      setItems(result);
+      setSearchedFilter(term.trim());
+      if(lastFailedOpRef.value?.kind==='search'){
+        setError('');
+        setErrorKind('');
+        setLastFailedOp(null);
+      }
+    }catch(e){
+      if(isAbortError(e)||disposed||epoch!==searchEpoch.value||props.orgId!==org)return;
+      if(isAccessOrSchemaError(e)){
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
+      } else {
+        setErrorKind('other');
+      }
+      setLastFailedOp({kind:'search', term});
+      setError(describeReadError(e));
+    }
+  }
+  async function openDraftById(docId:string, label:string, pushHistory:boolean){
+    if(disposed)return;
+    const epoch=++queueEpoch.value;
+    const org=props.orgId;
+    const schema=props.page.screen.document.schemaJson;
+    setLoading(true);
+    setError('');
+    setErrorKind('');
+    setLastFailedOp(null);
+    setUnsavedOpen(false);
+    try{
+      const data=await props.api.screen(schema.schemaId,'='+docId);
+      if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
+      const incoming=data.drafts??[];
+      if(org && ((data.orgId && data.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+        clearScopedData(true);
+        setErrorKind('auth');
+        setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+        return;
+      }
+      syncPageMeta(data);
+      const found=incoming.find(d=>d.id===docId);
+      if(!found){
+        // Document disappeared: do NOT auto-substitute another document into the detail pane.
+        setInDetailView(false);
+        setSelectedId('');
+        setHighlightedId('');
+        setPalette(false);
+        setLookup(false);
+        props.bookmark('');
+        writeQueueRoute({docId:'', filter:filterRef.value},'replace');
+        setQueue(old=>{
+          const cleaned=old.filter(d=>d.id!==docId && !sent.value.has(d.id) && !attemptsRef.value[d.id]);
+          const seen=new Set(cleaned.map(d=>d.id));
+          return [...cleaned, ...incoming.filter(d=>!seen.has(d.id) && !sent.value.has(d.id) && !attemptsRef.value[d.id])];
+        });
+        const activeFilter=filterRef.value.trim();
+        setMissingNotice(`Документ ${label||docId} больше не найден в очереди. Показаны оставшиеся задачи${activeFilter?' по текущему фильтру':''}.`);
+        if(activeFilter){
+          const refreshed=await props.api.search(filterRef.value);
+          if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
+          setItems(refreshed);
+          setSearchedFilter(activeFilter);
+        } else {
+          setItems([]);
+          setSearchedFilter(null);
+        }
+        return;
+      }
+      const existingLocal=queueRef.value.find(d=>d.id===found.id && d.orgId===found.orgId && d.revision===found.revision);
+      const merged=mergeDraftResources(found, existingLocal);
+      setQueue(old=>{
+        const idx=old.findIndex(d=>d.id===merged.id);
+        if(idx>=0){
+          const copy=[...old];
+          copy[idx]=merged;
+          return copy;
+        }
+        return [merged, ...old.filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id])];
+      });
+      if(pushHistory){
+        writeQueueRoute({docId:merged.id, filter:filterRef.value},'push');
+      }
+      setSelectedId(merged.id);
+      setHighlightedId(merged.id);
+      setInDetailView(true);
+      setMissingNotice('');
+      setPalette(false);
+      setLookup(false);
+      props.bookmark(merged.id);
+      const issue=getDraftAttentionLine(merged);
+      void nextTick(()=>{
+        if(issue){
+          host.value?.querySelector<HTMLElement>(`[data-af-line-no="${issue.lineNo}"]`)?.focus();
+        } else {
+          host.value?.querySelector<HTMLElement>('[data-af-detail-pane]')?.focus();
+        }
+      });
+    }catch(e){
+      if(isAbortError(e)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
+      if(isAccessOrSchemaError(e)){
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
+      } else {
+        setErrorKind('other');
+      }
+      setLastFailedOp({kind:'open', docId, label});
+      setError(describeReadError(e));
+    }finally{
+      if(!disposed && epoch===queueEpoch.value)setLoading(false);
+    }
+  }
+  async function refreshQueue(){
+    if(disposed)return;
+    const epoch=++queueEpoch.value;
+    const org=props.orgId;
+    const schema=props.page.screen.document.schemaJson;
+    const previouslyOpenId=inDetailViewRef.value?selectedIdRef.value:'';
+    const previouslyOpenLabel=previouslyOpenId
+      ? (()=>{const d=queueRef.value.find(x=>x.id===previouslyOpenId); return d?draftLabel(d):previouslyOpenId;})()
+      : '';
+    setLoading(true);
+    setError('');
+    setErrorKind('');
+    setLastFailedOp(null);
+    try{
+      const data=await props.api.screen(schema.schemaId,'');
+      if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
+      const incoming=data.drafts??[];
+      if(org && ((data.orgId && data.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+        clearScopedData(true);
+        setErrorKind('auth');
+        setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+        return;
+      }
+      syncPageMeta(data);
+      const nextQueue=incoming
+        .filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id])
+        .map(d=>{
+          const saved=queueRef.value.find(old=>old.id===d.id && old.orgId===d.orgId && old.revision===d.revision);
+          return saved?mergeDraftResources(d,saved):d;
+        });
+      setQueue(nextQueue);
+      if(previouslyOpenId && !nextQueue.some(d=>d.id===previouslyOpenId)){
+        setInDetailView(false);
+        setSelectedId('');
+        setHighlightedId('');
+        props.bookmark('');
+        writeQueueRoute({docId:'', filter:filterRef.value},'replace');
+        setMissingNotice(`Документ ${previouslyOpenLabel} больше не найден в очереди. Показаны оставшиеся задачи${filterRef.value.trim()?' по текущему фильтру':''}.`);
+      } else {
+        setMissingNotice('');
+      }
+      if(filterRef.value.trim()){
+        const refreshed=await props.api.search(filterRef.value);
+        if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
+        setItems(refreshed);
+        setSearchedFilter(filterRef.value.trim());
+      }
+    }catch(e){
+      if(isAbortError(e)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
+      if(isAccessOrSchemaError(e)){
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
+      } else {
+        setErrorKind('other');
+      }
+      setLastFailedOp({kind:'refresh'});
+      setError(describeReadError(e));
+    }finally{
+      if(!disposed && epoch===queueEpoch.value)setLoading(false);
+    }
+  }
   window.addEventListener('aifina:seat-release-requested', onReleaseEvent);
   window.addEventListener('aifina:session-expired', onSessionExpired);
   window.addEventListener('pagehide', onReleaseEvent);
+  window.addEventListener('popstate', onPopState);
   onBeforeUnmount(() => {
     disposed=true;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
     window.removeEventListener('aifina:session-expired', onSessionExpired);
     window.removeEventListener('pagehide', onReleaseEvent);
+    window.removeEventListener('popstate', onPopState);
     releaseSeat();
   });
   watch(() => props.api.seats, nextSeats => {
@@ -150,22 +420,45 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setAttempts(restored);
     setReconciling({});
     setSelectedResult('');
-    setQueue([]);setItems([]);setStatuses({});setError('');setFilter('');setPalette(false);setLookup(false);chord.value=false;
+    setStatuses({});
+    setError('');
+    setErrorKind('');
+    setLastFailedOp(null);
+    setFilter('');
+    setLoading(false);
+    clearScopedData(true);
   });
   watch(() => props.page, page => {
     ++queueEpoch.value;
-    setQueue(existing=>(page.drafts??[]).filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId)).map(d=>{
-      const saved=existing.find(old=>old.id===d.id && old.orgId===d.orgId && old.revision===d.revision);
-      return saved?{...d,resources:saved.resources}:d;
-    }));
+    syncPageMeta(page);
+    setLoading(false);
+    setError('');
+    setErrorKind('');
+    setLastFailedOp(null);
+    const nextDrafts=(page.drafts??[])
+      .filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId))
+      .map(d=>{
+        const saved=queueRef.value.find(old=>old.id===d.id && old.orgId===d.orgId && old.revision===d.revision);
+        return saved?{...d,resources:saved.resources}:d;
+      });
+    setQueue(nextDrafts);
+    if(nextDrafts.length>0){
+      const keepSelected=nextDrafts.find(d=>d.id===selectedIdRef.value);
+      setSelectedId(keepSelected?keepSelected.id:nextDrafts[0]!.id);
+      if(!highlightedIdRef.value)setHighlightedId(keepSelected?keepSelected.id:nextDrafts[0]!.id);
+      setInDetailView(true);
+      setUnsavedOpen(false);
+    } else {
+      setSelectedId('');
+      setInDetailView(false);
+    }
     setPalette(false);setLookup(false);chord.value=false;
   });
-  watchEffect(()=>{if(props.active && queueRef.value[0])props.bookmark(queueRef.value[0].id);});
+  watchEffect(()=>{
+    const activeDoc=currentDraft();
+    if(props.active && activeDoc)props.bookmark(activeDoc.id);
+  });
   watchEffect(()=>{if(props.active)host.value?.focus();},{flush:"post"});
-  // Hide any draft whose attempt was restored from sessionStorage until reconciled.
-  if (Object.keys(initialAttempts).length > 0) {
-    setQueue(q => q.filter(d => !initialAttempts[d.id]));
-  }
   return () => {
     const queue = queueRef.value;
     const statuses = statusesRef.value;
@@ -174,9 +467,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const selectedResultId = selectedResultRef.value;
     const palette = paletteRef.value;
     const items = itemsRef.value;
+    const searchedFilter = searchedFilterRef.value;
     const filter = filterRef.value;
     const lookup = lookupRef.value;
     const error = errorRef.value;
+    const missingNotice = missingNoticeRef.value;
+    const loading = loadingRef.value;
+    const unsavedOpen = unsavedOpenRef.value;
+    const unsavedDraft = unsavedDraftRef.value;
+    const highlightedId = highlightedIdRef.value;
+    const inDetailView = inDetailViewRef.value;
     const section = sectionRef.value;
     const seat = seatRef.value;
     const seatBusy = seatBusyRef.value;
@@ -184,22 +484,96 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const seatNotice = seatNoticeRef.value;
     const seatBlocked = Boolean(seatManager) && isSeatBlockedStatus(seat.status);
   const {page,api,active}=props;
-  const current=queue[0],schema=page.screen.document.schemaJson;
+  const current=currentDraft(),schema=page.screen.document.schemaJson;
   const all=nodes(schema.root);
   const canPost=all.some(n=>n.id==='posting_toolbar');
   const attemptEntries = Object.values(attempts);
   const currentBlockedByAttempt = Boolean(current && attempts[current.id]);
   const selectedResult = selectedResultId ? attempts[selectedResultId] : undefined;
-  async function search(term:string){
-    setFilter(term);
-    props.onFilterChange?.(term);
-    const epoch=++searchEpoch.value;
-    try{const result=await api.search(term);if(epoch===searchEpoch.value)setItems(result);}
-    catch(e){
-      if(isAbort(e)||epoch!==searchEpoch.value)return;
-      if(isAccessOrSchemaError(e)){setItems([]);setQueue([]);}
-      setError(String(e));
+  const trimmedFilter = filter.trim();
+  const hasFilter = trimmedFilter.length > 0;
+  const emptyConfirmed = isQueueEmptyConfirmed(
+    {
+      hasDraftsArray: hasDraftsArrayRef.value,
+      queueCount: queueCountRef.value,
+      queueEmptyConfirmed: emptyConfirmedFlagRef.value,
+    },
+    queue.length,
+    attemptEntries.length,
+    Boolean(error),
+    loading,
+    hasFilter,
+  );
+  const unconfirmedEmpty = !error && !loading && !hasDraftsArrayRef.value && queue.length === 0 && attemptEntries.length === 0;
+  const loadedAttentionCount = queue.filter(hasDraftAttention).length;
+  const displayedQueueCount = typeof queueCountRef.value === 'number' ? queueCountRef.value : queue.length;
+  const displayedAttentionCount = typeof attentionCountRef.value === 'number' ? attentionCountRef.value : loadedAttentionCount;
+  const visibleRows:Array<{id:string; label:string; draft?:Draft|undefined}> = (() => {
+    if (hasFilter && searchedFilter === trimmedFilter) {
+      const seen = new Set<string>();
+      const out:Array<{id:string; label:string; draft?:Draft|undefined}> = [];
+      for (const item of items) {
+        if (sent.value.has(item.id) || attempts[item.id] || seen.has(item.id)) continue;
+        seen.add(item.id);
+        const match = queue.find(d => d.id === item.id);
+        out.push({id: item.id, label: match ? draftLabel(match) : item.label, draft: match});
+      }
+      return out;
     }
+    return queue.map(d => ({id: d.id, label: draftLabel(d), draft: d}));
+  })();
+  const currentAttentionLine = current ? getDraftAttentionLine(current) : null;
+  const currentAttentionSummary = current ? formatAttentionSummary(current) : '';
+  const hasLocalUnsaved = hasUnsavedContent(unsavedDraft);
+  function returnToQueue(){
+    const closingId = current?.id || selectedIdRef.value || highlightedIdRef.value;
+    setInDetailView(false);
+    setLookup(false);
+    setPalette(false);
+    if(closingId)setHighlightedId(closingId);
+    props.bookmark('');
+    writeQueueRoute({docId:'', filter:filterRef.value}, 'replace');
+    if(closingId){
+      void nextTick(()=>host.value?.querySelector<HTMLButtonElement>(`[data-af-queue-row="${CSS.escape(closingId)}"]`)?.focus());
+    }
+  }
+  function openUnsavedReceipt(){
+    if(!emptyConfirmed && !hasLocalUnsaved)return;
+    setUnsavedOpen(true);
+    setInDetailView(false);
+    void nextTick(()=>host.value?.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.focus());
+  }
+  function closeUnsavedReceipt(){
+    setUnsavedOpen(false);
+  }
+  function discardUnsavedReceipt(){
+    setUnsavedDraft(createEmptyReceiptDraft());
+    setUnsavedOpen(false);
+  }
+  function retryFailedOp(){
+    const failed = lastFailedOpRef.value;
+    if(!failed){
+      void refreshQueue();
+      return;
+    }
+    if(failed.kind==='open'){
+      void openDraftById(failed.docId, failed.label, false);
+    } else if(failed.kind==='search'){
+      void runSearch(failed.term, false);
+    } else {
+      void refreshQueue();
+    }
+  }
+  function resetFilter(){
+    setFilter('');
+    setItems([]);
+    setSearchedFilter(null);
+    setMissingNotice('');
+    props.onFilterChange?.('');
+    writeQueueRoute({filter:''}, 'replace');
+  }
+  async function search(term:string){
+    await runSearch(term, true);
   }
   async function fetchPage(after:string,replace:boolean){
     const epoch=++queueEpoch.value;
@@ -208,7 +582,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(epoch!==queueEpoch.value)return;
       const incoming=data.drafts??[];
       if(props.orgId && incoming.some(d=>d.orgId && d.orgId!==props.orgId)){
-        setQueue([]);setItems([]);
+        clearScopedData(true);
+        setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
       }
@@ -218,13 +593,21 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         return [...drafts,...incoming.filter(d=>!seen.has(d.id)&&!sent.value.has(d.id)&&!attemptsRef.value[d.id])].slice(0,3);
       });
     }catch(e){
-      if(isAbort(e)||epoch!==queueEpoch.value)return;
-      if(isAccessOrSchemaError(e)){setQueue([]);setItems([]);}
-      setError(String(e));
+      if(isAbortError(e)||epoch!==queueEpoch.value)return;
+      if(isAccessOrSchemaError(e)){
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
+      } else {
+        setErrorKind('other');
+      }
+      setError(describeReadError(e));
     }
   }
   function restoreDraftToQueue(draft:Draft){
     setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
+    setSelectedId(draft.id);
+    setHighlightedId(draft.id);
+    setInDetailView(true);
   }
   function clearAttempt(docId:string){
     sent.value.delete(docId);
@@ -306,6 +689,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         const serverDraft = result.draft;
         if(serverDraft){
           if(org && serverDraft.orgId && serverDraft.orgId!==org){
+            clearScopedData(true);
+            setErrorKind('auth');
             setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
             return;
           }
@@ -331,9 +716,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         }));
       }
     }catch(e){
-      if(isAbort(e)||disposed)return;
+      if(isAbortError(e)||disposed)return;
       if(isAccessOrSchemaError(e)){
-        setQueue([]);setItems([]);
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
       }
       setError(String(e));
       updateAttempts(prev=>({
@@ -362,7 +748,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setStatuses(s=>({...s,[docId]:['POSTED',journalEntryId].filter(Boolean).join(' ')}));
       }
     }catch(e){
-      if(!isAbort(e)&&!disposed)setError(String(e));
+      if(!isAbortError(e)&&!disposed)setError(String(e));
     }
   }
   function dispatchPost(draft:Draft, grant:SeatLeaseGrant|undefined){
@@ -461,7 +847,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       const allowed = nav.destinations.some(d=>d.role==='chief_accountant' || d.screenKey===schema.schemaId);
       if(!allowed){
         releaseSeat();
-        setQueue([]);
+        clearScopedData(true);
+        setErrorKind('auth');
         setError('Право проведения отозвано. Доступ к документу ограничен.');
         return;
       }
@@ -479,12 +866,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       if(org && serverDoc.orgId && serverDoc.orgId!==org){
         releaseSeat();
-        setQueue([]);
+        clearScopedData(true);
+        setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
       }
       const merged = mergeDraftResources(serverDoc, targetDraft);
       setQueue(q=>[merged, ...q.filter(d=>d.id!==merged.id)].slice(0,3));
+      setSelectedId(merged.id);
+      setHighlightedId(merged.id);
+      setInDetailView(true);
       setSeatConfirm(true);
       if(serverDoc.revision !== targetDraft.revision){
         setSeatNotice(`Редакция документа изменилась на сервере (была r${targetDraft.revision}, стала r${serverDoc.revision}). Черновик обновлён с сохранением ваших правок; требуется новое подтверждение проведения.`);
@@ -492,11 +883,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setSeatNotice(`Место получено, права и редакция r${serverDoc.revision} сверены. Локальный черновик восстановлен; подтвердите проведение заново.`);
       }
     }catch(e){
-      if(isAbort(e)||disposed)return;
+      if(isAbortError(e)||disposed)return;
       if(isAccessOrSchemaError(e)){
         releaseSeat();
-        setQueue([]);
-        setItems([]);
+        clearScopedData(true);
+        setErrorKind(isAuthProblem(e)?'auth':'other');
         setError(String(e));
       } else if(!isSeatError(e)){
         setError(String(e));
@@ -523,7 +914,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(!live)return;
       dispatchPost(live, grant);
     }).catch(e=>{
-      if(isAbort(e)||disposed)return;
+      if(isAbortError(e)||disposed)return;
       if(isSeatError(e)){
         setSeatConfirm(true);
       } else {
@@ -536,11 +927,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   function keys(e:KeyboardEvent){
     if(e.isComposing)return;
     if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();setPalette(true);void search(filterRef.value);return;}
-    if(e.key==='Escape'){setPalette(false);setLookup(false);host.value?.focus();return;}
-    if(palette)return;
+    if(e.key==='Escape'){
+      if(unsavedOpenRef.value){closeUnsavedReceipt();return;}
+      setPalette(false);setLookup(false);host.value?.focus();return;
+    }
+    if(palette || unsavedOpenRef.value)return;
     if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post(false);return;}
     if(e.key==='F4'){e.preventDefault();setLookup(true);return;}
-    if(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement){chord.value=false;return;}
+    if(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement){chord.value=false;return;}
     if(e.key==='F2'){e.preventDefault();host.value?.querySelector<HTMLInputElement>('[data-field]')?.focus();return;}
     const key=e.key.toUpperCase();
     if(chord.value)setSection(page.screen.bindings.page_root?.sectionChords?.['G '+key]??'');
@@ -551,7 +945,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const postLabel = seatNeedsConfirm ? 'Подтвердить проведение' : 'Post document';
   const postButton=<button disabled={seatBlocked||seatBusy||currentBlockedByAttempt} onClick={()=>post(true)}>{postLabel}</button>;
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title}>
-    <h2>{schema.title}</h2><button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>
+    <h2>{schema.title}</h2>
+    <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+      <button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>
+      <button type="button" data-af-queue-refresh disabled={loading} onClick={()=>void refreshQueue()}>Обновить очередь</button>
+      {inDetailView&&current&&<button type="button" data-af-back-to-queue onClick={returnToQueue}>Вернуться к очереди</button>}
+    </div>
     {seatManager&&seat.status==='active'&&seat.expiresAtSecs&&<p role="status" data-af-seat-status="active">Место активно до {formatSeatExpiry(seat.expiresAtSecs)}</p>}
     {seatBannerText&&<div role="alert" data-af-seat-status={seat.status}>
       <p>{seatBannerText}</p>
@@ -571,16 +970,88 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       </aside>}
     </section>}
     {palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/>
-      {items.map(i=><button key={i.id} onClick={()=>{setPalette(false);props.bookmark(i.id);void fetchPage('='+i.id,true);}}>{i.label}</button>)}
+      {items.map(i=><button key={i.id} onClick={()=>void openDraftById(i.id, i.label, true)}>{i.label}</button>)}
       <button onClick={()=>setPalette(false)}>Close</button></aside>}
-    {error&&<p role="alert">{error}</p>}
-    {current&&<div key={current.id} style={{display:'grid',gridTemplateColumns:'1fr 2fr',gap:'1rem'}}>
+    {error&&<div role="alert" data-af-workbench-error={errorKindRef.value||'other'}>
+      <p>{error}</p>
+      <button type="button" data-af-workbench-retry disabled={loading} onClick={retryFailedOp}>Повторить</button>
+    </div>}
+    {missingNotice&&<p role="status" data-af-doc-missing="1">{missingNotice}</p>}
+    {!unsavedOpen&&(queue.length>0||hasFilter)&&<nav aria-label="Очередь документов" data-af-doc-queue="1">
+      <div data-af-queue-summary="1" style={{display:'flex',flexWrap:'wrap',gap:'0.75rem',alignItems:'center',margin:'0.5rem 0'}}>
+        <span data-af-queue-count={String(displayedQueueCount)}>В очереди: {displayedQueueCount}</span>
+        {(typeof attentionCountRef.value==='number'||loadedAttentionCount>0)&&<span data-af-attention-count={String(displayedAttentionCount)}>Требуют внимания: {displayedAttentionCount}</span>}
+        <label>Фильтр очереди <input data-af-queue-filter aria-label="Фильтр очереди" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/></label>
+        {hasFilter&&<button type="button" data-af-filter-reset onClick={resetFilter}>Сбросить фильтр</button>}
+      </div>
+      {visibleRows.length>0?<ul style={{listStyle:'none',padding:0,margin:'0.25rem 0',display:'grid',gap:'0.25rem'}}>
+        {visibleRows.map(row=>{
+          const attention=row.draft?hasDraftAttention(row.draft):false;
+          const summary=row.draft?formatAttentionSummary(row.draft):'';
+          const isSelected=Boolean(inDetailView&&current?.id===row.id);
+          const isHighlighted=highlightedId===row.id;
+          return <li key={row.id}>
+            <button type="button" data-af-queue-row={row.id}
+              data-af-highlighted={isHighlighted?'true':undefined}
+              data-af-row-attention={attention?'true':undefined}
+              aria-pressed={isSelected}
+              aria-current={isHighlighted?'true':undefined}
+              onClick={()=>void openDraftById(row.id,row.label,true)}>
+              {row.label}{row.draft?.date?` · ${row.draft.date}`:''}{attention?` · Требует внимания${summary?`: ${summary}`:''}`:''}
+            </button>
+          </li>;
+        })}
+      </ul>:hasFilter&&!error&&<p role="status" data-af-filtered-empty="1">По фильтру «{trimmedFilter}» документы не найдены. <button type="button" onClick={resetFilter}>Сбросить фильтр</button></p>}
+    </nav>}
+    {!unsavedOpen&&emptyConfirmed&&<section aria-label="Пустая очередь" data-af-empty-queue="1">
+      <p>Очередь документов пуста.{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
+      <p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':'Подтверждено: документов к проверке нет. Можно начать новое поступление.'}</p>
+      <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{hasLocalUnsaved?'Продолжить несохранённое поступление':'Создать поступление'}</button>
+    </section>}
+    {!unsavedOpen&&unconfirmedEmpty&&<p role="status" data-af-queue-unconfirmed="1">Состояние очереди не подтверждено сервером. Создание скрыто до подтверждения.</p>}
+    {unsavedOpen&&<section aria-label="Новое поступление" data-af-unsaved-draft="true" tabindex={-1}>
+      <h3>Новое поступление</h3>
+      <p role="status" data-af-unsaved-badge="true">Не сохранено</p>
+      <p>Форма открыта локально и ещё не сохранена на сервере.{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
+      <div style={{display:'grid',gap:'0.5rem',maxWidth:'28rem'}}>
+        <label>Номер документа <input data-af-unsaved-field="number" value={unsavedDraft.number} onInput={e=>setUnsavedDraft(d=>({...d,number:(e.target as HTMLInputElement).value}))}/></label>
+        <label>Дата документа <input type="date" data-af-unsaved-field="date" value={unsavedDraft.date} onInput={e=>setUnsavedDraft(d=>({...d,date:(e.target as HTMLInputElement).value}))}/></label>
+        <label>Контрагент <input data-af-unsaved-field="counterparty" value={unsavedDraft.counterparty} onInput={e=>setUnsavedDraft(d=>({...d,counterparty:(e.target as HTMLInputElement).value}))}/></label>
+        <label>Сумма (строкой, RUB) <input data-af-unsaved-field="sumText" value={unsavedDraft.sumText} onInput={e=>setUnsavedDraft(d=>({...d,sumText:(e.target as HTMLInputElement).value}))}/></label>
+        <label>Примечание <input data-af-unsaved-field="note" value={unsavedDraft.note} onInput={e=>setUnsavedDraft(d=>({...d,note:(e.target as HTMLInputElement).value}))}/></label>
+      </div>
+      <div style={{display:'flex',gap:'0.5rem',marginTop:'0.5rem'}}>
+        <button type="button" data-af-unsaved-back onClick={closeUnsavedReceipt}>Вернуться к очереди</button>
+        <button type="button" data-af-unsaved-discard onClick={discardUnsavedReceipt}>Отбросить черновик</button>
+      </div>
+    </section>}
+    {!unsavedOpen&&inDetailView&&current&&<div key={current.id} data-af-detail-pane={current.id} data-af-detail-number={current.number} tabindex={-1} style={{display:'grid',gridTemplateColumns:'1fr 2fr',gap:'1rem'}}>
       <aside><h3>Source document</h3>{current.ocrBoxes.map((b,i)=>
         <button key={i} onClick={()=>document.getElementById('axf-'+b.field)?.focus()}>{b.label}</button>)}</aside>
       <section><p>{current.id}</p>
+        {currentAttentionSummary&&<p role="note" data-af-doc-attention={current.id}>
+          Требует внимания: {currentAttentionSummary}
+          {currentAttentionLine&&<button type="button" data-af-focus-issue-line={String(currentAttentionLine.lineNo)}
+            onClick={()=>host.value?.querySelector<HTMLElement>(`[data-af-line-no="${currentAttentionLine.lineNo}"]`)?.focus()}>
+            К строке {currentAttentionLine.lineNo}
+          </button>}
+        </p>}
         {all.filter(n=>n.id==='doc_date'||n.id==='doc_number').map(n=><label key={n.id}>{n.label}
           <input data-field id={'axf-'+n.id} readonly value={n.id==='doc_date'?current.date:current.number}/></label>)}
-        {current.lines.map(l=><p key={l.id}>{l.id} {formatMoneyDto(parseMoneyDto(l.amount))}</p>)}
+        {current.lines.map((l,idx)=>{
+          const lineNo=lineNumberOf(l,idx);
+          const isIssue=Boolean(currentAttentionLine && (
+            (currentAttentionLine.lineId && l.id===currentAttentionLine.lineId)
+            || (!currentAttentionLine.lineId && lineNo===currentAttentionLine.lineNo)
+          )) || Boolean(l.issueReason);
+          const reasonText=l.issueReason || (isIssue?currentAttentionLine?.reason:'') || '';
+          return <p key={l.id} data-af-line-id={l.id} data-af-line-no={String(lineNo)}
+            data-af-line-issue={isIssue?'true':undefined}
+            aria-current={isIssue?'true':undefined}
+            tabindex={isIssue?-1:undefined}>
+            {l.id} {formatMoneyDto(parseMoneyDto(l.amount))}{l.description?` · ${l.description}`:''}{reasonText?` · ${reasonText}`:''}
+          </p>;
+        })}
         {lookup&&<fieldset><legend>Line dimensions</legend>{current.lines.map(l=>
           <label key={l.id}>{l.id}<select aria-label={'Stock dimension '+l.id}
             value={current.resources[l.id]?.warehouseId+'/'+current.resources[l.id]?.itemVariantId}
@@ -601,4 +1072,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     <output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId','initialFilter','onFilterChange']});
+}, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange']});

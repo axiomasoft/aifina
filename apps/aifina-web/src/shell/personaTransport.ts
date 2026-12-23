@@ -8,14 +8,18 @@ import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGr
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
+export type DraftLine = {id:string; amount:unknown; description?:string; lineNo?:number; issueReason?:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
-  date:string; number:string; ocrBoxes:{field:string; label:string}[];
-  lines:{id:string; amount:unknown}[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
+  date:string; number:string; docKind?:string; needsAttention?:boolean; attentionReason?:string;
+  attentionLineIndex?:number; attentionLineId?:string; ocrBoxes:{field:string; label:string}[];
+  lines:DraftLine[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
 }>};
-export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
+export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
+  drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
+  dimensions?:{warehouse:string;variant:string}[]};
 export type Ack = {
   aggregateId:string;
   cmdReceiptId:string;
@@ -141,7 +145,7 @@ export function readQueueRoute(search = window.location.search, pathname = windo
   return { docId, filter };
 }
 
-export function writeQueueRoute(next: { docId?: string; filter?: string }): void {
+export function writeQueueRoute(next: { docId?: string; filter?: string }, mode: 'replace' | 'push' = 'replace'): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
   let changed = false;
@@ -164,6 +168,11 @@ export function writeQueueRoute(next: { docId?: string; filter?: string }): void
     }
   }
   if (changed) {
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    const target = `${url.pathname}${url.search}${url.hash}`;
+    if (mode === 'push') {
+      window.history.pushState({afQueueDoc: next.docId ?? '', afQueueFilter: next.filter ?? ''}, '', target);
+    } else {
+      window.history.replaceState(window.history.state, '', target);
+    }
   }
 }
