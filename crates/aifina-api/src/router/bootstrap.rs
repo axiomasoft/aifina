@@ -251,7 +251,7 @@ impl ApiState {
             ),
         );
         let auth_epochs = Arc::new(super::bff_auth::DistributedAuthEpochCache::with_cp_pool(
-            cp_p,
+            cp_p.clone(),
         ));
         Self {
             edo: None,
@@ -310,7 +310,7 @@ impl ApiState {
             partner_signal_delivery_paused: Arc::new(AtomicBool::new(false)),
             production_fail_closed: AtomicBool::new(production_fail_closed),
             oidc_jwks: Arc::new(crate::oidc_jwks::Ed25519JwksVerifier::default()),
-            bff_sessions: Arc::new(super::bff_auth::BffSessionStore::default()),
+            bff_sessions: Arc::new(super::bff_auth::BffSessionStore(cp_p)),
             auth_epochs,
             active_session_personas: Mutex::new(HashMap::new()),
             #[cfg(test)]

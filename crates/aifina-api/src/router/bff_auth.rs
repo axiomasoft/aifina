@@ -24,12 +24,13 @@ const BFF_ALLOWED_ORIGINS_ENV: &str = "AIFINA_BFF_ALLOWED_ORIGINS";
 const ACRS: &str = "urn:axioma:acr:stepup:mfa|urn:axioma:acr:stepup:otp|aal2|aal3";
 const E_POL: &str = "aifina.auth.policy_epoch_stale";
 const E_STF: &str = "aifina.auth.partner_staff_revoked";
+mod sessions;
 type BffRec = (BearerSession, Ep, Ep, String, i64);
 type Res<T> = Result<T, P>;
 pub(crate) type AuthRes<'a> = (BearerSession, Option<(Ep, Ep)>, Option<&'a str>);
 /// Server-side Web BFF session store (0 JWTs stored in browser JS).
 #[derive(Default)]
-pub struct BffSessionStore(pub(crate) Mutex<HashMap<String, BffRec>>);
+pub struct BffSessionStore(pub(super) Option<PgPool>);
 fn pr(c: &str, m: impl ToString, st: u16) -> P {
     P::from_code(c, m.to_string()).with_status(st)
 }
@@ -149,9 +150,9 @@ fn bff_origin_allowed_with_list(origin: Option<&str>, allowlist: Option<&str>) -
     }
 }
 
-fn bff_origin_allowed(headers: &H) -> bool {
-    let env_list = std::env::var(BFF_ALLOWED_ORIGINS_ENV).ok();
-    bff_origin_allowed_with_list(hdr(headers, header::ORIGIN.as_str()), env_list.as_deref())
+fn same_origin(h: &H) -> bool {
+    hdr(h, "Sec-Fetch-Site") == Some("same-origin")
+        && sessions::origin(h).is_ok_and(|o| hdr(h, "Origin") == Some(o.as_str()))
 }
 
 pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -> Res<AuthRes<'a>> {
@@ -169,14 +170,10 @@ pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -
         return Ok((s, Some((p, f)), Some(tok)));
     }
     let cid = cookie.ok_or_else(|| u("missing auth"))?;
-    let g = st.bff_sessions.0.lock().ok();
-    let rec = g.and_then(|map| map.get(&cid).filter(|r| now < r.4).cloned());
-    let (mut sess, pol, stf, csrf, _) = rec.ok_or_else(|| u("BFF expired"))?;
+    let (mut sess, pol, stf, csrf, _) = sessions::read(st, h, &cid, now).await?;
     st.apply_session_persona_override(&mut sess);
     let safe = matches!(*m, M::GET | M::HEAD | M::OPTIONS);
-    let sfs = hdr(h, "Sec-Fetch-Site") == Some("same-origin");
-    let orig = bff_origin_allowed(h);
-    let ok = safe || (sfs && orig && eq_ct(hdr(h, BFF_CSRF_HEADER_NAME).unwrap_or(""), &csrf));
+    let ok = safe || (same_origin(h) && eq_ct(hdr(h, BFF_CSRF_HEADER_NAME).unwrap_or(""), &csrf));
     ok.then_some(())
         .ok_or_else(|| pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403))?;
     Ok((sess, Some((pol, stf)), None))
@@ -253,6 +250,8 @@ pub async fn verify_and_consume_stepup_jws(
 }
 fn cookie_resp(st: Sc, body: &V, val: &str) -> Response<Body> {
     let mut r = jcs_json_response(st, body, &[]);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let s = format!("{BFF_SESSION_COOKIE_NAME}={val}; Secure; HttpOnly; SameSite=Lax; Path=/");
     let _ = HeaderValue::from_str(&s).map(|hv| r.headers_mut().insert(header::SET_COOKIE, hv));
     r
@@ -260,8 +259,24 @@ fn cookie_resp(st: Sc, body: &V, val: &str) -> Response<Body> {
 type AppSt = State<Arc<ApiState>>;
 pub(crate) async fn handle_bff_create_session(State(st): AppSt, h: H) -> Response<Body> {
     let f = async {
-        let _ = parse_host_session_cookie(&h)?;
+        let cookie = parse_host_session_cookie(&h)?;
         let now = current_epoch_secs(&st);
+        if !same_origin(&h) {
+            return Err(pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403));
+        }
+        if !h.contains_key(header::AUTHORIZATION) && hdr(&h, "X-Aifina-Restore") == Some("1") {
+            let cid =
+                cookie.ok_or_else(|| pr("aifina.auth.unauthenticated", "missing cookie", 401))?;
+            let (s, _, _, csrf, exp) = sessions::read(&st, &h, &cid, now).await?;
+            let mut r = jcs_json_response(
+                Sc::OK,
+                &json!({"sessionId":s.session_id.as_str(),"csrfToken":csrf,"expiresAtEpochSeconds":exp}),
+                &[],
+            );
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(r);
+        }
         let raw = hdr(&h, header::AUTHORIZATION.as_str()).and_then(strip_bearer_scheme);
         let tok = raw.ok_or_else(|| pr("aifina.auth.unauthenticated", "missing Bearer", 401))?;
         let (sess, pol, stf, t_exp) = st.oidc_jwks.verify_access_token(tok, now).await?;
@@ -272,19 +287,15 @@ pub(crate) async fn handle_bff_create_session(State(st): AppSt, h: H) -> Respons
         getrandom::fill(&mut rnd).map_err(u503)?;
         let (cid, csrf) = (B64.encode(&rnd[..32]), B64.encode(&rnd[32..]));
         let rec = (sess.clone(), pol, stf, csrf.clone(), exp);
-        let _ = st
-            .bff_sessions
-            .0
-            .lock()
-            .map(|mut g| g.insert(cid.clone(), rec));
+        sessions::insert(&st, &h, &cid, &rec).await?;
         let b = json!({"sessionId":sess.session_id.as_str(),"csrfToken":csrf,"expiresAtEpochSeconds":exp});
         Ok::<_, P>(cookie_resp(Sc::CREATED, &b, &cid))
     };
     f.await.unwrap_or_else(|p| jcs_problem_response(&p))
 }
 pub(crate) async fn handle_bff_logout(State(st): AppSt, h: H) -> Response<Body> {
-    if let Ok(Some(cid)) = parse_host_session_cookie(&h) {
-        let _ = st.bff_sessions.0.lock().map(|mut g| g.remove(&cid));
+    if let Err(p) = sessions::revoke(&st, &h).await {
+        return jcs_problem_response(&p);
     }
     cookie_resp(Sc::OK, &json!({"loggedOut": true}), "; Max-Age=0")
 }

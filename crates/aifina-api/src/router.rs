@@ -64,7 +64,7 @@ pub struct WireKeyBinding {
 }
 
 /// Authenticated OAuth 2.1 Bearer session descriptor stored in [`ApiState`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BearerSession {
     /// Control-plane tenant ID.
     pub tenant_id: TenantId,

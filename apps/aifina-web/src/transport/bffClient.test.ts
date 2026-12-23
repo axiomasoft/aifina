@@ -11,7 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('retains the live money draft and full route across a BFF 401', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json({csrfToken:'nonce-one'}, {status:201}))
+    .mockResolvedValueOnce(Response.json({sessionId:'session-test',expiresAtEpochSeconds:4102444800,csrfToken:'nonce-one'}, {status:201}))
     .mockResolvedValueOnce(Response.json({active:null,destinations:[]}))
     .mockResolvedValueOnce(Response.json({status:401,code:'aifina.auth.unauthenticated'},
       {status:401,headers:{'Content-Type':'application/problem+json'}}));
@@ -60,4 +60,58 @@ it('preserves the RFC 9457 error and refuses off-origin requests', async () => {
   await expect(client.request('//other.example/')).rejects.toThrow('Expected same-origin BFF');
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(expired).not.toHaveBeenCalled();
+});
+it('restores CSRF in memory and clears it even when logout loses its reply', async () => {
+  const client=createBffClient(vi.fn());
+  const fetch=vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({sessionId:'test',expiresAtEpochSeconds:4102444800,csrfToken:'restored'}))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(Response.json({}));
+  vi.stubGlobal('fetch',fetch);
+  await client.restore();
+  await expect(client.logout()).rejects.toThrow('offline');
+  await client.request('/write',{method:'POST'});
+  const header=(index:number)=>new Headers(fetch.mock.calls[index]?.[1]?.headers);
+  expect(header(0).get('X-Aifina-Restore')).toBe('1');
+  expect(header(1).get('X-Axioma-CSRF')).toBe('restored');
+  expect(header(2).has('X-Axioma-CSRF')).toBe(false);
+});
+
+it('does not restore a delayed session after logout', async () => {
+  const client=createBffClient(vi.fn());
+  let reply!: (r:Response)=>void;
+  const fetch=vi.fn<typeof globalThis.fetch>()
+    .mockImplementationOnce(()=>new Promise(resolve=>{reply=resolve;}))
+    .mockResolvedValueOnce(Response.json({loggedOut:true}));
+  vi.stubGlobal('fetch',fetch);
+  const old=client.restore();
+  await client.logout();
+  reply(Response.json({sessionId:'test',expiresAtEpochSeconds:4102444800,csrfToken:'old'}));
+  await expect(old).rejects.toMatchObject({name:'AbortError'});
+});
+
+it('rejects a gateway HTML fallback as logout acknowledgement', async () => {
+  const client = createBffClient(vi.fn());
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html></html>', {
+    headers:{'Content-Type':'text/html'},
+  })));
+  await expect(client.logout()).rejects.toMatchObject({code:'aifina.transport.unexpected_content_type'});
+});
+
+it('discards a workspace response from before logout', async () => {
+  const client = createBffClient(vi.fn());
+  let reply!: (r:Response)=>void;
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>()
+    .mockImplementationOnce(()=>new Promise(resolve=>{reply=resolve;}))
+    .mockResolvedValueOnce(Response.json({loggedOut:true})));
+  const old = client.request('/api/v1/ui/shell');
+  await client.logout();
+  reply(Response.json({destinations:[]}));
+  await expect(old).rejects.toMatchObject({name:'AbortError'});
+});
+
+it('rejects restoration from a non-JSON gateway response', async () => {
+  const client = createBffClient(vi.fn());
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')));
+  await expect(client.restore()).rejects.toMatchObject({code:'aifina.transport.unexpected_content_type'});
 });

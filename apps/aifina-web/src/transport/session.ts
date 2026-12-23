@@ -198,6 +198,7 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
       return { status: 'error', requestId, code: 'aifina.transport.unexpected_content_type' };
     }
     const payload: unknown = parseWireJson(await response.text());
+    await bff.restore(signal);
     if (
       payload && typeof payload === 'object'
       && 'destinations' in payload && Array.isArray(payload.destinations)

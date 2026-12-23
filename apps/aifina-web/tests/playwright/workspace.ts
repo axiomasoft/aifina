@@ -7,7 +7,7 @@ export async function workspace(page:Page,active:object,screen:object,beforeLogi
     expect(route.request().method()).toBe('POST');
     expect(route.request().headers().authorization).toBe('Bearer oidc-test-exchange');
     await route.fulfill({status:201,headers:{'Set-Cookie':'__Host-af_sess=browser; Secure; HttpOnly; SameSite=Strict; Path=/'},
-      json:{csrfToken:'browser-nonce'}});
+      json:{sessionId:'session-test',expiresAtEpochSeconds:4102444800,csrfToken:'browser-nonce'}});
   });
   await page.route('**/api/v1/ui/shell',async route=>{
     const cookie=await route.request().headerValue('cookie');

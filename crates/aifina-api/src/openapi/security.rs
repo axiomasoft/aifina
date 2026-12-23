@@ -49,7 +49,7 @@ fn security_requirements(path: &str, method: &str) -> Value {
         )
     };
     if path == "/api/v1/auth/bff/session" {
-        json!([by(&[SCHEME_BEARER])])
+        json!([by(&[SCHEME_BEARER]), by(&[SCHEME_BFF_COOKIE])])
     } else if path == "/api/v1/auth/bff/logout" {
         json!([by(&[SCHEME_BFF_COOKIE, SCHEME_BFF_CSRF])])
     } else if crate::middleware::is_public_route(path) {
@@ -90,7 +90,21 @@ pub(super) fn apply_security(doc: &mut Value) {
     let Some(paths) = obj.get_mut("paths").and_then(Value::as_object_mut) else {
         return;
     };
-    paths.entry("/api/v1/auth/bff/session").or_insert_with(|| json!({"post": {"operationId": "bff_create_session", "tags": ["auth"], "x-aifina-idempotency": "unary", "responses": {"201": {"description": "BFF cookie set."}}}}));
+    let session = json!({"application/json":{"schema":{
+        "type":"object","required":["sessionId","csrfToken","expiresAtEpochSeconds"],
+        "properties":{"sessionId":{"type":"string"},"csrfToken":{"type":"string"},
+            "expiresAtEpochSeconds":{"type":"integer","format":"int64"}}
+    }}});
+    paths.entry("/api/v1/auth/bff/session").or_insert_with(|| json!({"post":{
+        "operationId":"bff_create_session","tags":["auth"],"x-aifina-idempotency":"unary",
+        "parameters":[{"in":"header","name":"X-Aifina-Restore","description":"Required with cookie only. Never creates a session.","schema":{"type":"string","const":"1"}}],
+        "responses":{
+            "200":{"description":"Existing session.","content":session},
+            "201":{"description":"BFF cookie set.","content":session},
+            "401":{"description":"Sign in again."},"403":{"description":"Origin rejected."},
+            "503":{"description":"Session registry unavailable."}
+        }
+    }}));
     paths.entry("/api/v1/auth/bff/logout").or_insert_with(|| json!({"post": {"operationId": "bff_logout", "tags": ["auth"], "x-aifina-idempotency": "unary", "responses": {"200": {"description": "BFF session cleared."}}}}));
     for (path, item) in paths.iter_mut() {
         let Some(item_obj) = item.as_object_mut() else {

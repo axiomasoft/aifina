@@ -21,7 +21,7 @@ use tokio::{net::TcpListener, sync::Notify};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
 const NOW: i64 = 1_780_000_000;
 fn jwt(sk: &SigningKey, kid: &str, c: &TenantCtx, ep: (u64, u64, u64, u64)) -> Res<String> {
-    let cl = json!({"sub":c.actor_id.as_str(),"ten":c.tenant_id.as_str(),"org":c.org_id.as_str(),"sid":c.session_id.as_str(),"role":"builtin.owner","actor_kind":"human","policy_epoch_gen":ep.0,"policy_epoch":ep.1,"staff_epoch_gen":ep.2,"staff_epoch":ep.3,"visible_direction_ids":"*","read_sensitive":true,"iss":"https://portal.aifina.ru","aud":"aifina-api","exp":NOW+900,"nbf":NOW-5});
+    let cl = json!({"sub":c.actor_id.as_str(),"ten":c.tenant_id.as_str(),"org":c.org_id.as_str(),"sid":c.session_id.as_str(),"role":c.active_role_id,"actor_kind":"human","policy_epoch_gen":ep.0,"policy_epoch":ep.1,"staff_epoch_gen":ep.2,"staff_epoch":ep.3,"visible_direction_ids":"*","read_sensitive":true,"iss":"https://portal.aifina.ru","aud":"aifina-api","exp":NOW+900,"nbf":NOW-5});
     Ok(sign_ed25519_jws(kid, Some("at+jwt"), &cl, sk)?)
 }
 async fn req(rb: reqwest::RequestBuilder) -> Res<(u16, Value, String)> {
@@ -61,7 +61,25 @@ async fn serve(app: Router, stop: CancellationToken) -> Res<SocketAddr> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res {
     let (ctx, pod) = (human_ctx("builtin.owner"), "pod_oidc_01");
-    let (db, _, cp, _) = open_pg("aifina_oidc_bff", pod, &ctx).await?;
+    let (db, admin, cp, _) = open_pg("aifina_oidc_bff", pod, &ctx).await?;
+    sqlx::raw_sql(include_str!("../src/router/bff_auth/sessions.sql"))
+        .execute(&admin)
+        .await?;
+    let mut peer = ctx.clone();
+    peer.org_id = aifina_core::OrgId::generate();
+    peer.session_id = aifina_core::SessionId::generate();
+    peer.active_role_id = "builtin.chief_accountant".into();
+    sqlx::query("INSERT INTO aifina_cp.cp_tenant_placement(org_id,tenant_account_id,pod_id,db_name,placement_epoch,freeze_state) VALUES($1,$2,$3,$3,1,'ACTIVE')")
+        .bind(peer.org_id.as_str()).bind(peer.tenant_id.as_str()).bind(pod).execute(&admin).await?;
+    aifina_store_pg::metadata_database::seed_pg_org_and_accounts(
+        &admin,
+        peer.tenant_id.as_str(),
+        peer.org_id.as_str(),
+        1,
+        "ACTIVE",
+        false,
+    )
+    .await?;
     let sk1 = SigningKey::from_bytes(&[0x11; 32]);
     let sk2 = SigningKey::from_bytes(&[0x22; 32]);
     let stop = CancellationToken::new();
@@ -94,6 +112,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     };
     let mut addrs = Vec::new();
     let mut grant = None;
+    let mut replicas = Vec::new();
     for i in 0..2 {
         let p = (pod, tmp.path(), lsk.verifying_key());
         let s = Arc::new(boot(&db, p, oidc.clone(), &ctx, stop.clone()).await?);
@@ -101,6 +120,22 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         s.set_clock_override_epoch_secs(Some(NOW));
         let gm = SodGovernanceMode::SoloFasttrack;
         s.authz.set_governance_mode(&ctx.org_id, gm);
+        for company in [&ctx, &peer] {
+            s.set_entitlement_mode(&company.org_id, EntitlementMode::Active);
+            s.authz.grant_role(
+                aifina_authz::UserRoleAssignment {
+                    id: format!("asn_chief_{i}_{}", company.org_id),
+                    org_id: company.org_id.clone(),
+                    user_id: ctx.actor_id.to_string(),
+                    role_id: "builtin.chief_accountant".into(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "usr_root".into(),
+                    grant_reason: "document".into(),
+                },
+                gm,
+            )?;
+        }
         if i == 0 {
             let ten = ctx.tenant_id.as_str();
             let raw = signed_license_for_account(&lsk, ten, 1, "2029-12-31T23:59:59Z")?;
@@ -109,6 +144,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
             st.activate_axlic_for_ctx(&ctx, &env, NOW).await?;
             grant = Some(seat::acquire(s.command_bus.as_ref(), &ctx).await?);
         }
+        replicas.push(s.clone());
         addrs.push(serve(build_router(s), stop.clone()).await?);
     }
     let ((a1, a2), c) = ((addrs[0], addrs[1]), reqwest::Client::new());
@@ -141,7 +177,18 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     let (s503, b503, _) = req(c.get(&u_cur).bearer_auth(&dn)).await?;
     assert!(s503 == 503 && b503["code"] == "aifina.infra.upstream_unavailable");
     let u_bff = format!("http://{a1}/api/v1/auth/bff/session");
-    let (s, jb, sc) = req(c.post(&u_bff).bearer_auth(&j1)).await?;
+    let mut chief = ctx.clone();
+    chief.active_role_id = "builtin.chief_accountant".into();
+    let token = jwt(&sk1, "k1", &chief, (1, 1, 1, 1))?;
+    let origin = "https://app.aifina.ru";
+    let browser = |r: reqwest::RequestBuilder| {
+        r.header("Host", "app.aifina.ru")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Origin", origin)
+    };
+    let login = |t: &str| browser(c.post(&u_bff)).bearer_auth(t);
+    let (s, jb, sc) = req(login(&token)).await?;
+    assert_eq!(s, 201, "{}", jb["code"]);
     assert!(s == 201 && sc.starts_with("__Host-af_sess=") && !sc.contains("Domain="));
     assert!(jb["accessToken"].is_null() && sc.contains("Secure; HttpOnly; SameSite=Lax; Path=/"));
     let ck = sc.split(';').next().ok_or("ck")?.to_owned();
@@ -149,15 +196,83 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     let dup = format!("{ck}; {BFF_SESSION_COOKIE_NAME}=tossed");
     let (s400, b400, _) = req(c.get(&u_cur).header("Cookie", &dup)).await?;
     assert!(s400 == 400 && b400["code"] == "aifina.auth.duplicate_session_cookie");
+    let other = format!("http://{a2}/api/v1/org/current");
+    assert_eq!(
+        req(browser(c.get(&other)).header("Cookie", &ck)).await?.0,
+        200
+    );
+    let restore = || {
+        browser(c.post(format!("http://{a2}/api/v1/auth/bff/session")))
+            .header("Cookie", &ck)
+            .header("X-Aifina-Restore", "1")
+    };
+    let (status, body, set) = req(restore()).await?;
+    assert!(status == 200 && body["csrfToken"] == cs && set.is_empty());
+    replicas[1].set_clock_override_epoch_secs(Some(NOW + 900));
+    assert_eq!(req(restore()).await?.0, 401);
+    replicas[1].set_clock_override_epoch_secs(Some(NOW));
+    sqlx::raw_sql("REVOKE SELECT ON aifina_cp.bff_session FROM aifina_cp_runtime")
+        .execute(&admin)
+        .await?;
+    assert_eq!(req(restore()).await?.0, 503);
+    sqlx::raw_sql(include_str!("../src/router/bff_auth/sessions.sql"))
+        .execute(&admin)
+        .await?;
+    assert_eq!(req(restore()).await?.0, 200);
+    let header = aifina_core::canonicalize_jcs_string(&grant.as_ref().ok_or("missing grant")?)?;
+    let saved = check_document(&admin, &chief, &header, &ck, &cs, [a1, a2]).await?;
+    let doc = |addr| {
+        format!(
+            "http://{addr}/api/v1/docs/primary/{}",
+            aifina_testkit::primary_posting_scenario::DOC
+        )
+    };
+    let mut owner = ctx.clone();
+    owner.session_id = aifina_core::SessionId::generate();
+    for (actor, expected) in [(&owner, 403), (&peer, 404)] {
+        let auth = jwt(&sk1, "k1", actor, (1, 1, 1, 1))?;
+        let (status, _, cookie) = req(login(&auth)).await?;
+        assert_eq!(status, 201);
+        let (status, value, _) = req(
+            browser(c.get(doc(a2))).header("Cookie", cookie.split(';').next().ok_or("cookie")?)
+        )
+        .await?;
+        assert_eq!(status, expected, "{}", value["code"]);
+        assert!(value["data"].is_null());
+        if actor.org_id == peer.org_id {
+            sqlx::query("UPDATE aifina_cp.cp_tenant_placement SET placement_epoch=placement_epoch+1 WHERE org_id=$1").bind(peer.org_id.as_str()).execute(&admin).await?;
+            let read =
+                browser(c.get(&other)).header("Cookie", cookie.split(';').next().ok_or("cookie")?);
+            assert_eq!(req(read).await?.0, 401);
+        }
+    }
     let u_out = format!("http://{a1}/api/v1/auth/bff/logout");
+    // Deferred failure aborts the real UPDATE at commit. A retry must still authenticate.
+    sqlx::raw_sql("CREATE FUNCTION fail_logout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'abort'; END $$;
+        CREATE CONSTRAINT TRIGGER fail_logout AFTER UPDATE ON aifina_cp.bff_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_logout()").execute(&admin).await?;
+    let logout = || {
+        browser(c.post(&u_out))
+            .header("Cookie", &ck)
+            .header(BFF_CSRF_HEADER_NAME, &cs)
+    };
+    let (status, _, set) = req(logout()).await?;
+    assert_eq!(status, 503);
+    assert!(set.is_empty());
+    sqlx::raw_sql("DROP TRIGGER fail_logout ON aifina_cp.bff_session; DROP FUNCTION fail_logout()")
+        .execute(&admin)
+        .await?;
+    assert_eq!(req(restore()).await?.0, 200);
     let ok_o = "https://app.aifina.ru";
     for (sfs, orig, tok, exp) in [
         ("", ok_o, cs.as_str(), 403),
         ("same-origin", "https://evil.example", cs.as_str(), 403),
         ("same-origin", ok_o, "no", 403),
-        ("same-origin", ok_o, cs.as_str(), 200),
     ] {
-        let mut rb = c.post(&u_out).header("Cookie", &ck).header("Origin", orig);
+        let mut rb = c
+            .post(&u_out)
+            .header("Host", "app.aifina.ru")
+            .header("Cookie", &ck)
+            .header("Origin", orig);
         rb = rb.header(BFF_CSRF_HEADER_NAME, tok);
         if !sfs.is_empty() {
             rb = rb.header("Sec-Fetch-Site", sfs);
@@ -165,6 +280,61 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         let (got, jb, _) = req(rb).await?;
         assert!(got == exp && (exp != 403 || jb["code"] == "aifina.auth.csrf_rejected"));
     }
+    // Discard the committed response, including Set-Cookie, then retry with the old cookie.
+    drop(logout().send().await?);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM aifina_cp.bff_session WHERE revoked_at IS NOT NULL",
+    )
+    .fetch_one(&admin)
+    .await?;
+    assert_eq!(count, 1);
+    // Cold compatible reader after cutover, with no inherited in-process state.
+    let p = (pod, tmp.path(), lsk.verifying_key());
+    let cold = boot(&db, p, oidc, &ctx, stop.clone()).await?;
+    cold.set_clock_override_epoch_secs(Some(NOW));
+    let restarted = serve(build_router(Arc::new(cold)), stop.clone()).await?;
+    let resume = |cookie: &str| {
+        browser(c.post(format!("http://{restarted}/api/v1/auth/bff/session")))
+            .header("Cookie", cookie)
+            .header("X-Aifina-Restore", "1")
+    };
+    assert_eq!(req(resume(&ck)).await?.0, 401);
+    for addr in [a1, a2] {
+        let read = browser(c.get(doc(addr))).header("Cookie", &ck);
+        assert_eq!(req(read).await?.0, 401);
+        let stale = browser(c.post(format!("{}/post", doc(addr))))
+            .header("Cookie", &ck)
+            .header(BFF_CSRF_HEADER_NAME, &cs)
+            .header("X-Seat-Grant", &header)
+            .header("Idempotency-Key", "primary-post-test")
+            .header("Content-Type", "application/json")
+            .body(include_str!(
+                "../../aifina-testkit/fixtures/primary_document/post.json"
+            ));
+        assert_eq!(req(stale).await?.0, 401);
+        let write = browser(c.post(format!("http://{addr}/api/v1/auth/bff/logout")))
+            .header("Cookie", &ck)
+            .header(BFF_CSRF_HEADER_NAME, &cs);
+        assert_eq!(req(write).await?.0, 401);
+    }
+    assert_eq!(req(restore()).await?.0, 401);
+    assert_eq!(req(login(&token)).await?.0, 401);
+    chief.session_id = aifina_core::SessionId::generate();
+    let fresh = jwt(&sk1, "k1", &chief, (1, 1, 1, 1))?;
+    let (a, b) = tokio::try_join!(req(login(&fresh)), req(login(&fresh)))?;
+    assert!(matches!((a.0, b.0), (201, 401) | (401, 201)));
+    let fresh_cookie = if a.0 == 201 { a.2 } else { b.2 };
+    let fresh_cookie = fresh_cookie.split(';').next().ok_or("cookie")?;
+    assert_eq!(
+        req(browser(c.get(&other)).header("Cookie", fresh_cookie))
+            .await?
+            .0,
+        200
+    );
+    assert_eq!(req(resume(fresh_cookie)).await?.0, 200);
+    let (status, reopened, _) = req(browser(c.get(doc(a1))).header("Cookie", fresh_cookie)).await?;
+    assert_eq!(status, 200);
+    assert_eq!(reopened["data"], saved);
     let tu = |a: SocketAddr| format!("http://{a}/api/v1/personas/ws-ticket");
     let j2 = jwt(&sk1, "k1", &ctx, (1, 1, 2, 1))?;
     for (k, sid, tok, bg) in [
@@ -179,6 +349,12 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         assert!((r1?, r2?) == (4001, 4001) && t0.elapsed() < Duration::from_secs(1));
         assert_eq!(req(c.post(tu(a1)).bearer_auth(&tok)).await?.0, 401);
         assert_eq!(req(c.post(tu(a2)).bearer_auth(&tok)).await?.0, 401);
+        assert_eq!(
+            req(browser(c.get(doc(a2))).header("Cookie", fresh_cookie))
+                .await?
+                .0,
+            401
+        );
         if bg {
             let g2 = cp_bump_auth_epoch(&cp, "staff", sid, true).await?;
             assert_eq!((g2.generation, g2.counter), (2, 1));
@@ -223,4 +399,81 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
     assert_eq!(cnt, 1);
     stop.cancel();
     Ok(())
+}
+
+async fn check_document(
+    admin: &aifina_store_pg::PgPool,
+    ctx: &TenantCtx,
+    seat: &str,
+    ck: &str,
+    csrf: &str,
+    [a, b]: [SocketAddr; 2],
+) -> Res<Value> {
+    use aifina_testkit::primary_posting_scenario::{DOC, evidence::seed};
+    let scope = aifina_store_pg::TenantPrologueCtx::from_verified_tenant_ctx(ctx, 1, false)?;
+    let mut tx = aifina_store_pg::begin_write_tx(admin, &scope).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(seed(&ctx.org_id)))
+        .execute(tx.conn())
+        .await?;
+    tx.commit().await?;
+    let c = reqwest::Client::new();
+    let root = |addr| format!("http://{addr}/api/v1/docs/primary");
+    let read = |addr| {
+        c.get(format!("{}/{DOC}", root(addr)))
+            .header("Host", "app.aifina.ru")
+            .header("Cookie", ck)
+    };
+    let write = |url: String, key: &str, data: &str| {
+        c.post(url)
+            .header("Host", "app.aifina.ru")
+            .header("Cookie", ck)
+            .header("Origin", "https://app.aifina.ru")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header(BFF_CSRF_HEADER_NAME, csrf)
+            .header("X-Seat-Grant", seat)
+            .header("Idempotency-Key", key)
+            .header("Content-Type", "application/json")
+            .body(data.to_owned())
+    };
+    let draft = include_str!("../../aifina-testkit/fixtures/primary_document/create.json");
+    let post = include_str!("../../aifina-testkit/fixtures/primary_document/post.json");
+    let (status, v, _) = req(write(root(a), "primary-draft-test", draft)).await?;
+    assert_eq!(status, 201, "{v}");
+    let (status, v, _) = req(read(a)).await?;
+    assert_eq!(status, 200, "{v}");
+    let save = || write(format!("{}/{DOC}/post", root(b)), "primary-post-test", post);
+    let mut misplaced = save().build()?;
+    misplaced
+        .headers_mut()
+        .insert("host", "wrong.example".parse()?);
+    let denied = c.execute(misplaced).await?;
+    assert_eq!(denied.status(), Sc::UNAUTHORIZED);
+    let problem: Value = serde_json::from_slice(&denied.bytes().await?)?;
+    assert_eq!(problem["code"], "aifina.auth.unauthenticated");
+    assert_eq!(req(read(b)).await?.1["data"], v["data"]);
+    let (status, v, _) = req(save()).await?;
+    assert_eq!(status, 200, "{v}");
+    let (status, replay, _) = req(save()).await?;
+    assert_eq!(status, 200);
+    assert_eq!(replay["data"], v["data"]);
+    assert!(!v["data"].is_null());
+    let conflict = write(
+        format!("{}/{DOC}/post", root(b)),
+        "primary-post-conflict",
+        post,
+    );
+    assert_eq!(req(conflict).await?.0, 409);
+    let mut tx = aifina_store_pg::begin_read_tx(admin, &scope).await?;
+    let effects: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sys_outbox WHERE org_id=$1 AND topic='docs.post_primary'",
+    )
+    .bind(ctx.org_id.as_str())
+    .fetch_one(tx.conn())
+    .await?;
+    assert_eq!(effects, 1);
+    tx.commit().await?;
+    let (status, saved, _) = req(read(b)).await?;
+    assert_eq!(status, 200);
+    assert!(!saved["data"].is_null());
+    Ok(saved["data"].clone())
 }

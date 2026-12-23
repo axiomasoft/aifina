@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {onBeforeUnmount, onMounted, ref, shallowRef} from 'vue';
 import {useRoute, useRouter} from 'vue-router';
+import {bff} from '../transport/bffClient';
+import {HttpProblem} from '../transport/http';
 import Shell from '../Shell.vue';
 import {
   clearReturnTarget,
@@ -151,18 +153,71 @@ function handleSessionReady() {
   }
 }
 
+let channel: BroadcastChannel | undefined;
+function onExpired() {
+  if (state.value !== 'checking') endSession();
+}
+
+function endSession() {
+  abortController?.abort();
+  bff.clear();
+  selected.value = null;
+  pendingTarget.value = '/';
+  clearReturnTarget();
+  errorCode.value = requestId.value = notice.value = '';
+  state.value = 'login';
+}
+
+async function logout() {
+  if (!window.confirm('Выйти из AiFina? Несохранённые изменения будут потеряны.')) return;
+  const pending = bff.logout();
+  window.dispatchEvent(new Event('aifina:session-expired'));
+  channel?.postMessage('logout');
+  state.value = 'checking';
+  try {
+    await pending;
+    state.value = 'login';
+  } catch (error) {
+    state.value = 'login';
+    if (!(error instanceof HttpProblem && error.status === 401)) {
+      notice.value = 'Не удалось подтвердить выход на сервере. Проверьте сеанс и повторите выход.';
+      errorCode.value = error instanceof HttpProblem ? error.code : 'aifina.transport.network_error';
+    }
+  }
+}
+
+function onReturn(event: PageTransitionEvent) {
+  if (event.persisted) {
+    endSession();
+    void runCheck();
+  }
+}
+
 onMounted(() => {
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel('aifina:session');
+    channel.onmessage = () => {
+      endSession();
+      window.dispatchEvent(new Event('aifina:session-expired'));
+    };
+  }
+  window.addEventListener('pageshow', onReturn);
+  window.addEventListener('aifina:session-expired', onExpired);
   window.addEventListener('aifina:session-ready', handleSessionReady);
   void runCheck();
 });
 
 onBeforeUnmount(() => {
   abortController?.abort();
+  channel?.close();
+  window.removeEventListener('pageshow', onReturn);
+  window.removeEventListener('aifina:session-expired', onExpired);
   window.removeEventListener('aifina:session-ready', handleSessionReady);
 });
 </script>
 
 <template>
+  <button v-if="state === 'ready'" type="button" @click="logout">Выйти</button>
   <Shell v-if="state === 'ready'" :key="selected?.orgId ?? 'default'" />
   <section v-else class="entry-gate" aria-label="Вход и выбор установки">
     <template v-if="state === 'checking'">
@@ -172,7 +227,8 @@ onBeforeUnmount(() => {
 
     <template v-else-if="state === 'login'">
       <h1>Вход в AiFina</h1>
-      <p>Для открытия рабочей области требуется действующий сеанс. Запрошенный адрес сохранён.</p>
+      <p v-if="notice" role="alert">{{notice}}</p>
+      <p>Для открытия рабочей области требуется действующий сеанс.</p>
       <p v-if="errorCode" class="entry-code">Код: {{errorCode}}</p>
       <button v-if="loginUrl" type="button" @click="startSignIn">Войти через кабинет</button>
       <button v-else type="button" @click="runCheck">Проверить сеанс снова</button>
