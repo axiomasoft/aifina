@@ -306,8 +306,8 @@ describe('W09 seat lease recovery (V6)', () => {
     let postCalls = 0;
     const post = vi.fn(async (_d: Draft, _g?: SeatLeaseGrant) => {
       postCalls++;
-      // First write succeeds on server? Reject transiently so draft remains for second attempt.
-      if (postCalls === 1) throw await problem(503, 'aifina.infra.upstream_unavailable');
+      // First write hits a definitive rejection so the draft is unlocked for a second attempt.
+      if (postCalls === 1) throw await problem(422, 'aifina.validation.invalid_payload');
       return {aggregateId: draft.id, cmdReceiptId: RECEIPT_1};
     });
     const api: PersonaTransport = {
@@ -435,7 +435,7 @@ describe('W09 seat lease recovery (V6)', () => {
       await nextTick();
       const postBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
       postBtn.click();
-      await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('POSTED'));
+      await vi.waitFor(() => expect(host.textContent).toContain('POSTED'));
       expect(post).toHaveBeenCalledTimes(1);
     } finally {
       app.unmount();

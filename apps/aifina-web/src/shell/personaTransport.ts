@@ -16,7 +16,17 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   sectionChords?:Record<string,string>
 }>};
 export type Page = {screen:Screen; orgId?:string; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
-export type Ack = {aggregateId:string; cmdReceiptId:string; journalEntryId?:string|null};
+export type Ack = {
+  aggregateId:string;
+  cmdReceiptId:string;
+  journalEntryId?:string|null;
+  orgId?:string;
+  revision?:number;
+};
+export type ReconcileResult =
+  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null }
+  | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
+  | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};
 export interface PersonaTransport {
   shell(signal?:AbortSignal):Promise<Navigation>;
@@ -25,6 +35,8 @@ export interface PersonaTransport {
   search(query:string):Promise<Item[]>;
   post(draft:Draft,seatGrant?:SeatLeaseGrant):Promise<Ack>;
   seats?:SeatLeaseApi;
+  reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
+  lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
@@ -57,19 +69,58 @@ export const personaTransport:PersonaTransport={
   },
   search:async query=>(await request<{items:Item[]}>('ui/command-palette/search',{query})).items,
   post:async (d,seatGrant)=>{
-    const receipt=await request<{data:{aggregateId:string};meta:{cmdReceiptId:string}}>(
+    const receipt=await request<{data:{aggregateId:string;orgId?:string;revision?:number};meta:{cmdReceiptId:string}}>(
       'docs/primary/'+encodeURIComponent(d.id)+'/post',
       {expectedDraftRevision:d.revision,resources:d.resources},
       d.idempotencyKey,
       undefined,
       seatGrant,
     );
-    const ack:Ack={aggregateId:receipt.data.aggregateId,cmdReceiptId:receipt.meta.cmdReceiptId};
+    const ack:Ack={
+      aggregateId:receipt.data.aggregateId,
+      cmdReceiptId:receipt.meta.cmdReceiptId,
+      ...(receipt.data.orgId!==undefined?{orgId:receipt.data.orgId}:{}),
+      ...(receipt.data.revision!==undefined?{revision:receipt.data.revision}:{}),
+    };
     if(ack.aggregateId===d.id && ack.cmdReceiptId){
       const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(d.id)).catch(()=>null);
       if(linked)ack.journalEntryId=linked.journalEntryId;
     }
     return ack;
+  },
+  lookupJournal:async (docId,signal)=>{
+    const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal);
+    return linked.journalEntryId ?? null;
+  },
+  reconcilePost:async (docId,_expectedRevision,_idempotencyKey,signal)=>{
+    try{
+      const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
+        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+        return null;
+      });
+      if(linked?.journalEntryId){
+        return {outcome:'posted',journalEntryId:linked.journalEntryId};
+      }
+      const page=await request<Page>('ui/screens/studio.chief_workbench?after='+encodeURIComponent('='+docId),undefined,undefined,signal);
+      validateUiSchemaCatalog(page.screen.document.schemaJson);
+      const draft=(page.drafts??[]).find(d=>d.id===docId);
+      if(draft){
+        return {outcome:'draft',revision:draft.revision,draft};
+      }
+      // Document left DRAFT queue but journal entry is not visible yet: never assume safe to retry.
+      const doc=await request<unknown>('docs/primary/'+encodeURIComponent(docId),undefined,undefined,signal).catch(()=>null);
+      return {
+        outcome:'unknown',
+        reason:doc
+          ?'Документ отсутствует в очереди черновиков, но проводка ещё не подтверждена. Повторите проверку.'
+          :'Исход операции пока не подтверждён сервером. Повторите проверку.',
+      };
+    }catch(e){
+      if(e instanceof HttpProblem && (e.status===401 || e.status===403)){
+        throw e;
+      }
+      return {outcome:'unknown',reason:'Не удалось связаться с сервером для проверки исхода.'};
+    }
   },
   seats:createSeatLeaseApi(),
 };

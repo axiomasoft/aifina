@@ -1,7 +1,7 @@
 import {registryKey} from '../ui-schema/UiDirectiveRegistry';
 import {inject,onBeforeUnmount,withDirectives,defineComponent, shallowRef, watch, watchEffect} from 'vue';
 import {state} from '../state';
-import {nodes,PersonaProblem,type Draft,type Item,type Page,type PersonaTransport} from '../shell/personaTransport';
+import {nodes,PersonaProblem,type Draft,type Item,type Page,type PersonaTransport,type ReconcileResult} from '../shell/personaTransport';
 import {formatMoneyDto,parseMoneyDto} from '../transport/apiClient';
 import {
   createSeatLeaseManager,
@@ -10,6 +10,15 @@ import {
   type SeatLeaseGrant,
   type SeatSnapshot,
 } from '../transport/seatLease';
+import {
+  attemptStatusText,
+  clearAllStoredAttempts,
+  isDefinitivePostRejection,
+  isValidPostReceipt,
+  loadStoredAttempts,
+  saveStoredAttempts,
+  type PostAttempt,
+} from './postAttempts';
 
 function isAbort(e:unknown):boolean {
   return (e instanceof DOMException && e.name==='AbortError')
@@ -66,6 +75,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const registry=inject(registryKey,null);
   const [queueRef,setQueue]=state<Draft[]>(props.page.drafts??[]);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
+  const initialAttempts = loadStoredAttempts(props.orgId??'');
+  const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
+  const [reconcilingRef,setReconciling]=state<Record<string,boolean>>({});
+  const [selectedResultRef,setSelectedResult]=state<string>('');
   const [paletteRef,setPalette]=state(false),[itemsRef,setItems]=state<Item[]>([]);
   const [filterRef,setFilter]=state(props.initialFilter??'');
   const [lookupRef,setLookup]=state(false),[errorRef,setError]=state('');
@@ -77,8 +90,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [seatConfirmRef,setSeatConfirm]=state(false);
   const [seatNoticeRef,setSeatNotice]=state('');
   const chord=shallowRef(false),searchEpoch=shallowRef(0),queueEpoch=shallowRef(0);
-  const sent=shallowRef(new Set<string>()),host=shallowRef<HTMLElement|null>(null);
+  const sent=shallowRef(new Set<string>(Object.keys(initialAttempts))),host=shallowRef<HTMLElement|null>(null);
+  const attemptDrafts = new Map<string,Draft>();
   let disposed=false;
+  function updateAttempts(updater:(prev:Record<string,PostAttempt>)=>Record<string,PostAttempt>){
+    const next = updater(attemptsRef.value);
+    setAttempts(next);
+    saveStoredAttempts(props.orgId??'', next);
+  }
   let seatManager = props.api.seats
     ? createSeatLeaseManager({api:props.api.seats, onChange:s=>{if(!disposed)setSeat(s);}})
     : null;
@@ -87,11 +106,23 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(!disposed){setSeatConfirm(false);setSeatNotice('');}
   }
   const onReleaseEvent = () => releaseSeat();
+  const onSessionExpired = () => {
+    clearAllStoredAttempts();
+    releaseSeat();
+    if(!disposed){
+      attemptDrafts.clear();
+      sent.value = new Set();
+      setAttempts({});
+      setSelectedResult('');
+    }
+  };
   window.addEventListener('aifina:seat-release-requested', onReleaseEvent);
+  window.addEventListener('aifina:session-expired', onSessionExpired);
   window.addEventListener('pagehide', onReleaseEvent);
   onBeforeUnmount(() => {
     disposed=true;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
+    window.removeEventListener('aifina:session-expired', onSessionExpired);
     window.removeEventListener('pagehide', onReleaseEvent);
     releaseSeat();
   });
@@ -109,16 +140,21 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   watch(() => props.initialFilter, next => {
     if (next !== undefined && next !== filterRef.value) setFilter(next);
   });
-  watch(() => props.orgId, () => {
+  watch(() => props.orgId, nextOrg => {
     ++queueEpoch.value;
     ++searchEpoch.value;
-    sent.value = new Set();
+    attemptDrafts.clear();
+    const restored = loadStoredAttempts(nextOrg??'');
+    sent.value = new Set(Object.keys(restored));
     releaseSeat();
+    setAttempts(restored);
+    setReconciling({});
+    setSelectedResult('');
     setQueue([]);setItems([]);setStatuses({});setError('');setFilter('');setPalette(false);setLookup(false);chord.value=false;
   });
   watch(() => props.page, page => {
     ++queueEpoch.value;
-    setQueue(existing=>(page.drafts??[]).filter(d=>!sent.value.has(d.id)&&(!props.orgId||!d.orgId||d.orgId===props.orgId)).map(d=>{
+    setQueue(existing=>(page.drafts??[]).filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId)).map(d=>{
       const saved=existing.find(old=>old.id===d.id && old.orgId===d.orgId && old.revision===d.revision);
       return saved?{...d,resources:saved.resources}:d;
     }));
@@ -126,9 +162,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   });
   watchEffect(()=>{if(props.active && queueRef.value[0])props.bookmark(queueRef.value[0].id);});
   watchEffect(()=>{if(props.active)host.value?.focus();},{flush:"post"});
+  // Hide any draft whose attempt was restored from sessionStorage until reconciled.
+  if (Object.keys(initialAttempts).length > 0) {
+    setQueue(q => q.filter(d => !initialAttempts[d.id]));
+  }
   return () => {
     const queue = queueRef.value;
     const statuses = statusesRef.value;
+    const attempts = attemptsRef.value;
+    const reconciling = reconcilingRef.value;
+    const selectedResultId = selectedResultRef.value;
     const palette = paletteRef.value;
     const items = itemsRef.value;
     const filter = filterRef.value;
@@ -144,6 +187,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const current=queue[0],schema=page.screen.document.schemaJson;
   const all=nodes(schema.root);
   const canPost=all.some(n=>n.id==='posting_toolbar');
+  const attemptEntries = Object.values(attempts);
+  const currentBlockedByAttempt = Boolean(current && attempts[current.id]);
+  const selectedResult = selectedResultId ? attempts[selectedResultId] : undefined;
   async function search(term:string){
     setFilter(term);
     props.onFilterChange?.(term);
@@ -169,7 +215,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setQueue(old=>{
         const drafts=replace?[]:old;
         const seen=new Set(drafts.map(d=>d.id));
-        return [...drafts,...incoming.filter(d=>!seen.has(d.id)&&!sent.value.has(d.id))].slice(0,3);
+        return [...drafts,...incoming.filter(d=>!seen.has(d.id)&&!sent.value.has(d.id)&&!attemptsRef.value[d.id])].slice(0,3);
       });
     }catch(e){
       if(isAbort(e)||epoch!==queueEpoch.value)return;
@@ -177,11 +223,170 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setError(String(e));
     }
   }
+  function restoreDraftToQueue(draft:Draft){
+    setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
+  }
+  function clearAttempt(docId:string){
+    sent.value.delete(docId);
+    attemptDrafts.delete(docId);
+    updateAttempts(prev=>{
+      const copy = {...prev};
+      delete copy[docId];
+      return copy;
+    });
+    if(selectedResultRef.value===docId)setSelectedResult('');
+  }
+  function markUncertain(draft:Draft, reason:string, requestId='', cmdReceiptId=''){
+    attemptDrafts.set(draft.id, draft);
+    sent.value.add(draft.id);
+    updateAttempts(prev=>({
+      ...prev,
+      [draft.id]:{
+        docId:draft.id,
+        orgId:draft.orgId,
+        revision:draft.revision,
+        idempotencyKey:draft.idempotencyKey,
+        cmdId:draft.cmdId,
+        state:'uncertain',
+        cmdReceiptId,
+        journalEntryId:null,
+        reason,
+        requestId,
+      },
+    }));
+    setStatuses(s=>({...s,[draft.id]:'UNCERTAIN'}));
+  }
+  async function defaultReconcile(attempt:PostAttempt):Promise<ReconcileResult>{
+    if(api.reconcilePost){
+      return api.reconcilePost(attempt.docId, attempt.revision, attempt.idempotencyKey);
+    }
+    const journalEntryId = api.lookupJournal
+      ? await api.lookupJournal(attempt.docId).catch(()=>null)
+      : null;
+    if(journalEntryId){
+      return {outcome:'posted', journalEntryId};
+    }
+    try{
+      const refreshed = await api.screen(schema.schemaId, '='+attempt.docId);
+      const found = (refreshed.drafts??[]).find(d=>d.id===attempt.docId);
+      if(found) return {outcome:'draft', revision:found.revision, draft:found};
+      return {outcome:'unknown', reason:'Документ отсутствует в очереди черновиков, но проводка ещё не подтверждена.'};
+    }catch(e){
+      if(isAccessOrSchemaError(e))throw e;
+      return {outcome:'unknown', reason:'Не удалось подтвердить исход на сервере.'};
+    }
+  }
+  async function reconcileAttempt(docId:string){
+    const attempt = attemptsRef.value[docId];
+    if(!attempt || reconcilingRef.value[docId])return;
+    const org = props.orgId;
+    setReconciling(prev=>({...prev,[docId]:true}));
+    setError('');
+    try{
+      const result = await defaultReconcile(attempt);
+      if(disposed || props.orgId!==org)return;
+      if(result.outcome==='posted'){
+        const journalEntryId = result.journalEntryId ?? attempt.journalEntryId ?? null;
+        const cmdReceiptId = result.cmdReceiptId ?? attempt.cmdReceiptId;
+        attemptDrafts.delete(docId);
+        updateAttempts(prev=>({
+          ...prev,
+          [docId]:{
+            ...attempt,
+            state:'posted',
+            cmdReceiptId,
+            journalEntryId,
+            reason:'',
+          },
+        }));
+        setStatuses(s=>({...s,[docId]:['POSTED', journalEntryId].filter(Boolean).join(' ')}));
+      } else if(result.outcome==='draft'){
+        const local = attemptDrafts.get(docId);
+        clearAttempt(docId);
+        const serverDraft = result.draft;
+        if(serverDraft){
+          if(org && serverDraft.orgId && serverDraft.orgId!==org){
+            setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+            return;
+          }
+          const sameRev = serverDraft.revision === attempt.revision;
+          const restored:Draft = sameRev
+            ? {...mergeDraftResources(serverDraft, local), idempotencyKey: attempt.idempotencyKey, cmdId: attempt.cmdId}
+            : mergeDraftResources(serverDraft, local);
+          restoreDraftToQueue(restored);
+          if(!sameRev){
+            setSeatNotice(`Редакция документа изменилась (была r${attempt.revision}, стала r${serverDraft.revision}). Проверьте изменения перед новой отправкой.`);
+          } else {
+            setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
+          }
+        } else if(local){
+          restoreDraftToQueue(local);
+          setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
+        }
+        setStatuses(s=>{const copy={...s};delete copy[docId];return copy;});
+      } else {
+        updateAttempts(prev=>({
+          ...prev,
+          [docId]:{...attempt, state:'uncertain', reason:result.reason},
+        }));
+      }
+    }catch(e){
+      if(isAbort(e)||disposed)return;
+      if(isAccessOrSchemaError(e)){
+        setQueue([]);setItems([]);
+      }
+      setError(String(e));
+      updateAttempts(prev=>({
+        ...prev,
+        [docId]:{...attempt, state:'uncertain', reason:'Не удалось подтвердить исход на сервере. Повтор остановлен.'},
+      }));
+    }finally{
+      if(!disposed){
+        setReconciling(prev=>{const copy={...prev};delete copy[docId];return copy;});
+      }
+    }
+  }
+  async function openResult(docId:string){
+    setSelectedResult(docId);
+    const attempt = attemptsRef.value[docId];
+    if(!attempt || attempt.state!=='posted' || !api.lookupJournal)return;
+    const org = props.orgId;
+    try{
+      const journalEntryId = await api.lookupJournal(docId);
+      if(disposed || props.orgId!==org)return;
+      if(journalEntryId && journalEntryId!==attempt.journalEntryId){
+        updateAttempts(prev=>({
+          ...prev,
+          [docId]:{...attempt, journalEntryId},
+        }));
+        setStatuses(s=>({...s,[docId]:['POSTED',journalEntryId].filter(Boolean).join(' ')}));
+      }
+    }catch(e){
+      if(!isAbort(e)&&!disposed)setError(String(e));
+    }
+  }
   function dispatchPost(draft:Draft, grant:SeatLeaseGrant|undefined){
-    if(disposed||sent.value.has(draft.id))return;
+    if(disposed||sent.value.has(draft.id)||attemptsRef.value[draft.id])return;
+    attemptDrafts.set(draft.id, draft);
     sent.value.add(draft.id);
     setSeatConfirm(false);
     setSeatNotice('');
+    // Persist attempt identity (no body/amounts/tokens) BEFORE sending the command.
+    updateAttempts(prev=>({
+      ...prev,
+      [draft.id]:{
+        docId:draft.id,
+        orgId:draft.orgId,
+        revision:draft.revision,
+        idempotencyKey:draft.idempotencyKey,
+        cmdId:draft.cmdId,
+        state:'pending',
+        cmdReceiptId:'',
+        journalEntryId:null,
+        reason:'',
+        requestId:'',
+      },
+    }));
     setStatuses(s=>({...s,[draft.id]:'PENDING_SERVER_ACK'}));
     setQueue(q=>q.filter(d=>d.id!==draft.id));
     setLookup(false);host.value?.focus();
@@ -189,18 +394,55 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(tail)void fetchPage(tail.id,false);
     const requestPromise = grant ? api.post(draft, grant) : api.post(draft);
     void requestPromise.then(ack=>{
-      if(ack.aggregateId===draft.id && /^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ack.cmdReceiptId))
+      if(disposed)return;
+      if(isValidPostReceipt(draft, ack)){
+        attemptDrafts.delete(draft.id);
+        updateAttempts(prev=>({
+          ...prev,
+          [draft.id]:{
+            docId:draft.id,
+            orgId:draft.orgId,
+            revision:draft.revision,
+            idempotencyKey:draft.idempotencyKey,
+            cmdId:draft.cmdId,
+            state:'posted',
+            cmdReceiptId:ack.cmdReceiptId,
+            journalEntryId:ack.journalEntryId ?? null,
+            reason:'',
+            requestId:'',
+          },
+        }));
         setStatuses(s=>({...s,[draft.id]:['POSTED',ack.journalEntryId].filter(Boolean).join(' ')}));
+      } else {
+        // Incomplete, malformed, or foreign receipt never confirms posting or enables retry.
+        markUncertain(draft, 'Получена неполная или несогласованная квитанция. Сверьте результат перед повтором.');
+      }
     }).catch(e=>{
-      sent.value.delete(draft.id);
+      if(disposed)return;
       if(seatManager && isSeatError(e)){
+        clearAttempt(draft.id);
         void seatManager.handleWriteProblem(e);
         setSeatConfirm(true);
-      } else {
-        setError(String(e));
+        setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
+        restoreDraftToQueue(draft);
+        return;
       }
-      setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
-      setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
+      if(isDefinitivePostRejection(e)){
+        clearAttempt(draft.id);
+        const ref = e instanceof PersonaProblem && e.requestId ? ` · Код обращения: ${e.requestId}` : '';
+        const msg = e instanceof PersonaProblem && e.status===409
+          ? `Конфликт редакции документа (${e.code||'HTTP 409'})${ref}. Обновите черновик перед повтором.`
+          : e instanceof PersonaProblem && e.status===403
+            ? `Недостаточно прав для проведения (${e.code||'HTTP 403'})${ref}.`
+            : `${String(e)}${ref}`;
+        setError(msg);
+        setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
+        restoreDraftToQueue(draft);
+        return;
+      }
+      // Network drop, timeout, 5xx, 401, unexpected content-type: outcome is uncertain!
+      const reqId = e instanceof PersonaProblem ? e.requestId : '';
+      markUncertain(draft, 'Ответ на команду не получен. Сверьте результат перед повтором.', reqId);
     });
   }
   async function recoverSeatAndDraft(){
@@ -264,7 +506,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }
   }
   function post(explicitConfirm = false){
-    if(!current||!canPost||sent.value.has(current.id)||seatBusyRef.value)return;
+    if(!current||!canPost||sent.value.has(current.id)||attemptsRef.value[current.id]||seatBusyRef.value)return;
     if(!seatManager){
       dispatchPost(current, undefined);
       return;
@@ -307,7 +549,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   if(!active)return null;
   const seatBannerText = seatMessage(seat);
   const postLabel = seatNeedsConfirm ? 'Подтвердить проведение' : 'Post document';
-  const postButton=<button disabled={seatBlocked||seatBusy} onClick={()=>post(true)}>{postLabel}</button>;
+  const postButton=<button disabled={seatBlocked||seatBusy||currentBlockedByAttempt} onClick={()=>post(true)}>{postLabel}</button>;
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title}>
     <h2>{schema.title}</h2><button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>
     {seatManager&&seat.status==='active'&&seat.expiresAtSecs&&<p role="status" data-af-seat-status="active">Место активно до {formatSeatExpiry(seat.expiresAtSecs)}</p>}
@@ -316,6 +558,18 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       <button type="button" disabled={seatBusy} onClick={()=>void recoverSeatAndDraft()}>Проверить место и обновить черновик</button>
     </div>}
     {seatNotice&&<p role="status" data-af-seat-notice="1">{seatNotice}</p>}
+    {attemptEntries.length>0&&<section aria-label="Отправленные операции" data-af-attempts="1">
+      {attemptEntries.map(a=><article key={a.docId} data-af-attempt-doc={a.docId} data-af-attempt-state={a.state}>
+        <p role="status">{a.docId} · r{a.revision} · {attemptStatusText(a)}{a.cmdReceiptId?` · ${a.cmdReceiptId}`:''}{a.journalEntryId?` · ${a.journalEntryId}`:''}{a.requestId?` · Код обращения: ${a.requestId}`:''}</p>
+        {a.state==='uncertain'&&<button type="button" disabled={Boolean(reconciling[a.docId])} onClick={()=>void reconcileAttempt(a.docId)}>Проверить результат</button>}
+        {a.state==='posted'&&<button type="button" onClick={()=>void openResult(a.docId)}>Открыть результат</button>}
+      </article>)}
+      {selectedResult&&<aside aria-label="Результат проведения" data-af-post-result={selectedResult.docId}>
+        <p>Документ: {selectedResult.docId}</p>
+        {selectedResult.cmdReceiptId&&<p>Квитанция: {selectedResult.cmdReceiptId}</p>}
+        <p>{selectedResult.journalEntryId?`Проводка: ${selectedResult.journalEntryId}`:'Проводки обновляются'}</p>
+      </aside>}
+    </section>}
     {palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/>
       {items.map(i=><button key={i.id} onClick={()=>{setPalette(false);props.bookmark(i.id);void fetchPage('='+i.id,true);}}>{i.label}</button>)}
       <button onClick={()=>setPalette(false)}>Close</button></aside>}
