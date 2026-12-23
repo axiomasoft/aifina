@@ -25,7 +25,76 @@ const emit=defineEmits<{signed:[signature:string];action:[command:string,id:stri
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''),error=ref('');
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
+const WIDE_BREAKPOINT_PX=1366;
+const SAFE_DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+const SECTION_LABELS:Record<string,string>={
+  cockpit:'Обзор',
+  cash:'Деньги',
+  taxes:'Налоги',
+  pnl:'Прибыль',
+  approvals:'Согласования',
+  ledger:'Учёт',
+  primary_docs:'Документы',
+  edo:'Электронные документы',
+  assets_stock:'Активы и склад',
+  close:'Закрытие месяца',
+  reports:'Отчёты',
+};
+const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
+function readMetaString(source:object|undefined,keys:readonly string[]):string {
+  if(!source)return '';
+  const rec=source as Record<string,unknown>;
+  for(const k of keys){
+    const v=rec[k];
+    if(typeof v==='string' && v.trim())return v.trim();
+  }
+  return '';
+}
+function readDetailRoute():{day:string;detail:Panel} {
+  if(typeof window==='undefined')return {day:'',detail:''};
+  const params=new URLSearchParams(window.location.search);
+  const rawDay=(params.get('day')??'').trim();
+  const day=SAFE_DAY_RE.test(rawDay)?rawDay:'';
+  const rawDetail=(params.get('detail')??'').trim();
+  const detail:Panel=rawDetail==='inspector'||rawDetail==='chat'||rawDetail==='review'||rawDetail==='reverse'?rawDetail:'';
+  return {day,detail};
+}
+function writeDetailRoute(next:{day?:string;detail?:Panel},mode:'push'|'replace'='replace'):void {
+  if(typeof window==='undefined')return;
+  const url=new URL(window.location.href);
+  let changed=false;
+  if('day' in next){
+    const val=next.day && SAFE_DAY_RE.test(next.day)?next.day:'';
+    const prev=url.searchParams.get('day')??'';
+    if(val!==prev){
+      if(val)url.searchParams.set('day',val);
+      else url.searchParams.delete('day');
+      changed=true;
+    }
+  }
+  if('detail' in next){
+    const val=next.detail??'';
+    const prev=url.searchParams.get('detail')??'';
+    if(val!==prev){
+      if(val)url.searchParams.set('detail',val);
+      else url.searchParams.delete('detail');
+      changed=true;
+    }
+  }
+  if(changed){
+    const target=`${url.pathname}${url.search}${url.hash}`;
+    if(mode==='push')window.history.pushState({afDetail:next.detail??''},'',target);
+    else window.history.replaceState(window.history.state,'',target);
+  }
+}
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
+const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
+const viewportWidth=ref(typeof window==='undefined'?WIDE_BREAKPOINT_PX:window.innerWidth);
+const wide=computed(()=>viewportWidth.value>=WIDE_BREAKPOINT_PX);
+const railCollapsed=ref(false),menuOpen=ref(false);
+const menuVisible=computed(()=>wide.value?!railCollapsed.value:menuOpen.value);
+const menuToggle=ref<HTMLButtonElement>(),contentEl=ref<HTMLElement>(),panelClose=ref<HTMLButtonElement>(),chatClose=ref<HTMLButtonElement>();
+let pushedDetailRoute=false;
 const scopeSeq=ref(0),bookmarkOrg=ref('');
 const initialRoute=readQueueRoute();
 const queueFilter=ref(initialRoute.filter);
@@ -37,6 +106,8 @@ const session=shallowRef<AbortController>();
 const dialog=ref<HTMLDialogElement>(),signing=ref(false),signed=ref(false);
 const schema=computed(()=>page.value?.screen.document.schemaJson);
 const sections=computed(()=>active.value?.navSections?.slice(0,7)??[]);
+const companyLabel=computed(()=>activeOrgTitle.value||activeOrg.value||'не указана');
+const roleLabel=computed(()=>active.value?.title||active.value?.role||attemptedRole.value||'не назначена');
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const localRegistry=shallowRef(new ContributionRegistry());
 const registry=computed(()=>props.registry??localRegistry.value);
@@ -144,21 +215,93 @@ function backToCompanies(){
   choices.value=[];
   emit('returnToCompanies');
 }
-function open(panelName:Panel){panel.value=panel.value===panelName?'':panelName;}
+function applyContextMeta(source:object|undefined){
+  const orgTitle=readMetaString(source,['orgTitle','orgName','companyName']);
+  if(orgTitle)activeOrgTitle.value=orgTitle;
+  const period=readMetaString(source,['period','periodLabel']);
+  if(period)activePeriod.value=period;
+  const freshness=readMetaString(source,['freshness','asOf','updatedAt','dataMode']);
+  if(freshness)activeFreshness.value=freshness;
+  const day=readMetaString(source,['selectedDay','asOfDay']);
+  if(day)activeDay.value=day;
+}
+function toggleMenu(){
+  if(wide.value)railCollapsed.value=!railCollapsed.value;
+  else menuOpen.value=!menuOpen.value;
+}
+function closeMenu(restoreFocus=false){
+  menuOpen.value=false;
+  if(restoreFocus)void nextTick(()=>menuToggle.value?.focus());
+}
+function focusSelectedDay(){
+  void nextTick(()=>{
+    const dayEl=activeDay.value
+      ? document.querySelector<HTMLElement>('[data-af-day="'+CSS.escape(activeDay.value)+'"]')
+      : null;
+    if(dayEl){dayEl.focus();return;}
+    if(section.value){
+      const secEl=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(section.value)+'"]');
+      if(secEl){secEl.focus();return;}
+    }
+    contentEl.value?.focus();
+  });
+}
+function focusActivePanelClose(){
+  void nextTick(()=>(panel.value==='chat'?chatClose.value:panelClose.value)?.focus());
+}
+function open(panelName:Panel){
+  if(panel.value===panelName){closePanel(true);return;}
+  panel.value=panelName;
+  menuOpen.value=false;
+  if(panelName && !wide.value){
+    writeDetailRoute({...(activeDay.value?{day:activeDay.value}:{}),detail:panelName},'push');
+    pushedDetailRoute=true;
+    focusActivePanelClose();
+  }
+}
+function openDayDetail(day:string){
+  activeDay.value=day;
+  panel.value='inspector';
+  menuOpen.value=false;
+  if(!wide.value){
+    writeDetailRoute({day,detail:'inspector'},'push');
+    pushedDetailRoute=true;
+  } else {
+    writeDetailRoute({day},'replace');
+  }
+  focusActivePanelClose();
+}
+function closePanel(restoreFocus=false){
+  const wasOpen=panel.value!=='';
+  panel.value='';
+  if(wasOpen){
+    if(pushedDetailRoute){
+      pushedDetailRoute=false;
+      writeDetailRoute({detail:''},'replace');
+    } else {
+      writeDetailRoute({detail:''},'replace');
+    }
+    if(restoreFocus)focusSelectedDay();
+  }
+}
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   error.value=panel.value=section.value=domain.value=entry.value=routeNotice.value='';
   signed.value=reversed.value=mismatch.value=false;
+  menuOpen.value=false;
+  pushedDetailRoute=false;
   selected.value=undefined;
   localRegistry.value=new ContributionRegistry();
   dialog.value?.close();
   page.value=active.value=chief.value=undefined;
+  activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
     lastDraft.value='';
     bookmarkOrg.value='';
     attemptedRole.value='';
     queueFilter.value='';
+    writeDetailRoute({day:'',detail:''},'replace');
   }
 }
 function rejectOrgMismatch(){
@@ -204,6 +347,12 @@ async function select(d:Destination,activate=true) {
     }
     active.value=d;
     attemptedRole.value=d.role;
+    applyContextMeta(result);
+    applyContextMeta(result.screen);
+    if(!activeDay.value){
+      const detailRoute=readDetailRoute();
+      if(detailRoute.day)activeDay.value=detailRoute.day;
+    }
     page.value=result;
     if(d.role==='chief_accountant')chief.value=result;
     notifyScope(d.role);
@@ -214,6 +363,7 @@ async function select(d:Destination,activate=true) {
         next.add(d.screenKey);
         unsupportedRoutes.value=next;
       }
+      activePeriod.value=activeFreshness.value=activeDay.value='';
       problem(e);
     }
   }
@@ -253,12 +403,12 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
       return;
     }
     if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
-    if(nav.orgTitle)activeOrgTitle.value=nav.orgTitle;
+    applyContextMeta(nav);
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
     notifyScope(nav.active?.role??'');
     if(nav.active)await select(nav.active,false);
-  } catch(e){if(!controller.signal.aborted && seq===scopeSeq.value)problem(e);}
+  } catch(e){if(!controller.signal.aborted && seq===scopeSeq.value){activePeriod.value=activeFreshness.value=activeDay.value='';problem(e);}}
   finally {if(!controller.signal.aborted && seq===scopeSeq.value)busy.value=false;}
 },{immediate:true});
 watch(()=>props.orgTitle,title=>{
@@ -317,11 +467,34 @@ const workbenchApi=computed<PersonaTransport>(()=>{
     },
   };
 });
+function onResize(){
+  if(typeof window==='undefined')return;
+  viewportWidth.value=window.innerWidth;
+  if(wide.value)menuOpen.value=false;
+}
+function onPopState(){
+  if(!page.value || mismatch.value)return;
+  const route=readDetailRoute();
+  if(route.day)activeDay.value=route.day;
+  if(!route.detail && panel.value){
+    pushedDetailRoute=false;
+    panel.value='';
+    focusSelectedDay();
+  } else if(route.detail && route.detail!==panel.value){
+    panel.value=route.detail;
+    focusActivePanelClose();
+  }
+}
 function navigate(name:string) {
-  domain.value=panel.value='';
+  domain.value='';
+  if(panel.value)closePanel(false);
   section.value=name;
+  if(!wide.value)menuOpen.value=false;
   if(name==='approvals')open('review');
-  else void nextTick(()=>document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]')?.focus());
+  else void nextTick(()=>{
+    const target=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]') ?? contentEl.value;
+    target?.focus();
+  });
 }
 function keys(e:KeyboardEvent) {
   if(e.isComposing || e.repeat || dialog.value?.open)return;
@@ -333,17 +506,22 @@ function keys(e:KeyboardEvent) {
   else if(e.altKey && e.code==='KeyA')open('chat');
   else if(e.shiftKey && e.code==='KeyR' && entry.value &&
     !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement))open('reverse');
-  else if(e.code==='Escape' && panel.value)panel.value='';
+  else if(e.code==='Escape' && !wide.value && menuOpen.value)closeMenu(true);
+  else if(e.code==='Escape' && panel.value)closePanel(true);
   else if(e.altKey && /^Digit[1-8]$/.test(e.code) && plugins.value.length)
     domain.value=plugins.value[Number(e.code.slice(-1))-1]?.extensionUlid??'';
   else return;
   e.preventDefault();
 }
+window.addEventListener('resize',onResize);
+window.addEventListener('popstate',onPopState);
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
 window.addEventListener('aifina:scope-changed',onScopeChanged);
 onBeforeUnmount(()=>{
   targets.dispose();
+  window.removeEventListener('resize',onResize);
+  window.removeEventListener('popstate',onPopState);
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
   window.removeEventListener('aifina:scope-changed',onScopeChanged);
@@ -373,8 +551,8 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 </script>
 
 <template>
-  <section>
-    <nav aria-label="Workspace">
+  <section class="af-shell-root">
+    <nav class="workspace-nav" aria-label="Workspace">
       <button v-for="d in choices" v-target="d.screenKey" :key="d.role"
         :disabled="busy || unsupportedRoutes.has(d.screenKey)"
         :data-af-unsupported-route="unsupportedRoutes.has(d.screenKey) ? 'true' : undefined"
@@ -392,12 +570,26 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
       <button type="button" @click="retry">Повторить</button>
     </div>
     <p v-if="routeNotice" role="status">{{routeNotice}}</p>
-    <div v-show="page" class="layout">
-      <nav class="rail" aria-label="Разделы">
-        <button v-for="name in sections" :key="name" :title="name" :aria-pressed="section===name"
-          @click="navigate(name)">{{name}}</button>
+    <div v-if="page && !mismatch" class="context-bar" role="region" aria-label="Контекст рабочего пространства" data-af-context-bar>
+      <span data-af-context-company>Компания · {{companyLabel}}</span>
+      <span data-af-context-role>Роль · {{roleLabel}}</span>
+      <span data-af-context-period>Период · {{activePeriod || 'не указан'}}</span>
+      <span data-af-context-freshness>Свежесть · {{activeFreshness || 'не указана'}}</span>
+      <button v-if="activeDay" type="button" :data-af-day="activeDay" @click="openDayDetail(activeDay)">День · {{activeDay}}</button>
+      <span v-if="section" data-af-context-section>Раздел · {{sectionLabel(section)}}</span>
+      <button v-if="sections.length" ref="menuToggle" type="button" data-af-menu-toggle
+        :aria-expanded="menuVisible" aria-controls="af-shell-rail" @click="toggleMenu">
+        {{wide && !railCollapsed ? 'Свернуть меню' : 'Меню'}}
+      </button>
+    </div>
+    <div v-show="page" class="layout" :class="{'layout-narrow':!wide}">
+      <nav id="af-shell-rail" v-show="menuVisible" class="rail" aria-label="Разделы">
+        <button v-if="!wide && menuOpen" type="button" data-af-menu-close @click="closeMenu(true)">Закрыть меню</button>
+        <button v-for="name in sections" :key="name" type="button" :data-af-section="name"
+          :title="sectionLabel(name)" :aria-pressed="section===name"
+          @click="navigate(name)">{{sectionLabel(name)}}</button>
       </nav>
-      <div class="canvas">
+      <div ref="contentEl" tabindex="-1" class="canvas">
         <button @click="open('inspector')">Инспектор</button>
         <button @click="open('chat')">AI Chat</button>
         <button @click="open('review')">Согласования</button>
@@ -437,29 +629,42 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
-        <button @click="panel=''">Закрыть</button>
+        <button ref="chatClose" type="button" @click="closePanel(true)">Закрыть</button>
         <ChatDrawer ref="chat" :visible="panel==='chat'" :screen="active.screenKey" :epoch="epoch"
           :draft-id="active.role==='chief_accountant'?lastDraft:''" :org="activeOrg||page.drafts?.[0]?.orgId||''" :deliver="deliver"/>
         <slot name="chat"/>
       </div>
       <aside v-if="panel && panel!=='chat' && page" :aria-label="panel">
-        <button @click="panel=''">Закрыть</button>
-        <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<slot name="inspector"/>
+        <button ref="panelClose" type="button" @click="closePanel(true)">{{activeDay && panel==='inspector' ? 'Назад к дню' : 'Закрыть'}}</button>
+        <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p><slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid+item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
         <AfHitlApprovalDrawer v-else-if="panel==='review'" :queue="page.approvals??[]"/>
-        <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="panel=''"
-          @reversed="entry='';reversed=true;panel=''"/>
+        <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="closePanel(true)"
+          @reversed="entry='';reversed=true;closePanel(true)"/>
       </aside>
     </div>
   </section>
 </template>
 <style scoped>
-.layout {display:flex; gap:16px}
-.canvas {flex:1; min-width:0}
-.rail {width:220px}
-.rail button {display:block; text-align:left; width:100%; overflow:hidden; text-overflow:ellipsis}
-aside,.chat {width:min(360px,34%); padding:12px; background:var(--af-brand-surface)}
+.af-shell-root {min-width:0; max-width:100%}
+.workspace-nav {display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%}
+.workspace-nav button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
+.context-bar {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
+.context-bar button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
+.layout {display:flex; gap:16px; min-width:0}
+.layout-narrow {flex-direction:column}
+.canvas {flex:1; min-width:0; max-width:100%; overflow-wrap:anywhere; scroll-margin-top:5rem}
+.rail {width:200px; flex-shrink:0; min-width:0}
+.rail button {display:block; text-align:left; width:100%; max-width:100%; white-space:normal; overflow-wrap:anywhere; scroll-margin-top:5rem}
+.layout-narrow .rail {width:100%}
+aside,.chat {width:min(380px,34%); padding:12px; background:var(--af-brand-surface); max-width:100%; overflow-wrap:anywhere; scroll-margin-top:5rem}
+.layout-narrow aside,.layout-narrow .chat {width:100%; box-sizing:border-box}
+button,a,input,select,textarea,[tabindex] {scroll-margin-top:5rem}
 dialog {margin:auto; padding:24px; color:inherit; background:var(--af-brand-surface)}
-@media(max-width:1366px){.rail {width:56px}}
+@media(max-width:1365px){
+  .layout {flex-direction:column}
+  .rail {width:100%}
+  aside,.chat {width:100%; box-sizing:border-box}
+}
 </style>

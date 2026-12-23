@@ -6,7 +6,7 @@ import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../tran
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
-export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string};
+export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
   date:string; number:string; ocrBoxes:{field:string; label:string}[];
@@ -15,7 +15,7 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
 }>};
-export type Page = {screen:Screen; orgId?:string; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
+export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string; drafts?:Draft[];dimensions?:{warehouse:string;variant:string}[]};
 export type Ack = {
   aggregateId:string;
   cmdReceiptId:string;
