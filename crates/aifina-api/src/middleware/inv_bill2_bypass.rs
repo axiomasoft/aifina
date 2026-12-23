@@ -14,7 +14,8 @@ pub(super) fn exempt(req: &Request) -> bool {
             && (super::is_export_route(route.as_str())
                 || matches!(
                     route.as_str(),
-                    "/api/v1/ledger/month-close/run"
+                    "/api/v1/auth/bff/logout"
+                        | "/api/v1/ledger/month-close/run"
                         | "/api/v1/docs/primary/{docId}/render-pdf"
                         | "/api/v1/reports/query"
                         | "/api/v1/reports/semantic/query"

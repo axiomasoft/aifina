@@ -1,6 +1,8 @@
 //! Restore the control plane to before a renewal. The payment gateway and live pod survive.
 use super::*;
-use aifina_api::{ApiState, DistributedAuthEpochCache, build_router, sign_ed25519_jws};
+use aifina_api::{
+    ApiState, BffSessionStore, DistributedAuthEpochCache, build_router, sign_ed25519_jws,
+};
 use aifina_licensing::{CreditReserveRequest, CreditSettleRequest, Tx1LeaseBinding};
 use aifina_ports::{BoxFuture, CommandBus, CommandEnvelope, HumanActorProof};
 use aifina_store_pg::{
@@ -76,6 +78,7 @@ async fn restore(pg: &TestPg19) -> Res<PgPool> {
 async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code: &str) -> Res {
     let mut api = ApiState::new(Default::default(), Default::default());
     api.set_clock_override_epoch_secs(Some(NOW));
+    api.bff_sessions = Arc::new(BffSessionStore::with_cp_pool(Some(cp.clone())));
     api.auth_epochs = Arc::new(DistributedAuthEpochCache::with_cp_pool(Some(cp.clone())));
     let key = signer();
     api.oidc_jwks
@@ -85,6 +88,9 @@ async fn session(cp: &PgPool, ctx: &TenantCtx, policy: u64, expected: u16, code:
         "policy_epoch_gen":policy,"policy_epoch":1,"staff_epoch_gen":1,"staff_epoch":1,"exp":NOW+900});
     let token = sign_ed25519_jws("portal", Some("at+jwt"), &claims, &key)?;
     let req = Request::post("/api/v1/auth/bff/session")
+        .header("Host", "app.aifina.ru")
+        .header("Origin", "https://app.aifina.ru")
+        .header("Sec-Fetch-Site", "same-origin")
         .header("Authorization", format!("Bearer {token}"))
         .body(Body::empty())?;
     let res = build_router(Arc::new(api)).oneshot(req).await?;
@@ -416,4 +422,36 @@ pub(super) async fn exercise(
     assert_eq!(gateway.1.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     Ok(())
+}
+
+/// Run separately from the provisioning saga, which owns the same cluster and restore path.
+#[tokio::test]
+#[ignore = "requires exclusive use of the physical recovery fixture"]
+async fn bff_epochs_after_physical_restore() -> Res {
+    let pg = server()?;
+    pg_command(pg, "pgbackrest --stanza=dedicated stanza-create")?;
+    let ctx = human_ctx("builtin.owner");
+    let inst = PrefixedUlid::generate("inst")?.to_string();
+    let cp = bootstrap(pg, &ctx, &inst).await?;
+    let org = ctx.org_id.as_str();
+    let staff = ctx.actor_id.as_str();
+    sqlx::query("SELECT aifina_cp.commit_dedicated_placement($1,$2,$3,lower($3))")
+        .bind(ctx.tenant_id.as_str())
+        .bind(org)
+        .bind(&inst)
+        .execute(&cp)
+        .await?;
+    session(&cp, &ctx, 1, 201, "").await?;
+    snapshot(pg, &cp).await?;
+    cp_bump_auth_epoch(&cp, "staff", staff, false).await?;
+    session(&cp, &ctx, 1, 401, "aifina.auth.partner_staff_revoked").await?;
+
+    let restored = restore(pg).await?;
+    issuer(&restored).bump_writer_epoch_for_pitr(org, 1).await?;
+    for (kind, id) in [("policy", org), ("staff", staff)] {
+        let pair = cp_bump_auth_epoch(&restored, kind, id, true).await?;
+        assert_eq!((pair.generation, pair.counter), (2, 1));
+    }
+    session(&restored, &ctx, 1, 401, "aifina.auth.policy_epoch_stale").await?;
+    session(&restored, &ctx, 2, 401, "aifina.auth.partner_staff_revoked").await
 }

@@ -56,6 +56,10 @@ pub async fn apply_control_plane_migrations(admin_pool: &PgPool) -> Result<(), P
         .map_err(|e| {
             PgStoreError::Backend(format!("aifina_cp 21-table grant matrix failed: {e}"))
         })?;
+    sqlx::raw_sql(include_str!("../../sql/0007_cp_bff_session.sql"))
+        .execute(admin_pool)
+        .await
+        .map_err(|e| PgStoreError::Backend(format!("BFF session migration failed: {e}")))?;
     Ok(())
 }
 

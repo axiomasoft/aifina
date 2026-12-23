@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS aifina_cp.bff_session (
     expires_at bigint NOT NULL,
     revoked_at bigint
 );
-REVOKE ALL ON aifina_cp.bff_session FROM PUBLIC, aifina_cp_runtime;
+ALTER TABLE aifina_cp.bff_session OWNER TO aifina_cp_owner;
+REVOKE ALL ON aifina_cp.bff_session FROM PUBLIC, aifina_cp_runtime, cp_entitlement_applier;
 GRANT SELECT, INSERT, UPDATE(revoked_at) ON aifina_cp.bff_session TO aifina_cp_runtime;
 COMMIT;

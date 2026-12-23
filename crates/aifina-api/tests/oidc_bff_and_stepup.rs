@@ -1,6 +1,8 @@
 //! Production OIDC Ed25519 JWKS, Web BFF, 2-replica PG `NOTIFY` `< 1s` revocation, Step-Up JTI.
 #[path = "support/cp_pg_fixture.rs"]
 mod fix;
+#[path = "oidc_bff_and_stepup/logout_admission.rs"]
+mod logout_admission;
 #[path = "support/seat.rs"]
 mod seat;
 use aifina_api::*;
@@ -62,9 +64,6 @@ async fn serve(app: Router, stop: CancellationToken) -> Res<SocketAddr> {
 async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res {
     let (ctx, pod) = (human_ctx("builtin.owner"), "pod_oidc_01");
     let (db, admin, cp, _) = open_pg("aifina_oidc_bff", pod, &ctx).await?;
-    sqlx::raw_sql(include_str!("../src/router/bff_auth/sessions.sql"))
-        .execute(&admin)
-        .await?;
     let mut peer = ctx.clone();
     peer.org_id = aifina_core::OrgId::generate();
     peer.session_id = aifina_core::SessionId::generate();
@@ -215,9 +214,7 @@ async fn production_oidc_jwks_web_bff_two_replica_revocation_and_stepup() -> Res
         .execute(&admin)
         .await?;
     assert_eq!(req(restore()).await?.0, 503);
-    sqlx::raw_sql(include_str!("../src/router/bff_auth/sessions.sql"))
-        .execute(&admin)
-        .await?;
+    aifina_store_pg::apply_control_plane_migrations(&admin).await?;
     assert_eq!(req(restore()).await?.0, 200);
     let header = aifina_core::canonicalize_jcs_string(&grant.as_ref().ok_or("missing grant")?)?;
     let saved = check_document(&admin, &chief, &header, &ck, &cs, [a1, a2]).await?;

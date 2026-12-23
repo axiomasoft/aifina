@@ -279,7 +279,10 @@ pub(super) async fn execute_barriers_2_to_9(
         };
     let held_shared_pod_permit = _shared_pod_permit.is_some();
 
-    if !matches!(method, Method::GET | Method::HEAD) && path != "/api/v1/authority/claim-dr-writer"
+    // Logout revokes only the control-plane session, even while pod writes are fenced.
+    if !matches!(method, Method::GET | Method::HEAD)
+        && path != "/api/v1/authority/claim-dr-writer"
+        && !(method == Method::POST && route_template == "/api/v1/auth/bff/logout")
     {
         if state
             .is_org_authority_fenced(tenant_ctx.org_id.as_str())

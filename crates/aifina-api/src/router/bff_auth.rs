@@ -31,6 +31,15 @@ pub(crate) type AuthRes<'a> = (BearerSession, Option<(Ep, Ep)>, Option<&'a str>)
 /// Server-side Web BFF session store (0 JWTs stored in browser JS).
 #[derive(Default)]
 pub struct BffSessionStore(pub(super) Option<PgPool>);
+
+impl BffSessionStore {
+    /// Binds BFF sessions to the same control plane as the authentication epochs.
+    #[must_use]
+    pub fn with_cp_pool(pool: Option<PgPool>) -> Self {
+        Self(pool)
+    }
+}
+
 fn pr(c: &str, m: impl ToString, st: u16) -> P {
     P::from_code(c, m.to_string()).with_status(st)
 }
