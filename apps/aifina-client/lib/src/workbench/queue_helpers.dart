@@ -11,7 +11,21 @@ final RegExp _kSafeCodeRe = RegExp(r'^(?:aifina|axioma)\.[a-z0-9_.-]{1,96}$');
 final RegExp _kSafeRefRe = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
 final RegExp _kCmdReceiptRe = RegExp(r'^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$');
 
-enum QueueErrorKind { none, auth, transient, other }
+enum QueueErrorKind { none, auth, network, delayed, server, other }
+
+enum QueueState {
+  error('error'),
+  loading('loading'),
+  filteredEmpty('filtered-empty'),
+  pendingAttempt('pending-attempt'),
+  unconfirmed('unconfirmed'),
+  zeroTurnover('zero-turnover'),
+  empty('empty'),
+  populated('populated');
+
+  const QueueState(this.wireValue);
+  final String wireValue;
+}
 
 final class AttentionLine {
   const AttentionLine({
@@ -105,49 +119,71 @@ bool isQueueAuthFailure(Object failure) {
 }
 
 bool isQueueTransientFailure(Object failure) {
-  if (failure is TimeoutException || failure is IOException) return true;
-  if (failure is ProblemDetails) {
-    if (isQueueAuthFailure(failure)) return false;
-    return failure.retryable ||
-        failure.status == 0 ||
-        failure.status == 408 ||
-        failure.status == 429 ||
-        failure.status >= 500 ||
-        failure.code.contains('network') ||
-        failure.code.contains('timeout') ||
-        failure.code.contains('unavailable');
-  }
-  return false;
+  final kind = classifyQueueError(failure);
+  return kind == QueueErrorKind.network ||
+      kind == QueueErrorKind.delayed ||
+      kind == QueueErrorKind.server;
 }
 
 QueueErrorKind classifyQueueError(Object failure) {
   if (isQueueAuthFailure(failure)) return QueueErrorKind.auth;
-  if (isQueueTransientFailure(failure)) return QueueErrorKind.transient;
+  if (failure is TimeoutException) return QueueErrorKind.delayed;
+  if (failure is IOException) return QueueErrorKind.network;
+  if (failure is ProblemDetails) {
+    final code = failure.code.toLowerCase();
+    if (failure.status == 408 ||
+        failure.status == 504 ||
+        code.contains('timeout') ||
+        code.contains('delay')) {
+      return QueueErrorKind.delayed;
+    }
+    if (failure.status == 0 || code.contains('network') || code.contains('offline')) {
+      return QueueErrorKind.network;
+    }
+    if (failure.retryable ||
+        failure.status == 429 ||
+        failure.status >= 500 ||
+        code.contains('unavailable')) {
+      return QueueErrorKind.server;
+    }
+  }
   return QueueErrorKind.other;
 }
 
 String describeQueueError(Object failure) {
+  final kind = classifyQueueError(failure);
   final code = safeQueueCode(failure);
   final ref = safeQueueSupportRef(failure);
   final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
   if (failure is ProblemDetails) {
     if (failure.status == 403) {
       final label = code.isNotEmpty ? code : 'HTTP 403';
-      return 'Недостаточно прав для чтения очереди ($label)$refSuffix.';
+      return 'Недостаточно прав для чтения очереди ($label)$refSuffix. Запросите доступ без смены роли.';
     }
     if (failure.status == 401) {
       final label = code.isNotEmpty ? code : 'HTTP 401';
-      return 'Сессия не подтверждена ($label)$refSuffix.';
+      return 'Сессия не подтверждена ($label)$refSuffix. Выполните вход заново.';
     }
-    if (isQueueTransientFailure(failure)) {
+    if (kind == QueueErrorKind.delayed) {
+      final label = code.isNotEmpty ? code : 'HTTP ${failure.status}';
+      return 'Задержка обмена: сервер не ответил вовремя ($label)$refSuffix. Повторите чтение очереди.';
+    }
+    if (kind == QueueErrorKind.network) {
+      final label = code.isNotEmpty ? code : 'network';
+      return 'Нет связи с сервером ($label)$refSuffix. Не удалось загрузить очередь — повторите чтение.';
+    }
+    if (kind == QueueErrorKind.server) {
       final label = code.isNotEmpty ? code : 'HTTP ${failure.status}';
       return 'Не удалось загрузить очередь ($label)$refSuffix. Повторите попытку.';
     }
     final label = code.isNotEmpty ? code : 'HTTP ${failure.status}';
     return 'Ошибка чтения очереди ($label)$refSuffix.';
   }
-  if (isQueueTransientFailure(failure)) {
-    return 'Нет связи с сервером. Не удалось загрузить очередь — повторите попытку.';
+  if (kind == QueueErrorKind.delayed) {
+    return 'Задержка обмена: ответ не получен вовремя. Повторите чтение очереди.';
+  }
+  if (kind == QueueErrorKind.network) {
+    return 'Нет связи с сервером. Не удалось загрузить очередь — повторите чтение.';
   }
   return 'Не удалось загрузить очередь. Повторите попытку.';
 }
@@ -239,10 +275,20 @@ String formatAttentionSummary(PersonaJson draft) {
 
 int? parseOptionalCount(Object? raw) => raw is int && raw >= 0 ? raw : null;
 
+bool canCreateReceipt({
+  required bool? pageCanCreate,
+  required bool hasPostingToolbar,
+}) {
+  if (pageCanCreate == false) return false;
+  if (pageCanCreate == true) return true;
+  return hasPostingToolbar;
+}
+
 bool isQueueEmptyConfirmed({
   required bool hasDraftsArray,
   required int? queueCount,
   required bool? queueEmptyConfirmedFlag,
+  bool? queueComplete,
   required int visibleQueueCount,
   required int attemptsCount,
   required bool hasError,
@@ -252,10 +298,58 @@ bool isQueueEmptyConfirmed({
   if (hasError || loading || hasFilter || visibleQueueCount > 0 || attemptsCount > 0) {
     return false;
   }
-  if (queueEmptyConfirmedFlag == false) return false;
+  if (queueEmptyConfirmedFlag == false || queueComplete == false) return false;
   if (!hasDraftsArray) return false;
   if (queueCount != null && queueCount > 0) return false;
   return true;
+}
+
+QueueState resolveQueueState({
+  required bool hasError,
+  required bool loading,
+  required bool hasFilter,
+  required int visibleQueueCount,
+  required int blockingAttemptsCount,
+  required bool emptyConfirmed,
+  bool? turnoverZero,
+  required int filteredRowsCount,
+}) {
+  if (hasError) return QueueState.error;
+  if (loading) return QueueState.loading;
+  if (hasFilter && filteredRowsCount == 0) return QueueState.filteredEmpty;
+  if (visibleQueueCount > 0) return QueueState.populated;
+  if (blockingAttemptsCount > 0) return QueueState.pendingAttempt;
+  if (emptyConfirmed) {
+    return turnoverZero == true ? QueueState.zeroTurnover : QueueState.empty;
+  }
+  return QueueState.unconfirmed;
+}
+
+String formatQueueCompleteness(
+  QueueState state, {
+  bool? queueComplete,
+  bool? queueEmptyConfirmedFlag,
+  int? queueCount,
+  required int loadedCount,
+}) {
+  return switch (state) {
+    QueueState.error => 'Не подтверждена (ошибка чтения)',
+    QueueState.loading => 'Загрузка',
+    QueueState.filteredEmpty => 'Отфильтровано (совпадений нет)',
+    QueueState.pendingAttempt => 'Ожидается сверка операции',
+    QueueState.unconfirmed => 'Не подтверждена (неполный срез)',
+    QueueState.zeroTurnover => 'Полная (нулевой оборот)',
+    QueueState.empty => 'Полная (документов нет)',
+    QueueState.populated => queueComplete == false
+        ? 'Частичный срез'
+        : queueComplete == true
+        ? 'Полный список'
+        : (queueCount != null && loadedCount >= queueCount)
+        ? 'Полный список'
+        : queueEmptyConfirmedFlag == true
+        ? 'Подтверждена'
+        : 'Текущая страница',
+  };
 }
 
 PersonaJson mergeDraftResources(PersonaJson server, PersonaJson? local) {

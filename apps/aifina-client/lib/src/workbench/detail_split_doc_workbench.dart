@@ -118,7 +118,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   bool inDetailView = false, palette = false, lookup = false, chord = false;
   bool loading = false, unsavedOpen = false, hasDraftsArray = false;
   int? queueCount, attentionCount;
-  bool? queueEmptyConfirmedFlag;
+  bool? queueEmptyConfirmedFlag, queueComplete, turnoverZero, canCreateDraft;
+  String queueAsOf = '', accessRequestNotice = '';
   String section = '', error = '', errorSupportRef = '', missingNotice = '';
   QueueErrorKind errorKind = QueueErrorKind.none;
   _FailedQueueOp? lastFailedOp;
@@ -152,6 +153,32 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     attentionCount = parseOptionalCount(payload['attentionCount']);
     final rawEmpty = payload['queueEmptyConfirmed'];
     queueEmptyConfirmedFlag = rawEmpty is bool ? rawEmpty : null;
+    final rawComplete = payload['queueComplete'];
+    queueComplete = rawComplete is bool ? rawComplete : null;
+    final rawZero = payload['turnoverZero'];
+    turnoverZero = rawZero is bool ? rawZero : null;
+    final rawCreate = payload['canCreateDraft'];
+    canCreateDraft = rawCreate is bool ? rawCreate : null;
+    for (final k in const ['asOf', 'updatedAt', 'freshness']) {
+      final v = payload[k];
+      if (v is String && v.trim().isNotEmpty) {
+        queueAsOf = v.trim();
+        break;
+      }
+    }
+  }
+
+  int get _blockingAttemptsCount => attempts.values
+      .where((a) => a.status == _PostAttemptStatus.pending || a.status == _PostAttemptStatus.uncertain)
+      .length;
+
+  void _requestAccess() {
+    final ref = errorSupportRef.isNotEmpty ? ' · Код обращения · $errorSupportRef' : '';
+    setState(() {
+      accessRequestNotice =
+          'Запрос на доступ зафиксирован локально без смены роли$ref. '
+          'Обратитесь к администратору для выдачи права doc.primary.draft / doc.primary.read.';
+    });
   }
 
   void _resetUnsavedControllers() {
@@ -178,6 +205,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     queueCount = null;
     attentionCount = null;
     queueEmptyConfirmedFlag = null;
+    queueComplete = null;
+    turnoverZero = null;
+    canCreateDraft = null;
+    queueAsOf = '';
     if (clearUnsaved) {
       unsavedOpen = false;
       _resetUnsavedControllers();
@@ -194,7 +225,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncMeta(page);
     queue = extractQueueDrafts(page).where((d) {
       final id = d['id'];
-      if (id is String && (sent.contains(id) || attempts.containsKey(id))) return false;
+      if (id is String && sent.contains(id)) return false;
+      if (id is String && attempts.containsKey(id)) return false;
       return widget.orgId == null || widget.orgId!.isEmpty || d['orgId'] == null || d['orgId'] == widget.orgId;
     }).map((d) {
       final saved = previous
@@ -239,6 +271,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       error = '';
       errorSupportRef = '';
       errorKind = QueueErrorKind.none;
+      accessRequestNotice = '';
       lastFailedOp = null;
       loading = false;
       _clearScopedData(clearUnsaved: true);
@@ -290,6 +323,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   void _handleReadError(Object failure, _FailedQueueOp op) {
     final kind = classifyQueueError(failure);
     if (kind == QueueErrorKind.auth) {
+      ++queueEpoch;
+      ++searchEpoch;
+      loading = false;
       _clearScopedData(clearUnsaved: true);
     }
     errorKind = kind;
@@ -308,6 +344,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       final r = await widget.api.load('studio.palette', q);
       if (!mounted || epoch != searchEpoch || widget.orgId != org) return;
       if (!matchesExpectedOrg(r, org)) {
+        ++queueEpoch;
+        ++searchEpoch;
         setState(() {
           _clearScopedData(clearUnsaved: true);
           errorKind = QueueErrorKind.auth;
@@ -354,7 +392,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       final data = await widget.api.load('studio.chief_workbench', '=$docId');
       if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
       if (!matchesExpectedOrg(data, org)) {
+        ++queueEpoch;
+        ++searchEpoch;
         setState(() {
+          loading = false;
           _clearScopedData(clearUnsaved: true);
           errorKind = QueueErrorKind.auth;
           error = 'Контекст компании не совпадает с выбранной областью. Документ не открыт.';
@@ -366,8 +407,27 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       if (found == null) {
         final activeFilter = filter.trim();
         final display = label.isNotEmpty ? label : docId;
+        var baseData = data;
+        var baseIncoming = incoming;
+        if (incoming.isEmpty) {
+          final reloaded = await widget.api.load('studio.chief_workbench', '');
+          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          if (!matchesExpectedOrg(reloaded, org)) {
+            ++queueEpoch;
+            ++searchEpoch;
+            setState(() {
+              loading = false;
+              _clearScopedData(clearUnsaved: true);
+              errorKind = QueueErrorKind.auth;
+              error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+            });
+            return;
+          }
+          baseData = reloaded;
+          baseIncoming = extractQueueDrafts(reloaded);
+        }
         setState(() {
-          _syncMeta(data);
+          _syncMeta(baseData);
           inDetailView = false;
           selectedId = '';
           highlightedId = '';
@@ -377,7 +437,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               .where((d) => d['id'] != docId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
               .toList();
           final seen = cleaned.map((d) => d['id']).toSet();
-          for (final item in incoming) {
+          for (final item in baseIncoming) {
             if (item['id'] != docId &&
                 !sent.contains(item['id']) &&
                 !attempts.containsKey(item['id']) &&
@@ -469,7 +529,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       final data = await widget.api.load('studio.chief_workbench', '');
       if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
       if (!matchesExpectedOrg(data, org)) {
+        ++queueEpoch;
+        ++searchEpoch;
         setState(() {
+          loading = false;
           _clearScopedData(clearUnsaved: true);
           errorKind = QueueErrorKind.auth;
           error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
@@ -486,10 +549,34 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             return mergeDraftResources(d, saved);
           })
           .toList();
-      final missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
+      var missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
+      if (missing && incoming.isNotEmpty) {
+        final probe = await widget.api.load('studio.chief_workbench', '=$prevOpenId');
+        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        if (!matchesExpectedOrg(probe, org)) {
+          ++queueEpoch;
+          ++searchEpoch;
+          setState(() {
+            loading = false;
+            _clearScopedData(clearUnsaved: true);
+            errorKind = QueueErrorKind.auth;
+            error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+          });
+          return;
+        }
+        final probeMatch = extractQueueDrafts(probe)
+            .where((d) => d['id'] == prevOpenId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
+            .firstOrNull;
+        if (probeMatch != null) {
+          final mergedProbe = mergeDraftResources(probeMatch, prevOpenDraft);
+          nextQueue.insert(0, mergedProbe);
+          missing = false;
+        }
+      }
       setState(() {
         _syncMeta(data);
         queue = nextQueue;
+        accessRequestNotice = '';
         if (missing) {
           inDetailView = false;
           selectedId = '';
@@ -662,6 +749,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       final kind = classifyQueueError(e);
       setState(() {
         if (kind == QueueErrorKind.auth) {
+          ++queueEpoch;
+          ++searchEpoch;
           _clearScopedData(clearUnsaved: true);
           errorKind = QueueErrorKind.auth;
           errorSupportRef = safeQueueSupportRef(e);
@@ -674,8 +763,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
           );
           statuses[id] = 'Проверяем результат';
-        } else if (kind == QueueErrorKind.transient) {
-          errorKind = QueueErrorKind.transient;
+        } else if (kind == QueueErrorKind.network ||
+            kind == QueueErrorKind.delayed ||
+            kind == QueueErrorKind.server) {
+          errorKind = kind;
           errorSupportRef = safeQueueSupportRef(e);
           error = describeQueueError(e);
           statuses[id] = 'Проверяем результат';
@@ -720,7 +811,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             note: 'Квитанция подтверждена чтением журнала.',
           );
           statuses[docId] = 'POSTED $matched';
-          if (errorKind == QueueErrorKind.transient) {
+          if (errorKind == QueueErrorKind.network ||
+              errorKind == QueueErrorKind.delayed ||
+              errorKind == QueueErrorKind.server) {
             error = '';
             errorSupportRef = '';
             errorKind = QueueErrorKind.none;
@@ -793,12 +886,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     return KeyEventResult.handled;
   }
 
-  Widget _queueHeader(bool emptyConfirmed) {
+  Widget _queueHeader(
+    bool emptyConfirmed, {
+    required QueueState queueState,
+    required String completenessText,
+    required bool createAllowed,
+  }) {
     final totalCount = queueCount ?? (hasDraftsArray ? queue.length : null);
     final derivedAttention = queue.any(hasDraftAttention)
         ? queue.where(hasDraftAttention).length
         : null;
     final totalAttention = attentionCount ?? derivedAttention;
+    final isAuthError = errorKind == QueueErrorKind.auth;
     return AfCard(
       key: const ValueKey('chief_queue_panel'),
       child: Column(
@@ -810,6 +909,24 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text('Очередь документов', softWrap: true),
+              AfBadge(
+                completenessText,
+                key: const ValueKey('chief_queue_completeness'),
+                role: queueState == QueueState.error || queueState == QueueState.unconfirmed
+                    ? 'tax.urgent'
+                    : 'ink',
+              ),
+              Text(
+                'Состояние: ${queueState.wireValue}',
+                key: const ValueKey('chief_queue_state'),
+                softWrap: true,
+              ),
+              if (queueAsOf.isNotEmpty)
+                Text(
+                  'Время · $queueAsOf',
+                  key: const ValueKey('chief_queue_timestamp'),
+                  softWrap: true,
+                ),
               if (totalCount != null && error.isEmpty)
                 AfBadge('В очереди: $totalCount', key: const ValueKey('chief_queue_count'), role: 'ink'),
               if (totalAttention != null && error.isEmpty)
@@ -835,12 +952,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 onPressed: loading ? null : refreshQueue,
                 child: Text(loading ? 'Обновление…' : 'Обновить очередь'),
               ),
-              if (emptyConfirmed)
+              if (emptyConfirmed && createAllowed)
                 AfButton(
                   key: const ValueKey('chief_create_receipt_btn'),
                   primary: true,
                   onPressed: () => setState(() => unsavedOpen = true),
                   child: const Text('Создать поступление'),
+                ),
+              if (!unsavedOpen && unsavedDraft.hasContent && !isAuthError && createAllowed)
+                AfButton(
+                  key: const ValueKey('chief_unsaved_resume_btn'),
+                  onPressed: () => setState(() => unsavedOpen = true),
+                  child: const Text('Продолжить черновик'),
                 ),
             ],
           ),
@@ -884,8 +1007,46 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               key: const ValueKey('chief_doc_missing_notice'),
               child: Text(missingNotice, softWrap: true),
             ),
-          if (emptyConfirmed && !unsavedOpen)
+          if (queueState == QueueState.zeroTurnover)
+            const AfCard(
+              key: ValueKey('chief_zero_turnover_notice'),
+              child: Text('Нулевой оборот за выбранный период. Очередь подтверждена и пуста.', softWrap: true),
+            ),
+          if (queueState == QueueState.unconfirmed)
+            const AfCard(
+              key: ValueKey('chief_queue_unconfirmed_notice'),
+              child: Text(
+                'Полнота списка не подтверждена. Обновите очередь перед созданием нового документа.',
+                softWrap: true,
+              ),
+            ),
+          if (emptyConfirmed && !createAllowed)
+            AfCard(
+              key: const ValueKey('chief_create_denied'),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    'Очередь пуста, но нет права на создание поступления (doc.primary.draft).',
+                    softWrap: true,
+                  ),
+                  AfButton(
+                    key: const ValueKey('chief_request_access_btn'),
+                    onPressed: _requestAccess,
+                    child: const Text('Запросить доступ'),
+                  ),
+                ],
+              ),
+            ),
+          if (emptyConfirmed && createAllowed && !unsavedOpen && queueState != QueueState.zeroTurnover)
             const Text('Очередь пуста. Можно создать локальный черновик поступления.', softWrap: true),
+          if (accessRequestNotice.isNotEmpty)
+            AfCard(
+              key: const ValueKey('chief_access_request_notice'),
+              child: Text(accessRequestNotice, softWrap: true),
+            ),
           if (!inDetailView && searchedFilter != null && error.isEmpty) _filteredResults(),
           if (!inDetailView && searchedFilter == null && queue.isNotEmpty) _queueRows(),
         ],
@@ -1120,15 +1281,40 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (!widget.active) return const SizedBox();
     final activeDraft = _currentDraft;
     if (inDetailView && activeDraft != null) widget.bookmark(activeDraft['id'] as String);
+    final blockingAttempts = _blockingAttemptsCount;
+    final hasFilter = filter.trim().isNotEmpty || searchedFilter != null;
+    final isAuthError = errorKind == QueueErrorKind.auth;
+    final createAllowed = canCreateReceipt(
+      pageCanCreate: canCreateDraft,
+      hasPostingToolbar: canPost,
+    );
     final emptyConfirmed = isQueueEmptyConfirmed(
       hasDraftsArray: hasDraftsArray,
       queueCount: queueCount,
       queueEmptyConfirmedFlag: queueEmptyConfirmedFlag,
+      queueComplete: queueComplete,
       visibleQueueCount: queue.length,
-      attemptsCount: attempts.length,
+      attemptsCount: blockingAttempts,
       hasError: error.isNotEmpty,
       loading: loading,
-      hasFilter: filter.trim().isNotEmpty || searchedFilter != null,
+      hasFilter: hasFilter,
+    );
+    final queueState = resolveQueueState(
+      hasError: error.isNotEmpty,
+      loading: loading,
+      hasFilter: hasFilter,
+      visibleQueueCount: queue.length,
+      blockingAttemptsCount: blockingAttempts,
+      emptyConfirmed: emptyConfirmed,
+      turnoverZero: turnoverZero,
+      filteredRowsCount: results.length,
+    );
+    final completenessText = formatQueueCompleteness(
+      queueState,
+      queueComplete: queueComplete,
+      queueEmptyConfirmedFlag: queueEmptyConfirmedFlag,
+      queueCount: queueCount,
+      loadedCount: queue.length,
     );
     return Focus(
       focusNode: host,
@@ -1139,14 +1325,15 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(schema['title'] as String, softWrap: true),
-            AfButton(
-              onPressed: () {
-                setState(() => palette = true);
-                unawaited(search(''));
-              },
-              child: const Text('Command palette'),
-            ),
-            if (palette) ...[
+            if (!isAuthError)
+              AfButton(
+                onPressed: () {
+                  setState(() => palette = true);
+                  unawaited(search(''));
+                },
+                child: const Text('Command palette'),
+              ),
+            if (palette && !isAuthError) ...[
               AfTextField(
                 autofocus: true,
                 label: 'Search drafts',
@@ -1172,6 +1359,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                     Text(error, softWrap: true),
                     if (errorSupportRef.isNotEmpty && !error.contains(errorSupportRef))
                       Text('Код обращения · $errorSupportRef', softWrap: true),
+                    if (isAuthError)
+                      AfButton(
+                        key: const ValueKey('chief_request_access_btn'),
+                        onPressed: _requestAccess,
+                        child: const Text('Запросить доступ'),
+                      ),
                     AfButton(
                       key: const ValueKey('chief_retry_btn'),
                       onPressed: loading ? null : retryLastFailed,
@@ -1180,8 +1373,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                   ],
                 ),
               ),
-            _queueHeader(emptyConfirmed),
-            if (unsavedOpen)
+            _queueHeader(
+              emptyConfirmed,
+              queueState: queueState,
+              completenessText: completenessText,
+              createAllowed: createAllowed,
+            ),
+            if (unsavedOpen && createAllowed && !isAuthError)
               UnsavedReceiptForm(
                 draft: unsavedDraft,
                 numberController: _unsavedNumber,
@@ -1189,17 +1387,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 counterpartyController: _unsavedCounterparty,
                 sumController: _unsavedSum,
                 noteController: _unsavedNote,
+                orgId: widget.orgId ?? '',
                 orgTitle: widget.orgTitle,
                 period: widget.period,
                 onChanged: (next) => setState(() => unsavedDraft = next),
                 onClose: () => setState(() => unsavedOpen = false),
                 onReset: () => setState(_resetUnsavedControllers),
               ),
-            if (inDetailView && activeDraft != null) document(activeDraft),
-            if (section.isNotEmpty) Text(section),
-            for (final entry in statuses.entries) Text('${entry.key} ${entry.value}', softWrap: true),
-            for (final entry in attempts.entries)
-              if (entry.value.status == _PostAttemptStatus.uncertain)
+            if (inDetailView && activeDraft != null && !isAuthError) document(activeDraft),
+            if (section.isNotEmpty && !isAuthError) Text(section),
+            if (!isAuthError)
+              for (final entry in statuses.entries) Text('${entry.key} ${entry.value}', softWrap: true),
+            if (!isAuthError)
+              for (final entry in attempts.entries)
+                if (entry.value.status == _PostAttemptStatus.uncertain)
                 AfCard(
                   key: ValueKey('chief_attempt_uncertain_${entry.key}'),
                   child: Column(

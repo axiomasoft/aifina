@@ -15,6 +15,7 @@ class UnsavedReceiptForm extends StatelessWidget {
     required this.counterpartyController,
     required this.sumController,
     required this.noteController,
+    this.orgId = '',
     required this.orgTitle,
     required this.period,
     required this.onChanged,
@@ -28,6 +29,7 @@ class UnsavedReceiptForm extends StatelessWidget {
   final TextEditingController counterpartyController;
   final TextEditingController sumController;
   final TextEditingController noteController;
+  final String orgId;
   final String orgTitle;
   final String period;
   final ValueChanged<UnsavedReceiptDraft> onChanged;
@@ -48,7 +50,12 @@ class UnsavedReceiptForm extends StatelessWidget {
             children: [
               const Text('Новое поступление', softWrap: true),
               const AfBadge('Не сохранено', key: ValueKey('chief_unsaved_badge'), role: 'tax.urgent'),
-              if (orgTitle.isNotEmpty) Text('Компания · $orgTitle', softWrap: true),
+              if (orgTitle.isNotEmpty || orgId.isNotEmpty)
+                Text(
+                  'Компания · ${orgTitle.isNotEmpty ? orgTitle : orgId}',
+                  key: const ValueKey('chief_unsaved_org'),
+                  softWrap: true,
+                ),
               if (period.isNotEmpty) Text('Период · $period', softWrap: true),
             ],
           ),
