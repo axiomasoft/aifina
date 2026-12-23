@@ -8,9 +8,9 @@ import '../ai_chat/chat_drawer.dart';
 import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
-import '../cockpit/af_owner_cockpit_view.dart';
 import '../workbench/detail_split_doc_workbench.dart';
 import '../transport/aifina_transport.dart';
+import 'owner_navigation.dart';
 
 const _kSectionLabels = <String, String>{
   'cockpit': 'Обзор',
@@ -126,8 +126,15 @@ class _LastActionState {
 }
 
 class AfDualPersonaShell extends StatefulWidget {
-  const AfDualPersonaShell({super.key, required this.api, required this.account, this.orgId});
+  const AfDualPersonaShell({
+    super.key,
+    required this.api,
+    required this.account,
+    this.orgId,
+    this.initialOwnerRoute,
+  });
   final String? orgId;
+  final String? initialOwnerRoute;
   final PersonaTransport api;
   final Widget account;
   @override
@@ -139,6 +146,8 @@ class _Shell extends State<AfDualPersonaShell> {
   final postTarget = FocusNode();
   final menuToggleFocus = FocusNode();
   final contentFocus = FocusNode();
+  final ownerHeadingFocus = FocusNode();
+  final ownerSearchController = TextEditingController();
   int _contextEpoch = 0;
 
   void focusTarget(String target) {
@@ -165,6 +174,8 @@ class _Shell extends State<AfDualPersonaShell> {
     postTarget.dispose();
     menuToggleFocus.dispose();
     contentFocus.dispose();
+    ownerHeadingFocus.dispose();
+    ownerSearchController.dispose();
     super.dispose();
   }
 
@@ -174,6 +185,11 @@ class _Shell extends State<AfDualPersonaShell> {
   String lastDraft = '', panel = '', section = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   List<String> rail = [], help = [];
+  List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
+  OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
+  String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '';
+  List<OwnerNavBackEntry> ownerBackStack = <OwnerNavBackEntry>[];
+  List<PersonaJson> ownerApprovals = <PersonaJson>[];
   bool busy = true, account = false, railCollapsed = false, menuOpen = false, contextMismatch = false;
   bool snapshotOffline = false;
   _LastActionState? _lastAction;
@@ -205,6 +221,14 @@ class _Shell extends State<AfDualPersonaShell> {
     selectedDay = '';
     rail = [];
     help = [];
+    ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
+    ownerActiveKey = OwnerRouteKey.cockpit;
+    ownerFilter = '';
+    ownerSearchQuery = '';
+    ownerSearchController.clear();
+    ownerNavNotice = '';
+    ownerBackStack = <OwnerNavBackEntry>[];
+    ownerApprovals = <PersonaJson>[];
     account = false;
     menuOpen = false;
     contextMismatch = false;
@@ -301,6 +325,128 @@ class _Shell extends State<AfDualPersonaShell> {
       _clearContext();
       busy = true;
       unawaited(open(notifyStart: false));
+    } else if (widget.initialOwnerRoute != oldWidget.initialOwnerRoute &&
+        widget.initialOwnerRoute != null &&
+        active == 'owner') {
+      setState(() => _applyOwnerRouteInput(widget.initialOwnerRoute!, recordBack: true));
+    }
+  }
+
+  void _applyOwnerRouteInput(String rawRoute, {required bool recordBack}) {
+    final parsed = parseOwnerRouteInput(rawRoute);
+    if (parsed.section.isEmpty) {
+      if (parsed.filter.isNotEmpty) ownerFilter = parsed.filter;
+      return;
+    }
+    final resolved = resolveOwnerRoute(parsed.section);
+    if (resolved != null && ownerAllowedKeys.contains(resolved.routeKey)) {
+      _goToOwnerSection(
+        resolved.routeKey,
+        filter: parsed.filter.isNotEmpty ? parsed.filter : resolved.filter,
+        recordBack: recordBack,
+      );
+      return;
+    }
+    final fallback = ownerAllowedKeys.contains(ownerActiveKey)
+        ? ownerActiveKey
+        : ownerAllowedKeys.first;
+    ownerActiveKey = fallback;
+    section = fallback.key;
+    ownerNavNotice =
+        'Раздел «${parsed.section}» недоступен для текущей роли. Показан последний разрешённый раздел.';
+  }
+
+  void _goToOwnerSection(
+    OwnerRouteKey nextKey, {
+    String filter = '',
+    bool recordBack = true,
+    bool closeMenu = false,
+  }) {
+    if (!ownerAllowedKeys.contains(nextKey)) {
+      ownerNavNotice = 'Раздел «${_sectionLabel(nextKey.key)}» недоступен для текущей роли.';
+      return;
+    }
+    if (panel.isNotEmpty) panel = '';
+    if (recordBack && (ownerActiveKey != nextKey || ownerFilter != filter)) {
+      ownerBackStack = [
+        ...ownerBackStack,
+        OwnerNavBackEntry(section: ownerActiveKey, filter: ownerFilter),
+      ];
+    }
+    ownerActiveKey = nextKey;
+    ownerFilter = filter;
+    section = nextKey.key;
+    ownerNavNotice = '';
+    chat?.epoch++;
+    if (closeMenu) menuOpen = false;
+  }
+
+  void _ownerGoBack() {
+    if (ownerBackStack.isEmpty) return;
+    final prev = ownerBackStack.last;
+    setState(() {
+      ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
+      if (panel.isNotEmpty) panel = '';
+      ownerActiveKey = prev.section;
+      ownerFilter = prev.filter;
+      section = prev.section.key;
+      ownerNavNotice = '';
+      chat?.epoch++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ownerHeadingFocus.requestFocus();
+    });
+  }
+
+  void _submitOwnerSearch() {
+    final q = ownerSearchQuery.trim();
+    if (q.isEmpty) return;
+    final results = searchOwnerNav(q, ownerAllowedKeys);
+    if (results.isNotEmpty) {
+      _selectOwnerSearch(results.first);
+      return;
+    }
+    setState(() {
+      ownerNavNotice = 'Раздел «$q» не найден или недоступен для текущей роли.';
+    });
+  }
+
+  void _selectOwnerSearch(OwnerSearchEntry entry) {
+    setState(() {
+      ownerSearchQuery = '';
+      ownerSearchController.clear();
+      _goToOwnerSection(entry.routeKey, filter: entry.filter, recordBack: true);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ownerHeadingFocus.requestFocus();
+    });
+  }
+
+  void _executeOwnerPrimary() {
+    final item = ownerNavByKey(ownerActiveKey);
+    switch (item.routeKey) {
+      case OwnerRouteKey.cockpit:
+        setState(() => _goToOwnerSection(OwnerRouteKey.cash, filter: 'forecast_minimum', recordBack: true));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ownerHeadingFocus.requestFocus();
+        });
+      case OwnerRouteKey.cash:
+        setState(() {
+          if (selectedDay.isEmpty) ownerFilter = 'due';
+          panel = 'inspector';
+        });
+      case OwnerRouteKey.taxes:
+        setState(() {
+          ownerFilter = 'calendar';
+          panel = 'inspector';
+        });
+      case OwnerRouteKey.pnl:
+        setState(() => panel = 'inspector');
+      case OwnerRouteKey.approvals:
+        setState(() => panel = 'review');
     }
   }
 
@@ -446,8 +592,26 @@ class _Shell extends State<AfDualPersonaShell> {
         () => mounted && panel == 'assistant',
         focusTarget,
       );
-      rail = (d['navSections'] as List<Object?>? ?? []).cast<String>();
+      final rawNavSections = d['navSections'] as List<Object?>?;
+      rail = (rawNavSections ?? []).cast<String>();
       if (rail.isNotEmpty) section = rail.first;
+      if (active == 'owner') {
+        ownerAllowedKeys = resolveAllowedOwnerKeys(rawNavSections?.cast<String>());
+        ownerActiveKey = ownerAllowedKeys.first;
+        ownerFilter = '';
+        ownerBackStack = <OwnerNavBackEntry>[];
+        ownerNavNotice = '';
+        final rawApprovals = page['approvals'];
+        ownerApprovals = rawApprovals is List<Object?>
+            ? rawApprovals.whereType<PersonaJson>().toList(growable: false)
+            : const <PersonaJson>[];
+        if (rail.isEmpty) section = ownerActiveKey.key;
+        final initialRoute = widget.initialOwnerRoute ??
+            _readContextString(page, const ['initialSection', 'section', 'route']);
+        if (initialRoute != null && initialRoute.isNotEmpty) {
+          _applyOwnerRouteInput(initialRoute, recordBack: false);
+        }
+      }
     } catch (e) {
       if (mounted && epoch == _contextEpoch) {
         if (hadSnapshot && !activated && _isNetworkFailure(e)) {
@@ -589,9 +753,28 @@ class _Shell extends State<AfDualPersonaShell> {
           primary: section == name,
           onPressed: () {
             setState(() {
-              section = name;
-              chat?.epoch++;
-              if (closeOnSelect) menuOpen = false;
+              if (active == 'owner') {
+                final resolved = resolveOwnerRoute(name);
+                if (resolved != null && ownerAllowedKeys.contains(resolved.routeKey)) {
+                  _goToOwnerSection(
+                    resolved.routeKey,
+                    filter: resolved.filter,
+                    recordBack: true,
+                    closeMenu: closeOnSelect,
+                  );
+                } else {
+                  section = name;
+                  chat?.epoch++;
+                  if (closeOnSelect) menuOpen = false;
+                  ownerNavNotice = rail.contains(name)
+                      ? 'Назначение раздела «${_sectionLabel(name)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.'
+                      : 'Раздел «$name» недоступен для текущей роли.';
+                }
+              } else {
+                section = name;
+                chat?.epoch++;
+                if (closeOnSelect) menuOpen = false;
+              }
             });
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -685,10 +868,18 @@ class _Shell extends State<AfDualPersonaShell> {
         setState(() => _lastAction = next);
       },
     ),
+    'review' => OwnerApprovalReviewCard(
+      approvals: ownerApprovals,
+      whenEmpty: ownerNavByKey(OwnerRouteKey.approvals).whenEmpty,
+    ),
     _ => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(section.isEmpty ? '' : _sectionLabel(section), softWrap: true),
+        if (selectedDay.isNotEmpty)
+          Text('День · $selectedDay', key: const ValueKey('shell_inspector_day'), softWrap: true),
+        if (active == 'owner' && ownerFilter.isNotEmpty)
+          Text('Фильтр · ${ownerFilterLabel(ownerFilter)}', softWrap: true),
         for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
           AfDisclosure(title: Text(tab), children: [Text(lastDraft.isEmpty ? 'Документ не выбран' : lastDraft)]),
       ],
@@ -707,8 +898,8 @@ class _Shell extends State<AfDualPersonaShell> {
       if (account) widget.account else const SizedBox(),
       if (active == 'owner')
         wrapOwnerScroll
-            ? SingleChildScrollView(child: AfOwnerCockpitView(screen: pages[active]!['screen'] as PersonaJson))
-            : AfOwnerCockpitView(screen: pages[active]!['screen'] as PersonaJson)
+            ? SingleChildScrollView(child: _ownerSectionView())
+            : _ownerSectionView()
       else
         const SizedBox(),
       if (pages['chief_accountant'] case final PersonaJson page)
@@ -733,6 +924,27 @@ class _Shell extends State<AfDualPersonaShell> {
       else
         const SizedBox(),
     ],
+  );
+
+  Widget _ownerSectionView() => AfOwnerSectionView(
+    screen: pages[active]!['screen'] as PersonaJson,
+    approvals: ownerApprovals,
+    activeKey: ownerActiveKey,
+    filter: ownerFilter,
+    activeDay: selectedDay,
+    searchController: ownerSearchController,
+    searchQuery: ownerSearchQuery,
+    searchResults: searchOwnerNav(ownerSearchQuery, ownerAllowedKeys),
+    navNotice: ownerNavNotice,
+    canGoBack: ownerBackStack.isNotEmpty,
+    headingFocus: ownerHeadingFocus,
+    onSearchChanged: (v) => setState(() => ownerSearchQuery = v),
+    onSearchSubmit: _submitOwnerSearch,
+    onSelectSearch: _selectOwnerSearch,
+    onBack: _ownerGoBack,
+    onClearFilter: () => setState(() => ownerFilter = ''),
+    onPrimary: _executeOwnerPrimary,
+    onRecover: () => setState(() => ownerNavNotice = ''),
   );
 
   @override
