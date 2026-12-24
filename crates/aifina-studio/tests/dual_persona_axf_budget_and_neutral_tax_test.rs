@@ -178,7 +178,7 @@ fn free_cash_excludes_earmarked_igk_and_enp_neutral_intent() -> Result {
     for (id, current, previous) in expect {
         let card = signal(&normal, id)?;
         assert_eq!(card.value, WireMoney::new(current, RUB), "{id}");
-        assert_eq!(card.comparison, WireMoney::new(previous, RUB), "{id}");
+        assert_eq!(card.comparison, Some(WireMoney::new(previous, RUB)), "{id}");
         assert_eq!(card.intent, AxIntent::Neutral);
     }
     snapshot.analytics.profit_mtd.minor = -1;
