@@ -124,6 +124,7 @@ export const OWNER_NAV_BY_KEY: Record<OwnerRouteKey, OwnerNavItem> = {
 export const OWNER_FILTER_LABELS: Record<string, string> = {
   sales: 'Продажи',
   balance: 'Баланс',
+  logistics: 'Логистика',
   receivables: 'Долги',
   calendar: 'Календарь',
   forecast_minimum: 'Причина минимума прогноза',
@@ -138,6 +139,7 @@ export const OWNER_SEARCH_ENTRIES: readonly OwnerSearchEntry[] = [
   {id: 'search_sales', label: 'Продажи', routeKey: 'pnl', filter: 'sales', keywords: ['продажи', 'выручка', 'sales']},
   {id: 'search_debts', label: 'Долги', routeKey: 'cash', filter: 'receivables', keywords: ['долги', 'дебитор', 'задолженность', 'receivables', 'debt']},
   {id: 'search_balance', label: 'Баланс', routeKey: 'pnl', filter: 'balance', keywords: ['баланс', 'balance']},
+  {id: 'search_logistics', label: 'Логистика', routeKey: 'pnl', filter: 'logistics', keywords: ['логистика', 'доставка', 'logistics']},
   {id: 'search_calendar', label: 'Календарь', routeKey: 'cash', filter: 'calendar', keywords: ['календарь', 'сроки', 'calendar']},
   {id: 'search_pending_payments', label: 'Платежи к согласованию', routeKey: 'approvals', filter: 'pending_payments', keywords: ['платежи к согласованию', 'согласования', 'платежи', 'approvals']},
   ...OWNER_NAV_ITEMS.map(item => ({

@@ -14,6 +14,16 @@ import {
   type CashDayKind,
   type ForecastSnapshot,
 } from '../cockpit/cashDaySnapshot';
+import {AfLogisticsVariancePanel,type LogisticsPanelState,type LogisticsPeriodSelection} from '../analytics/AfLogisticsVariancePanel';
+import {
+  evaluateLogisticsComparison,
+  parseLogisticsAlert,
+  readLogisticsRoute,
+  writeLogisticsRoute,
+  type LogisticsVarianceAlert,
+  type LogisticsVarianceQuery,
+} from '../analytics/logisticsVariance';
+const DEFAULT_LOGISTICS_CURRENCY='RUB' as CurrencyCode;
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {PersonaProblem,readQueueRoute,writeQueueRoute,type Destination,type Page,type PersonaTransport} from './personaTransport';
 import {
@@ -207,6 +217,11 @@ const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
 let cashRequestSeq=0;
+const logisticsAlert=shallowRef<LogisticsVarianceAlert|null>(null);
+const logisticsPanelState=shallowRef<LogisticsPanelState>({kind:'idle'});
+const logisticsQuery=shallowRef<LogisticsVarianceQuery|null>(null);
+const logisticsOriginSection=ref<OwnerRouteKey>('cockpit');
+let logisticsRequestSeq=0;
 const ownerSelectedRow=computed(()=>selectedOwnerRowBySection.value[ownerActiveKey.value]??'');
 const workbenchRef=ref<{hasUnsaved?:()=>boolean;discardUnsaved?:()=>void}|null>(null);
 const pendingRoleSwitch=shallowRef<{destination:Destination;activate:boolean;triggerEl:HTMLElement|null}|null>(null);
@@ -936,6 +951,189 @@ function clearCashDayState(clearUrl=false){
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
 }
+function clearLogisticsState(clearUrl=false){
+  logisticsRequestSeq++;
+  logisticsAlert.value=null;
+  logisticsPanelState.value={kind:'idle'};
+  logisticsQuery.value=null;
+  if(clearUrl){
+    writeLogisticsRoute({alertId:'',baseStart:'',baseEnd:'',currentStart:'',currentEnd:'',currency:''},'replace');
+  }
+}
+function presentLogisticsAlert(alert:LogisticsVarianceAlert){
+  const comparison=evaluateLogisticsComparison(alert,activeOrg.value||undefined);
+  logisticsAlert.value=alert;
+  logisticsPanelState.value={kind:'ready',alert,comparison};
+}
+function syncEmbeddedLogistics(result:Workspace|undefined){
+  const raw=result?.logisticsAlert ?? result?.screen.logisticsAlert;
+  if(raw===undefined || raw===null)return;
+  if(!ownerAllowedKeys.value.includes('pnl')){
+    clearLogisticsState(false);
+    return;
+  }
+  try{
+    const parsed=parseLogisticsAlert(raw);
+    if(activeOrg.value && parsed.orgId && parsed.orgId!==activeOrg.value){
+      logisticsAlert.value=null;
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      return;
+    }
+    presentLogisticsAlert(parsed);
+    logisticsQuery.value={
+      alertId:parsed.id,
+      baseStart:parsed.basePeriod.startDay,
+      baseEnd:parsed.basePeriod.endDay,
+      currentStart:parsed.currentPeriod.startDay,
+      currentEnd:parsed.currentPeriod.endDay,
+      currency:parsed.currency,
+    };
+  }catch(e){
+    logisticsAlert.value=null;
+    const msg=e instanceof Error && e.message.includes('currency_mismatch')
+      ?'Несовместимые валюты в данных по логистике. Сравнение остановлено.'
+      :'Не удалось прочитать сведения о расходах на логистику.';
+    logisticsPanelState.value={kind:'error',message:msg,retryable:false};
+  }
+}
+async function loadOwnerLogistics(opts:{
+  query:LogisticsVarianceQuery;
+  syncUrl?:boolean;
+  urlMode?:'push'|'replace';
+}){
+  if(!ownerAllowedKeys.value.includes('pnl')){
+    logisticsAlert.value=null;
+    logisticsPanelState.value={kind:'error',message:'Раздел «Прибыль» недоступен для текущей роли.',retryable:false};
+    return;
+  }
+  const seq=++logisticsRequestSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  logisticsQuery.value=opts.query;
+  if(opts.syncUrl){
+    writeLogisticsRoute({
+      alertId:opts.query.alertId??'',
+      baseStart:opts.query.baseStart,
+      baseEnd:opts.query.baseEnd,
+      currentStart:opts.query.currentStart,
+      currentEnd:opts.query.currentEnd,
+      currency:opts.query.currency,
+    },opts.urlMode??'replace');
+  }
+  if(!props.api.loadLogisticsBreakdown){
+    if(logisticsAlert.value){
+      const base=logisticsAlert.value;
+      const next:LogisticsVarianceAlert={
+        ...base,
+        basePeriod:{...base.basePeriod,startDay:opts.query.baseStart,endDay:opts.query.baseEnd},
+        currentPeriod:{...base.currentPeriod,startDay:opts.query.currentStart,endDay:opts.query.currentEnd},
+      };
+      presentLogisticsAlert(next);
+    }
+    return;
+  }
+  logisticsPanelState.value={kind:'loading'};
+  try{
+    const loaded=await props.api.loadLogisticsBreakdown(opts.query,session.value?.signal);
+    if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
+    if(org && loaded.orgId && loaded.orgId!==org){
+      logisticsAlert.value=null;
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      return;
+    }
+    presentLogisticsAlert(loaded);
+  }catch(e){
+    if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
+    if(isAbort(e))return;
+    const status=e instanceof PersonaProblem?e.status:0;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      logisticsAlert.value=null;
+      logisticsPanelState.value={
+        kind:'error',
+        message:'Нет доступа к данным по логистике. Обратитесь к администратору.',
+        ...(supportRef?{supportRef}:{}),
+        retryable:false,
+      };
+      return;
+    }
+    const msg=status>=500 || isNetworkFailure(e)
+      ?'Не удалось загрузить сравнение по логистике. Повторите запрос.'
+      :'Не удалось проверить данные по логистике.';
+    logisticsPanelState.value={
+      kind:'error',
+      message:msg,
+      ...(supportRef?{supportRef}:{}),
+      retryable:isNetworkFailure(e) || status>=500 || status===408 || status===429,
+    };
+  }
+}
+function openLogisticsFromAlert(){
+  if(!ownerAllowedKeys.value.includes('pnl')){
+    ownerNavNotice.value='Раздел «Прибыль» недоступен для текущей роли.';
+    return;
+  }
+  logisticsOriginSection.value=ownerActiveKey.value;
+  const alert=logisticsAlert.value;
+  const q:LogisticsVarianceQuery=logisticsQuery.value??(alert?{
+    alertId:alert.id,
+    baseStart:alert.basePeriod.startDay,
+    baseEnd:alert.basePeriod.endDay,
+    currentStart:alert.currentPeriod.startDay,
+    currentEnd:alert.currentPeriod.endDay,
+    currency:alert.currency,
+  }:{
+    baseStart:'',
+    baseEnd:'',
+    currentStart:'',
+    currentEnd:'',
+    currency:DEFAULT_LOGISTICS_CURRENCY,
+  });
+  goToOwnerSection('pnl','logistics',true);
+  if(props.api.loadLogisticsBreakdown){
+    void loadOwnerLogistics({query:q,syncUrl:true,urlMode:'replace'});
+  } else if(alert){
+    writeLogisticsRoute({
+      alertId:q.alertId??'',
+      baseStart:q.baseStart,
+      baseEnd:q.baseEnd,
+      currentStart:q.currentStart,
+      currentEnd:q.currentEnd,
+      currency:q.currency,
+    },'replace');
+    presentLogisticsAlert(alert);
+  }
+}
+function applyLogisticsPeriods(selection:LogisticsPeriodSelection){
+  const cur=logisticsQuery.value;
+  const alert=logisticsAlert.value;
+  const alertId=cur?.alertId??alert?.id;
+  const query:LogisticsVarianceQuery={
+    ...(alertId?{alertId}:{}),
+    baseStart:selection.baseStart,
+    baseEnd:selection.baseEnd,
+    currentStart:selection.currentStart,
+    currentEnd:selection.currentEnd,
+    currency:cur?.currency??alert?.currency??DEFAULT_LOGISTICS_CURRENCY,
+  };
+  void loadOwnerLogistics({query,syncUrl:true,urlMode:'replace'});
+}
+function retryLogistics(){
+  if(!logisticsQuery.value)return;
+  void loadOwnerLogistics({query:logisticsQuery.value,syncUrl:false});
+}
+function backFromLogistics(){
+  const origin=logisticsOriginSection.value;
+  if(ownerBackStack.value.length){
+    ownerGoBack();
+  } else {
+    goToOwnerSection(origin,'',false);
+  }
+  void nextTick(()=>{
+    const trigger=shellRoot.value?.querySelector<HTMLElement>('[data-af-logistics-alert-trigger]');
+    scrollAndFocus(trigger??shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-heading]')??contentEl.value);
+  });
+}
 function syncEmbeddedForecast(screen:Workspace['screen']|undefined){
   if(!screen || screen.forecast===undefined || screen.forecast===null)return;
   try{
@@ -1203,6 +1401,7 @@ function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   clearCashDayState(clearOrgState);
+  clearLogisticsState(clearOrgState);
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   actionResult.value=null;
   pendingActionConfirm.value=null;
@@ -1349,7 +1548,33 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       if(cashRoute.dayKind)cashDayKind.value=cashRoute.dayKind;
       if(cashRoute.day)activeDay.value=cashRoute.day;
       syncEmbeddedForecast(result.screen);
+      syncEmbeddedLogistics(result);
       syncOwnerRouteFromUrl('replace');
+      const logRoute=readLogisticsRoute();
+      if(ownerActiveKey.value==='pnl' && (ownerFilter.value==='logistics' || logRoute.alertId || logRoute.baseStart)){
+        const q:LogisticsVarianceQuery|null=(logRoute.baseStart && logRoute.baseEnd && logRoute.currentStart && logRoute.currentEnd)
+          ? {
+              ...(logRoute.alertId?{alertId:logRoute.alertId}:{}),
+              baseStart:logRoute.baseStart,
+              baseEnd:logRoute.baseEnd,
+              currentStart:logRoute.currentStart,
+              currentEnd:logRoute.currentEnd,
+              currency:logRoute.currency||logisticsAlert.value?.currency||DEFAULT_LOGISTICS_CURRENCY,
+            }
+          : logisticsQuery.value;
+        if(q && props.api.loadLogisticsBreakdown){
+          void loadOwnerLogistics({query:q,syncUrl:true,urlMode:'replace'});
+        } else if(q){
+          writeLogisticsRoute({
+            alertId:q.alertId??'',
+            baseStart:q.baseStart,
+            baseEnd:q.baseEnd,
+            currentStart:q.currentStart,
+            currentEnd:q.currentEnd,
+            currency:q.currency,
+          },'replace');
+        }
+      }
       if(ownerActiveKey.value==='cash' && (cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay || cashSnapshot.value)){
         void loadOwnerCashDay({
           day:cashRoute.day||activeDay.value,
@@ -1873,6 +2098,21 @@ function onPopState(){
     });
   } else if(active.value?.role==='owner' && ownerActiveKey.value==='cockpit' && cashOriginSignalId.value){
     focusOriginSignal();
+  } else if(active.value?.role==='owner' && ownerActiveKey.value==='pnl' && ownerFilter.value==='logistics'){
+    const logRoute=readLogisticsRoute();
+    const q:LogisticsVarianceQuery|null=(logRoute.baseStart && logRoute.baseEnd && logRoute.currentStart && logRoute.currentEnd)
+      ? {
+          ...(logRoute.alertId?{alertId:logRoute.alertId}:{}),
+          baseStart:logRoute.baseStart,
+          baseEnd:logRoute.baseEnd,
+          currentStart:logRoute.currentStart,
+          currentEnd:logRoute.currentEnd,
+          currency:logRoute.currency||logisticsAlert.value?.currency||DEFAULT_LOGISTICS_CURRENCY,
+        }
+      : logisticsQuery.value;
+    if(q && props.api.loadLogisticsBreakdown){
+      void loadOwnerLogistics({query:q,syncUrl:false});
+    }
   }
   if(!route.detail && panel.value){
     pushedDetailRoute=false;
@@ -2260,6 +2500,12 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
             </button>
           </div>
           <template v-if="ownerActiveKey==='cockpit'">
+            <div v-if="logisticsAlert && ownerAllowedKeys.includes('pnl')" class="af-status-bar" data-af-logistics-alert-banner role="status">
+              <span>{{logisticsAlert.title}}</span>
+              <button type="button" data-af-logistics-alert-trigger @click="openLogisticsFromAlert">
+                Проверить логистику (без ИИ)
+              </button>
+            </div>
             <AfOwnerCockpitView :screen="page.screen" :snapshot="cashSnapshot" :active-signal-id="cashOriginSignalId"
               :on-open-day="openOwnerDayDrilldown"/>
             <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
@@ -2296,6 +2542,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
             <p v-if="ownerFilter==='sales' || ownerFilter==='balance'" role="status" data-af-owner-pnl-note>
               Открыт срез «{{ownerFilterLabel}}». Детализация по статьям и балансу появится после подключения источника.
             </p>
+            <AfLogisticsVariancePanel
+              v-if="ownerFilter==='logistics' || logisticsPanelState.kind!=='idle'"
+              :state="logisticsPanelState"
+              :period="activePeriod"
+              :on-retry="retryLogistics"
+              :on-apply-periods="applyLogisticsPeriods"
+              :on-back="backFromLogistics"
+            />
             <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
               <h3>{{sig.label}}</h3>
               <strong>{{sig.value || '—'}}</strong>

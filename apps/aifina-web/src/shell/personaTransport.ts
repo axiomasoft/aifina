@@ -11,6 +11,10 @@ import {
   type ForecastSnapshot,
   type ForecastSnapshotQuery,
 } from '../cockpit/cashDaySnapshot';
+import type {
+  LogisticsVarianceAlert,
+  LogisticsVarianceQuery,
+} from '../analytics/logisticsVariance';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
@@ -23,8 +27,9 @@ export type Draft = {id:string; orgId:string; cmdId:string; revision:number; ide
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
-}>; forecast?:unknown};
+}>; forecast?:unknown; logisticsAlert?:unknown};
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
+  logisticsAlert?:unknown;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
   queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
   dimensions?:{warehouse:string;variant:string}[]};
@@ -84,6 +89,7 @@ export interface PersonaTransport {
   checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
   loadForecastSnapshot?(query:ForecastSnapshotQuery,signal?:AbortSignal):Promise<ForecastSnapshot>;
+  loadLogisticsBreakdown?(query:LogisticsVarianceQuery,signal?:AbortSignal):Promise<LogisticsVarianceAlert>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
 }
