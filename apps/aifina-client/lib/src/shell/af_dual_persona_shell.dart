@@ -126,6 +126,158 @@ class _LastActionState {
   };
 }
 
+enum CorrectionReversalMode { partial, full }
+
+enum CorrectionRestrictionKind {
+  none,
+  validation,
+  forbidden,
+  periodClosed,
+  staleVersion,
+  uncertain,
+}
+
+final class CorrectionSourceCheck {
+  const CorrectionSourceCheck.ok({this.currentVersion})
+    : status = _CorrectionCheckStatus.ok,
+      periodLabel = '',
+      allowedFallbackPeriod = '',
+      requestId = '',
+      reason = '';
+
+  const CorrectionSourceCheck.periodClosed({
+    this.periodLabel = '',
+    this.allowedFallbackPeriod = '',
+    this.requestId = '',
+    this.reason = '',
+  }) : status = _CorrectionCheckStatus.periodClosed,
+       currentVersion = null;
+
+  const CorrectionSourceCheck.forbidden({
+    this.requestId = '',
+    this.reason = '',
+  }) : status = _CorrectionCheckStatus.forbidden,
+       periodLabel = '',
+       allowedFallbackPeriod = '',
+       currentVersion = null;
+
+  const CorrectionSourceCheck.staleVersion({
+    this.currentVersion,
+    this.requestId = '',
+    this.reason = '',
+  }) : status = _CorrectionCheckStatus.staleVersion,
+       periodLabel = '',
+       allowedFallbackPeriod = '';
+
+  final _CorrectionCheckStatus status;
+  final String? currentVersion;
+  final String periodLabel;
+  final String allowedFallbackPeriod;
+  final String requestId;
+  final String reason;
+}
+
+enum _CorrectionCheckStatus { ok, periodClosed, forbidden, staleVersion }
+
+typedef CorrectionSourceChecker =
+    Future<CorrectionSourceCheck> Function(String entryId, String? expectedVersion);
+
+final class CorrectionSourceContext {
+  const CorrectionSourceContext({
+    this.entryId = '',
+    this.sourceVersion,
+    this.sourceCurrency = 'RUB',
+    this.originalTotalMinor,
+    this.originalLineMinor,
+    this.proposedLineMinor,
+    this.periodClosed = false,
+    this.periodLabel = '',
+    this.allowedFallbackPeriod = '',
+    this.canReverse = true,
+    this.initialMode,
+    this.checkSourceState,
+    this.onRefreshSource,
+    this.onEscalate,
+  });
+
+  final String entryId;
+  final String? sourceVersion;
+  final String sourceCurrency;
+  final String? originalTotalMinor;
+  final String? originalLineMinor;
+  final String? proposedLineMinor;
+  final bool periodClosed;
+  final String periodLabel;
+  final String allowedFallbackPeriod;
+  final bool canReverse;
+  final CorrectionReversalMode? initialMode;
+  final CorrectionSourceChecker? checkSourceState;
+  final VoidCallback? onRefreshSource;
+  final ValueChanged<String>? onEscalate;
+}
+
+final class CorrectionDraftState {
+  const CorrectionDraftState({
+    this.entry = '',
+    this.date = '',
+    this.reason = '',
+    this.mode,
+    this.proposedAmountText,
+    this.review = false,
+    this.restriction = CorrectionRestrictionKind.none,
+    this.errorMessage = '',
+    this.supportRef = '',
+    this.fallbackPeriodHint = '',
+    this.staleVersion,
+  });
+
+  final String entry;
+  final String date;
+  final String reason;
+  final CorrectionReversalMode? mode;
+  final String? proposedAmountText;
+  final bool review;
+  final CorrectionRestrictionKind restriction;
+  final String errorMessage;
+  final String supportRef;
+  final String fallbackPeriodHint;
+  final String? staleVersion;
+}
+
+final _kCanonicalMinorRe = RegExp(r'^(?:0|-?[1-9][0-9]{0,18})$');
+final _kIsoCurrencyRe = RegExp(r'^[A-Z]{3}$');
+final _kMinorInputRe = RegExp(r'^([0-9]+)(?:[,.]([0-9]+))?$');
+
+BigInt? _parseCanonicalMinor(String? raw) {
+  if (raw == null || !_kCanonicalMinorRe.hasMatch(raw)) return null;
+  return BigInt.tryParse(raw);
+}
+
+String _formatMinorForInput(BigInt minor, String currency) {
+  final scale = iso4217MinorDigits(currency);
+  final neg = minor.isNegative;
+  final digits = (neg ? -minor : minor).toString();
+  if (scale == 0) return neg ? '-$digits' : digits;
+  final padded = digits.padLeft(scale + 1, '0');
+  final split = padded.length - scale;
+  final body = '${padded.substring(0, split)},${padded.substring(split)}';
+  return neg ? '-$body' : body;
+}
+
+BigInt? _parseMinorUserInput(String text, String currency) {
+  final trimmed = text.replaceAll(RegExp(r'\s+'), '');
+  if (trimmed.isEmpty) return null;
+  final scale = iso4217MinorDigits(currency);
+  final match = _kMinorInputRe.firstMatch(trimmed);
+  if (match == null) return null;
+  final whole = match.group(1)!;
+  final frac = match.group(2) ?? '';
+  if (frac.length > scale) return null;
+  final combined = '$whole${frac.padRight(scale, '0')}'.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+  if (!_kCanonicalMinorRe.hasMatch(combined)) return null;
+  return BigInt.tryParse(combined);
+}
+
 class AfDualPersonaShell extends StatefulWidget {
   const AfDualPersonaShell({
     super.key,
@@ -133,9 +285,11 @@ class AfDualPersonaShell extends StatefulWidget {
     required this.account,
     this.orgId,
     this.initialOwnerRoute,
+    this.correctionSource,
   });
   final String? orgId;
   final String? initialOwnerRoute;
+  final CorrectionSourceContext? correctionSource;
   final PersonaTransport api;
   final Widget account;
   @override
@@ -238,6 +392,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String active = '', error = '', errorSupportRef = '';
   String lastDraft = '', panel = '', _panelReturnTo = '', section = '';
   String _correctionEntry = '', _correctionDate = '', _correctionReason = '';
+  CorrectionDraftState _correctionDraftState = const CorrectionDraftState();
   String _transientNotice = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   String _snapshotId = '', _asOfDay = '', _currency = '', _permissionsVersion = '';
@@ -443,6 +598,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionDate = '';
     _correctionReason = '';
     _correctionAttemptKey = '';
+    _correctionDraftState = const CorrectionDraftState();
     _transientNotice = '';
     section = '';
     orgTitle = '';
@@ -769,6 +925,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _correctionDate = '';
         _correctionReason = '';
         _correctionAttemptKey = '';
+        _correctionDraftState = const CorrectionDraftState();
         _pendingRoleSwitch = null;
         panel = '';
         _panelReturnTo = '';
@@ -853,6 +1010,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _correctionDate = '';
           _correctionReason = '';
           _correctionAttemptKey = '';
+          _correctionDraftState = const CorrectionDraftState();
           _pendingRoleSwitch = null;
           panel = '';
           _panelReturnTo = '';
@@ -899,6 +1057,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _correctionDate = '';
       _correctionReason = '';
       _correctionAttemptKey = '';
+      _correctionDraftState = const CorrectionDraftState();
       panel = '';
       _panelReturnTo = '';
       _panelOriginFocus = null;
@@ -2014,10 +2173,38 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       widget.api,
       widget.orgId,
       lastAction: _lastAction,
-      initialEntry: _correctionEntry,
+      initialEntry: _correctionEntry.isNotEmpty
+          ? _correctionEntry
+          : (widget.correctionSource?.entryId ?? ''),
       initialDate: _correctionDate,
       initialReason: _correctionReason,
       initialAttemptKey: _correctionAttemptKey,
+      sourceVersion: widget.correctionSource?.sourceVersion,
+      sourceCurrency: widget.correctionSource?.sourceCurrency ?? 'RUB',
+      originalTotalMinor: widget.correctionSource?.originalTotalMinor,
+      originalLineMinor: widget.correctionSource?.originalLineMinor,
+      proposedLineMinor: widget.correctionSource?.proposedLineMinor,
+      periodClosed: widget.correctionSource?.periodClosed ?? false,
+      periodLabel: widget.correctionSource?.periodLabel ?? '',
+      allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
+      canReverse: widget.correctionSource?.canReverse ?? true,
+      initialMode: _correctionDraftState.mode ?? widget.correctionSource?.initialMode,
+      initialProposedAmountText: _correctionDraftState.proposedAmountText,
+      initialReview: _correctionDraftState.review,
+      initialRestriction: _correctionDraftState.restriction,
+      initialErrorMessage: _correctionDraftState.errorMessage,
+      initialSupportRef: _correctionDraftState.supportRef,
+      initialFallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+      initialStaleVersion: _correctionDraftState.staleVersion,
+      checkSourceState: widget.correctionSource?.checkSourceState,
+      onRefreshSource: widget.correctionSource?.onRefreshSource,
+      onEscalate: widget.correctionSource?.onEscalate,
+      onStateChanged: (nextState) {
+        _correctionDraftState = nextState;
+        _correctionEntry = nextState.entry;
+        _correctionDate = nextState.date;
+        _correctionReason = nextState.reason;
+      },
       onAttemptKeyChanged: (nextKey) => _correctionAttemptKey = nextKey,
       onDraftChanged: (entry, date, reason) {
         _correctionEntry = entry;
@@ -2037,6 +2224,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             _correctionDate = '';
             _correctionReason = '';
             _correctionAttemptKey = '';
+            _correctionDraftState = const CorrectionDraftState();
             _transientNotice = 'Исправление подтверждено (${next!.receiptRef}).';
           } else if (next?.status == _ActionStatus.rejected) {
             _correctionAttemptKey = '';
@@ -2440,6 +2628,27 @@ class CorrectionPanel extends StatefulWidget {
     this.initialDate = '',
     this.initialReason = '',
     this.initialAttemptKey = '',
+    this.sourceVersion,
+    this.sourceCurrency = 'RUB',
+    this.originalTotalMinor,
+    this.originalLineMinor,
+    this.proposedLineMinor,
+    this.periodClosed = false,
+    this.periodLabel = '',
+    this.allowedFallbackPeriod = '',
+    this.canReverse = true,
+    this.initialMode,
+    this.initialProposedAmountText,
+    this.initialReview = false,
+    this.initialRestriction = CorrectionRestrictionKind.none,
+    this.initialErrorMessage = '',
+    this.initialSupportRef = '',
+    this.initialFallbackPeriodHint = '',
+    this.initialStaleVersion,
+    this.checkSourceState,
+    this.onStateChanged,
+    this.onRefreshSource,
+    this.onEscalate,
     this.onAttemptKeyChanged,
     this.onDraftChanged,
     this.onCancel,
@@ -2453,6 +2662,27 @@ class CorrectionPanel extends StatefulWidget {
   final String initialDate;
   final String initialReason;
   final String initialAttemptKey;
+  final String? sourceVersion;
+  final String sourceCurrency;
+  final String? originalTotalMinor;
+  final String? originalLineMinor;
+  final String? proposedLineMinor;
+  final bool periodClosed;
+  final String periodLabel;
+  final String allowedFallbackPeriod;
+  final bool canReverse;
+  final CorrectionReversalMode? initialMode;
+  final String? initialProposedAmountText;
+  final bool initialReview;
+  final CorrectionRestrictionKind initialRestriction;
+  final String initialErrorMessage;
+  final String initialSupportRef;
+  final String initialFallbackPeriodHint;
+  final String? initialStaleVersion;
+  final CorrectionSourceChecker? checkSourceState;
+  final ValueChanged<CorrectionDraftState>? onStateChanged;
+  final VoidCallback? onRefreshSource;
+  final ValueChanged<String>? onEscalate;
   final ValueChanged<String>? onAttemptKeyChanged;
   final void Function(String entry, String date, String reason)? onDraftChanged;
   final VoidCallback? onCancel;
@@ -2467,7 +2697,16 @@ class _Correction extends State<CorrectionPanel> {
   late final TextEditingController _entryCtrl;
   late final TextEditingController _dateCtrl;
   late final TextEditingController _reasonCtrl;
+  late final TextEditingController _amountCtrl;
   String entry = '', date = '', reason = '', result = '', key = '';
+  String _proposedAmountText = '';
+  String _errorMessage = '';
+  String _supportRef = '';
+  String _fallbackPeriodHint = '';
+  String? _staleVersion;
+  CorrectionReversalMode _mode = CorrectionReversalMode.full;
+  CorrectionRestrictionKind _restriction = CorrectionRestrictionKind.none;
+  bool _review = false;
   bool busy = false;
   bool reconciling = false;
   _LastActionState? _localAction;
@@ -2476,15 +2715,91 @@ class _Correction extends State<CorrectionPanel> {
 
   bool get _hasUncertainAttempt => _currentAction?.status == _ActionStatus.uncertain;
 
+  String get _currency =>
+      _kIsoCurrencyRe.hasMatch(widget.sourceCurrency) ? widget.sourceCurrency : 'RUB';
+
+  BigInt? get _totalBefore => _parseCanonicalMinor(widget.originalTotalMinor);
+  BigInt? get _lineBefore => _parseCanonicalMinor(widget.originalLineMinor);
+  bool get _hasComparison => _totalBefore != null || _lineBefore != null;
+  bool get _usesTwoStep =>
+      _hasComparison ||
+      widget.checkSourceState != null ||
+      !widget.canReverse ||
+      widget.periodClosed;
+
+  BigInt? get _parsedLineAfter {
+    if (_mode == CorrectionReversalMode.full) return BigInt.zero;
+    final before = _lineBefore;
+    if (before == null) return null;
+    if (_proposedAmountText.trim().isEmpty) {
+      return _parseCanonicalMinor(widget.proposedLineMinor);
+    }
+    return _parseMinorUserInput(_proposedAmountText, _currency);
+  }
+
+  BigInt? get _deltaMinor {
+    if (_mode == CorrectionReversalMode.full) {
+      return _totalBefore != null
+          ? -_totalBefore!
+          : (_lineBefore != null ? -_lineBefore! : null);
+    }
+    final before = _lineBefore;
+    final after = _parsedLineAfter;
+    if (before == null || after == null) return null;
+    return after - before;
+  }
+
+  BigInt? get _totalAfter {
+    final total = _totalBefore;
+    if (total == null) return null;
+    if (_mode == CorrectionReversalMode.full) return BigInt.zero;
+    final delta = _deltaMinor;
+    if (delta == null) return null;
+    return total + delta;
+  }
+
+  String get _amountError {
+    if (_mode != CorrectionReversalMode.partial || _lineBefore == null) return '';
+    final after = _parsedLineAfter;
+    if (after == null) return 'Укажите корректную сумму исправления.';
+    if (after.isNegative) return 'Сумма не может быть отрицательной.';
+    return '';
+  }
+
+  bool get _effectiveForbidden =>
+      !widget.canReverse || _restriction == CorrectionRestrictionKind.forbidden;
+
+  bool get _effectivePeriodClosed =>
+      widget.periodClosed || _restriction == CorrectionRestrictionKind.periodClosed;
+
+  bool get _effectiveStale => _restriction == CorrectionRestrictionKind.staleVersion;
+
   @override
   void initState() {
     super.initState();
     entry = widget.initialEntry;
     date = widget.initialDate;
     reason = widget.initialReason;
+    _mode = widget.initialMode ??
+        ((widget.originalLineMinor != null || widget.proposedLineMinor != null)
+            ? CorrectionReversalMode.partial
+            : CorrectionReversalMode.full);
+    final seedMinor =
+        _parseCanonicalMinor(widget.proposedLineMinor) ?? _parseCanonicalMinor(widget.originalLineMinor);
+    _proposedAmountText = widget.initialProposedAmountText ??
+        (seedMinor != null ? _formatMinorForInput(seedMinor, _currency) : '');
+    _review = widget.initialReview;
+    _restriction = widget.initialRestriction;
+    _errorMessage = widget.initialErrorMessage;
+    _supportRef = widget.initialSupportRef;
+    _fallbackPeriodHint = widget.initialFallbackPeriodHint.isNotEmpty
+        ? widget.initialFallbackPeriodHint
+        : widget.allowedFallbackPeriod;
+    _staleVersion = widget.initialStaleVersion;
     _entryCtrl = TextEditingController(text: entry);
     _dateCtrl = TextEditingController(text: date);
     _reasonCtrl = TextEditingController(text: reason);
+    _amountCtrl = TextEditingController(text: _proposedAmountText);
     final prior = widget._lastAction;
     if (prior != null && prior.status == _ActionStatus.uncertain) {
       key = prior.attemptKey;
@@ -2503,6 +2818,23 @@ class _Correction extends State<CorrectionPanel> {
     } else if (widget.initialAttemptKey != oldWidget.initialAttemptKey) {
       key = widget.initialAttemptKey;
     }
+    if ((widget.proposedLineMinor != oldWidget.proposedLineMinor ||
+            widget.originalLineMinor != oldWidget.originalLineMinor ||
+            widget.sourceCurrency != oldWidget.sourceCurrency) &&
+        !_review &&
+        !_hasUncertainAttempt) {
+      final seedMinor = _parseCanonicalMinor(widget.proposedLineMinor) ??
+          _parseCanonicalMinor(widget.originalLineMinor);
+      if (seedMinor != null) {
+        final formatted = _formatMinorForInput(seedMinor, _currency);
+        _proposedAmountText = formatted;
+        _amountCtrl.text = formatted;
+      }
+    }
+    if (widget.allowedFallbackPeriod != oldWidget.allowedFallbackPeriod &&
+        _fallbackPeriodHint.isEmpty) {
+      _fallbackPeriodHint = widget.allowedFallbackPeriod;
+    }
   }
 
   void _setKey(String next) {
@@ -2515,21 +2847,234 @@ class _Correction extends State<CorrectionPanel> {
     _entryCtrl.dispose();
     _dateCtrl.dispose();
     _reasonCtrl.dispose();
+    _amountCtrl.dispose();
     super.dispose();
   }
 
-  void _notifyDraft() => widget.onDraftChanged?.call(entry, date, reason);
+  void _emitState() {
+    widget.onStateChanged?.call(
+      CorrectionDraftState(
+        entry: entry,
+        date: date,
+        reason: reason,
+        mode: _mode,
+        proposedAmountText: _proposedAmountText,
+        review: _review,
+        restriction: _restriction,
+        errorMessage: _errorMessage,
+        supportRef: _supportRef,
+        fallbackPeriodHint: _fallbackPeriodHint,
+        staleVersion: _staleVersion,
+      ),
+    );
+  }
+
+  void _notifyDraft() {
+    widget.onDraftChanged?.call(entry, date, reason);
+    _emitState();
+  }
 
   void _setAction(_LastActionState? next) {
     _localAction = next;
     widget._onActionChanged?.call(next);
   }
 
+  void _setRestriction(
+    CorrectionRestrictionKind kind,
+    String message, {
+    String supportRef = '',
+    String? fallbackPeriod,
+    String? staleVersion,
+  }) {
+    _restriction = kind;
+    _errorMessage = message;
+    _supportRef = _safeRef(supportRef);
+    if (fallbackPeriod != null) _fallbackPeriodHint = fallbackPeriod;
+    _staleVersion = staleVersion;
+    _emitState();
+  }
+
+  void _clearRestriction({bool allowFromHardProp = false}) {
+    if (_hasUncertainAttempt) return;
+    if (!allowFromHardProp &&
+        (_restriction == CorrectionRestrictionKind.staleVersion ||
+            (_restriction == CorrectionRestrictionKind.forbidden && !widget.canReverse) ||
+            (_restriction == CorrectionRestrictionKind.periodClosed && widget.periodClosed))) {
+      return;
+    }
+    _restriction = CorrectionRestrictionKind.none;
+    _errorMessage = '';
+    _supportRef = '';
+    _staleVersion = null;
+    _emitState();
+  }
+
+  void _selectMode(CorrectionReversalMode next) {
+    if (_review || busy || reconciling || _hasUncertainAttempt) return;
+    setState(() {
+      _mode = next;
+      _clearRestriction();
+    });
+  }
+
+  void _resetForRecompare() {
+    setState(() {
+      _review = false;
+      _setKey('');
+      _restriction = CorrectionRestrictionKind.none;
+      _errorMessage = '';
+      _supportRef = '';
+      _staleVersion = null;
+      _emitState();
+    });
+    widget.onRefreshSource?.call();
+  }
+
+  Future<bool> _runPreCheck() async {
+    if (!widget.canReverse) {
+      setState(() {
+        _review = false;
+        _setKey('');
+        _setRestriction(
+          CorrectionRestrictionKind.forbidden,
+          'Полномочия на исправление отозваны. Передайте решение руководителю.',
+        );
+      });
+      return false;
+    }
+    if (widget.periodClosed) {
+      setState(() {
+        _review = false;
+        _setKey('');
+        _setRestriction(
+          CorrectionRestrictionKind.periodClosed,
+          widget.periodLabel.isNotEmpty
+              ? 'Период ${widget.periodLabel} закрыт для исправления.'
+              : 'Период закрыт для исправления.',
+          fallbackPeriod: widget.allowedFallbackPeriod,
+        );
+      });
+      return false;
+    }
+    final checker = widget.checkSourceState;
+    if (checker != null) {
+      final check = await checker(entry.trim(), widget.sourceVersion);
+      if (!mounted) return false;
+      switch (check.status) {
+        case _CorrectionCheckStatus.ok:
+          return true;
+        case _CorrectionCheckStatus.forbidden:
+          setState(() {
+            _review = false;
+            _setKey('');
+            _setRestriction(
+              CorrectionRestrictionKind.forbidden,
+              check.reason.isNotEmpty
+                  ? check.reason
+                  : 'Полномочия на исправление отозваны.',
+              supportRef: check.requestId,
+            );
+          });
+          return false;
+        case _CorrectionCheckStatus.periodClosed:
+          setState(() {
+            _review = false;
+            _setKey('');
+            _setRestriction(
+              CorrectionRestrictionKind.periodClosed,
+              check.periodLabel.isNotEmpty
+                  ? 'Период ${check.periodLabel} закрыт для исправления.'
+                  : 'Период закрыт для исправления.',
+              supportRef: check.requestId,
+              fallbackPeriod: check.allowedFallbackPeriod.isNotEmpty
+                  ? check.allowedFallbackPeriod
+                  : widget.allowedFallbackPeriod,
+            );
+          });
+          return false;
+        case _CorrectionCheckStatus.staleVersion:
+          setState(() {
+            _review = false;
+            _setKey('');
+            _setRestriction(
+              CorrectionRestrictionKind.staleVersion,
+              check.currentVersion != null
+                  ? 'Версия исходной группы изменилась (актуальная: ${check.currentVersion}). Сравните данные заново.'
+                  : 'Версия исходной группы изменилась. Сравните актуальные данные заново.',
+              supportRef: check.requestId,
+              staleVersion: check.currentVersion,
+            );
+          });
+          return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> correct() async {
-    if (busy || reconciling || _hasUncertainAttempt) return;
+    if (busy ||
+        reconciling ||
+        _hasUncertainAttempt ||
+        _effectiveForbidden ||
+        _effectivePeriodClosed ||
+        _effectiveStale) {
+      return;
+    }
     if (widget.org == null || widget.org!.isEmpty) {
       setState(() => result = 'Компания не выбрана — исправление недоступно.');
       return;
+    }
+    if (_usesTwoStep) {
+      if (reason.trim().isEmpty) {
+        setState(() {
+          _setRestriction(CorrectionRestrictionKind.validation, 'Укажите причину исправления.');
+        });
+        return;
+      }
+      if (_amountError.isNotEmpty) {
+        setState(() {
+          _setRestriction(CorrectionRestrictionKind.validation, _amountError);
+        });
+        return;
+      }
+      if (!_review) {
+        setState(() {
+          busy = true;
+          _clearRestriction();
+        });
+        try {
+          final ok = await _runPreCheck();
+          if (!mounted || !ok) return;
+          setState(() {
+            if (key.isEmpty) _setKey(operationId());
+            _review = true;
+            _emitState();
+          });
+        } catch (e) {
+          if (!mounted) return;
+          _handleSubmitError(e, isPreCheck: true);
+        } finally {
+          if (mounted) setState(() => busy = false);
+        }
+        return;
+      }
+      setState(() {
+        busy = true;
+        _clearRestriction();
+      });
+      try {
+        final ok = await _runPreCheck();
+        if (!mounted) return;
+        if (!ok) {
+          setState(() => busy = false);
+          return;
+        }
+      } catch (e) {
+        if (!mounted) return;
+        _handleSubmitError(e, isPreCheck: true);
+        setState(() => busy = false);
+        return;
+      }
     }
     if (key.isEmpty) _setKey(operationId());
     final attemptKey = key;
@@ -2539,6 +3084,7 @@ class _Correction extends State<CorrectionPanel> {
       _setAction(_LastActionState(goal: _goal, status: _ActionStatus.pending, attemptKey: attemptKey));
     });
     try {
+      // Strictly match ReverseCommand (deny_unknown_fields on backend).
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
         {'entryId': entry, 'occurredOn': date, 'reason': reason},
@@ -2554,6 +3100,10 @@ class _Correction extends State<CorrectionPanel> {
         if (!mounted) return;
         setState(() {
           result = 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.';
+          _setRestriction(
+            CorrectionRestrictionKind.uncertain,
+            'Неполная квитанция. Сверьте результат без повтора.',
+          );
           _setAction(
             _LastActionState(
               goal: _goal,
@@ -2569,6 +3119,11 @@ class _Correction extends State<CorrectionPanel> {
       final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
       setState(() {
         _setKey('');
+        _review = false;
+        _restriction = CorrectionRestrictionKind.none;
+        _errorMessage = '';
+        _supportRef = '';
+        _staleVersion = null;
         result = aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef';
         _setAction(
           _LastActionState(
@@ -2581,45 +3136,86 @@ class _Correction extends State<CorrectionPanel> {
       });
     } catch (e) {
       if (!mounted) return;
-      final code = _safeCode(e);
-      final ref = _safeSupportRef(e);
-      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-      if (_isNetworkFailure(e)) {
-        setState(() {
-          result =
-              'Проверяем результат · $attemptKey$refSuffix. '
-              'Ответ оборван — повторная отправка не выполнялась.';
-          _setAction(
-            _LastActionState(
-              goal: _goal,
-              status: _ActionStatus.uncertain,
-              attemptKey: attemptKey,
-              errorCode: code,
-              supportRef: ref,
-              note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
-            ),
-          );
-        });
-      } else {
-        setState(() {
-          _setKey('');
-          result = code.isNotEmpty
-              ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
-              : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix';
-          _setAction(
-            _LastActionState(
-              goal: _goal,
-              status: _ActionStatus.rejected,
-              attemptKey: attemptKey,
-              errorCode: code,
-              supportRef: ref,
-            ),
-          );
-        });
-      }
+      _handleSubmitError(e, attemptKey: attemptKey);
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  void _handleSubmitError(Object e, {String attemptKey = '', bool isPreCheck = false}) {
+    final code = _safeCode(e);
+    final ref = _safeSupportRef(e);
+    final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+    if (!isPreCheck && _isNetworkFailure(e)) {
+      setState(() {
+        result =
+            'Проверяем результат · $attemptKey$refSuffix. '
+            'Ответ оборван — повторная отправка не выполнялась.';
+        _setRestriction(
+          CorrectionRestrictionKind.uncertain,
+          'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+          supportRef: ref,
+        );
+        _setAction(
+          _LastActionState(
+            goal: _goal,
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            errorCode: code,
+            supportRef: ref,
+            note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+          ),
+        );
+      });
+      return;
+    }
+    final status = e is ProblemDetails ? e.status : 0;
+    final lowerCode = code.toLowerCase();
+    CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
+    String nextMsg = '';
+    String? fallback;
+    if (_isAuthFailure(e)) {
+      nextKind = CorrectionRestrictionKind.forbidden;
+      nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
+    } else if (lowerCode.contains('period')) {
+      nextKind = CorrectionRestrictionKind.periodClosed;
+      fallback = widget.allowedFallbackPeriod;
+      nextMsg = widget.periodLabel.isNotEmpty
+          ? 'Период ${widget.periodLabel} закрыт для исправления.'
+          : 'Период закрыт для исправления.';
+    } else if (status == 409 ||
+        lowerCode.contains('stale') ||
+        lowerCode.contains('version') ||
+        lowerCode.contains('conflict')) {
+      nextKind = CorrectionRestrictionKind.staleVersion;
+      nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
+    } else if (isPreCheck) {
+      nextKind = CorrectionRestrictionKind.validation;
+      nextMsg = 'Не удалось проверить состояние записи. Повторите проверку.';
+    }
+    setState(() {
+      _review = false;
+      _setKey('');
+      result = code.isNotEmpty
+          ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
+          : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix';
+      if (nextMsg.isNotEmpty) {
+        _setRestriction(nextKind, nextMsg, supportRef: ref, fallbackPeriod: fallback);
+      } else {
+        _emitState();
+      }
+      if (!isPreCheck) {
+        _setAction(
+          _LastActionState(
+            goal: _goal,
+            status: _ActionStatus.rejected,
+            attemptKey: attemptKey,
+            errorCode: code,
+            supportRef: ref,
+          ),
+        );
+      }
+    });
   }
 
   Future<void> reconcile() async {
@@ -2640,6 +3236,11 @@ class _Correction extends State<CorrectionPanel> {
       if (matchedKey && receiptRef.isNotEmpty) {
         setState(() {
           _setKey('');
+          _review = false;
+          _restriction = CorrectionRestrictionKind.none;
+          _errorMessage = '';
+          _supportRef = '';
+          _staleVersion = null;
           result = 'Квитанция подтверждена · $receiptRef';
           _setAction(
             _LastActionState(
@@ -2695,13 +3296,50 @@ class _Correction extends State<CorrectionPanel> {
   Widget build(BuildContext context) {
     final current = _currentAction;
     final locked = busy || reconciling || _hasUncertainAttempt;
+    final fieldsLocked = locked || _review;
+    final lineBefore = _lineBefore;
+    final lineAfter = _parsedLineAfter;
+    final totalBefore = _totalBefore;
+    final totalAfter = _totalAfter;
+    final delta = _deltaMinor;
+    final canPressSubmit =
+        !locked &&
+        !_effectiveForbidden &&
+        !_effectivePeriodClosed &&
+        !_effectiveStale &&
+        entry.isNotEmpty &&
+        date.isNotEmpty &&
+        reason.isNotEmpty &&
+        (!_usesTwoStep || _amountError.isEmpty);
+    final submitLabel = _usesTwoStep
+        ? (_review ? 'Подтвердить сторно' : 'Проверить')
+        : 'Создать сторно';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Исправить документ'),
+        if (_hasComparison)
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: const ValueKey('correction_mode_partial'),
+                primary: _mode == CorrectionReversalMode.partial,
+                onPressed: fieldsLocked ? null : () => _selectMode(CorrectionReversalMode.partial),
+                child: const Text('Частичное исправление'),
+              ),
+              AfButton(
+                key: const ValueKey('correction_mode_full'),
+                primary: _mode == CorrectionReversalMode.full,
+                onPressed: fieldsLocked ? null : () => _selectMode(CorrectionReversalMode.full),
+                child: const Text('Полное сторно'),
+              ),
+            ],
+          ),
         AfTextField(
           controller: _entryCtrl,
-          enabled: !locked,
+          enabled: !fieldsLocked,
           label: 'Было · номер записи',
           onChanged: (v) => setState(() {
             entry = v;
@@ -2711,43 +3349,136 @@ class _Correction extends State<CorrectionPanel> {
         ),
         AfTextField(
           controller: _dateCtrl,
-          enabled: !locked,
+          enabled: !fieldsLocked,
           label: 'Дата исправления',
           onChanged: (v) => setState(() {
             date = v;
             if (!_hasUncertainAttempt) _setKey('');
+            if (_restriction == CorrectionRestrictionKind.periodClosed && !widget.periodClosed) {
+              _clearRestriction(allowFromHardProp: true);
+            }
             _notifyDraft();
           }),
         ),
         AfTextField(
           controller: _reasonCtrl,
-          enabled: !locked,
+          enabled: !fieldsLocked,
           label: 'Причина',
           onChanged: (v) => setState(() {
             reason = v;
             if (!_hasUncertainAttempt) _setKey('');
+            if (_restriction == CorrectionRestrictionKind.validation) {
+              _clearRestriction(allowFromHardProp: true);
+            }
             _notifyDraft();
           }),
         ),
+        if (_hasComparison && _mode == CorrectionReversalMode.partial && lineBefore != null)
+          AfTextField(
+            key: const ValueKey('correction_amount_field'),
+            controller: _amountCtrl,
+            enabled: !fieldsLocked,
+            label: 'Новая сумма позиции ($_currency)',
+            onChanged: (v) => setState(() {
+              _proposedAmountText = v;
+              if (!_hasUncertainAttempt) _setKey('');
+              if (_restriction == CorrectionRestrictionKind.validation) {
+                _clearRestriction(allowFromHardProp: true);
+              }
+              _emitState();
+            }),
+          ),
         AfCard(
           key: const ValueKey('correction_diff_preview'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Было · ${entry.isEmpty ? 'запись не указана' : entry}', softWrap: true),
+              Text(
+                'Было · ${entry.isEmpty ? 'запись не указана' : entry}'
+                '${widget.sourceVersion != null ? ' · версия ${widget.sourceVersion}' : ''}',
+                softWrap: true,
+              ),
+              if (_hasComparison &&
+                  _mode == CorrectionReversalMode.partial &&
+                  lineBefore != null &&
+                  lineAfter != null)
+                Text(
+                  'Позиция: ${formatMoneyMinor(lineBefore.toString(), _currency)} → '
+                  '${formatMoneyMinor(lineAfter.toString(), _currency)}',
+                  key: const ValueKey('correction_line_diff'),
+                  softWrap: true,
+                ),
+              if (_hasComparison && totalBefore != null && totalAfter != null)
+                Text(
+                  'Итого: ${formatMoneyMinor(totalBefore.toString(), _currency)} → '
+                  '${formatMoneyMinor(totalAfter.toString(), _currency)}',
+                  key: const ValueKey('correction_total_diff'),
+                  softWrap: true,
+                ),
+              if (_hasComparison && delta != null)
+                Text(
+                  _mode == CorrectionReversalMode.full
+                      ? 'Объём полного сторно: '
+                          '${formatMoneyMinor((totalBefore ?? lineBefore ?? BigInt.zero).toString(), _currency)} '
+                          '(${formatMoneyMinor(delta.toString(), _currency)})'
+                      : 'Разница: ${formatMoneyMinor(delta.toString(), _currency)}',
+                  key: const ValueKey('correction_delta_preview'),
+                  softWrap: true,
+                ),
               Text('Станет · обратная запись за $date. Исходная запись сохранится.', softWrap: true),
             ],
           ),
         ),
+        if (_errorMessage.isNotEmpty && _restriction != CorrectionRestrictionKind.uncertain)
+          Semantics(
+            liveRegion: true,
+            child: AfCard(
+              key: const ValueKey('correction_restriction_alert'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '$_errorMessage${_supportRef.isNotEmpty ? ' · Код обращения · $_supportRef' : ''}',
+                    softWrap: true,
+                  ),
+                  if (_effectivePeriodClosed && _fallbackPeriodHint.isNotEmpty)
+                    Text(
+                      'Разрешённый открытый период: $_fallbackPeriodHint',
+                      key: const ValueKey('correction_fallback_period'),
+                      softWrap: true,
+                    ),
+                ],
+              ),
+            ),
+          ),
         Wrap(
           spacing: 8,
           runSpacing: 6,
           children: [
-            AfButton(
-              key: const ValueKey('correction_submit_btn'),
-              onPressed: locked || entry.isEmpty || date.isEmpty || reason.isEmpty ? null : correct,
-              child: const Text('Создать сторно'),
-            ),
+            if (!_effectiveForbidden && !_effectivePeriodClosed && !_effectiveStale)
+              AfButton(
+                key: const ValueKey('correction_submit_btn'),
+                onPressed: canPressSubmit ? correct : null,
+                child: Text(submitLabel),
+              ),
+            if (_effectiveStale)
+              AfButton(
+                key: const ValueKey('correction_recompare_btn'),
+                onPressed: locked ? null : _resetForRecompare,
+                child: const Text('Сравнить заново'),
+              ),
+            if (_effectiveForbidden)
+              AfButton(
+                key: const ValueKey('correction_escalate_btn'),
+                onPressed: () => widget.onEscalate?.call('authority_revoked'),
+                child: const Text('Передать решение'),
+              ),
+            if (_effectivePeriodClosed)
+              AfButton(
+                key: const ValueKey('correction_escalate_period_btn'),
+                onPressed: () => widget.onEscalate?.call('period_closed'),
+                child: const Text('Передать решение по периоду'),
+              ),
             if (widget.onCancel != null)
               AfButton(
                 key: const ValueKey('correction_cancel_btn'),
