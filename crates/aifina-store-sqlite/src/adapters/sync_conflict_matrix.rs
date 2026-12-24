@@ -16,6 +16,8 @@
 //! Reversal/storno is always modeled as a separate explicit command rather than
 //! mutating the original record in place.
 
+use aifina_core::{Money, QtyMicro};
+
 /// All 10 sync conflict classes handled during cloud/desktop reconciliation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SyncConflictClass {
@@ -350,6 +352,236 @@ pub fn resolve_closed_period_conflict(
     }
 }
 
+/// Separate late-receipt basis proposed after a prior confirmed consumption (`K23`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateReceiptBasis {
+    /// Separate document identifier of the late receipt/arrival.
+    pub receipt_document_id: String,
+    /// Positive quantity delivered by the late receipt (`10^6` micro-units).
+    pub received_qty: QtyMicro,
+    /// Proposed adjusted valuation (must share currency with prior valuation).
+    pub adjusted_valuation: Money,
+    /// Audit reason linking the revaluation to the late receipt.
+    pub revaluation_reason: String,
+}
+
+/// Lot balance, history, and optional late-receipt basis checked before applying
+/// a competing outbound command (`K23`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotConsumptionCheck {
+    /// Lot identifier being consumed.
+    pub lot_id: String,
+    /// Currently available confirmed balance (`10^6` micro-units).
+    pub available_qty: QtyMicro,
+    /// Quantity requested by the competing second command (`10^6` micro-units).
+    pub requested_qty: QtyMicro,
+    /// Confirmed valuation recorded before the competing command or late receipt.
+    pub prior_valuation: Money,
+    /// `true` iff an earlier confirmed consumption already touched this lot.
+    pub has_confirmed_consumption: bool,
+    /// Optional late receipt basis registered after consumption.
+    pub late_receipt: Option<LateReceiptBasis>,
+}
+
+/// Explicit separate revaluation basis preserving the prior valuation (`K23`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevaluationBasis {
+    /// Original preserved document identifier.
+    pub original_document_id: String,
+    /// Lot identifier affected by the late receipt.
+    pub lot_id: String,
+    /// Document identifier of the late receipt serving as the basis.
+    pub receipt_document_id: String,
+    /// Preserved valuation prior to revaluation.
+    pub prior_valuation: Money,
+    /// Proposed valuation derived from the late receipt.
+    pub proposed_valuation: Money,
+    /// Signed difference `proposed.minor - prior.minor` in ISO 4217 minor units.
+    pub valuation_delta_minor: i128,
+    /// Audit explanation for the revaluation basis.
+    pub reason: String,
+}
+
+/// Result of [`resolve_lot_conflict`], keeping [`SyncConflictResolution`] unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LotConflictOutcome {
+    /// Standard matrix resolution (always preserves original).
+    pub resolution: SyncConflictResolution,
+    /// Prior confirmed valuation retained for audit and comparison.
+    pub prior_valuation: Money,
+    /// Separate revaluation basis when a valid late receipt is present.
+    pub revaluation_basis: Option<RevaluationBasis>,
+}
+
+fn build_revaluation_basis(
+    ctx: &SyncConflictContext,
+    check: &LotConsumptionCheck,
+) -> Result<Option<RevaluationBasis>, &'static str> {
+    let Some(receipt) = check.late_receipt.as_ref() else {
+        return Ok(None);
+    };
+    if receipt.receipt_document_id.trim().is_empty()
+        || receipt.revaluation_reason.trim().is_empty()
+        || receipt.received_qty.raw() <= 0
+    {
+        return Err("invalid late receipt basis");
+    }
+    if receipt.adjusted_valuation.currency != check.prior_valuation.currency {
+        return Err("late receipt currency mismatch");
+    }
+    let delta =
+        i128::from(receipt.adjusted_valuation.minor) - i128::from(check.prior_valuation.minor);
+    Ok(Some(RevaluationBasis {
+        original_document_id: ctx.original_document_id.clone(),
+        lot_id: check.lot_id.clone(),
+        receipt_document_id: receipt.receipt_document_id.clone(),
+        prior_valuation: check.prior_valuation,
+        proposed_valuation: receipt.adjusted_valuation,
+        valuation_delta_minor: delta,
+        reason: receipt.revaluation_reason.clone(),
+    }))
+}
+
+/// Resolves [`SyncConflictClass::FifoShortage`] and [`SyncConflictClass::LateReceiptArrival`]
+/// by checking lot balance and consumption history before applying a second command (`K23`).
+///
+/// Guarantees:
+/// - The competing second issue is never posted automatically.
+/// - `prior_valuation` is always preserved intact.
+/// - A valid late receipt is attached as a separate [`RevaluationBasis`] instead of mutating
+///   the original valuation in place.
+/// - Missing/invalid lot state, qty, receipt basis, or currency mismatch fails closed in
+///   [`ConflictDisposition::BlockPendingResolution`].
+#[must_use]
+pub fn resolve_lot_conflict(
+    ctx: &SyncConflictContext,
+    check: &LotConsumptionCheck,
+) -> LotConflictOutcome {
+    let hold = |disposition, actions, summary: String, revaluation_basis| LotConflictOutcome {
+        resolution: SyncConflictResolution {
+            class: ctx.class,
+            disposition,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: None,
+            available_actions: actions,
+            discrepancy_summary: summary,
+        },
+        prior_valuation: check.prior_valuation,
+        revaluation_basis,
+    };
+
+    if !matches!(
+        ctx.class,
+        SyncConflictClass::FifoShortage | SyncConflictClass::LateReceiptArrival
+    ) {
+        return LotConflictOutcome {
+            resolution: resolve_sync_conflict(ctx),
+            prior_valuation: check.prior_valuation,
+            revaluation_basis: None,
+        };
+    }
+
+    if check.lot_id.trim().is_empty()
+        || check.available_qty.raw() < 0
+        || check.requested_qty.raw() <= 0
+    {
+        return hold(
+            ConflictDisposition::BlockPendingResolution,
+            vec![ConflictAction::ReconcileStock],
+            format!(
+                "{} (invalid lot balance or requested quantity; competing issue held)",
+                ctx.discrepancy_summary
+            ),
+            None,
+        );
+    }
+
+    let (revaluation_basis, receipt_err) = match build_revaluation_basis(ctx, check) {
+        Ok(basis) => (basis, None),
+        Err(msg) => (None, Some(msg)),
+    };
+
+    match ctx.class {
+        SyncConflictClass::FifoShortage => {
+            if let Some(err) = receipt_err {
+                return hold(
+                    ConflictDisposition::BlockPendingResolution,
+                    vec![
+                        ConflictAction::ReconcileStock,
+                        ConflictAction::CreateAdjustmentDocument,
+                    ],
+                    format!("{} ({err}; competing issue held)", ctx.discrepancy_summary),
+                    None,
+                );
+            }
+            if check.requested_qty.raw() > check.available_qty.raw() {
+                let suffix = if revaluation_basis.is_some() {
+                    "insufficient lot balance; competing issue held with separate revaluation basis"
+                } else {
+                    "insufficient lot balance; competing issue held pending reconciliation"
+                };
+                hold(
+                    ConflictDisposition::BlockPendingResolution,
+                    vec![
+                        ConflictAction::ReconcileStock,
+                        ConflictAction::CreateAdjustmentDocument,
+                    ],
+                    format!("{} ({suffix})", ctx.discrepancy_summary),
+                    revaluation_basis,
+                )
+            } else {
+                hold(
+                    ConflictDisposition::ManualReview,
+                    vec![ConflictAction::ReconcileStock],
+                    format!(
+                        "{} (lot balance covers request; re-verify history before applying second command)",
+                        ctx.discrepancy_summary
+                    ),
+                    revaluation_basis,
+                )
+            }
+        }
+        SyncConflictClass::LateReceiptArrival => {
+            if let Some(err) = receipt_err {
+                return hold(
+                    ConflictDisposition::BlockPendingResolution,
+                    vec![ConflictAction::ReconcileStock],
+                    format!(
+                        "{} ({err}; held without revaluation)",
+                        ctx.discrepancy_summary
+                    ),
+                    None,
+                );
+            }
+            if !check.has_confirmed_consumption || revaluation_basis.is_none() {
+                return hold(
+                    ConflictDisposition::BlockPendingResolution,
+                    vec![ConflictAction::ReconcileStock],
+                    format!(
+                        "{} (missing confirmed consumption history or late receipt basis)",
+                        ctx.discrepancy_summary
+                    ),
+                    None,
+                );
+            }
+            hold(
+                ConflictDisposition::PreserveAndAdjust,
+                vec![
+                    ConflictAction::CreateAdjustmentDocument,
+                    ConflictAction::ReconcileStock,
+                ],
+                format!(
+                    "{} (prior valuation preserved; late receipt recorded as separate revaluation basis)",
+                    ctx.discrepancy_summary
+                ),
+                revaluation_basis,
+            )
+        }
+        _ => unreachable!("handled above"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +792,153 @@ mod tests {
         );
         assert!(sealed.preserve_original);
         assert!(sealed.storno_command.is_some());
+    }
+
+    #[test]
+    fn lot_conflict_holds_second_issue_and_attaches_separate_revaluation_basis() {
+        use aifina_core::CurrencyCode;
+
+        let prior = Money::new(34_050, CurrencyCode::RUB).expect("valid prior money");
+        let adjusted = Money::new(33_550, CurrencyCode::RUB).expect("valid adjusted money");
+        let shortage_ctx = ctx(
+            SyncConflictClass::FifoShortage,
+            "K23 competing last-lot issue",
+        );
+
+        // Device 1 consumed the last unit; device 2 requests 1 unit against available 0.
+        let shortage_check = LotConsumptionCheck {
+            lot_id: "lot_01J00000000000000000000001".to_owned(),
+            available_qty: QtyMicro(0),
+            requested_qty: QtyMicro(QtyMicro::SCALE),
+            prior_valuation: prior,
+            has_confirmed_consumption: true,
+            late_receipt: None,
+        };
+        let held = resolve_lot_conflict(&shortage_ctx, &shortage_check);
+        assert_eq!(
+            held.resolution.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(held.resolution.preserve_original);
+        assert!(held.resolution.requires_separate_command);
+        assert!(held.resolution.storno_command.is_none());
+        assert_eq!(held.prior_valuation, prior);
+        assert!(held.revaluation_basis.is_none());
+        assert!(
+            held.resolution
+                .available_actions
+                .contains(&ConflictAction::ReconcileStock)
+        );
+        // Repeat evaluation is deterministic and idempotent.
+        assert_eq!(resolve_lot_conflict(&shortage_ctx, &shortage_check), held);
+        // Compatible pre-change adapter agrees on disposition.
+        assert_eq!(
+            resolve_sync_conflict(&shortage_ctx).disposition,
+            held.resolution.disposition
+        );
+
+        // Late receipt arrives after confirmed consumption: separate revaluation basis,
+        // prior valuation remains intact (340.50 -> 335.50, delta -500 minor).
+        let receipt = LateReceiptBasis {
+            receipt_document_id: "doc_01J00000000000000000000502".to_owned(),
+            received_qty: QtyMicro(QtyMicro::SCALE),
+            adjusted_valuation: adjusted,
+            revaluation_reason: "late supplier receipt after sealed issue".to_owned(),
+        };
+        let late_ctx = ctx(
+            SyncConflictClass::LateReceiptArrival,
+            "K23 late receipt arrival",
+        );
+        let late_check = LotConsumptionCheck {
+            late_receipt: Some(receipt.clone()),
+            ..shortage_check.clone()
+        };
+        let revalued = resolve_lot_conflict(&late_ctx, &late_check);
+        assert_eq!(
+            revalued.resolution.disposition,
+            ConflictDisposition::PreserveAndAdjust
+        );
+        assert!(revalued.resolution.preserve_original);
+        assert!(revalued.resolution.requires_separate_command);
+        assert!(revalued.resolution.storno_command.is_none());
+        assert_eq!(revalued.prior_valuation, prior);
+        let basis = revalued
+            .revaluation_basis
+            .as_ref()
+            .expect("late receipt must produce separate revaluation basis");
+        assert_eq!(basis.receipt_document_id, receipt.receipt_document_id);
+        assert_eq!(basis.prior_valuation, prior);
+        assert_eq!(basis.proposed_valuation, adjusted);
+        assert_eq!(basis.valuation_delta_minor, -500);
+        assert_eq!(
+            resolve_sync_conflict(&late_ctx).disposition,
+            revalued.resolution.disposition
+        );
+
+        // Even with a late receipt attached, a competing FifoShortage stays held.
+        let held_with_basis = resolve_lot_conflict(&shortage_ctx, &late_check);
+        assert_eq!(
+            held_with_basis.resolution.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert_eq!(held_with_basis.prior_valuation, prior);
+        assert!(held_with_basis.revaluation_basis.is_some());
+
+        // Exact boundary (requested == available) still requires manual history re-verification.
+        let boundary = resolve_lot_conflict(
+            &shortage_ctx,
+            &LotConsumptionCheck {
+                available_qty: QtyMicro(QtyMicro::SCALE),
+                ..shortage_check.clone()
+            },
+        );
+        assert_eq!(
+            boundary.resolution.disposition,
+            ConflictDisposition::ManualReview
+        );
+        assert!(boundary.resolution.requires_separate_command);
+
+        // Fail-closed cases: invalid qty/lot, currency mismatch, missing history/receipt.
+        let invalid_qty = resolve_lot_conflict(
+            &shortage_ctx,
+            &LotConsumptionCheck {
+                requested_qty: QtyMicro(0),
+                ..shortage_check.clone()
+            },
+        );
+        assert_eq!(
+            invalid_qty.resolution.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(invalid_qty.revaluation_basis.is_none());
+
+        let currency_mismatch = resolve_lot_conflict(
+            &late_ctx,
+            &LotConsumptionCheck {
+                late_receipt: Some(LateReceiptBasis {
+                    adjusted_valuation: Money::new(33_550, CurrencyCode::USD).expect("valid USD"),
+                    ..receipt
+                }),
+                ..shortage_check.clone()
+            },
+        );
+        assert_eq!(
+            currency_mismatch.resolution.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(currency_mismatch.revaluation_basis.is_none());
+
+        let no_history = resolve_lot_conflict(
+            &late_ctx,
+            &LotConsumptionCheck {
+                has_confirmed_consumption: false,
+                ..late_check
+            },
+        );
+        assert_eq!(
+            no_history.resolution.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(no_history.revaluation_basis.is_none());
     }
 }
