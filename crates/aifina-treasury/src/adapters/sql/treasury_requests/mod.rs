@@ -1,5 +1,6 @@
 //! Payment requests and their immutable unsigned instructions in the caller's writer transaction.
 mod budget;
+mod budget_publish;
 mod lifecycle;
 mod projection;
 
@@ -32,12 +33,16 @@ pub const SETTLE: &str = "treasury.payment_request.settle";
 pub const BATCH: &str = "treasury.batch_build_payment_orders";
 /// Set the ceiling of a budget line.
 pub const MANAGE: &str = "treasury.bdds_limit.manage";
+/// Publish a new immutable budget revision with optimistic concurrency and idempotency.
+pub const PUBLISH: &str = "treasury.bdds_limit.publish";
 /// Calendar projection in day, organization and account order.
 pub const CALENDAR: &str = "treasury.calendar";
 /// Immutable facts for the approval authorization barrier.
 pub const BINDING: &str = "treasury.payment_request.binding";
 /// Budget commitments and expenditure.
 pub const LIMITS: &str = "treasury.bdds_limits";
+/// Budget revision history, split counters, operation log, and period plan-vs-fact.
+pub const HISTORY: &str = "treasury.bdds_limit.history";
 /// Capability shared by the calendar and budget projections.
 pub const READ: &str = "treasury.calendar.read";
 
@@ -114,7 +119,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         CREATE => Some(CREATE),
         APPROVE => Some(APPROVE),
-        MANAGE => Some(MANAGE),
+        MANAGE | PUBLISH => Some(MANAGE),
         CANCEL => Some(APPROVE),
         SETTLE => Some("bank.statement.post"),
         BATCH => Some("bank.draft.create"),
@@ -146,6 +151,7 @@ pub async fn command(
         CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw).await,
         BATCH => lifecycle::batch(db, ctx, raw, now).await,
         MANAGE => budget::manage(db, ctx, raw).await,
+        PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
         CREATE => create(db, ctx, raw, now).await,
         APPROVE => approve(db, ctx, raw, now).await,
         _ => Err(invalid("Unknown treasury operation")),
@@ -438,4 +444,5 @@ async fn approve(
     encode(&json!({"aggregateId":id,"status":state,"overBudget":result==Reservation::Signalled}))
 }
 
+pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
 pub use projection::query;

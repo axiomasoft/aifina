@@ -141,16 +141,11 @@ pub(super) async fn manage(
         {
             return Err(invalid("Cannot move an existing budget line"));
         }
-        db.execute(
-            "UPDATE trs_bdds_limit SET limit_minor=$3,policy=$4 WHERE org_id=$1 AND id=$2",
-            vec![
-                org.into(),
-                id.into(),
-                line.limit.minor.into(),
-                policy.into(),
-            ],
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.budget_version_required",
+            "Direct limit update cannot bypass budget revisioning; use treasury.bdds_limit.publish",
         )
-        .await?;
+        .with_status(409));
     }
     encode(&json!({"aggregateId":id,"limit":line.limit}))
 }

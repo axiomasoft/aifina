@@ -75,6 +75,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | forecast::cockpit::VIEW
             | treasury_requests::CALENDAR
             | treasury_requests::LIMITS
+            | treasury_requests::HISTORY
     ) {
         return Some(treasury_requests::READ);
     }
