@@ -32,9 +32,15 @@ import type {
   OrgStudioListResponse,
   OrgStudioOpenResult,
 } from './orgAdminStudio';
+import type {
+  InstancePluginCompatibilityRequest,
+  InstancePluginCompatibilityResult,
+  InstancePluginListRequest,
+  InstancePluginListResponse,
+} from './instanceAdminPlugins';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
-export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
+export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type DraftLine = {id:string; amount:unknown; description?:string; lineNo?:number; issueReason?:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
@@ -164,6 +170,8 @@ export interface PersonaTransport {
   reviewOrgPlugin?(req:{orgId:string;moduleId:string;version?:string},signal?:AbortSignal):Promise<OrgPluginReviewResult>;
   listOrgSandboxes?(req:OrgStudioListRequest,signal?:AbortSignal):Promise<OrgStudioListResponse>;
   openOrgSandbox?(req:{orgId:string;projectId:string;version?:string;sandboxOrgId?:string},signal?:AbortSignal):Promise<OrgStudioOpenResult>;
+  listInstancePlugins?(req:InstancePluginListRequest,signal?:AbortSignal):Promise<InstancePluginListResponse>;
+  checkInstancePluginCompatibility?(req:InstancePluginCompatibilityRequest,signal?:AbortSignal):Promise<InstancePluginCompatibilityResult>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 

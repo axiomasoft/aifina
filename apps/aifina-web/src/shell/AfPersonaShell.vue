@@ -109,6 +109,18 @@ import {
   type OrgStudioSandboxItem,
   type OrgStudioStatus,
 } from './orgAdminStudio';
+import {
+  INSTANCE_PLUGINS_FORBIDDEN_MESSAGE,
+  INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE,
+  INSTANCE_PLUGINS_MISSING_LINK_MESSAGE,
+  InstanceAdminPluginsPanel,
+  mergeInstancePlugins,
+  readInstallationId,
+  readInstanceAdminRoute,
+  writeInstanceAdminRoute,
+  type InstancePluginItem,
+  type InstancePluginsStatus,
+} from './instanceAdminPlugins';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -117,7 +129,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -200,6 +212,8 @@ const SECTION_LABELS:Record<string,string>={
   system:'Система',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
+const navSectionLabel=(key:string):string=>
+  active.value?.role==='instance_admin' && key==='plugins' ? 'Пакеты установки' : sectionLabel(key);
 function readMetaString(source:object|undefined,keys:readonly string[]):string {
   if(!source)return '';
   const rec=source as Record<string,unknown>;
@@ -558,6 +572,267 @@ function closeOrgPluginDetail(){
 function openOrgPluginsCatalog(){
   if(!adminPluginsCanRead.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
   void loadOrgPlugins({resetSelected:true});
+}
+const activeInstallationId=ref(props.installationId??'');
+const instancePluginsStatus=ref<InstancePluginsStatus>('idle');
+const instancePluginsItems=shallowRef<InstancePluginItem[]>([]);
+const instancePluginSelected=shallowRef<InstancePluginItem|null>(null);
+const instancePluginsCanReadCatalog=ref(false);
+const instancePluginsCanReadVersions=ref(false);
+const instancePluginsComplete=ref(false);
+const instancePluginsNextCursor=ref<string|null>(null);
+const instancePluginsError=ref('');
+const instancePluginsSupportRef=ref('');
+const instancePluginsNotice=ref('');
+const instancePluginsFocusTarget=ref('');
+let instancePluginsRequestSeq=0;
+let instancePluginsAbort:AbortController|null=null;
+function resetInstancePluginsState(clearUrl=false){
+  instancePluginsAbort?.abort();
+  instancePluginsAbort=null;
+  instancePluginsRequestSeq++;
+  instancePluginsStatus.value='idle';
+  instancePluginsItems.value=[];
+  instancePluginSelected.value=null;
+  instancePluginsCanReadCatalog.value=false;
+  instancePluginsCanReadVersions.value=false;
+  instancePluginsComplete.value=false;
+  instancePluginsNextCursor.value=null;
+  instancePluginsError.value='';
+  instancePluginsSupportRef.value='';
+  instancePluginsNotice.value='';
+  instancePluginsFocusTarget.value='';
+  if(clearUrl)writeInstanceAdminRoute({section:'',pkgId:'',instId:''},'replace');
+}
+async function loadInstancePlugins(opts:{cursor?:string;resetSelected?:boolean;requestedPkgId?:string;requestedInstId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
+  const reqInst=(opts.requestedInstId??activeInstallationId.value??'').trim();
+  if(!props.api.listInstancePlugins){
+    instancePluginsStatus.value='unconfigured';
+    instancePluginsItems.value=[];
+    instancePluginSelected.value=null;
+    instancePluginsCanReadCatalog.value=false;
+    instancePluginsCanReadVersions.value=false;
+    instancePluginsComplete.value=false;
+    instancePluginsNextCursor.value=null;
+    instancePluginsError.value='';
+    instancePluginsSupportRef.value='';
+    instancePluginsNotice.value='';
+    return;
+  }
+  instancePluginsAbort?.abort();
+  const controller=new AbortController();
+  instancePluginsAbort=controller;
+  const reqSeq=++instancePluginsRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  instancePluginsStatus.value=isAppend?'loading_more':'loading';
+  instancePluginsError.value='';
+  instancePluginsSupportRef.value='';
+  if(!isAppend){
+    instancePluginsNotice.value='';
+    if(opts.resetSelected!==false)instancePluginSelected.value=null;
+  }
+  try{
+    const resp=await props.api.listInstancePlugins(
+      {
+        installationId:reqInst,
+        ...(org?{orgId:org}:{}),
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:20,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==instancePluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(activeInstallationId.value && reqInst && reqInst!==activeInstallationId.value)return;
+    if(reqInst && resp.installationId && resp.installationId!==reqInst){
+      resetInstancePluginsState(false);
+      instancePluginsStatus.value='error';
+      instancePluginsError.value=INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE;
+      return;
+    }
+    if(resp.items.some(i=>reqInst && i.installationId && i.installationId!==reqInst)){
+      resetInstancePluginsState(false);
+      instancePluginsStatus.value='error';
+      instancePluginsError.value=INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE;
+      return;
+    }
+    if(org && resp.orgId && resp.orgId!==org){
+      resetInstancePluginsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetInstancePluginsState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(!activeInstallationId.value && resp.installationId){
+      activeInstallationId.value=resp.installationId;
+    }
+    instancePluginsCanReadCatalog.value=resp.canReadCatalog;
+    instancePluginsCanReadVersions.value=resp.canReadVersions;
+    if(!resp.canReadCatalog || !resp.canReadVersions){
+      instancePluginsItems.value=[];
+      instancePluginSelected.value=null;
+      instancePluginsComplete.value=false;
+      instancePluginsNextCursor.value=null;
+      instancePluginsNotice.value='';
+      instancePluginsStatus.value='forbidden';
+      instancePluginsError.value=INSTANCE_PLUGINS_FORBIDDEN_MESSAGE;
+      writeInstanceAdminRoute({pkgId:''},'replace');
+      return;
+    }
+    const merged=isAppend?mergeInstancePlugins(instancePluginsItems.value,resp.items):[...resp.items];
+    instancePluginsItems.value=merged;
+    instancePluginsComplete.value=resp.complete;
+    instancePluginsNextCursor.value=resp.nextCursor??null;
+    instancePluginsStatus.value=merged.length===0&&resp.complete?'empty':'ok';
+    const wanted=opts.requestedPkgId??'';
+    if(wanted){
+      const match=merged.find(i=>i.moduleId===wanted);
+      if(match){
+        instancePluginSelected.value=match;
+      } else {
+        // Never auto-substitute another package when requested link target is gone.
+        instancePluginSelected.value=null;
+        instancePluginsNotice.value=INSTANCE_PLUGINS_MISSING_LINK_MESSAGE;
+      }
+    } else if(instancePluginSelected.value){
+      const cur=instancePluginSelected.value;
+      const refreshed=merged.find(i=>i.moduleId===cur.moduleId && i.installationId===cur.installationId);
+      instancePluginSelected.value=refreshed??null;
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==instancePluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      instancePluginsItems.value=[];
+      instancePluginSelected.value=null;
+      instancePluginsCanReadCatalog.value=false;
+      instancePluginsCanReadVersions.value=false;
+      instancePluginsComplete.value=false;
+      instancePluginsNextCursor.value=null;
+      instancePluginsNotice.value='';
+      instancePluginsStatus.value='forbidden';
+      instancePluginsError.value=INSTANCE_PLUGINS_FORBIDDEN_MESSAGE;
+      instancePluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      writeInstanceAdminRoute({pkgId:''},'replace');
+      return;
+    }
+    instancePluginsStatus.value='error';
+    instancePluginsError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить зависимости пакетов установки.';
+    instancePluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    instancePluginsFocusTarget.value='';
+    void nextTick(()=>{
+      instancePluginsFocusTarget.value=isAppend?'__load_more__':'__reload__';
+    });
+  }finally{
+    if(instancePluginsAbort===controller)instancePluginsAbort=null;
+  }
+}
+async function checkInstancePluginCompatibility(moduleId:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
+  if(!instancePluginsCanReadCatalog.value || !instancePluginsCanReadVersions.value){
+    instancePluginsItems.value=[];
+    instancePluginSelected.value=null;
+    instancePluginsNotice.value='';
+    instancePluginsStatus.value='forbidden';
+    instancePluginsError.value=INSTANCE_PLUGINS_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const existing=instancePluginsItems.value.find(i=>i.moduleId===moduleId);
+  const reqInst=existing?.installationId||activeInstallationId.value;
+  if(!props.api.checkInstancePluginCompatibility){
+    if(existing){
+      instancePluginSelected.value=existing;
+      instancePluginsFocusTarget.value=moduleId;
+      writeInstanceAdminRoute({section:'plugins',pkgId:moduleId,...(reqInst?{instId:reqInst}:{})},'push');
+    }
+    return;
+  }
+  const seq=scopeSeq.value;
+  const reqSeq=++instancePluginsRequestSeq;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const signal=session.value?.signal;
+  try{
+    const res=await props.api.checkInstancePluginCompatibility(
+      {
+        installationId:reqInst,
+        moduleId,
+        ...(existing?{version:existing.version}:{}),
+        ...(org?{orgId:org}:{}),
+      },
+      signal,
+    );
+    if(signal?.aborted||reqSeq!==instancePluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(activeInstallationId.value && reqInst && reqInst!==activeInstallationId.value)return;
+    if(reqInst && ((res.installationId && res.installationId!==reqInst) || (res.plugin.installationId && res.plugin.installationId!==reqInst))){
+      resetInstancePluginsState(false);
+      instancePluginsStatus.value='error';
+      instancePluginsError.value=INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE;
+      return;
+    }
+    if(org && res.orgId && res.orgId!==org){
+      resetInstancePluginsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetInstancePluginsState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    const plugin=res.plugin;
+    instancePluginsItems.value=instancePluginsItems.value.some(i=>i.moduleId===plugin.moduleId && i.installationId===plugin.installationId)
+      ? instancePluginsItems.value.map(i=>i.moduleId===plugin.moduleId && i.installationId===plugin.installationId?plugin:i)
+      : [...instancePluginsItems.value,plugin];
+    instancePluginSelected.value=plugin;
+    instancePluginsNotice.value='';
+    instancePluginsFocusTarget.value=moduleId;
+    writeInstanceAdminRoute({section:'plugins',pkgId:plugin.moduleId,...(plugin.installationId?{instId:plugin.installationId}:{})},'push');
+  }catch(e){
+    if(signal?.aborted||reqSeq!==instancePluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      instancePluginsItems.value=[];
+      instancePluginSelected.value=null;
+      instancePluginsCanReadCatalog.value=false;
+      instancePluginsCanReadVersions.value=false;
+      instancePluginsComplete.value=false;
+      instancePluginsNextCursor.value=null;
+      instancePluginsNotice.value='';
+      instancePluginsStatus.value='forbidden';
+      instancePluginsError.value=INSTANCE_PLUGINS_FORBIDDEN_MESSAGE;
+      instancePluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      writeInstanceAdminRoute({pkgId:''},'replace');
+      return;
+    }
+    instancePluginsNotice.value=e instanceof PersonaProblem?e.message:'Не удалось проверить совместимость пакета.';
+    instancePluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    instancePluginsFocusTarget.value='';
+    void nextTick(()=>{
+      instancePluginsFocusTarget.value=moduleId;
+    });
+  }
+}
+function closeInstancePluginDetail(){
+  const prevId=instancePluginSelected.value?.moduleId??'';
+  instancePluginSelected.value=null;
+  writeInstanceAdminRoute({section:'plugins',pkgId:''},'replace');
+  if(prevId){
+    instancePluginsFocusTarget.value='';
+    void nextTick(()=>{
+      instancePluginsFocusTarget.value=prevId;
+    });
+  }
+}
+function chooseInstancePackage(){
+  if(!instancePluginsCanReadCatalog.value||!instancePluginsCanReadVersions.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  void loadInstancePlugins({resetSelected:true});
 }
 const adminStudioStatus=ref<OrgStudioStatus>('idle');
 const adminStudioItems=shallowRef<OrgStudioSandboxItem[]>([]);
@@ -1050,6 +1325,7 @@ function lockProtectedView(
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
+    resetInstancePluginsState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -1189,6 +1465,7 @@ function clearRoleContextUrlParams(clearPeriod=true){
   writeOwnerRoute({section:'',filter:'',row:''},'replace');
   writeOrgAdminRoute({section:'',pluginId:''},'replace');
   writeOrgStudioRoute({sandboxId:''},'replace');
+  writeInstanceAdminRoute({pkgId:'',instId:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -2281,6 +2558,18 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       resetAdminStudioState(false);
     }
   }
+  if(active.value?.role==='instance_admin'){
+    const instRoute=readInstanceAdminRoute();
+    const allowed=active.value.navSections??[];
+    if(instRoute.section && allowed.includes(instRoute.section)){
+      section.value=instRoute.section;
+      if(instRoute.section==='plugins'){
+        void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:instRoute.instId||activeInstallationId.value});
+      } else {
+        resetInstancePluginsState(false);
+      }
+    }
+  }
   if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
@@ -2827,6 +3116,7 @@ function reset(clearOrgState=false) {
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
+    resetInstancePluginsState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -3042,6 +3332,24 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
       }
     }
+    if(d.role==='instance_admin'){
+      const instRoute=readInstanceAdminRoute();
+      const allowed=d.navSections??[];
+      const targetSection=instRoute.section && allowed.includes(instRoute.section)
+        ? instRoute.section
+        : (allowed.includes('system')?'system':(allowed[0]??''));
+      section.value=targetSection;
+      const resolvedInst=props.installationId??(readInstallationId(d)||readInstallationId(result)||instRoute.instId||activeInstallationId.value);
+      if(resolvedInst!==activeInstallationId.value){
+        resetInstancePluginsState(false);
+        activeInstallationId.value=resolvedInst;
+      }
+      if(targetSection==='plugins'){
+        void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:activeInstallationId.value});
+      } else {
+        resetInstancePluginsState(false);
+      }
+    }
     if(d.role==='owner'){
       const cashRoute=readCashDayRoute();
       if(cashRoute.period && !activePeriod.value)activePeriod.value=cashRoute.period;
@@ -3182,17 +3490,25 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     if(!signal.aborted && seq===scopeSeq.value)busy.value=false;
   }
 }
-watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
+watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([api,orgId,installationId])=>{
   const controller=new AbortController();
   session.value=controller;
   onWatcherCleanup(()=>controller.abort());
   const seq=++scopeSeq.value;
   const nextOrg=orgId??'';
+  const nextInst=(installationId??'').trim();
   const orgChanged=nextOrg!==activeOrg.value;
+  const instChanged=Boolean(installationId!==undefined && nextInst!==activeInstallationId.value);
   const wasLockedOrResuming=protectedViewLocked.value||resumeVerificationPending.value||isCurrentAssignmentExpired();
-  const hadSnapshot=!orgChanged && !wasLockedOrResuming && Boolean(page.value && active.value && !mismatch.value);
-  const keepHelp=!orgChanged && !wasLockedOrResuming && helpOpen.value;
+  const hadSnapshot=!orgChanged && !instChanged && !wasLockedOrResuming && Boolean(page.value && active.value && !mismatch.value);
+  const keepHelp=!orgChanged && !instChanged && !wasLockedOrResuming && helpOpen.value;
   activeOrg.value=nextOrg;
+  if(instChanged){
+    resetInstancePluginsState(true);
+    activeInstallationId.value=nextInst;
+  } else if(installationId!==undefined && nextInst){
+    activeInstallationId.value=nextInst;
+  }
   activeOrgTitle.value=props.orgTitle??(orgChanged||wasLockedOrResuming?'':activeOrgTitle.value);
   if(hadSnapshot){
     error.value=errorSupportRef.value='';
@@ -3259,6 +3575,13 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
     }
     snapshotOffline.value=false;
     if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
+    const navInst=readInstallationId(nav);
+    if(navInst && !props.installationId){
+      if(activeInstallationId.value && navInst!==activeInstallationId.value){
+        resetInstancePluginsState(false);
+      }
+      activeInstallationId.value=navInst;
+    }
     applyContextMeta(nav);
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=liveChoices;
@@ -3767,6 +4090,25 @@ function onPopState(){
       resetAdminStudioState(false);
     }
   }
+  if(active.value?.role==='instance_admin'){
+    const instRoute=readInstanceAdminRoute();
+    const allowed=active.value.navSections??[];
+    if(instRoute.section && allowed.includes(instRoute.section)){
+      section.value=instRoute.section;
+      if(instRoute.section==='plugins'){
+        if(instRoute.instId && !props.installationId && instRoute.instId!==activeInstallationId.value){
+          resetInstancePluginsState(false);
+          activeInstallationId.value=instRoute.instId;
+        }
+        void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:activeInstallationId.value});
+      } else {
+        resetInstancePluginsState(false);
+      }
+    } else if(allowed.includes('system')){
+      section.value='system';
+      resetInstancePluginsState(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -3893,6 +4235,18 @@ function navigate(name:string) {
     }
     resetAdminPluginsState(false);
     resetAdminStudioState(true);
+  }
+  if(active.value?.role==='instance_admin'){
+    writeInstanceAdminRoute({
+      section:name,
+      pkgId:'',
+      ...(activeInstallationId.value?{instId:activeInstallationId.value}:{}),
+    },'push');
+    if(name==='plugins'){
+      void loadInstancePlugins({resetSelected:true,requestedInstId:activeInstallationId.value});
+      return;
+    }
+    resetInstancePluginsState(false);
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -4345,8 +4699,8 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       <nav id="af-shell-rail" v-show="menuVisible" class="rail" aria-label="Разделы">
         <button v-if="!wide && menuOpen" type="button" data-af-menu-close @click="closeMenu(true)">Закрыть меню</button>
         <button v-for="name in sections" :key="name" type="button" :data-af-section="name"
-          :title="sectionLabel(name)" :aria-pressed="section===name"
-          @click="navigate(name)">{{sectionLabel(name)}}</button>
+          :title="navSectionLabel(name)" :aria-pressed="section===name"
+          @click="navigate(name)">{{navSectionLabel(name)}}</button>
       </nav>
       <div ref="contentEl" tabindex="-1" class="canvas">
         <button data-af-open-panel="inspector" @click="open('inspector')">Инспектор</button>
@@ -4422,6 +4776,27 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-load-more="()=>adminStudioNextCursor && void loadOrgSandboxes({cursor:adminStudioNextCursor,resetOpened:false})"
           :on-reload="()=>void loadOrgSandboxes({resetOpened:false})"
           :on-close-opened="closeOrgSandbox"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <InstanceAdminPluginsPanel
+          v-else-if="page && active?.role==='instance_admin' && section==='plugins'"
+          :status="instancePluginsStatus"
+          :installation-id="activeInstallationId"
+          :items="instancePluginsItems"
+          :selected="instancePluginSelected"
+          :can-read-catalog="instancePluginsCanReadCatalog"
+          :can-read-versions="instancePluginsCanReadVersions"
+          :complete="instancePluginsComplete"
+          :next-cursor="instancePluginsNextCursor"
+          :error="instancePluginsError"
+          :support-ref="instancePluginsSupportRef"
+          :notice="instancePluginsNotice"
+          :focus-target="instancePluginsFocusTarget"
+          :on-check-compatibility="id=>void checkInstancePluginCompatibility(id)"
+          :on-load-more="()=>instancePluginsNextCursor && void loadInstancePlugins({cursor:instancePluginsNextCursor,resetSelected:false,requestedInstId:activeInstallationId})"
+          :on-choose-package="chooseInstancePackage"
+          :on-reload="()=>void loadInstancePlugins({resetSelected:false,requestedInstId:activeInstallationId})"
+          :on-close-detail="closeInstancePluginDetail"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
