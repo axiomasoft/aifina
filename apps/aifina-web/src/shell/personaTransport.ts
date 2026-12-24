@@ -5,6 +5,12 @@ import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
+import {
+  buildForecastQueryString,
+  parseForecastSnapshot,
+  type ForecastSnapshot,
+  type ForecastSnapshotQuery,
+} from '../cockpit/cashDaySnapshot';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
@@ -17,7 +23,7 @@ export type Draft = {id:string; orgId:string; cmdId:string; revision:number; ide
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
-}>};
+}>; forecast?:unknown};
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
   queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
@@ -77,6 +83,7 @@ export interface PersonaTransport {
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
+  loadForecastSnapshot?(query:ForecastSnapshotQuery,signal?:AbortSignal):Promise<ForecastSnapshot>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
 }
@@ -181,6 +188,11 @@ export const personaTransport:PersonaTransport={
   lookupJournal:async (docId,signal)=>{
     const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal);
     return linked.journalEntryId ?? null;
+  },
+  loadForecastSnapshot:async (query,signal)=>{
+    const qs=buildForecastQueryString(query);
+    const raw=await request<unknown>('treasury/forecast?'+qs,undefined,undefined,signal);
+    return parseForecastSnapshot(raw);
   },
   matchSuppliers:async (input,signal)=>{
     const body:Record<string,unknown>={
