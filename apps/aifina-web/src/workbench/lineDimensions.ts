@@ -93,9 +93,14 @@ export function warehouseErrorForLine(
   return '';
 }
 
+export function resolveOcrBoxLineId(box: OcrBox): string {
+  const explicit = (box.lineId ?? '').trim();
+  if (explicit) return explicit;
+  return (box.field ?? '').trim();
+}
+
 export function ocrBoxKey(box: OcrBox, index: number): string {
-  const candidate = (box.lineId ?? '').trim() || (box.field ?? '').trim();
-  return candidate || `box_${index}`;
+  return resolveOcrBoxLineId(box) || `box_${index}`;
 }
 
 export function matchOcrBoxForLine(
@@ -105,7 +110,7 @@ export function matchOcrBoxForLine(
   if (!lineId) return null;
   for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i]!;
-    if (box.lineId === lineId || box.field === lineId) {
+    if (resolveOcrBoxLineId(box) === lineId) {
       return {box, key: ocrBoxKey(box, i)};
     }
   }
@@ -113,11 +118,29 @@ export function matchOcrBoxForLine(
 }
 
 export function ocrBoxTargetLineId(box: OcrBox, lines: readonly DraftLine[]): string {
-  const explicit = (box.lineId ?? '').trim();
-  if (explicit && lines.some(l => l.id === explicit)) return explicit;
-  const field = (box.field ?? '').trim();
-  if (field && lines.some(l => l.id === field)) return field;
-  return '';
+  const target = resolveOcrBoxLineId(box);
+  return target && lines.some(l => l.id === target) ? target : '';
+}
+
+/**
+ * Parses a decimal money string (e.g. "100,00", "240.5", "100") strictly with BigInt
+ * into an ISO 4217 MoneyDto (0 floating-point math). Returns null on invalid input.
+ */
+export function parseDecimalMoneyInput(
+  raw: string,
+  currency: CurrencyCode = 'RUB' as CurrencyCode,
+): MoneyDto | null {
+  const normalized = raw.replace(/[\s\u00A0]/g, '').replace(',', '.');
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(normalized);
+  if (!match) return null;
+  const whole = match[1]!;
+  const frac = (match[2] ?? '').padEnd(2, '0');
+  const minor = BigInt(whole) * 100n + BigInt(frac);
+  try {
+    return parseMoneyDto({minor: minor.toString() as MinorUnitsStr, currency});
+  } catch {
+    return null;
+  }
 }
 
 export function makeFreshPostKey(): string {

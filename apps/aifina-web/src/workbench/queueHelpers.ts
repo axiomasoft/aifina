@@ -1,9 +1,16 @@
-import {PersonaProblem, type Draft, type DraftLine} from '../shell/personaTransport';
+import {PersonaProblem, type Draft, type DraftLine, type Resource} from '../shell/personaTransport';
 
 export interface AttentionLine {
   readonly lineNo: number;
   readonly lineId: string;
   readonly reason: string;
+}
+
+export interface UnsavedReceiptLine {
+  readonly id: string;
+  readonly lineNo: number;
+  readonly description: string;
+  readonly amountText: string;
 }
 
 export interface UnsavedReceiptDraft {
@@ -13,10 +20,24 @@ export interface UnsavedReceiptDraft {
   readonly counterpartyId?: string;
   readonly sumText: string;
   readonly note: string;
+  readonly lines: readonly UnsavedReceiptLine[];
+  readonly resources: Record<string, Resource>;
 }
 
 export function createEmptyReceiptDraft(date = ''): UnsavedReceiptDraft {
-  return {number: '', date, counterparty: '', counterpartyId: '', sumText: '', note: ''};
+  return {
+    number: '',
+    date,
+    counterparty: '',
+    counterpartyId: '',
+    sumText: '',
+    note: '',
+    lines: [
+      {id: 'line_1', lineNo: 1, description: '', amountText: ''},
+      {id: 'line_2', lineNo: 2, description: '', amountText: ''},
+    ],
+    resources: {},
+  };
 }
 
 export function hasUnsavedContent(draft: UnsavedReceiptDraft): boolean {
@@ -26,7 +47,9 @@ export function hasUnsavedContent(draft: UnsavedReceiptDraft): boolean {
     || draft.counterparty.trim()
     || draft.counterpartyId?.trim()
     || draft.sumText.trim()
-    || draft.note.trim(),
+    || draft.note.trim()
+    || draft.lines.some(l => l.description.trim() || l.amountText.trim())
+    || Object.keys(draft.resources).length > 0,
   );
 }
 

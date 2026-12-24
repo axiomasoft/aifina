@@ -29,6 +29,7 @@ import {
   ocrBoxKey,
   ocrBoxTargetLineId,
   parseAndValidateDimensionTsv,
+  parseDecimalMoneyInput,
   safeResourcesOf,
   sumLineAmounts,
   warehouseErrorForLine,
@@ -151,6 +152,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
   const [unsavedOpenRef,setUnsavedOpen]=state(false);
   const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(createEmptyReceiptDraft());
+  const [unsavedLookupRef,setUnsavedLookup]=state(false);
+  const [unsavedFocusedLineIdRef,setUnsavedFocusedLineId]=state('');
+  const [unsavedLineErrorsRef,setUnsavedLineErrors]=state<Record<string,string>>({});
+  const [unsavedTsvOpenRef,setUnsavedTsvOpen]=state(false);
+  const [unsavedTsvTextRef,setUnsavedTsvText]=state('');
+  const [unsavedTsvErrorRef,setUnsavedTsvError]=state('');
   const initialSupplierAttempt = loadStoredSupplierAttempt(props.orgId??'');
   const [supplierPickerOpenRef,setSupplierPickerOpen]=state(false);
   const [supplierStateRef,setSupplierState]=state<SupplierPickerState>(initialSupplierAttempt ?? createEmptySupplierPickerState());
@@ -223,6 +230,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       rejectedPostKeys.clear();
       setUnsavedOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());
+      setUnsavedLookup(false);
+      setUnsavedFocusedLineId('');
+      setUnsavedLineErrors({});
+      setUnsavedTsvOpen(false);
+      setUnsavedTsvText('');
+      setUnsavedTsvError('');
       setSupplierPickerOpen(false);
       setSupplierState(createEmptySupplierPickerState());
     }
@@ -716,10 +729,71 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   function discardUnsavedReceipt(){
     setSupplierPickerOpen(false);
     setUnsavedDraft(createEmptyReceiptDraft());
+    setUnsavedLookup(false);
+    setUnsavedFocusedLineId('');
+    setUnsavedLineErrors({});
+    setUnsavedTsvOpen(false);
+    setUnsavedTsvText('');
+    setUnsavedTsvError('');
     if(!hasPendingOrUncertainSupplier(supplierStateRef.value)){
       setSupplierState(createEmptySupplierPickerState());
     }
     setUnsavedOpen(false);
+  }
+  function focusUnsavedLineById(lineId:string){
+    if(!lineId)return;
+    setUnsavedFocusedLineId(lineId);
+    void nextTick(()=>{
+      host.value?.querySelector<HTMLElement>(`[data-af-unsaved-line="${CSS.escape(lineId)}"]`)?.focus();
+    });
+  }
+  function openUnsavedLookup(){
+    setUnsavedLookup(true);
+    const lines = unsavedDraftRef.value.lines;
+    const errs = unsavedLineErrorsRef.value;
+    const targetId = unsavedFocusedLineIdRef.value
+      || Object.keys(errs)[0]
+      || lines.find(l => !(unsavedDraftRef.value.resources[l.id]?.warehouseId))?.id
+      || lines[0]?.id
+      || '';
+    if(targetId){
+      setUnsavedFocusedLineId(targetId);
+      void nextTick(()=>{
+        host.value?.querySelector<HTMLSelectElement>(`[data-af-unsaved-dim-select="${CSS.escape(targetId)}"]`)?.focus();
+      });
+    }
+  }
+  function unsavedDraftLinesAsDraftLines(d:UnsavedReceiptDraft){
+    return d.lines.map(l => ({
+      id: l.id,
+      lineNo: l.lineNo,
+      description: l.description,
+      amount: parseDecimalMoneyInput(l.amountText) ?? parseMoneyDto({minor: '0', currency: 'RUB'}),
+    }));
+  }
+  function applyUnsavedDimensionTsv(){
+    const currentUnsaved = unsavedDraftRef.value;
+    const asDraftLines = unsavedDraftLinesAsDraftLines(currentUnsaved);
+    const parsed = parseAndValidateDimensionTsv(unsavedTsvTextRef.value, asDraftLines);
+    if(!parsed.ok){
+      setUnsavedTsvError(parsed.message);
+      if(Object.keys(parsed.rowErrors).length > 0){
+        setUnsavedLineErrors(prev => ({...prev, ...parsed.rowErrors}));
+      }
+      if(parsed.focusLineId)focusUnsavedLineById(parsed.focusLineId);
+      return;
+    }
+    setUnsavedTsvError('');
+    setUnsavedDraft(d => ({...d, resources: {...d.resources, ...parsed.updates}}));
+    setUnsavedLineErrors(prev => {
+      const copy = {...prev};
+      for(const id of parsed.updatedLineIds)delete copy[id];
+      return copy;
+    });
+    setUnsavedTsvText('');
+    setUnsavedTsvOpen(false);
+    const targetId = parsed.updatedLineIds.at(-1) ?? '';
+    if(targetId)focusUnsavedLineById(targetId);
   }
   function updateSupplierState(next:SupplierPickerState){
     setSupplierState(next);
@@ -1485,7 +1559,22 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();setPalette(true);void search(filterRef.value);return;}
     if(e.key==='Escape'){
       if(supplierPickerOpenRef.value){closeSupplierPicker();return;}
-      if(unsavedOpenRef.value){closeUnsavedReceipt();return;}
+      if(unsavedOpenRef.value){
+        if(unsavedLookupRef.value){
+          setUnsavedLookup(false);
+          const returnId = unsavedFocusedLineIdRef.value;
+          if(returnId){focusUnsavedLineById(returnId);}else{host.value?.focus();}
+          return;
+        }
+        if(unsavedTsvOpenRef.value){
+          setUnsavedTsvOpen(false);
+          setUnsavedTsvError('');
+          const returnId = unsavedFocusedLineIdRef.value;
+          if(returnId){focusUnsavedLineById(returnId);}else{host.value?.focus();}
+          return;
+        }
+        closeUnsavedReceipt();return;
+      }
       if(lookupRef.value){
         setLookup(false);
         const returnId=focusedLineIdRef.value;
@@ -1500,7 +1589,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       setPalette(false);host.value?.focus();return;
     }
-    if(palette || unsavedOpenRef.value)return;
+    if(palette)return;
+    if(unsavedOpenRef.value){
+      if(e.key==='F4'){
+        e.preventDefault();
+        openUnsavedLookup();
+      }
+      return;
+    }
     if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post(false);return;}
     if(e.key==='F4'){
       e.preventDefault();
@@ -1668,6 +1764,120 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         <label>Сумма (строкой, RUB) <input data-af-unsaved-field="sumText" value={unsavedDraft.sumText} onInput={e=>setUnsavedDraft(d=>({...d,sumText:(e.target as HTMLInputElement).value}))}/></label>
         <label>Примечание <input data-af-unsaved-field="note" value={unsavedDraft.note} onInput={e=>setUnsavedDraft(d=>({...d,note:(e.target as HTMLInputElement).value}))}/></label>
       </div>
+      {(()=>{
+        const asDraftLines = unsavedDraftLinesAsDraftLines(unsavedDraft);
+        const anyLineHasWh = hasAnyAssignedWarehouse(asDraftLines, unsavedDraft.resources);
+        const parsedLineDtos = unsavedDraft.lines
+          .filter(l => l.amountText.trim().length > 0)
+          .map(l => parseDecimalMoneyInput(l.amountText));
+        const allLinesValid = parsedLineDtos.length > 0 && parsedLineDtos.every(x => x !== null);
+        const unsavedTotal = allLinesValid
+          ? sumLineAmounts(parsedLineDtos.map((dto, i) => ({id: `t_${i}`, amount: dto!})))
+          : null;
+        const unsavedLookup = unsavedLookupRef.value;
+        const unsavedTsvOpen = unsavedTsvOpenRef.value;
+        const unsavedTsvText = unsavedTsvTextRef.value;
+        const unsavedTsvError = unsavedTsvErrorRef.value;
+        const unsavedLineErrors = unsavedLineErrorsRef.value;
+        const unsavedFocusedLineId = unsavedFocusedLineIdRef.value;
+        return <div data-af-unsaved-lines="1" style={{marginTop:'0.75rem',display:'grid',gap:'0.5rem'}}>
+          <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+            <strong>Позиции документа</strong>
+            {unsavedTotal&&<strong data-af-unsaved-total={unsavedTotal.minor}>Итого: {formatMoneyDto(unsavedTotal)}</strong>}
+          </div>
+          {unsavedDraft.lines.map(l => {
+            const draftLine = {
+              id: l.id,
+              lineNo: l.lineNo,
+              description: l.description,
+              amount: parseDecimalMoneyInput(l.amountText) ?? parseMoneyDto({minor: '0', currency: 'RUB'}),
+            };
+            const whErr = warehouseErrorForLine(draftLine, unsavedDraft.resources, unsavedLineErrors, anyLineHasWh);
+            const res = unsavedDraft.resources[l.id];
+            const resLabel = res?.warehouseId ? `${res.warehouseId} / ${res.itemVariantId}` : '';
+            const isFocused = unsavedFocusedLineId === l.id;
+            return <div key={l.id} data-af-unsaved-line={l.id} data-af-line-no={String(l.lineNo)}
+              data-af-line-issue={whErr?'true':undefined}
+              data-af-line-focused={isFocused?'true':undefined}
+              tabindex={-1}
+              onFocus={()=>setUnsavedFocusedLineId(l.id)}
+              onClick={()=>setUnsavedFocusedLineId(l.id)}
+              style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+              <span>{l.id}</span>
+              <input aria-label={`Товар строки ${l.lineNo}`} placeholder="Товар / описание"
+                data-af-unsaved-line-desc={l.id}
+                value={l.description}
+                onFocus={()=>setUnsavedFocusedLineId(l.id)}
+                onInput={e=>{
+                  const val=(e.target as HTMLInputElement).value;
+                  setUnsavedDraft(d=>({...d,lines:d.lines.map(x=>x.id===l.id?{...x,description:val}:x)}));
+                }}/>
+              <input aria-label={`Сумма строки ${l.lineNo}`} placeholder="0,00"
+                data-af-unsaved-line-amount={l.id}
+                value={l.amountText}
+                onFocus={()=>setUnsavedFocusedLineId(l.id)}
+                onInput={e=>{
+                  const val=(e.target as HTMLInputElement).value;
+                  setUnsavedDraft(d=>({...d,lines:d.lines.map(x=>x.id===l.id?{...x,amountText:val}:x)}));
+                }}/>
+              {resLabel&&<span data-af-unsaved-line-resource={l.id}>{resLabel}</span>}
+              {whErr&&<span role="alert" data-af-unsaved-line-error={l.id}>{whErr}</span>}
+            </div>;
+          })}
+          <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem'}}>
+            <button type="button" data-af-unsaved-open-lookup="1" onClick={openUnsavedLookup}>Склады и товары (F4)</button>
+            <button type="button" data-af-unsaved-tsv-toggle="1" onClick={()=>{setUnsavedTsvOpen(!unsavedTsvOpen);setUnsavedTsvError('');}}>
+              {unsavedTsvOpen?'Скрыть TSV':'Вставить TSV'}
+            </button>
+          </div>
+          {unsavedTsvOpen&&<fieldset data-af-unsaved-tsv-panel="1">
+            <legend>TSV: строка, склад, товар</legend>
+            <textarea rows={4} data-af-unsaved-tsv-input="1" aria-label="TSV строк нового документа"
+              placeholder={'line_1\twh_1\tsku_1\nline_2\twh_2\tsku_2'}
+              value={unsavedTsvText}
+              onInput={e=>setUnsavedTsvText((e.target as HTMLTextAreaElement).value)}/>
+            {unsavedTsvError&&<p role="alert" data-af-unsaved-tsv-error="1">{unsavedTsvError}</p>}
+            <div style={{display:'flex',gap:'0.5rem'}}>
+              <button type="button" data-af-unsaved-tsv-apply="1" onClick={applyUnsavedDimensionTsv}>Применить TSV</button>
+              <button type="button" data-af-unsaved-tsv-cancel="1" onClick={()=>{
+                setUnsavedTsvOpen(false);setUnsavedTsvError('');
+                if(unsavedFocusedLineId)focusUnsavedLineById(unsavedFocusedLineId);
+              }}>Отмена</button>
+            </div>
+          </fieldset>}
+          {unsavedLookup&&<fieldset data-af-unsaved-lookup-panel="1"><legend>Line dimensions</legend>{unsavedDraft.lines.map(l=>{
+            const res = unsavedDraft.resources[l.id];
+            const selectVal = res?.warehouseId && res?.itemVariantId ? `${res.warehouseId}/${res.itemVariantId}` : '';
+            return <label key={l.id}>{l.id}<select data-af-unsaved-dim-select={l.id} aria-label={'Stock dimension '+l.id}
+              value={selectVal}
+              onFocus={()=>setUnsavedFocusedLineId(l.id)}
+              onChange={e=>{
+                setUnsavedFocusedLineId(l.id);
+                const rawVal=(e.target as HTMLSelectElement).value;
+                if(!rawVal){
+                  setUnsavedDraft(d=>{
+                    const copy={...d.resources};
+                    delete copy[l.id];
+                    return {...d, resources:copy};
+                  });
+                  setUnsavedLineErrors(prev=>({...prev, [l.id]:'Не указан склад'}));
+                  return;
+                }
+                const option=page.dimensions?.find(r=>r.warehouse+'/'+r.variant===rawVal);
+                if(!option)return;
+                const resource={scopeKind:'STOCK_SKU' as const, warehouseId:option.warehouse, itemVariantId:option.variant};
+                setUnsavedDraft(d=>({...d, resources:{...d.resources, [l.id]:resource}}));
+                setUnsavedLineErrors(prev=>{
+                  if(!(l.id in prev))return prev;
+                  const copy={...prev};
+                  delete copy[l.id];
+                  return copy;
+                });
+              }}><option value="">Select dimension</option>{page.dimensions?.map(r=>
+                <option key={r.warehouse+'/'+r.variant} value={r.warehouse+'/'+r.variant}>{r.warehouse} / {r.variant}</option>)}</select></label>;
+          })}</fieldset>}
+        </div>;
+      })()}
       <div style={{display:'flex',gap:'0.5rem',marginTop:'0.5rem'}}>
         <button type="button" data-af-unsaved-back onClick={closeUnsavedReceipt}>Вернуться к очереди</button>
         <button type="button" data-af-unsaved-discard onClick={discardUnsavedReceipt}>Отбросить черновик</button>
@@ -1712,7 +1922,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         <section>
           <p style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
             <span>{current.id}</span>
-            <span role="status" data-af-detail-draft-status="unsaved" data-af-detail-dirty={isDirtyDraft?'true':undefined}>Не сохранено</span>
+            <span role="status" data-af-detail-draft-status={isDirtyDraft?'unsaved':'loaded'} data-af-detail-dirty={isDirtyDraft?'true':undefined}>{isDirtyDraft?'Не сохранено':`Черновик r${current.revision}`}</span>
             {totalMoney&&<strong data-af-detail-total={totalMoney.minor}>Итого: {formatMoneyDto(totalMoney)}</strong>}
           </p>
           {currentAttentionSummary&&<p role="note" data-af-doc-attention={current.id}>
@@ -1797,6 +2007,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
               value={selectVal}
               onFocus={()=>setFocusedLineId(l.id)}
               onChange={e=>{
+                setFocusedLineId(l.id);
                 const rawVal=(e.target as HTMLSelectElement).value;
                 if(!rawVal){
                   updateDraftResources(current.id, prev=>{
