@@ -5,7 +5,10 @@ use crate::{
     wire::{jcs_json_response, jcs_problem_response},
 };
 use aifina_core::{BusinessDate, ProblemDetails};
-use aifina_studio::adapters::persona::{destination, resolve};
+use aifina_studio::adapters::{
+    palette_search::{SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1},
+    persona::{destination, resolve},
+};
 use axum::{
     Router,
     extract::{Extension, Path, Query, State},
@@ -114,19 +117,98 @@ pub(crate) async fn screen(
 ) -> Response {
     load(&s, &c, &key, &page.after).await
 }
-#[utoipa::path(post,path="/api/v1/ui/command-palette/search",tag="studio",request_body=Object,responses((status=200,description="Visible primary drafts matching the search")))]
+#[utoipa::path(post,path="/api/v1/ui/command-palette/search",tag="studio",request_body=Object,responses((status=200,description="Visible primary drafts or v1 scoped search targets")))]
 pub(crate) async fn palette(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    if let Some(q) = c.parsed_body["query"].as_str() {
-        load(&s, &c, "studio.palette", q).await
-    } else {
-        jcs_problem_response(
-            &ProblemDetails::from_code("aifina.validation.invalid_payload", "Missing search query")
-                .with_status(422),
-        )
+    match c.parsed_body.get("schemaVersion") {
+        None => {
+            if let Some(q) = c.parsed_body["query"].as_str() {
+                load(&s, &c, "studio.palette", q).await
+            } else {
+                jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "Missing search query",
+                    )
+                    .with_status(422),
+                )
+            }
+        }
+        Some(ver) if ver.as_str() == Some(SEARCH_SCHEMA_V1) => {
+            let Ok(req) = serde_json::from_value::<SearchRequestV1>(c.parsed_body.clone()) else {
+                // Static message: never echo search query text or client-injected fields.
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        "Invalid search request payload",
+                    )
+                    .with_status(422)
+                    .with_retryable(false),
+                );
+            };
+            response(load_search_v1(&s, &c, &req, &SearchHostState::default()).await)
+        }
+        Some(_) => jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "Unsupported search schemaVersion; expected aifina.search/v1",
+            )
+            .with_status(422)
+            .with_retryable(false),
+        ),
     }
+}
+
+fn forbidden_search() -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.auth.permission_denied",
+        "Search unavailable for current role or expired assignment; open menu or help",
+    )
+    .with_status(403)
+    .with_retryable(false)
+}
+
+async fn load_search_v1(
+    s: &ApiState,
+    c: &PipelineRequestContext,
+    req: &SearchRequestV1,
+    host: &SearchHostState,
+) -> Result<aifina_studio::adapters::palette_search::SearchResponseV1, ProblemDetails> {
+    let now_start = current_epoch_secs(s);
+    let snap_start = s
+        .authz
+        .compile_snapshot_for_ctx(&c.tenant_ctx, now_start)
+        .map_err(|_| forbidden_search())?;
+    let mut effective_ctx = c.tenant_ctx.clone();
+    effective_ctx.policy_epoch = snap_start.rules_version;
+
+    let result = resolve_search_v1(
+        s.semantic_query.as_ref(),
+        &effective_ctx,
+        req,
+        host,
+        |ability| {
+            s.authz
+                .evaluate_and_record_trace(&effective_ctx, ability, &Default::default(), now_start)
+                .is_ok_and(|(_, denied)| denied.is_none())
+        },
+    )
+    .await?;
+
+    // Re-check assignment expiry (now >= T) and policy epoch right before emitting results.
+    let now_end = current_epoch_secs(s);
+    let snap_end = s
+        .authz
+        .compile_snapshot_for_ctx(&c.tenant_ctx, now_end)
+        .map_err(|_| forbidden_search())?;
+    if snap_end.rules_version != snap_start.rules_version
+        || snap_end.active_persona != snap_start.active_persona
+    {
+        return Err(forbidden_search());
+    }
+    Ok(result)
 }
 async fn load(s: &ApiState, c: &PipelineRequestContext, key: &str, term: &str) -> Response {
     let now = current_epoch_secs(s);
@@ -272,3 +354,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_schema_palette_tests.rs"]
+mod palette_tests;
