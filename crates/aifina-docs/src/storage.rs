@@ -2,8 +2,8 @@
 mod cash;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use aifina_core::{
-    BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
-    TenantCtx,
+    BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, ProblemViolation,
+    RationalRate, TenantCtx,
 };
 use aifina_ledger::{
     domain::{
@@ -72,10 +72,23 @@ struct Create {
     render_data: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveDraft {
+    expected_draft_revision: i64,
+    document: PrimaryDocument,
+}
+
 pub(crate) struct NewDraft {
     pub ledger: Draft,
     pub snapshot: String,
     pub agreement: Option<PrefixedUlid>,
+}
+
+pub(crate) enum SaveMode {
+    Create(NewDraft),
+    LegacyInsert,
+    Update { expected_revision: i64 },
 }
 
 /// Resolve the ledger draft and validate its visibility before persisting children.
@@ -84,10 +97,26 @@ pub(crate) async fn prepare(
     ctx: &TenantCtx,
     key: &str,
     v: &str,
-) -> Result<(PrimaryDocument, Option<NewDraft>), ProblemDetails> {
+) -> Result<(PrimaryDocument, SaveMode), ProblemDetails> {
     verify_org(db, ctx).await?;
     if key != CREATE {
-        return Ok((serde_json::from_str(v).map_err(invalid)?, None));
+        let raw: Value = serde_json::from_str(v).map_err(invalid)?;
+        if raw.get("expectedDraftRevision").is_some() {
+            let patch: SaveDraft = serde_json::from_value(raw).map_err(invalid)?;
+            if patch.expected_draft_revision <= 0 {
+                return Err(invalid("expectedDraftRevision must be positive"));
+            }
+            return Ok((
+                patch.document,
+                SaveMode::Update {
+                    expected_revision: patch.expected_draft_revision,
+                },
+            ));
+        }
+        return Ok((
+            serde_json::from_value(raw).map_err(invalid)?,
+            SaveMode::LegacyInsert,
+        ));
     }
     let c: Create = serde_json::from_str(v).map_err(invalid)?;
     let dir = c.direction_id.as_str();
@@ -111,7 +140,7 @@ pub(crate) async fn prepare(
     let snapshot = aifina_core::canonicalize_jcs_string(&c.render_data).map_err(invalid)?;
     Ok((
         c.document,
-        Some(NewDraft {
+        SaveMode::Create(NewDraft {
             ledger: draft,
             snapshot,
             agreement: c.agreement_id,
@@ -163,6 +192,188 @@ pub(crate) async fn save(
     if inserted != 1 {
         return Err(invalid("currency catalog exponent mismatch"));
     }
+    save_children(db, ctx, d, pg, agreement).await
+}
+
+/// Replace an existing locked draft graph atomically while preserving `doc_header.ext`.
+pub(crate) async fn replace(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    d: &PrimaryDocument,
+    pg: bool,
+) -> Result<(), ProblemDetails> {
+    validate_document(d)?;
+    let h = &d.header;
+    let org = ctx.org_id.as_str();
+    let id = h.id.as_str();
+    let cur = h.totals.gross.currency.as_str();
+    let currency_ok = db
+        .rows(
+            "SELECT code FROM ref_currency WHERE code=$1 AND minor_exponent=$2",
+            vec![cur.into(), i64::from(h.minor_exponent).into()],
+        )
+        .await?;
+    if currency_ok.is_empty() {
+        return Err(invalid("currency catalog exponent mismatch"));
+    }
+    let accepted = h
+        .buyer_accept_code
+        .map(tag)
+        .transpose()?
+        .unwrap_or_default();
+    let updated = db
+        .execute(
+            "UPDATE doc_primary_header SET primary_kind=$3,economic_date=$4,doc_signed_on=$5,edo_received_on=NULLIF($6,''),accepted_on=NULLIF($7,''),buyer_accept_code=NULLIF($8,''),currency_code=$9,minor_exponent=$10,net_minor=$11,vat_minor=$12,gross_minor=$13 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                id.into(),
+                tag(h.kind)?.into(),
+                h.economic_date.to_string().into(),
+                h.doc_signed_on.to_string().into(),
+                h.edo_received_on
+                    .map(|x| x.to_string())
+                    .unwrap_or_default()
+                    .into(),
+                h.accepted_on
+                    .map(|x| x.to_string())
+                    .unwrap_or_default()
+                    .into(),
+                accepted.into(),
+                cur.into(),
+                i64::from(h.minor_exponent).into(),
+                h.totals.net.minor.into(),
+                h.totals.vat.minor.into(),
+                h.totals.gross.minor.into(),
+            ],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(revision_conflict());
+    }
+    db.execute(
+        "DELETE FROM doc_line_marking_trace WHERE org_id=$1 AND line_id IN (SELECT id FROM doc_primary_line WHERE org_id=$1 AND document_id=$2)",
+        vec![org.into(), id.into()],
+    )
+    .await?;
+    db.execute(
+        "DELETE FROM doc_primary_line WHERE org_id=$1 AND document_id=$2",
+        vec![org.into(), id.into()],
+    )
+    .await?;
+    db.execute(
+        "DELETE FROM doc_advance_invoice_link WHERE org_id=$1 AND document_id=$2",
+        vec![org.into(), id.into()],
+    )
+    .await?;
+    save_children(db, ctx, d, pg, None).await
+}
+
+/// Build a scoped revision conflict with line-level diffs so the losing author can compare.
+pub(crate) async fn draft_conflict(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    submitted: &PrimaryDocument,
+    expected_revision: i64,
+) -> ProblemDetails {
+    let rows = match db
+        .rows(
+            "SELECT status,CAST(draft_revision AS TEXT) AS revision,direction_id FROM doc_header WHERE org_id=$1 AND id=$2",
+            vec![ctx.org_id.as_str().into(), submitted.header.id.as_str().into()],
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return revision_conflict(),
+    };
+    let Some(row) = rows.first() else {
+        return revision_conflict();
+    };
+    if !visible(ctx, row.get("direction_id").map_or("", String::as_str)) {
+        return revision_conflict();
+    }
+    let status = row.get("status").map_or("", String::as_str);
+    if status != "DRAFT" {
+        return revision_conflict().with_hint("Document is no longer editable as a draft.");
+    }
+    let Ok(actual_rev) = field(row, "revision").and_then(|s| s.parse::<i64>().map_err(invalid))
+    else {
+        return revision_conflict();
+    };
+    let Ok(current) = load(db, ctx, &submitted.header.id).await else {
+        return revision_conflict();
+    };
+    let mut violations = Vec::new();
+    let cur_g = current.header.totals.gross;
+    let sub_g = submitted.header.totals.gross;
+    if cur_g != sub_g {
+        violations.push(ProblemViolation {
+            field: "/header/totals/gross/minor".into(),
+            code: "revision_conflict".into(),
+            message: format!(
+                "current={} {} submitted={} {}",
+                cur_g.minor, cur_g.currency, sub_g.minor, sub_g.currency
+            ),
+        });
+    }
+    let cur_lines: BTreeMap<_, _> = current.lines.iter().map(|l| (&l.id, l)).collect();
+    let sub_lines: BTreeMap<_, _> = submitted.lines.iter().map(|l| (&l.id, l)).collect();
+    let cur_c = current.header.totals.gross.currency;
+    let sub_c = submitted.header.totals.gross.currency;
+    for (id, cur_line) in &cur_lines {
+        match sub_lines.get(id) {
+            None => violations.push(ProblemViolation {
+                field: format!("/lines/{id}"),
+                code: "revision_conflict".into(),
+                message: format!(
+                    "current={} {} submitted=absent",
+                    cur_line.totals.gross.minor, cur_c
+                ),
+            }),
+            Some(sub_line) if *sub_line != *cur_line => violations.push(ProblemViolation {
+                field: format!("/lines/{id}/totals/gross/minor"),
+                code: "revision_conflict".into(),
+                message: format!(
+                    "current={} {} submitted={} {}",
+                    cur_line.totals.gross.minor, cur_c, sub_line.totals.gross.minor, sub_c
+                ),
+            }),
+            Some(_) => {}
+        }
+    }
+    for (id, sub_line) in &sub_lines {
+        if !cur_lines.contains_key(id) {
+            violations.push(ProblemViolation {
+                field: format!("/lines/{id}"),
+                code: "revision_conflict".into(),
+                message: format!(
+                    "current=absent submitted={} {}",
+                    sub_line.totals.gross.minor, sub_c
+                ),
+            });
+        }
+    }
+    ProblemDetails::from_code(
+        "aifina.ledger.draft_revision_conflict",
+        format!("Draft revision conflict: expected {expected_revision}, actual {actual_rev}"),
+    )
+    .with_status(409)
+    .with_violations(violations)
+    .with_hint(format!(
+        "Compare with revision {actual_rev} and resubmit with expectedDraftRevision={actual_rev}"
+    ))
+}
+
+async fn save_children(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    d: &PrimaryDocument,
+    pg: bool,
+    agreement: Option<PrefixedUlid>,
+) -> Result<(), ProblemDetails> {
+    let h = &d.header;
+    let org = ctx.org_id.as_str();
+    let id = h.id.as_str();
+    let cur = h.totals.gross.currency.as_str();
     if let Some(agreement) = agreement {
         cash::bind(db, org, id, agreement.as_str(), cur).await?;
     }

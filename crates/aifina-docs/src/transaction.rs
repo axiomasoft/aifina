@@ -46,32 +46,67 @@ pub async fn command<T: PrimaryTransaction>(
         storage::post(tx, &post, date, &node, idempotency, moves).await?;
         return canonicalize_jcs_string(&binding).map_err(invalid);
     } else {
-        let (doc, draft) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
-        let agreement = if let Some(new) = draft {
-            tx.create(&new.ledger).await?;
-            tx.data()
-                .execute(
-                    "UPDATE doc_header SET ext=$3 WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
-                    vec![
-                        ctx.org_id.as_str().into(),
-                        new.ledger.doc_id.as_str().into(),
-                        new.snapshot.into(),
-                    ],
-                )
-                .await?;
-            new.agreement
-        } else {
-            None
-        };
+        let (doc, mode) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
         let h = &doc.header;
-        let (date, currency) = storage::lock(tx, &h.id, 0).await?;
-        if date != h.economic_date || currency != h.totals.net.currency {
-            return Err(invalid("ledger date or currency mismatch"));
+        match mode {
+            storage::SaveMode::Update { expected_revision } => {
+                let (date, currency) = match storage::lock(tx, &h.id, expected_revision).await {
+                    Ok(v) => v,
+                    Err(err) if err.code == "aifina.ledger.draft_revision_conflict" => {
+                        return Err(storage::draft_conflict(
+                            &mut tx.data(),
+                            ctx,
+                            &doc,
+                            expected_revision,
+                        )
+                        .await);
+                    }
+                    Err(err) => return Err(err),
+                };
+                if date != h.economic_date || currency != h.totals.net.currency {
+                    return Err(invalid("ledger date or currency mismatch"));
+                }
+                storage::replace(&mut tx.data(), ctx, &doc, T::POSTGRES).await?;
+                tx.finish_patch(&h.id, expected_revision, h.totals.gross, h.totals.vat)
+                    .await?;
+                return canonicalize_jcs_string(&json!({
+                    "aggregateId": h.id,
+                    "draftRevision": expected_revision + 1
+                }))
+                .map_err(invalid);
+            }
+            storage::SaveMode::Create(new) => {
+                tx.create(&new.ledger).await?;
+                tx.data()
+                    .execute(
+                        "UPDATE doc_header SET ext=$3 WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
+                        vec![
+                            ctx.org_id.as_str().into(),
+                            new.ledger.doc_id.as_str().into(),
+                            new.snapshot.into(),
+                        ],
+                    )
+                    .await?;
+                let (date, currency) = storage::lock(tx, &h.id, 0).await?;
+                if date != h.economic_date || currency != h.totals.net.currency {
+                    return Err(invalid("ledger date or currency mismatch"));
+                }
+                storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES, new.agreement).await?;
+                tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
+                    .await?;
+                h.id.clone()
+            }
+            storage::SaveMode::LegacyInsert => {
+                let (date, currency) = storage::lock(tx, &h.id, 0).await?;
+                if date != h.economic_date || currency != h.totals.net.currency {
+                    return Err(invalid("ledger date or currency mismatch"));
+                }
+                storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES, None).await?;
+                tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
+                    .await?;
+                h.id.clone()
+            }
         }
-        storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES, agreement).await?;
-        tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
-            .await?;
-        h.id.clone()
     };
     canonicalize_jcs_string(&json!({"aggregateId":id})).map_err(invalid)
 }
