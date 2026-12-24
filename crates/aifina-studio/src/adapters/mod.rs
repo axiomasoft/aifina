@@ -43,6 +43,7 @@ pub mod yaml_loader {
 /// Built-in direct-entry and journal schema used by native and web bootstrap.
 pub const ACCOUNT_CARD_SCHEMA: &str = include_str!("account_card.json");
 
+pub mod palette_search;
 pub mod pending_recovery;
 pub mod persona;
 pub mod receipt_profile;
