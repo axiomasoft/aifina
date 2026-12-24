@@ -59,6 +59,10 @@ pub use pdp::{
     GenericSubjectSnapshot, Pdp, PdpDecision, PdpObligations, PreparedAuthzCommand,
     SubjectSnapshot, ZeroTtlSnapshotCache, compute_catalog_merkle_root,
 };
+pub use persona_masks::{
+    BasisAccessDecision, BasisAccessRequest, BasisAccessStep, BasisDenialReason,
+    evaluate_basis_access,
+};
 pub use persona_registry::{
     EXTERNAL_AUDITOR_MAX_GRANT_SECS, PersonaDescriptor, PersonaId, PersonaRoleRegistry,
     PersonaSpec, RoleAbilityGrant, RoleKind, RoleRecord, UiDensity, UserRoleAssignment,
