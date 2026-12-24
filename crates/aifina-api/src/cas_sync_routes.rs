@@ -226,12 +226,155 @@ pub(crate) async fn handle_cas_get_blob(
     }
 }
 
+/// Explicit synchronization profile distinguishing final local commit, online-only
+/// (no offline queue), and deferred cloud-replica outbox delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncProfileMode {
+    /// Standalone local database: writes produce a final local receipt, not a cloud queue push.
+    LocalAutonomous,
+    /// Online-only mode without an offline queue: autonomous offline writes are forbidden.
+    CloudOnline,
+    /// Deferred replica push: allowlisted drafts/requests await server confirmation.
+    CloudReplica,
+}
+
+impl SyncProfileMode {
+    /// Parses a wire mode identifier strictly (case-sensitive canonical enum names).
+    fn parse(raw: &str) -> Result<Self, ProblemDetails> {
+        match raw.trim() {
+            "LOCAL_AUTONOMOUS" => Ok(Self::LocalAutonomous),
+            "CLOUD_ONLINE" => Ok(Self::CloudOnline),
+            "CLOUD_REPLICA" => Ok(Self::CloudReplica),
+            other => Err(ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("unknown syncMode `{other}`"),
+            )
+            .with_status(422)),
+        }
+    }
+
+    /// Canonical wire label for headers and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalAutonomous => "LOCAL_AUTONOMOUS",
+            Self::CloudOnline => "CLOUD_ONLINE",
+            Self::CloudReplica => "CLOUD_REPLICA",
+        }
+    }
+}
+
+/// Distinguishes final local outcome, forbidden autonomous write, provisional
+/// server-confirmation wait, and synced draft/reference update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncPushFinality {
+    /// Standalone local commit; not queued for cloud authority.
+    FinalLocal,
+    /// Online-only profile forbids autonomous offline queue pushes.
+    OfflineWriteForbidden,
+    /// `REQUEST_POST` accepted into queue; NOT a final `docs.post_primary` posting.
+    PendingServerConfirmation,
+    /// Draft/reference mutation accepted by server sync endpoint.
+    SyncedDraft,
+}
+
+impl SyncPushFinality {
+    /// Canonical value emitted in `X-Sync-Result-Status`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FinalLocal => "final_local",
+            Self::OfflineWriteForbidden => "offline_write_forbidden",
+            Self::PendingServerConfirmation => "pending_server_confirmation",
+            Self::SyncedDraft => "synced_draft",
+        }
+    }
+}
+
+/// Resolves the effective [`SyncProfileMode`] from `X-Sync-Mode` header and optional body
+/// `syncMode`, rejecting conflicting or unknown values without trusting client mode to bypass
+/// server-side authority checks.
+pub fn resolve_sync_profile_mode(
+    header_mode: Option<&str>,
+    body_mode: Option<&str>,
+) -> Result<SyncProfileMode, ProblemDetails> {
+    let parsed_header = header_mode.map(SyncProfileMode::parse).transpose()?;
+    let parsed_body = body_mode.map(SyncProfileMode::parse).transpose()?;
+    match (parsed_header, parsed_body) {
+        (Some(h), Some(b)) if h != b => Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "conflicting X-Sync-Mode header and body syncMode",
+        )
+        .with_status(422)),
+        (Some(h), _) => Ok(h),
+        (None, Some(b)) => Ok(b),
+        (None, None) => Ok(SyncProfileMode::CloudReplica),
+    }
+}
+
+/// Classifies the finality of a sync push command for a given profile.
+///
+/// Direct `REQUEST_POST` acceptance is strictly `PendingServerConfirmation` and
+/// never implies final posting.
+#[must_use]
+pub fn classify_push_finality(mode: SyncProfileMode, command_type: &str) -> SyncPushFinality {
+    match mode {
+        SyncProfileMode::LocalAutonomous => SyncPushFinality::FinalLocal,
+        SyncProfileMode::CloudOnline => SyncPushFinality::OfflineWriteForbidden,
+        SyncProfileMode::CloudReplica if command_type == "REQUEST_POST" => {
+            SyncPushFinality::PendingServerConfirmation
+        }
+        SyncProfileMode::CloudReplica => SyncPushFinality::SyncedDraft,
+    }
+}
+
+/// Verifies live `policy_epoch` and `staff_epoch` before exposing sync deltas or activating
+/// deferred outbox pushes. On revocation, returns a redacted `403` containing zero document
+/// or payload contents.
+pub(crate) async fn assert_sync_access_admitted(
+    state: &ApiState,
+    pctx: &PipelineRequestContext,
+) -> Result<(), ProblemDetails> {
+    let revoked = || {
+        ProblemDetails::from_code(
+            "aifina.sync.permission_revoked",
+            "sync access revoked; content withheld until re-admission",
+        )
+        .with_status(403)
+    };
+    if let Some((pol, stf)) = pctx.distributed_epochs {
+        state
+            .auth_epochs
+            .verify_epoch("policy", pctx.tenant_ctx.org_id.as_str(), pol)
+            .await
+            .map_err(|_| revoked())?;
+        state
+            .auth_epochs
+            .verify_epoch("staff", pctx.tenant_ctx.actor_id.as_str(), stf)
+            .await
+            .map_err(|_| revoked())?;
+        return Ok(());
+    }
+    let active_policy = state.current_policy_epoch(&pctx.tenant_ctx.org_id);
+    if pctx.tenant_ctx.policy_epoch != active_policy {
+        return Err(revoked());
+    }
+    let active_staff = state.current_staff_epoch(&pctx.tenant_ctx.actor_id);
+    if pctx.tenant_ctx.staff_epoch < active_staff {
+        return Err(revoked());
+    }
+    Ok(())
+}
+
 /// Composite `(server_commit_seq, id)` Delta-Pull endpoint (`GET /api/v1/sync/deltas`).
 pub(crate) async fn handle_sync_pull_deltas(
     State(state): State<Arc<ApiState>>,
     Query(params): Query<HashMap<String, String>>,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
+    if let Err(prob) = assert_sync_access_admitted(&state, &pctx).await {
+        return jcs_problem_response(&prob);
+    }
     let Some(router) = &state.placement_router else {
         return jcs_problem_response(&ProblemDetails::from_code(
             "aifina.infra.upstream_unavailable",
@@ -323,11 +466,17 @@ pub(crate) async fn handle_sync_pull_deltas(
 }
 
 /// Offline outbox push routed strictly through `CommandBus` (`POST /api/v1/sync/push`),
-/// enforcing server-side command allowlist without relying on optional client mode fields.
+/// enforcing live access admission, sync profile boundaries, and server-side command
+/// allowlist without relying on optional client mode fields to bypass authority.
 pub(crate) async fn handle_sync_push(
     State(state): State<Arc<ApiState>>,
+    headers: HeaderMap,
     Extension(pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
+    if let Err(prob) = assert_sync_access_admitted(&state, &pctx).await {
+        return jcs_problem_response(&prob);
+    }
+
     if let Some(op_str) = pctx.parsed_body.get("operation").and_then(|v| v.as_str())
         && matches!(
             op_str,
@@ -338,6 +487,34 @@ pub(crate) async fn handle_sync_push(
             "aifina.sync.offline_authority_required",
             format!("operation `{op_str}` blocked on offline sync push without server authority"),
         ));
+    }
+
+    let header_mode = headers.get("X-Sync-Mode").and_then(|v| v.to_str().ok());
+    let body_mode = pctx.parsed_body.get("syncMode").and_then(|v| v.as_str());
+    let sync_mode = match resolve_sync_profile_mode(header_mode, body_mode) {
+        Ok(m) => m,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    match sync_mode {
+        SyncProfileMode::CloudOnline => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.sync.offline_queue_disabled",
+                    "autonomous offline push is forbidden in CLOUD_ONLINE mode",
+                )
+                .with_status(409),
+            );
+        }
+        SyncProfileMode::LocalAutonomous => {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.sync.local_autonomous_mode",
+                    "LOCAL_AUTONOMOUS commits are final locally and must not enter cloud replica push",
+                )
+                .with_status(409),
+            );
+        }
+        SyncProfileMode::CloudReplica => {}
     }
 
     let item: OfflineOutboxPushItem = match serde_json::from_value(pctx.parsed_body.clone()) {
@@ -353,6 +530,7 @@ pub(crate) async fn handle_sync_push(
         return jcs_problem_response(&prob);
     }
 
+    let finality = classify_push_finality(sync_mode, &item.command_type);
     let env = CommandEnvelope {
         command_key: "sync.push".to_owned(),
         idempotency_key: item.idempotency_key.clone(),
@@ -375,6 +553,8 @@ pub(crate) async fn handle_sync_push(
                 .status(StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::OK))
                 .header(CONTENT_TYPE, JSON_CONTENT_TYPE)
                 .header("X-Idempotency-Replayed", hv)
+                .header("X-Sync-Mode", sync_mode.as_str())
+                .header("X-Sync-Result-Status", finality.as_str())
                 .body(Body::from(jcs.into_bytes()))
                 .unwrap_or_else(crate::wire::wire_error_response)
         }
@@ -474,5 +654,336 @@ pub(crate) async fn handle_claim_dr_writer(
             jcs_json_response(StatusCode::OK, &receipt.data, &[])
         }
         Err(prob) => jcs_problem_response(&prob),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use aifina_core::{
+        ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
+    };
+    use aifina_ports::{BoxFuture, CommandBus, CommandReceipt};
+    use axum::body::to_bytes;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::middleware::pdp_and_rls_prologue::build_validated_8guc_prologue;
+    use crate::router::ApiConfig;
+
+    struct RecordingCommandBus {
+        calls: AtomicUsize,
+        replay: bool,
+    }
+
+    impl CommandBus for RecordingCommandBus {
+        fn dispatch<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            cmd: CommandEnvelope,
+        ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let replay = self.replay;
+            Box::pin(async move {
+                let outcome = OfflinePushOutcome {
+                    cmd_receipt_id: CommandReceiptId::generate().to_string(),
+                    status_code: 200,
+                    response_jcs: canonicalize_jcs_string(&json!({
+                        "entityId": cmd.payload["targetEntityId"],
+                        "queued": true,
+                    }))
+                    .unwrap_or_else(|_| "{}".to_owned()),
+                    server_commit_seq: Some(7),
+                    replayed: replay,
+                };
+                Ok(CommandReceipt {
+                    cmd_receipt_id: CommandReceiptId::parse(&outcome.cmd_receipt_id)
+                        .unwrap_or_else(|_| CommandReceiptId::generate()),
+                    status_code: 200,
+                    data: serde_json::to_value(&outcome).unwrap_or_default(),
+                    idempotency_replayed: replay,
+                })
+            })
+        }
+    }
+
+    fn test_ctx(policy_epoch: u64, staff_epoch: u64) -> TenantCtx {
+        TenantCtx {
+            tenant_id: TenantId::from_str("ten_01J00000000000000000000001").unwrap(),
+            org_id: OrgId::from_str("org_01J00000000000000000000001").unwrap(),
+            actor_id: ActorId::from_str("usr_01J00000000000000000000001").unwrap(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::from_str("ses_01J00000000000000000000001").unwrap(),
+            active_role_id: "chief_accountant".to_owned(),
+            policy_epoch,
+            staff_epoch,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        }
+    }
+
+    fn test_state(replay: bool) -> (Arc<ApiState>, Arc<RecordingCommandBus>) {
+        let mut state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        let bus = Arc::new(RecordingCommandBus {
+            calls: AtomicUsize::new(0),
+            replay,
+        });
+        state.command_bus = Arc::clone(&bus) as Arc<dyn CommandBus>;
+        (Arc::new(state), bus)
+    }
+
+    fn make_pctx(ctx: TenantCtx, body: serde_json::Value) -> PipelineRequestContext {
+        PipelineRequestContext {
+            rls_prologue: build_validated_8guc_prologue(&ctx, false, 1).unwrap(),
+            tenant_ctx: ctx,
+            parsed_body: body,
+            traceparent: String::new(),
+            idempotency_claim: None,
+            human_actor_proof: None,
+            held_shared_pod_permit: false,
+            partner_binding: None,
+            partner_context: None,
+            distributed_epochs: None,
+        }
+    }
+
+    fn push_body(command_type: &str, sync_mode: Option<&str>) -> serde_json::Value {
+        let mut v = json!({
+            "idempotencyKey": "idem-k20-001",
+            "commandType": command_type,
+            "targetEntityId": "doc_01J00000000000000000000501",
+            "entityTable": "doc_header",
+            "expectedLockVersion": 1,
+            "commandPayloadJcs": "{\"total\":{\"currency\":\"RUB\",\"minor\":\"34050\"}}",
+            "payloadSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        });
+        if let Some(m) = sync_mode {
+            v["syncMode"] = json!(m);
+        }
+        v
+    }
+
+    #[tokio::test]
+    async fn sync_push_distinguishes_profiles_and_pending_vs_final_state() {
+        let (state, bus) = test_state(false);
+        let ctx = test_ctx(1, 1);
+
+        assert_eq!(
+            classify_push_finality(SyncProfileMode::LocalAutonomous, "REQUEST_POST"),
+            SyncPushFinality::FinalLocal
+        );
+        assert_eq!(
+            classify_push_finality(SyncProfileMode::CloudOnline, "REQUEST_POST"),
+            SyncPushFinality::OfflineWriteForbidden
+        );
+        assert_eq!(
+            classify_push_finality(SyncProfileMode::CloudReplica, "REQUEST_POST"),
+            SyncPushFinality::PendingServerConfirmation
+        );
+        assert_eq!(
+            classify_push_finality(SyncProfileMode::CloudReplica, "UPSERT_DRAFT"),
+            SyncPushFinality::SyncedDraft
+        );
+
+        // LOCAL_AUTONOMOUS must NOT push into cloud-replica queue.
+        let r_local = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                ctx.clone(),
+                push_body("UPSERT_DRAFT", Some("LOCAL_AUTONOMOUS")),
+            )),
+        )
+        .await;
+        assert_eq!(r_local.status(), StatusCode::CONFLICT);
+        let b_local = to_bytes(r_local.into_body(), 16 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&b_local).contains("aifina.sync.local_autonomous_mode"));
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // CLOUD_ONLINE forbids autonomous offline queue push.
+        let r_online = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                ctx.clone(),
+                push_body("UPSERT_DRAFT", Some("CLOUD_ONLINE")),
+            )),
+        )
+        .await;
+        assert_eq!(r_online.status(), StatusCode::CONFLICT);
+        let b_online = to_bytes(r_online.into_body(), 16 * 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&b_online).contains("aifina.sync.offline_queue_disabled"));
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // Conflicting header and body syncMode fails closed with 422.
+        let mut hdr = HeaderMap::new();
+        hdr.insert("X-Sync-Mode", HeaderValue::from_static("CLOUD_ONLINE"));
+        let r_conflict = handle_sync_push(
+            State(Arc::clone(&state)),
+            hdr,
+            Extension(make_pctx(
+                ctx.clone(),
+                push_body("UPSERT_DRAFT", Some("CLOUD_REPLICA")),
+            )),
+        )
+        .await;
+        assert_eq!(r_conflict.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // Unknown syncMode fails closed with 422.
+        let r_unknown = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                ctx.clone(),
+                push_body("UPSERT_DRAFT", Some("UNKNOWN_MODE")),
+            )),
+        )
+        .await;
+        assert_eq!(r_unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // CLOUD_REPLICA REQUEST_POST is strictly pending_server_confirmation (not final posted).
+        let r_req = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                ctx.clone(),
+                push_body("REQUEST_POST", Some("CLOUD_REPLICA")),
+            )),
+        )
+        .await;
+        assert_eq!(r_req.status(), StatusCode::OK);
+        assert_eq!(
+            r_req
+                .headers()
+                .get("X-Sync-Result-Status")
+                .and_then(|v| v.to_str().ok()),
+            Some("pending_server_confirmation")
+        );
+        assert_eq!(
+            r_req
+                .headers()
+                .get("X-Sync-Mode")
+                .and_then(|v| v.to_str().ok()),
+            Some("CLOUD_REPLICA")
+        );
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 1);
+
+        // Direct PostDocument is always blocked regardless of syncMode.
+        let mut direct_post = push_body("PostDocument", Some("CLOUD_REPLICA"));
+        direct_post["operation"] = json!("PostDocument");
+        let r_direct = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(ctx.clone(), direct_post)),
+        )
+        .await;
+        assert_eq!(r_direct.status(), StatusCode::CONFLICT);
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 1);
+
+        // UPSERT_DRAFT yields synced_draft (distinct from pending_server_confirmation).
+        let r_draft = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(ctx, push_body("UPSERT_DRAFT", None))),
+        )
+        .await;
+        assert_eq!(r_draft.status(), StatusCode::OK);
+        assert_eq!(
+            r_draft
+                .headers()
+                .get("X-Sync-Result-Status")
+                .and_then(|v| v.to_str().ok()),
+            Some("synced_draft")
+        );
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn sync_revoked_access_blocks_dispatch_strips_content_and_restores_on_readmission() {
+        let (state, bus) = test_state(true);
+        let stale_ctx = test_ctx(1, 1);
+
+        // Revoke via policy_epoch bump before reconnect.
+        state.set_policy_epoch(&stale_ctx.org_id, 2);
+
+        let r_push_revoked = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                stale_ctx.clone(),
+                push_body("REQUEST_POST", Some("CLOUD_REPLICA")),
+            )),
+        )
+        .await;
+        assert_eq!(r_push_revoked.status(), StatusCode::FORBIDDEN);
+        let body = to_bytes(r_push_revoked.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("aifina.sync.permission_revoked"));
+        assert!(
+            !text.contains("34050"),
+            "revoked response must withhold document content/amounts"
+        );
+        assert!(!text.contains("doc_01J00000000000000000000501"));
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // Pull deltas must also withhold content when revoked.
+        let r_pull_revoked = handle_sync_pull_deltas(
+            State(Arc::clone(&state)),
+            Query(HashMap::new()),
+            Extension(make_pctx(stale_ctx.clone(), serde_json::Value::Null)),
+        )
+        .await;
+        assert_eq!(r_pull_revoked.status(), StatusCode::FORBIDDEN);
+
+        // Bump staff_epoch and verify policy-only re-admission still blocked while staff revoked.
+        state.bump_staff_epoch(&stale_ctx.actor_id);
+        let policy_only_readmitted = test_ctx(2, 1);
+        let r_staff_revoked = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                policy_only_readmitted,
+                push_body("REQUEST_POST", Some("CLOUD_REPLICA")),
+            )),
+        )
+        .await;
+        assert_eq!(r_staff_revoked.status(), StatusCode::FORBIDDEN);
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 0);
+
+        // Re-admission with matching (policy_epoch=2, staff_epoch=2) restores access & replay header.
+        let readmitted = test_ctx(2, 2);
+        let r_ok = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                readmitted,
+                push_body("REQUEST_POST", Some("CLOUD_REPLICA")),
+            )),
+        )
+        .await;
+        assert_eq!(r_ok.status(), StatusCode::OK);
+        assert_eq!(
+            r_ok.headers()
+                .get("X-Idempotency-Replayed")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        assert_eq!(
+            r_ok.headers()
+                .get("X-Sync-Result-Status")
+                .and_then(|v| v.to_str().ok()),
+            Some("pending_server_confirmation")
+        );
+        assert_eq!(bus.calls.load(Ordering::SeqCst), 1);
     }
 }
