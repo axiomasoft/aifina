@@ -15,6 +15,7 @@ import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
 import 'global_palette_search.dart';
+import 'instance_admin_plugins_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
@@ -32,12 +33,20 @@ const _kSectionLabels = <String, String>{
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
   'roles': 'Назначения',
+  'licensing': 'Лицензии и места',
   'plugins': 'Расширения',
   'studio': 'Разработка',
+  'system': 'Состояние системы',
   'org_settings': 'Компания',
 };
 
-String _sectionLabel(String key) => _kSectionLabels[key] ?? key;
+String _sectionLabel(String key, {String role = ''}) {
+  if (role == 'instance_admin') {
+    if (key == 'plugins') return 'Пакеты установки';
+    if (key == 'roles') return 'Назначения установки';
+  }
+  return _kSectionLabels[key] ?? key;
+}
 
 String? _readContextString(PersonaJson? map, List<String> keys) {
   if (map == null) return null;
@@ -347,6 +356,8 @@ class AfDualPersonaShell extends StatefulWidget {
     this.extensionSlotController,
     this.orgPluginsSource,
     this.orgStudioSource,
+    this.instanceId,
+    this.instancePluginsSource,
     this.clock,
   });
   final String? orgId;
@@ -357,6 +368,8 @@ class AfDualPersonaShell extends StatefulWidget {
   final AfWebViewSlotController? extensionSlotController;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
+  final String? instanceId;
+  final InstanceAdminPluginsDataSource? instancePluginsSource;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -379,9 +392,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
+  final InstanceAdminPluginsController _instancePluginsController =
+      InstanceAdminPluginsController();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -609,6 +625,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _orgStudioRowFocusNodes.clear();
+    for (final node in _instancePluginRowFocusNodes.values) {
+      node.dispose();
+    }
+    _instancePluginRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1360,6 +1380,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
+    _instancePluginsController.clearOnContextChange(
+      instanceId: widget.instanceId ?? '',
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -1538,7 +1563,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(AfDualPersonaShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.api != oldWidget.api || widget.orgId != oldWidget.orgId) {
+    if (widget.api != oldWidget.api ||
+        widget.orgId != oldWidget.orgId ||
+        widget.instanceId != oldWidget.instanceId) {
       _clearContext(preserveReceipt: false);
       _protectedViewLocked = true;
       _resumeVerificationPending = false;
@@ -2607,6 +2634,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           });
         }
       } else {
+        if (active == 'instance_admin') {
+          final initSec = _readContextString(page, const ['initialSection', 'section', 'route']);
+          if (initSec != null && rail.contains(initSec)) {
+            section = initSec;
+          }
+        }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
           final savedPeriod = _rolePeriods[active];
@@ -2779,7 +2812,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     for (final name in rail)
       Semantics(
         selected: section == name,
-        label: _sectionLabel(name),
+        label: _sectionLabel(name, role: active),
         child: AfButton(
           key: ValueKey('shell_nav_$name'),
           primary: section == name,
@@ -2799,7 +2832,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   chat?.epoch++;
                   if (closeOnSelect) menuOpen = false;
                   ownerNavNotice = rail.contains(name)
-                      ? 'Назначение раздела «${_sectionLabel(name)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.'
+                      ? 'Назначение раздела «${_sectionLabel(name, role: active)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.'
                       : 'Раздел «$name» недоступен для текущей роли.';
                 }
               } else {
@@ -2812,6 +2845,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadOrgPlugins();
             } else if (active == 'org_admin' && name == 'studio') {
               _loadOrgStudio();
+            } else if (active == 'instance_admin' && name == 'plugins') {
+              _loadInstancePlugins();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2827,7 +2862,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: SizedBox(
               width: double.infinity,
-              child: Text(_sectionLabel(name), softWrap: true),
+              child: Text(_sectionLabel(name, role: active), softWrap: true),
             ),
           ),
         ),
@@ -3267,6 +3302,65 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  FocusNode _instancePluginRowFocus(String key) =>
+      _instancePluginRowFocusNodes.putIfAbsent(
+        key,
+        () => FocusNode(debugLabel: 'instance_plugin_$key'),
+      );
+
+  void _loadInstancePlugins({bool loadMore = false}) {
+    if (active != 'instance_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _instancePluginsController.load(
+        widget.instancePluginsSource,
+        instanceId: widget.instanceId ?? '',
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _instanceAdminView() => InstanceAdminPluginsView(
+    controller: _instancePluginsController,
+    instanceId: widget.instanceId ?? '',
+    section: section.isEmpty ? 'system' : section,
+    rowFocusFor: _instancePluginRowFocus,
+    onReload: () => _loadInstancePlugins(),
+    onLoadMore: () => _loadInstancePlugins(loadMore: true),
+    onSelectPackage: () => _loadInstancePlugins(),
+    onShowCompatibility: (item) {
+      final rowNode = _instancePluginRowFocusNodes[item.identityKey];
+      unawaited(
+        _instancePluginsController
+            .showCompatibility(
+              widget.instancePluginsSource,
+              instanceId: widget.instanceId ?? '',
+              orgId: widget.orgId ?? '',
+              permissionsVersion: _permissionsVersion,
+              item: item,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((_) {
+              if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+            }),
+      );
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    onOpenPluginsSection: () {
+      setState(() {
+        section = 'plugins';
+        chat?.epoch++;
+      });
+      _loadInstancePlugins();
+    },
+  );
+
   Widget _orgAdminView() => OrgAdminPluginsView(
     controller: _orgPluginsController,
     section: section.isEmpty ? 'roles' : section,
@@ -3358,6 +3452,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _orgAdminView())
             : _orgAdminView()
+      else if (active == 'instance_admin')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _instanceAdminView())
+            : _instanceAdminView()
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
