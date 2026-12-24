@@ -76,6 +76,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | treasury_requests::CALENDAR
             | treasury_requests::LIMITS
             | treasury_requests::HISTORY
+            | treasury_requests::PLAN_FACT
     ) {
         return Some(treasury_requests::READ);
     }

@@ -1,5 +1,6 @@
 //! Payment requests and their immutable unsigned instructions in the caller's writer transaction.
 mod budget;
+mod budget_plan_fact;
 mod budget_publish;
 mod lifecycle;
 mod projection;
@@ -43,6 +44,8 @@ pub const BINDING: &str = "treasury.payment_request.binding";
 pub const LIMITS: &str = "treasury.bdds_limits";
 /// Budget revision history, split counters, operation log, and period plan-vs-fact.
 pub const HISTORY: &str = "treasury.bdds_limit.history";
+/// Read-only plan-vs-fact variance on a selected revision and organization-timezone date.
+pub const PLAN_FACT: &str = "treasury.bdds_limit.plan_fact";
 /// Capability shared by the calendar and budget projections.
 pub const READ: &str = "treasury.calendar.read";
 
@@ -444,5 +447,6 @@ async fn approve(
     encode(&json!({"aggregateId":id,"status":state,"overBudget":result==Reservation::Signalled}))
 }
 
+pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};
 pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
 pub use projection::query;
