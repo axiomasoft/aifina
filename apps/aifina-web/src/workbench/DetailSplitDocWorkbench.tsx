@@ -22,6 +22,18 @@ import {
   type SeatSnapshot,
 } from '../transport/seatLease';
 import {
+  extractLineFieldErrors,
+  hasAnyAssignedWarehouse,
+  makeFreshPostKey,
+  matchOcrBoxForLine,
+  ocrBoxKey,
+  ocrBoxTargetLineId,
+  parseAndValidateDimensionTsv,
+  safeResourcesOf,
+  sumLineAmounts,
+  warehouseErrorForLine,
+} from './lineDimensions';
+import {
   attemptStatusText,
   clearAllStoredAttempts,
   isDefinitivePostRejection,
@@ -144,6 +156,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [supplierStateRef,setSupplierState]=state<SupplierPickerState>(initialSupplierAttempt ?? createEmptySupplierPickerState());
   const supplierEpoch=shallowRef(0);
   const [sectionRef,setSection]=state('');
+  const [focusedLineIdRef,setFocusedLineId]=state('');
+  const [highlightedOcrKeyRef,setHighlightedOcrKey]=state('');
+  const [lineErrorsRef,setLineErrors]=state<Record<string,Record<string,string>>>({});
+  const [dirtyDraftIdsRef,setDirtyDraftIds]=state<Record<string,boolean>>({});
+  const [tsvOpenRef,setTsvOpen]=state(false);
+  const [tsvTextRef,setTsvText]=state('');
+  const [tsvErrorRef,setTsvError]=state('');
+  const rejectedPostKeys = new Map<string,string>();
   const [seatRef,setSeat]=state<SeatSnapshot>({
     status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:'',
   });
@@ -190,9 +210,17 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setPalette(false);
     setLookup(false);
     setLoading(false);
+    setFocusedLineId('');
+    setHighlightedOcrKey('');
+    setTsvOpen(false);
+    setTsvText('');
+    setTsvError('');
     chord.value=false;
     if(clearUnsaved){
       ++supplierEpoch.value;
+      setLineErrors({});
+      setDirtyDraftIds({});
+      rejectedPostKeys.clear();
       setUnsavedOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());
       setSupplierPickerOpen(false);
@@ -219,9 +247,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(!disposed){
       ++supplierEpoch.value;
       attemptDrafts.clear();
+      rejectedPostKeys.clear();
       sent.value = new Set();
       setAttempts({});
       setSelectedResult('');
+      setLineErrors({});
+      setDirtyDraftIds({});
       clearScopedData(true);
       setError('');
       setErrorKind('');
@@ -1042,6 +1073,80 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setError(describeReadError(e));
     }
   }
+  function focusLineById(lineId:string){
+    if(!lineId)return;
+    setFocusedLineId(lineId);
+    void nextTick(()=>{
+      host.value?.querySelector<HTMLElement>(`[data-af-line-id="${CSS.escape(lineId)}"]`)?.focus();
+    });
+  }
+  function clearDocEditState(docId:string){
+    rejectedPostKeys.delete(docId);
+    setLineErrors(prev=>{
+      if(!(docId in prev))return prev;
+      const copy={...prev};
+      delete copy[docId];
+      return copy;
+    });
+    setDirtyDraftIds(prev=>{
+      if(!(docId in prev))return prev;
+      const copy={...prev};
+      delete copy[docId];
+      return copy;
+    });
+    setHighlightedOcrKey('');
+    setTsvOpen(false);
+    setTsvText('');
+    setTsvError('');
+  }
+  function updateDraftResources(docId:string, updater:(res:Record<string,import('../shell/personaTransport').Resource>)=>Record<string,import('../shell/personaTransport').Resource>, clearedLineIds:string[]){
+    const rejectedKey = rejectedPostKeys.get(docId);
+    setQueue(q=>q.map(d=>{
+      if(d.id!==docId)return d;
+      const nextRes = updater(safeResourcesOf(d));
+      const rotateKey = Boolean(rejectedKey && d.idempotencyKey === rejectedKey);
+      if(rotateKey)rejectedPostKeys.delete(docId);
+      return {
+        ...d,
+        resources: nextRes,
+        ...(rotateKey ? {idempotencyKey: makeFreshPostKey()} : {}),
+      };
+    }));
+    setDirtyDraftIds(prev=>prev[docId]?prev:{...prev,[docId]:true});
+    if(clearedLineIds.length>0){
+      setLineErrors(prev=>{
+        const existing=prev[docId];
+        if(!existing)return prev;
+        const copy={...existing};
+        for(const id of clearedLineIds)delete copy[id];
+        return {...prev,[docId]:copy};
+      });
+    }
+  }
+  function applyDimensionTsv(draft:Draft){
+    const parsed=parseAndValidateDimensionTsv(tsvTextRef.value, draft.lines);
+    if(!parsed.ok){
+      setTsvError(parsed.message);
+      if(Object.keys(parsed.rowErrors).length>0){
+        setLineErrors(prev=>({
+          ...prev,
+          [draft.id]:{...(prev[draft.id]??{}), ...parsed.rowErrors},
+        }));
+      }
+      if(parsed.focusLineId)focusLineById(parsed.focusLineId);
+      return;
+    }
+    setTsvError('');
+    updateDraftResources(
+      draft.id,
+      res=>({...res, ...parsed.updates}),
+      parsed.updatedLineIds,
+    );
+    setTsvText('');
+    setTsvOpen(false);
+    const targetId = parsed.updatedLineIds.at(-1) ?? '';
+    if(targetId)focusLineById(targetId);
+  }
   function restoreDraftToQueue(draft:Draft){
     setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
     setSelectedId(draft.id);
@@ -1222,6 +1327,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed)return;
       if(isValidPostReceipt(draft, ack)){
         attemptDrafts.delete(draft.id);
+        clearDocEditState(draft.id);
         updateAttempts(prev=>({
           ...prev,
           [draft.id]:{
@@ -1254,6 +1360,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       if(isDefinitivePostRejection(e)){
         clearAttempt(draft.id);
+        const fieldErrors = extractLineFieldErrors(e);
+        const fieldErrKeys = Object.keys(fieldErrors);
+        if(fieldErrKeys.length > 0){
+          setLineErrors(prev=>({...prev, [draft.id]:{...(prev[draft.id]??{}), ...fieldErrors}}));
+          setDirtyDraftIds(prev=>prev[draft.id]?prev:{...prev, [draft.id]:true});
+          rejectedPostKeys.set(draft.id, draft.idempotencyKey);
+        }
         const ref = e instanceof PersonaProblem && e.requestId ? ` · Код обращения: ${e.requestId}` : '';
         const msg = e instanceof PersonaProblem && e.status===409
           ? `Конфликт редакции документа (${e.code||'HTTP 409'})${ref}. Обновите черновик перед повтором.`
@@ -1263,6 +1376,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setError(msg);
         setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
         restoreDraftToQueue(draft);
+        if(fieldErrKeys.length > 0){
+          const firstErrLine = draft.lines.find(l => l.id in fieldErrors)?.id ?? fieldErrKeys[0]!;
+          focusLineById(firstErrLine);
+        }
         return;
       }
       // Network drop, timeout, 5xx, 401, unexpected content-type: outcome is uncertain!
@@ -1369,11 +1486,35 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(e.key==='Escape'){
       if(supplierPickerOpenRef.value){closeSupplierPicker();return;}
       if(unsavedOpenRef.value){closeUnsavedReceipt();return;}
-      setPalette(false);setLookup(false);host.value?.focus();return;
+      if(lookupRef.value){
+        setLookup(false);
+        const returnId=focusedLineIdRef.value;
+        if(returnId){focusLineById(returnId);}else{host.value?.focus();}
+        return;
+      }
+      if(highlightedOcrKeyRef.value){
+        setHighlightedOcrKey('');
+        const returnId=focusedLineIdRef.value;
+        if(returnId){focusLineById(returnId);}else{host.value?.focus();}
+        return;
+      }
+      setPalette(false);host.value?.focus();return;
     }
     if(palette || unsavedOpenRef.value)return;
     if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post(false);return;}
-    if(e.key==='F4'){e.preventDefault();setLookup(true);return;}
+    if(e.key==='F4'){
+      e.preventDefault();
+      setLookup(true);
+      const live=currentDraft();
+      const targetId=focusedLineIdRef.value
+        || (live ? (Object.keys(lineErrorsRef.value[live.id]??{})[0] ?? live.lines[0]?.id ?? '') : '');
+      if(targetId){
+        void nextTick(()=>{
+          host.value?.querySelector<HTMLSelectElement>(`[data-af-dim-select="${CSS.escape(targetId)}"]`)?.focus();
+        });
+      }
+      return;
+    }
     if(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement){chord.value=false;return;}
     if(e.key==='F2'){e.preventDefault();host.value?.querySelector<HTMLInputElement>('[data-field]')?.focus();return;}
     const key=e.key.toUpperCase();
@@ -1532,50 +1673,155 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         <button type="button" data-af-unsaved-discard onClick={discardUnsavedReceipt}>Отбросить черновик</button>
       </div>
     </section>}
-    {!unsavedOpen&&inDetailView&&current&&<div key={current.id} data-af-detail-pane={current.id} data-af-detail-number={current.number} tabindex={-1} style={{display:'grid',gridTemplateColumns:'1fr 2fr',gap:'1rem'}}>
-      <aside><h3>Source document</h3>{current.ocrBoxes.map((b,i)=>
-        <button key={i} onClick={()=>document.getElementById('axf-'+b.field)?.focus()}>{b.label}</button>)}</aside>
-      <section><p>{current.id}</p>
-        {currentAttentionSummary&&<p role="note" data-af-doc-attention={current.id}>
-          Требует внимания: {currentAttentionSummary}
-          {currentAttentionLine&&<button type="button" data-af-focus-issue-line={String(currentAttentionLine.lineNo)}
-            onClick={()=>host.value?.querySelector<HTMLElement>(`[data-af-line-no="${currentAttentionLine.lineNo}"]`)?.focus()}>
-            К строке {currentAttentionLine.lineNo}
-          </button>}
-        </p>}
-        {all.filter(n=>n.id==='doc_date'||n.id==='doc_number').map(n=><label key={n.id}>{n.label}
-          <input data-field id={'axf-'+n.id} readonly value={n.id==='doc_date'?current.date:current.number}/></label>)}
-        {current.lines.map((l,idx)=>{
-          const lineNo=lineNumberOf(l,idx);
-          const isIssue=Boolean(currentAttentionLine && (
-            (currentAttentionLine.lineId && l.id===currentAttentionLine.lineId)
-            || (!currentAttentionLine.lineId && lineNo===currentAttentionLine.lineNo)
-          )) || Boolean(l.issueReason);
-          const reasonText=l.issueReason || (isIssue?currentAttentionLine?.reason:'') || '';
-          return <p key={l.id} data-af-line-id={l.id} data-af-line-no={String(lineNo)}
-            data-af-line-issue={isIssue?'true':undefined}
-            aria-current={isIssue?'true':undefined}
-            tabindex={isIssue?-1:undefined}>
-            {l.id} {formatMoneyDto(parseMoneyDto(l.amount))}{l.description?` · ${l.description}`:''}{reasonText?` · ${reasonText}`:''}
-          </p>;
-        })}
-        {lookup&&<fieldset><legend>Line dimensions</legend>{current.lines.map(l=>
-          <label key={l.id}>{l.id}<select aria-label={'Stock dimension '+l.id}
-            value={current.resources[l.id]?.warehouseId+'/'+current.resources[l.id]?.itemVariantId}
-            onChange={e=>{
-              const option=page.dimensions?.find(r=>r.warehouse+'/'+r.variant===(e.target as HTMLInputElement).value);
-              if(!option)return;
-              const resource={scopeKind:'STOCK_SKU',warehouseId:option.warehouse,itemVariantId:option.variant};
-              setQueue(q=>q.map(d=>d.id===current.id?{...d,resources:{...d.resources,[l.id]:resource}}:d));
-            }}><option value="">Select dimension</option>{page.dimensions?.map(r=>
-              <option key={r.warehouse+'/'+r.variant} value={r.warehouse+'/'+r.variant}>{r.warehouse} / {r.variant}</option>)}</select></label>)}</fieldset>}
-        {all.filter(n=>n.id.endsWith('_preview')).map(n=><table aria-label={n.id} key={n.id}><thead>
-          <tr>{n.columns?.map(c=><th key={c.key}>{c.title}</th>)}</tr></thead><tbody>
-            {(current[n.id as 'rsbu_preview'|'mgmt_preview']??[]).map((row,i)=><tr key={i}>
-              {n.columns?.map(c=><td key={c.key}>{c.key==='amount'?formatMoneyDto(parseMoneyDto(row[c.key])):String(row[c.key])}</td>)}
-            </tr>)}</tbody></table>)}
-        {canPost&&(registry?withDirectives(postButton,[[registry.bind,'doc.primary.post']]):postButton)}
-      </section></div>}
+    {!unsavedOpen&&inDetailView&&current&&(()=>{
+      const currentResources = safeResourcesOf(current);
+      const docServerErrors = lineErrorsRef.value[current.id];
+      const anyLineHasWh = hasAnyAssignedWarehouse(current.lines, currentResources);
+      const totalMoney = sumLineAmounts(current.lines);
+      const isDirtyDraft = Boolean(dirtyDraftIdsRef.value[current.id]);
+      const focusedLineId = focusedLineIdRef.value;
+      const highlightedOcrKey = highlightedOcrKeyRef.value;
+      const tsvOpen = tsvOpenRef.value;
+      const tsvText = tsvTextRef.value;
+      const tsvError = tsvErrorRef.value;
+      return <div key={current.id} data-af-detail-pane={current.id} data-af-detail-number={current.number} tabindex={-1} style={{display:'grid',gridTemplateColumns:'1fr 2fr',gap:'1rem'}}>
+        <aside data-af-source-pane="1">
+          <h3>Source document</h3>
+          {current.ocrBoxes.map((b,i)=>{
+            const boxKey = ocrBoxKey(b, i);
+            const targetLineId = ocrBoxTargetLineId(b, current.lines);
+            const isHighlighted = highlightedOcrKey === boxKey;
+            return <button key={boxKey} type="button" data-af-ocr-box={boxKey}
+              data-af-ocr-line-id={targetLineId||undefined}
+              aria-current={isHighlighted?'true':undefined}
+              onClick={()=>{
+                if(targetLineId){
+                  setHighlightedOcrKey(boxKey);
+                  focusLineById(targetLineId);
+                } else {
+                  document.getElementById('axf-'+b.field)?.focus();
+                }
+              }}>{b.label}</button>;
+          })}
+          {highlightedOcrKey&&focusedLineId&&<button type="button" data-af-return-to-line={focusedLineId}
+            onClick={()=>{
+              setHighlightedOcrKey('');
+              focusLineById(focusedLineId);
+            }}>Вернуться к строке {focusedLineId}</button>}
+        </aside>
+        <section>
+          <p style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+            <span>{current.id}</span>
+            <span role="status" data-af-detail-draft-status="unsaved" data-af-detail-dirty={isDirtyDraft?'true':undefined}>Не сохранено</span>
+            {totalMoney&&<strong data-af-detail-total={totalMoney.minor}>Итого: {formatMoneyDto(totalMoney)}</strong>}
+          </p>
+          {currentAttentionSummary&&<p role="note" data-af-doc-attention={current.id}>
+            Требует внимания: {currentAttentionSummary}
+            {currentAttentionLine&&<button type="button" data-af-focus-issue-line={String(currentAttentionLine.lineNo)}
+              onClick={()=>{
+                if(currentAttentionLine.lineId){focusLineById(currentAttentionLine.lineId);}
+                else{host.value?.querySelector<HTMLElement>(`[data-af-line-no="${currentAttentionLine.lineNo}"]`)?.focus();}
+              }}>
+              К строке {currentAttentionLine.lineNo}
+            </button>}
+          </p>}
+          {all.filter(n=>n.id==='doc_date'||n.id==='doc_number').map(n=><label key={n.id}>{n.label}
+            <input data-field id={'axf-'+n.id} readonly value={n.id==='doc_date'?current.date:current.number}/></label>)}
+          {current.lines.map((l,idx)=>{
+            const lineNo=lineNumberOf(l,idx);
+            const whError=warehouseErrorForLine(l, currentResources, docServerErrors, anyLineHasWh);
+            const isAttentionIssue=Boolean(currentAttentionLine && (
+              (currentAttentionLine.lineId && l.id===currentAttentionLine.lineId)
+              || (!currentAttentionLine.lineId && lineNo===currentAttentionLine.lineNo)
+            )) || Boolean(l.issueReason);
+            const isIssue=isAttentionIssue || Boolean(whError);
+            const reasonText=whError || l.issueReason || (isAttentionIssue?currentAttentionLine?.reason:'') || '';
+            const res=currentResources[l.id];
+            const resLabel=res?.warehouseId ? `${res.warehouseId} / ${res.itemVariantId}` : '';
+            const matchedBox=matchOcrBoxForLine(current.ocrBoxes, l.id);
+            const isFocused=focusedLineId===l.id;
+            return <p key={l.id} id={'axf-'+l.id} data-af-line-id={l.id} data-af-line-no={String(lineNo)}
+              data-af-line-issue={isIssue?'true':undefined}
+              data-af-line-focused={isFocused?'true':undefined}
+              aria-current={isIssue?'true':undefined}
+              tabindex={-1}
+              onFocus={()=>setFocusedLineId(l.id)}
+              onClick={()=>setFocusedLineId(l.id)}>
+              <span>{l.id} {formatMoneyDto(parseMoneyDto(l.amount))}{l.description?` · ${l.description}`:''}</span>
+              {resLabel&&<span data-af-line-resource={resLabel}> · {resLabel}</span>}
+              {reasonText&&<span data-af-line-error={whError?l.id:undefined} role={whError?'alert':undefined}> · {reasonText}</span>}
+              {matchedBox&&<button type="button" data-af-open-source={l.id}
+                onClick={ev=>{
+                  ev.stopPropagation();
+                  setFocusedLineId(l.id);
+                  setHighlightedOcrKey(matchedBox.key);
+                  void nextTick(()=>{
+                    host.value?.querySelector<HTMLButtonElement>(`[data-af-ocr-box="${CSS.escape(matchedBox.key)}"]`)?.focus();
+                  });
+                }}>Открыть основание</button>}
+            </p>;
+          })}
+          <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',margin:'0.5rem 0'}}>
+            <button type="button" data-af-open-lookup="1" onClick={()=>{
+              setLookup(true);
+              const targetId=focusedLineId || Object.keys(docServerErrors??{})[0] || current.lines[0]?.id || '';
+              if(targetId){
+                void nextTick(()=>{
+                  host.value?.querySelector<HTMLSelectElement>(`[data-af-dim-select="${CSS.escape(targetId)}"]`)?.focus();
+                });
+              }
+            }}>Склады и товары (F4)</button>
+            <button type="button" data-af-tsv-toggle="1" onClick={()=>{setTsvOpen(!tsvOpen);setTsvError('');}}>
+              {tsvOpen?'Скрыть TSV':'Вставить TSV'}
+            </button>
+          </div>
+          {tsvOpen&&<fieldset data-af-tsv-panel="1">
+            <legend>TSV: строка, склад, товар</legend>
+            <textarea rows={4} data-af-tsv-input="1" aria-label="TSV строк"
+              placeholder={'line_1\twh_1\tsku_1\nline_2\twh_2\tsku_2'}
+              value={tsvText}
+              onInput={e=>setTsvText((e.target as HTMLTextAreaElement).value)}/>
+            {tsvError&&<p role="alert" data-af-tsv-error="1">{tsvError}</p>}
+            <div style={{display:'flex',gap:'0.5rem'}}>
+              <button type="button" data-af-tsv-apply="1" onClick={()=>applyDimensionTsv(current)}>Применить TSV</button>
+              <button type="button" data-af-tsv-cancel="1" onClick={()=>{
+                setTsvOpen(false);setTsvError('');
+                if(focusedLineId)focusLineById(focusedLineId);
+              }}>Отмена</button>
+            </div>
+          </fieldset>}
+          {lookup&&<fieldset data-af-lookup-panel="1"><legend>Line dimensions</legend>{current.lines.map(l=>{
+            const res=currentResources[l.id];
+            const selectVal=res?.warehouseId && res?.itemVariantId ? `${res.warehouseId}/${res.itemVariantId}` : '';
+            return <label key={l.id}>{l.id}<select data-af-dim-select={l.id} aria-label={'Stock dimension '+l.id}
+              value={selectVal}
+              onFocus={()=>setFocusedLineId(l.id)}
+              onChange={e=>{
+                const rawVal=(e.target as HTMLSelectElement).value;
+                if(!rawVal){
+                  updateDraftResources(current.id, prev=>{
+                    const copy={...prev};
+                    delete copy[l.id];
+                    return copy;
+                  }, []);
+                  setLineErrors(prev=>({...prev,[current.id]:{...(prev[current.id]??{}),[l.id]:'Не указан склад'}}));
+                  return;
+                }
+                const option=page.dimensions?.find(r=>r.warehouse+'/'+r.variant===rawVal);
+                if(!option)return;
+                const resource={scopeKind:'STOCK_SKU',warehouseId:option.warehouse,itemVariantId:option.variant};
+                updateDraftResources(current.id, prev=>({...prev,[l.id]:resource}), [l.id]);
+              }}><option value="">Select dimension</option>{page.dimensions?.map(r=>
+                <option key={r.warehouse+'/'+r.variant} value={r.warehouse+'/'+r.variant}>{r.warehouse} / {r.variant}</option>)}</select></label>;
+          })}</fieldset>}
+          {all.filter(n=>n.id.endsWith('_preview')).map(n=><table aria-label={n.id} key={n.id}><thead>
+            <tr>{n.columns?.map(c=><th key={c.key}>{c.title}</th>)}</tr></thead><tbody>
+              {(current[n.id as 'rsbu_preview'|'mgmt_preview']??[]).map((row,i)=><tr key={i}>
+                {n.columns?.map(c=><td key={c.key}>{c.key==='amount'?formatMoneyDto(parseMoneyDto(row[c.key])):String(row[c.key])}</td>)}
+              </tr>)}</tbody></table>)}
+          {canPost&&(registry?withDirectives(postButton,[[registry.bind,'doc.primary.post']]):postButton)}
+        </section></div>;
+    })()}
     {!isAuthError&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };

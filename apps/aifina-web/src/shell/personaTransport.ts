@@ -22,7 +22,7 @@ export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:stri
 export type DraftLine = {id:string; amount:unknown; description?:string; lineNo?:number; issueReason?:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
   date:string; number:string; docKind?:string; needsAttention?:boolean; attentionReason?:string;
-  attentionLineIndex?:number; attentionLineId?:string; ocrBoxes:{field:string; label:string}[];
+  attentionLineIndex?:number; attentionLineId?:string; ocrBoxes:{field:string; label:string; lineId?:string}[];
   lines:DraftLine[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
