@@ -4,6 +4,7 @@ import {bff} from '../transport/bffClient';
 import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
+import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
@@ -74,6 +75,7 @@ export interface PersonaTransport {
   post(draft:Draft,seatGrant?:SeatLeaseGrant):Promise<Ack>;
   seats?:SeatLeaseApi;
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
+  checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;

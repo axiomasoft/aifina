@@ -25,6 +25,16 @@ import ChatDrawer from '../ai-chat/ChatDrawer.vue';
 import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
 import {ContributionRegistry,type Contribution,type Catalogue,type Epoch} from '../extensions/ContributionRegistry';
 import {CMD_RECEIPT_RE,isDefinitivePostRejection,isValidPostReceipt} from '../workbench/postAttempts';
+import {bff} from '../transport/bffClient';
+import {isJsonContentType,readRequestId} from '../transport/http';
+import {
+  approvalRolePrefix,
+  approvalStatusLabel,
+  describeApprovalHttpFailure,
+  sanitizeApprovalRef,
+  type ApprovalAttempt,
+  type ApprovalStatusCheckResult,
+} from './approvalAttempts';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -204,6 +214,192 @@ const canReconcileLastAction=computed(()=>Boolean(
   && !errorIsAuth.value
   && (props.api.reconcilePost || props.api.lookupJournal),
 ));
+const shellRoot=ref<HTMLElement>();
+type PanelInitiator={
+  element:HTMLElement|null;
+  selector:string;
+  label:string;
+  orgId:string;
+  role:string;
+};
+const panelInitiator=shallowRef<PanelInitiator|null>(null);
+const approvalAttempts=ref<Record<string,ApprovalAttempt>>({});
+const approvalDraftAccounts=ref<Record<string,string>>({});
+const approvalDoneMap=ref<Record<string,'approved'|'rejected'>>({});
+const approvalCheckingKey=ref('');
+const currentApprovalPrefix=computed(()=>approvalRolePrefix(activeOrg.value,active.value?.role??''));
+const scopedApprovalDone=computed(()=>{
+  const prefix=currentApprovalPrefix.value;
+  const out=new Set<string>();
+  for(const k of Object.keys(approvalDoneMap.value)){
+    if(k.startsWith(prefix))out.add(k.slice(prefix.length));
+  }
+  return out;
+});
+const scopedApprovalAccounts=computed(()=>{
+  const prefix=currentApprovalPrefix.value;
+  const out:Record<string,string>={};
+  for(const [k,v] of Object.entries(approvalDraftAccounts.value)){
+    if(k.startsWith(prefix))out[k.slice(prefix.length)]=v;
+  }
+  return out;
+});
+const uncertainApprovalsForScope=computed(()=>{
+  if(mismatch.value || errorIsAuth.value)return [];
+  const prefix=currentApprovalPrefix.value;
+  return Object.values(approvalAttempts.value).filter(a=>a.key.startsWith(prefix) && a.status==='uncertain');
+});
+const showPersistentStatusBar=computed(()=>Boolean(
+  !mismatch.value
+  && !errorIsAuth.value
+  && (
+    uncertainApprovalsForScope.value.length>0
+    || (!error.value && canReconcileLastAction.value)
+  ),
+));
+function clearApprovalState(allOrgs:boolean){
+  if(allOrgs){
+    approvalAttempts.value={};
+    approvalDraftAccounts.value={};
+    approvalDoneMap.value={};
+    return;
+  }
+  const prefix=currentApprovalPrefix.value;
+  const nextAttempts:Record<string,ApprovalAttempt>={};
+  for(const [k,v] of Object.entries(approvalAttempts.value)){
+    if(!k.startsWith(prefix))nextAttempts[k]=v;
+  }
+  approvalAttempts.value=nextAttempts;
+  const nextAccounts:Record<string,string>={};
+  for(const [k,v] of Object.entries(approvalDraftAccounts.value)){
+    if(!k.startsWith(prefix))nextAccounts[k]=v;
+  }
+  approvalDraftAccounts.value=nextAccounts;
+  const nextDone:Record<string,'approved'|'rejected'>={};
+  for(const [k,v] of Object.entries(approvalDoneMap.value)){
+    if(!k.startsWith(prefix))nextDone[k]=v;
+  }
+  approvalDoneMap.value=nextDone;
+}
+function onApprovalAttemptUpdate(next:ApprovalAttempt){
+  const currentOrg=activeOrg.value;
+  const currentRole=active.value?.role??'';
+  if(next.orgId && currentOrg && next.orgId!==currentOrg)return;
+  if(next.role && currentRole && next.role!==currentRole)return;
+  approvalAttempts.value={...approvalAttempts.value,[next.key]:next};
+}
+function onApprovalDraftAccount(requestState:string,value:string){
+  const key=`${currentApprovalPrefix.value}${requestState}`;
+  approvalDraftAccounts.value={...approvalDraftAccounts.value,[key]:value};
+}
+function onApprovalDone(requestState:string,outcome:'approved'|'rejected'){
+  const key=`${currentApprovalPrefix.value}${requestState}`;
+  approvalDoneMap.value={...approvalDoneMap.value,[key]:outcome};
+}
+async function checkApprovalStatus(handoff:Handoff|undefined,attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>{
+  if(props.api.checkApprovalStatus){
+    return props.api.checkApprovalStatus(attempt,signal);
+  }
+  if(props.api.lookupJournal){
+    const jrn=await props.api.lookupJournal(attempt.targetId,signal);
+    if(jrn)return {outcome:'completed',result:'approved',receiptRef:sanitizeApprovalRef(jrn)};
+  }
+  const targetId=handoff?.proposal.targetId||attempt.targetId;
+  const res=await bff.request('/api/v1/docs/primary/'+encodeURIComponent(targetId),{
+    method:'GET',
+    credentials:'same-origin',
+    ...(signal?{signal}:{}),
+  });
+  if(res.status===401||res.status===403){
+    return {
+      outcome:'auth_denied',
+      reason:`Недостаточно прав для проверки статуса (HTTP ${res.status}).`,
+      supportRef:sanitizeApprovalRef(readRequestId(res)),
+    };
+  }
+  if(!res.ok){
+    return {
+      outcome:'unknown',
+      reason:`Не удалось проверить статус (HTTP ${res.status}). Новая отправка остаётся отключённой.`,
+    };
+  }
+  if(!isJsonContentType(res.headers.get('content-type'))){
+    return {
+      outcome:'unknown',
+      reason:'Ответ проверки статуса имеет неверный формат. Новая отправка остаётся отключённой.',
+    };
+  }
+  const data=await res.json() as {status?:unknown;state?:unknown;receiptId?:unknown;journalEntryId?:unknown};
+  const st=typeof data.status==='string'?data.status:(typeof data.state==='string'?data.state:'');
+  const receiptRef=sanitizeApprovalRef(data.receiptId??data.journalEntryId);
+  if(st==='posted'||st==='committed'||st==='approved'||st==='completed'){
+    return {outcome:'completed',result:'approved',...(receiptRef?{receiptRef}:{})};
+  }
+  if(st==='rejected'){
+    return {outcome:'completed',result:'rejected',...(receiptRef?{receiptRef}:{})};
+  }
+  if(st==='draft'){
+    return {outcome:'not_applied',reason:'Подтверждено: операция не применена, документ остался в черновиках.'};
+  }
+  return {outcome:'unknown',reason:'Статус операции ещё уточняется. Повторная отправка отключена.'};
+}
+async function checkPersistentApproval(attempt:ApprovalAttempt){
+  if(approvalCheckingKey.value || attempt.status!=='uncertain' || mismatch.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  approvalCheckingKey.value=attempt.key;
+  try {
+    const handoff=page.value?.approvals?.find(a=>a.requestState===attempt.requestState);
+    const outcome=await checkApprovalStatus(handoff,attempt,session.value?.signal);
+    if(seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    if(outcome.outcome==='completed'){
+      const resKind=outcome.result??'approved';
+      onApprovalAttemptUpdate({
+        ...attempt,
+        status:'committed',
+        reason:'',
+        receiptRef:sanitizeApprovalRef(outcome.receiptRef)||attempt.receiptRef,
+      });
+      onApprovalDone(attempt.requestState,resKind);
+    } else if(outcome.outcome==='not_applied'){
+      onApprovalAttemptUpdate({...attempt,status:'rejected',reason:outcome.reason});
+    } else if(outcome.outcome==='auth_denied'){
+      onApprovalAttemptUpdate({
+        ...attempt,
+        status:'auth_denied',
+        reason:outcome.reason,
+        supportRef:sanitizeApprovalRef(outcome.supportRef)||attempt.supportRef,
+      });
+    } else {
+      onApprovalAttemptUpdate({...attempt,status:'uncertain',reason:outcome.reason});
+    }
+  } catch(e){
+    if(seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    const status=typeof e==='object' && e!==null && 'status' in e && typeof (e as {status:unknown}).status==='number'
+      ? (e as {status:number}).status
+      : 0;
+    const code=typeof e==='object' && e!==null && 'code' in e && typeof (e as {code:unknown}).code==='string'
+      ? (e as {code:string}).code
+      : '';
+    if(status===401||status===403){
+      const mapped=describeApprovalHttpFailure(status,code);
+      onApprovalAttemptUpdate({...attempt,status:'auth_denied',reason:mapped.reason});
+    } else {
+      const reason=status>0
+        ? `Проверка статуса не удалась (HTTP ${status}). Новая отправка остаётся отключённой.`
+        : 'Не удалось связаться с сервером для проверки статуса. Новая отправка остаётся отключённой.';
+      onApprovalAttemptUpdate({...attempt,status:'uncertain',reason});
+    }
+  } finally {
+    if(approvalCheckingKey.value===attempt.key)approvalCheckingKey.value='';
+  }
+}
+function dismissErrorBanner(){
+  if(errorIsAuth.value || mismatch.value)return;
+  error.value='';
+  errorSupportRef.value='';
+}
 const menuToggle=ref<HTMLButtonElement>(),contentEl=ref<HTMLElement>(),panelClose=ref<HTMLButtonElement>(),chatClose=ref<HTMLButtonElement>();
 let pushedDetailRoute=false;
 const scopeSeq=ref(0),bookmarkOrg=ref('');
@@ -351,6 +547,7 @@ function problem(e:unknown) {
   if (errorIsAuth.value) {
     lastAction.value = null;
     helpOpen.value = false;
+    clearApprovalState(false);
   }
   if (isSchemaError(e)) {
     error.value = `Неподдерживаемая версия схемы экрана (${e.message}). Обновите клиент и повторите.`;
@@ -376,7 +573,11 @@ function problem(e:unknown) {
   error.value = 'Unable to open workspace';
 }
 function toggleHelp(){
-  helpOpen.value=!helpOpen.value;
+  const next=!helpOpen.value;
+  if(next && panel.value){
+    closePanel(false);
+  }
+  helpOpen.value=next;
 }
 function closeHelp(restoreFocus=false){
   helpOpen.value=false;
@@ -466,17 +667,85 @@ function closeMenu(restoreFocus=false){
   menuOpen.value=false;
   if(restoreFocus)void nextTick(()=>menuToggle.value?.focus());
 }
-function focusSelectedDay(){
+function scrollAndFocus(el:HTMLElement|null|undefined):boolean {
+  if(!el || !el.isConnected)return false;
+  if(typeof el.scrollIntoView==='function'){
+    try{el.scrollIntoView({block:'nearest'});}catch{/* ignore unsupported option in headless DOM */}
+  }
+  el.focus();
+  return document.activeElement===el;
+}
+function deriveInitiatorSelector(el:HTMLElement|null):string {
+  if(el){
+    const rowId=el.getAttribute('data-af-queue-row');
+    if(rowId)return `[data-af-queue-row="${CSS.escape(rowId)}"]`;
+    const day=el.getAttribute('data-af-day');
+    if(day)return `[data-af-day="${CSS.escape(day)}"]`;
+    const approvalId=el.getAttribute('data-af-approval');
+    if(approvalId)return `[data-af-approval="${CSS.escape(approvalId)}"]`;
+    const primaryId=el.getAttribute('data-af-owner-primary');
+    if(primaryId)return `[data-af-owner-primary="${CSS.escape(primaryId)}"]`;
+    const panelTrigger=el.getAttribute('data-af-open-panel');
+    if(panelTrigger)return `[data-af-open-panel="${CSS.escape(panelTrigger)}"]`;
+  }
+  if(lastDraft.value)return `[data-af-queue-row="${CSS.escape(lastDraft.value)}"]`;
+  if(activeDay.value)return `[data-af-day="${CSS.escape(activeDay.value)}"]`;
+  return '';
+}
+function capturePanelInitiator(explicitSelector='',explicitLabel=''):PanelInitiator {
+  const root=shellRoot.value;
+  const activeEl=document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const insideShell=Boolean(activeEl && root?.contains(activeEl));
+  const explicitEl=explicitSelector && root ? root.querySelector<HTMLElement>(explicitSelector) : null;
+  const el=explicitEl ?? (insideShell ? activeEl : null);
+  const selector=explicitSelector || deriveInitiatorSelector(el);
+  const label=explicitLabel
+    || el?.getAttribute('data-af-queue-row')
+    || el?.getAttribute('data-af-day')
+    || el?.getAttribute('data-af-approval')
+    || el?.textContent?.trim().slice(0,80)
+    || lastDraft.value
+    || activeDay.value
+    || '';
+  return {
+    element:el,
+    selector,
+    label,
+    orgId:activeOrg.value,
+    role:active.value?.role??'',
+  };
+}
+function focusSelectedDay(initiator:PanelInitiator|null=null){
   void nextTick(()=>{
-    const dayEl=activeDay.value
-      ? document.querySelector<HTMLElement>('[data-af-day="'+CSS.escape(activeDay.value)+'"]')
-      : null;
-    if(dayEl){dayEl.focus();return;}
-    if(section.value){
-      const secEl=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(section.value)+'"]');
-      if(secEl){secEl.focus();return;}
+    const root=shellRoot.value??document;
+    if(
+      initiator
+      && initiator.orgId===activeOrg.value
+      && initiator.role===(active.value?.role??'')
+    ){
+      if(scrollAndFocus(initiator.element))return;
+      if(initiator.selector){
+        const matched=root.querySelector<HTMLElement>(initiator.selector);
+        if(scrollAndFocus(matched))return;
+      }
     }
-    contentEl.value?.focus();
+    if(lastDraft.value){
+      const rowEl=root.querySelector<HTMLElement>('[data-af-queue-row="'+CSS.escape(lastDraft.value)+'"]');
+      if(scrollAndFocus(rowEl))return;
+    }
+    const dayEl=activeDay.value
+      ? root.querySelector<HTMLElement>('[data-af-day="'+CSS.escape(activeDay.value)+'"]')
+      : null;
+    if(scrollAndFocus(dayEl))return;
+    if(active.value?.role==='owner'){
+      const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
+      if(scrollAndFocus(heading))return;
+    }
+    if(section.value){
+      const secEl=root.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(section.value)+'"]');
+      if(scrollAndFocus(secEl))return;
+    }
+    scrollAndFocus(contentEl.value);
   });
 }
 function focusActivePanelClose(){
@@ -484,18 +753,28 @@ function focusActivePanelClose(){
 }
 function open(panelName:Panel){
   if(panel.value===panelName){closePanel(true);return;}
-  panel.value=panelName;
+  if(!panel.value && panelName){
+    panelInitiator.value=capturePanelInitiator();
+  }
+  helpOpen.value=false;
   menuOpen.value=false;
-  if(panelName && !wide.value){
-    writeDetailRoute({...(activeDay.value?{day:activeDay.value}:{}),detail:panelName},'push');
-    pushedDetailRoute=true;
+  panel.value=panelName;
+  if(panelName){
+    if(!wide.value){
+      writeDetailRoute({...(activeDay.value?{day:activeDay.value}:{}),detail:panelName},'push');
+      pushedDetailRoute=true;
+    }
     focusActivePanelClose();
   }
 }
 function openDayDetail(day:string){
+  if(!panel.value){
+    panelInitiator.value=capturePanelInitiator(`[data-af-day="${CSS.escape(day)}"]`,`День · ${day}`);
+  }
   activeDay.value=day;
-  panel.value='inspector';
+  helpOpen.value=false;
   menuOpen.value=false;
+  panel.value='inspector';
   if(!wide.value){
     writeDetailRoute({day,detail:'inspector'},'push');
     pushedDetailRoute=true;
@@ -506,15 +785,13 @@ function openDayDetail(day:string){
 }
 function closePanel(restoreFocus=false){
   const wasOpen=panel.value!=='';
+  const initiator=panelInitiator.value;
   panel.value='';
   if(wasOpen){
-    if(pushedDetailRoute){
-      pushedDetailRoute=false;
-      writeDetailRoute({detail:''},'replace');
-    } else {
-      writeDetailRoute({detail:''},'replace');
-    }
-    if(restoreFocus)focusSelectedDay();
+    panelInitiator.value=null;
+    pushedDetailRoute=false;
+    writeDetailRoute({detail:''},'replace');
+    if(restoreFocus)focusSelectedDay(initiator);
   }
 }
 function reset(clearOrgState=false) {
@@ -528,9 +805,14 @@ function reset(clearOrgState=false) {
   selected.value=undefined;
   localRegistry.value=new ContributionRegistry();
   dialog.value?.close();
+  if(errorIsAuth.value){
+    clearApprovalState(false);
+  }
   page.value=active.value=chief.value=undefined;
+  panelInitiator.value=null;
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
+    clearApprovalState(true);
     helpOpen.value=false;
     lastAction.value=null;
     lastDraft.value='';
@@ -1122,7 +1404,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 </script>
 
 <template>
-  <section class="af-shell-root">
+  <section ref="shellRoot" class="af-shell-root">
     <nav class="workspace-nav" aria-label="Workspace">
       <button v-for="d in choices" v-target="d.screenKey" :key="d.role"
         :disabled="busy || unsupportedRoutes.has(d.screenKey)"
@@ -1145,11 +1427,22 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <button type="button" :disabled="busy" @click="retry">Повторить</button>
         <button v-if="canReconcileLastAction" type="button" :disabled="reconcilingLastAction" data-af-reconcile-receipt @click="reconcileLastAction">Сверить квитанцию</button>
         <button ref="errorHelpToggle" type="button" data-af-error-help-btn :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
+        <button v-if="!errorIsAuth && !mismatch" type="button" data-af-error-dismiss @click="dismissErrorBanner">Скрыть уведомление</button>
       </div>
     </div>
     <div v-else-if="!page" class="af-premenu-help">
       <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
     </div>
+    <section v-if="showPersistentStatusBar" class="af-status-bar" data-af-pending-status-bar role="region" aria-label="Проверка состояния операций">
+      <article v-for="att in uncertainApprovalsForScope" :key="att.key" :data-af-pending-approval="att.requestState">
+        <span>{{approvalStatusLabel(att.status)}} · {{att.targetId}} · {{att.reason}}<template v-if="att.supportRef"> · Код обращения: {{att.supportRef}}</template></span>
+        <button type="button" data-af-persistent-check-status :disabled="approvalCheckingKey===att.key" @click="checkPersistentApproval(att)">Проверить статус</button>
+      </article>
+      <article v-if="!error && canReconcileLastAction" data-af-pending-last-action>
+        <span>{{lastActionSummary}}</span>
+        <button type="button" data-af-persistent-reconcile :disabled="reconcilingLastAction" @click="reconcileLastAction">Сверить квитанцию</button>
+      </article>
+    </section>
     <section v-if="helpOpen" class="af-local-help" data-af-local-help role="region" aria-label="Локальная помощь">
       <div class="af-local-help-head">
         <h2>Локальная помощь (работает без сети и ИИ)</h2>
@@ -1185,10 +1478,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
           @click="navigate(name)">{{sectionLabel(name)}}</button>
       </nav>
       <div ref="contentEl" tabindex="-1" class="canvas">
-        <button @click="open('inspector')">Инспектор</button>
-        <button @click="open('chat')">AI Chat</button>
-        <button @click="open('review')">Согласования</button>
-        <button v-if="entry" @click="open('reverse')">Исправить документ</button>
+        <button data-af-open-panel="inspector" @click="open('inspector')">Инспектор</button>
+        <button data-af-open-panel="chat" @click="open('chat')">AI Chat</button>
+        <button data-af-open-panel="review" @click="open('review')">Согласования</button>
+        <button v-if="entry" data-af-open-panel="reverse" @click="open('reverse')">Исправить документ</button>
         <span v-if="reversed" role="status">Сторно подтверждено</span>
         <button v-if="intent && !signed" @click="dialog?.showModal()">Сверить код</button>
         <dialog v-if="intent" ref="dialog">
@@ -1317,7 +1610,19 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p><slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid+item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
-        <AfHitlApprovalDrawer v-else-if="panel==='review'" :queue="page.approvals??[]"/>
+        <AfHitlApprovalDrawer v-else-if="panel==='review'"
+          :queue="page.approvals??[]"
+          :org-id="activeOrg"
+          :role="active?.role??''"
+          :initiator-label="panelInitiator?.label??''"
+          :attempts="approvalAttempts"
+          :draft-accounts="scopedApprovalAccounts"
+          :done-states="scopedApprovalDone"
+          :check-status="checkApprovalStatus"
+          :save-attempt="onApprovalAttemptUpdate"
+          :save-draft-account="onApprovalDraftAccount"
+          :record-done="onApprovalDone"
+          @cancel="closePanel(true)"/>
         <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="closePanel(true)"
           @reversed="lastAction={goal:'Исправление записи',status:'committed',attemptKey:entry,docId:entry,revision:0,idempotencyKey:'',receiptRef:'',journalEntryId:entry,supportRef:'',note:'Сторно подтверждено'};entry='';reversed=true;closePanel(true)"/>
       </aside>
@@ -1328,7 +1633,8 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 .af-shell-root {min-width:0; max-width:100%}
 .workspace-nav {display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%}
 .workspace-nav button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
-.af-error-banner,.af-local-help {padding:10px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
+.af-error-banner,.af-local-help,.af-status-bar {padding:10px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
+.af-status-bar article {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px}
 .af-error-actions,.af-local-help-head,.af-premenu-help {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:6px 0}
 .af-local-help ul {margin:6px 0 0; padding-left:1.25rem}
 .context-bar {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
