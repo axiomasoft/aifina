@@ -16,6 +16,7 @@ import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
 import 'global_palette_search.dart';
 import 'org_admin_plugins_view.dart';
+import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
 
 const _kSectionLabels = <String, String>{
@@ -345,6 +346,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
     this.orgPluginsSource,
+    this.orgStudioSource,
     this.clock,
   });
   final String? orgId;
@@ -354,6 +356,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
   final OrgAdminPluginsDataSource? orgPluginsSource;
+  final OrgAdminStudioDataSource? orgStudioSource;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -375,8 +378,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final _globalSearchToggleFocus = FocusNode(debugLabel: 'global_search_toggle');
   final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
+  final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -600,6 +605,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _orgPluginRowFocusNodes.clear();
+    for (final node in _orgStudioRowFocusNodes.values) {
+      node.dispose();
+    }
+    _orgStudioRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1344,6 +1353,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _palettePreferredDocId = '';
     _clearExtensionState();
     _orgPluginsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _orgStudioController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
@@ -2797,6 +2810,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             });
             if (active == 'org_admin' && name == 'plugins') {
               _loadOrgPlugins();
+            } else if (active == 'org_admin' && name == 'studio') {
+              _loadOrgStudio();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3202,9 +3217,60 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _orgStudioRowFocus(String key) =>
+      _orgStudioRowFocusNodes.putIfAbsent(key, () => FocusNode(debugLabel: 'org_studio_$key'));
+
+  void _loadOrgStudio({bool loadMore = false}) {
+    if (active != 'org_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _orgStudioController.load(
+        widget.orgStudioSource,
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _orgAdminStudioView() => OrgAdminStudioView(
+    controller: _orgStudioController,
+    workingOrgId: widget.orgId ?? '',
+    rowFocusFor: _orgStudioRowFocus,
+    onReload: () => _loadOrgStudio(),
+    onLoadMore: () => _loadOrgStudio(loadMore: true),
+    onChooseSample: () => _loadOrgStudio(),
+    onOpenSandbox: (item) {
+      final rowNode = _orgStudioRowFocusNodes[item.identityKey];
+      unawaited(
+        _orgStudioController
+            .openSandbox(
+              widget.orgStudioSource,
+              orgId: widget.orgId ?? '',
+              permissionsVersion: _permissionsVersion,
+              item: item,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((_) {
+              if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+            }),
+      );
+    },
+    onCloseSandbox: () {
+      setState(() => _orgStudioController.closeOpenedSandbox());
+      _restoreFocusNode(contentFocus);
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _orgAdminView() => OrgAdminPluginsView(
     controller: _orgPluginsController,
     section: section.isEmpty ? 'roles' : section,
+    studioView: _orgAdminStudioView(),
     rowFocusFor: _orgPluginRowFocus,
     onReload: () => _loadOrgPlugins(),
     onLoadMore: () => _loadOrgPlugins(loadMore: true),
