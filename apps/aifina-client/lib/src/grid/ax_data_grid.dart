@@ -56,15 +56,27 @@ class _GridState extends State<AxDataGrid> {
   final FocusNode correctionFocus = FocusNode(debugLabel: 'GridCorrection');
   final FocusNode retryFocus = FocusNode(debugLabel: 'GridRetry');
   final FocusNode _editorFocus = FocusNode(debugLabel: 'GridCellEditor');
+  final FocusNode _filterBarFocus = FocusNode(
+    debugLabel: 'GridFilterBar',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
   final FocusNode _pickerCloseFocus = FocusNode(debugLabel: 'GridPickerClose');
   final FocusNode _pickerFirstOptionFocus = FocusNode(debugLabel: 'GridPickerOption0');
   final Map<String, FocusNode> _conflictFocusNodes = {};
   String? editor;
   String? _editorRowId;
   String? _editorColKey;
+  Object? _editorBaseValue;
+  String? _editorBaseRevision;
   bool _editorDirty = false;
+  bool _isResetting = false;
   int _editorToken = 0;
   int _editorCommittedToken = -1;
+  String? _selectedRowId;
+  String? _selectedColKey;
+  Json? _baselineFilters;
+  bool _filterActive = false;
   String? _pickerPath;
   String? _pickerRowId;
   String? _pickerColKey;
@@ -255,13 +267,67 @@ class _GridState extends State<AxDataGrid> {
     }
   }
 
+  void _syncSelection(List<Object> rows) {
+    if (row >= 0 && row < rows.length) {
+      final id = rowId(rows[row]);
+      if (id != null) {
+        _selectedRowId = id;
+        source.selectedRowId = id;
+      }
+    }
+    if (col >= 0 && col < widget.columns.length) {
+      final colKey = widget.columns[col]['key'] as String?;
+      if (colKey != null) {
+        _selectedColKey = colKey;
+        source.selectedColKey = colKey;
+      }
+    }
+  }
+
+  void _snapshotActiveEditor() {
+    final id = _editorRowId;
+    final colKey = _editorColKey;
+    if (editor == null || id == null || colKey == null) return;
+    source.saveEditor(
+      GridSavedEditor(
+        rowId: id,
+        column: colKey,
+        draft: draft,
+        baseRevision: _editorBaseRevision,
+        baseValue: _editorBaseValue,
+        dirty: _editorDirty,
+      ),
+    );
+  }
+
+  bool _filtersDiffer(Json current, Json? baseline) {
+    if (baseline == null) return false;
+    final allKeys = <String>{...current.keys, ...baseline.keys};
+    for (final k in allKeys) {
+      final a = current[k];
+      final b = baseline[k];
+      if (a is Map && b is Map) {
+        final subKeys = <Object?>{...a.keys, ...b.keys};
+        for (final sk in subKeys) {
+          if (a[sk] != b[sk]) return true;
+        }
+      } else if (a != b) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _cancelActiveEditor({bool moveFocus = true}) {
     if (editor == null) return;
     _editorCommittedToken = _editorToken;
+    source.clearEditor();
     setState(() {
       editor = null;
       _editorRowId = null;
       _editorColKey = null;
+      _editorBaseValue = null;
+      _editorBaseRevision = null;
       _editorDirty = false;
       draft = '';
       edits.focusAnchor = null;
@@ -276,13 +342,29 @@ class _GridState extends State<AxDataGrid> {
     final targetColKey = _editorColKey;
     final wasDirty = _editorDirty;
     final rawDraft = draft.replaceAll('\u2212', '-');
+    final located = _findCellByKey(rows, targetRowId, targetColKey);
+    if (located == null && targetRowId != null && targetColKey != null && wasDirty) {
+      // Keep the draft anchored to its row id & version instead of dropping it or binding to a neighbor.
+      _snapshotActiveEditor();
+      editor = null;
+      _editorRowId = null;
+      _editorColKey = null;
+      _editorDirty = false;
+      edits.focusAnchor = null;
+      warning = 'Строка $targetRowId отсутствует в текущем окне. Ввод сохранён.';
+      focus.requestFocus();
+      setState(() {});
+      return;
+    }
     editor = null;
     _editorRowId = null;
     _editorColKey = null;
+    _editorBaseValue = null;
+    _editorBaseRevision = null;
     _editorDirty = false;
     edits.focusAnchor = null;
+    if (wasDirty) source.clearEditor();
     focus.requestFocus();
-    final located = _findCellByKey(rows, targetRowId, targetColKey);
     if (located == null) {
       warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте ячейку по ключу.';
       setState(() {});
@@ -316,15 +398,30 @@ class _GridState extends State<AxDataGrid> {
       }
       row = nr.clamp(0, rows.length - 1);
       col = nc.clamp(0, last);
+      _syncSelection(rows);
       reveal();
     }
     setState(() {});
   }
 
   void _onEditorFocusChange() {
-    if (_editorFocus.hasFocus || !mounted) return;
+    if (_editorFocus.hasFocus || !mounted || _isResetting) return;
     if (editor == null || _pickerPath != null) return;
     if (_editorCommittedToken == _editorToken) return;
+    // Moving focus into the filter bar must preserve the draft instead of committing it early.
+    if (_filterBarFocus.hasFocus ||
+        (FocusManager.instance.primaryFocus?.ancestors.contains(_filterBarFocus) ??
+            false)) {
+      if (_editorDirty) _snapshotActiveEditor();
+      return;
+    }
+    final located = _findCellByKey(_latestRows, _editorRowId, _editorColKey);
+    if (located == null) {
+      if (_editorDirty) {
+        _snapshotActiveEditor();
+      }
+      return;
+    }
     if (_editorDirty) {
       _commitActiveEditor(_latestRows);
     } else {
@@ -516,6 +613,14 @@ class _GridState extends State<AxDataGrid> {
     if(!writable(c)||target==null||id==null||colKey==null)return;
     _editorToken++;
     _editorCommittedToken = -1;
+    _selectedRowId = id;
+    _selectedColKey = colKey;
+    source.selectedRowId = id;
+    source.selectedColKey = colKey;
+    _editorBaseRevision = AxWindowedGridSource.rowRevisionOf(entry, _latestWatermark);
+    _editorBaseValue = entry is Json
+        ? (edits.values[target] ?? (entry['cells'] as Json?)?[colKey])
+        : null;
     setState(() {
       row=r;col=c;editor=target;
       _editorRowId = id;
@@ -524,7 +629,10 @@ class _GridState extends State<AxDataGrid> {
       _pickerPath = null;
       edits.focusAnchor=target;
       draft=seed.replaceAll('\u2212', '-');
-      if(seed.isNotEmpty)edits.typing(target);
+      if(seed.isNotEmpty){
+        edits.typing(target);
+        _snapshotActiveEditor();
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || editor != target) return;
@@ -546,6 +654,7 @@ class _GridState extends State<AxDataGrid> {
   void dispose() {
     _editorFocus.removeListener(_onEditorFocusChange);
     _editorFocus.dispose();
+    _filterBarFocus.dispose();
     _pickerCloseFocus.dispose();
     _pickerFirstOptionFocus.dispose();
     focus.dispose();
@@ -560,79 +669,335 @@ class _GridState extends State<AxDataGrid> {
     super.dispose();
   }
 
-  Future<Json?> load(int i) async {
-    try {
-      final result = await source.page(i);
-      if (result != null) {
-        final rawRows = (result['rows'] as List<Object?>? ?? const []).cast<Json>();
-        final watermark = result['pinnedWatermark'] as String?;
-        final cap = result['maxPasteRows'] ??
-            (result['capabilities'] as Json?)?['maxPasteRows'];
-        _latestWatermark = watermark;
-        if (cap is int && cap > 0) _serverMaxPasteRows = cap;
-        edits.recordRows(
-          rawRows,
-          windowRevision: watermark,
-        );
-        final ack = widget.edit;
-        if (mounted && i == index && ack != null) {
-          _forbidden = false;
-          for (final d in (result['directives'] as List<Object?>? ?? []).cast<Json>()) {
-            if (!mounted || i != index || result['queryEpoch'] != source.epoch) break;
-            await directives.deliver(d, (target) {
-              final rows = outline(rawRows);
-              for (final (r, entry) in rows.indexed) {
-                for (var c = 0; c < widget.columns.length; c++) {
-                  if (path(entry, c) == target) {
-                    row = r;
-                    col = c;
-                    focus.requestFocus();
-                    reveal();
-                    return;
-                  }
-                }
-              }
-              throw const FormatException('Unknown cell');
-            }, ack);
-          }
+  void _reconcileSavedEditor(int windowIndex, List<Json> rawRows, String? watermark, Object? nextCursor) {
+    final saved = source.savedEditor;
+    if (saved == null) {
+      if (_selectedRowId != null && _selectedColKey != null) {
+        final located = _findCellByKey(rawRows, _selectedRowId, _selectedColKey);
+        if (located != null) {
+          row = located.row;
+          col = located.col;
         }
       }
-      return result;
+      return;
+    }
+    final located = _findCellByKey(rawRows, saved.rowId, saved.column);
+    if (located != null) {
+      final entry = rawRows[located.row];
+      final actualRev = AxWindowedGridSource.rowRevisionOf(entry, watermark);
+      final serverCell = (entry['cells'] as Json?)?[saved.column];
+      row = located.row;
+      col = located.col;
+      _selectedRowId = saved.rowId;
+      _selectedColKey = saved.column;
+      final versionChanged =
+          saved.baseRevision != null &&
+          actualRev != null &&
+          actualRev != saved.baseRevision;
+      final snapshotAdvanced =
+          source.previousWatermark != null &&
+          watermark != null &&
+          source.previousWatermark != watermark;
+      if (versionChanged || snapshotAdvanced) {
+        source.saveEditor(
+          saved.copyWith(
+            reason: GridRowAbsenceReason.none,
+            serverRevision: actualRev,
+            serverValue: serverCell,
+            clearServerValue: serverCell == null,
+            needsRecalculation: true,
+            message: versionChanged
+                ? 'Версия строки ${saved.rowId} изменилась (${saved.baseRevision} → $actualRev). Сравните значения и выберите действие.'
+                : 'Строка ${saved.rowId} найдена на новом снимке ($watermark). Подтвердите расчёт перед сохранением.',
+          ),
+        );
+      } else {
+        final target = path(entry, located.col);
+        source.saveEditor(
+          saved.copyWith(
+            reason: GridRowAbsenceReason.none,
+            serverRevision: actualRev,
+            serverValue: serverCell,
+            clearServerValue: serverCell == null,
+            needsRecalculation: false,
+            message: '',
+          ),
+        );
+        if (saved.dirty && target != null && editor == null && writable(located.col)) {
+          _editorToken++;
+          _editorCommittedToken = -1;
+          editor = target;
+          _editorRowId = saved.rowId;
+          _editorColKey = saved.column;
+          _editorBaseRevision = saved.baseRevision ?? actualRev;
+          _editorBaseValue = saved.baseValue ?? serverCell;
+          _editorDirty = saved.dirty;
+          draft = saved.draft;
+          edits.focusAnchor = target;
+        }
+      }
+      return;
+    }
+    if (_filterActive) {
+      source.saveEditor(
+        saved.copyWith(
+          reason: GridRowAbsenceReason.hiddenByFilter,
+          clearServerValue: true,
+          clearServerRevision: true,
+          needsRecalculation: false,
+          message: 'Строка ${saved.rowId} скрыта фильтром. Ввод «${saved.draft}» сохранён.',
+        ),
+      );
+    } else if (nextCursor == null && windowIndex == 0) {
+      source.saveEditor(
+        saved.copyWith(
+          reason: GridRowAbsenceReason.deleted,
+          clearServerValue: true,
+          clearServerRevision: true,
+          needsRecalculation: true,
+          message: 'Строка ${saved.rowId} отсутствует в выборке (возможно, удалена). Ввод сохранён; запись в соседнюю строку запрещена.',
+        ),
+      );
+    }
+  }
+
+  Future<void> _clearFilterAndRestore() async {
+    final base = _baselineFilters ?? widget.initialFilters;
+    if (base == null) return;
+    final savedId = source.savedEditor?.rowId ?? _selectedRowId;
+    setState(() {
+      reset(base, preserveEditor: true, clearFilterFlag: true);
+    });
+    if (savedId != null) {
+      await _locateSavedRow(refreshSnapshot: false, targetId: savedId);
+    }
+  }
+
+  Future<void> _locateSavedRow({bool refreshSnapshot = false, String? targetId}) async {
+    final saved = source.savedEditor;
+    final rowKey = targetId ?? saved?.rowId ?? _selectedRowId;
+    if (rowKey == null || _forbidden) return;
+    if (refreshSnapshot) {
+      setState(() {
+        reset(source.filters, preserveEditor: true);
+      });
+    }
+    try {
+      final result = await source.locateRowByKey(
+        rowKey,
+        column: saved?.column ?? _selectedColKey,
+        expectedRevision: saved?.baseRevision,
+        filtered: _filterActive,
+        snapshotChanged: refreshSnapshot,
+      );
+      if (!mounted) return;
+      if (result.found && result.windowIndex != null) {
+        final winIdx = result.windowIndex!;
+        setState(() {
+          index = winIdx;
+          if (result.rowIndex != null) row = result.rowIndex!;
+          page = load(winIdx)..ignore();
+        });
+      } else {
+        setState(() {
+          warning = result.message;
+        });
+      }
     } catch (error) {
       final ex = GridEditException.fromObject(error);
       if (ex.status == 403 || ex.status == 401) {
         edits.clearServerValuesForForbidden();
+        source.clearContext();
+        if (mounted) {
+          setState(() {
+            _forbidden = true;
+            warning = ex.message;
+          });
+        }
+      } else if (mounted) {
+        setState(() => warning = ex.message);
+      }
+    }
+  }
+
+  Future<void> _applySavedDraftOnNewVersion() async {
+    final saved = source.savedEditor;
+    final ack = widget.edit;
+    if (saved == null ||
+        ack == null ||
+        _forbidden ||
+        saved.isDeleted ||
+        saved.isHidden ||
+        saved.isSnapshotExpired) {
+      return;
+    }
+    final colIdx = widget.columns.indexWhere((c) => c['key'] == saved.column);
+    if (colIdx < 0 || !writable(colIdx)) return;
+    final rawCurrency = source.filters['currency'];
+    if (rawCurrency is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(rawCurrency)) {
+      setState(() => warning = 'Не указана корректная валюта документа.');
+      return;
+    }
+    final targetRev = saved.serverRevision ?? saved.baseRevision;
+    // Clear the ephemeral editor focus fence so the authoritative recalculated patch updates the cell.
+    if (edits.focusAnchor == '/rows/${saved.rowId}/${saved.column}') {
+      edits.focusAnchor = null;
+    }
+    final outcome = await edits.paste(
+      ack,
+      [saved.rowId],
+      [saved.column],
+      rawCurrency,
+      saved.draft.replaceAll('\u2212', '-'),
+      validate: !_columnIsLookupOrText(colIdx),
+      expectedRevisions: targetRev != null ? {saved.rowId: targetRev} : null,
+      maxPasteRows: _effectiveMaxPasteRows,
+      pinnedWatermark: _latestWatermark,
+    );
+    if (!mounted) return;
+    if (outcome == GridPasteOutcomeStatus.applied) {
+      source.clearEditor();
+      setState(() {
+        editor = null;
+        _editorRowId = null;
+        _editorColKey = null;
+        _editorDirty = false;
+        draft = '';
+        warning = '';
+      });
+      focus.requestFocus();
+    } else {
+      setState(() {
+        _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
+        warning = edits.pendingPaste?.errorSummary ?? '';
+      });
+    }
+  }
+
+  Future<Json?> load(int i) async {
+    final requestEpoch = source.epoch;
+    try {
+      final result = await source.page(i);
+      if (!mounted ||
+          result == null ||
+          source.epoch != requestEpoch ||
+          result['queryEpoch'] != source.epoch) {
+        return null;
+      }
+      final rawRows = (result['rows'] as List<Object?>? ?? const []).cast<Json>();
+      final watermark = result['pinnedWatermark'] as String?;
+      final cap = result['maxPasteRows'] ??
+          (result['capabilities'] as Json?)?['maxPasteRows'];
+      _latestWatermark = watermark;
+      if (cap is int && cap > 0) _serverMaxPasteRows = cap;
+      edits.recordRows(
+        rawRows,
+        windowRevision: watermark,
+      );
+      _reconcileSavedEditor(i, rawRows, watermark, result['cursor']);
+      final ack = widget.edit;
+      if (mounted && i == index && ack != null) {
+        _forbidden = false;
+        for (final d in (result['directives'] as List<Object?>? ?? []).cast<Json>()) {
+          if (!mounted || i != index || result['queryEpoch'] != source.epoch) break;
+          await directives.deliver(d, (target) {
+            final rows = outline(rawRows);
+            for (final (r, entry) in rows.indexed) {
+              for (var c = 0; c < widget.columns.length; c++) {
+                if (path(entry, c) == target) {
+                  row = r;
+                  col = c;
+                  _syncSelection(rows);
+                  focus.requestFocus();
+                  reveal();
+                  return;
+                }
+              }
+            }
+            throw const FormatException('Unknown cell');
+          }, ack);
+        }
+      }
+      return result;
+    } catch (error) {
+      if (source.epoch != requestEpoch) return null;
+      if (error is FormatException && error.message.contains('snapshot changed')) {
+        final saved = source.savedEditor;
+        if (saved != null) {
+          source.saveEditor(
+            saved.copyWith(
+              reason: GridRowAbsenceReason.snapshotExpired,
+              needsRecalculation: true,
+              message:
+                  'Снимок устарел. Ввод «${saved.draft}» для строки ${saved.rowId} сохранён — обновите снимок для поиска по ключу.',
+            ),
+          );
+        }
+      }
+      final ex = GridEditException.fromObject(error);
+      if (ex.status == 403 || ex.status == 401) {
+        edits.clearServerValuesForForbidden();
+        source.clearContext();
         if (mounted) _forbidden = true;
       }
       rethrow;
     }
   }
 
-  void reset(Json filter) {
+  void reset(Json filter, {bool preserveEditor = false, bool clearFilterFlag = false}) {
     final prev = source.filters;
     final scopeChanged = prev.isNotEmpty &&
         (prev['orgId'] != filter['orgId'] ||
             prev['accountId'] != filter['accountId'] ||
             prev['bookCode'] != filter['bookCode'] ||
             prev['currency'] != filter['currency']);
-    if (widget.session == null) {
-      edits = GridEditSession();
-    } else if (scopeChanged) {
-      edits.clearForContextChange();
+    final keepDraft =
+        !scopeChanged &&
+        (preserveEditor ||
+            (editor != null && _editorDirty) ||
+            source.savedEditor != null);
+    _isResetting = true;
+    try {
+      if (scopeChanged) {
+        if (widget.session == null) {
+          edits = GridEditSession();
+        } else {
+          edits.clearForContextChange();
+        }
+        source.clearContext();
+        _baselineFilters = Map<String, Object?>.of(filter);
+        _filterActive = false;
+        _selectedRowId = null;
+        _selectedColKey = null;
+      } else if (keepDraft) {
+        if (editor != null) _snapshotActiveEditor();
+        _filterActive =
+            !clearFilterFlag && _filtersDiffer(filter, _baselineFilters);
+      } else {
+        if (widget.session == null) edits = GridEditSession();
+        _baselineFilters ??= Map<String, Object?>.of(filter);
+        _filterActive =
+            !clearFilterFlag && _filtersDiffer(filter, _baselineFilters);
+      }
+      editor = null;
+      _editorRowId = null;
+      _editorColKey = null;
+      _editorBaseValue = null;
+      _editorBaseRevision = null;
+      _editorDirty = false;
+      edits.focusAnchor = null;
+      _pickerPath = null;
+      _pickerRowId = null;
+      _pickerColKey = null;
+      warning = '';
+      _forbidden = false;
+      source.reset(filter, preserveEditor: keepDraft);
+      collapsed.clear();
+      index = row = col = 0;
+      page = load(index)..ignore();
+    } finally {
+      _isResetting = false;
     }
-    editor = null;
-    _editorRowId = null;
-    _editorColKey = null;
-    _editorDirty = false;
-    _pickerPath = null;
-    _pickerRowId = null;
-    _pickerColKey = null;
-    warning = '';
-    _forbidden = false;
-    source.reset(filter);
-    collapsed.clear();
-    index = row = col = 0;
-    page = load(index)..ignore();
   }
 
   void move(int i) {
@@ -814,6 +1179,7 @@ class _GridState extends State<AxDataGrid> {
       setState(() {
         row = r.clamp(0, rows.length - 1);
         col = c.clamp(0, last);
+        _syncSelection(rows);
       });
       reveal();
     }
@@ -839,6 +1205,7 @@ class _GridState extends State<AxDataGrid> {
             setState(() {
               row = r;
               col = c;
+              _syncSelection(rows);
               if (heading != null) toggle(heading);
             });
           },
@@ -847,7 +1214,7 @@ class _GridState extends State<AxDataGrid> {
             color: selected ? afColor(context, 'focus').withValues(alpha: .18) : null,
             padding: EdgeInsets.only(left: (heading?.depth ?? 0) * 14),
             child: editor!=null&&editor==path(entry,c)?FittedBox(child:SizedBox(width:280,child:AfTextField(
-              key:ValueKey('$editor#$_editorToken'),initialValue:draft,focusNode:_editorFocus,autofocus:true,label:'',onChanged:(v){draft=v;_editorDirty=true;edits.typing(path(entry,c)!);}))):heading == null
+              key:ValueKey('$editor#$_editorToken'),initialValue:draft,focusNode:_editorFocus,autofocus:true,label:'',onChanged:(v){draft=v;_editorDirty=true;edits.typing(path(entry,c)!);_snapshotActiveEditor();}))):heading == null
                 ? label(value(entry, c))
                 : Row(
                     children: [
@@ -889,7 +1256,11 @@ class _GridState extends State<AxDataGrid> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        if(!compact||widget.initialFilters==null||showFilters)Wrap(
+        if(!compact||widget.initialFilters==null||showFilters)Focus(
+          focusNode: _filterBarFocus,
+          canRequestFocus: false,
+          skipTraversal: true,
+          child: Wrap(
           children: [
             for (final k in ['accountId', 'bookCode', 'currency', 'start', 'end'])
               SizedBox(
@@ -903,19 +1274,22 @@ class _GridState extends State<AxDataGrid> {
             AfButton(
               onPressed: () {
                 final initial = widget.initialFilters;
-                setState(
-                  () => reset({
-                    for (final k in ['accountId', 'bookCode', 'currency']) k: filters[k] ?? initial?[k] ?? '',
-                    'period': {
-                      for (final k in ['start', 'end'])
-                        k: filters[k] ?? (initial?['period'] as Json?)?[k] ?? '',
-                    },
-                  }),
-                );
+                final next = <String, Object?>{
+                  if (initial != null && initial.containsKey('orgId'))
+                    'orgId': initial['orgId'],
+                  for (final k in ['accountId', 'bookCode', 'currency'])
+                    k: filters[k] ?? initial?[k] ?? '',
+                  'period': {
+                    for (final k in ['start', 'end'])
+                      k: filters[k] ?? (initial?['period'] as Json?)?[k] ?? '',
+                  },
+                };
+                setState(() => reset(next, preserveEditor: true));
               },
               child: const Text('Apply filters'),
             ),
           ],
+        ),
         ),
         Wrap(
           children: [
@@ -1002,6 +1376,116 @@ class _GridState extends State<AxDataGrid> {
                             ),
                           ],
                         ),
+                      ),
+                    ),
+                  ),
+                if (source.savedEditor case final GridSavedEditor saved when pending == null &&
+                    (saved.isHidden ||
+                        saved.isDeleted ||
+                        saved.isSnapshotExpired ||
+                        saved.needsRecalculation))
+                  Semantics(
+                    liveRegion: true,
+                    container: true,
+                    label: 'Состояние сохранённой правки строки',
+                    child: Container(
+                      key: const ValueKey('grid-row-status-panel'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: afColor(
+                            context,
+                            saved.isDeleted ? 'status.danger' : 'focus',
+                          ),
+                        ),
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            saved.message.isNotEmpty
+                                ? saved.message
+                                : 'Ввод «${saved.draft}» для строки ${saved.rowId} сохранён.',
+                            key: const ValueKey('grid-row-status-message'),
+                          ),
+                          if (saved.needsRecalculation && !saved.isHidden)
+                            Text(
+                              'Введено: ${saved.draft} · Текущее: ${saved.isDeleted ? 'удалена' : cell(saved.serverValue)}',
+                              key: const ValueKey('grid-row-compare'),
+                            ),
+                          if (saved.isHidden)
+                            AfButton(
+                              key: const ValueKey('grid-clear-filter'),
+                              onPressed: _forbidden
+                                  ? null
+                                  : () => unawaited(_clearFilterAndRestore()),
+                              child: const Text('Снять фильтр'),
+                            ),
+                          if (saved.isSnapshotExpired)
+                            AfButton(
+                              key: const ValueKey('grid-locate-row'),
+                              onPressed: _forbidden
+                                  ? null
+                                  : () => unawaited(
+                                        _locateSavedRow(refreshSnapshot: true),
+                                      ),
+                              child: const Text('Обновить снимок'),
+                            )
+                          else if (saved.isDeleted)
+                            AfButton(
+                              key: const ValueKey('grid-locate-row'),
+                              onPressed: _forbidden
+                                  ? null
+                                  : () => unawaited(_locateSavedRow()),
+                              child: const Text('Найти строку'),
+                            ),
+                          if (saved.needsRecalculation &&
+                              !saved.isDeleted &&
+                              !saved.isHidden &&
+                              !saved.isSnapshotExpired &&
+                              widget.edit != null) ...[
+                            AfButton(
+                              key: const ValueKey('grid-keep-draft-recalc'),
+                              primary: !_forbidden,
+                              onPressed: _forbidden
+                                  ? null
+                                  : () => unawaited(
+                                        _applySavedDraftOnNewVersion(),
+                                      ),
+                              child: const Text('Пересчитать с вводом'),
+                            ),
+                            AfButton(
+                              key: const ValueKey('grid-accept-server-row'),
+                              onPressed: () {
+                                source.clearEditor();
+                                setState(() {
+                                  warning = '';
+                                });
+                                focus.requestFocus();
+                              },
+                              child: const Text('Принять текущее'),
+                            ),
+                          ],
+                          AfButton(
+                            key: const ValueKey('grid-discard-draft'),
+                            onPressed: () {
+                              source.clearEditor();
+                              setState(() {
+                                editor = null;
+                                _editorRowId = null;
+                                _editorColKey = null;
+                                _editorDirty = false;
+                                draft = '';
+                                warning = '';
+                              });
+                              focus.requestFocus();
+                            },
+                            child: const Text('Отменить правку'),
+                          ),
+                        ],
                       ),
                     ),
                   ),
