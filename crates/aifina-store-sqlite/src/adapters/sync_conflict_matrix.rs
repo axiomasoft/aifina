@@ -225,6 +225,131 @@ pub fn resolve_sync_conflict(ctx: &SyncConflictContext) -> SyncConflictResolutio
     }
 }
 
+/// Posting confirmation and active accounting-period boundary checked when resolving
+/// a [`SyncConflictClass::ClosedPeriod`] sync conflict (`K22`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPeriodCheck {
+    /// Period of the incoming operation (`YYYY-MM` or `YYYY-MM-DD`).
+    pub document_period: String,
+    /// Latest closed accounting period boundary (`YYYY-MM` or `YYYY-MM-DD`).
+    pub closed_until_period: String,
+    /// `true` iff the operation is already posted/confirmed in the ledger;
+    /// `false` for unconfirmed/provisional local operations.
+    pub is_posted: bool,
+}
+
+fn normalize_period_month(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    let month = if bytes.len() == 7 {
+        trimmed
+    } else if bytes.len() == 10
+        && bytes[7] == b'-'
+        && bytes[8].is_ascii_digit()
+        && bytes[9].is_ascii_digit()
+    {
+        &trimmed[..7]
+    } else {
+        return None;
+    };
+    let mb = month.as_bytes();
+    let valid_year = mb[..4].iter().all(u8::is_ascii_digit);
+    let valid_sep = mb[4] == b'-';
+    let valid_month = mb[5..7].iter().all(u8::is_ascii_digit)
+        && matches!((mb[5] - b'0') * 10 + (mb[6] - b'0'), 1..=12);
+    (valid_year && valid_sep && valid_month).then_some(month)
+}
+
+/// Evaluates whether `document_period` falls inside or on `closed_until_period`.
+///
+/// Fails closed (`None`) when either period string is malformed or missing.
+#[must_use]
+pub fn is_period_closed(document_period: &str, closed_until_period: &str) -> Option<bool> {
+    let doc_month = normalize_period_month(document_period)?;
+    let closed_month = normalize_period_month(closed_until_period)?;
+    Some(doc_month <= closed_month)
+}
+
+/// Resolves a sync conflict with explicit posting-state and live period-boundary checks.
+///
+/// Guarantees:
+/// - No automatic accounting movement is ever emitted on a closed operation.
+/// - For [`SyncConflictClass::ClosedPeriod`] on an **unconfirmed** operation
+///   (`is_posted == false`), NO storno command is created — it is held in
+///   [`ConflictDisposition::BlockPendingResolution`] with open-period adjustment only.
+/// - For [`SyncConflictClass::ClosedPeriod`] on a **posted** operation
+///   (`is_posted == true`), the original stays intact and only a separate explicit
+///   correction/storno is offered.
+/// - Missing or malformed period strings fail closed without issuing storno.
+/// - If `document_period > closed_until_period`, returns [`ConflictDisposition::ManualReview`]
+///   without automatic posting or storno so callers re-verify against the live boundary.
+#[must_use]
+pub fn resolve_closed_period_conflict(
+    ctx: &SyncConflictContext,
+    check: &ClosedPeriodCheck,
+) -> SyncConflictResolution {
+    if ctx.class != SyncConflictClass::ClosedPeriod {
+        return resolve_sync_conflict(ctx);
+    }
+
+    match is_period_closed(&check.document_period, &check.closed_until_period) {
+        None => SyncConflictResolution {
+            class: ctx.class,
+            disposition: ConflictDisposition::BlockPendingResolution,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: None,
+            available_actions: vec![ConflictAction::CreateAdjustmentDocument],
+            discrepancy_summary: format!(
+                "{} (invalid or missing period boundary; held without storno)",
+                ctx.discrepancy_summary
+            ),
+        },
+        Some(false) => SyncConflictResolution {
+            class: ctx.class,
+            disposition: ConflictDisposition::ManualReview,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: None,
+            available_actions: vec![ConflictAction::CreateAdjustmentDocument],
+            discrepancy_summary: format!(
+                "{} (period {} is after closed boundary {}; re-verify before posting)",
+                ctx.discrepancy_summary, check.document_period, check.closed_until_period
+            ),
+        },
+        Some(true) if !check.is_posted => SyncConflictResolution {
+            class: ctx.class,
+            disposition: ConflictDisposition::BlockPendingResolution,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: None,
+            available_actions: vec![ConflictAction::CreateAdjustmentDocument],
+            discrepancy_summary: format!(
+                "{} (unconfirmed operation in closed period {}; held without storno)",
+                ctx.discrepancy_summary, check.closed_until_period
+            ),
+        },
+        Some(true) => SyncConflictResolution {
+            class: ctx.class,
+            disposition: ConflictDisposition::RequireSeparateStorno,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: Some(ExplicitStornoCommand {
+                original_document_id: ctx.original_document_id.clone(),
+                reason: format!(
+                    "posted operation in closed period {} requires separate explicit correction/storno",
+                    check.closed_until_period
+                ),
+            }),
+            available_actions: vec![
+                ConflictAction::IssueStornoCommand,
+                ConflictAction::CreateAdjustmentDocument,
+            ],
+            discrepancy_summary: ctx.discrepancy_summary.clone(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +444,121 @@ mod tests {
                 assert!(!storno.reason.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn closed_period_distinguishes_unconfirmed_vs_posted_and_validates_boundary() {
+        let base_ctx = ctx(
+            SyncConflictClass::ClosedPeriod,
+            "K22 closed period conflict",
+        );
+
+        // Unconfirmed operation in a closed period (exact boundary YYYY-MM-DD vs YYYY-MM):
+        // MUST NOT emit storno command and MUST hold original without automatic movement.
+        let unconfirmed = resolve_closed_period_conflict(
+            &base_ctx,
+            &ClosedPeriodCheck {
+                document_period: "2026-03-31".to_owned(),
+                closed_until_period: "2026-03".to_owned(),
+                is_posted: false,
+            },
+        );
+        assert_eq!(
+            unconfirmed.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(unconfirmed.preserve_original);
+        assert!(unconfirmed.requires_separate_command);
+        assert!(
+            unconfirmed.storno_command.is_none(),
+            "unconfirmed operation must never generate a storno command"
+        );
+        assert_eq!(
+            unconfirmed.available_actions,
+            vec![ConflictAction::CreateAdjustmentDocument]
+        );
+        assert!(
+            !unconfirmed
+                .available_actions
+                .contains(&ConflictAction::IssueStornoCommand)
+        );
+
+        // Posted operation on device 1 before device 2 syncs in closed period:
+        // Original is preserved; only separate explicit correction/storno is offered.
+        let posted_check = ClosedPeriodCheck {
+            document_period: "2026-02-15".to_owned(),
+            closed_until_period: "2026-03".to_owned(),
+            is_posted: true,
+        };
+        let posted = resolve_closed_period_conflict(&base_ctx, &posted_check);
+        assert_eq!(
+            posted.disposition,
+            ConflictDisposition::RequireSeparateStorno
+        );
+        assert!(posted.preserve_original);
+        assert!(posted.requires_separate_command);
+        let storno = posted
+            .storno_command
+            .as_ref()
+            .expect("posted closed-period op offers explicit separate storno");
+        assert_eq!(storno.original_document_id, base_ctx.original_document_id);
+        assert!(
+            posted
+                .available_actions
+                .contains(&ConflictAction::IssueStornoCommand)
+        );
+        // Repeated evaluation is deterministic and idempotent.
+        assert_eq!(
+            resolve_closed_period_conflict(&base_ctx, &posted_check),
+            posted
+        );
+        // Compatible pre-change adapter still agrees on posted ClosedPeriod input.
+        let legacy = resolve_sync_conflict(&base_ctx);
+        assert_eq!(legacy.disposition, posted.disposition);
+        assert!(legacy.storno_command.is_some());
+
+        // Document in an open period after closed boundary requires manual re-verification,
+        // never automatic posting or storno.
+        let open_period = resolve_closed_period_conflict(
+            &base_ctx,
+            &ClosedPeriodCheck {
+                document_period: "2026-04-01".to_owned(),
+                closed_until_period: "2026-03".to_owned(),
+                is_posted: false,
+            },
+        );
+        assert_eq!(open_period.disposition, ConflictDisposition::ManualReview);
+        assert!(open_period.requires_separate_command);
+        assert!(open_period.storno_command.is_none());
+
+        // Malformed/empty period boundary fails closed without storno.
+        let malformed = resolve_closed_period_conflict(
+            &base_ctx,
+            &ClosedPeriodCheck {
+                document_period: "2026-13".to_owned(),
+                closed_until_period: "2026-03".to_owned(),
+                is_posted: true,
+            },
+        );
+        assert_eq!(
+            malformed.disposition,
+            ConflictDisposition::BlockPendingResolution
+        );
+        assert!(malformed.storno_command.is_none());
+        assert_eq!(is_period_closed("2026-03", "2026-03"), Some(true));
+        assert_eq!(is_period_closed("2026-04", "2026-03"), Some(false));
+        assert_eq!(is_period_closed("", "2026-03"), None);
+
+        // SealedDocument from first device also preserves original and offers separate storno only.
+        let sealed = resolve_closed_period_conflict(
+            &ctx(SyncConflictClass::SealedDocument, "posted on device 1"),
+            &posted_check,
+        );
+        assert_eq!(
+            sealed.disposition,
+            ConflictDisposition::RequireSeparateStorno
+        );
+        assert!(sealed.preserve_original);
+        assert!(sealed.storno_command.is_some());
     }
 }
