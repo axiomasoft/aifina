@@ -1,6 +1,9 @@
 //! Visible primary drafts and receipt reconciliation for the chief workbench.
 mod intent;
-use self::intent::{CheckpointEnvelope, parse_checkpoint, verify_legacy_post_against_owner};
+pub(crate) use self::intent::create_binding;
+use self::intent::{
+    CheckpointEnvelope, compute_scope_digest, parse_checkpoint, verify_legacy_post_against_owner,
+};
 pub use self::intent::{CreateIntent, IntentScope, create_field_error};
 use crate::invalid;
 use aifina_core::{
@@ -306,10 +309,16 @@ struct Pending {
 
 fn intent_digest(
     org: &OrgId,
+    scope: Option<&IntentScope>,
     binding: &PostBinding,
     edit: &Edit,
 ) -> Result<String, ProblemDetails> {
-    jcs_sha256_hex(&(crate::storage::POST, org, &binding.request_digest, edit)).map_err(invalid)
+    match scope {
+        Some(s) => jcs_sha256_hex(&(crate::storage::POST, org, s, &binding.request_digest, edit))
+            .map_err(invalid),
+        None => jcs_sha256_hex(&(crate::storage::POST, org, &binding.request_digest, edit))
+            .map_err(invalid),
+    }
 }
 
 fn key_conflict(detail: &'static str) -> ProblemDetails {
@@ -373,7 +382,7 @@ impl PendingPosts {
     /// Only a new submission advances the ring. Retry and duplicate clicks never advance it.
     pub fn submit(&mut self, edit: Edit) -> Result<bool, ProblemDetails> {
         let (binding, env) = edit.request(&self.org)?;
-        let digest = intent_digest(&self.org, &binding, &edit)?;
+        let digest = intent_digest(&self.org, self.scope.as_ref(), &binding, &edit)?;
         if self.posted.contains_key(&binding.aggregate_id) {
             if let Some(bound_digest) = self.retired_keys.get(&env.idempotency_key)
                 && *bound_digest != digest
@@ -412,8 +421,14 @@ impl PendingPosts {
         ocr_index: Option<u32>,
         selection: [u32; 2],
     ) -> Result<bool, ProblemDetails> {
-        let intent =
-            CreateIntent::capture(&self.org, idempotency_key, payload, ocr_index, selection)?;
+        let intent = CreateIntent::capture(
+            &self.org,
+            self.scope.as_ref(),
+            idempotency_key,
+            payload,
+            ocr_index,
+            selection,
+        )?;
         if self.created.contains_key(&intent.aggregate_id) {
             if let Some(bound_digest) = self.retired_keys.get(&intent.idempotency_key)
                 && *bound_digest != intent.request_digest
@@ -456,16 +471,20 @@ impl PendingPosts {
         {
             return canonicalize_jcs_string(&self.pending).map_err(invalid);
         }
-        canonicalize_jcs_string(&CheckpointEnvelope {
+        let mut env = CheckpointEnvelope {
             version: 2,
             scope: self.scope.clone(),
+            scope_digest: None,
             pending: self.pending.clone(),
             retired_keys: self.retired_keys.clone(),
             create_intents: self.create_intents.clone(),
             posted: self.posted.clone(),
             created: self.created.clone(),
-        })
-        .map_err(invalid)
+        };
+        if env.scope.is_some() {
+            env.scope_digest = Some(compute_scope_digest(&env)?);
+        }
+        canonicalize_jcs_string(&env).map_err(invalid)
     }
 
     /// Reject mismatched scope, revision, request or document before offering a replay.
@@ -473,7 +492,7 @@ impl PendingPosts {
     pub fn resume(org: &OrgId, raw: &str) -> Result<Self, ProblemDetails> {
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
         let env = parse_checkpoint(raw)?;
-        if env.scope.is_some() {
+        if env.scope.is_some() || env.scope_digest.is_some() {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.scope_mismatch",
                 "Scoped checkpoint requires full scope verification",
@@ -484,12 +503,35 @@ impl PendingPosts {
     }
 
     /// Resume a checkpoint strictly inside the matching profile, database, org, and actor.
+    /// Refuses legacy or tampered checkpoints missing a verified scope and integrity digest.
     pub fn resume_scoped(scope: &IntentScope, raw: &str) -> Result<Self, ProblemDetails> {
         scope.validate()?;
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
         let env = parse_checkpoint(raw)?;
-        if let Some(stored) = &env.scope {
-            scope.check_match(stored)?;
+        let Some(stored) = env.scope.as_ref() else {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.scope_mismatch",
+                "Checkpoint is missing verified scope",
+            )
+            .with_status(403));
+        };
+        if env.version != 2 {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.scope_mismatch",
+                "Legacy checkpoint has no verified scope",
+            )
+            .with_status(403));
+        }
+        scope.check_match(stored)?;
+        let Some(expected_scope_digest) = env.scope_digest.as_deref() else {
+            return Err(key_conflict(
+                "Scoped checkpoint is missing scope integrity digest",
+            ));
+        };
+        if compute_scope_digest(&env)? != expected_scope_digest {
+            return Err(key_conflict(
+                "Scoped checkpoint does not match scope integrity digest",
+            ));
         }
         Self::finish_resume(&scope.org_id, Some(scope.clone()), env)
     }
@@ -507,7 +549,7 @@ impl PendingPosts {
             }
             match &p.intent_digest {
                 Some(expected) => {
-                    if intent_digest(org, &p.binding, &p.edit)? != *expected {
+                    if intent_digest(org, scope.as_ref(), &p.binding, &p.edit)? != *expected {
                         return Err(key_conflict("Stored pending intent does not match digest"));
                     }
                     p.needs_reconciliation = false;
@@ -523,7 +565,7 @@ impl PendingPosts {
             }
         }
         for (id, ci) in &mut env.create_intents {
-            ci.verify(id, org)?;
+            ci.verify(id, org, scope.as_ref())?;
             if !used_keys.insert(ci.idempotency_key.clone()) {
                 return Err(key_conflict(
                     "Duplicate or retired idempotency key in create intent checkpoint",
@@ -562,7 +604,12 @@ impl PendingPosts {
             return Ok(());
         }
         verify_legacy_post_against_owner(&self.org, id, &p.edit, owner_draft)?;
-        p.intent_digest = Some(intent_digest(&self.org, &p.binding, &p.edit)?);
+        p.intent_digest = Some(intent_digest(
+            &self.org,
+            self.scope.as_ref(),
+            &p.binding,
+            &p.edit,
+        )?);
         p.needs_reconciliation = false;
         Ok(())
     }
@@ -641,7 +688,7 @@ impl PendingPosts {
                 "Legacy create intent does not match the record owner snapshot; replay blocked",
             ));
         }
-        ci.intent_digest = Some(ci.compute_digest(&self.org)?);
+        ci.intent_digest = Some(ci.compute_digest(&self.org, self.scope.as_ref())?);
         ci.needs_reconciliation = false;
         Ok(())
     }
@@ -663,7 +710,7 @@ impl PendingPosts {
         if let Ok((_, env)) = p.edit.request(&self.org) {
             let retired_digest = p
                 .intent_digest
-                .or_else(|| intent_digest(&self.org, &p.binding, &p.edit).ok())
+                .or_else(|| intent_digest(&self.org, self.scope.as_ref(), &p.binding, &p.edit).ok())
                 .unwrap_or(p.binding.request_digest);
             self.retired_keys
                 .insert(env.idempotency_key, retired_digest);
@@ -708,7 +755,7 @@ impl PendingPosts {
         if let Ok((_, env)) = p.edit.request(&self.org) {
             let retired_digest = p
                 .intent_digest
-                .or_else(|| intent_digest(&self.org, &p.binding, &p.edit).ok())
+                .or_else(|| intent_digest(&self.org, self.scope.as_ref(), &p.binding, &p.edit).ok())
                 .unwrap_or(p.binding.request_digest);
             self.retired_keys
                 .insert(env.idempotency_key, retired_digest);

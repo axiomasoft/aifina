@@ -99,7 +99,8 @@ pub async fn command<T: PrimaryTransaction>(
                 storage::save(&mut tx.data(), ctx, &doc, T::POSTGRES, new.agreement).await?;
                 tx.finish_patch(&h.id, 0, h.totals.gross, h.totals.vat)
                     .await?;
-                h.id.clone()
+                let binding = crate::workbench::create_binding(&ctx.org_id, idempotency, v, &h.id)?;
+                return canonicalize_jcs_string(&binding).map_err(invalid);
             }
             storage::SaveMode::LegacyInsert => {
                 let (date, currency) = storage::lock(tx, &h.id, 0).await?;

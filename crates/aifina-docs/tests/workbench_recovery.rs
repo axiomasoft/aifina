@@ -534,6 +534,75 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
         .ok_or("unscoped resume must refuse scoped checkpoint")?;
     assert_eq!(unscoped_err.status, 403);
 
+    // F04-04: v2 checkpoint missing scope fails closed for both scoped and unscoped resume.
+    let mut no_scope: serde_json::Value = serde_json::from_str(&disk)?;
+    no_scope.as_object_mut().ok_or("obj")?.remove("scope");
+    let no_scope_raw = serde_json::to_string(&no_scope)?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &no_scope_raw)
+            .err()
+            .ok_or("v2 without scope must fail resume_scoped")?
+            .status,
+        403
+    );
+    assert_eq!(
+        PendingPosts::resume(&org, &no_scope_raw)
+            .err()
+            .ok_or("v2 without scope retaining scopeDigest must fail resume")?
+            .status,
+        403
+    );
+
+    // F04-04: stripping BOTH scope and scopeDigest still fails closed.
+    no_scope.as_object_mut().ok_or("obj")?.remove("scopeDigest");
+    let stripped_raw = serde_json::to_string(&no_scope)?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &stripped_raw)
+            .err()
+            .ok_or("stripped v2 must fail resume_scoped")?
+            .status,
+        403
+    );
+    assert_eq!(
+        PendingPosts::resume(&org, &stripped_raw)
+            .err()
+            .ok_or("stripped v2 must fail intentDigest check on unscoped resume")?
+            .status,
+        409
+    );
+
+    // F04-04: mutating scope.actorId inside JSON fails even if caller presents the mutated scope.
+    let mut forged_actor_val: serde_json::Value = serde_json::from_str(&disk)?;
+    forged_actor_val["scope"]["actorId"] = json!("usr_other");
+    let forged_scope =
+        IntentScope::new("desktop-sqlite", "db-primary-01", org.clone(), "usr_other")?;
+    let forged_err =
+        PendingPosts::resume_scoped(&forged_scope, &serde_json::to_string(&forged_actor_val)?)
+            .err()
+            .ok_or("mutated scope inside checkpoint must fail digest check")?;
+    assert_eq!(
+        (forged_err.status, forged_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // F04-04: legacy v1 checkpoint (no version/scope) cannot be auto-assigned a scope.
+    let mut v1_q = PendingPosts::new(&org);
+    assert!(v1_q.submit(two_line_receipt_edit(
+        ORG,
+        A,
+        "cmd_00000000000000000000000031",
+        "24050",
+        1
+    ))?);
+    let v1_disk = v1_q.checkpoint()?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &v1_disk)
+            .err()
+            .ok_or("legacy v1 checkpoint must not be auto-assigned scope")?
+            .status,
+        403
+    );
+
     // Foreign actor, database, profile (within same org) and foreign org fail closed without leaking draft.
     for foreign in [
         IntentScope::new("desktop-sqlite", "db-primary-01", org.clone(), "usr_other")?,
@@ -576,8 +645,24 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
         "34050"
     );
 
-    // Foreign create receipt cannot acknowledge.
+    // F04-06: foreign, shortened, or same-doc different-operation receipts cannot acknowledge.
     assert!(!resumed.acknowledge_create(&a, &receipt(B, &saved_digest)));
+    let shortened_only_id = CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::generate(),
+        status_code: 200,
+        data: json!({"aggregateId": A}),
+        idempotency_replayed: false,
+    };
+    let shortened_no_digest = CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::generate(),
+        status_code: 200,
+        data: json!({"aggregateId": A, "orgId": ORG}),
+        idempotency_replayed: false,
+    };
+    let same_doc_other_op = receipt(A, SECOND);
+    for invalid_rcpt in [shortened_only_id, shortened_no_digest, same_doc_other_op] {
+        assert!(!resumed.acknowledge_create(&a, &invalid_rcpt));
+    }
     assert_eq!(resumed.pending_creates().count(), 1);
 
     // Definitive 422 retires the create key across checkpoint/resume.
@@ -596,13 +681,27 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
         (409, "aifina.idempotency.payload_mismatch")
     );
 
-    // Legacy create intent without intentDigest blocks replay until owner reconciliation.
-    let mut legacy_val: serde_json::Value = serde_json::from_str(&disk)?;
+    // Removing intentDigest from a scoped checkpoint is rejected by scopeDigest.
+    let mut stripped_digest_scoped: serde_json::Value = serde_json::from_str(&disk)?;
+    stripped_digest_scoped["createIntents"][A]
+        .as_object_mut()
+        .ok_or("ci")?
+        .remove("intentDigest");
+    let scoped_strip_err =
+        PendingPosts::resume_scoped(&scope, &serde_json::to_string(&stripped_digest_scoped)?)
+            .err()
+            .ok_or("stripping intentDigest on scoped checkpoint must fail")?;
+    assert_eq!(scoped_strip_err.status, 409);
+
+    // Unscoped legacy create intent without intentDigest blocks replay until owner reconciliation.
+    let mut unscoped_create = PendingPosts::new(&org);
+    assert!(unscoped_create.submit_create("create-34050-legacy", &body_340, Some(1), [0, 5])?);
+    let mut legacy_val: serde_json::Value = serde_json::from_str(&unscoped_create.checkpoint()?)?;
     legacy_val["createIntents"][A]
         .as_object_mut()
         .ok_or("ci")?
         .remove("intentDigest");
-    let mut legacy_q = PendingPosts::resume_scoped(&scope, &serde_json::to_string(&legacy_val)?)?;
+    let mut legacy_q = PendingPosts::resume(&org, &serde_json::to_string(&legacy_val)?)?;
     assert!(legacy_q.create_needs_reconciliation(&a));
     assert_eq!(
         legacy_q.create_command(&a).err().ok_or("blocked")?.status,
@@ -620,7 +719,7 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
     assert!(!legacy_q.create_needs_reconciliation(&a));
     assert_eq!(
         legacy_q.create_command(&a)?.idempotency_key,
-        "create-34050-k5"
+        "create-34050-legacy"
     );
     Ok(())
 }

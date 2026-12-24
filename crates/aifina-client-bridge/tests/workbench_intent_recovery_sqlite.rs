@@ -239,6 +239,109 @@ async fn open_copy(dir: &std::path::Path, org: &aifina_core::OrgId, seal: &str) 
     })
 }
 
+async fn verify_prefix_59a8f6a1_reader_fenced(copy: &Native, expect_posted: bool) -> Res {
+    // Enforce stop boundary for new operations via SQLite query_only; never toggle OFF
+    // before dropping so WAL checkpoint cannot write to the rollback copy.
+    let (host, _, _, ctx) = copy.handle().settlement_ports();
+    let ctx = ctx?;
+    let tx = host.begin_immediate_write().await?;
+    let conn = tx.conn()?;
+    conn.execute_batch("PRAGMA query_only = ON;")?;
+    assert!(
+        conn.execute(
+            "UPDATE doc_header SET draft_revision = 99 WHERE org_id = ?1 AND id = ?2",
+            [copy.org.as_str(), K_DOC],
+        )
+        .is_err(),
+        "rollback copy must reject writes under PRAGMA query_only = ON"
+    );
+    // Exact SQL used by compatible pre-fix reader at 59a8f6a10b2022e6145418895e97506b6830d5a4
+    // (crates/aifina-docs/src/workbench.rs:36-40, 89-93).
+    let draft_rows: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT d.id, CAST(d.draft_revision AS TEXT), CAST(d.total_minor AS TEXT)
+             FROM doc_header d JOIN doc_primary_header h ON h.org_id = d.org_id AND h.id = d.id
+             WHERE d.org_id = ?1 AND d.status = 'DRAFT' AND d.id >= ?2
+             ORDER BY d.id LIMIT 3",
+        )?
+        .query_map([copy.org.as_str(), K_DOC], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let receipts: Vec<String> = conn
+        .prepare(
+            "SELECT command_type FROM local_cmd_receipt
+             WHERE org_id = ?1 AND command_type LIKE 'docs.%' ORDER BY command_type",
+        )?
+        .query_map([copy.org.as_str()], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let moves: Vec<(String, String, i64)> = conn
+        .prepare(
+            "SELECT warehouse_id, item_variant_id, amount_minor
+             FROM accum_generic_movement
+             WHERE org_id = ?1 AND recorder_doc_id = ?2 ORDER BY warehouse_id",
+        )?
+        .query_map([copy.org.as_str(), K_DOC], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let journal_entries: Vec<String> = conn
+        .prepare(
+            "SELECT e.id FROM doc_header d
+             JOIN fin_journal_entry e ON e.org_id = d.org_id AND e.document_id = d.id
+             JOIN fin_entry_seal s ON s.org_id = e.org_id AND s.entry_id = e.id
+             WHERE d.org_id = ?1 AND d.id = ?2 AND d.status = 'POSTED' AND ?3 = '*'",
+        )?
+        .query_map(
+            [copy.org.as_str(), K_DOC, ctx.visible_direction_ids.as_str()],
+            |r| r.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    let doc_state: Vec<(String, i64, i64)> = conn
+        .prepare(
+            "SELECT status, draft_revision, total_minor FROM doc_header
+             WHERE org_id = ?1 AND id = ?2",
+        )?
+        .query_map([copy.org.as_str(), K_DOC], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let lines: Vec<(i64, String, i64)> = conn
+        .prepare(
+            "SELECT line_no, id, gross_minor FROM doc_primary_line
+             WHERE org_id = ?1 AND document_id = ?2 ORDER BY line_no",
+        )?
+        .query_map([copy.org.as_str(), K_DOC], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        lines,
+        [(1, K_LINE_1.into(), 10_000), (2, K_LINE_2.into(), 24_050)]
+    );
+    // Pre-fix workbench journal SQL executes compatibly under query_only=ON;
+    // this operational fixture seeds stock movements without a GL contributor hook.
+    assert!(journal_entries.is_empty());
+    if expect_posted {
+        assert_eq!(doc_state, [("POSTED".into(), 1, 34_050)]);
+        assert!(draft_rows.is_empty());
+        assert_eq!(receipts, ["docs.create_primary", "docs.post_primary"]);
+        assert_eq!(
+            moves,
+            [
+                (WH_1.into(), SKU_1.into(), 10_000),
+                (WH_2.into(), SKU_2.into(), 24_050),
+            ]
+        );
+    } else {
+        assert_eq!(doc_state, [("DRAFT".into(), 1, 34_050)]);
+        assert_eq!(draft_rows, [(K_DOC.into(), "1".into(), "34050".into())]);
+        assert_eq!(receipts, ["docs.create_primary"]);
+        assert!(moves.is_empty());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn k5_first_save_intent_recovers_after_response_loss_on_sqlite3mc() -> Res {
     let (root, mut h, scope) = start_isolated("k5").await?;
@@ -251,21 +354,19 @@ async fn k5_first_save_intent_recovers_after_response_loss_on_sqlite3mc() -> Res
     std::fs::write(&cp_path, q.checkpoint()?)?;
     let cmd = q.create_command(&id)?;
 
-    // 2. Send and commit on SQLite3MC, then simulate dropped response (do not acknowledge).
+    // 2. Send and commit on SQLite3MC via real CommandBus, then simulate dropped response.
     assert_eq!(cmd.command_key, "docs.create_primary");
-    let (first_receipt, first_replayed, first_doc) = h
-        .send(Call::new(
-            "docs.create_primary",
-            &cmd.idempotency_key,
-            cmd.payload,
-        ))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(!first_replayed);
-    assert_eq!(first_doc, K_DOC);
+    let first_rcpt = {
+        let (_, bus, _, ctx) = h.handle().settlement_ports();
+        bus.dispatch(&ctx?, cmd).await?
+    };
+    assert!(!first_rcpt.idempotency_replayed);
+    assert_eq!(first_rcpt.data["aggregateId"], K_DOC);
+    assert_eq!(first_rcpt.data["orgId"], h.org.as_str());
+    assert!(first_rcpt.data.get("requestDigest").is_some());
     drop(q);
 
-    // 3. Close and reopen host; deny wrong actor/db inside same org.
+    // 3. Close and reopen host; deny wrong actor/missing scope/mutated scope inside same org.
     h.reopen().await?;
     let raw = std::fs::read_to_string(&cp_path)?;
     let wrong_actor = IntentScope::new("desktop-sqlite", "sqlite-k5", h.org.clone(), "usr_other")?;
@@ -276,32 +377,75 @@ async fn k5_first_save_intent_recovers_after_response_loss_on_sqlite3mc() -> Res
             .status,
         403
     );
+    let mut missing_scope: Value = serde_json::from_str(&raw)?;
+    missing_scope.as_object_mut().ok_or("cp")?.remove("scope");
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &serde_json::to_string(&missing_scope)?)
+            .err()
+            .ok_or("missing scope")?
+            .status,
+        403
+    );
+    let mut forged_scope_val: Value = serde_json::from_str(&raw)?;
+    forged_scope_val["scope"]["actorId"] = json!("usr_other");
+    assert_eq!(
+        PendingPosts::resume_scoped(&wrong_actor, &serde_json::to_string(&forged_scope_val)?)
+            .err()
+            .ok_or("forged scope")?
+            .status,
+        409
+    );
     let mut resumed = PendingPosts::resume_scoped(&scope, &raw)?;
     assert_eq!(resumed.pending_creates().count(), 1);
     let replay_cmd = resumed.create_command(&id)?;
     assert_eq!(replay_cmd.idempotency_key, CREATE_KEY);
 
-    // 4. Replay exact frozen command -> idempotency_replayed == true, same receipt ID.
+    // 4. Replay exact frozen command via real CommandBus -> idempotency_replayed == true, same receipt.
     assert_eq!(replay_cmd.command_key, "docs.create_primary");
-    let (replay_receipt, replayed, replay_doc) = h
-        .send(Call::new(
-            "docs.create_primary",
-            &replay_cmd.idempotency_key,
-            replay_cmd.payload,
-        ))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(replayed);
-    assert_eq!(replay_receipt, first_receipt);
-    assert_eq!(replay_doc, K_DOC);
+    let replay_rcpt = {
+        let (_, bus, _, ctx) = h.handle().settlement_ports();
+        bus.dispatch(&ctx?, replay_cmd).await?
+    };
+    assert!(replay_rcpt.idempotency_replayed);
+    assert_eq!(replay_rcpt.cmd_receipt_id, first_rcpt.cmd_receipt_id);
+    assert_eq!(replay_rcpt.data["aggregateId"], K_DOC);
+
+    // F04-06: foreign doc, shortened receipts, and a different operation on the SAME document
+    // MUST NOT clear the pending create intent.
     assert!(!resumed.acknowledge_create(&id, &foreign_receipt(&h.org)));
-    let match_rcpt = CommandReceipt {
-        cmd_receipt_id: CommandReceiptId::parse(&replay_receipt)?,
+    let shortened_only_id = CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::generate(),
+        status_code: 200,
+        data: json!({"aggregateId": K_DOC}),
+        idempotency_replayed: false,
+    };
+    let shortened_no_digest = CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::generate(),
         status_code: 200,
         data: json!({"aggregateId": K_DOC, "orgId": h.org}),
-        idempotency_replayed: true,
+        idempotency_replayed: false,
     };
-    assert!(resumed.acknowledge_create(&id, &match_rcpt));
+    let same_doc_other_attempt = CommandReceipt {
+        cmd_receipt_id: CommandReceiptId::generate(),
+        status_code: 200,
+        data: json!({
+            "aggregateId": K_DOC,
+            "orgId": h.org,
+            "requestDigest": "1111111111111111111111111111111111111111111111111111111111111111"
+        }),
+        idempotency_replayed: false,
+    };
+    for bad in [
+        shortened_only_id,
+        shortened_no_digest,
+        same_doc_other_attempt,
+    ] {
+        assert!(!resumed.acknowledge_create(&id, &bad));
+    }
+    assert_eq!(resumed.pending_creates().count(), 1);
+
+    // Only the real receipt from CommandBus carrying (aggregateId, orgId, requestDigest) confirms.
+    assert!(resumed.acknowledge_create(&id, &replay_rcpt));
     assert_eq!(resumed.pending_creates().count(), 0);
 
     // 5. Find by number and independently verify 1 DRAFT 34050, 2 lines, 2 warehouses, 0 movements.
@@ -350,13 +494,14 @@ async fn k9_separate_databases_before_commit_after_commit_and_rollback_copies() 
     db_a.reopen().await?;
     assert_draft_zero_moves(&db_a).await?;
 
-    // Copy database BEFORE write for rollback proof (stop before write -> DRAFT, 0 movements).
+    // Copy database BEFORE write for rollback proof (stop boundary query_only=ON + pre-fix 59a8f6a1 SQL).
     db_a.close().await?;
     let pre_write_copy = root_a.path().join("rollback-before-write");
     copy_dir_all(std::path::Path::new(&db_a.dir), &pre_write_copy)?;
-    let mut reader_before = open_copy(&pre_write_copy, &db_a.org, &db_a.seal).await?;
-    assert_draft_zero_moves(&reader_before).await?;
-    reader_before.close().await?;
+    let reader_before = open_copy(&pre_write_copy, &db_a.org, &db_a.seal).await?;
+    verify_prefix_59a8f6a1_reader_fenced(&reader_before, false).await?;
+    // Drop read-only handle without toggling query_only OFF.
+    drop(reader_before);
     db_a = open_copy(std::path::Path::new(&db_a.dir), &db_a.org, &db_a.seal).await?;
 
     // Pending doc stays visible; foreign receipt cannot clear it; retry same frozen request succeeds once.
@@ -410,12 +555,13 @@ async fn k9_separate_databases_before_commit_after_commit_and_rollback_copies() 
     assert!(!resumed_b.acknowledge(&id, &replay));
     assert_posted_once(&db_b).await?;
 
-    // Copy database AFTER write for rollback proof (accepted 34050 changes survive reopen).
+    // Copy database AFTER write for rollback proof (query_only=ON fence + pre-fix 59a8f6a1 SQL confirms accepted 34050).
     db_b.close().await?;
     let post_write_copy = root_b.path().join("rollback-after-write");
     copy_dir_all(std::path::Path::new(&db_b.dir), &post_write_copy)?;
-    let mut reader_after = open_copy(&post_write_copy, &db_b.org, &db_b.seal).await?;
-    assert_posted_once(&reader_after).await?;
-    reader_after.close().await?;
+    let reader_after = open_copy(&post_write_copy, &db_b.org, &db_b.seal).await?;
+    verify_prefix_59a8f6a1_reader_fenced(&reader_after, true).await?;
+    // Drop read-only handle without toggling query_only OFF.
+    drop(reader_after);
     Ok(())
 }

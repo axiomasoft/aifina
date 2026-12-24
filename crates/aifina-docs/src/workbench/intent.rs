@@ -131,6 +131,7 @@ impl CreateIntent {
 
     pub(super) fn capture(
         org: &OrgId,
+        scope: Option<&IntentScope>,
         key: &str,
         payload: &Value,
         ocr_index: Option<u32>,
@@ -155,25 +156,48 @@ impl CreateIntent {
             intent_digest: None,
             needs_reconciliation: false,
         };
-        intent.intent_digest = Some(intent.compute_digest(org)?);
+        intent.intent_digest = Some(intent.compute_digest(org, scope)?);
         Ok(intent)
     }
 
-    pub(super) fn compute_digest(&self, org: &OrgId) -> Result<String, ProblemDetails> {
-        jcs_sha256_hex(&(
-            crate::storage::CREATE,
-            org,
-            &self.aggregate_id,
-            &self.idempotency_key,
-            &self.request_digest,
-            &self.body_jcs,
-            self.ocr_index,
-            self.selection,
-        ))
-        .map_err(invalid)
+    pub(super) fn compute_digest(
+        &self,
+        org: &OrgId,
+        scope: Option<&IntentScope>,
+    ) -> Result<String, ProblemDetails> {
+        match scope {
+            Some(s) => jcs_sha256_hex(&(
+                crate::storage::CREATE,
+                org,
+                s,
+                &self.aggregate_id,
+                &self.idempotency_key,
+                &self.request_digest,
+                &self.body_jcs,
+                self.ocr_index,
+                self.selection,
+            ))
+            .map_err(invalid),
+            None => jcs_sha256_hex(&(
+                crate::storage::CREATE,
+                org,
+                &self.aggregate_id,
+                &self.idempotency_key,
+                &self.request_digest,
+                &self.body_jcs,
+                self.ocr_index,
+                self.selection,
+            ))
+            .map_err(invalid),
+        }
     }
 
-    pub(super) fn verify(&mut self, id: &DocumentId, org: &OrgId) -> Result<(), ProblemDetails> {
+    pub(super) fn verify(
+        &mut self,
+        id: &DocumentId,
+        org: &OrgId,
+        scope: Option<&IntentScope>,
+    ) -> Result<(), ProblemDetails> {
         if self.org_id != *org {
             return Err(
                 ProblemDetails::from_code("aifina.auth.org_mismatch", "Foreign draft")
@@ -203,7 +227,7 @@ impl CreateIntent {
         }
         match &self.intent_digest {
             Some(expected) => {
-                if self.compute_digest(org)? != *expected {
+                if self.compute_digest(org, scope)? != *expected {
                     return Err(key_conflict("Stored create intent does not match digest"));
                 }
                 self.needs_reconciliation = false;
@@ -233,20 +257,11 @@ impl CreateIntent {
         if !matches!(receipt.status_code, 200 | 201) {
             return false;
         }
-        if receipt.data["aggregateId"] != self.aggregate_id.as_str() {
-            return false;
-        }
-        if let Some(org) = receipt.data.get("orgId")
-            && org != self.org_id.as_str()
-        {
-            return false;
-        }
-        if let Some(digest) = receipt.data.get("requestDigest")
-            && digest != self.request_digest.as_str()
-        {
-            return false;
-        }
-        true
+        CreateBinding::deserialize(&receipt.data).is_ok_and(|actual| {
+            actual.aggregate_id == self.aggregate_id
+                && actual.org_id == self.org_id
+                && actual.request_digest == self.request_digest
+        })
     }
 
     pub(super) fn matches_rejection(&self, problem: &ProblemDetails) -> bool {
@@ -259,6 +274,33 @@ impl CreateIntent {
     }
 }
 
+/// Canonical binding persisted inside `docs.create_primary` receipts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateBinding {
+    pub(crate) aggregate_id: DocumentId,
+    pub(crate) org_id: OrgId,
+    pub(crate) request_digest: String,
+}
+
+/// Build the receipt binding for a `docs.create_primary` command.
+pub(crate) fn create_binding(
+    org: &OrgId,
+    key: &str,
+    payload_jcs: &str,
+    aggregate_id: &DocumentId,
+) -> Result<CreateBinding, ProblemDetails> {
+    let parsed: Value = serde_json::from_str(payload_jcs).map_err(invalid)?;
+    let body_jcs = canonicalize_jcs_string(&parsed).map_err(invalid)?;
+    let request_digest =
+        jcs_sha256_hex(&(crate::storage::CREATE, org, key, &body_jcs)).map_err(invalid)?;
+    Ok(CreateBinding {
+        aggregate_id: aggregate_id.clone(),
+        org_id: org.clone(),
+        request_digest,
+    })
+}
+
 /// Version 2 checkpoint envelope persisting scope, pending intents, create intents, and retired keys.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +308,8 @@ pub(super) struct CheckpointEnvelope {
     pub(super) version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) scope: Option<IntentScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) scope_digest: Option<String>,
     #[serde(default)]
     pub(super) pending: BTreeMap<DocumentId, Pending>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -276,6 +320,20 @@ pub(super) struct CheckpointEnvelope {
     pub(super) posted: BTreeMap<DocumentId, CommandReceiptId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) created: BTreeMap<DocumentId, CommandReceiptId>,
+}
+
+pub(super) fn compute_scope_digest(env: &CheckpointEnvelope) -> Result<String, ProblemDetails> {
+    jcs_sha256_hex(&(
+        "aifina.checkpoint.v2",
+        env.version,
+        &env.scope,
+        &env.pending,
+        &env.retired_keys,
+        &env.create_intents,
+        &env.posted,
+        &env.created,
+    ))
+    .map_err(invalid)
 }
 
 pub(super) fn parse_checkpoint(raw: &str) -> Result<CheckpointEnvelope, ProblemDetails> {
@@ -295,6 +353,7 @@ pub(super) fn parse_checkpoint(raw: &str) -> Result<CheckpointEnvelope, ProblemD
         Ok(CheckpointEnvelope {
             version: 1,
             scope: None,
+            scope_digest: None,
             pending,
             retired_keys: BTreeMap::new(),
             create_intents: BTreeMap::new(),
