@@ -546,6 +546,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   watchEffect(()=>{if(props.active)host.value?.focus();},{flush:"post"});
   expose({
     hasUnsaved: () => hasUnsavedContent(unsavedDraftRef.value),
+    getUnsavedDraft: () => ({...unsavedDraftRef.value}),
+    hasUncertainAttempt: () =>
+      countBlockingAttempts(attemptsRef.value) > 0
+      || hasPendingOrUncertainSupplier(supplierStateRef.value),
+    reopenUnsaved: () => {
+      if (hasUnsavedContent(unsavedDraftRef.value)) {
+        setUnsavedOpen(true);
+        setInDetailView(false);
+      }
+    },
     discardUnsaved: () => {
       setSupplierPickerOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());

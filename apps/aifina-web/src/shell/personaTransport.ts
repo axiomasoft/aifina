@@ -78,6 +78,16 @@ export type SupplierCreateResult = {
   readonly idempotencyReplayed?:boolean;
   readonly cmdReceiptId?:string|null;
 };
+export type DraftSaveInput = {
+  readonly number: string;
+  readonly date: string;
+  readonly counterparty: string;
+  readonly counterpartyId?: string;
+  readonly sumText: string;
+  readonly note: string;
+  readonly docId?: string;
+  readonly revision?: number;
+};
 export interface PersonaTransport {
   shell(signal?:AbortSignal):Promise<Navigation>;
   activate(role:string,signal?:AbortSignal):Promise<void>;
@@ -85,6 +95,8 @@ export interface PersonaTransport {
   search(query:string):Promise<Item[]>;
   post(draft:Draft,seatGrant?:SeatLeaseGrant):Promise<Ack>;
   seats?:SeatLeaseApi;
+  saveDraft?(draft:DraftSaveInput,idempotencyKey:string,signal?:AbortSignal):Promise<Ack>;
+  reconcileDraft?(docId:string,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
@@ -280,6 +292,30 @@ export function nodes(node:UiNodeBase):UiNodeBase[]{
 }
 
 const SAFE_DOC_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const SAFE_ROLE_RE = /^[a-z0-9_]{1,48}$/;
+
+export function readRoleRoute(search = typeof window !== 'undefined' ? window.location.search : ''): string {
+  const params = new URLSearchParams(search);
+  const raw = (params.get('role') ?? '').trim();
+  return SAFE_ROLE_RE.test(raw) ? raw : '';
+}
+
+export function writeRoleRoute(next: { role?: string }, mode: 'replace' | 'push' = 'replace'): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  if (!('role' in next)) return;
+  const val = next.role && SAFE_ROLE_RE.test(next.role) ? next.role : '';
+  const prev = url.searchParams.get('role') ?? '';
+  if (val === prev) return;
+  if (val) url.searchParams.set('role', val);
+  else url.searchParams.delete('role');
+  const target = `${url.pathname}${url.search}${url.hash}`;
+  if (mode === 'push') {
+    window.history.pushState({afRole: val}, '', target);
+  } else {
+    window.history.replaceState(window.history.state, '', target);
+  }
+}
 
 export function readQueueRoute(search = window.location.search, pathname = window.location.pathname): { docId: string; filter: string } {
   const params = new URLSearchParams(search);
