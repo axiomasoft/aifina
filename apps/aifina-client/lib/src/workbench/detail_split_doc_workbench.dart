@@ -123,10 +123,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   List<PersonaJson> results = [];
   String? searchedFilter;
-  String selectedId = '', highlightedId = '', _focusedLineId = '';
-  bool inDetailView = false, palette = false, lookup = false, chord = false, _tsvOpen = false;
+  String selectedId = '', highlightedId = '', _activeTsvKey = '';
+  bool inDetailView = false, palette = false, lookup = false, chord = false;
+  final _focusedLineByDocRev = <String, String>{};
+  final _tsvOpenByDocRev = <String, bool>{};
+  final _tsvTextByDocRev = <String, String>{};
   final _dirtyDraftIds = <String>{};
   final _lineErrors = <String, Map<String, String>>{};
+  final _retiredKeysByDoc = <String, Set<String>>{};
+  final _needsFreshAttempt = <String>{};
+  final _refreshingAttempt = <String>{};
   bool loading = false, unsavedOpen = false, hasDraftsArray = false;
   bool supplierPickerOpen = false;
   SupplierAttemptState supplierAttempt = const SupplierAttemptState();
@@ -168,6 +174,116 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final created = <String, Object?>{};
     d['resources'] = created;
     return created;
+  }
+
+  String _docRevKey(PersonaJson d) => '${d['id']}@${d['revision']}';
+
+  String _focusedLineForDraft(PersonaJson d) {
+    final stored = _focusedLineByDocRev[_docRevKey(d)] ?? '';
+    if (stored.isEmpty) return '';
+    return draftLinesOf(d).any((line) => line['id'] == stored) ? stored : '';
+  }
+
+  void _setFocusedLineForDraft(PersonaJson d, String lineId) {
+    final k = _docRevKey(d);
+    if (lineId.isEmpty) {
+      _focusedLineByDocRev.remove(k);
+    } else {
+      _focusedLineByDocRev[k] = lineId;
+    }
+  }
+
+  bool _isTsvOpenForDraft(PersonaJson d) => _tsvOpenByDocRev[_docRevKey(d)] ?? false;
+
+  void _setTsvOpenForDraft(PersonaJson d, bool open) {
+    final k = _docRevKey(d);
+    if (open) {
+      _tsvOpenByDocRev[k] = true;
+    } else {
+      _tsvOpenByDocRev.remove(k);
+    }
+  }
+
+  void _syncTsvControllerForActiveDraft() {
+    if (_activeTsvKey.isNotEmpty) {
+      final current = _tsvController.text;
+      if (current.isEmpty) {
+        _tsvTextByDocRev.remove(_activeTsvKey);
+      } else {
+        _tsvTextByDocRev[_activeTsvKey] = current;
+      }
+    }
+    final active = _currentDraft;
+    final nextKey = active == null ? '' : _docRevKey(active);
+    _activeTsvKey = nextKey;
+    final nextText = nextKey.isEmpty ? '' : (_tsvTextByDocRev[nextKey] ?? '');
+    if (_tsvController.text != nextText) {
+      _tsvController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextText.length),
+      );
+    }
+  }
+
+  bool _isDefinitiveFieldRejection(Object failure) =>
+      failure is ProblemDetails &&
+      failure.status == 422 &&
+      failure.code == 'aifina.validation.invalid_payload' &&
+      !failure.retryable &&
+      failure.fieldErrors.isNotEmpty;
+
+  bool _isIdempotencyConflict(Object failure) =>
+      failure is ProblemDetails &&
+      (failure.status == 409 ||
+          failure.code.contains('idempotency.payload_mismatch') ||
+          failure.code.contains('idempotency.fingerprint_mismatch'));
+
+  Future<bool> _refreshAttemptIdentity(
+    String docId, {
+    required PersonaJson draft,
+  }) async {
+    if (!_refreshingAttempt.add(docId)) return false;
+    final org = widget.orgId;
+    final retired = _retiredKeysByDoc[docId] ?? const <String>{};
+    try {
+      final data = await widget.api.load('studio.chief_workbench', '=$docId');
+      if (!mounted || widget.orgId != org) return false;
+      if (!matchesExpectedOrg(data, org)) {
+        ++queueEpoch;
+        ++searchEpoch;
+        setState(() {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          error = 'Контекст компании не совпадает с выбранной областью. Документ закрыт.';
+        });
+        return false;
+      }
+      final fresh = extractQueueDrafts(data)
+          .where((item) => item['id'] == docId && item['revision'] == draft['revision'])
+          .firstOrNull;
+      if (fresh == null) return false;
+      final newCmd = ((fresh['cmdId'] as String?) ?? '').trim();
+      final newKey = ((fresh['idempotencyKey'] as String?) ?? '').trim();
+      final candidateKey = newKey.isNotEmpty ? newKey : newCmd;
+      if (newCmd.isEmpty || candidateKey.isEmpty || retired.contains(candidateKey)) {
+        return false;
+      }
+      setState(() {
+        final idx = queue.indexWhere((item) => item['id'] == docId);
+        if (idx >= 0) {
+          queue[idx] = {...queue[idx], 'cmdId': newCmd, 'idempotencyKey': candidateKey};
+        } else {
+          draft['cmdId'] = newCmd;
+          draft['idempotencyKey'] = candidateKey;
+        }
+        _needsFreshAttempt.remove(docId);
+      });
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _refreshingAttempt.remove(docId);
+    }
   }
 
   MoneyDto? _sumLineAmounts(List<PersonaJson> lines) {
@@ -299,23 +415,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       };
     }
     setState(() {
+      if (rowErrors.isNotEmpty) {
+        final map = _lineErrors.putIfAbsent(docId, () => <String, String>{});
+        map.addAll(rowErrors);
+        error = 'Исправьте ошибки склада в указанных строках TSV.';
+        errorKind = QueueErrorKind.other;
+        _setFocusedLineForDraft(d, focusLineId ?? '');
+        return;
+      }
       final res = _mutableResourcesOf(d);
       for (final entry in updates.entries) {
         res[entry.key] = entry.value;
         _lineErrors[docId]?.remove(entry.key);
       }
       if (updates.isNotEmpty) _dirtyDraftIds.add(docId);
-      if (rowErrors.isNotEmpty) {
-        final map = _lineErrors.putIfAbsent(docId, () => <String, String>{});
-        map.addAll(rowErrors);
-        error = 'Исправьте ошибки склада в указанных строках TSV.';
-        errorKind = QueueErrorKind.other;
-        _focusedLineId = focusLineId ?? '';
-      } else {
-        if (_lineErrors[docId]?.isEmpty ?? false) _lineErrors.remove(docId);
-        if (errorKind == QueueErrorKind.other) error = '';
-        errorKind = QueueErrorKind.none;
-      }
+      if (_lineErrors[docId]?.isEmpty ?? false) _lineErrors.remove(docId);
+      if (errorKind == QueueErrorKind.other) error = '';
+      errorKind = QueueErrorKind.none;
     });
     if (focusLineId != null) {
       final targetId = focusLineId;
@@ -378,12 +494,19 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     unsavedDraft = const UnsavedReceiptDraft();
   }
 
-  void _clearScopedData({required bool clearUnsaved}) {
+  void _clearScopedData({required bool clearUnsaved, bool clearRetired = false}) {
     queue = <PersonaJson>[];
     results = <PersonaJson>[];
     searchedFilter = null;
     selectedId = '';
     highlightedId = '';
+    _activeTsvKey = '';
+    _focusedLineByDocRev.clear();
+    _tsvOpenByDocRev.clear();
+    _tsvTextByDocRev.clear();
+    _tsvController.clear();
+    _lineErrors.clear();
+    _dirtyDraftIds.clear();
     inDetailView = false;
     missingNotice = '';
     palette = false;
@@ -397,6 +520,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     turnoverZero = null;
     canCreateDraft = null;
     queueAsOf = '';
+    if (clearRetired) {
+      _retiredKeysByDoc.clear();
+      _needsFreshAttempt.clear();
+      _refreshingAttempt.clear();
+    }
     if (clearUnsaved) {
       unsavedOpen = false;
       _resetUnsavedControllers();
@@ -433,6 +561,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       selectedId = '';
       inDetailView = false;
     }
+    _syncTsvControllerForActiveDraft();
   }
 
   @override
@@ -454,11 +583,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       sent.clear();
       statuses.clear();
       attempts.clear();
-      _dirtyDraftIds.clear();
-      _lineErrors.clear();
-      _focusedLineId = '';
-      _tsvOpen = false;
-      _tsvController.clear();
       historyBack.clear();
       historyForward.clear();
       filter = widget.initialFilter;
@@ -469,7 +593,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       accessRequestNotice = '';
       lastFailedOp = null;
       loading = false;
-      _clearScopedData(clearUnsaved: true);
+      _clearScopedData(clearUnsaved: true, clearRetired: true);
       _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
       return;
     }
@@ -936,6 +1060,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         palette = false;
         lookup = false;
       });
+      _syncTsvControllerForActiveDraft();
       widget.bookmark(merged['id'] as String);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !inDetailView || selectedId != merged['id']) return;
@@ -1080,6 +1205,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       unsavedOpen = false;
       if (focusId.isNotEmpty) highlightedId = focusId;
     });
+    _syncTsvControllerForActiveDraft();
     widget.bookmark('');
     if (focusId.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1145,14 +1271,30 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   }
 
   Future<void> post() async {
-    final d = _currentDraft;
+    var d = _currentDraft;
     if (d == null || !canPost) return;
     final id = d['id'] as String;
+    if (attempts.containsKey(id)) return;
+    final currentKey = draftAttemptKey(d);
+    final retired = _retiredKeysByDoc[id] ?? const <String>{};
+    if (_needsFreshAttempt.contains(id) || currentKey.isEmpty || retired.contains(currentKey)) {
+      final refreshed = await _refreshAttemptIdentity(id, draft: d);
+      if (!mounted) return;
+      d = _currentDraft;
+      if (!refreshed || d == null || d['id'] != id) {
+        setState(() {
+          error = 'Не удалось получить новый ключ операции. Повтор старого ключа заблокирован.';
+          errorKind = QueueErrorKind.other;
+        });
+        return;
+      }
+    }
     if (!sent.add(id)) return;
     widget.onSentIdAdded?.call(id);
     final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
     final org = widget.orgId;
+    final snapshot = d;
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
       statuses[id] = 'PENDING_SERVER_ACK';
@@ -1167,15 +1309,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         inDetailView = false;
       }
     });
+    _syncTsvControllerForActiveDraft();
     host.requestFocus();
     unawaited(fetch(last, false));
     try {
-      final ack = await widget.api.postDraft(d);
+      final ack = await widget.api.postDraft(snapshot);
       if (!mounted || widget.orgId != org || !isValidQueuePostReceipt(ack, id)) return;
       setState(() {
         statuses[id] = 'POSTED';
         _dirtyDraftIds.remove(id);
         _lineErrors.remove(id);
+        _needsFreshAttempt.remove(id);
+        _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
         attempts[id] = attempts[id]!.copyWith(status: _PostAttemptStatus.posted);
       });
       final linked = await widget.api.load('studio.journal', id);
@@ -1190,8 +1335,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     } catch (e) {
       if (!mounted || widget.orgId != org) return;
       final kind = classifyQueueError(e);
-      setState(() {
-        if (kind == QueueErrorKind.auth) {
+      if (kind == QueueErrorKind.auth) {
+        setState(() {
           ++queueEpoch;
           ++searchEpoch;
           _clearScopedData(clearUnsaved: true);
@@ -1206,53 +1351,77 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
           );
           statuses[id] = 'Проверяем результат';
-        } else if (kind == QueueErrorKind.network ||
-            kind == QueueErrorKind.delayed ||
-            kind == QueueErrorKind.server) {
-          errorKind = kind;
+        });
+        return;
+      }
+      if (kind == QueueErrorKind.network ||
+          kind == QueueErrorKind.delayed ||
+          kind == QueueErrorKind.server ||
+          _isIdempotencyConflict(e)) {
+        final isConflict = _isIdempotencyConflict(e);
+        setState(() {
+          errorKind = isConflict ? QueueErrorKind.other : kind;
           errorSupportRef = safeQueueSupportRef(e);
-          error = describeQueueError(e);
+          error = isConflict
+              ? 'Конфликт ключа операции — повтор с новым ключом заблокирован до сверки.'
+              : describeQueueError(e);
           statuses[id] = 'Проверяем результат';
           attempts[id] = _PostAttempt(
             status: _PostAttemptStatus.uncertain,
             attemptKey: attemptKey,
             supportRef: safeQueueSupportRef(e),
             errorCode: safeQueueCode(e),
-            note: 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
+            note: isConflict
+                ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
+                : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
           );
-        } else {
-          final fieldErrs = _extractLineFieldErrors(e);
+        });
+        return;
+      }
+      final definitive = _isDefinitiveFieldRejection(e);
+      final fieldErrs = _extractLineFieldErrors(e);
+      final rotatedDraft = <String, Object?>{
+        ...snapshot,
+        'cmdId': '',
+        'idempotencyKey': '',
+      };
+      setState(() {
+        if (fieldErrs.isNotEmpty) {
+          _lineErrors[id] = fieldErrs;
+        }
+        error = e.toString();
+        errorKind = QueueErrorKind.other;
+        if (statuses[id] == 'PENDING_SERVER_ACK') {
+          sent.remove(id);
+          attempts.remove(id);
+          _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
+          _needsFreshAttempt.add(id);
+          statuses[id] = 'Posting failed';
+          queue = [rotatedDraft, ...queue.where((item) => item['id'] != id)].take(3).toList();
+          selectedId = id;
+          inDetailView = true;
           if (fieldErrs.isNotEmpty) {
-            _lineErrors[id] = fieldErrs;
-          }
-          error = e.toString();
-          errorKind = QueueErrorKind.other;
-          if (statuses[id] == 'PENDING_SERVER_ACK') {
-            sent.remove(id);
-            attempts.remove(id);
-            statuses[id] = 'Posting failed';
-            queue = [d, ...queue].take(3).toList();
-            selectedId = id;
-            inDetailView = true;
-            if (fieldErrs.isNotEmpty) {
-              final firstId = fieldErrs.keys.first;
-              _focusedLineId = firstId;
-              final lines = draftLinesOf(d);
-              var targetNo = 0;
-              for (var i = 0; i < lines.length; i++) {
-                if (lines[i]['id'] == firstId) {
-                  targetNo = lineNumberOf(lines[i], i);
-                  break;
-                }
+            final firstId = fieldErrs.keys.first;
+            _setFocusedLineForDraft(rotatedDraft, firstId);
+            final lines = draftLinesOf(rotatedDraft);
+            var targetNo = 0;
+            for (var i = 0; i < lines.length; i++) {
+              if (lines[i]['id'] == firstId) {
+                targetNo = lineNumberOf(lines[i], i);
+                break;
               }
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted || !inDetailView || selectedId != id) return;
-                _lineFocusNode(firstId, targetNo).requestFocus();
-              });
             }
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !inDetailView || selectedId != id) return;
+              _lineFocusNode(firstId, targetNo).requestFocus();
+            });
           }
         }
       });
+      _syncTsvControllerForActiveDraft();
+      if (definitive || _needsFreshAttempt.contains(id)) {
+        unawaited(_refreshAttemptIdentity(id, draft: rotatedDraft));
+      }
     }
   }
 
@@ -1652,7 +1821,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 ),
               AfButton(
                 key: const ValueKey('chief_tsv_toggle_btn'),
-                onPressed: () => setState(() => _tsvOpen = !_tsvOpen),
+                onPressed: () => setState(() {
+                  _setTsvOpenForDraft(d, !_isTsvOpenForDraft(d));
+                  _syncTsvControllerForActiveDraft();
+                }),
                 child: const Text('Вставить TSV'),
               ),
             ],
@@ -1662,7 +1834,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               key: const ValueKey('chief_detail_attention_banner'),
               child: Text(formatAttentionSummary(d), softWrap: true),
             ),
-          if (_tsvOpen)
+          if (_isTsvOpenForDraft(d))
             AfCard(
               key: const ValueKey('chief_tsv_panel'),
               child: Column(
@@ -1673,6 +1845,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                     controller: _tsvController,
                     maxLines: 4,
                     label: 'TSV складов (lineId\\twarehouseId\\titemVariantId)',
+                    onChanged: (v) {
+                      final k = _docRevKey(d);
+                      if (v.isEmpty) {
+                        _tsvTextByDocRev.remove(k);
+                      } else {
+                        _tsvTextByDocRev[k] = v;
+                      }
+                    },
                   ),
                   AfButton(
                     key: const ValueKey('chief_tsv_apply_btn'),
@@ -1706,7 +1886,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                           ),
                           onPressed: () {
                             final lid = matched.$2['id'] as String;
-                            setState(() => _focusedLineId = lid);
+                            setState(() => _setFocusedLineForDraft(d, lid));
                             _lineFocusNode(lid, matched.$1).requestFocus();
                           },
                           child: Text((box['label'] as String?) ?? (matched.$2['id'] as String)),
@@ -1753,7 +1933,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                             key: ValueKey('chief_line_${docId}_$lineNo'),
                             focusNode: _lineFocusNode(lineId, lineNo),
                             onFocusChange: (hasFocus) {
-                              if (hasFocus && lineId.isNotEmpty) _focusedLineId = lineId;
+                              if (hasFocus && lineId.isNotEmpty) {
+                                _setFocusedLineForDraft(d, lineId);
+                              }
                             },
                             child: isIssue
                                 ? AfCard(
@@ -1801,7 +1983,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                           );
                         },
                       ),
-                      if (lookup && (_focusedLineId.isEmpty || _focusedLineId == lines[i]['id'])) ...[
+                      if (lookup &&
+                          (_focusedLineForDraft(d).isEmpty ||
+                              _focusedLineForDraft(d) == lines[i]['id'])) ...[
                         const Text('Line dimensions'),
                         for (final r in (widget.page['dimensions'] as List<Object?>? ?? const <Object?>[])
                             .whereType<PersonaJson>())

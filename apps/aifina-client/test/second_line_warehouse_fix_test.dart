@@ -13,6 +13,11 @@ const _docId = 'doc_01J00000000000000000000340';
 const _line1 = 'lin_01J00000000000000000000001';
 const _line2 = 'lin_01J00000000000000000000002';
 const _cmdId = 'cmd_01J00000000000000000000099';
+const _cmdId2 = 'cmd_01J00000000000000000000100';
+const _docId2 = 'doc_01J00000000000000000000341';
+const _doc2Line1 = 'lin_01J00000000000000000000011';
+const _doc2Line2 = 'lin_01J00000000000000000000012';
+const _doc2CmdId = 'cmd_01J00000000000000000000101';
 
 PersonaJson _chiefScreen() {
   final fixture = jsonDecode(
@@ -22,46 +27,52 @@ PersonaJson _chiefScreen() {
 }
 
 PersonaJson _twoLineDraft({
+  String docId = _docId,
+  String line1 = _line1,
+  String line2 = _line2,
+  String cmdId = _cmdId,
   String orgId = _orgA,
+  String number = 'УПД-340',
   Map<String, Object?>? resources,
   bool includeOcrLineIds = true,
 }) => {
-  'id': _docId,
+  'id': docId,
   'orgId': orgId,
   'revision': 1,
   'docKind': 'Поступление',
-  'number': 'УПД-340',
+  'number': number,
   'date': '2026-12-24',
-  'cmdId': _cmdId,
-  'idempotencyKey': 'post-$_cmdId',
+  'cmdId': cmdId,
+  'idempotencyKey': 'post-$cmdId',
   'resources': resources,
   'ocrBoxes': includeOcrLineIds
       ? [
           {'field': 'doc_number', 'label': 'Номер'},
-          {'lineId': _line2, 'label': 'Скан строки 2'},
-          {'lineId': _line1, 'label': 'Скан строки 1'},
+          {'lineId': line2, 'label': 'Скан строки 2'},
+          {'lineId': line1, 'label': 'Скан строки 1'},
         ]
       : [
           {'field': 'doc_number', 'label': 'Номер'},
         ],
   'lines': [
-    {'id': _line1, 'lineNo': 1, 'amount': {'minor': '10000', 'currency': 'RUB'}},
-    {'id': _line2, 'lineNo': 2, 'amount': {'minor': '24050', 'currency': 'RUB'}},
+    {'id': line1, 'lineNo': 1, 'amount': {'minor': '10000', 'currency': 'RUB'}},
+    {'id': line2, 'lineNo': 2, 'amount': {'minor': '24050', 'currency': 'RUB'}},
   ],
 };
 
 PersonaJson _page({
   String orgId = _orgA,
   PersonaJson? draft,
+  List<PersonaJson>? drafts,
 }) => {
   'orgId': orgId,
   'screen': _chiefScreen(),
-  'drafts': [draft ?? _twoLineDraft(orgId: orgId)],
+  'drafts': drafts ?? [draft ?? _twoLineDraft(orgId: orgId)],
   'dimensions': [
     {'warehouse': 'whs_main', 'variant': 'sku_one'},
     {'warehouse': 'whs_second', 'variant': 'sku_two'},
   ],
-  'queueCount': 1,
+  'queueCount': (drafts ?? [draft ?? _twoLineDraft(orgId: orgId)]).length,
   'queueComplete': true,
 };
 
@@ -175,14 +186,15 @@ void main() {
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_detail_total'))).data, 'Итого: 340,50 RUB');
     expect(find.byKey(const ValueKey('chief_detail_draft_status')), findsOneWidget);
 
-    // Repeat via TSV: first with empty warehouse on line 2 (must error & keep line 1 intact).
+    // F03a-01: TSV with a DIFFERENT valid warehouse on line 1 and empty warehouse on line 2
+    // must fail atomically: BOTH original line resources remain untouched and focus goes to line 2.
     await t.tap(find.byKey(const ValueKey('chief_tsv_toggle_btn')));
     await t.pumpAndSettle();
     final tsvField = find.descendant(
       of: find.byKey(const ValueKey('chief_tsv_input')),
       matching: find.byType(EditableText),
     );
-    await t.enterText(tsvField, '$_line1\twhs_main\tsku_one\n$_line2\t\tsku_two');
+    await t.enterText(tsvField, '$_line1\twhs_other\tsku_other\n$_line2\t\tsku_two');
     await t.tap(find.byKey(const ValueKey('chief_tsv_apply_btn')));
     await t.pumpAndSettle();
 
@@ -191,13 +203,19 @@ void main() {
       t.widget<Focus>(find.byKey(const ValueKey('chief_line_${_docId}_2'))).focusNode!.hasFocus,
       isTrue,
     );
+    // Line 1 must NOT have been replaced by whs_other / sku_other.
     expect(
       t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line1'))).data,
       'Selected whs_main / sku_one',
     );
+    // Line 2 remains at its previous value (whs_second / sku_two) after atomic TSV rejection.
+    expect(
+      t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line2'))).data,
+      'Selected whs_second / sku_two',
+    );
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_detail_total'))).data, 'Итого: 340,50 RUB');
 
-    // Valid TSV clears line 2 error and keeps both warehouses and 340,50 total.
+    // Valid TSV clears line 2 error and applies both lines atomically.
     await t.enterText(tsvField, '$_line1\twhs_main\tsku_one\n$_line2\twhs_second\tsku_two');
     await t.tap(find.byKey(const ValueKey('chief_tsv_apply_btn')));
     await t.pumpAndSettle();
@@ -212,9 +230,23 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('Server 422 on line 2 restores focus by lineId, preserves line 1, and retry posts cleanly', (t) async {
+  testWidgets('F03a-02: definitive 422 rotates supplier attempt identity, blocks stale key, and keeps original on 409', (t) async {
     var calls = 0;
+    var supplierIssuedFreshKey = false;
     final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.chief_workbench' && term == '=$_docId') {
+          return _page(
+            draft: _twoLineDraft(
+              cmdId: supplierIssuedFreshKey ? _cmdId2 : _cmdId,
+            ),
+          );
+        }
+        if (screen == 'studio.journal') {
+          return {'journalEntryId': 'jrn_01J00000000000000000000001'};
+        }
+        return _page();
+      },
       onPost: (draft) async {
         calls++;
         if (calls == 1) {
@@ -234,7 +266,7 @@ void main() {
             ],
           );
         }
-        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId};
+        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId2};
       },
     );
     final draft = _twoLineDraft(
@@ -270,7 +302,7 @@ void main() {
     );
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_detail_total'))).data, 'Итого: 340,50 RUB');
 
-    // Fix line 2 via F4 and retry post.
+    // Fix line 2 via F4.
     await t.sendKeyDownEvent(LogicalKeyboardKey.f4);
     await t.sendKeyUpEvent(LogicalKeyboardKey.f4);
     await t.pumpAndSettle();
@@ -278,13 +310,216 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('chief_line_warehouse_error_$_line2')), findsNothing);
 
+    // While supplier still returns the RETIRED key, repost MUST be blocked!
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+
+    // Once supplier issues a fresh key (_cmdId2), repost succeeds with BOTH new key and fixed body.
+    supplierIssuedFreshKey = true;
     await t.tap(find.text('Post document'));
     await t.pumpAndSettle();
     expect(calls, 2);
-    final secondPayload = api.postedPayloads[1]['resources'] as PersonaJson;
-    expect((secondPayload[_line1] as PersonaJson)['warehouseId'], 'whs_main');
-    expect((secondPayload[_line2] as PersonaJson)['warehouseId'], 'whs_second');
+    expect(api.postedPayloads[0]['cmdId'], _cmdId);
+    expect(api.postedPayloads[0]['idempotencyKey'], 'post-$_cmdId');
+    expect(api.postedPayloads[1]['cmdId'], _cmdId2);
+    expect(api.postedPayloads[1]['idempotencyKey'], 'post-$_cmdId2');
+    expect(api.postedPayloads[1]['idempotencyKey'], isNot(api.postedPayloads[0]['idempotencyKey']));
+    final firstRes = api.postedPayloads[0]['resources'] as PersonaJson;
+    final secondRes = api.postedPayloads[1]['resources'] as PersonaJson;
+    expect((firstRes[_line2] as PersonaJson)['warehouseId'], 'whs_bad');
+    expect((secondRes[_line1] as PersonaJson)['warehouseId'], 'whs_main');
+    expect((secondRes[_line2] as PersonaJson)['warehouseId'], 'whs_second');
     expect(find.textContaining('$_docId POSTED'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-02b: 409 idempotency conflict retains original attempt key and blocks retry', (t) async {
+    var calls = 0;
+    final api = _FakeTransport(
+      onPost: (draft) async {
+        calls++;
+        throw const ProblemDetails(
+          type: 'urn:axioma:problem:idempotency:payload-mismatch',
+          status: 409,
+          code: 'aifina.idempotency.payload_mismatch',
+          title: 'Conflict',
+          detail: 'Key bound to another payload',
+          traceId: 'trace-409',
+        );
+      },
+    );
+    await _pumpWorkbench(t, page: _page(draft: _twoLineDraft()), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+
+    expect(calls, 1);
+    expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsOneWidget);
+    expect(find.textContaining('post-$_cmdId'), findsOneWidget);
+    expect(find.text('Post document'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-03: focus, TSV state, and F4 filter are isolated per document and cleared on 403', (t) async {
+    var forbid = false;
+    final doc1 = _twoLineDraft(
+      docId: _docId,
+      line1: _line1,
+      line2: _line2,
+      cmdId: _cmdId,
+      number: 'УПД-340',
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+      },
+    );
+    final doc2 = _twoLineDraft(
+      docId: _docId2,
+      line1: _doc2Line1,
+      line2: _doc2Line2,
+      cmdId: _doc2CmdId,
+      number: 'УПД-341',
+      resources: {},
+    );
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (forbid) {
+          throw const ProblemDetails(
+            type: 'urn:axioma:problem:auth:forbidden',
+            status: 403,
+            code: 'aifina.auth.forbidden',
+            title: 'Forbidden',
+            detail: 'access revoked',
+            traceId: 'trace-403-same-org',
+          );
+        }
+        if (screen == 'studio.chief_workbench' && term == '=$_docId2') {
+          return _page(drafts: [doc2]);
+        }
+        if (screen == 'studio.chief_workbench' && term == '=$_docId') {
+          return _page(drafts: [doc1]);
+        }
+        return _page(drafts: [doc1, doc2]);
+      },
+    );
+    await _pumpWorkbench(t, page: _page(drafts: [doc1, doc2]), api: api);
+
+    // Focus line 2 in doc1 and open TSV with doc1 text.
+    await t.tap(find.byKey(const ValueKey('chief_ocr_line_$_line2')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chief_tsv_toggle_btn')));
+    await t.pumpAndSettle();
+    final tsvField = find.descendant(
+      of: find.byKey(const ValueKey('chief_tsv_input')),
+      matching: find.byType(EditableText),
+    );
+    await t.enterText(tsvField, '$_line2\twhs_second\tsku_two');
+    await t.pumpAndSettle();
+
+    // Navigate back to queue and open doc2: TSV panel must be CLOSED, text cleared, and F4 shows doc2's lines!
+    await t.tap(find.byKey(const ValueKey('chief_back_to_queue_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chief_queue_row_$_docId2')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_tsv_panel')), findsNothing);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.f4);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.f4);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_dim_pick_${_doc2Line1}_whs_main_sku_one')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_dim_pick_${_doc2Line2}_whs_second_sku_two')), findsOneWidget);
+
+    // Trigger 403 inside the same org, then re-open doc1 after access returns: no leaked TSV/focus.
+    forbid = true;
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_tsv_panel')), findsNothing);
+
+    forbid = false;
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chief_queue_row_$_docId')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_tsv_panel')), findsNothing);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.f4);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.f4);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_dim_pick_${_line1}_whs_main_sku_one')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_dim_pick_${_line2}_whs_second_sku_two')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-04: screen rollback restores edited draft and committed outcome without duplicate write', (t) async {
+    var postCalls = 0;
+    final savedDraft = _twoLineDraft(
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+        _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_second', 'itemVariantId': 'sku_two'},
+      },
+    );
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal') {
+          return {'journalEntryId': 'jrn_01J00000000000000000000077'};
+        }
+        return _page(drafts: [savedDraft]);
+      },
+      onPost: (draft) async {
+        postCalls++;
+        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId};
+      },
+    );
+
+    // Session 1: verify both warehouses & 340,50 total, then post once.
+    final sentIds = <String>{};
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfPage(
+          body: DetailSplitDocWorkbench(
+            key: const ValueKey('wb_session_1'),
+            page: _page(drafts: [savedDraft]),
+            api: api,
+            orgId: _orgA,
+            active: true,
+            knownSentIds: sentIds,
+            onSentIdAdded: sentIds.add,
+            bookmark: (_) {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line1'))).data, 'Selected whs_main / sku_one');
+    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line2'))).data, 'Selected whs_second / sku_two');
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(postCalls, 1);
+    expect(sentIds, contains(_docId));
+
+    // Session 2 (rollback / screen recreation under the same role & org):
+    // must NOT re-show the committed doc as writable or trigger a second post.
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfPage(
+          body: DetailSplitDocWorkbench(
+            key: const ValueKey('wb_session_2'),
+            page: _page(drafts: [savedDraft]),
+            api: api,
+            orgId: _orgA,
+            active: true,
+            knownSentIds: sentIds,
+            onSentIdAdded: sentIds.add,
+            bookmark: (_) {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Post document'), findsNothing);
+    expect(postCalls, 1);
     expect(t.takeException(), isNull);
   });
 
