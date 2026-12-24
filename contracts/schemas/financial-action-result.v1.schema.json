@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axiomasoft.dev/schemas/aifina/financial-action-result.v1.schema.json",
+  "title": "AiFina Financial Action Result Contract v1",
+  "description": "Versioned contract distinguishing attempt, accepted decision, pending external work, refusal with zero effects, and partial-scope read. All monetary amounts are strict WireMoney decimal minor-unit strings (zero IEEE-754 floats). Prefixed ULIDs and RFC 8785 JCS canonicalization are mandatory. Does not modify the shared ERP SDK.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "envelopeKind",
+    "orgId",
+    "placement",
+    "role",
+    "policyEpoch",
+    "subjectId",
+    "action",
+    "attemptKey",
+    "intentDigest"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": "1"
+    },
+    "envelopeKind": {
+      "enum": [
+        "write_intent",
+        "action_result",
+        "read_group_result",
+        "batch_result",
+        "compatibility_probe"
+      ]
+    },
+    "orgId": { "$ref": "#/$defs/orgId" },
+    "placement": {
+      "enum": ["local_sqlite3mc", "cloud_pg19", "on_prem_pg19"]
+    },
+    "role": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64
+    },
+    "actorKind": {
+      "enum": ["human", "ai_assistant", "system_worker"]
+    },
+    "policyEpoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "subjectId": { "$ref": "#/$defs/actorId" },
+    "action": {
+      "enum": [
+        "approve",
+        "push",
+        "review",
+        "read_group",
+        "sign_document",
+        "read_by_key"
+      ]
+    },
+    "objectId": { "$ref": "#/$defs/prefixedUlid" },
+    "sourceRevision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "attemptKey": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "priorAttemptKey": {
+      "type": ["string", "null"],
+      "minLength": 8,
+      "maxLength": 128
+    },
+    "intentDigest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "receiptId": {
+      "oneOf": [
+        { "$ref": "#/$defs/cmdReceiptId" },
+        { "type": "null" }
+      ]
+    },
+    "clientVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "coreVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "result": {
+      "enum": [
+        "reserved",
+        "waiting_cfo",
+        "queued",
+        "unknown_outcome",
+        "rejected_no_effect",
+        "external_rejected",
+        "accepted",
+        "stale",
+        "signed_verified",
+        "restricted_no_signer"
+      ]
+    },
+    "effects": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "idempotencyReplayed": { "type": "boolean" },
+    "orderState": {
+      "enum": ["none", "draft", "queued", "external_rejected", "cancelled"]
+    },
+    "paymentState": {
+      "enum": ["unconfirmed", "none", "settled", "rejected"]
+    },
+    "jobId": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "availableBefore": { "$ref": "#/$defs/wireMoney" },
+    "over": { "$ref": "#/$defs/wireMoney" },
+    "reservedDelta": { "$ref": "#/$defs/wireMoney" },
+    "reservedAfter": { "$ref": "#/$defs/wireMoney" },
+    "cancelAllowed": { "type": "boolean" },
+    "retryAllowed": { "type": "boolean" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["directionIds", "period", "snapshotId", "complete"],
+      "properties": {
+        "directionIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "period": { "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+        "snapshotId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "cursor": { "type": ["string", "null"] },
+        "cursorValid": { "type": "boolean" },
+        "complete": { "type": "boolean" },
+        "total": {
+          "oneOf": [
+            { "$ref": "#/$defs/wireMoney" },
+            { "type": "null" }
+          ]
+        },
+        "emptyKind": {
+          "enum": ["not_empty", "confirmed_empty", "forbidden"]
+        },
+        "reason": {
+          "type": ["string", "null"],
+          "enum": [
+            "scope_changed",
+            "cursor_invalidated",
+            "permission_revoked",
+            "incomplete_snapshot",
+            null
+          ]
+        }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["criterion", "orderedKeys", "items", "stoppedReason"],
+      "properties": {
+        "criterion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderedKeys": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "stoppedReason": {
+          "type": ["string", "null"],
+          "enum": ["permission_revoked", "org_switched", "payload_mismatch", null]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rowKey",
+              "rowRevision",
+              "itemResultKey",
+              "result",
+              "effects"
+            ],
+            "properties": {
+              "rowKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "rowRevision": { "type": "string", "minLength": 1, "maxLength": 32 },
+              "itemResultKey": { "type": "string", "minLength": 8, "maxLength": 128 },
+              "result": {
+                "enum": [
+                  "accepted",
+                  "stale",
+                  "stopped_permission_revoked",
+                  "rejected_payload_mismatch",
+                  "hidden_scope"
+                ]
+              },
+              "effects": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "signer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capabilityPresent", "selectedCertIndex", "draftPath", "receiptVerified"],
+      "properties": {
+        "capabilityPresent": { "type": "boolean" },
+        "selectedCertIndex": { "type": ["integer", "null"], "minimum": 0 },
+        "draftPath": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "receiptVerified": { "type": "boolean" },
+        "challengeExpired": { "type": "boolean" }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "writeAllowed", "readAllowed", "actionPrompt"],
+      "properties": {
+        "mode": {
+          "enum": [
+            "old_client_new_core",
+            "new_client_old_core",
+            "old_client_old_core",
+            "new_client_new_core",
+            "incompatible_client_core"
+          ]
+        },
+        "writeAllowed": { "type": "boolean" },
+        "readAllowed": { "type": "boolean" },
+        "actionPrompt": { "type": ["string", "null"] }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "status", "retryable"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+        "retryable": { "type": "boolean" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "recoverySeconds": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]{1,3})?$"
+    },
+    "notes": { "type": "string", "maxLength": 512 }
+  },
+  "$defs": {
+    "prefixedUlid": {
+      "type": "string",
+      "pattern": "^[a-z]{3}_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "orgId": {
+      "type": "string",
+      "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "actorId": {
+      "type": "string",
+      "pattern": "^usr_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "cmdReceiptId": {
+      "type": "string",
+      "pattern": "^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "wireMoney": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minor", "currency"],
+      "properties": {
+        "minor": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]{0,17})$"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    }
+  }
+}

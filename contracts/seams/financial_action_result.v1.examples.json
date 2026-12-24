@@ -1,0 +1,430 @@
+{
+  "contractVersion": "1",
+  "schemaId": "https://axiomasoft.dev/schemas/aifina/financial-action-result.v1.schema.json",
+  "sharedSdkChanged": false,
+  "liveCodeReferences": {
+    "commandDispatch": "crates/aifina-api/src/router/command_dispatch.rs",
+    "personaMasks": "crates/aifina-authz/src/persona_masks.rs",
+    "treasuryProjection": "crates/aifina-treasury/src/adapters/sql/treasury_requests/projection.rs",
+    "bddsGuard": "crates/aifina-treasury/src/bdds_guard.rs",
+    "budgetLimits": "crates/aifina-treasury/src/budget_limits.rs",
+    "pushPaymentDraft": "crates/aifina-api/src/router/payments.rs",
+    "holdingConsolidated": "crates/aifina-api/src/routes/holding.rs",
+    "ukepSubmit": "crates/aifina-api/src/routes/ukep.rs"
+  },
+  "scenarios": [
+    {
+      "id": "Z130_signal_response_lost_then_read",
+      "description": "Budget limit 10000000, reserved 9000000, request 2000000 under Signal policy. Independent approver response lost; read by key shows warning, 1 draft order, 0 external pushes, 0 debits.",
+      "write": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "local_sqlite3mc",
+        "role": "cfo",
+        "actorKind": "human",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "approve",
+        "objectId": "pay_01J000000000000000000000Q1",
+        "sourceRevision": "v1",
+        "attemptKey": "att_z130_approve_q1_01",
+        "priorAttemptKey": null,
+        "intentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "receiptId": "cmd_01J000000000000000000000R1",
+        "result": "reserved",
+        "effects": 1,
+        "idempotencyReplayed": true,
+        "orderState": "draft",
+        "paymentState": "unconfirmed",
+        "availableBefore": { "minor": "1000000", "currency": "RUB" },
+        "over": { "minor": "1000000", "currency": "RUB" },
+        "reservedDelta": { "minor": "2000000", "currency": "RUB" },
+        "reservedAfter": { "minor": "11000000", "currency": "RUB" },
+        "cancelAllowed": true,
+        "retryAllowed": false
+      },
+      "revokedRead": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "local_sqlite3mc",
+        "role": "cfo",
+        "policyEpoch": 8,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "read_by_key",
+        "objectId": "pay_01J000000000000000000000Q1",
+        "attemptKey": "att_z130_approve_q1_01",
+        "intentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "receiptId": null,
+        "result": "rejected_no_effect",
+        "effects": 0,
+        "problem": {
+          "code": "aifina.auth.permission_revoked",
+          "status": 403,
+          "retryable": false,
+          "reason": "details withheld after policy_epoch change"
+        }
+      }
+    },
+    {
+      "id": "Z137_ai_blocked_human_queued_unknown_then_bank_reject",
+      "description": "AI assistant push blocked (0 effects); human push creates 1 job; response loss holds unknown_outcome with cancel/retry closed; late bank reject exposes reason and reconciles reserve with 0 debits.",
+      "aiAttempt": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "assistant",
+        "actorKind": "ai_assistant",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J000000000000000000000A1",
+        "action": "push",
+        "objectId": "pay_01J000000000000000000000P1",
+        "sourceRevision": "v1",
+        "attemptKey": "att_z137_ai_push_p1_01",
+        "priorAttemptKey": null,
+        "intentDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "receiptId": null,
+        "result": "rejected_no_effect",
+        "effects": 0,
+        "orderState": "draft",
+        "paymentState": "none",
+        "problem": {
+          "code": "aifina.auth.ai_execution_forbidden",
+          "status": 403,
+          "retryable": false,
+          "reason": "HumanActorProof required for push_payment_order_draft"
+        }
+      },
+      "unknownDuringLoss": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "cfo",
+        "actorKind": "human",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "push",
+        "objectId": "pay_01J000000000000000000000P1",
+        "sourceRevision": "v1",
+        "attemptKey": "att_z137_human_push_p1_02",
+        "priorAttemptKey": "att_z137_ai_push_p1_01",
+        "intentDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "receiptId": null,
+        "result": "unknown_outcome",
+        "effects": 0,
+        "orderState": "queued",
+        "paymentState": "unconfirmed",
+        "jobId": "job_01J000000000000000000000J1",
+        "cancelAllowed": false,
+        "retryAllowed": false
+      },
+      "finalExternalReject": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "cfo",
+        "actorKind": "human",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "read_by_key",
+        "objectId": "pay_01J000000000000000000000P1",
+        "sourceRevision": "v1",
+        "attemptKey": "att_z137_human_push_p1_02",
+        "priorAttemptKey": "att_z137_ai_push_p1_01",
+        "intentDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "receiptId": "cmd_01J000000000000000000000R2",
+        "result": "external_rejected",
+        "effects": 1,
+        "orderState": "external_rejected",
+        "paymentState": "rejected",
+        "jobId": "job_01J000000000000000000000J1",
+        "cancelAllowed": false,
+        "retryAllowed": false,
+        "problem": {
+          "code": "aifina.bank.order_rejected",
+          "status": 422,
+          "retryable": false,
+          "reason": "bank final rejection; execution reserve eligible for reconciliation"
+        }
+      }
+    },
+    {
+      "id": "Z143_partial_scope_and_confirmed_empty",
+      "description": "Revoking direction B between pages invalidates old cursor and suppresses total so hidden amount cannot be inferred by subtraction. Confirmed empty group is distinct from forbidden.",
+      "partialScope": {
+        "contractVersion": "1",
+        "envelopeKind": "read_group_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "cfo",
+        "policyEpoch": 8,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "read_group",
+        "attemptKey": "att_z143_read_group_a_01",
+        "intentDigest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "scope": {
+          "directionIds": ["dir_A"],
+          "period": "2026-12",
+          "snapshotId": "snap_01J00000000000000000000002",
+          "cursor": null,
+          "cursorValid": false,
+          "complete": false,
+          "total": null,
+          "emptyKind": "not_empty",
+          "reason": "scope_changed"
+        }
+      },
+      "confirmedEmpty": {
+        "contractVersion": "1",
+        "envelopeKind": "read_group_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "cfo",
+        "policyEpoch": 8,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "read_group",
+        "attemptKey": "att_z143_read_empty_02",
+        "intentDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "scope": {
+          "directionIds": ["dir_A"],
+          "period": "2026-11",
+          "snapshotId": "snap_01J00000000000000000000003",
+          "cursor": null,
+          "cursorValid": true,
+          "complete": true,
+          "total": { "minor": "0", "currency": "RUB" },
+          "emptyKind": "confirmed_empty",
+          "reason": null
+        }
+      },
+      "forbiddenGroup": {
+        "contractVersion": "1",
+        "envelopeKind": "read_group_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "cfo",
+        "policyEpoch": 8,
+        "subjectId": "usr_01J00000000000000000000002",
+        "action": "read_group",
+        "attemptKey": "att_z143_read_forbidden_03",
+        "intentDigest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "scope": {
+          "directionIds": [],
+          "period": "2026-12",
+          "snapshotId": "snap_01J00000000000000000000004",
+          "cursor": null,
+          "cursorValid": false,
+          "complete": false,
+          "total": null,
+          "emptyKind": "forbidden",
+          "reason": "permission_revoked"
+        },
+        "problem": {
+          "code": "aifina.auth.permission_revoked",
+          "status": 403,
+          "retryable": false,
+          "reason": "forbidden group must not look like confirmed empty"
+        }
+      }
+    },
+    {
+      "id": "Z147_batch_per_item_keys_revoke_and_tamper",
+      "description": "Batch records per-item result keys; accepted rows preserved, revoke stops subsequent items, tampered document key rejected with 409 payload mismatch.",
+      "batch": {
+        "contractVersion": "1",
+        "envelopeKind": "batch_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "chief_accountant",
+        "policyEpoch": 8,
+        "subjectId": "usr_01J00000000000000000000003",
+        "action": "review",
+        "attemptKey": "att_z147_batch_s1_01",
+        "intentDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "batch": {
+          "criterion": "statement:S1:unambiguous_selection",
+          "orderedKeys": ["S01", "S02", "S03"],
+          "stoppedReason": "permission_revoked",
+          "items": [
+            {
+              "rowKey": "S01",
+              "rowRevision": "r1",
+              "itemResultKey": "itm_z147_s01_r1_01",
+              "result": "accepted",
+              "effects": 1
+            },
+            {
+              "rowKey": "S02",
+              "rowRevision": "r1",
+              "itemResultKey": "itm_z147_s02_r1_02",
+              "result": "stopped_permission_revoked",
+              "effects": 0
+            },
+            {
+              "rowKey": "S03",
+              "rowRevision": "r1",
+              "itemResultKey": "itm_z147_s03_r1_03",
+              "result": "rejected_payload_mismatch",
+              "effects": 0
+            }
+          ]
+        }
+      },
+      "tamperedRetryProblem": {
+        "code": "aifina.idempotency.payload_mismatch",
+        "status": 409,
+        "retryable": false,
+        "reason": "reused attemptKey with substituted document key rejected"
+      }
+    },
+    {
+      "id": "Z152_signer_capability_and_receipt_after_expiry",
+      "description": "Clean browser reports capability absent with path to same draft. Supported installation selects second certificate (index 1), loses response, and recovers verified signature by receipt after 60s challenge expiry.",
+      "browserWithoutSigner": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "cloud_pg19",
+        "role": "chief_accountant",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J00000000000000000000003",
+        "action": "sign_document",
+        "objectId": "doc_01J000000000000000000000D1",
+        "sourceRevision": "v2",
+        "attemptKey": "att_z152_browser_01",
+        "intentDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+        "receiptId": null,
+        "result": "restricted_no_signer",
+        "effects": 0,
+        "signer": {
+          "capabilityPresent": false,
+          "selectedCertIndex": null,
+          "draftPath": "/documents/doc_01J000000000000000000000D1/draft",
+          "receiptVerified": false,
+          "challengeExpired": false
+        }
+      },
+      "supportedInstallReceiptRead": {
+        "contractVersion": "1",
+        "envelopeKind": "action_result",
+        "orgId": "org_01J0000000000000000000000A",
+        "placement": "local_sqlite3mc",
+        "role": "chief_accountant",
+        "policyEpoch": 7,
+        "subjectId": "usr_01J00000000000000000000003",
+        "action": "read_by_key",
+        "objectId": "doc_01J000000000000000000000D1",
+        "sourceRevision": "v2",
+        "attemptKey": "att_z152_desktop_cert2_02",
+        "priorAttemptKey": "att_z152_browser_01",
+        "intentDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "receiptId": "cmd_01J000000000000000000000R3",
+        "result": "signed_verified",
+        "effects": 1,
+        "signer": {
+          "capabilityPresent": true,
+          "selectedCertIndex": 1,
+          "draftPath": "/documents/doc_01J000000000000000000000D1/draft",
+          "receiptVerified": true,
+          "challengeExpired": true
+        }
+      }
+    },
+    {
+      "id": "Z155_client_core_compatibility_matrix",
+      "description": "Compatibility pairs across client and core versions. Incompatible client is blocked from writing and keeps prior confirmed effects readable via compatible entry.",
+      "pairs": [
+        {
+          "contractVersion": "1",
+          "envelopeKind": "compatibility_probe",
+          "orgId": "org_01J0000000000000000000000A",
+          "placement": "local_sqlite3mc",
+          "role": "cfo",
+          "policyEpoch": 7,
+          "subjectId": "usr_01J00000000000000000000002",
+          "action": "read_by_key",
+          "attemptKey": "att_z155_compat_old_new_01",
+          "intentDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "clientVersion": "0.9",
+          "coreVersion": "1.0",
+          "compatibility": {
+            "mode": "old_client_new_core",
+            "writeAllowed": false,
+            "readAllowed": true,
+            "actionPrompt": "read prior outcome allowed; upgrade client for new writes"
+          }
+        },
+        {
+          "contractVersion": "1",
+          "envelopeKind": "compatibility_probe",
+          "orgId": "org_01J0000000000000000000000A",
+          "placement": "cloud_pg19",
+          "role": "cfo",
+          "policyEpoch": 7,
+          "subjectId": "usr_01J00000000000000000000002",
+          "action": "read_by_key",
+          "attemptKey": "att_z155_compat_new_old_02",
+          "intentDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "clientVersion": "1.0",
+          "coreVersion": "0.9",
+          "compatibility": {
+            "mode": "new_client_old_core",
+            "writeAllowed": false,
+            "readAllowed": true,
+            "actionPrompt": "read compatible legacy fields only; block v1-only writes"
+          }
+        },
+        {
+          "contractVersion": "1",
+          "envelopeKind": "compatibility_probe",
+          "orgId": "org_01J0000000000000000000000A",
+          "placement": "cloud_pg19",
+          "role": "cfo",
+          "policyEpoch": 7,
+          "subjectId": "usr_01J00000000000000000000002",
+          "action": "read_by_key",
+          "attemptKey": "att_z155_compat_new_new_03",
+          "intentDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "clientVersion": "1.0",
+          "coreVersion": "1.0",
+          "compatibility": {
+            "mode": "new_client_new_core",
+            "writeAllowed": true,
+            "readAllowed": true,
+            "actionPrompt": null
+          }
+        },
+        {
+          "contractVersion": "1",
+          "envelopeKind": "compatibility_probe",
+          "orgId": "org_01J0000000000000000000000A",
+          "placement": "cloud_pg19",
+          "role": "cfo",
+          "policyEpoch": 7,
+          "subjectId": "usr_01J00000000000000000000002",
+          "action": "approve",
+          "attemptKey": "att_z155_incompat_client_04",
+          "intentDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "clientVersion": "0.1-legacy",
+          "coreVersion": "1.0",
+          "compatibility": {
+            "mode": "incompatible_client_core",
+            "writeAllowed": false,
+            "readAllowed": false,
+            "actionPrompt": "use supported client entry for contract v1"
+          },
+          "problem": {
+            "code": "aifina.contract.version_unsupported",
+            "status": 426,
+            "retryable": false,
+            "reason": "client lacks required contract v1 completeness and confirmation support"
+          }
+        }
+      ]
+    }
+  ]
+}
