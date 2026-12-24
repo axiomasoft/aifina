@@ -696,7 +696,7 @@ fn compute_line_total(
     })
 }
 
-mod spreadsheet;
+pub mod spreadsheet;
 
 #[cfg(test)]
 mod ordered_edit_tests {
