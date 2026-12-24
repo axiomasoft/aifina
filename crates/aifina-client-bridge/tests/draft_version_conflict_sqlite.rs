@@ -219,8 +219,67 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         (400, "aifina.validation.invalid_payload")
     );
 
-    // 3. F06-04: Race TWO independent author contexts via typed PrimaryDocHandlers (CommandBus).
-    let (res_a, res_b, win_key_base, lose_doc_pair) = {
+    // Rollback boundary A (before r1 -> r2): keep query_only ON throughout verification.
+    let pre_r2_dir = root.path().join("rollback_before_r2");
+    h.close().await?;
+    copy_store_dir(&h.dir, &pre_r2_dir)?;
+    h.core = Some(
+        open_local_core(
+            h.dir.clone(),
+            h.org.to_string(),
+            "in_memory_empty_test".into(),
+            KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+            h.seal.clone(),
+        )
+        .await?,
+    );
+    let pre_r2 = Native {
+        org: h.org.clone(),
+        core: Some(
+            open_local_core(
+                pre_r2_dir.to_string_lossy().into_owned(),
+                h.org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                h.seal.clone(),
+            )
+            .await?,
+        ),
+        dir: pre_r2_dir.to_string_lossy().into_owned(),
+        seal: h.seal.clone(),
+    };
+    {
+        let (pre_host, _, _, _) = pre_r2.handle().settlement_ports();
+        let tx = pre_host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        conn.execute_batch("PRAGMA query_only = ON;")?;
+        assert!(
+            conn.execute(
+                "UPDATE doc_header SET draft_revision = 99 WHERE org_id = ?1 AND id = ?2",
+                [h.org.as_str(), V_DOC],
+            )
+            .is_err()
+        );
+        let state: String = conn.query_row(
+            "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), V_DOC],
+            |r| r.get(0),
+        )?;
+        assert_eq!(state, "DRAFT|1|34050");
+        let ext_raw: String = conn.query_row(
+            "SELECT CAST(ext AS TEXT) FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), V_DOC],
+            |r| r.get(0),
+        )?;
+        let ext_val: Value = serde_json::from_str(&ext_raw)?;
+        assert_eq!(ext_val["resources"][V_LINE_2]["warehouseId"], WH_2);
+    }
+    // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
+    drop(pre_r2);
+
+    // 3. F06-04: Race TWO independent author contexts via typed PrimaryDocHandlers (CommandBus),
+    // retaining the actual losing author's TenantCtx for confirmation on r2.
+    let (res_a, res_b, authors, win_key_base, lose_doc_pair) = {
         let (host, bus, queries, base_ctx) = h.handle().settlement_ports();
         let owner = base_ctx?;
         let mut author_a = owner.clone();
@@ -263,15 +322,40 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
                 drop(barrier_tx);
             }
         );
-        (res_a, res_b, (doc_a, doc_b), (23_550_i64, 25_000_i64))
+        (
+            res_a,
+            res_b,
+            (author_a, author_b),
+            (doc_a, doc_b),
+            (23_550_i64, 25_000_i64),
+        )
     };
+    let (author_a, author_b) = authors;
     let (doc_a, doc_b) = win_key_base;
     let (sec_a, sec_b) = lose_doc_pair;
 
-    let (win_key, win_doc, win_second, lose_doc, lose_second, win_res, lose_res) =
+    let (win_key, win_doc, win_second, lose_doc, lose_second, win_res, lose_res, lose_actor) =
         match (res_a, res_b) {
-            (Ok(w), Err(l)) => ("save-dev-a-typed-1", doc_a, sec_a, doc_b, sec_b, w, l),
-            (Err(l), Ok(w)) => ("save-dev-b-typed-1", doc_b, sec_b, doc_a, sec_a, w, l),
+            (Ok(w), Err(l)) => (
+                "save-dev-a-typed-1",
+                doc_a,
+                sec_a,
+                doc_b,
+                sec_b,
+                w,
+                l,
+                author_b,
+            ),
+            (Err(l), Ok(w)) => (
+                "save-dev-b-typed-1",
+                doc_b,
+                sec_b,
+                doc_a,
+                sec_a,
+                w,
+                l,
+                author_a,
+            ),
             other => {
                 return Err(
                     format!("expected exactly one winner and one conflict: {other:?}").into(),
@@ -306,7 +390,7 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
     // F06-01: Verify winner's DTO new_version == 2 directly on replay after close/reopen.
     h.reopen().await?;
     let replay_dto = h
-        .send_dto(save_call(win_key, 1, win_doc))
+        .send_dto(save_call(win_key, 1, win_doc.clone()))
         .await
         .map_err(|e| format!("{e:?}"))?;
     assert!(replay_dto.idempotency_replayed);
@@ -346,7 +430,7 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         )
         .await?,
     );
-    let mut rb = Native {
+    let rb = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
@@ -384,8 +468,7 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         .is_empty()
     );
     {
-        let (rb_host, _, rb_reads, rb_ctx) = rb.handle().settlement_ports();
-        let rb_owner = rb_ctx?;
+        let (rb_host, _, _, _) = rb.handle().settlement_ports();
         let tx = rb_host.begin_immediate_write().await?;
         let conn = tx.conn()?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
@@ -394,13 +477,71 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
                 "UPDATE doc_header SET draft_revision = 99 WHERE org_id = ?1 AND id = ?2",
                 [h.org.as_str(), V_DOC],
             )
-            .is_err()
+            .is_err(),
+            "query_only r2 rollback copy must block writes"
         );
-        conn.execute_batch("PRAGMA query_only = OFF;")?;
-        drop(tx);
-        let read_r2 = rb_reads
+        let state: String = conn.query_row(
+            "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), V_DOC],
+            |r| r.get(0),
+        )?;
+        assert_eq!(state, format!("DRAFT|2|{win_total}"));
+        let ext_raw: String = conn.query_row(
+            "SELECT CAST(ext AS TEXT) FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), V_DOC],
+            |r| r.get(0),
+        )?;
+        let ext_val: Value = serde_json::from_str(&ext_raw)?;
+        assert_eq!(ext_val["resources"][V_LINE_1]["warehouseId"], WH_1);
+        assert_eq!(ext_val["resources"][V_LINE_2]["warehouseId"], WH_2);
+        let lines: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT line_no||'|'||id||'|'||gross_minor FROM doc_primary_line WHERE org_id=?1 AND document_id='{V_DOC}' ORDER BY line_no"
+            ))?
+            .query_map([h.org.as_str()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(
+            lines,
+            [
+                format!("1|{V_LINE_1}|10000"),
+                format!("2|{V_LINE_2}|{win_second}"),
+            ]
+        );
+        let receipts_cnt: i64 = conn.query_row(
+            "SELECT count(*) FROM local_cmd_receipt WHERE org_id=?1 AND command_type IN ('docs.create_primary','docs.save_primary')",
+            [h.org.as_str()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(receipts_cnt, 2);
+        // NOTE: PRAGMA query_only remains ON; never toggled OFF on the frozen rollback copy.
+    }
+    // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
+    drop(rb);
+
+    // Reconciled rollback target after halting new ops: preserves r2, history, both lines, and resources.
+    let reconciled_r2_dir = root.path().join("rollback_reconciled_r2");
+    copy_store_dir(&rollback_dir.to_string_lossy(), &reconciled_r2_dir)?;
+    let mut reconciled_r2 = Native {
+        org: h.org.clone(),
+        core: Some(
+            open_local_core(
+                reconciled_r2_dir.to_string_lossy().into_owned(),
+                h.org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                h.seal.clone(),
+            )
+            .await?,
+        ),
+        dir: reconciled_r2_dir.to_string_lossy().into_owned(),
+        seal: h.seal.clone(),
+    };
+    {
+        let (_, _, rec_reads, rec_ctx) = reconciled_r2.handle().settlement_ports();
+        let rec_owner = rec_ctx?;
+        let read_r2 = rec_reads
             .execute(
-                &rb_owner,
+                &rec_owner,
                 QueryRequest {
                     view_key: "docs.primary".into(),
                     filters: json!({"id": V_DOC}),
@@ -414,8 +555,64 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
             read_r2["header"]["totals"]["gross"]["minor"],
             win_total.to_string()
         );
+        assert_eq!(read_r2["lines"].as_array().map(Vec::len), Some(2));
+        let wb_r2 = rec_reads
+            .execute(
+                &rec_owner,
+                QueryRequest {
+                    view_key: "docs.workbench.drafts".into(),
+                    filters: json!({"id": format!("={V_DOC}")}),
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await?
+            .data;
+        assert_eq!(wb_r2["items"][0]["revision"], 2);
+        assert_eq!(
+            wb_r2["items"][0]["resources"][V_LINE_1]["warehouseId"],
+            WH_1
+        );
+        assert_eq!(
+            wb_r2["items"][0]["resources"][V_LINE_2]["warehouseId"],
+            WH_2
+        );
     }
-    rb.close().await?;
+    reconciled_r2.close().await?;
+
+    // F06-02: Conflict diff when document is IDENTICAL and ONLY resources differ (line 2 warehouse).
+    let res_only_err = dispatch_command(
+        h.handle(),
+        envelope(
+            &h.org,
+            save_call_with_resources(
+                "save-resource-only-conflict-1",
+                1,
+                win_doc.clone(),
+                json!({
+                    (V_LINE_1): res_entry(WH_1, SKU_1),
+                    (V_LINE_2): res_entry(WH_1, SKU_2)
+                }),
+            ),
+        )?,
+    )
+    .await
+    .err()
+    .ok_or("stale revision with differing resource map must conflict with resource diff")?;
+    assert_eq!(
+        (res_only_err.status, res_only_err.code.as_str()),
+        (409, "aifina.ledger.draft_revision_conflict")
+    );
+    assert!(
+        res_only_err
+            .field_errors
+            .iter()
+            .any(|v| v.field_pointer == format!("/resources/{V_LINE_2}")
+                && v.message.contains(WH_2)
+                && v.message.contains(WH_1)),
+        "missing /resources/{V_LINE_2} diff: {:?}",
+        res_only_err.field_errors
+    );
 
     // F06-02: Conflict diff with SAME gross (qty 2 * price/2) and changed header doc_signed_on!
     let half_win = win_second / 2;
@@ -511,13 +708,33 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         assert!(peer_err.violations.is_empty());
     }
 
-    // F06-01: Losing author confirms their ACTUAL saved document on r2 -> DTO new_version == 3!
-    let confirm_dto = h
-        .send_dto(save_call("save-confirm-r2", 2, lose_doc))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(!confirm_dto.idempotency_replayed);
-    assert_eq!(confirm_dto.new_version, 3);
+    // F06-04: Losing author confirms their ACTUAL saved document on r2 strictly in lose_actor context -> r3!
+    let mut lose_confirm_ctx = lose_actor.clone();
+    lose_confirm_ctx.correlation_id = CommandReceiptId::generate();
+    let confirm_receipt = {
+        let (_, bus, queries, _) = h.handle().settlement_ports();
+        let handler = PrimaryDocHandlers(CqrsRepository {
+            commands: bus,
+            queries: &queries,
+        });
+        handler
+            .dispatch(
+                &lose_confirm_ctx,
+                CommandEnvelope {
+                    command_key: "docs.save_primary".into(),
+                    idempotency_key: "metadata-contract-save-confirm-r2".into(),
+                    payload: json!({
+                        "expectedDraftRevision": 2,
+                        "document": &lose_doc
+                    }),
+                },
+            )
+            .await
+            .map_err(|e| format!("losing author confirm failed: {e:?}"))?
+    };
+    assert!(!confirm_receipt.idempotency_replayed);
+    assert_eq!(confirm_receipt.data["draftRevision"], 3);
+    assert_eq!(confirm_receipt.data["newVersion"], 3);
     assert_eq!(
         h.rows(&format!(
             "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=$1 AND id='{V_DOC}'"
@@ -525,6 +742,85 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         .await?,
         [format!("DRAFT|3|{}", 10_000 + lose_second)]
     );
+
+    // F06-03: Empty resources map `{}` on a non-empty 2-line receipt MUST be rejected (422),
+    // leaving r3, both lines, and original warehouses untouched.
+    let (empty_res_st, empty_res_cd, _) = h
+        .send(save_call_with_resources(
+            "save-empty-res-rejected-1",
+            3,
+            lose_doc.clone(),
+            json!({}),
+        ))
+        .await
+        .err()
+        .ok_or("empty resources map on non-empty draft must be rejected")?;
+    assert_eq!(
+        (empty_res_st, empty_res_cd.as_str()),
+        (422, "aifina.validation.invalid_payload")
+    );
+    assert_eq!(
+        h.rows(&format!(
+            "SELECT CAST(draft_revision AS TEXT) FROM doc_header WHERE org_id=$1 AND id='{V_DOC}'"
+        ))
+        .await?,
+        ["3"]
+    );
+    {
+        let (_, _, reads, ctx) = h.handle().settlement_ports();
+        let owner = ctx?;
+        let wb = reads
+            .execute(
+                &owner,
+                QueryRequest {
+                    view_key: "docs.workbench.drafts".into(),
+                    filters: json!({"id": format!("={V_DOC}")}),
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await?
+            .data;
+        assert_eq!(wb["items"][0]["resources"][V_LINE_1]["warehouseId"], WH_1);
+        assert_eq!(wb["items"][0]["resources"][V_LINE_2]["warehouseId"], WH_2);
+    }
+
+    // F06-03: If stored ext.resources is already empty `{}`, omitting `resources` on update is ALSO rejected (422).
+    let saved_ext = h
+        .rows(&format!(
+            "SELECT CAST(ext AS TEXT) FROM doc_header WHERE org_id=$1 AND id='{V_DOC}'"
+        ))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("missing ext")?;
+    let mut cleared_ext: Value = serde_json::from_str(&saved_ext)?;
+    cleared_ext["resources"] = json!({});
+    let cleared_sql = format!(
+        "UPDATE doc_header SET ext='{}' WHERE org_id='{}' AND id='{V_DOC}'",
+        serde_json::to_string(&cleared_ext)?.replace('\'', "''"),
+        h.org
+    );
+    h.batch(&cleared_sql).await?;
+    let (omitted_st, omitted_cd, _) = h
+        .send(save_call(
+            "save-omitted-on-empty-ext-1",
+            3,
+            lose_doc.clone(),
+        ))
+        .await
+        .err()
+        .ok_or("omitted resources against stored empty map must be rejected")?;
+    assert_eq!(
+        (omitted_st, omitted_cd.as_str()),
+        (422, "aifina.validation.invalid_payload")
+    );
+    let restore_sql = format!(
+        "UPDATE doc_header SET ext='{}' WHERE org_id='{}' AND id='{V_DOC}'",
+        saved_ext.replace('\'', "''"),
+        h.org
+    );
+    h.batch(&restore_sql).await?;
 
     // F06-03: Replacing line 2 ID WITHOUT updated resources is rejected (422) BEFORE write.
     let renamed_doc = doc_with_lines(

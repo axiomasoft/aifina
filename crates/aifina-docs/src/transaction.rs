@@ -61,6 +61,7 @@ pub async fn command<T: PrimaryTransaction>(
                             ctx,
                             &doc,
                             expected_revision,
+                            resources.as_ref(),
                         )
                         .await);
                     }

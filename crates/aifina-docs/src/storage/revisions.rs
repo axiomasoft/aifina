@@ -37,9 +37,7 @@ pub(crate) async fn sync_resources_for_replace(
             )
             .with_status(422));
         }
-        if !resources.is_empty()
-            && let Some(missing) = doc.lines.iter().find(|l| !resources.contains_key(&l.id))
-        {
+        if let Some(missing) = doc.lines.iter().find(|l| !resources.contains_key(&l.id)) {
             return Err(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
                 format!("resource required for line {}", missing.id),
@@ -70,9 +68,7 @@ pub(crate) async fn sync_resources_for_replace(
         return Ok(());
     }
 
-    if let Some(existing) = ext.get("resources").and_then(Value::as_object)
-        && !existing.is_empty()
-    {
+    if let Some(existing) = ext.get("resources").and_then(Value::as_object) {
         if let Some(orphan) = existing.keys().find(|k| !line_ids.contains(k.as_str())) {
             return Err(ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
@@ -114,16 +110,17 @@ fn fmt_opt<T: std::fmt::Display>(v: Option<T>) -> String {
     v.map_or_else(|| "null".into(), |x| x.to_string())
 }
 
-/// Build a scoped revision conflict with header, line, quantity, price, rate, and advance diffs.
+/// Build a scoped revision conflict with header, line, quantity, price, rate, resource, and advance diffs.
 pub(crate) async fn draft_conflict(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     submitted: &PrimaryDocument,
     expected_revision: i64,
+    submitted_resources: Option<&BTreeMap<PrefixedUlid, Resource>>,
 ) -> ProblemDetails {
     let rows = match db
         .rows(
-            "SELECT status,CAST(draft_revision AS TEXT) AS revision,direction_id FROM doc_header WHERE org_id=$1 AND id=$2",
+            "SELECT status,CAST(draft_revision AS TEXT) AS revision,direction_id,CAST(ext AS TEXT) AS ext FROM doc_header WHERE org_id=$1 AND id=$2",
             vec![ctx.org_id.as_str().into(), submitted.header.id.as_str().into()],
         )
         .await
@@ -298,6 +295,37 @@ pub(crate) async fn draft_conflict(
         let cur_a = canonicalize_jcs_string(&current.advance_invoices).unwrap_or_default();
         let sub_a = canonicalize_jcs_string(&submitted.advance_invoices).unwrap_or_default();
         push_diff(&mut violations, "/advance_invoices".into(), cur_a, sub_a);
+    }
+    if let Some(sub_res) = submitted_resources {
+        let cur_ext: Value = row
+            .get("ext")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        let cur_map: BTreeMap<String, Value> = cur_ext
+            .get("resources")
+            .and_then(Value::as_object)
+            .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        let sub_map: BTreeMap<String, Value> = sub_res
+            .iter()
+            .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|val| (k.to_string(), val)))
+            .collect();
+        let keys: BTreeSet<&str> = cur_map
+            .keys()
+            .chain(sub_map.keys())
+            .map(String::as_str)
+            .collect();
+        for key in keys {
+            let cur_s = cur_map
+                .get(key)
+                .and_then(|v| canonicalize_jcs_string(v).ok())
+                .unwrap_or_else(|| "absent".into());
+            let sub_s = sub_map
+                .get(key)
+                .and_then(|v| canonicalize_jcs_string(v).ok())
+                .unwrap_or_else(|| "absent".into());
+            push_diff(&mut violations, format!("/resources/{key}"), cur_s, sub_s);
+        }
     }
 
     ProblemDetails::from_code(
