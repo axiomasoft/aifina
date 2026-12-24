@@ -25,22 +25,28 @@ const ACC: [&str; 3] = [
     "40702810200000000003",
 ];
 
-struct Fixture {
-    ctx: TenantCtx,
-    cid: PaymentId,
-    account: Account,
-    j: [JournalEntryId; 2],
+pub(super) struct Fixture {
+    pub(super) ctx: TenantCtx,
+    pub(super) cid: PaymentId,
+    pub(super) account: Account,
+    pub(super) j: [JournalEntryId; 2],
 }
 
 type DbRes<T> = Result<T, ProblemDetails>;
-struct Db<'a>(SqlTx<'a>, &'a Fixture);
+pub(super) struct Db<'a>(pub(super) SqlTx<'a>, pub(super) &'a Fixture);
 
-impl Db<'_> {
-    async fn load(&mut self, acc: &PrefixedUlid) -> DbRes<Vec<StatementRow>> {
+impl<'a> Db<'a> {
+    pub(super) fn new(tx: &'a rusqlite::Transaction<'a>, f: &'a Fixture) -> Self {
+        Self(SqlTx(tx), f)
+    }
+    pub(super) fn tx(&mut self) -> &mut SqlTx<'a> {
+        &mut self.0
+    }
+    pub(super) async fn load(&mut self, acc: &PrefixedUlid) -> DbRes<Vec<StatementRow>> {
         let args = vec![self.1.ctx.org_id.as_str().into(), acc.as_str().into()];
         rows::load(&mut self.0, &self.1.ctx, "AND account_id=$2", args).await
     }
-    async fn poll(&mut self, a: &str, p: DateRange, e: Vec<Raw>) -> DbRes<String> {
+    pub(super) async fn poll(&mut self, a: &str, p: DateRange, e: Vec<Raw>) -> DbRes<String> {
         import_poll(&mut self.0, &self.1.ctx, &self.1.cid, &batch(a, p, e)).await
     }
 }
@@ -57,7 +63,7 @@ fn ulid(p: &str, n: u64) -> Result<PrefixedUlid, Err> {
     Ok(PrefixedUlid::from_parts(p, 1, 0, n)?)
 }
 
-fn setup() -> Result<(Connection, Fixture), Err> {
+pub(super) fn setup() -> Result<(Connection, Fixture), Err> {
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     let (org_id, cid) = (OrgId::from_parts(1, 0, 1), PaymentId::from_parts(1, 0, 9));
