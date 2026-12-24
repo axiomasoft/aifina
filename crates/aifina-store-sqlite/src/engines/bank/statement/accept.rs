@@ -528,7 +528,7 @@ pub(crate) async fn accept_selection_with_hook(
 }
 
 /// CQRS query key for reading an account acceptance receipt by `intentKey`.
-pub(crate) const READ_RECEIPT_QUERY: &str = "bank.statements.attempt.receipt";
+pub(crate) use aifina_treasury::statement_import::READ_RECEIPT_QUERY;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

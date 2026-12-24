@@ -35,6 +35,8 @@ pub const READ_ATTEMPT_QUERY: &str = "bank.statements.attempt";
 pub const LOOKUP_BY_INTENT_QUERY: &str = "bank.statements.attempt.by_intent";
 /// Read permitted unprocessed lines with reason codes and remediation actions.
 pub const UNPROCESSED_REPORT_QUERY: &str = "bank.statements.attempt.unprocessed";
+/// Read an account acceptance receipt by caller intent key.
+pub const READ_RECEIPT_QUERY: &str = "bank.statements.attempt.receipt";
 
 /// Transport channel pairing a thin client renderer with the unified Rust core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

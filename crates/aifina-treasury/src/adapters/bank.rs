@@ -90,6 +90,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY
             | crate::statement_import::UNPROCESSED_REPORT_QUERY
+            | crate::statement_import::READ_RECEIPT_QUERY
     )
     .then_some("bank.statement.read")
 }
