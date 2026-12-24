@@ -86,6 +86,17 @@ import {
   type GlobalPaletteScope,
   type GlobalPaletteStatus,
 } from './globalPaletteSearch';
+import {
+  ORG_PLUGINS_DISABLED_MESSAGE,
+  ORG_PLUGINS_FORBIDDEN_MESSAGE,
+  OrgAdminPluginsPanel,
+  isPluginActionAllowed,
+  mergeOrgPlugins,
+  readOrgAdminRoute,
+  writeOrgAdminRoute,
+  type OrgPluginItem,
+  type OrgPluginsStatus,
+} from './orgAdminPlugins';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -169,6 +180,12 @@ const SECTION_LABELS:Record<string,string>={
   assets_stock:'Активы и склад',
   close:'Закрытие месяца',
   reports:'Отчёты',
+  roles:'Сотрудники и доступ',
+  plugins:'Расширения',
+  studio:'Разработка',
+  org_settings:'Компания',
+  licensing:'Лицензии',
+  system:'Система',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
 function readMetaString(source:object|undefined,keys:readonly string[]):string {
@@ -296,6 +313,240 @@ const paletteScope=shallowRef<GlobalPaletteScope|null>(null);
 let paletteRequestSeq=0;
 let paletteContextEpoch=0;
 let paletteAbort:AbortController|null=null;
+const adminPluginsStatus=ref<OrgPluginsStatus>('idle');
+const adminPluginsItems=shallowRef<OrgPluginItem[]>([]);
+const adminPluginSelected=shallowRef<OrgPluginItem|null>(null);
+const adminPluginsCanRead=ref(false);
+const adminPluginsCanEnable=ref(false);
+const adminPluginsComplete=ref(false);
+const adminPluginsNextCursor=ref<string|null>(null);
+const adminPluginsError=ref('');
+const adminPluginsSupportRef=ref('');
+const adminPluginsNotice=ref('');
+const adminPluginsFocusModuleId=ref('');
+let adminPluginsRequestSeq=0;
+let adminPluginsAbort:AbortController|null=null;
+function resetAdminPluginsState(clearUrl=false){
+  adminPluginsAbort?.abort();
+  adminPluginsAbort=null;
+  adminPluginsRequestSeq++;
+  adminPluginsStatus.value='idle';
+  adminPluginsItems.value=[];
+  adminPluginSelected.value=null;
+  adminPluginsCanRead.value=false;
+  adminPluginsCanEnable.value=false;
+  adminPluginsComplete.value=false;
+  adminPluginsNextCursor.value=null;
+  adminPluginsError.value='';
+  adminPluginsSupportRef.value='';
+  adminPluginsNotice.value='';
+  adminPluginsFocusModuleId.value='';
+  if(clearUrl)writeOrgAdminRoute({section:'',pluginId:''},'replace');
+}
+async function loadOrgPlugins(opts:{cursor?:string;resetSelected?:boolean;requestedPluginId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!props.api.listOrgPlugins){
+    adminPluginsStatus.value='unconfigured';
+    adminPluginsItems.value=[];
+    adminPluginSelected.value=null;
+    adminPluginsCanRead.value=false;
+    adminPluginsCanEnable.value=false;
+    adminPluginsComplete.value=false;
+    adminPluginsNextCursor.value=null;
+    adminPluginsError.value='';
+    adminPluginsSupportRef.value='';
+    return;
+  }
+  adminPluginsAbort?.abort();
+  const controller=new AbortController();
+  adminPluginsAbort=controller;
+  const reqSeq=++adminPluginsRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  adminPluginsStatus.value=isAppend?'loading_more':'loading';
+  adminPluginsError.value='';
+  adminPluginsSupportRef.value='';
+  if(!isAppend){
+    adminPluginsNotice.value='';
+    if(opts.resetSelected!==false)adminPluginSelected.value=null;
+  }
+  try{
+    const resp=await props.api.listOrgPlugins(
+      {orgId:org,...(opts.cursor?{cursor:opts.cursor}:{}),limit:20},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==adminPluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetAdminPluginsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetAdminPluginsState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    adminPluginsCanRead.value=resp.canReadCatalog;
+    adminPluginsCanEnable.value=resp.canEnableOrg;
+    if(!resp.canReadCatalog){
+      adminPluginsItems.value=[];
+      adminPluginSelected.value=null;
+      adminPluginsComplete.value=false;
+      adminPluginsNextCursor.value=null;
+      adminPluginsStatus.value='forbidden';
+      adminPluginsError.value=ORG_PLUGINS_FORBIDDEN_MESSAGE;
+      return;
+    }
+    const merged=isAppend?mergeOrgPlugins(adminPluginsItems.value,resp.items):[...resp.items];
+    const normalized=merged.map(item=>isModuleEpochActive(item.moduleId,item.generation)?item:{
+      ...item,
+      mode:'DISABLED' as const,
+      unavailableReason:item.unavailableReason||ORG_PLUGINS_DISABLED_MESSAGE,
+    });
+    adminPluginsItems.value=normalized;
+    adminPluginsComplete.value=resp.complete;
+    adminPluginsNextCursor.value=resp.nextCursor??null;
+    adminPluginsStatus.value=normalized.length===0&&resp.complete?'empty':'ok';
+    const wanted=opts.requestedPluginId??'';
+    if(wanted){
+      const match=normalized.find(i=>i.moduleId===wanted);
+      if(match){
+        adminPluginSelected.value=match;
+      } else {
+        // Never auto-substitute another module when requested plugin is gone.
+        adminPluginSelected.value=null;
+        adminPluginsNotice.value='Запрошенный модуль недоступен в каталоге компании.';
+      }
+    } else if(adminPluginSelected.value){
+      const cur=adminPluginSelected.value;
+      const refreshed=normalized.find(i=>i.moduleId===cur.moduleId);
+      adminPluginSelected.value=refreshed??null;
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==adminPluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      adminPluginsItems.value=[];
+      adminPluginSelected.value=null;
+      adminPluginsCanRead.value=false;
+      adminPluginsCanEnable.value=false;
+      adminPluginsComplete.value=false;
+      adminPluginsNextCursor.value=null;
+      adminPluginsNotice.value='';
+      adminPluginsStatus.value='forbidden';
+      adminPluginsError.value=ORG_PLUGINS_FORBIDDEN_MESSAGE;
+      if(e instanceof PersonaProblem)adminPluginsSupportRef.value=safeRef(e.requestId);
+      return;
+    }
+    adminPluginsStatus.value='error';
+    adminPluginsError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить каталог модулей компании.';
+    adminPluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAppend && adminPluginsFocusModuleId.value===''){
+      adminPluginsFocusModuleId.value=adminPluginsItems.value[0]?.moduleId??'';
+    }
+  }finally{
+    if(adminPluginsAbort===controller)adminPluginsAbort=null;
+  }
+}
+async function reviewOrgPlugin(moduleId:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!adminPluginsCanRead.value){
+    adminPluginsStatus.value='forbidden';
+    adminPluginsError.value=ORG_PLUGINS_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const existing=adminPluginsItems.value.find(i=>i.moduleId===moduleId);
+  if(!props.api.reviewOrgPlugin){
+    if(existing){
+      adminPluginSelected.value=existing;
+      adminPluginsFocusModuleId.value=moduleId;
+      writeOrgAdminRoute({section:'plugins',pluginId:moduleId},'push');
+    }
+    return;
+  }
+  const seq=scopeSeq.value;
+  const reqSeq=++adminPluginsRequestSeq;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const signal=session.value?.signal;
+  try{
+    const res=await props.api.reviewOrgPlugin(
+      {orgId:org,moduleId,...(existing?{version:existing.version}:{})},
+      signal,
+    );
+    if(signal?.aborted||reqSeq!==adminPluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && res.orgId && res.orgId!==org) || (org && res.module.orgId && res.module.orgId!==org)){
+      resetAdminPluginsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetAdminPluginsState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    const mod=isModuleEpochActive(res.module.moduleId,res.module.generation)?res.module:{
+      ...res.module,
+      mode:'DISABLED' as const,
+      unavailableReason:res.module.unavailableReason||ORG_PLUGINS_DISABLED_MESSAGE,
+    };
+    adminPluginsItems.value=adminPluginsItems.value.some(i=>i.moduleId===mod.moduleId)
+      ? adminPluginsItems.value.map(i=>i.moduleId===mod.moduleId?mod:i)
+      : [...adminPluginsItems.value,mod];
+    adminPluginSelected.value=mod;
+    adminPluginsNotice.value=mod.mode==='DISABLED'?(mod.unavailableReason||ORG_PLUGINS_DISABLED_MESSAGE):'';
+    adminPluginsFocusModuleId.value=mod.moduleId;
+    writeOrgAdminRoute({section:'plugins',pluginId:mod.moduleId},'push');
+  }catch(e){
+    if(signal?.aborted||reqSeq!==adminPluginsRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      adminPluginsItems.value=[];
+      adminPluginSelected.value=null;
+      adminPluginsCanRead.value=false;
+      adminPluginsCanEnable.value=false;
+      adminPluginsNotice.value='';
+      adminPluginsStatus.value='forbidden';
+      adminPluginsError.value=ORG_PLUGINS_FORBIDDEN_MESSAGE;
+      if(e instanceof PersonaProblem)adminPluginsSupportRef.value=safeRef(e.requestId);
+      return;
+    }
+    adminPluginsNotice.value=e instanceof PersonaProblem?e.message:'Не удалось проверить модуль компании.';
+    adminPluginsSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    adminPluginsFocusModuleId.value=moduleId;
+  }
+}
+function runOrgPluginAction(moduleId:string){
+  const item=adminPluginsItems.value.find(i=>i.moduleId===moduleId)??adminPluginSelected.value;
+  if(!item||!isPluginActionAllowed(item)||!isModuleEpochActive(item.moduleId,item.generation)){
+    adminPluginsNotice.value=item?.unavailableReason||ORG_PLUGINS_DISABLED_MESSAGE;
+    adminPluginsFocusModuleId.value=moduleId;
+    return;
+  }
+  actionResult.value={
+    status:'ok',
+    receiver:'extension',
+    message:`Действие «${item.actionLabel??item.actionId??'review'}» доступно для модуля «${item.title}».`,
+  };
+  emit('action',item.actionId??'review_module',item.moduleId);
+}
+function closeOrgPluginDetail(){
+  const prevId=adminPluginSelected.value?.moduleId??'';
+  adminPluginSelected.value=null;
+  writeOrgAdminRoute({section:'plugins',pluginId:''},'replace');
+  if(prevId){
+    adminPluginsFocusModuleId.value='';
+    void nextTick(()=>{
+      adminPluginsFocusModuleId.value=prevId;
+    });
+  }
+}
+function openOrgPluginsCatalog(){
+  if(!adminPluginsCanRead.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  void loadOrgPlugins({resetSelected:true});
+}
 function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
   const reg=registry.value as unknown as {isModuleActive?:(id:string,ver?:number)=>boolean};
   return typeof reg.isModuleActive==='function'?reg.isModuleActive(moduleId,expectedVersion):true;
@@ -525,6 +776,7 @@ function lockProtectedView(
     reset(true);
   } else {
     resetGlobalPalette(true);
+    resetAdminPluginsState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -662,6 +914,7 @@ function makeSaveIdempotencyKey():string {
 function clearRoleContextUrlParams(clearPeriod=true){
   writeRoleRoute({role:''},'replace');
   writeOwnerRoute({section:'',filter:'',row:''},'replace');
+  writeOrgAdminRoute({section:'',pluginId:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -1731,7 +1984,21 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       ? root.querySelector<HTMLElement>('[data-af-day="'+CSS.escape(activeDay.value)+'"]')
       : null;
     if(scrollAndFocus(dayEl))return;
-    if(active.value?.role==='owner'){
+    if(active.value?.role==='org_admin'){
+    const adminRoute=readOrgAdminRoute();
+    const allowed=active.value.navSections??[];
+    if(adminRoute.section && allowed.includes(adminRoute.section)){
+      section.value=adminRoute.section;
+      if(adminRoute.section==='plugins'){
+        void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      }
+    } else if(adminRoute.section){
+      const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
+      section.value=fallback;
+      resetAdminPluginsState(false);
+    }
+  }
+  if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
     }
@@ -2275,6 +2542,7 @@ function reset(clearOrgState=false) {
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
     resetGlobalPalette(true);
+    resetAdminPluginsState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -2475,6 +2743,17 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     page.value=result;
     if(activate && choices.value.length>1){
       writeRoleRoute({role:d.role},prevRole && prevRole!==d.role?'push':'replace');
+    }
+    if(d.role==='org_admin'){
+      const adminRoute=readOrgAdminRoute();
+      const allowed=d.navSections??[];
+      const targetSection=adminRoute.section && allowed.includes(adminRoute.section)
+        ? adminRoute.section
+        : (allowed.includes('roles')?'roles':(allowed[0]??''));
+      section.value=targetSection;
+      if(targetSection==='plugins'){
+        void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      }
     }
     if(d.role==='owner'){
       const cashRoute=readCashDayRoute();
@@ -3178,6 +3457,20 @@ function onPopState(){
     returnToGlobalPalette();
     return;
   }
+  if(active.value?.role==='org_admin'){
+    const adminRoute=readOrgAdminRoute();
+    const allowed=active.value.navSections??[];
+    if(adminRoute.section && allowed.includes(adminRoute.section)){
+      section.value=adminRoute.section;
+      if(adminRoute.section==='plugins'){
+        void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      }
+    } else if(adminRoute.section){
+      const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
+      section.value=fallback;
+      resetAdminPluginsState(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -3250,6 +3543,20 @@ function onPopState(){
 function navigate(name:string) {
   domain.value='';
   if(panel.value)closePanel(false);
+  if(active.value?.role==='org_admin'){
+    const adminRoute=readOrgAdminRoute();
+    const allowed=active.value.navSections??[];
+    if(adminRoute.section && allowed.includes(adminRoute.section)){
+      section.value=adminRoute.section;
+      if(adminRoute.section==='plugins'){
+        void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      }
+    } else if(adminRoute.section){
+      const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
+      section.value=fallback;
+      resetAdminPluginsState(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const resolved=resolveOwnerRoute(name);
     if(resolved.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
@@ -3267,6 +3574,14 @@ function navigate(name:string) {
   }
   section.value=name;
   if(!wide.value)menuOpen.value=false;
+  if(active.value?.role==='org_admin'){
+    writeOrgAdminRoute({section:name,pluginId:''},'push');
+    if(name==='plugins'){
+      void loadOrgPlugins({resetSelected:true});
+      return;
+    }
+    resetAdminPluginsState(false);
+  }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
     const target=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]') ?? contentEl.value;
@@ -3551,6 +3866,16 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
     paletteRequestSeq++;
     paletteContextEpoch++;
   }
+  if(epoch.state!=='ACTIVE' && adminPluginsItems.value.some(i=>i.moduleId===id)){
+    const updated=adminPluginsItems.value.map(item=>item.moduleId===id
+      ? {...item,mode:'DISABLED' as const,unavailableReason:item.unavailableReason||ORG_PLUGINS_DISABLED_MESSAGE}
+      : item);
+    adminPluginsItems.value=updated;
+    if(adminPluginSelected.value?.moduleId===id){
+      adminPluginSelected.value=updated.find(i=>i.moduleId===id)??null;
+    }
+    adminPluginsNotice.value=ORG_PLUGINS_DISABLED_MESSAGE;
+  }
 }});
 </script>
 
@@ -3735,6 +4060,27 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
         <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
+        <OrgAdminPluginsPanel
+          v-else-if="page && active?.role==='org_admin' && section==='plugins'"
+          :status="adminPluginsStatus"
+          :items="adminPluginsItems"
+          :selected="adminPluginSelected"
+          :can-read-catalog="adminPluginsCanRead"
+          :can-enable-org="adminPluginsCanEnable"
+          :complete="adminPluginsComplete"
+          :next-cursor="adminPluginsNextCursor"
+          :error="adminPluginsError"
+          :support-ref="adminPluginsSupportRef"
+          :notice="adminPluginsNotice"
+          :focus-module-id="adminPluginsFocusModuleId"
+          :on-review="id=>void reviewOrgPlugin(id)"
+          :on-run-action="id=>runOrgPluginAction(id)"
+          :on-load-more="()=>adminPluginsNextCursor && void loadOrgPlugins({cursor:adminPluginsNextCursor,resetSelected:false})"
+          :on-open-catalog="openOrgPluginsCatalog"
+          :on-reload="()=>void loadOrgPlugins({resetSelected:false})"
+          :on-close-detail="closeOrgPluginDetail"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
