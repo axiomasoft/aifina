@@ -2,6 +2,7 @@
 pub mod ar_bayesian_scorer;
 pub mod b2c_projector;
 pub mod cash_gap_engine;
+pub mod commitment_lineage;
 pub mod free_cash_b0;
 pub mod owner_liquidity;
 pub mod query;
