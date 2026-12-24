@@ -138,6 +138,22 @@ import {
   type WarehouseStockLot,
   type WarehouseStockStatus,
 } from './warehouseStock';
+import {
+  WAREHOUSE_SELLERS_BASIS_DENIED_MESSAGE,
+  WAREHOUSE_SELLERS_DIRECTION_MISMATCH_MESSAGE,
+  WAREHOUSE_SELLERS_FORBIDDEN_MESSAGE,
+  WAREHOUSE_SELLERS_REVOKED_MESSAGE,
+  WarehouseSellersPanel,
+  computeSellerReconciliation,
+  mergeSellerLines,
+  mergeSellerReports,
+  readWarehouseSellersRoute,
+  writeWarehouseSellersRoute,
+  type SellerReportListItem,
+  type SellerReportReconciliation,
+  type SellerReportStatus,
+  type SellerReportSummary,
+} from './warehouseSellers';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -1164,6 +1180,279 @@ function closeStockLotMoves(){
     });
   }
 }
+const wmsSellerStatus=ref<SellerReportStatus>('idle');
+const wmsCabinetId=ref('');
+const wmsAllowedCabinets=shallowRef<{id:string;label:string}[]>([]);
+const wmsSellerItems=shallowRef<SellerReportListItem[]>([]);
+const wmsSelectedReport=shallowRef<SellerReportSummary|null>(null);
+const wmsSellerDetailStatus=ref<SellerReportStatus>('idle');
+const wmsSellerDetailView=ref<'report'|'payout'>('report');
+const wmsSellerReconciliation=shallowRef<SellerReportReconciliation|null>(null);
+const wmsSellerCanRead=ref(false);
+const wmsSellerCanIngestStage=ref(false);
+const wmsSellerCanPost=ref(false);
+const wmsSellerComplete=ref(false);
+const wmsSellerNextCursor=ref<string|null>(null);
+const wmsSellerError=ref('');
+const wmsSellerSupportRef=ref('');
+const wmsSellerDetailError=ref('');
+const wmsSellerDetailSupportRef=ref('');
+const wmsSellerNotice=ref('');
+const wmsSellerFocusReportId=ref('');
+let wmsSellerRequestSeq=0;
+let wmsSellerDetailSeq=0;
+let wmsSellerAbort:AbortController|null=null;
+let wmsSellerDetailAbort:AbortController|null=null;
+function clearSellerDetailState(){
+  wmsSellerDetailAbort?.abort();
+  wmsSellerDetailAbort=null;
+  wmsSellerDetailSeq++;
+  wmsSellerDetailStatus.value='idle';
+  wmsSelectedReport.value=null;
+  wmsSellerReconciliation.value=null;
+  wmsSellerDetailError.value='';
+  wmsSellerDetailSupportRef.value='';
+}
+function resetWarehouseSellersState(clearUrl=false){
+  wmsSellerAbort?.abort();
+  wmsSellerAbort=null;
+  wmsSellerRequestSeq++;
+  clearSellerDetailState();
+  wmsSellerStatus.value='idle';
+  wmsAllowedCabinets.value=[];
+  wmsSellerItems.value=[];
+  wmsSellerDetailView.value='report';
+  wmsSellerCanRead.value=false;
+  wmsSellerCanIngestStage.value=false;
+  wmsSellerCanPost.value=false;
+  wmsSellerComplete.value=false;
+  wmsSellerNextCursor.value=null;
+  wmsSellerError.value='';
+  wmsSellerSupportRef.value='';
+  wmsSellerNotice.value='';
+  wmsSellerFocusReportId.value='';
+  if(clearUrl)writeWarehouseSellersRoute({section:'',cabinetId:'',reportId:'',view:''},'replace');
+}
+function selectSellerCabinet(nextCab:string){
+  wmsCabinetId.value=nextCab;
+  clearSellerDetailState();
+  writeWarehouseSellersRoute({section:'sellers',cabinetId:nextCab,reportId:'',view:'report'},'push');
+  void loadSellerReports({resetSelected:true});
+}
+function switchSellerDetailView(view:'report'|'payout'){
+  wmsSellerDetailView.value=view;
+  if(wmsSelectedReport.value){
+    writeWarehouseSellersRoute({
+      section:'sellers',
+      cabinetId:wmsSelectedReport.value.cabinetId,
+      reportId:wmsSelectedReport.value.externalReportId,
+      view,
+    },'push');
+  }
+}
+async function loadSellerReports(opts:{cursor?:string;resetSelected?:boolean;requestedCabinetId?:string;requestedReportId?:string;requestedView?:'report'|'payout'}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='warehouse_marketplace')return;
+  if(!props.api.listSellerReports){
+    wmsSellerStatus.value='unconfigured';
+    wmsSellerItems.value=[];
+    clearSellerDetailState();
+    wmsSellerCanRead.value=false;
+    wmsSellerCanIngestStage.value=false;
+    wmsSellerCanPost.value=false;
+    wmsSellerComplete.value=false;
+    wmsSellerNextCursor.value=null;
+    wmsSellerError.value='';
+    wmsSellerSupportRef.value='';
+    return;
+  }
+  wmsSellerAbort?.abort();
+  const controller=new AbortController();
+  wmsSellerAbort=controller;
+  const reqSeq=++wmsSellerRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const cab=opts.requestedCabinetId??wmsCabinetId.value;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  wmsSellerStatus.value=isAppend?'loading_more':'loading';
+  wmsSellerError.value='';
+  wmsSellerSupportRef.value='';
+  if(!isAppend){
+    wmsSellerNotice.value='';
+    if(opts.resetSelected!==false)clearSellerDetailState();
+  }
+  try{
+    const resp=await props.api.listSellerReports(
+      {
+        orgId:org,
+        ...(cab?{cabinetId:cab}:{}),
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:20,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==wmsSellerRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetWarehouseSellersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetWarehouseSellersState(true);
+      lockProtectedView(WAREHOUSE_SELLERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    wmsSellerCanRead.value=resp.canRead;
+    wmsSellerCanIngestStage.value=resp.canIngestStage;
+    wmsSellerCanPost.value=resp.canPost;
+    wmsAllowedCabinets.value=[...resp.allowedCabinets];
+    if(!resp.canRead){
+      wmsSellerItems.value=[];
+      clearSellerDetailState();
+      wmsSellerComplete.value=false;
+      wmsSellerNextCursor.value=null;
+      wmsSellerStatus.value='forbidden';
+      wmsSellerError.value=WAREHOUSE_SELLERS_FORBIDDEN_MESSAGE;
+      return;
+    }
+    const merged=isAppend?mergeSellerReports(wmsSellerItems.value,resp.items):[...resp.items];
+    wmsSellerItems.value=merged;
+    wmsSellerComplete.value=resp.complete;
+    wmsSellerNextCursor.value=resp.nextCursor??null;
+    wmsSellerStatus.value=merged.length===0?'empty':'ok';
+    const wantRep=opts.requestedReportId??'';
+    if(wantRep){
+      const match=merged.find(i=>i.externalReportId===wantRep && (!cab || i.cabinetId===cab));
+      if(match){
+        wmsSellerDetailView.value=opts.requestedView??'report';
+        void loadSellerReportDetail(match.cabinetId,match.externalReportId);
+      } else if(resp.complete){
+        wmsSellerNotice.value='Выбранный отчёт недоступен в текущем кабинете.';
+        writeWarehouseSellersRoute({reportId:'',view:''},'replace');
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==wmsSellerRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const status=isHttp?e.status:0;
+    wmsSellerItems.value=[];
+    clearSellerDetailState();
+    wmsSellerComplete.value=false;
+    wmsSellerNextCursor.value=null;
+    wmsSellerSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(status===401||status===403){
+      wmsSellerCanRead.value=false;
+      wmsSellerStatus.value='forbidden';
+      wmsSellerError.value=WAREHOUSE_SELLERS_FORBIDDEN_MESSAGE;
+    } else {
+      wmsSellerStatus.value='error';
+      wmsSellerError.value='Не удалось загрузить отчёты продавца. Повторите чтение.';
+    }
+  }
+}
+async function openSellerReport(item:SellerReportListItem){
+  if(!wmsSellerCanRead.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  clearSellerDetailState();
+  wmsSellerDetailView.value='report';
+  writeWarehouseSellersRoute({
+    section:'sellers',
+    cabinetId:item.cabinetId,
+    reportId:item.externalReportId,
+    view:'report',
+  },'push');
+  await loadSellerReportDetail(item.cabinetId,item.externalReportId);
+}
+async function loadSellerReportDetail(cabinetId:string,externalReportId:string,opts:{cursor?:string}={}){
+  if(!props.api.readSellerReport||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  wmsSellerDetailAbort?.abort();
+  const controller=new AbortController();
+  wmsSellerDetailAbort=controller;
+  const reqSeq=++wmsSellerDetailSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  wmsSellerDetailStatus.value=isAppend?'loading_more':'loading';
+  wmsSellerDetailError.value='';
+  wmsSellerDetailSupportRef.value='';
+  try{
+    const resp=await props.api.readSellerReport(
+      {
+        orgId:org,
+        cabinetId,
+        externalReportId,
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:50,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==wmsSellerDetailSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && resp.orgId && resp.orgId!==org){
+      resetWarehouseSellersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetWarehouseSellersState(true);
+      lockProtectedView(WAREHOUSE_SELLERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(resp.cabinetId && resp.cabinetId!==cabinetId){
+      wmsSelectedReport.value=null;
+      wmsSellerReconciliation.value=null;
+      wmsSellerDetailStatus.value='error';
+      wmsSellerDetailError.value=WAREHOUSE_SELLERS_DIRECTION_MISMATCH_MESSAGE;
+      return;
+    }
+    if(!resp.canRead){
+      wmsSelectedReport.value=null;
+      wmsSellerReconciliation.value=null;
+      wmsSellerDetailStatus.value='forbidden';
+      wmsSellerDetailError.value=WAREHOUSE_SELLERS_BASIS_DENIED_MESSAGE;
+      return;
+    }
+    const prev=isAppend && wmsSelectedReport.value?.externalReportId===externalReportId
+      ? wmsSelectedReport.value.lines
+      : [];
+    const merged:SellerReportSummary={
+      ...resp,
+      lines:isAppend?mergeSellerLines(prev,resp.lines):[...resp.lines],
+    };
+    wmsSelectedReport.value=merged;
+    wmsSellerCanIngestStage.value=merged.canIngestStage;
+    wmsSellerCanPost.value=merged.canPost;
+    wmsSellerReconciliation.value=computeSellerReconciliation(merged);
+    wmsSellerDetailStatus.value='ok';
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==wmsSellerDetailSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const status=isHttp?e.status:0;
+    wmsSelectedReport.value=null;
+    wmsSellerReconciliation.value=null;
+    wmsSellerDetailSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(status===401||status===403){
+      wmsSellerDetailStatus.value='forbidden';
+      wmsSellerDetailError.value=WAREHOUSE_SELLERS_BASIS_DENIED_MESSAGE;
+    } else {
+      wmsSellerDetailStatus.value='error';
+      wmsSellerDetailError.value='Не удалось прочитать отчёт площадки. Повторите попытку.';
+    }
+  }
+}
+function closeSellerReport(){
+  const prevId=wmsSelectedReport.value?.externalReportId??'';
+  clearSellerDetailState();
+  wmsSellerDetailView.value='report';
+  writeWarehouseSellersRoute({section:'sellers',cabinetId:wmsCabinetId.value,reportId:'',view:''},'replace');
+  if(prevId){
+    wmsSellerFocusReportId.value='';
+    void nextTick(()=>{
+      wmsSellerFocusReportId.value=prevId;
+    });
+  }
+}
 const adminStudioStatus=ref<OrgStudioStatus>('idle');
 const adminStudioItems=shallowRef<OrgStudioSandboxItem[]>([]);
 const adminStudioOpened=shallowRef<OrgStudioSandboxItem|null>(null);
@@ -1657,6 +1946,7 @@ function lockProtectedView(
     resetAdminStudioState(true);
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
+    resetWarehouseSellersState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -1798,6 +2088,7 @@ function clearRoleContextUrlParams(clearPeriod=true){
   writeOrgStudioRoute({sandboxId:''},'replace');
   writeInstanceAdminRoute({pkgId:'',instId:''},'replace');
   writeWarehouseStockRoute({directionId:'',warehouseId:'',lotId:''},'replace');
+  writeWarehouseSellersRoute({cabinetId:'',reportId:'',view:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -2904,15 +3195,23 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
   }
   if(active.value?.role==='warehouse_marketplace'){
     const wRoute=readWarehouseStockRoute();
+    const sRoute=readWarehouseSellersRoute();
     const allowed=active.value.navSections??[];
     if(wRoute.section && allowed.includes(wRoute.section)){
       section.value=wRoute.section;
       if(wRoute.section==='stock'){
+        resetWarehouseSellersState(false);
         if(wRoute.directionId)wmsDirectionId.value=wRoute.directionId;
         if(wRoute.warehouseId)wmsWarehouseId.value=wRoute.warehouseId;
         void loadWarehouseStock({requestedLotId:wRoute.lotId});
+      } else if(wRoute.section==='sellers'){
+        resetWarehouseStockState(false);
+        wmsCabinetId.value=sRoute.cabinetId;
+        wmsSellerDetailView.value=sRoute.view;
+        void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else {
         resetWarehouseStockState(false);
+        resetWarehouseSellersState(false);
       }
     }
   }
@@ -3464,6 +3763,7 @@ function reset(clearOrgState=false) {
     resetAdminStudioState(true);
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
+    resetWarehouseSellersState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -3699,6 +3999,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     }
     if(d.role==='warehouse_marketplace'){
       const wRoute=readWarehouseStockRoute();
+      const sRoute=readWarehouseSellersRoute();
       const allowed=d.navSections??[];
       const targetSection=wRoute.section && allowed.includes(wRoute.section)
         ? wRoute.section
@@ -3710,10 +4011,17 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         wmsDirectionId.value=routeDir;
       }
       wmsWarehouseId.value=wRoute.warehouseId;
+      wmsCabinetId.value=sRoute.cabinetId;
+      wmsSellerDetailView.value=sRoute.view;
       if(targetSection==='stock'){
+        resetWarehouseSellersState(false);
         void loadWarehouseStock({requestedLotId:wRoute.lotId});
+      } else if(targetSection==='sellers'){
+        resetWarehouseStockState(false);
+        void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else {
         resetWarehouseStockState(false);
+        resetWarehouseSellersState(false);
       }
     }
     if(d.role==='owner'){
@@ -4477,12 +4785,14 @@ function onPopState(){
   }
   if(active.value?.role==='warehouse_marketplace'){
     const wRoute=readWarehouseStockRoute();
+    const sRoute=readWarehouseSellersRoute();
     const allowed=active.value.navSections??[];
     const targetSection=wRoute.section && allowed.includes(wRoute.section)
       ? wRoute.section
       : (allowed.includes('stock')?'stock':(allowed[0]??''));
     section.value=targetSection;
     if(targetSection==='stock'){
+      resetWarehouseSellersState(false);
       const nextDir=wRoute.directionId || wmsDirectionId.value || 'dir_default';
       if(nextDir!==wmsDirectionId.value){
         resetWarehouseStockState(false);
@@ -4490,8 +4800,14 @@ function onPopState(){
       }
       wmsWarehouseId.value=wRoute.warehouseId;
       void loadWarehouseStock({requestedLotId:wRoute.lotId});
+    } else if(targetSection==='sellers'){
+      resetWarehouseStockState(false);
+      wmsCabinetId.value=sRoute.cabinetId;
+      wmsSellerDetailView.value=sRoute.view;
+      void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
     } else {
       resetWarehouseStockState(false);
+      resetWarehouseSellersState(false);
     }
   }
   if(active.value?.role==='owner'){
@@ -4636,15 +4952,24 @@ function navigate(name:string) {
   if(active.value?.role==='warehouse_marketplace'){
     writeWarehouseStockRoute({
       section:name,
-      ...(wmsDirectionId.value?{directionId:wmsDirectionId.value}:{}),
+      ...(name==='stock' && wmsDirectionId.value?{directionId:wmsDirectionId.value}:{}),
       ...(name==='stock' && wmsWarehouseId.value?{warehouseId:wmsWarehouseId.value}:{warehouseId:''}),
       lotId:'',
     },'push');
     if(name==='stock'){
+      resetWarehouseSellersState(false);
+      writeWarehouseSellersRoute({cabinetId:'',reportId:'',view:''},'replace');
       void loadWarehouseStock({resetSelected:true});
       return;
     }
+    if(name==='sellers'){
+      resetWarehouseStockState(false);
+      writeWarehouseSellersRoute({section:'sellers',cabinetId:wmsCabinetId.value,reportId:'',view:'report'},'replace');
+      void loadSellerReports({resetSelected:true});
+      return;
+    }
     resetWarehouseStockState(false);
+    resetWarehouseSellersState(false);
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -5227,6 +5552,37 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-check-warehouse="()=>void loadWarehouseStock({resetSelected:false})"
           :on-reload="()=>void loadWarehouseStock({resetSelected:false})"
           :on-close-moves="closeStockLotMoves"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <WarehouseSellersPanel
+          v-else-if="page && active?.role==='warehouse_marketplace' && section==='sellers'"
+          :status="wmsSellerStatus"
+          :cabinet-id="wmsCabinetId"
+          :allowed-cabinets="wmsAllowedCabinets"
+          :items="wmsSellerItems"
+          :selected-report="wmsSelectedReport"
+          :detail-status="wmsSellerDetailStatus"
+          :detail-view="wmsSellerDetailView"
+          :reconciliation="wmsSellerReconciliation"
+          :can-read="wmsSellerCanRead"
+          :can-ingest-stage="wmsSellerCanIngestStage"
+          :can-post="wmsSellerCanPost"
+          :complete="wmsSellerComplete"
+          :next-cursor="wmsSellerNextCursor"
+          :error="wmsSellerError"
+          :support-ref="wmsSellerSupportRef"
+          :detail-error="wmsSellerDetailError"
+          :detail-support-ref="wmsSellerDetailSupportRef"
+          :notice="wmsSellerNotice"
+          :focus-report-id="wmsSellerFocusReportId"
+          :on-select-cabinet="selectSellerCabinet"
+          :on-compare-sales="item=>void openSellerReport(item)"
+          :on-load-more-reports="()=>wmsSellerNextCursor && void loadSellerReports({cursor:wmsSellerNextCursor,resetSelected:false})"
+          :on-load-more-lines="()=>wmsSelectedReport?.nextCursor && void loadSellerReportDetail(wmsSelectedReport.cabinetId,wmsSelectedReport.externalReportId,{cursor:wmsSelectedReport.nextCursor})"
+          :on-switch-detail-view="switchSellerDetailView"
+          :on-choose-cabinet="()=>void loadSellerReports({resetSelected:false})"
+          :on-reload="()=>void loadSellerReports({resetSelected:false})"
+          :on-close-report="closeSellerReport"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">

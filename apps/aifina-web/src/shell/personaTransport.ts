@@ -44,6 +44,12 @@ import type {
   WarehouseStockListRequest,
   WarehouseStockListResponse,
 } from './warehouseStock';
+import type {
+  SellerReportListRequest,
+  SellerReportListResponse,
+  SellerReportReadRequest,
+  SellerReportSummary,
+} from './warehouseSellers';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
@@ -180,6 +186,8 @@ export interface PersonaTransport {
   checkInstancePluginCompatibility?(req:InstancePluginCompatibilityRequest,signal?:AbortSignal):Promise<InstancePluginCompatibilityResult>;
   listWarehouseStock?(req:WarehouseStockListRequest,signal?:AbortSignal):Promise<WarehouseStockListResponse>;
   listStockLotMoves?(req:StockLotMovesRequest,signal?:AbortSignal):Promise<StockLotMovesResponse>;
+  listSellerReports?(req:SellerReportListRequest,signal?:AbortSignal):Promise<SellerReportListResponse>;
+  readSellerReport?(req:SellerReportReadRequest,signal?:AbortSignal):Promise<SellerReportSummary>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
