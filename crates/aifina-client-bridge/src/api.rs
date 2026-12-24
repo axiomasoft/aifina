@@ -227,6 +227,7 @@ pub struct AifinaLocalCore {
     pub(crate) engine: Arc<crate::core::LocalCoreEngine>,
     pub(crate) shutting_down: AtomicBool,
     pub(crate) cancel_token: CancellationToken,
+    pub(crate) form_registry: Arc<std::sync::Mutex<crate::grid_session::BridgeFormRegistry>>,
 }
 
 /// Opaque handle for an active virtualized `AxDataGrid` keyset cursor session.
@@ -238,6 +239,7 @@ pub struct GridSession {
 /// Opaque handle for a transient direct-entry form.
 pub struct FormSession {
     pub(crate) state: aifina_studio::adapters::DraftState,
+    pub(crate) binding: crate::grid_session::FormInstanceBinding,
 }
 
 /// Selector for which of the 3 independent keystore slots unlocks the standalone database.
@@ -374,11 +376,11 @@ pub async fn open_grid_session(
 /// Opens an explicit `RustOpaque<FormSession>` for Managed Forms 2.0 T0/T1 interaction.
 #[frb(serialize)]
 pub async fn open_form_session(
-    _core: &RustOpaque<AifinaLocalCore>,
+    core: &RustOpaque<AifinaLocalCore>,
     doc_type: String,
     doc_id: Option<String>,
 ) -> Result<RustOpaque<FormSession>, ProblemDetailsDto> {
-    crate::grid_session::open_form(doc_type, doc_id)
+    crate::grid_session::open_form(core.form_registry.clone(), doc_type, doc_id)
 }
 
 /// Renders a PDF/A binary artifact using default CST+DCO zero-copy `Vec<u8>` (NO `#[frb(serialize)]`).

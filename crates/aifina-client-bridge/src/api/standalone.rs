@@ -37,6 +37,7 @@ pub(super) async fn initialize_local_core(
             engine: Arc::new(init.engine),
             shutting_down: AtomicBool::new(false),
             cancel_token: CancellationToken::new(),
+            form_registry: Default::default(),
         }),
         recovery_mnemonic_24_words: mnemonic,
         canonical_db_id: init.canonical_db_id,
@@ -65,6 +66,7 @@ pub(super) async fn open_local_core(
         engine: Arc::new(engine),
         shutting_down: AtomicBool::new(false),
         cancel_token: CancellationToken::new(),
+        form_registry: Default::default(),
     }))
 }
 
