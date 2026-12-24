@@ -5,21 +5,55 @@ import 'primitives/controls.dart';
 
 class AfAdaptiveOverlay extends StatelessWidget {
   const AfAdaptiveOverlay({required this.controller, required this.child,
-    required this.panel, this.bottom = false, super.key});
+    required this.panel, this.bottom = false, this.restoreFocusTo, super.key});
   final OverlayPortalController controller;
   final Widget child, panel;
   final bool bottom;
+  final FocusNode? restoreFocusTo;
   @override Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
     controller: controller, child: child, overlayChildBuilder: (c, info) {
       final sheet = bottom || AfLayoutClass.of(c) == AfLayoutClass.compact || info.overlaySize.width < 600;
-      return CallbackShortcuts(bindings: {const SingleActivator(LogicalKeyboardKey.escape): controller.hide},
-        child: Stack(children: [
-          ModalBarrier(dismissible: true, onDismiss: controller.hide, color: const Color(0x55000000)),
-          Align(alignment: sheet ? Alignment.bottomCenter : const Alignment(0,-.45),
-            child: FocusScope(autofocus: true, child: SizedBox(width: sheet ? double.infinity : 440,
-              child: AfCard(child: SingleChildScrollView(child: panel))))),
-        ]));
+      return _OverlayFocusGuard(
+        restoreFocusTo: restoreFocusTo,
+        child: BlockSemantics(
+          child: Stack(children: [
+            ModalBarrier(dismissible: true, onDismiss: controller.hide, color: const Color(0x55000000)),
+            Align(alignment: sheet ? Alignment.bottomCenter : const Alignment(0,-.45),
+              child: FocusScope(autofocus: true, child: CallbackShortcuts(
+                bindings: {const SingleActivator(LogicalKeyboardKey.escape): controller.hide},
+                child: Focus(autofocus: true, child: SizedBox(width: sheet ? double.infinity : 440,
+                  child: AfCard(child: SingleChildScrollView(child: panel))))))),
+          ]),
+        ),
+      );
     });
+}
+
+class _OverlayFocusGuard extends StatefulWidget {
+  const _OverlayFocusGuard({required this.child, this.restoreFocusTo});
+  final Widget child;
+  final FocusNode? restoreFocusTo;
+  @override State<_OverlayFocusGuard> createState() => _OverlayFocusGuardState();
+}
+
+class _OverlayFocusGuardState extends State<_OverlayFocusGuard> {
+  FocusNode? _origin;
+  @override void initState() {
+    super.initState();
+    _origin = widget.restoreFocusTo ?? FocusManager.instance.primaryFocus;
+  }
+  @override void dispose() {
+    final target = _origin;
+    if (target != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (target.canRequestFocus && target.context != null && target.context!.mounted) {
+          target.requestFocus();
+        }
+      });
+    }
+    super.dispose();
+  }
+  @override Widget build(BuildContext context) => widget.child;
 }
 
 class AfCommandPalette extends StatelessWidget {

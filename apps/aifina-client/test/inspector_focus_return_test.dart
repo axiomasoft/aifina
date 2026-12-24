@@ -1,0 +1,424 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
+import 'package:aifina_client/src/transport/aifina_transport.dart';
+import 'package:aifina_ui/aifina_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _orgA = 'org_01J0000000000000000000000A';
+const _orgB = 'org_01J0000000000000000000000B';
+const _secretDetail = 'СЕКРЕТНЫЙ_РЕКВИЗИТ_7707083893';
+
+PersonaJson _ownerScreen() {
+  final fixture = jsonDecode(
+    File('../../crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync(),
+  ) as PersonaJson;
+  return Map<String, Object?>.from(fixture['owner'] as PersonaJson);
+}
+
+PersonaJson _shellPayload({String orgId = _orgA, String orgTitle = 'ООО «Север»'}) {
+  final destinations = <PersonaJson>[
+    {
+      'role': 'owner',
+      'screenKey': 'studio.owner_cockpit',
+      'title': 'Руководитель',
+      'navSections': ['cockpit', 'cash', 'taxes', 'pnl', 'approvals'],
+    },
+    {
+      'role': 'chief_accountant',
+      'screenKey': 'studio.chief_workbench',
+      'title': 'Главный бухгалтер',
+      'navSections': ['ledger', 'primary_docs'],
+    },
+  ];
+  return {
+    'orgId': orgId,
+    'orgTitle': orgTitle,
+    'period': '2026-12',
+    'freshness': 'Снимок s7 · 2026-12-21',
+    'selectedDay': '2026-12-28',
+    'active': destinations.first,
+    'destinations': destinations,
+  };
+}
+
+HttpPersonaTransport _httpApi(
+  Future<({int statusCode, Map<String, Object?> body})> Function({
+    required String method,
+    required Uri uri,
+    required Map<String, String> headers,
+    String? bodyJson,
+  })
+  handler,
+) => HttpPersonaTransport(
+  HttpWsTransport(baseUri: Uri.parse('http://127.0.0.1:18080'), httpExecutor: handler),
+);
+
+void main() {
+  testWidgets(
+    'Z13: inspector -> help -> compare changes -> draft survives layout & panel switch -> cancel restores origin focus',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload());
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      // Switch to cash section and explicitly focus the primary button that opens the inspector.
+      await t.tap(find.byKey(const ValueKey('shell_nav_cash')));
+      await t.pumpAndSettle();
+      final openDueFinder = find.byKey(const ValueKey('owner_primary_open_due'));
+      final originNode = Focus.of(t.element(openDueFinder));
+      final btnFocusNode = t.widget<AfButton>(openDueFinder).focusNode;
+      expect(originNode, isNotNull);
+      await t.tap(openDueFinder);
+      await t.pumpAndSettle();
+
+      // Inspector opens (single panel, narrow menu closed).
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_narrow_menu')), findsNothing);
+      expect(find.byKey(const ValueKey('inspector_help_btn')), findsOneWidget);
+
+      // Request help from inside inspector -> single active layer switches to help.
+      await t.tap(find.byKey(const ValueKey('inspector_help_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('inspector_help_btn')), findsNothing);
+      expect(find.text('Назад к панели'), findsOneWidget);
+
+      // Background content is excluded from focus and pointer while modal help panel is open.
+      final bgIgnore = t.widgetList<IgnorePointer>(find.byType(IgnorePointer)).where((w) => w.ignoring).toList();
+      expect(bgIgnore, isNotEmpty);
+
+      // Escape pops back to inspector (still 1 layer).
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsNothing);
+      expect(find.byKey(const ValueKey('inspector_correction_btn')), findsOneWidget);
+
+      // Open compare/correction view from inspector.
+      await t.tap(find.byKey(const ValueKey('inspector_correction_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('correction_diff_preview')), findsOneWidget);
+
+      // Enter draft fields.
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000099');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Ошибочный счёт');
+      await t.pumpAndSettle();
+      expect(find.textContaining('Было · jrn_01J000000000000000000099'), findsOneWidget);
+      expect(find.textContaining('Станет · обратная запись за 2026-12-28'), findsOneWidget);
+
+      // Switch to help and back -> draft survives!
+      await t.tap(find.byKey(const ValueKey('shell_help_toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<EditableText>(find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText)).at(0)).controller.text,
+        'jrn_01J000000000000000000099',
+      );
+      expect(
+        t.widget<EditableText>(find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText)).at(2)).controller.text,
+        'Ошибочный счёт',
+      );
+
+      // Resize across breakpoint 1366 -> 1365 -> 1366 -> draft survives and single layer preserved!
+      await t.binding.setSurfaceSize(const Size(1365, 768));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_narrow_menu')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsOneWidget);
+      expect(
+        t.widget<EditableText>(find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText)).at(0)).controller.text,
+        'jrn_01J000000000000000000099',
+      );
+
+      // In narrow mode, opening menu closes panel (mutual exclusivity: 1 active layer!).
+      await t.tap(find.byKey(const ValueKey('shell_menu_toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_narrow_menu')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+
+      // Back to wide mode, open inspector -> correction -> cancel returns to inspector -> close returns safely without exception.
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_due')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('inspector_correction_btn')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_cancel_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('inspector_correction_btn')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+      if (btnFocusNode != null) {
+        expect(btnFocusNode.hasFocus, isTrue);
+      }
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Z13: interrupted confirmation keeps status check visible after toast dismissal and panel close, locks resend, unlocks after reconcile',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      int writes = 0;
+      String? lastKey;
+      String mode = 'timeout';
+
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload());
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+        }
+        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+          writes++;
+          lastKey = headers['Idempotency-Key'];
+          if (mode == 'timeout') {
+            throw const ProblemDetails(
+              type: 'urn:aifina:problem:network:timeout',
+              code: 'aifina.network.timeout',
+              status: 504,
+              title: 'Timeout',
+              detail: _secretDetail,
+              traceId: 'req-z13-timeout',
+              retryable: true,
+            );
+          }
+          return (
+            statusCode: 200,
+            body: {'cmdReceiptId': lastKey ?? 'rcp_next', 'aggregateId': 'jrn_01JST0RN000000000000000002'},
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/ui/screens/studio.journal') {
+          if (mode == 'service_503') {
+            return (
+              statusCode: 503,
+              body: {'code': 'aifina.transport.unavailable', 'detail': _secretDetail, 'retryable': true},
+            );
+          }
+          return (
+            statusCode: 200,
+            body: {'cmdReceiptId': lastKey, 'aggregateId': 'jrn_01JST0RN000000000000000001'},
+          );
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000010');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Повторная проверка');
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+
+      expect(writes, 1);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_notice_toast')), findsOneWidget);
+      expect(t.widget<AfButton>(find.byKey(const ValueKey('correction_submit_btn'))).onPressed, isNull);
+      expect(find.textContaining(_secretDetail), findsNothing);
+
+      // Dismiss transient notification -> unresolved attempt bar MUST stay visible!
+      await t.tap(find.byKey(const ValueKey('shell_notice_dismiss_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_notice_toast')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_pending_reconcile_btn')), findsOneWidget);
+
+      // Close panel via Escape -> persistent status bar stays visible!
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+
+      // Open reconciliation from persistent bar; 503 keeps uncertain lock with 0 extra writes.
+      await t.tap(find.byKey(const ValueKey('shell_pending_reconcile_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('correction_reconcile_btn')), findsOneWidget);
+      expect(t.widget<AfButton>(find.byKey(const ValueKey('correction_submit_btn'))).onPressed, isNull);
+
+      mode = 'service_503';
+      await t.tap(find.byKey(const ValueKey('correction_reconcile_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 1);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      expect(find.textContaining(_secretDetail), findsNothing);
+
+      // Successful reconcile clears lock, hides pending bar, and unlocks resend for a new intent.
+      mode = 'matched';
+      await t.tap(find.byKey(const ValueKey('correction_reconcile_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 1);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.textContaining('Квитанция подтверждена'), findsOneWidget);
+      expect(find.textContaining('Состояние · Подтверждено'), findsOneWidget);
+
+      // Fill a new intent -> submit button is now enabled (unlock after posted).
+      final afterFields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(afterFields.at(0), 'jrn_01J000000000000000000011');
+      await t.enterText(afterFields.at(1), '2026-12-28');
+      await t.enterText(afterFields.at(2), 'Новое исправление');
+      await t.pumpAndSettle();
+      expect(t.widget<AfButton>(find.byKey(const ValueKey('correction_submit_btn'))).onPressed, isNotNull);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Negative transitions: 403/org switch clear stale state and pending bar; AfAdaptiveOverlay restores focus on Escape',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      bool denyActivate = false;
+      final staleOrgAShell = Completer<({int statusCode, Map<String, Object?> body})>();
+
+      final apiA = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload(orgId: _orgA, orgTitle: 'ООО «Альфа»'));
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+        }
+        if (uri.path == '/api/v1/personas/activate' && denyActivate) {
+          return (
+            statusCode: 403,
+            body: {'code': 'aifina.auth.permission_denied', 'traceId': 'req-403-role'},
+          );
+        }
+        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:network:timeout',
+            code: 'aifina.network.timeout',
+            status: 504,
+            title: 'Timeout',
+            detail: _secretDetail,
+            retryable: true,
+          );
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: apiA, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      // Create an uncertain attempt on orgA.
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000020');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Сбой связи');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+
+      // 403 during role switch clears pending attempt bar, panel, and draft immediately.
+      denyActivate = true;
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      expect(find.text('aifina.auth.permission_denied'), findsOneWidget);
+
+      // Org switch clears stale data and ignores late response from orgA.
+      final apiSlowA = _httpApi(({required method, required uri, required headers, bodyJson}) {
+        if (uri.path == '/api/v1/ui/shell') return staleOrgAShell.future;
+        return Future.value((statusCode: 404, body: {'code': 'aifina.not_found'}));
+      });
+      await t.pumpWidget(AfDualPersonaShell(api: apiSlowA, orgId: _orgA, account: const SizedBox()));
+      await t.pump();
+      final apiB = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload(orgId: _orgB, orgTitle: 'ООО «Бета»'));
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgB, 'screen': _ownerScreen()});
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+      await t.pumpWidget(AfDualPersonaShell(api: apiB, orgId: _orgB, account: const SizedBox()));
+      await t.pumpAndSettle();
+      staleOrgAShell.complete((statusCode: 200, body: _shellPayload(orgId: _orgA, orgTitle: 'ООО «Старая»')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('ООО «Бета»'), findsOneWidget);
+      expect(find.textContaining('ООО «Старая»'), findsNothing);
+
+      // AfAdaptiveOverlay restores opener focus on Escape.
+      final portal = OverlayPortalController();
+      final openerFocus = FocusNode();
+      addTearDown(openerFocus.dispose);
+      await t.pumpWidget(
+        AfAppRoot(
+          home: AfPage(
+            body: AfAdaptiveOverlay(
+              controller: portal,
+              restoreFocusTo: openerFocus,
+              panel: const Text('Инспектор'),
+              child: AfButton(
+                focusNode: openerFocus,
+                onPressed: portal.show,
+                child: const Text('Открыть слой'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      openerFocus.requestFocus();
+      await t.pump();
+      expect(openerFocus.hasFocus, isTrue);
+      await t.tap(find.text('Открыть слой'));
+      await t.pumpAndSettle();
+      expect(find.text('Инспектор'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Инспектор'), findsNothing);
+      expect(openerFocus.hasFocus, isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+}

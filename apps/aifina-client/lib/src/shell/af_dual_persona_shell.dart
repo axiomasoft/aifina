@@ -148,8 +148,12 @@ class _Shell extends State<AfDualPersonaShell> {
   final menuToggleFocus = FocusNode();
   final contentFocus = FocusNode();
   final ownerHeadingFocus = FocusNode();
+  final panelScopeFocus = FocusScopeNode(debugLabel: 'shell_panel_scope');
+  final menuScopeFocus = FocusScopeNode(debugLabel: 'shell_menu_scope');
   final ownerSearchController = TextEditingController();
   final Map<String, FocusNode> _signalFocusNodes = <String, FocusNode>{};
+  FocusNode? _panelOriginFocus;
+  FocusNode? _menuOriginFocus;
   int _contextEpoch = 0;
   int _dayRequestEpoch = 0;
 
@@ -181,6 +185,8 @@ class _Shell extends State<AfDualPersonaShell> {
     menuToggleFocus.dispose();
     contentFocus.dispose();
     ownerHeadingFocus.dispose();
+    panelScopeFocus.dispose();
+    menuScopeFocus.dispose();
     ownerSearchController.dispose();
     for (final node in _signalFocusNodes.values) {
       node.dispose();
@@ -192,7 +198,9 @@ class _Shell extends State<AfDualPersonaShell> {
   List<PersonaJson> choices = [];
   final pages = <String, PersonaJson>{};
   String active = '', error = '', errorSupportRef = '';
-  String lastDraft = '', panel = '', section = '';
+  String lastDraft = '', panel = '', _panelReturnTo = '', section = '';
+  String _correctionEntry = '', _correctionDate = '', _correctionReason = '';
+  String _transientNotice = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   String _snapshotId = '', _asOfDay = '', _currency = '', _permissionsVersion = '';
   int _horizonDays = 30;
@@ -212,12 +220,117 @@ class _Shell extends State<AfDualPersonaShell> {
 
   bool get _isLocalMode => widget.api is NativePersonaTransport;
 
-  void toggle(String value) => setState(() => panel = panel == value ? '' : value);
+  bool get _isModalPanel =>
+      panel == 'correction' ||
+      panel == 'help' ||
+      panel == 'review' ||
+      panel == 'assistant' ||
+      panel == 'checklist';
+
+  void _restoreFocusNode(FocusNode? target, {FocusNode? fallback}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (target != null &&
+          target.canRequestFocus &&
+          target.context != null &&
+          target.context!.mounted) {
+        target.requestFocus();
+        Scrollable.ensureVisible(target.context!);
+        return;
+      }
+      final fb = fallback ?? contentFocus;
+      if (fb.canRequestFocus && fb.context != null && fb.context!.mounted) {
+        fb.requestFocus();
+      }
+    });
+  }
+
+  void _setPanel(String value, {bool pushReturn = false, FocusNode? origin}) {
+    final prev = panel;
+    if (value == prev) return;
+    if (value.isNotEmpty) {
+      if (prev.isEmpty) {
+        _panelOriginFocus = origin ?? FocusManager.instance.primaryFocus;
+      }
+      if (pushReturn && prev.isNotEmpty && prev != value) {
+        _panelReturnTo = prev;
+      } else if (!pushReturn) {
+        _panelReturnTo = '';
+      }
+      menuOpen = false;
+      panel = value;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || panel.isEmpty) return;
+        panelScopeFocus.requestFocus();
+      });
+    } else {
+      panel = '';
+      _panelReturnTo = '';
+      final restoreTarget = _panelOriginFocus;
+      _panelOriginFocus = null;
+      _restoreFocusNode(restoreTarget);
+    }
+  }
+
+  void _closeTopPanel() {
+    if (panel.isEmpty) return;
+    if (_panelReturnTo.isNotEmpty) {
+      final backPanel = _panelReturnTo;
+      setState(() {
+        _panelReturnTo = '';
+        panel = backPanel;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || panel.isEmpty) return;
+        panelScopeFocus.requestFocus();
+      });
+      return;
+    }
+    setState(() => _setPanel(''));
+  }
+
+  void toggle(String value) {
+    if (panel == value) {
+      _closeTopPanel();
+      return;
+    }
+    final pushReturn =
+        (value == 'help' && (panel == 'inspector' || panel == 'correction' || panel == 'review')) ||
+        (value == 'correction' && panel == 'inspector');
+    setState(() => _setPanel(value, pushReturn: pushReturn));
+  }
+
+  void _toggleMenu(bool wide) {
+    setState(() {
+      if (wide) {
+        railCollapsed = !railCollapsed;
+      } else {
+        if (!menuOpen) {
+          _menuOriginFocus = FocusManager.instance.primaryFocus;
+          if (panel.isNotEmpty) {
+            panel = '';
+            _panelReturnTo = '';
+          }
+          menuOpen = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !menuOpen) return;
+            menuScopeFocus.requestFocus();
+          });
+        } else {
+          menuOpen = false;
+          final origin = _menuOriginFocus;
+          _menuOriginFocus = null;
+          _restoreFocusNode(origin, fallback: menuToggleFocus.traversalDescendants.firstOrNull);
+        }
+      }
+    });
+  }
 
   void _closeMenu() {
     setState(() => menuOpen = false);
     final btn = menuToggleFocus.traversalDescendants.firstOrNull;
-    btn?.requestFocus();
+    _restoreFocusNode(_menuOriginFocus ?? btn, fallback: btn ?? contentFocus);
+    _menuOriginFocus = null;
   }
 
   void _clearContext() {
@@ -230,6 +343,13 @@ class _Shell extends State<AfDualPersonaShell> {
     errorSupportRef = '';
     lastDraft = '';
     panel = '';
+    _panelReturnTo = '';
+    _panelOriginFocus = null;
+    _menuOriginFocus = null;
+    _correctionEntry = '';
+    _correctionDate = '';
+    _correctionReason = '';
+    _transientNotice = '';
     section = '';
     orgTitle = '';
     period = '';
@@ -340,7 +460,7 @@ class _Shell extends State<AfDualPersonaShell> {
       if (menuOpen) {
         _closeMenu();
       } else if (panel.isNotEmpty) {
-        toggle(panel);
+        _closeTopPanel();
       } else {
         return KeyEventResult.ignored;
       }
@@ -425,7 +545,11 @@ class _Shell extends State<AfDualPersonaShell> {
       ownerNavNotice = 'Раздел «${_sectionLabel(nextKey.key)}» недоступен для текущей роли.';
       return;
     }
-    if (panel.isNotEmpty) panel = '';
+    if (panel.isNotEmpty) {
+      panel = '';
+      _panelReturnTo = '';
+      _panelOriginFocus = null;
+    }
     if (recordBack && (ownerActiveKey != nextKey || ownerFilter != filter)) {
       ownerBackStack = [
         ...ownerBackStack,
@@ -453,7 +577,11 @@ class _Shell extends State<AfDualPersonaShell> {
     setState(() {
       ++_dayRequestEpoch;
       ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
-      if (panel.isNotEmpty) panel = '';
+      if (panel.isNotEmpty) {
+      panel = '';
+      _panelReturnTo = '';
+      _panelOriginFocus = null;
+    }
       ownerActiveKey = prev.section;
       ownerFilter = prev.filter;
       section = prev.section.key;
@@ -546,7 +674,7 @@ class _Shell extends State<AfDualPersonaShell> {
       ownerActiveKey = OwnerRouteKey.cash;
       ownerFilter = target.kind == 'first_gap' ? 'first_gap' : 'forecast_minimum';
       section = OwnerRouteKey.cash.key;
-      if (openInspector) panel = 'inspector';
+      if (openInspector) _setPanel('inspector');
       ownerNavNotice = '';
       chat?.epoch++;
       _daySnapshot = null;
@@ -672,7 +800,11 @@ class _Shell extends State<AfDualPersonaShell> {
     setState(() {
       ++_dayRequestEpoch;
       ownerBackStack = cockpitIdx >= 0 ? ownerBackStack.sublist(0, cockpitIdx) : <OwnerNavBackEntry>[];
-      if (panel.isNotEmpty) panel = '';
+      if (panel.isNotEmpty) {
+      panel = '';
+      _panelReturnTo = '';
+      _panelOriginFocus = null;
+    }
       ownerActiveKey = OwnerRouteKey.cockpit;
       ownerFilter = prevCockpit?.filter ?? '';
       section = OwnerRouteKey.cockpit.key;
@@ -778,7 +910,7 @@ class _Shell extends State<AfDualPersonaShell> {
       case OwnerRouteKey.cash:
         setState(() {
           if (selectedDay.isEmpty) ownerFilter = 'due';
-          panel = 'inspector';
+          _setPanel('inspector');
         });
         if (widget.api is ForecastSnapshotApi && selectedDay.isNotEmpty) {
           _refreshActiveDay();
@@ -786,12 +918,12 @@ class _Shell extends State<AfDualPersonaShell> {
       case OwnerRouteKey.taxes:
         setState(() {
           ownerFilter = 'calendar';
-          panel = 'inspector';
+          _setPanel('inspector');
         });
       case OwnerRouteKey.pnl:
-        setState(() => panel = 'inspector');
+        setState(() => _setPanel('inspector'));
       case OwnerRouteKey.approvals:
-        setState(() => panel = 'review');
+        setState(() => _setPanel('review'));
     }
   }
 
@@ -813,7 +945,7 @@ class _Shell extends State<AfDualPersonaShell> {
     if (notifyStart && !hasSnapshot) {
       setState(() {
         _clearContext();
-        if (keepHelp) panel = 'help';
+        if (keepHelp) _setPanel('help');
         busy = true;
       });
     } else if (notifyStart) {
@@ -853,7 +985,7 @@ class _Shell extends State<AfDualPersonaShell> {
         } else {
           final wasHelp = panel == 'help';
           _clearContext();
-          if (wasHelp && !_isAuthFailure(e)) panel = 'help';
+          if (wasHelp && !_isAuthFailure(e)) _setPanel('help');
         }
         error = _message(e);
         errorSupportRef = _safeSupportRef(e);
@@ -885,6 +1017,8 @@ class _Shell extends State<AfDualPersonaShell> {
       busy = true;
       active = '';
       panel = '';
+      _panelReturnTo = '';
+      _panelOriginFocus = null;
       rail = [];
       section = '';
       menuOpen = false;
@@ -977,8 +1111,16 @@ class _Shell extends State<AfDualPersonaShell> {
           rail = [];
           section = '';
           panel = '';
+          _panelReturnTo = '';
+          _panelOriginFocus = null;
           snapshotOffline = false;
-          if (_isAuthFailure(e)) _lastAction = null;
+          if (_isAuthFailure(e)) {
+            _lastAction = null;
+            _correctionEntry = '';
+            _correctionDate = '';
+            _correctionReason = '';
+            _transientNotice = '';
+          }
         }
         error = _message(e);
         errorSupportRef = _safeSupportRef(e);
@@ -1039,13 +1181,7 @@ class _Shell extends State<AfDualPersonaShell> {
           child: AfButton(
             key: const ValueKey('shell_menu_toggle'),
             primary: !wide && menuOpen,
-            onPressed: () => setState(() {
-              if (wide) {
-                railCollapsed = !railCollapsed;
-              } else {
-                menuOpen = !menuOpen;
-              }
-            }),
+            onPressed: () => _toggleMenu(wide),
             child: Text(wide && !railCollapsed ? 'Свернуть меню' : 'Меню'),
           ),
         ),
@@ -1164,7 +1300,7 @@ class _Shell extends State<AfDualPersonaShell> {
               ),
               AfButton(
                 key: const ValueKey('shell_error_help_btn'),
-                onPressed: () => setState(() => panel = 'help'),
+                onPressed: () => setState(() => _setPanel('help', pushReturn: panel.isNotEmpty)),
                 child: const Text('Локальная помощь'),
               ),
             ],
@@ -1194,6 +1330,55 @@ class _Shell extends State<AfDualPersonaShell> {
     );
   }
 
+  Widget _pendingAttemptBar() {
+    final act = _lastAction;
+    if (act == null ||
+        (act.status != _ActionStatus.pending && act.status != _ActionStatus.uncertain)) {
+      return const SizedBox.shrink();
+    }
+    return AfCard(
+      key: const ValueKey('shell_pending_attempt_bar'),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '[?] Незавершённая попытка (${act.statusLabel}) · ключ ${act.attemptKey} · ${act.goal}'
+            '${act.supportRef.isNotEmpty ? ' · Код обращения · ${act.supportRef}' : ''}. '
+            'Новая отправка заблокирована до сверки.',
+            softWrap: true,
+          ),
+          AfButton(
+            key: const ValueKey('shell_pending_reconcile_btn'),
+            onPressed: () => setState(() => _setPanel('correction')),
+            child: const Text('Проверить статус'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _transientNoticeBar() {
+    if (_transientNotice.isEmpty) return const SizedBox.shrink();
+    return AfCard(
+      key: const ValueKey('shell_notice_toast'),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(_transientNotice, softWrap: true),
+          AfButton(
+            key: const ValueKey('shell_notice_dismiss_btn'),
+            onPressed: () => setState(() => _transientNotice = ''),
+            child: const Text('Скрыть уведомление'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _panelContent() => switch (panel) {
     'help' => ContextualHelpCard(
       help,
@@ -1208,9 +1393,32 @@ class _Shell extends State<AfDualPersonaShell> {
       widget.api,
       widget.orgId,
       lastAction: _lastAction,
+      initialEntry: _correctionEntry,
+      initialDate: _correctionDate,
+      initialReason: _correctionReason,
+      onDraftChanged: (entry, date, reason) {
+        _correctionEntry = entry;
+        _correctionDate = date;
+        _correctionReason = reason;
+      },
+      onCancel: _closeTopPanel,
       onActionChanged: (next) {
         if (!mounted) return;
-        setState(() => _lastAction = next);
+        setState(() {
+          _lastAction = next;
+          if (next?.status == _ActionStatus.uncertain) {
+            _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+          } else if (next?.status == _ActionStatus.committed) {
+            _correctionEntry = '';
+            _correctionDate = '';
+            _correctionReason = '';
+            _transientNotice = 'Исправление подтверждено (${next!.receiptRef}).';
+          } else if (next?.status == _ActionStatus.rejected) {
+            _transientNotice = next!.errorCode.isNotEmpty
+                ? 'Исправление отклонено · ${next.errorCode}.'
+                : 'Исправление отклонено.';
+          }
+        });
       },
     ),
     'review' => OwnerApprovalReviewCard(
@@ -1225,6 +1433,22 @@ class _Shell extends State<AfDualPersonaShell> {
           Text('День · $selectedDay', key: const ValueKey('shell_inspector_day'), softWrap: true),
         if (active == 'owner' && ownerFilter.isNotEmpty)
           Text('Фильтр · ${ownerFilterLabel(ownerFilter)}', softWrap: true),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('inspector_help_btn'),
+              onPressed: () => setState(() => _setPanel('help', pushReturn: true)),
+              child: const Text('Помощь по разделу'),
+            ),
+            AfButton(
+              key: const ValueKey('inspector_correction_btn'),
+              onPressed: () => setState(() => _setPanel('correction', pushReturn: true)),
+              child: const Text('Сравнить и исправить'),
+            ),
+          ],
+        ),
         if (active == 'owner' &&
             (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
           AfOwnerDayPaymentsView(
@@ -1352,31 +1576,59 @@ class _Shell extends State<AfDualPersonaShell> {
                         children: [
                           _contextBar(),
                           _actionBar(true),
+                          if (!account) _pendingAttemptBar(),
+                          if (!account) _transientNoticeBar(),
                           if (error.isNotEmpty && !account) _errorBanner(),
                           Expanded(
                             child: Row(
                               children: [
                                 if (rail.isNotEmpty && !account && !railCollapsed)
-                                  SizedBox(
-                                    key: const ValueKey('shell_wide_rail'),
-                                    width: 200,
-                                    child: ListView(children: _navItems(closeOnSelect: false)),
+                                  ExcludeSemantics(
+                                    excluding: _isModalPanel,
+                                    child: ExcludeFocus(
+                                      excluding: _isModalPanel,
+                                      child: IgnorePointer(
+                                        ignoring: _isModalPanel,
+                                        child: SizedBox(
+                                          key: const ValueKey('shell_wide_rail'),
+                                          width: 200,
+                                          child: ListView(children: _navItems(closeOnSelect: false)),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 Expanded(
-                                  child: Focus(
-                                    focusNode: contentFocus,
-                                    child: _contentStack(wrapOwnerScroll: true),
+                                  child: ExcludeSemantics(
+                                    excluding: _isModalPanel,
+                                    child: ExcludeFocus(
+                                      excluding: _isModalPanel,
+                                      child: IgnorePointer(
+                                        ignoring: _isModalPanel,
+                                        child: Focus(
+                                          focusNode: contentFocus,
+                                          child: _contentStack(wrapOwnerScroll: true),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                                 if (panel.isNotEmpty)
-                                  SizedBox(
-                                    key: const ValueKey('shell_side_panel'),
-                                    width: panelWidth,
-                                    child: ListView(
-                                      children: [
-                                        AfButton(onPressed: () => toggle(panel), child: const Text('Закрыть')),
-                                        _panelContent(),
-                                      ],
+                                  FocusScope(
+                                    node: panelScopeFocus,
+                                    autofocus: true,
+                                    child: SizedBox(
+                                      key: const ValueKey('shell_side_panel'),
+                                      width: panelWidth,
+                                      child: ListView(
+                                        children: [
+                                          AfButton(
+                                            key: const ValueKey('shell_panel_close_btn'),
+                                            onPressed: _closeTopPanel,
+                                            child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
+                                          ),
+                                          _panelContent(),
+                                        ],
+                                      ),
                                     ),
                                   ),
                               ],
@@ -1391,32 +1643,55 @@ class _Shell extends State<AfDualPersonaShell> {
                           children: [
                             _contextBar(),
                             _actionBar(false),
+                            if (!account) _pendingAttemptBar(),
+                            if (!account) _transientNoticeBar(),
                             if (error.isNotEmpty && !account) _errorBanner(),
                             if (menuOpen && rail.isNotEmpty && !account)
-                              AfCard(
-                                key: const ValueKey('shell_narrow_menu'),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    AfButton(onPressed: _closeMenu, child: const Text('Закрыть меню')),
-                                    ..._navItems(closeOnSelect: true),
-                                  ],
+                              FocusScope(
+                                node: menuScopeFocus,
+                                autofocus: true,
+                                child: AfCard(
+                                  key: const ValueKey('shell_narrow_menu'),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      AfButton(onPressed: _closeMenu, child: const Text('Закрыть меню')),
+                                      ..._navItems(closeOnSelect: true),
+                                    ],
+                                  ),
                                 ),
                               ),
                             if (panel.isNotEmpty)
-                              AfCard(
-                                key: const ValueKey('shell_side_panel'),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    AfButton(onPressed: () => toggle(panel), child: const Text('Закрыть')),
-                                    _panelContent(),
-                                  ],
+                              FocusScope(
+                                node: panelScopeFocus,
+                                autofocus: true,
+                                child: AfCard(
+                                  key: const ValueKey('shell_side_panel'),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      AfButton(
+                                        key: const ValueKey('shell_panel_close_btn'),
+                                        onPressed: _closeTopPanel,
+                                        child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
+                                      ),
+                                      _panelContent(),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            Focus(
-                              focusNode: contentFocus,
-                              child: _contentStack(wrapOwnerScroll: false),
+                            ExcludeSemantics(
+                              excluding: menuOpen || panel.isNotEmpty,
+                              child: ExcludeFocus(
+                                excluding: menuOpen || panel.isNotEmpty,
+                                child: IgnorePointer(
+                                  ignoring: menuOpen || panel.isNotEmpty,
+                                  child: Focus(
+                                    focusNode: contentFocus,
+                                    child: _contentStack(wrapOwnerScroll: false),
+                                  ),
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -1490,12 +1765,22 @@ class CorrectionPanel extends StatefulWidget {
     this.api,
     this.org, {
     super.key,
+    this.initialEntry = '',
+    this.initialDate = '',
+    this.initialReason = '',
+    this.onDraftChanged,
+    this.onCancel,
     _LastActionState? lastAction,
     ValueChanged<_LastActionState?>? onActionChanged,
   }) : _lastAction = lastAction,
        _onActionChanged = onActionChanged;
   final PersonaTransport api;
   final String? org;
+  final String initialEntry;
+  final String initialDate;
+  final String initialReason;
+  final void Function(String entry, String date, String reason)? onDraftChanged;
+  final VoidCallback? onCancel;
   final _LastActionState? _lastAction;
   final ValueChanged<_LastActionState?>? _onActionChanged;
   @override
@@ -1504,6 +1789,9 @@ class CorrectionPanel extends StatefulWidget {
 
 class _Correction extends State<CorrectionPanel> {
   static const _goal = 'Исправление записи (сторно)';
+  late final TextEditingController _entryCtrl;
+  late final TextEditingController _dateCtrl;
+  late final TextEditingController _reasonCtrl;
   String entry = '', date = '', reason = '', result = '', key = '';
   bool busy = false;
   bool reconciling = false;
@@ -1516,11 +1804,27 @@ class _Correction extends State<CorrectionPanel> {
   @override
   void initState() {
     super.initState();
+    entry = widget.initialEntry;
+    date = widget.initialDate;
+    reason = widget.initialReason;
+    _entryCtrl = TextEditingController(text: entry);
+    _dateCtrl = TextEditingController(text: date);
+    _reasonCtrl = TextEditingController(text: reason);
     final prior = widget._lastAction;
     if (prior != null && prior.status == _ActionStatus.uncertain) {
       key = prior.attemptKey;
     }
   }
+
+  @override
+  void dispose() {
+    _entryCtrl.dispose();
+    _dateCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  void _notifyDraft() => widget.onDraftChanged?.call(entry, date, reason);
 
   void _setAction(_LastActionState? next) {
     _localAction = next;
@@ -1702,34 +2006,61 @@ class _Correction extends State<CorrectionPanel> {
       children: [
         const Text('Исправить документ'),
         AfTextField(
+          controller: _entryCtrl,
           enabled: !locked,
           label: 'Было · номер записи',
           onChanged: (v) => setState(() {
             entry = v;
             if (!_hasUncertainAttempt) key = '';
+            _notifyDraft();
           }),
         ),
         AfTextField(
+          controller: _dateCtrl,
           enabled: !locked,
           label: 'Дата исправления',
           onChanged: (v) => setState(() {
             date = v;
             if (!_hasUncertainAttempt) key = '';
+            _notifyDraft();
           }),
         ),
         AfTextField(
+          controller: _reasonCtrl,
           enabled: !locked,
           label: 'Причина',
           onChanged: (v) => setState(() {
             reason = v;
             if (!_hasUncertainAttempt) key = '';
+            _notifyDraft();
           }),
         ),
-        Text('Станет · обратная запись за $date. Исходная запись сохранится.', softWrap: true),
-        AfButton(
-          key: const ValueKey('correction_submit_btn'),
-          onPressed: locked || entry.isEmpty || date.isEmpty || reason.isEmpty ? null : correct,
-          child: const Text('Создать сторно'),
+        AfCard(
+          key: const ValueKey('correction_diff_preview'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Было · ${entry.isEmpty ? 'запись не указана' : entry}', softWrap: true),
+              Text('Станет · обратная запись за $date. Исходная запись сохранится.', softWrap: true),
+            ],
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('correction_submit_btn'),
+              onPressed: locked || entry.isEmpty || date.isEmpty || reason.isEmpty ? null : correct,
+              child: const Text('Создать сторно'),
+            ),
+            if (widget.onCancel != null)
+              AfButton(
+                key: const ValueKey('correction_cancel_btn'),
+                onPressed: widget.onCancel,
+                child: const Text('Отменить'),
+              ),
+          ],
         ),
         if (current != null && current.status == _ActionStatus.uncertain)
           AfButton(
