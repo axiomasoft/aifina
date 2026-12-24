@@ -8,10 +8,28 @@ import '../grid/grid_edit_session.dart';
 import '../renderers/af_hitl_approval_drawer.dart';
 import '../transport/aifina_transport.dart' show ConfirmationTransport;
 import '../webview/af_webview_slot.dart';
+import 'af_form_action_router.dart';
+
+export 'af_form_action_router.dart';
 
 class AfFormRenderer extends StatefulWidget {
-  const AfFormRenderer({super.key, required this.schema, this.window, this.edit, this.initialFilters, this.preview,this.confirmation,this.action});
+  const AfFormRenderer({
+    super.key,
+    required this.schema,
+    this.window,
+    this.edit,
+    this.initialFilters,
+    this.preview,
+    this.confirmation,
+    this.action,
+    this.onFormAction,
+    this.actionController,
+    this.orgId = '',
+  });
   final void Function(Json,Json)? action;
+  final FormActionHandler? onFormAction;
+  final FormActionSessionController? actionController;
+  final String orgId;
   final UiSchemaV2 schema;
   final GridCall? window, edit;
   final MoneyDto? preview;
@@ -24,6 +42,139 @@ class AfFormRenderer extends StatefulWidget {
 class _FormState extends State<AfFormRenderer> {
   final tabs=<String,int>{};
   final filters=<String,String>{};
+  final Map<String, FocusNode> _actionFocusNodes = <String, FocusNode>{};
+  FormActionSessionController? _ownedController;
+  FormActionSessionController get _actionController =>
+      widget.actionController ?? (_ownedController ??= FormActionSessionController());
+
+  FocusNode _actionFocusNode(String key) =>
+      _actionFocusNodes.putIfAbsent(key, () => FocusNode(debugLabel: 'af_action_$key'));
+
+  @override
+  void initState() {
+    super.initState();
+    _actionController.bindScope('${widget.orgId}|${widget.schema.schemaId}');
+    _actionController.addListener(_onActionStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AfFormRenderer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.actionController != widget.actionController) {
+      final prev = oldWidget.actionController ?? _ownedController;
+      prev?.removeListener(_onActionStateChanged);
+      _actionController.addListener(_onActionStateChanged);
+    }
+    _actionController.bindScope('${widget.orgId}|${widget.schema.schemaId}');
+  }
+
+  void _onActionStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _restoreActionFocus(String? key) {
+    if (key == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final node = _actionFocusNodes[key];
+      if (node != null && node.canRequestFocus) {
+        node.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _handleToolbarAction(Json a) async {
+    final key = formActionKey(a);
+    final node = _actionFocusNode(key);
+    if (node.canRequestFocus) node.requestFocus();
+    if (widget.action != null &&
+        widget.onFormAction == null &&
+        widget.actionController == null) {
+      widget.action!(a, filters);
+      return;
+    }
+    final outcome = await _actionController.invoke(
+      action: a,
+      filters: filters,
+      orgId: widget.orgId,
+      schemaId: widget.schema.schemaId,
+      handler: widget.onFormAction,
+    );
+    if (outcome.status != FormActionStatus.needsConfirmation) {
+      _restoreActionFocus(key);
+    }
+  }
+
+  Future<void> _confirmPendingAction() async {
+    final initiator = _actionController.pendingConfirmation?.actionKey;
+    await _actionController.confirmPending(widget.onFormAction);
+    _restoreActionFocus(initiator);
+  }
+
+  void _cancelPendingAction() {
+    final initiator = _actionController.pendingConfirmation?.actionKey;
+    _actionController.cancelPending();
+    _restoreActionFocus(initiator);
+  }
+
+  @override
+  void dispose() {
+    _actionController.removeListener(_onActionStateChanged);
+    _ownedController?.dispose();
+    for (final node in _actionFocusNodes.values) {
+      node.dispose();
+    }
+    _actionFocusNodes.clear();
+    super.dispose();
+  }
+
+  Widget _buildActionFeedback() {
+    final outcome = _actionController.lastOutcome;
+    final pending = _actionController.pendingConfirmation;
+    if (outcome == null && pending == null) return const SizedBox.shrink();
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: AfCard(
+        key: const ValueKey('af_form_action_status'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (outcome != null) ...[
+              Text('${outcome.statusLabel} · Получатель: ${outcome.adapterLabel}'),
+              Text(outcome.message),
+              if (outcome.receiptRef != null) Text('Квитанция: ${outcome.receiptRef}'),
+              if (outcome.rereadVerified == true)
+                const Text('Повторное чтение: подтверждено')
+              else if (outcome.rereadVerified == false)
+                const Text('Повторное чтение: не подтверждено'),
+            ],
+            if (pending != null) ...[
+              Text(outcome?.confirmPrompt ??
+                  'Подтвердите действие «${pending.label}»?'),
+              Wrap(
+                children: [
+                  AfButton(
+                    key: const ValueKey('af_form_action_confirm'),
+                    primary: true,
+                    busy: _actionController.busy,
+                    onPressed: _actionController.busy ? null : _confirmPendingAction,
+                    child: const Text('Подтвердить'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('af_form_action_cancel'),
+                    onPressed: _actionController.busy ? null : _cancelPendingAction,
+                    child: const Text('Отменить'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget childOf(Json node)=>this.node(node);
   Widget node(Json n) {
     if (n['component'] == 'AfWebViewSlot') {
@@ -91,8 +242,21 @@ class _FormState extends State<AfFormRenderer> {
       case 'AfDataGrid':return AfCard(child:Text('$label · Нет данных'));
       case 'AfToolbar':
         final actions=ContributionRegistry((n['actions'] as List<Object?>? ?? []).cast<Json>());
-        Widget button(Json a)=>AfButton(onPressed:widget.action==null?null:()=>widget.action!(a,filters),
-          child:Text(a['label'] as String));
+        Widget button(Json a) {
+          final key = formActionKey(a);
+          final label = a['label'] as String;
+          final isExt = isExtensionFormAction(a);
+          return AfButton(
+            focusNode: _actionFocusNode(key),
+            busy: _actionController.busy && _actionController.lastInitiatorKey == key,
+            semanticLabel: label,
+            semanticHint: isExt
+                ? 'Действие расширения ${a['extensionId']}'
+                : 'Действие формы',
+            onPressed: _actionController.busy ? null : () => _handleToolbarAction(a),
+            child: Text(label),
+          );
+        }
         return Wrap(children:[...actions.inline.map(button),
           if(actions.more.isNotEmpty)AfDisclosure(title:const Text('Ещё ⋯'),children:actions.more.map(button).toList())]);
       case 'AfFilterBar':return Wrap(children:[for(final f in (n['fields'] as List<Object?>? ?? [n]).cast<Json>())
@@ -117,6 +281,7 @@ class _FormState extends State<AfFormRenderer> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.schema.title),
+              _buildActionFeedback(),
               if(widget.confirmation case final ConfirmationTransport transport) AfHitlApprovalDrawer(key: ValueKey(transport), transport: transport),
               if (widget.preview != null) Text(widget.preview!.formatDisplay()),
               node(widget.schema.rawJson['root'] as Json),

@@ -196,6 +196,8 @@ final class AifinaApp extends StatefulWidget {
     this.activePartnerFirmId,
     this.activeOrgId,
     this.dtcgBrandTokensJcs,
+    this.actionHandler,
+    this.extensionActionHandler,
     super.key,
   });
 
@@ -204,14 +206,19 @@ final class AifinaApp extends StatefulWidget {
   final String? activePartnerFirmId;
   final String? activeOrgId;
   final String? dtcgBrandTokensJcs;
+  final FormActionHandler? actionHandler;
+  final FormActionHandler? extensionActionHandler;
 
   @override
   State<AifinaApp> createState() => _AifinaAppState();
 }
 
 final class _AifinaAppState extends State<AifinaApp> {
+  final FormActionSessionController _actionController = FormActionSessionController();
+
   @override
   void dispose() {
+    _actionController.dispose();
     widget.session.lifecycle?.dispose();
     super.dispose();
   }
@@ -231,14 +238,36 @@ final class _AifinaAppState extends State<AifinaApp> {
     final UiSchemaV2? schema = widget.session.initialSchema;
     if (schema != null) {
       final forms = widget.session.formTransport;
-      final orgId = widget.session.orgId;
+      final transport = widget.session.transport;
+      final rawOrgId = widget.session.orgId;
+      final orgId = rawOrgId ?? '';
+      _actionController.bindScope('$orgId|${schema.schemaId}');
+      final FormActionHandler? hostFormHandler = widget.actionHandler ??
+          buildHostFormActionHandler(
+            orgId: orgId,
+            schemaId: schema.schemaId,
+            transport: transport,
+            formTransport: forms,
+            personaTransport: widget.session.personaTransport,
+            initialFilters: widget.session.initialFilters,
+          );
+      final FormActionHandler? composedActionHandler =
+          (hostFormHandler == null && widget.extensionActionHandler == null)
+              ? null
+              : buildComposedFormActionHandler(
+                  formHandler: hostFormHandler,
+                  extensionHandler: widget.extensionActionHandler,
+                );
       final account = AfFormRenderer(
-          key: ValueKey((forms, orgId)),
+          key: ValueKey((forms, transport, orgId)),
           schema: schema,
+          orgId: orgId,
           confirmation: forms is ConfirmationTransport ? forms as ConfirmationTransport : null,
           preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
           window: forms==null?null:(q)=>forms.formRequest(false,q),
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
+          onFormAction: composedActionHandler,
+          actionController: _actionController,
         );
       final api=widget.session.personaTransport;
       return AfWhitelabelThemeScope(
@@ -246,10 +275,10 @@ final class _AifinaAppState extends State<AifinaApp> {
         child: AfBrand(brandTheme.partnerFirmId == null ? null : brandTheme.colors, child: api == null
             ? account
             : AfDualPersonaShell(
-                key: ValueKey((api, orgId)),
+                key: ValueKey((api, rawOrgId)),
                 api: api,
                 account: account,
-                orgId: orgId,
+                orgId: rawOrgId,
               )),
       );
     }
