@@ -172,6 +172,9 @@ pub async fn enqueue(
         statement::dispute::DECIDE_COMMAND => {
             return statement::dispute::decide_command(db, ctx, raw, now).await;
         }
+        statement::selection_review::CREATE_REVIEW_COMMAND => {
+            return statement::selection_review::create_command(db, ctx, raw).await;
+        }
         aifina_treasury::statement_import::ACCEPT_COMMAND => {
             return statement::accept::accept_command(db, ctx, raw).await;
         }
@@ -435,6 +438,10 @@ pub async fn query(
         statement::lineage::MOVEMENT_HISTORY_QUERY => {
             scope(db, ctx).await?;
             statement::lineage::movement_history_query(db, ctx, filters).await
+        }
+        statement::selection_review::COMPARE_REVIEW_QUERY => {
+            scope(db, ctx).await?;
+            statement::selection_review::compare_query(db, ctx, filters).await
         }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;
