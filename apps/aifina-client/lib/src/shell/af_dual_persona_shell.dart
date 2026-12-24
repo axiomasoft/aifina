@@ -5,6 +5,7 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../ai_chat/chat_drawer.dart';
+import '../cockpit/af_owner_cockpit_view.dart';
 import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
@@ -148,7 +149,12 @@ class _Shell extends State<AfDualPersonaShell> {
   final contentFocus = FocusNode();
   final ownerHeadingFocus = FocusNode();
   final ownerSearchController = TextEditingController();
+  final Map<String, FocusNode> _signalFocusNodes = <String, FocusNode>{};
   int _contextEpoch = 0;
+  int _dayRequestEpoch = 0;
+
+  FocusNode _signalFocusNode(String id) =>
+      _signalFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_signal_$id'));
 
   void focusTarget(String target) {
     if (target == 'doc.primary.post') {
@@ -176,6 +182,10 @@ class _Shell extends State<AfDualPersonaShell> {
     contentFocus.dispose();
     ownerHeadingFocus.dispose();
     ownerSearchController.dispose();
+    for (final node in _signalFocusNodes.values) {
+      node.dispose();
+    }
+    _signalFocusNodes.clear();
     super.dispose();
   }
 
@@ -184,6 +194,12 @@ class _Shell extends State<AfDualPersonaShell> {
   String active = '', error = '', errorSupportRef = '';
   String lastDraft = '', panel = '', section = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
+  String _snapshotId = '', _asOfDay = '', _currency = '', _permissionsVersion = '';
+  int _horizonDays = 30;
+  String _originSignalId = '', _dayError = '', _dayErrorSupportRef = '';
+  OwnerDayDrilldownTarget? _activeDayTarget;
+  OwnerCashDaySnapshot? _daySnapshot;
+  bool _dayLoading = false, _daySnapshotMismatch = false, _dayMissingInSnapshot = false, _dayAuthDenied = false;
   List<String> rail = [], help = [];
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
@@ -219,6 +235,12 @@ class _Shell extends State<AfDualPersonaShell> {
     period = '';
     freshness = '';
     selectedDay = '';
+    _snapshotId = '';
+    _asOfDay = '';
+    _currency = '';
+    _permissionsVersion = '';
+    _horizonDays = 30;
+    _clearDayDrilldown(clearOrigin: true);
     rail = [];
     help = [];
     ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
@@ -236,6 +258,19 @@ class _Shell extends State<AfDualPersonaShell> {
     _lastAction = null;
   }
 
+  void _clearDayDrilldown({bool clearOrigin = false}) {
+    ++_dayRequestEpoch;
+    if (clearOrigin) _originSignalId = '';
+    _activeDayTarget = null;
+    _daySnapshot = null;
+    _dayLoading = false;
+    _daySnapshotMismatch = false;
+    _dayMissingInSnapshot = false;
+    _dayAuthDenied = false;
+    _dayError = '';
+    _dayErrorSupportRef = '';
+  }
+
   void _applyContextMeta(PersonaJson source) {
     if (_readContextString(source, const ['orgTitle', 'orgName', 'companyName']) case final String v) {
       orgTitle = v;
@@ -248,6 +283,30 @@ class _Shell extends State<AfDualPersonaShell> {
     }
     if (_readContextString(source, const ['selectedDay', 'asOfDay']) case final String v) {
       selectedDay = v;
+    }
+    final opCtx = source['operationContext'] as PersonaJson?;
+    final rawForecast = source['forecast'] as PersonaJson?;
+    if (_readContextString(source, const ['snapshotId']) ??
+        _readContextString(opCtx, const ['snapshotId']) ??
+        _readContextString(rawForecast, const ['id']) case final String v) {
+      _snapshotId = v;
+    }
+    if (_readContextString(source, const ['asOfDay']) ??
+        _readContextString(opCtx, const ['asOfDay']) ??
+        _readContextString(rawForecast, const ['asOfDay']) case final String v) {
+      _asOfDay = v;
+    }
+    if (_readContextString(source, const ['currency']) ??
+        _readContextString(rawForecast, const ['currency']) case final String v) {
+      _currency = v;
+    }
+    if (_readContextString(source, const ['permissionsVersion']) ??
+        _readContextString(opCtx, const ['permissionsVersion']) case final String v) {
+      _permissionsVersion = v;
+    }
+    final rawHorizon = source['horizonDays'] ?? rawForecast?['horizonDays'];
+    if (rawHorizon is int && (rawHorizon == 30 || rawHorizon == 90)) {
+      _horizonDays = rawHorizon;
     }
   }
 
@@ -370,7 +429,13 @@ class _Shell extends State<AfDualPersonaShell> {
     if (recordBack && (ownerActiveKey != nextKey || ownerFilter != filter)) {
       ownerBackStack = [
         ...ownerBackStack,
-        OwnerNavBackEntry(section: ownerActiveKey, filter: ownerFilter),
+        OwnerNavBackEntry(
+          section: ownerActiveKey,
+          filter: ownerFilter,
+          originSignalId: _originSignalId,
+          selectedDay: selectedDay,
+          dayTarget: _activeDayTarget,
+        ),
       ];
     }
     ownerActiveKey = nextKey;
@@ -384,19 +449,291 @@ class _Shell extends State<AfDualPersonaShell> {
   void _ownerGoBack() {
     if (ownerBackStack.isEmpty) return;
     final prev = ownerBackStack.last;
+    final returnSignal = prev.originSignalId.isNotEmpty ? prev.originSignalId : _originSignalId;
     setState(() {
+      ++_dayRequestEpoch;
       ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
       if (panel.isNotEmpty) panel = '';
       ownerActiveKey = prev.section;
       ownerFilter = prev.filter;
       section = prev.section.key;
+      if (prev.selectedDay.isNotEmpty) selectedDay = prev.selectedDay;
+      _activeDayTarget = prev.dayTarget;
+      if (prev.section == OwnerRouteKey.cockpit) {
+        _dayLoading = false;
+        _dayError = '';
+        _dayErrorSupportRef = '';
+        _daySnapshotMismatch = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
+        _daySnapshot = null;
+      }
       ownerNavNotice = '';
       chat?.epoch++;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (prev.section == OwnerRouteKey.cockpit && returnSignal.isNotEmpty) {
+        final node = _signalFocusNodes[returnSignal];
+        if (node != null && node.context != null) {
+          node.requestFocus();
+          Scrollable.ensureVisible(node.context!);
+          return;
+        }
+      }
       ownerHeadingFocus.requestFocus();
     });
+  }
+
+  Map<String, FocusNode> _currentSignalFocusNodes() {
+    final screen = pages[active]?['screen'] as PersonaJson?;
+    final bindings = screen?['bindings'] as PersonaJson?;
+    if (bindings != null) {
+      for (final entry in bindings.entries) {
+        if (entry.value is PersonaJson && (entry.value as PersonaJson)['kind'] == 'AxfSignalData') {
+          _signalFocusNode(entry.key);
+        }
+      }
+    }
+    return _signalFocusNodes;
+  }
+
+  OwnerDayDrilldownTarget? _defaultCockpitDayTarget() {
+    final screen = pages[active]?['screen'] as PersonaJson?;
+    if (screen == null) return null;
+    final targets = extractOwnerDayTargets(
+      screen,
+      fallbackSnapshotId: _snapshotId,
+      fallbackAsOfDay: _asOfDay,
+      fallbackCurrency: _currency,
+      fallbackHorizonDays: _horizonDays,
+      fallbackPermissionsVersion: _permissionsVersion,
+    )['forecast_minimum'];
+    if (targets == null || targets.isEmpty) return null;
+    for (final target in targets) {
+      if (target.kind == 'minimum') return target;
+    }
+    return targets.first;
+  }
+
+  void _openOwnerDay(OwnerDayDrilldownTarget target, {bool openInspector = false}) {
+    if (!ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
+      setState(() {
+        ownerNavNotice = 'Раздел «Деньги» недоступен для текущей роли.';
+      });
+      return;
+    }
+    setState(() {
+      if (ownerActiveKey != OwnerRouteKey.cash || selectedDay != target.day || _activeDayTarget?.kind != target.kind) {
+        ownerBackStack = [
+          ...ownerBackStack,
+          OwnerNavBackEntry(
+            section: ownerActiveKey,
+            filter: ownerFilter,
+            originSignalId: target.signalId,
+            selectedDay: selectedDay,
+            dayTarget: _activeDayTarget,
+          ),
+        ];
+      }
+      _originSignalId = target.signalId;
+      _activeDayTarget = target;
+      selectedDay = target.day;
+      if (target.snapshotId.isNotEmpty) _snapshotId = target.snapshotId;
+      if (target.asOfDay.isNotEmpty) _asOfDay = target.asOfDay;
+      if (target.currency.isNotEmpty) _currency = target.currency;
+      if (target.horizonDays == 30 || target.horizonDays == 90) _horizonDays = target.horizonDays;
+      ownerActiveKey = OwnerRouteKey.cash;
+      ownerFilter = target.kind == 'first_gap' ? 'first_gap' : 'forecast_minimum';
+      section = OwnerRouteKey.cash.key;
+      if (openInspector) panel = 'inspector';
+      ownerNavNotice = '';
+      chat?.epoch++;
+      _daySnapshot = null;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _dayMissingInSnapshot = false;
+      _dayAuthDenied = false;
+    });
+    unawaited(_loadDaySnapshot(target));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ownerHeadingFocus.requestFocus();
+    });
+  }
+
+  Future<void> _loadDaySnapshot(OwnerDayDrilldownTarget target) async {
+    final contextEpoch = _contextEpoch;
+    final reqEpoch = ++_dayRequestEpoch;
+    final api = widget.api;
+    final screen = pages[active]?['screen'] as PersonaJson?;
+    final embeddedForecast = screen?['forecast'] as PersonaJson?;
+    final forecastApi = api is ForecastSnapshotApi ? api as ForecastSnapshotApi : null;
+    if (forecastApi == null && embeddedForecast == null) {
+      return;
+    }
+    final queryAsOf = target.asOfDay.isNotEmpty ? target.asOfDay : _asOfDay;
+    final queryCurrency = target.currency.isNotEmpty ? target.currency : _currency;
+    if (forecastApi != null && (queryAsOf.isEmpty || queryCurrency.isEmpty)) {
+      if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
+      setState(() {
+        _dayLoading = false;
+        _daySnapshot = null;
+        _dayError = 'Недостаточно параметров снимка (дата расчёта или валюта) для чтения платежей.';
+      });
+      return;
+    }
+    setState(() {
+      _dayLoading = true;
+      _daySnapshot = null;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _dayMissingInSnapshot = false;
+      _dayAuthDenied = false;
+    });
+    try {
+      final raw = forecastApi != null
+          ? await forecastApi.loadForecastSnapshot(
+              asOfDay: queryAsOf,
+              currency: queryCurrency,
+              horizonDays: target.horizonDays,
+              expectedSnapshotId: target.snapshotId.isNotEmpty ? target.snapshotId : null,
+            )
+          : embeddedForecast!;
+      if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
+      final snap = OwnerCashDaySnapshot.fromForecastJson(raw);
+      final mismatch = snap.validateMatches(
+        expectedOrgId: widget.orgId ?? '',
+        expectedSnapshotId: target.snapshotId,
+        expectedAsOfDay: queryAsOf,
+        expectedCurrency: queryCurrency,
+        expectedPermissionsVersion: target.permissionsVersion.isNotEmpty
+            ? target.permissionsVersion
+            : _permissionsVersion,
+        expectedHorizonDays: target.horizonDays,
+      );
+      if (mismatch != null) {
+        setState(() {
+          _daySnapshot = null;
+          _daySnapshotMismatch = true;
+          _dayError = mismatch;
+        });
+        return;
+      }
+      if (snap.findDay(target.day) == null) {
+        setState(() {
+          _daySnapshot = null;
+          _dayMissingInSnapshot = true;
+          _dayError =
+              'Выбранная дата ${formatDayShortRu(target.day)} (${target.day}) отсутствует в снимке ${snap.id}. '
+              'Предлагается пересчёт с сохранением периода и точки возврата.';
+        });
+        return;
+      }
+      setState(() {
+        _daySnapshot = snap;
+        _daySnapshotMismatch = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
+        _dayError = '';
+        _dayErrorSupportRef = '';
+      });
+    } catch (e) {
+      if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
+      final authDenied = _isAuthFailure(e);
+      setState(() {
+        _daySnapshot = null;
+        _dayAuthDenied = authDenied;
+        _dayError = e is FormatException ? e.message : _message(e);
+        _dayErrorSupportRef = _safeSupportRef(e);
+      });
+    } finally {
+      if (mounted && contextEpoch == _contextEpoch && reqEpoch == _dayRequestEpoch) {
+        setState(() => _dayLoading = false);
+      }
+    }
+  }
+
+  void _backToOriginSignal() {
+    if (!ownerAllowedKeys.contains(OwnerRouteKey.cockpit)) {
+      _ownerGoBack();
+      return;
+    }
+    final returnSignal = _originSignalId.isNotEmpty
+        ? _originSignalId
+        : ownerBackStack.lastWhere(
+            (e) => e.originSignalId.isNotEmpty,
+            orElse: () => const OwnerNavBackEntry(section: OwnerRouteKey.cockpit, filter: ''),
+          ).originSignalId;
+    final cockpitIdx = ownerBackStack.lastIndexWhere((e) => e.section == OwnerRouteKey.cockpit);
+    final prevCockpit = cockpitIdx >= 0 ? ownerBackStack[cockpitIdx] : null;
+    setState(() {
+      ++_dayRequestEpoch;
+      ownerBackStack = cockpitIdx >= 0 ? ownerBackStack.sublist(0, cockpitIdx) : <OwnerNavBackEntry>[];
+      if (panel.isNotEmpty) panel = '';
+      ownerActiveKey = OwnerRouteKey.cockpit;
+      ownerFilter = prevCockpit?.filter ?? '';
+      section = OwnerRouteKey.cockpit.key;
+      if (prevCockpit != null && prevCockpit.selectedDay.isNotEmpty) {
+        selectedDay = prevCockpit.selectedDay;
+      }
+      _activeDayTarget = prevCockpit?.dayTarget;
+      _dayLoading = false;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _dayMissingInSnapshot = false;
+      _dayAuthDenied = false;
+      _daySnapshot = null;
+      ownerNavNotice = '';
+      chat?.epoch++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (returnSignal.isNotEmpty) {
+        final node = _signalFocusNodes[returnSignal];
+        if (node != null && node.context != null) {
+          node.requestFocus();
+          Scrollable.ensureVisible(node.context!);
+          return;
+        }
+      }
+      ownerHeadingFocus.requestFocus();
+    });
+  }
+
+  void _refreshActiveDay() {
+    final target = _activeDayTarget;
+    if (target != null) {
+      unawaited(_loadDaySnapshot(target));
+      return;
+    }
+    if (selectedDay.isNotEmpty && _asOfDay.isNotEmpty && _currency.isNotEmpty) {
+      final fallbackTarget = OwnerDayDrilldownTarget(
+        signalId: _originSignalId.isNotEmpty ? _originSignalId : 'forecast_minimum',
+        day: selectedDay,
+        snapshotId: _snapshotId,
+        asOfDay: _asOfDay,
+        currency: _currency,
+        horizonDays: _horizonDays,
+        permissionsVersion: _permissionsVersion,
+      );
+      unawaited(_loadDaySnapshot(fallbackTarget));
+    }
+  }
+
+  void _refreshAllOwner() {
+    setState(() {
+      _snapshotId = '';
+      _asOfDay = '';
+      _currency = '';
+      _permissionsVersion = '';
+      _horizonDays = 30;
+      _clearDayDrilldown(clearOrigin: false);
+    });
+    unawaited(open(notifyStart: false));
   }
 
   void _submitOwnerSearch() {
@@ -428,16 +765,24 @@ class _Shell extends State<AfDualPersonaShell> {
     final item = ownerNavByKey(ownerActiveKey);
     switch (item.routeKey) {
       case OwnerRouteKey.cockpit:
-        setState(() => _goToOwnerSection(OwnerRouteKey.cash, filter: 'forecast_minimum', recordBack: true));
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          ownerHeadingFocus.requestFocus();
-        });
+        final target = _defaultCockpitDayTarget();
+        if (target != null) {
+          _openOwnerDay(target);
+        } else {
+          setState(() => _goToOwnerSection(OwnerRouteKey.cash, filter: 'forecast_minimum', recordBack: true));
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ownerHeadingFocus.requestFocus();
+          });
+        }
       case OwnerRouteKey.cash:
         setState(() {
           if (selectedDay.isEmpty) ownerFilter = 'due';
           panel = 'inspector';
         });
+        if (widget.api is ForecastSnapshotApi && selectedDay.isNotEmpty) {
+          _refreshActiveDay();
+        }
       case OwnerRouteKey.taxes:
         setState(() {
           ownerFilter = 'calendar';
@@ -880,6 +1225,24 @@ class _Shell extends State<AfDualPersonaShell> {
           Text('День · $selectedDay', key: const ValueKey('shell_inspector_day'), softWrap: true),
         if (active == 'owner' && ownerFilter.isNotEmpty)
           Text('Фильтр · ${ownerFilterLabel(ownerFilter)}', softWrap: true),
+        if (active == 'owner' &&
+            (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
+          AfOwnerDayPaymentsView(
+            keyPrefix: 'owner_inspector_day',
+            selectedDay: selectedDay,
+            target: _activeDayTarget,
+            snapshot: _daySnapshot,
+            loading: _dayLoading,
+            error: _dayError,
+            errorSupportRef: _dayErrorSupportRef,
+            snapshotMismatch: _daySnapshotMismatch,
+            dayMissing: _dayMissingInSnapshot,
+            authDenied: _dayAuthDenied,
+            originPeriod: period,
+            onRefreshDay: _refreshActiveDay,
+            onRefreshAll: _refreshAllOwner,
+            onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
+          ),
         for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
           AfDisclosure(title: Text(tab), children: [Text(lastDraft.isEmpty ? 'Документ не выбран' : lastDraft)]),
       ],
@@ -948,6 +1311,26 @@ class _Shell extends State<AfDualPersonaShell> {
     onClearFilter: () => setState(() => ownerFilter = ''),
     onPrimary: _executeOwnerPrimary,
     onRecover: () => setState(() => ownerNavNotice = ''),
+    snapshotId: _snapshotId,
+    asOfDay: _asOfDay,
+    currency: _currency,
+    horizonDays: _horizonDays,
+    permissionsVersion: _permissionsVersion,
+    onOpenDay: _openOwnerDay,
+    selectedDayTarget: _activeDayTarget,
+    daySnapshot: _daySnapshot,
+    dayLoading: _dayLoading,
+    dayError: _dayError,
+    dayErrorSupportRef: _dayErrorSupportRef,
+    daySnapshotMismatch: _daySnapshotMismatch,
+    dayMissingInSnapshot: _dayMissingInSnapshot,
+    dayAuthDenied: _dayAuthDenied,
+    originPeriod: period,
+    signalFocusNodes: _currentSignalFocusNodes(),
+    highlightedSignalId: _originSignalId,
+    onRefreshDay: _refreshActiveDay,
+    onRefreshAll: _refreshAllOwner,
+    onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
   );
 
   @override

@@ -12,6 +12,20 @@ abstract interface class SupplierPartyApi {
   Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey});
 }
 
+/// Read-only forecast snapshot port (`GET /api/v1/treasury/forecast`).
+///
+/// The live backend `CashGapForecastQuery` enforces `#[serde(deny_unknown_fields)]`
+/// with only `asOfDay`, `horizonDays` (30 or 90), and `currency`, so callers must
+/// verify the returned snapshot `id` client-side against [expectedSnapshotId].
+abstract interface class ForecastSnapshotApi {
+  Future<PersonaJson> loadForecastSnapshot({
+    required String asOfDay,
+    required String currency,
+    int horizonDays = 30,
+    String? expectedSnapshotId,
+  });
+}
+
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
@@ -69,7 +83,7 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   }
 }
 
-class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi {
+class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -113,6 +127,19 @@ class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi {
   @override
   Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) =>
       request('org/parties', body: payload, key: idempotencyKey);
+
+  @override
+  Future<PersonaJson> loadForecastSnapshot({
+    required String asOfDay,
+    required String currency,
+    int horizonDays = 30,
+    String? expectedSnapshotId,
+  }) => request(
+    'treasury/forecast'
+    '?asOfDay=${Uri.encodeQueryComponent(asOfDay)}'
+    '&horizonDays=$horizonDays'
+    '&currency=${Uri.encodeQueryComponent(currency)}',
+  );
 }
 
 extension MigrationWizardTransport on PersonaTransport {

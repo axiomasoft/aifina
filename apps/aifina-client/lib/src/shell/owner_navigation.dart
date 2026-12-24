@@ -89,10 +89,19 @@ final class OwnerRouteResolution {
 }
 
 final class OwnerNavBackEntry {
-  const OwnerNavBackEntry({required this.section, required this.filter});
+  const OwnerNavBackEntry({
+    required this.section,
+    required this.filter,
+    this.originSignalId = '',
+    this.selectedDay = '',
+    this.dayTarget,
+  });
 
   final OwnerRouteKey section;
   final String filter;
+  final String originSignalId;
+  final String selectedDay;
+  final OwnerDayDrilldownTarget? dayTarget;
 }
 
 const List<OwnerNavItem> kOwnerNavItems = <OwnerNavItem>[
@@ -168,6 +177,7 @@ const Map<String, String> kOwnerFilterLabels = <String, String>{
   'receivables': 'Долги',
   'calendar': 'Календарь',
   'forecast_minimum': 'Причина минимума прогноза',
+  'first_gap': 'Первый дефицит прогноза',
   'pending_payments': 'Платежи к согласованию',
   'due': 'Платежи по сроку',
 };
@@ -380,7 +390,7 @@ List<_BoundSignal> _filterSignals(OwnerRouteKey routeKey, String filter, List<_B
     if (filter == 'receivables') {
       return items.where((s) => s.key == 'overdue_receivables').toList(growable: false);
     }
-    if (filter == 'forecast_minimum') {
+    if (filter == 'forecast_minimum' || filter == 'first_gap') {
       return items
           .where((s) => s.key == 'forecast_minimum' || s.key == 'free_cash')
           .toList(growable: false);
@@ -411,6 +421,26 @@ class AfOwnerSectionView extends StatelessWidget {
     required this.onPrimary,
     required this.onRecover,
     this.headingFocus,
+    this.snapshotId = '',
+    this.asOfDay = '',
+    this.currency = '',
+    this.horizonDays = 30,
+    this.permissionsVersion = '',
+    this.onOpenDay,
+    this.selectedDayTarget,
+    this.daySnapshot,
+    this.dayLoading = false,
+    this.dayError = '',
+    this.dayErrorSupportRef = '',
+    this.daySnapshotMismatch = false,
+    this.dayMissingInSnapshot = false,
+    this.dayAuthDenied = false,
+    this.originPeriod = '',
+    this.signalFocusNodes,
+    this.highlightedSignalId = '',
+    this.onRefreshDay,
+    this.onRefreshAll,
+    this.onBackToSignal,
   });
 
   final PersonaJson screen;
@@ -431,10 +461,30 @@ class AfOwnerSectionView extends StatelessWidget {
   final VoidCallback onPrimary;
   final VoidCallback onRecover;
   final FocusNode? headingFocus;
+  final String snapshotId;
+  final String asOfDay;
+  final String currency;
+  final int horizonDays;
+  final String permissionsVersion;
+  final ValueChanged<OwnerDayDrilldownTarget>? onOpenDay;
+  final OwnerDayDrilldownTarget? selectedDayTarget;
+  final OwnerCashDaySnapshot? daySnapshot;
+  final bool dayLoading;
+  final String dayError;
+  final String dayErrorSupportRef;
+  final bool daySnapshotMismatch;
+  final bool dayMissingInSnapshot;
+  final bool dayAuthDenied;
+  final String originPeriod;
+  final Map<String, FocusNode>? signalFocusNodes;
+  final String highlightedSignalId;
+  final VoidCallback? onRefreshDay;
+  final VoidCallback? onRefreshAll;
+  final VoidCallback? onBackToSignal;
 
   String _primaryLabel(OwnerNavItem item) {
-    if (item.routeKey == OwnerRouteKey.cash && activeDay.isNotEmpty && activeDay != '2026-12-28') {
-      return 'Показать платежи на $activeDay';
+    if (item.routeKey == OwnerRouteKey.cash && activeDay.isNotEmpty) {
+      return 'Показать платежи на ${formatDayShortRu(activeDay)}';
     }
     return item.primary.label;
   }
@@ -632,7 +682,17 @@ class AfOwnerSectionView extends StatelessWidget {
             ),
           ),
           if (activeKey == OwnerRouteKey.cockpit) ...[
-            AfOwnerCockpitView(screen: screen),
+            AfOwnerCockpitView(
+              screen: screen,
+              snapshotId: snapshotId,
+              asOfDay: asOfDay,
+              currency: currency,
+              horizonDays: horizonDays,
+              permissionsVersion: permissionsVersion,
+              onOpenDay: onOpenDay,
+              signalFocusNodes: signalFocusNodes,
+              highlightedSignalId: highlightedSignalId,
+            ),
             if (rawSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
           ] else if (activeKey == OwnerRouteKey.cash) ...[
             if (filter == 'calendar')
@@ -641,6 +701,50 @@ class AfOwnerSectionView extends StatelessWidget {
                 'Справочные дни резерва требуют проверки календаря.',
                 key: ValueKey('owner_calendar_note'),
                 softWrap: true,
+              ),
+            if (onOpenDay != null)
+              Builder(
+                builder: (_) {
+                  final targets = extractOwnerDayTargets(
+                    screen,
+                    fallbackSnapshotId: snapshotId,
+                    fallbackAsOfDay: asOfDay,
+                    fallbackCurrency: currency,
+                    fallbackHorizonDays: horizonDays,
+                    fallbackPermissionsVersion: permissionsVersion,
+                  )['forecast_minimum'];
+                  if (targets == null || targets.isEmpty) return const SizedBox.shrink();
+                  return Wrap(
+                    key: const ValueKey('owner_cash_day_switches'),
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final target in targets)
+                        AfButton(
+                          key: ValueKey('owner_cash_pick_${target.kind}_${target.day}'),
+                          primary: activeDay == target.day,
+                          onPressed: () => onOpenDay!(target),
+                          child: Text(target.buttonLabel, softWrap: true),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            if (selectedDayTarget != null || dayLoading || dayError.isNotEmpty || daySnapshot != null)
+              AfOwnerDayPaymentsView(
+                selectedDay: activeDay,
+                target: selectedDayTarget,
+                snapshot: daySnapshot,
+                loading: dayLoading,
+                error: dayError,
+                errorSupportRef: dayErrorSupportRef,
+                snapshotMismatch: daySnapshotMismatch,
+                dayMissing: dayMissingInSnapshot,
+                authDenied: dayAuthDenied,
+                originPeriod: originPeriod,
+                onRefreshDay: onRefreshDay,
+                onRefreshAll: onRefreshAll,
+                onBackToSignal: onBackToSignal,
               ),
             for (final sig in visibleSignals) _signalCard(sig),
             if (visibleSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
