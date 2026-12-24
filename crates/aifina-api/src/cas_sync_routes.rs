@@ -2,7 +2,7 @@
 //! Offline Sync (`GET /api/v1/sync/deltas`, `POST /api/v1/sync/push` via `CommandBus`), and
 //! Disaster Recovery Writer Claim (`POST /api/v1/authority/claim-dr-writer` via `CommandBus`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use aifina_core::{ProblemDetails, canonicalize_jcs_string};
@@ -12,6 +12,8 @@ use aifina_store_pg::{
     TenantPrologueCtx, TenantTx, TenantTxPrologue, assert_offline_push_command_admissible,
     compute_tenant_cas_oid, derive_tenant_cas_salt, pull_tenant_deltas,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 fn cas_tenant_master_salt() -> &'static [u8; 32] {
     static MASTER: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
@@ -517,6 +519,42 @@ pub(crate) async fn handle_sync_push(
         SyncProfileMode::CloudReplica => {}
     }
 
+    if let Some(raw_reconcile) = pctx.parsed_body.get("reconciliation") {
+        let req: TwoDeviceReconcileRequest = match serde_json::from_value(raw_reconcile.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid reconciliation payload: {e}"),
+                    )
+                    .with_status(422),
+                );
+            }
+        };
+        return match reconcile_two_device_edits_authorized(&state, &pctx, &req).await {
+            Ok(outcome @ TwoDeviceReconcileOutcome::Merged { .. }) => jcs_json_response(
+                StatusCode::OK,
+                &outcome,
+                &[
+                    ("X-Sync-Mode", sync_mode.as_str().to_owned()),
+                    ("X-Sync-Result-Status", "merged_revision".to_owned()),
+                ],
+            ),
+            Ok(outcome @ TwoDeviceReconcileOutcome::NeedsExplicitChoice { .. }) => {
+                jcs_json_response(
+                    StatusCode::CONFLICT,
+                    &outcome,
+                    &[
+                        ("X-Sync-Mode", sync_mode.as_str().to_owned()),
+                        ("X-Sync-Result-Status", "needs_explicit_choice".to_owned()),
+                    ],
+                )
+            }
+            Err(prob) => jcs_problem_response(&prob),
+        };
+    }
+
     let item: OfflineOutboxPushItem = match serde_json::from_value(pctx.parsed_body.clone()) {
         Ok(i) => i,
         Err(e) => {
@@ -655,6 +693,413 @@ pub(crate) async fn handle_claim_dr_writer(
         }
         Err(prob) => jcs_problem_response(&prob),
     }
+}
+
+/// Device side selected explicitly when resolving a concurrent field/amount conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeDeviceSide {
+    /// First device's edit.
+    DeviceA,
+    /// Second device's edit.
+    DeviceB,
+}
+
+/// How one path participated in two-device reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeResolutionKind {
+    /// Only one device changed the path; merged without conflict.
+    AutoMergedIndependent,
+    /// Both devices changed the path to the identical canonical value.
+    AutoConvergedSameValue,
+    /// Concurrent monetary conflict resolved by explicit human choice.
+    ExplicitAmountChoice,
+    /// Concurrent non-monetary conflict resolved by explicit human choice.
+    ExplicitValueChoice,
+}
+
+/// Audit entry kept in the reconciliation history readable by both devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeHistoryEntry {
+    /// Dotted field path inside the document.
+    pub path: String,
+    /// Resolution kind applied.
+    pub kind: MergeResolutionKind,
+    /// Device selected (for auto-merge of one side or explicit choice).
+    pub chosen_side: Option<MergeDeviceSide>,
+    /// Canonical JCS of the base value (`None` when absent).
+    pub base_jcs: Option<String>,
+    /// Canonical JCS of device A's value (`None` when absent).
+    pub device_a_jcs: Option<String>,
+    /// Canonical JCS of device B's value (`None` when absent).
+    pub device_b_jcs: Option<String>,
+    /// Canonical JCS of the resulting merged value (`None` when removed).
+    pub merged_jcs: Option<String>,
+}
+
+/// Conflict held until an explicit choice is provided (never resolved by device clock).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingFieldConflict {
+    /// Dotted field path where both devices diverged.
+    pub path: String,
+    /// True when the path holds a monetary `{ "minor": "...", "currency": "..." }` value.
+    pub is_money: bool,
+    /// Canonical JCS of the base value.
+    pub base_jcs: Option<String>,
+    /// Canonical JCS of device A's candidate.
+    pub device_a_jcs: Option<String>,
+    /// Canonical JCS of device B's candidate.
+    pub device_b_jcs: Option<String>,
+}
+
+/// Input for clock-independent three-way reconciliation of two device edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoDeviceReconcileRequest {
+    /// Common base revision shared by both devices (`>= 1`).
+    pub base_revision: i64,
+    /// Common base document JSON.
+    pub base_doc: Value,
+    /// Document edited on device A.
+    pub device_a_doc: Value,
+    /// Document edited on device B.
+    pub device_b_doc: Value,
+    /// Explicit per-path side selections required for concurrent conflicts.
+    #[serde(default)]
+    pub explicit_choices: BTreeMap<String, MergeDeviceSide>,
+    /// Optional server verification map: expected canonical JCS for each explicit choice.
+    #[serde(default)]
+    pub expected_choice_jcs: BTreeMap<String, String>,
+}
+
+/// Outcome of two-device reconciliation (`Merged` or `NeedsExplicitChoice`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TwoDeviceReconcileOutcome {
+    /// All independent changes merged and all conflicts explicitly chosen.
+    #[serde(rename_all = "camelCase")]
+    Merged {
+        /// New authoritative revision (`base_revision + 1`).
+        revision: i64,
+        /// Resulting canonical document readable by both devices.
+        document: Value,
+        /// Full ordered merge history readable by both devices.
+        merge_history: Vec<MergeHistoryEntry>,
+    },
+    /// At least one concurrent edit (e.g. amount) still requires explicit choice.
+    #[serde(rename_all = "camelCase")]
+    NeedsExplicitChoice {
+        /// Common base revision (not advanced until all conflicts are resolved).
+        base_revision: i64,
+        /// Partial document with independent merges applied and conflicted paths held at base.
+        partial_document: Value,
+        /// Unresolved conflicts requiring explicit human selection.
+        pending_conflicts: Vec<PendingFieldConflict>,
+        /// History of independent merges already applied.
+        merge_history: Vec<MergeHistoryEntry>,
+    },
+}
+
+fn is_money_key(path: &str) -> bool {
+    let leaf = path.rsplit('.').next().unwrap_or(path);
+    matches!(
+        leaf.to_ascii_lowercase().as_str(),
+        "amount" | "total" | "price" | "tax" | "sum"
+    )
+}
+
+fn is_valid_money_object(obj: &Map<String, Value>) -> Option<bool> {
+    if obj.len() != 2 || !obj.contains_key("minor") || !obj.contains_key("currency") {
+        return None;
+    }
+    let valid_minor = obj
+        .get("minor")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.parse::<i64>().is_ok());
+    let valid_currency = obj
+        .get("currency")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()));
+    Some(valid_minor && valid_currency)
+}
+
+fn validate_money_encoding(path: &str, value: &Value) -> Result<(), ProblemDetails> {
+    match value {
+        Value::Number(_) if is_money_key(path) => Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!("monetary path `{path}` must use string minor units, not JSON number"),
+        )
+        .with_status(422)),
+        Value::Object(obj) => {
+            if let Some(valid) = is_valid_money_object(obj) {
+                if !valid {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid money encoding at `{path}`"),
+                    )
+                    .with_status(422));
+                }
+                return Ok(());
+            }
+            for (k, v) in obj {
+                let child = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                validate_money_encoding(&child, v)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                validate_money_encoding(&format!("{path}[{idx}]"), item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn is_money_leaf(path: &str, val: Option<&Value>) -> bool {
+    is_money_key(path)
+        || val
+            .and_then(Value::as_object)
+            .and_then(is_valid_money_object)
+            .is_some()
+}
+
+fn canonical_opt(val: Option<&Value>) -> Result<Option<String>, ProblemDetails> {
+    val.map(|v| {
+        canonicalize_jcs_string(v).map_err(|e| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                .with_status(422)
+        })
+    })
+    .transpose()
+}
+
+fn is_plain_object(val: Option<&Value>) -> Option<&Map<String, Value>> {
+    let obj = val?.as_object()?;
+    if is_valid_money_object(obj).is_some() {
+        return None;
+    }
+    Some(obj)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_value(
+    path: &str,
+    base: Option<&Value>,
+    dev_a: Option<&Value>,
+    dev_b: Option<&Value>,
+    req: &TwoDeviceReconcileRequest,
+    used_choices: &mut BTreeSet<String>,
+    history: &mut Vec<MergeHistoryEntry>,
+    pending: &mut Vec<PendingFieldConflict>,
+) -> Result<Option<Value>, ProblemDetails> {
+    let base_jcs = canonical_opt(base)?;
+    let a_jcs = canonical_opt(dev_a)?;
+    let b_jcs = canonical_opt(dev_b)?;
+
+    if a_jcs == b_jcs {
+        if a_jcs != base_jcs {
+            history.push(MergeHistoryEntry {
+                path: path.to_owned(),
+                kind: MergeResolutionKind::AutoConvergedSameValue,
+                chosen_side: None,
+                base_jcs,
+                device_a_jcs: a_jcs.clone(),
+                device_b_jcs: b_jcs,
+                merged_jcs: a_jcs,
+            });
+        }
+        return Ok(dev_a.cloned());
+    }
+
+    if a_jcs == base_jcs {
+        history.push(MergeHistoryEntry {
+            path: path.to_owned(),
+            kind: MergeResolutionKind::AutoMergedIndependent,
+            chosen_side: Some(MergeDeviceSide::DeviceB),
+            base_jcs,
+            device_a_jcs: a_jcs,
+            device_b_jcs: b_jcs.clone(),
+            merged_jcs: b_jcs,
+        });
+        return Ok(dev_b.cloned());
+    }
+
+    if b_jcs == base_jcs {
+        history.push(MergeHistoryEntry {
+            path: path.to_owned(),
+            kind: MergeResolutionKind::AutoMergedIndependent,
+            chosen_side: Some(MergeDeviceSide::DeviceA),
+            base_jcs,
+            device_a_jcs: a_jcs.clone(),
+            device_b_jcs: b_jcs,
+            merged_jcs: a_jcs,
+        });
+        return Ok(dev_a.cloned());
+    }
+
+    // Recurse into non-money objects when all three sides are plain objects.
+    if let (Some(bo), Some(ao), Some(b_obj)) = (
+        is_plain_object(base),
+        is_plain_object(dev_a),
+        is_plain_object(dev_b),
+    ) {
+        let mut keys = BTreeSet::new();
+        keys.extend(bo.keys().cloned());
+        keys.extend(ao.keys().cloned());
+        keys.extend(b_obj.keys().cloned());
+        let mut out = Map::new();
+        for key in keys {
+            let child_path = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            if let Some(merged) = reconcile_value(
+                &child_path,
+                bo.get(&key),
+                ao.get(&key),
+                b_obj.get(&key),
+                req,
+                used_choices,
+                history,
+                pending,
+            )? {
+                out.insert(key, merged);
+            }
+        }
+        return Ok(Some(Value::Object(out)));
+    }
+
+    // Both devices diverged on the same leaf (including money amounts): device clocks never decide.
+    let money =
+        is_money_leaf(path, base) || is_money_leaf(path, dev_a) || is_money_leaf(path, dev_b);
+    if let Some(&side) = req.explicit_choices.get(path) {
+        used_choices.insert(path.to_owned());
+        let (chosen_val, chosen_jcs) = match side {
+            MergeDeviceSide::DeviceA => (dev_a, a_jcs.clone()),
+            MergeDeviceSide::DeviceB => (dev_b, b_jcs.clone()),
+        };
+        if let Some(expected) = req.expected_choice_jcs.get(path)
+            && chosen_jcs.as_deref() != Some(expected.as_str())
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.sync.merge_choice_mismatch",
+                format!("selected candidate for `{path}` does not match verified server value"),
+            )
+            .with_status(409));
+        }
+        history.push(MergeHistoryEntry {
+            path: path.to_owned(),
+            kind: if money {
+                MergeResolutionKind::ExplicitAmountChoice
+            } else {
+                MergeResolutionKind::ExplicitValueChoice
+            },
+            chosen_side: Some(side),
+            base_jcs,
+            device_a_jcs: a_jcs,
+            device_b_jcs: b_jcs,
+            merged_jcs: chosen_jcs,
+        });
+        return Ok(chosen_val.cloned());
+    }
+
+    pending.push(PendingFieldConflict {
+        path: path.to_owned(),
+        is_money: money,
+        base_jcs,
+        device_a_jcs: a_jcs,
+        device_b_jcs: b_jcs,
+    });
+    Ok(base.cloned())
+}
+
+/// Performs deterministic, clock-independent three-way reconciliation of two device edits.
+///
+/// Independent fields merge automatically with full history; concurrent edits to the same
+/// monetary amount (or leaf value) require explicit selection verified on the server.
+pub fn reconcile_two_device_edits(
+    req: &TwoDeviceReconcileRequest,
+) -> Result<TwoDeviceReconcileOutcome, ProblemDetails> {
+    if req.base_revision < 1 {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "baseRevision must be >= 1",
+        )
+        .with_status(422));
+    }
+    if !req.base_doc.is_object() || !req.device_a_doc.is_object() || !req.device_b_doc.is_object() {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "baseDoc, deviceADoc, and deviceBDoc must be JSON objects",
+        )
+        .with_status(422));
+    }
+    validate_money_encoding("", &req.base_doc)?;
+    validate_money_encoding("", &req.device_a_doc)?;
+    validate_money_encoding("", &req.device_b_doc)?;
+
+    let mut used_choices = BTreeSet::new();
+    let mut history = Vec::new();
+    let mut pending = Vec::new();
+    let merged = reconcile_value(
+        "",
+        Some(&req.base_doc),
+        Some(&req.device_a_doc),
+        Some(&req.device_b_doc),
+        req,
+        &mut used_choices,
+        &mut history,
+        &mut pending,
+    )?
+    .unwrap_or_else(|| Value::Object(Map::new()));
+
+    if let Some(extra) = req
+        .explicit_choices
+        .keys()
+        .find(|k| !used_choices.contains(*k))
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!("explicit choice supplied for non-conflicting path `{extra}`"),
+        )
+        .with_status(422));
+    }
+
+    if !pending.is_empty() {
+        return Ok(TwoDeviceReconcileOutcome::NeedsExplicitChoice {
+            base_revision: req.base_revision,
+            partial_document: merged,
+            pending_conflicts: pending,
+            merge_history: history,
+        });
+    }
+    Ok(TwoDeviceReconcileOutcome::Merged {
+        revision: req.base_revision.saturating_add(1),
+        document: merged,
+        merge_history: history,
+    })
+}
+
+/// Access-guarded reconciliation entry point: withholds all conflict details and values
+/// when the caller's `policy_epoch`/`staff_epoch` was revoked, and restores inspection
+/// after re-admission.
+pub(crate) async fn reconcile_two_device_edits_authorized(
+    state: &ApiState,
+    pctx: &PipelineRequestContext,
+    req: &TwoDeviceReconcileRequest,
+) -> Result<TwoDeviceReconcileOutcome, ProblemDetails> {
+    assert_sync_access_admitted(state, pctx).await?;
+    reconcile_two_device_edits(req)
 }
 
 #[cfg(test)]
@@ -985,5 +1430,275 @@ mod tests {
             Some("pending_server_confirmation")
         );
         assert_eq!(bus.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn two_device_reconcile_merges_independent_fields_and_requires_explicit_amount_choice() {
+        let (state, _bus) = test_state(false);
+        let ctx = test_ctx(1, 1);
+
+        let base = json!({
+            "comment": "base",
+            "warehouse": "whs_1",
+            "lines": {
+                "ln_2": {
+                    "amount": { "minor": "24050", "currency": "RUB" }
+                }
+            }
+        });
+        // Device A changes `comment`, device B changes `warehouse` -> auto-merged with history.
+        let dev_a_indep = json!({
+            "comment": "updated-by-a",
+            "warehouse": "whs_1",
+            "lines": {
+                "ln_2": {
+                    "amount": { "minor": "24050", "currency": "RUB" }
+                }
+            }
+        });
+        let dev_b_indep = json!({
+            "comment": "base",
+            "warehouse": "whs_2",
+            "lines": {
+                "ln_2": {
+                    "amount": { "minor": "24050", "currency": "RUB" }
+                }
+            }
+        });
+        let indep_req = TwoDeviceReconcileRequest {
+            base_revision: 3,
+            base_doc: base.clone(),
+            device_a_doc: dev_a_indep,
+            device_b_doc: dev_b_indep,
+            explicit_choices: BTreeMap::new(),
+            expected_choice_jcs: BTreeMap::new(),
+        };
+        let indep_res = reconcile_two_device_edits_authorized(
+            &state,
+            &make_pctx(ctx.clone(), serde_json::Value::Null),
+            &indep_req,
+        )
+        .await
+        .unwrap();
+        match indep_res {
+            TwoDeviceReconcileOutcome::Merged {
+                revision,
+                document,
+                merge_history,
+            } => {
+                assert_eq!(revision, 4);
+                assert_eq!(document["comment"], "updated-by-a");
+                assert_eq!(document["warehouse"], "whs_2");
+                assert_eq!(merge_history.len(), 2);
+                assert!(
+                    merge_history
+                        .iter()
+                        .all(|h| h.kind == MergeResolutionKind::AutoMergedIndependent)
+                );
+            }
+            other => panic!("expected Merged for independent fields, got {other:?}"),
+        }
+
+        // Now both devices also modify the same monetary line concurrently (235.50 vs 245.00).
+        let dev_a_amt = json!({
+            "comment": "updated-by-a",
+            "warehouse": "whs_1",
+            "lines": {
+                "ln_2": {
+                    "amount": { "minor": "23550", "currency": "RUB" }
+                }
+            }
+        });
+        let dev_b_amt = json!({
+            "comment": "base",
+            "warehouse": "whs_2",
+            "lines": {
+                "ln_2": {
+                    "amount": { "minor": "24500", "currency": "RUB" }
+                }
+            }
+        });
+        let conflict_req = TwoDeviceReconcileRequest {
+            base_revision: 3,
+            base_doc: base.clone(),
+            device_a_doc: dev_a_amt.clone(),
+            device_b_doc: dev_b_amt.clone(),
+            explicit_choices: BTreeMap::new(),
+            expected_choice_jcs: BTreeMap::new(),
+        };
+        let pending = reconcile_two_device_edits(&conflict_req).unwrap();
+        match pending {
+            TwoDeviceReconcileOutcome::NeedsExplicitChoice {
+                base_revision,
+                partial_document,
+                pending_conflicts,
+                merge_history,
+            } => {
+                assert_eq!(base_revision, 3);
+                // Independent edits are visible while conflicted amount stays at base.
+                assert_eq!(partial_document["comment"], "updated-by-a");
+                assert_eq!(partial_document["warehouse"], "whs_2");
+                assert_eq!(
+                    partial_document["lines"]["ln_2"]["amount"]["minor"],
+                    "24050"
+                );
+                assert_eq!(pending_conflicts.len(), 1);
+                assert_eq!(pending_conflicts[0].path, "lines.ln_2.amount");
+                assert!(pending_conflicts[0].is_money);
+                assert_eq!(merge_history.len(), 2);
+            }
+            other => panic!("expected NeedsExplicitChoice for concurrent amount, got {other:?}"),
+        }
+
+        // JSON float/number money is rejected strictly (L0 Law 1).
+        let mut float_req = conflict_req.clone();
+        float_req.device_a_doc["lines"]["ln_2"]["amount"] = json!(235.5);
+        assert_eq!(
+            reconcile_two_device_edits(&float_req).unwrap_err().status,
+            422
+        );
+
+        // Tampered expected_choice_jcs is rejected by server verification with 409.
+        let mut tampered_req = conflict_req.clone();
+        tampered_req
+            .explicit_choices
+            .insert("lines.ln_2.amount".to_owned(), MergeDeviceSide::DeviceA);
+        tampered_req.expected_choice_jcs.insert(
+            "lines.ln_2.amount".to_owned(),
+            r#"{"currency":"RUB","minor":"1"}"#.to_owned(),
+        );
+        let err = reconcile_two_device_edits(&tampered_req).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(err.code, "aifina.sync.merge_choice_mismatch");
+
+        // Verified explicit choice produces one canonical revision & history for both devices.
+        let mut resolved_req = conflict_req.clone();
+        resolved_req
+            .explicit_choices
+            .insert("lines.ln_2.amount".to_owned(), MergeDeviceSide::DeviceA);
+        resolved_req.expected_choice_jcs.insert(
+            "lines.ln_2.amount".to_owned(),
+            r#"{"currency":"RUB","minor":"23550"}"#.to_owned(),
+        );
+        let res_a = reconcile_two_device_edits(&resolved_req).unwrap();
+        let res_b = reconcile_two_device_edits(&resolved_req).unwrap();
+        assert_eq!(res_a, res_b);
+        match res_a {
+            TwoDeviceReconcileOutcome::Merged {
+                revision,
+                document,
+                merge_history,
+            } => {
+                assert_eq!(revision, 4);
+                assert_eq!(document["comment"], "updated-by-a");
+                assert_eq!(document["warehouse"], "whs_2");
+                assert_eq!(document["lines"]["ln_2"]["amount"]["minor"], "23550");
+                let amt_entry = merge_history
+                    .iter()
+                    .find(|h| h.path == "lines.ln_2.amount")
+                    .expect("amount choice must appear in merge history");
+                assert_eq!(amt_entry.kind, MergeResolutionKind::ExplicitAmountChoice);
+                assert_eq!(amt_entry.chosen_side, Some(MergeDeviceSide::DeviceA));
+                assert!(
+                    amt_entry
+                        .device_b_jcs
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("24500")
+                );
+            }
+            other => panic!("expected Merged after explicit choice, got {other:?}"),
+        }
+
+        // Revoked access withholds all conflict details; re-admission restores inspection.
+        state.set_policy_epoch(&ctx.org_id, 2);
+        let revoked_err = reconcile_two_device_edits_authorized(
+            &state,
+            &make_pctx(ctx.clone(), serde_json::Value::Null),
+            &resolved_req,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(revoked_err.status, 403);
+        assert_eq!(revoked_err.code, "aifina.sync.permission_revoked");
+        assert!(!revoked_err.detail.contains("23550"));
+        assert!(!revoked_err.detail.contains("24500"));
+
+        let readmitted = test_ctx(2, 1);
+        assert!(matches!(
+            reconcile_two_device_edits_authorized(
+                &state,
+                &make_pctx(readmitted.clone(), serde_json::Value::Null),
+                &resolved_req,
+            )
+            .await
+            .unwrap(),
+            TwoDeviceReconcileOutcome::Merged { revision: 4, .. }
+        ));
+
+        // Verify live HTTP handler path `handle_sync_push` with `reconciliation` payload.
+        let r_http_pending = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                readmitted.clone(),
+                json!({ "syncMode": "CLOUD_REPLICA", "reconciliation": conflict_req }),
+            )),
+        )
+        .await;
+        assert_eq!(r_http_pending.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            r_http_pending
+                .headers()
+                .get("X-Sync-Result-Status")
+                .and_then(|v| v.to_str().ok()),
+            Some("needs_explicit_choice")
+        );
+
+        let r_http_merged = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                readmitted,
+                json!({ "syncMode": "CLOUD_REPLICA", "reconciliation": resolved_req }),
+            )),
+        )
+        .await;
+        assert_eq!(r_http_merged.status(), StatusCode::OK);
+        assert_eq!(
+            r_http_merged
+                .headers()
+                .get("X-Sync-Result-Status")
+                .and_then(|v| v.to_str().ok()),
+            Some("merged_revision")
+        );
+        let merged_bytes = to_bytes(r_http_merged.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let merged_json: serde_json::Value = serde_json::from_slice(&merged_bytes).unwrap();
+        assert_eq!(merged_json["revision"], 4);
+        assert_eq!(
+            merged_json["document"]["lines"]["ln_2"]["amount"]["minor"],
+            "23550"
+        );
+        assert!(merged_json["mergeHistory"].as_array().unwrap().len() >= 3);
+
+        // Revoked caller hitting `handle_sync_push` with `reconciliation` gets redacted 403.
+        let r_http_revoked = handle_sync_push(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Extension(make_pctx(
+                ctx,
+                json!({ "syncMode": "CLOUD_REPLICA", "reconciliation": resolved_req }),
+            )),
+        )
+        .await;
+        assert_eq!(r_http_revoked.status(), StatusCode::FORBIDDEN);
+        let rev_bytes = to_bytes(r_http_revoked.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let rev_text = String::from_utf8_lossy(&rev_bytes);
+        assert!(!rev_text.contains("23550"));
+        assert!(!rev_text.contains("24500"));
     }
 }
