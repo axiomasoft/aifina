@@ -1,0 +1,103 @@
+{
+  "contractVersion": "2.0",
+  "schemaVersion": "aifina.ui/v2",
+  "schemaId": "docs.goods_receipt",
+  "revisionId": "cst_01J9Z8K4M2N6P8Q0R2S4T6V8W1",
+  "formKind": "primary_document",
+  "title": "Goods receipt",
+  "entityRef": "docs.goods_receipt",
+  "brandOklch": ["0.62", "0.14", "245"],
+  "minorUnitsOnly": false,
+  "requiredNodes": ["page_root", "posting_toolbar", "header_form", "lines_grid"],
+  "supportedFieldKinds": [
+    "text",
+    "money",
+    "date",
+    "qty_scaled_11",
+    "qty_micro",
+    "bool",
+    "enum",
+    "ref"
+  ],
+  "capabilities": {
+    "multiRowEdit": true,
+    "explicitCurrency": true,
+    "lineIdAnchoring": true,
+    "majorUnitInput": true,
+    "draftPreviewOnly": false
+  },
+  "actionTarget": {
+    "command": "docs.post_primary",
+    "recipient": "command_bus.docs.primary",
+    "requiredPermission": "doc.primary.post",
+    "readPermission": "doc.primary.read"
+  },
+  "legacyCompatibleSchemas": ["ledger.manual_memo"],
+  "root": {
+    "id": "page_root",
+    "component": "AfPage",
+    "children": [
+      {
+        "id": "posting_toolbar",
+        "component": "AfToolbar",
+        "actions": [
+          {
+            "actionId": "post_primary",
+            "label": "Post receipt",
+            "emphasis": "primary",
+            "command": "docs.post_primary",
+            "shortcut": "Ctrl+Enter"
+          }
+        ]
+      },
+      {
+        "id": "header_form",
+        "component": "AfForm",
+        "columns": 2,
+        "children": [
+          {
+            "id": "doc_number",
+            "component": "AfField",
+            "bind": "/number",
+            "fieldKind": "text",
+            "label": "Document number"
+          },
+          {
+            "id": "doc_date",
+            "component": "AfField",
+            "bind": "/date",
+            "fieldKind": "date",
+            "label": "Document date"
+          },
+          {
+            "id": "counterparty",
+            "component": "AfField",
+            "bind": "/partyId",
+            "fieldKind": "ref",
+            "label": "Supplier"
+          },
+          {
+            "id": "currency",
+            "component": "AfField",
+            "bind": "/currency",
+            "fieldKind": "enum",
+            "label": "Currency"
+          },
+          {
+            "id": "lines_grid",
+            "component": "AfDataGrid",
+            "queryRef": "docs.primary",
+            "pinnedFooterRows": 1,
+            "allowPasteTsvRange": true,
+            "columns": [
+              { "key": "description", "title": "Description", "kind": "text", "editable": true },
+              { "key": "qty", "title": "Quantity", "kind": "qty_scaled_11", "editable": true },
+              { "key": "price", "title": "Unit price", "kind": "money", "editable": true },
+              { "key": "amount", "title": "Line amount", "kind": "money", "editable": true }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

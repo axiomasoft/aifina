@@ -44,6 +44,7 @@ pub mod yaml_loader {
 pub const ACCOUNT_CARD_SCHEMA: &str = include_str!("account_card.json");
 
 pub mod persona;
+pub mod receipt_profile;
 pub(crate) mod ux;
 #[cfg(test)]
 mod ux_tests;
