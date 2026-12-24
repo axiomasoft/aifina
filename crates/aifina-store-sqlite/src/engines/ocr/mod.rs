@@ -1,4 +1,5 @@
 //! Draft-only OCR intake over immutable custody and scanner-owned CLEAN receipts.
+pub mod attempt_binding;
 mod docling;
 pub use docling::Docling;
 pub mod storage;
