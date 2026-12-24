@@ -321,6 +321,22 @@ impl LocalCoreEngine {
             .map(Some)
             .map_err(crate::grid_session::invalid);
         }
+        if key == super::palette_search::PALETTE_V1_SCREEN_KEY {
+            let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+            let now_secs = jiff::Timestamp::now().as_second();
+            let value = super::palette_search::resolve_local_palette_v1(
+                &self.host,
+                &crate::adapters::NativeSemanticQuery(self.host.clone()),
+                &ctx,
+                term,
+                now_secs,
+                None,
+            )
+            .await?;
+            return canonicalize_jcs_string(&value)
+                .map(Some)
+                .map_err(crate::grid_session::invalid);
+        }
         if key == BASIS_SCREEN_KEY {
             let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
             let now_secs = jiff::Timestamp::now().as_second();

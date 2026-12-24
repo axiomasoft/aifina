@@ -27,6 +27,7 @@ mod lifecycle;
 mod mcp_loopback;
 mod onboarding;
 mod open;
+mod palette_search;
 mod persona;
 mod preflight;
 mod receipts;
