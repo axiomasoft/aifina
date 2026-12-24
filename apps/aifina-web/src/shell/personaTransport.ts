@@ -38,6 +38,12 @@ import type {
   InstancePluginListRequest,
   InstancePluginListResponse,
 } from './instanceAdminPlugins';
+import type {
+  StockLotMovesRequest,
+  StockLotMovesResponse,
+  WarehouseStockListRequest,
+  WarehouseStockListResponse,
+} from './warehouseStock';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
@@ -172,6 +178,8 @@ export interface PersonaTransport {
   openOrgSandbox?(req:{orgId:string;projectId:string;version?:string;sandboxOrgId?:string},signal?:AbortSignal):Promise<OrgStudioOpenResult>;
   listInstancePlugins?(req:InstancePluginListRequest,signal?:AbortSignal):Promise<InstancePluginListResponse>;
   checkInstancePluginCompatibility?(req:InstancePluginCompatibilityRequest,signal?:AbortSignal):Promise<InstancePluginCompatibilityResult>;
+  listWarehouseStock?(req:WarehouseStockListRequest,signal?:AbortSignal):Promise<WarehouseStockListResponse>;
+  listStockLotMoves?(req:StockLotMovesRequest,signal?:AbortSignal):Promise<StockLotMovesResponse>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
